@@ -258,7 +258,7 @@ fn more_menu(
     }
     .show(ui)
     .on_hover_text("The instrument controls the bar has no room for");
-    egui::Popup::menu(&more).show(|ui| {
+    rspice_ui_kit::widgets::menu_popup(&more).show(|ui| {
         let mut group = None;
         for control in folded {
             if group.is_some_and(|group| group != control.group) {

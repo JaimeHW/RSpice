@@ -777,13 +777,12 @@ fn pickers(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let mut open = true;
     let mut chosen: Option<MonteCarloEdit> = None;
     let mut picked: Option<Picked> = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(picker.at),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| match picker.kind {

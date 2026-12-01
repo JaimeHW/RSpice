@@ -1095,13 +1095,12 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let mut open = true;
     let mut chosen = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
@@ -1223,13 +1222,12 @@ fn analyses_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationP
         .chain(analyses.iter().map(|(_, label)| label.as_str()))
         .map(|label| MenuRow::check(label, false).width(ui))
         .fold(0.0, f32::max);
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::ParentRect(cell),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
-    .kind(egui::PopupKind::Menu)
     .align(egui::RectAlign::BOTTOM_START)
     .gap(0.0)
     .width(width)

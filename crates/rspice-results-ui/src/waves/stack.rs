@@ -2915,8 +2915,7 @@ fn plot_menu(
         egui::Popup::open_id(ui.ctx(), against_id);
     }
     let against_choice = offers.against.and_then(|(menu, unit, draft_id)| {
-        egui::Popup::new(against_id, ui.ctx().clone(), plot, ui.layer_id())
-            .kind(egui::PopupKind::Menu)
+        rspice_ui_kit::widgets::menu_popup_at(against_id, ui.ctx().clone(), plot, ui.layer_id())
             .layout(egui::Layout::top_down_justified(egui::Align::Min))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .open_memory(None)

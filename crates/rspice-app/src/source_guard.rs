@@ -998,4 +998,94 @@ mod tests {
             moves.join("\n  ")
         );
     }
+
+    /// Every menu opens through the kit: `menu_popup`, `context_menu_popup`,
+    /// `menu_popup_at` or `menu_button`, in the kit's menu style.
+    ///
+    /// egui's own menu popups, its `Response::context_menu` and its menu
+    /// style stand every row a control tall with a gap under it, so a menu
+    /// opened past the kit reads looser than every other. The kit itself is
+    /// where they are wrapped. Shipped code only: a test may open a bare one.
+    #[test]
+    fn every_menu_opens_through_the_kit() {
+        // Spelled in halves so the scan does not find itself.
+        const BARE: [&str; 6] = [
+            concat!("Popup::", "menu("),
+            concat!("Popup::", "context_menu("),
+            concat!(".context", "_menu("),
+            concat!("PopupKind::", "Menu"),
+            concat!("menu::", "menu_style"),
+            concat!("MenuButton::", "new"),
+        ];
+        // The Outputs page's Save menu is rebuilt as a panel of its own; until
+        // it is, it may open as egui's menu, once.
+        let save_menu = Path::new("rspice-app-simulate")
+            .join("src")
+            .join("workbench")
+            .join("surfaces")
+            .join("simulate")
+            .join("page_outputs.rs");
+        let kit = Path::new("rspice-ui-kit").join("src");
+        let paths = workspace_rust_sources();
+        let sources = paths
+            .iter()
+            .map(|path| {
+                let source = std::fs::read_to_string(path)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+                (path.clone(), source)
+            })
+            .collect::<Vec<_>>();
+        let roots = sources
+            .iter()
+            .flat_map(|(path, source)| test_only_roots(path, source))
+            .collect::<Vec<_>>();
+
+        let mut funnelled = 0_usize;
+        let mut save_menu_bare = 0_usize;
+        let mut found = Vec::new();
+        for (path, source) in &sources {
+            if path.ancestors().any(|ancestor| ancestor.ends_with(&kit)) || !ships(path, &roots) {
+                continue;
+            }
+            for (number, line) in without_test_items(source).lines().enumerate() {
+                let code = line.split("//").next().unwrap_or_default();
+                // `menu_popup(` is also the tail of `context_menu_popup(`.
+                funnelled += ["menu_popup(", "menu_popup_at("]
+                    .iter()
+                    .map(|call| code.matches(call).count())
+                    .sum::<usize>();
+                if !BARE.iter().any(|bare| code.contains(bare)) {
+                    continue;
+                }
+                if path.ends_with(&save_menu) && code.contains(BARE[0]) {
+                    save_menu_bare += 1;
+                    continue;
+                }
+                found.push(format!(
+                    "{}:{}: {}",
+                    path.display(),
+                    number + 1,
+                    line.trim()
+                ));
+            }
+        }
+
+        assert!(
+            funnelled > 50,
+            "the scan found only {funnelled} menus opened through the kit; a scan that \
+             reaches nothing passes forever"
+        );
+        assert!(
+            save_menu_bare <= 1,
+            "{} opens {save_menu_bare} bare menus; only its Save menu may",
+            save_menu.display()
+        );
+        assert!(
+            found.is_empty(),
+            "these open a menu past the kit, whose rows then stand a control tall with a \
+             gap between them — open it with rspice_ui_kit::widgets::menu_popup, \
+             context_menu_popup, menu_popup_at or menu_button:\n  {}",
+            found.join("\n  ")
+        );
+    }
 }

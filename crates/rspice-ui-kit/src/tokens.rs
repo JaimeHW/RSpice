@@ -176,7 +176,27 @@ pub struct Metrics {
 /// laid out for a finger rather than a cursor.
 pub const TOUCH_TARGET: f32 = 44.0;
 
+/// The height of a row of a menu or a drop-down list under a fine pointer:
+/// every menu's rows, a select's options and a submenu's rows stand at it,
+/// one under the next with no gap.
+pub const MENU_ROW_HEIGHT: f32 = 24.0;
+
+/// The height a separator takes between two menu rows, its rule centred.
+pub const MENU_SEPARATOR_HEIGHT: f32 = 6.0;
+
 impl Metrics {
+    /// The height of a menu's or a drop-down list's row: [`MENU_ROW_HEIGHT`]
+    /// under a fine pointer, and the control height in a touch composition,
+    /// where a row is a finger's target.
+    #[must_use]
+    pub fn menu_row_height(&self) -> f32 {
+        if self.is_touch() {
+            self.ctl_h
+        } else {
+            MENU_ROW_HEIGHT
+        }
+    }
+
     /// Whether these metrics describe a touch composition.
     ///
     /// One owner for a threshold that had been spelled out at each widget

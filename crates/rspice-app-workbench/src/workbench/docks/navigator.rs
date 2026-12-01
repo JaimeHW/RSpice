@@ -293,7 +293,7 @@ pub fn row_context_menu(response: &egui::Response) -> (egui::Popup<'_>, bool) {
             .input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
             || rspice_ui_kit::input::menu_key_pressed(&response.ctx));
     let popup_id = egui::Popup::default_response_id(response);
-    let mut popup = egui::Popup::context_menu(response).id(popup_id);
+    let mut popup = crate::ui::widgets::context_menu_popup(response).id(popup_id);
     if keyboard_open {
         popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
     }

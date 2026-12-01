@@ -233,7 +233,7 @@ pub(in crate::workbench) fn session_presence_cluster(
     theme::paint_focus_ring_outset(ui, &response, rect);
     let response = response.on_hover_text(accessible_label);
 
-    egui::Popup::menu(&response)
+    crate::ui::widgets::menu_popup(&response)
         .gap(MENU_POPUP_GAP)
         .show(|ui| render_presence_popover(ui, reads, &facts, &mut actions));
     actions

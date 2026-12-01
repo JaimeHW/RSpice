@@ -112,7 +112,7 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
             return;
         }
         let add = Button::new("Add row").menu().show(ui);
-        egui::Popup::menu(&add).show(|ui| {
+        crate::ui::widgets::menu_popup(&add).show(|ui| {
             presses.add = add_menu(ui, cx);
             if presses.add.is_some() {
                 ui.close();
@@ -130,7 +130,7 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
             .position(|(_, held)| *held == mode)
             .unwrap_or(0);
         let combine = Button::new(COMBINATIONS[chosen].0).menu().show(ui);
-        egui::Popup::menu(&combine).show(|ui| {
+        crate::ui::widgets::menu_popup(&combine).show(|ui| {
             let names = COMBINATIONS.map(|(name, _)| name);
             if let Some(index) = menu_radio_rows(ui, &names, chosen, false) {
                 presses.combination = Some(COMBINATIONS[index].1).filter(|picked| *picked != mode);
@@ -290,7 +290,7 @@ fn row_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPresses)
     let Some((id, index)) = axis else {
         return;
     };
-    egui::Popup::menu(&button).show(|ui| {
+    crate::ui::widgets::menu_popup(&button).show(|ui| {
         let first = (index == 0).then_some("The selected row is already the first.");
         let last = (index + 1 >= state.dimensions.len())
             .then_some("The selected row is already the last.");
@@ -325,7 +325,7 @@ fn corner_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPress
     let Some(corner) = corner else {
         return;
     };
-    egui::Popup::menu(&button).show(|ui| {
+    crate::ui::widgets::menu_popup(&button).show(|ui| {
         if menu_command(ui, "Rename", None) {
             presses.rename_corner = Some(corner.clone());
         }

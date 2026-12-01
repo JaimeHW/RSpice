@@ -20,16 +20,16 @@ use rspice_ui_kit::{
 
 const DESKTOP_WIDTH: f32 = 286.0;
 /// Tall enough for the tallest menu there is without a scroller: a placed
-/// source's, at twenty rows and five separators — 634 px with the header and
-/// the border. An instance's or a wire's menu is one separator shorter, and
-/// the empty canvas's one row shorter again: its one verb stands in the slot
-/// an instance's three master rows take, and it adds the zoom box.
-const DESKTOP_MAX_HEIGHT: f32 = 635.0;
+/// source's, at twenty rows and five separators under the header, inside the
+/// border, with a point to spare. An instance's or a wire's menu is one
+/// separator shorter, and the empty canvas's one row shorter again: its one
+/// verb stands in the slot an instance's three master rows take, and it adds
+/// the zoom box.
+const DESKTOP_MAX_HEIGHT: f32 =
+    HEADER_HEIGHT + 20.0 * DESKTOP_ROW_HEIGHT + 5.0 * SEPARATOR_HEIGHT + SURFACE_BORDER_WIDTH + 1.0;
 const DESKTOP_VIEWPORT_INSET: f32 = 6.0;
-/// The mockup's `.menu-item { min-height: 27px }`. The row was drawn three
-/// pixels taller here, which cost the surface a row's worth of height for no
-/// design reason and pushed the last entries below the ceiling.
-const DESKTOP_ROW_HEIGHT: f32 = 27.0;
+/// Every menu's row under a fine pointer.
+const DESKTOP_ROW_HEIGHT: f32 = tokens::MENU_ROW_HEIGHT;
 const DESKTOP_RADIUS: u8 = 3;
 const TOUCH_MAX_WIDTH: f32 = 420.0;
 const TOUCH_VIEWPORT_INSET: f32 = 8.0;
@@ -38,7 +38,7 @@ const TOUCH_VIEWPORT_FRACTION: f32 = 0.70;
 const TOUCH_ROW_HEIGHT: f32 = 44.0;
 const TOUCH_RADIUS: u8 = 7;
 const HEADER_HEIGHT: f32 = 47.0;
-const SEPARATOR_HEIGHT: f32 = 9.0;
+const SEPARATOR_HEIGHT: f32 = tokens::MENU_SEPARATOR_HEIGHT;
 const ICON_SIDE: f32 = 17.0;
 const ROW_HORIZONTAL_PADDING: f32 = 7.0;
 const ICON_LABEL_GAP: f32 = 7.0;
@@ -445,7 +445,7 @@ pub fn show<B: MenuBinding, A: MenuAction>(
     // Every row that acts closes the menu itself. A click on the Arrange row
     // or Back turns the page instead, and a click on a disabled row or the
     // header does nothing, so only a click outside dismisses the menu.
-    let mut popup = Popup::context_menu(response)
+    let mut popup = rspice_ui_kit::widgets::context_menu_popup(response)
         .id(popup_id)
         .width(geometry.width)
         .frame(frame)
@@ -564,7 +564,7 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
             response,
             enabled: true,
         });
-        menu_separator(ui);
+        rspice_ui_kit::widgets::menu_separator(ui);
     }
     for (index, choice) in choices.iter().take(MAX_ROWS).enumerate() {
         let selected = view.binding.holds(choice.target);
@@ -583,7 +583,7 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
         }
     }
     if !choices.is_empty() {
-        menu_separator(ui);
+        rspice_ui_kit::widgets::menu_separator(ui);
     }
     let entries = if arranging {
         &view.arrange
@@ -592,7 +592,7 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
     };
     for entry in entries {
         match entry {
-            ContextEntry::Separator => menu_separator(ui),
+            ContextEntry::Separator => rspice_ui_kit::widgets::menu_separator(ui),
             ContextEntry::Command(command) => {
                 let enabled = command.enabled;
                 let reason = command.disabled_reason;
@@ -901,18 +901,6 @@ fn paint_row(
     );
 
     theme::paint_focus_ring(ui, response, rect);
-}
-
-fn menu_separator(ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), SEPARATOR_HEIGHT), Sense::hover());
-    response.widget_info(|| WidgetInfo::new(WidgetType::Other));
-    ui.painter().hline(
-        egui::Rangef::new(rect.left() + 5.0, rect.right() - 5.0),
-        rect.center().y,
-        Stroke::new(1.0, t.color.border),
-    );
 }
 
 fn manage_menu_focus(ui: &mut Ui, rows: &[ContextRow], focus_first: bool) {

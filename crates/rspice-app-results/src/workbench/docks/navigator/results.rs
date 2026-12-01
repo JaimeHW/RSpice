@@ -1838,15 +1838,10 @@ pub(super) fn button_menu<R>(
     close_behavior: egui::PopupCloseBehavior,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    use egui::containers::menu::MenuConfig;
-    let config = MenuConfig::new().close_behavior(close_behavior);
-    egui::Popup::menu(button)
+    // The popup hands its close behaviour and the kit's menu style on to
+    // every submenu inside it.
+    crate::ui::widgets::menu_popup(button)
         .close_behavior(close_behavior)
-        .style(config.style.clone())
-        .info(
-            egui::UiStackInfo::new(egui::UiKind::Menu)
-                .with_tag_value(MenuConfig::MENU_CONFIG_TAG, config),
-        )
         .show(content)
         .map(|shown| shown.inner)
 }

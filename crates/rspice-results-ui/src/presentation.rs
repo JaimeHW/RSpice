@@ -393,13 +393,12 @@ pub(crate) fn table_row_menu(
     let Some((row, position)) = ctx.data(|data| data.get_temp::<(usize, egui::Pos2)>(id)) else {
         return;
     };
-    egui::Popup::new(
+    rspice_ui_kit::widgets::menu_popup_at(
         id,
         ctx,
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_memory(None)
     .show(|ui| items(ui, row));
 }

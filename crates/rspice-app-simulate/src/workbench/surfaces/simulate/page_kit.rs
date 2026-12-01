@@ -676,9 +676,8 @@ pub(super) fn command_popup(
                 card_note(ui, empty_note);
                 return;
             }
-            // Keep touch-sized trigger controls touch-sized in their menu,
-            // and let long menus scroll within the host viewport.
-            let height = t.metrics.ctl_h.max(24.0).max(response.rect.height());
+            // Long menus scroll within the host viewport.
+            let height = t.metrics.menu_row_height();
             egui::ScrollArea::vertical()
                 .id_salt(("command-options", id_salt))
                 .max_height((ui.ctx().content_rect().height() - 24.0).max(height))

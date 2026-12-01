@@ -144,7 +144,7 @@ pub fn more_tools<H: WorkbenchHost>(ui: &mut egui::Ui, app: &mut H, layout: Layo
     } else {
         28.0
     };
-    Popup::menu(&response).id(popup_id).width(240.0).show(|ui| {
+    crate::ui::widgets::menu_popup(&response).id(popup_id).width(240.0).show(|ui| {
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         for tool in &tools {
             if tool_row(ui, app, tool, row_height) {

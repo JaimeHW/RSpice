@@ -1136,13 +1136,12 @@ fn paint_table(
         && menu_table == index
         && column < readings
     {
-        egui::Popup::new(
+        rspice_ui_kit::widgets::menu_popup_at(
             column_menu_id(),
             ctx.clone(),
             egui::PopupAnchor::Position(position),
             egui::LayerId::new(egui::Order::Foreground, column_menu_id()),
         )
-        .kind(egui::PopupKind::Menu)
         .open_memory(None)
         .show(|ui| column_menu(ui, state, source, table, column, requests));
     }
@@ -1499,13 +1498,12 @@ fn paint_horizontal(
         && let Some((owner, position)) = ctx.data(|data| data.get_temp::<(usize, egui::Pos2)>(menu))
         && let Some(section) = sections.get(owner)
     {
-        egui::Popup::new(
+        rspice_ui_kit::widgets::menu_popup_at(
             menu,
             ctx.clone(),
             egui::PopupAnchor::Position(position),
             egui::LayerId::new(egui::Order::Foreground, menu),
         )
-        .kind(egui::PopupKind::Menu)
         .open_memory(None)
         .show(|ui| {
             if ui.button("Remove this pane's horizontal cursors").clicked() {

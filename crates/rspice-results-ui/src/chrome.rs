@@ -439,7 +439,7 @@ pub fn export_menu(ui: &mut Ui) -> ExportRequests {
     let mut requests = ExportRequests::default();
     // The kit's bordered button, as every text control on the bar is.
     let export = rspice_ui_kit::widgets::Button::new("Export…").show(ui);
-    egui::Popup::menu(&export).show(|ui| {
+    rspice_ui_kit::widgets::menu_popup(&export).show(|ui| {
         // The same table the data export writes, for pasting into a
         // spreadsheet or a report without a file in between.
         if ui.button("Copy values").clicked() {

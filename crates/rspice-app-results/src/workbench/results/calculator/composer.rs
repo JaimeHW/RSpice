@@ -284,7 +284,7 @@ impl CalculatorPanel {
                 .menu()
                 .enabled(!empty)
                 .show(ui);
-            egui::Popup::menu(&plot)
+            crate::ui::widgets::menu_popup(&plot)
                 .align(egui::RectAlign::BOTTOM_END)
                 .show(|ui| {
                     for into in PlotInto::ALL {
@@ -346,7 +346,7 @@ impl CalculatorPanel {
                 .menu()
                 .enabled(!empty)
                 .show(ui);
-            egui::Popup::menu(&copy)
+            crate::ui::widgets::menu_popup(&copy)
                 .align(egui::RectAlign::BOTTOM_END)
                 .show(|ui| {
                     let value = match &self.outcome {

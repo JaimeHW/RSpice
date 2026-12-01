@@ -89,7 +89,7 @@ pub fn follow(
         if response.clicked() {
             followed = Some(index);
         }
-        egui::Popup::context_menu(&response).show(|ui| {
+        rspice_ui_kit::widgets::context_menu_popup(&response).show(|ui| {
             if ui.button(action.as_str()).clicked() {
                 followed = Some(index);
             }

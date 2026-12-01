@@ -706,15 +706,13 @@ fn row_menu(
         .as_ref()
         .map(|output| page_outputs::materialized_traces(cx.model, output));
     let mut choice = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
-    .style(egui::containers::menu::menu_style)
     .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| match row {

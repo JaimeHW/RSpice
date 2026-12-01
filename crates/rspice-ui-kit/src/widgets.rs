@@ -58,7 +58,6 @@ mod check_box;
 mod chip;
 mod combo;
 mod command_form;
-mod context_menu;
 mod dialog;
 mod dialog_tabs;
 mod docbar;
@@ -67,6 +66,7 @@ mod filter_clear;
 mod form;
 mod list_row;
 mod measurement_table;
+mod menu;
 mod menu_button;
 mod menu_row;
 pub mod notice;
@@ -95,7 +95,6 @@ pub use chip::{chip, chip_width, compact_chip};
 pub use combo::Combo;
 pub(crate) use command_form::middle_elided;
 pub use command_form::{CommandForm, FieldLine, FormRows, ListEdit, ListWords, TableColumn};
-pub use context_menu::{context_menu_popup, raise_context_menu};
 pub use dialog::{
     DIALOG_BODY_INSET, DIALOG_SEARCH_WIDTH, Dialog, DialogChoice, DialogHintTone,
     DialogInitialFocus, DialogResponse, DialogSize, DialogTransactionTone, band_header,
@@ -112,6 +111,9 @@ pub use form::{
 };
 pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse};
 pub use measurement_table::measurement_table;
+pub use menu::{
+    context_menu_popup, menu_popup, menu_popup_at, menu_separator, menu_style, raise_context_menu,
+};
 pub use menu_button::menu_button;
 pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};
 pub use ordered_chips::{

@@ -153,7 +153,7 @@ pub fn context_menu_below(
             .ctx
             .input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
             || rspice_ui_kit::input::menu_key_pressed(&response.ctx));
-    let mut popup = Popup::context_menu(response)
+    let mut popup = crate::ui::widgets::context_menu_popup(response)
         .anchor(response.rect)
         .align(egui::RectAlign::BOTTOM_START)
         .gap(super::MENU_POPUP_GAP);

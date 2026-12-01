@@ -20,9 +20,6 @@ const CHEVRON_ROOM: f32 = 24.0;
 const VISIBLE_ROWS: usize = 12;
 /// The least gap between an option's label and its detail.
 const DETAIL_GAP: f32 = 16.0;
-/// One option's row under a fine pointer: a dense list's line, as the
-/// results table and the marker list set theirs, not a field's height.
-const ROW_H: f32 = 22.0;
 
 /// One heading and the options under it.
 pub struct SelectGroup<'a> {
@@ -112,11 +109,12 @@ pub fn searchable_select(
         .width(rect.width())
         // A click in the search field must not close the list.
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .style(super::menu_style)
         .show(|ui| {
             ui.set_min_width(rect.width());
             ui.spacing_mut().item_spacing.y = 0.0;
             let search = ui.add_sized(
-                vec2(ui.available_width(), t.metrics.ctl_h),
+                vec2(ui.available_width(), super::compact_height(&t.metrics)),
                 egui::TextEdit::singleline(query)
                     .id(search_id)
                     .font(theme::field_sans())
@@ -125,12 +123,7 @@ pub fn searchable_select(
                     .margin(egui::Margin::symmetric(8, 4)),
             );
             super::form::name_control(ui, &search, "Search");
-            let row_height = if t.metrics.ctl_h >= tokens::TOUCH_TARGET {
-                // Under a finger every row is a whole control tall.
-                t.metrics.ctl_h
-            } else {
-                ROW_H
-            };
+            let row_height = t.metrics.menu_row_height();
             let first_match = groups.iter().enumerate().find_map(|(g, group)| {
                 group
                     .options
@@ -183,8 +176,10 @@ pub fn searchable_select(
 fn heading(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_0, FontWeight::Medium);
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), t.metrics.menu_row_height()),
+        Sense::hover(),
+    );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, ui.is_enabled(), text));
     ui.painter().text(
         egui::pos2(rect.left() + VALUE_INSET, rect.bottom() - 5.0),

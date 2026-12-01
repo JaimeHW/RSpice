@@ -374,19 +374,21 @@ fn shape_flyout(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: Layou
         egui::Stroke::NONE,
     ));
     let mut picked = None;
-    egui::Popup::menu(&response).id(popup_id).show(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        for (command, icon) in SHAPES {
-            let kind = command
-                .documentation_shape()
-                .expect("every flyout row names its shape");
-            let selected = armed == Some(kind);
-            if labeled_icon_button(ui, icon, kind.label(), selected, 160.0).clicked() {
-                picked = Some(command);
-                ui.close();
+    crate::ui::widgets::menu_popup(&response)
+        .id(popup_id)
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (command, icon) in SHAPES {
+                let kind = command
+                    .documentation_shape()
+                    .expect("every flyout row names its shape");
+                let selected = armed == Some(kind);
+                if labeled_icon_button(ui, icon, kind.label(), selected, 160.0).clicked() {
+                    picked = Some(command);
+                    ui.close();
+                }
             }
-        }
-    });
+        });
     if let Some(command) = picked {
         cx.execute(command.key());
         crate::workbench::app_state::return_engineering_canvas_focus(ui.ctx());

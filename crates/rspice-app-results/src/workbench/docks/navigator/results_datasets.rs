@@ -255,7 +255,7 @@ fn run_row(
     let mut log = false;
     let mut locate = false;
     let mut setup = false;
-    responses.selection.context_menu(|ui| {
+    crate::ui::widgets::context_menu_popup(&responses.selection).show(|ui| {
         super::results_runs::run_menu(ui, state, run.dataset_id);
         ui.separator();
         if unread.is_some() && ui.button("Locate results\u{2026}").clicked() {

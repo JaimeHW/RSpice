@@ -1465,17 +1465,15 @@ fn row_menu<'a>(
     }
     let mut taken = None;
     let mut refused = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     // A menu, not a stack of buttons: one column of full-width rows in the
     // menu style.
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
-    .style(egui::containers::menu::menu_style)
     .open_memory(
         request
             .is_some()

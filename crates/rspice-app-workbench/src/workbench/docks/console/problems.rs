@@ -680,7 +680,7 @@ fn finding_row(
         let refusal = state
             .model()
             .waiver_edit_refusal(&action.target().cell_view);
-        response.context_menu(|ui| {
+        crate::ui::widgets::context_menu_popup(&response).show(|ui| {
             let verb = ui.add_enabled(
                 refusal.is_none(),
                 egui::Button::new(detail::waiver_verb(action)),

@@ -86,7 +86,7 @@ pub fn domain_bar(ui: &mut Ui, held: &CoefficientSettings) -> Option<Coefficient
         .menu()
         .accessible_label("Spectrum display options")
         .show(ui);
-    egui::Popup::menu(&display)
+    rspice_ui_kit::widgets::menu_popup(&display)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.checkbox(&mut settings.phase, "Phase")

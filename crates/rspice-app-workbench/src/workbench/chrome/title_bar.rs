@@ -46,7 +46,7 @@ pub const MENU_BORDER_WIDTH: f32 = 1.0;
 pub const MENU_CONTENT_WIDTH: f32 = MENU_OUTER_WIDTH - 2.0 * (MENU_MARGIN + MENU_BORDER_WIDTH);
 pub const MENU_MAX_CONTENT_WIDTH: f32 =
     MENU_MAX_OUTER_WIDTH - 2.0 * (MENU_MARGIN + MENU_BORDER_WIDTH);
-pub const MENU_ROW_HEIGHT: f32 = 27.0;
+pub use crate::ui::tokens::MENU_ROW_HEIGHT;
 pub const MENU_TOUCH_ROW_HEIGHT: f32 = 44.0;
 pub const MENU_POPUP_GAP: f32 = 2.0;
 const SEARCH_KEYCAP_HEIGHT: f32 = 18.0;
@@ -581,22 +581,24 @@ fn menu_trigger(
     }
     theme::paint_focus_ring_outset(ui, &response, rect);
 
-    let popup = Popup::menu(&response).gap(MENU_POPUP_GAP).show(|ui| {
-        let rows = menu_rows(entries, app, ui.ctx());
-        configure_menu_popup(ui, large_targets, &rows);
-        ui.ctx().accesskit_node_builder(popup_id, |node| {
-            node.set_role(egui::accesskit::Role::Menu);
-            node.set_label(format!("{} menu", key.label()));
+    let popup = crate::ui::widgets::menu_popup(&response)
+        .gap(MENU_POPUP_GAP)
+        .show(|ui| {
+            let rows = menu_rows(entries, app, ui.ctx());
+            configure_menu_popup(ui, large_targets, &rows);
+            ui.ctx().accesskit_node_builder(popup_id, |node| {
+                node.set_role(egui::accesskit::Role::Menu);
+                node.set_label(format!("{} menu", key.label()));
+            });
+            begin_menu_render(ui.ctx(), popup_id);
+            let choice = show_scrolled_menu_rows(ui, key, &rows);
+            let render_state = finish_menu_render(ui.ctx());
+            let typed = handle_popup_keyboard(ui.ctx(), popup_id, &response, &render_state.rows);
+            if typed.is_some() {
+                ui.close();
+            }
+            choice.or(typed)
         });
-        begin_menu_render(ui.ctx(), popup_id);
-        let choice = show_scrolled_menu_rows(ui, key, &rows);
-        let render_state = finish_menu_render(ui.ctx());
-        let typed = handle_popup_keyboard(ui.ctx(), popup_id, &response, &render_state.rows);
-        if typed.is_some() {
-            ui.close();
-        }
-        choice.or(typed)
-    });
     let popup_shown = popup.is_some();
     if let Some(choice) = popup.and_then(|shown| shown.inner) {
         choice.run(app);

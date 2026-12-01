@@ -462,15 +462,13 @@ fn row_menu(
     };
     let place = one.and_then(|one| rows.iter().position(|row| row.id == one));
     let mut action = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         id,
         ctx.clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
-    .style(egui::containers::menu::menu_style)
     .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {

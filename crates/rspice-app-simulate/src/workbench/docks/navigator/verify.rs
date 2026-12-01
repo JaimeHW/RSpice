@@ -126,7 +126,7 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
             ask.run = Some(index);
         }
         let eligible = reference_eligibility(model, run.run_id);
-        egui::Popup::context_menu(&response).show(|ui| {
+        crate::ui::widgets::context_menu_popup(&response).show(|ui| {
             ui.set_min_width(180.0);
             let set = ui.add_enabled(
                 eligible.is_ok() && reference != Some(run.run_id),

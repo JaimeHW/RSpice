@@ -1035,7 +1035,7 @@ fn section_choice_menu(
     messages: MessageCatalog,
     selection: &mut Option<(usize, String)>,
 ) {
-    egui::Popup::context_menu(response)
+    crate::ui::widgets::context_menu_popup(response)
         .show(|ui| section_choice_entries(ui, choice, editable, messages, selection));
 }
 

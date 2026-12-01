@@ -804,13 +804,12 @@ fn pickers(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, outputs: &[OutputChoice]) 
     let menu_id = egui::Id::new((GOALS_ID, "picker"));
     let mut open = true;
     let mut chosen = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(picker.at),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| match picker.kind {

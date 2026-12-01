@@ -406,7 +406,7 @@ fn compare_deck_menu(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: 
         )
     };
     let mut chosen = None;
-    egui::Popup::menu(&response).show(|ui| {
+    crate::ui::widgets::menu_popup(&response).show(|ui| {
         let mut row = |ui: &mut egui::Ui, text: String, why: MessageId, sides| {
             if ui
                 .add_enabled(Option::is_some(&sides), egui::Button::new(text))

@@ -188,16 +188,14 @@ pub(super) fn picker(
     names: &DesignNames,
 ) -> Option<Fill> {
     let mut chosen = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(anchor),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     // A menu, not a stack of buttons: full-width rows in the menu style.
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
-    .style(egui::containers::menu::menu_style)
     .open_bool(open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {

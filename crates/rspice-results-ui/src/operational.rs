@@ -413,7 +413,7 @@ pub fn show_mark<'a>(
     let mut actions = OperationalResponse::default();
     // The card opens on a press and closes on its ×, on Esc, or on a click
     // outside it; a click on its copy leaves it open to be read.
-    egui::Popup::menu(&response)
+    rspice_ui_kit::widgets::menu_popup(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(card_frame(&t))
         .show(|ui| {

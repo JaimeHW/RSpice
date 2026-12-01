@@ -20,8 +20,7 @@
 //! kit's compact control height, centred on the line, and prints in the
 //! chips' face, so a choice, the filter's hint and a toggle read alike.
 
-use egui::containers::menu::MenuConfig;
-use egui::{Align, Layout, Popup, PopupCloseBehavior, Ui, UiKind, UiStackInfo};
+use egui::{Align, Layout, PopupCloseBehavior, Ui};
 
 use super::super::CONSOLE_COLUMN_GAP;
 use super::arrange::Tally;
@@ -282,11 +281,10 @@ fn text_filter(ui: &mut Ui, view: &mut ProblemsView, width: f32) {
 /// so the folded line is as tall and as set as the whole one.
 fn filters_menu(ui: &mut Ui, view: &mut ProblemsView, tally: &Tally, controls: &Controls) {
     let button = Button::new(FILTERS).compact().menu().mono().show(ui);
-    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-    let _ = Popup::menu(&button)
-        .close_behavior(config.close_behavior)
-        .style(config.style.clone())
-        .info(UiStackInfo::new(UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
+    // The popup hands its close behaviour and the kit's menu style on to
+    // every submenu inside it.
+    let _ = crate::ui::widgets::menu_popup(&button)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             if !controls.toggles.is_empty() {
                 ui.horizontal(|ui| {

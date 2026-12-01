@@ -19,8 +19,6 @@ use super::{CHECK_BOX_SIDE, CheckState, paint_check_box, paint_radio_mark};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
-/// The least height of a row under a fine pointer: the title bar menus'.
-const ROW_HEIGHT: f32 = 27.0;
 /// From the row's left edge to its mark's slot, and the slot's side.
 const MARK_LEFT: f32 = 7.0;
 const MARK_SLOT: f32 = 17.0;
@@ -121,7 +119,7 @@ impl<'a> MenuRow<'a> {
     /// was given.
     pub fn show(self, ui: &mut Ui) -> Response {
         let t = Tokens::get(ui.ctx());
-        let height = ui.spacing().interact_size.y.max(ROW_HEIGHT);
+        let height = t.metrics.menu_row_height();
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click());
         let (kind, role, on) = match self.mark {
@@ -278,7 +276,7 @@ mod tests {
         let _ = ctx.run_ui(input, |ui| {
             CentralPanel::default().show(ui, |ui| {
                 let anchor = ui.button("Menu");
-                out = Popup::menu(&anchor)
+                out = crate::widgets::menu_popup(&anchor)
                     .id(Id::new(POPUP))
                     .close_behavior(behavior)
                     .show(|ui| rows(ui))

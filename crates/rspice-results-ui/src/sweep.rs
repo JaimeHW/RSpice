@@ -469,7 +469,7 @@ fn swap_menu(ui: &mut Ui, caption: egui::Rect, table: &SweepTable, x: usize) -> 
             egui::Stroke::new(1.0, Tokens::get(ui.ctx()).color.text_dim),
         );
     }
-    egui::Popup::menu(&label)
+    rspice_ui_kit::widgets::menu_popup(&label)
         .show(|ui| {
             ui.label(egui::RichText::new("Swap sweep variable").weak());
             let mut chosen = None;

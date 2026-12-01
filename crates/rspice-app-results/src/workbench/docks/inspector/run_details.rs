@@ -1243,13 +1243,12 @@ fn inventory_table(
         && let Some((row, position)) = ctx.data(|data| data.get_temp::<(usize, egui::Pos2)>(menu))
         && let Some(line) = lines.get(row).copied()
     {
-        egui::Popup::new(
+        crate::ui::widgets::menu_popup_at(
             menu,
             ctx.clone(),
             egui::PopupAnchor::Position(position),
             egui::LayerId::new(egui::Order::Foreground, menu),
         )
-        .kind(egui::PopupKind::Menu)
         .open_memory(None)
         .show(|ui| {
             let label = match line {

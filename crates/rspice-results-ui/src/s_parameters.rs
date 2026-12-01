@@ -246,7 +246,7 @@ pub fn plot_menu(
         .accessible_label("Plot a function of the network")
         .show(ui);
     let mut toggled = None;
-    egui::Popup::menu(&button)
+    rspice_ui_kit::widgets::menu_popup(&button)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             let mut rows = |ui: &mut Ui, entries: &[PlotEntry]| {

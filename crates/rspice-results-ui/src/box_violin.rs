@@ -358,7 +358,7 @@ fn display_menu(ui: &mut Ui, state: &mut BoxViolinSheetState) {
         .menu()
         .accessible_label("Display options")
         .show(ui);
-    egui::Popup::menu(&display)
+    rspice_ui_kit::widgets::menu_popup(&display)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             crate::chrome::bars::bar_label(ui, "Body");

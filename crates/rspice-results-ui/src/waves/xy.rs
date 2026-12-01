@@ -1336,7 +1336,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         }
         let menu = super::stack::abscissa_menu(host.session(), model, pane, Some(abscissa.clone()));
         let draft_id = label.id.with("draft");
-        chosen = egui::Popup::menu(&label)
+        chosen = rspice_ui_kit::widgets::menu_popup(&label)
             .show(|ui| {
                 super::header::abscissa_choices(
                     ui,

@@ -229,7 +229,7 @@ fn dependency_bar(
         // The kit's button, so Add reads as its neighbours do, with the
         // chevron of a button that opens a menu.
         let add = Button::new("Add").menu().show(ui);
-        egui::Popup::menu(&add).show(|ui| {
+        crate::ui::widgets::menu_popup(&add).show(|ui| {
             ui.set_min_width(160.0);
             for addition in Addition::ALL {
                 let refusal = addition_refusal(cx, addition);
@@ -692,17 +692,15 @@ fn ledger_menu(
     let row = view.row(&library)?.clone();
     let items = menu_items(cx, &row);
     let mut taken = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     // A menu, not a stack of buttons: one column of full-width rows in the
     // menu style, as every desktop tool's context menu reads.
     .layout(egui::Layout::top_down_justified(egui::Align::Min))
-    .style(egui::containers::menu::menu_style)
     .open_memory(opened.then_some(egui::SetOpenCommand::Bool(true)))
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {

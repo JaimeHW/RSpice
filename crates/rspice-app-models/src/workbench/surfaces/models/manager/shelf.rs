@@ -365,7 +365,7 @@ fn shelf_row(
     }
     // A subcircuit the project holds can be given a symbol of its own.
     if !row.part.built_in && row.part.kind == LibraryPartKind::Subcircuit {
-        response.context_menu(|ui| {
+        crate::ui::widgets::context_menu_popup(&response).show(|ui| {
             if ui.button("Create symbol\u{2026}").clicked() {
                 app.queue_subcircuit_symbol(&row.part.library, &row.part.part_id);
                 ui.close();

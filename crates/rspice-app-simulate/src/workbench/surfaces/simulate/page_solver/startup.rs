@@ -1068,13 +1068,12 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
     let menu_id = egui::Id::new((table_id(kind), "menu"));
     let mut open = true;
     let mut chosen = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {

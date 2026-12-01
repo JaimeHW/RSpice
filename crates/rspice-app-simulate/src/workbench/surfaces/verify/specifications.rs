@@ -58,7 +58,6 @@ use crate::ui::widgets::table::{
 
 const TABLE_ID: &str = "verify.specifications";
 const MENU_W: f32 = 240.0;
-const MENU_ROW_H: f32 = 24.0;
 
 const CSV: FileKind = FileKind {
     label: "Comma-separated values",
@@ -943,13 +942,12 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
     let mut open = true;
     let mut chosen = None;
     let id = menu_id();
-    let shown = egui::Popup::new(
+    let shown = crate::ui::widgets::menu_popup_at(
         id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(menu.position),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .align(egui::RectAlign::BOTTOM_START)
@@ -994,11 +992,7 @@ fn menus(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView) {
 /// One menu row: its label, faint when it does nothing.
 fn menu_row(ui: &mut Ui, label: &str, enabled: bool) -> egui::Response {
     let t = Tokens::get(ui.ctx());
-    let height = if t.metrics.is_touch() {
-        t.metrics.touch_target()
-    } else {
-        MENU_ROW_H
-    };
+    let height = t.metrics.menu_row_height();
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         if enabled {

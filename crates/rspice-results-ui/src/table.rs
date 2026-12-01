@@ -1189,7 +1189,7 @@ fn search_and_go_to(ui: &mut Ui, reserve: f32) {
         .menu()
         .accessible_label("Search the rows or go to an X value")
         .show(ui);
-    egui::Popup::menu(&find)
+    rspice_ui_kit::widgets::menu_popup(&find)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.horizontal(search_fields);

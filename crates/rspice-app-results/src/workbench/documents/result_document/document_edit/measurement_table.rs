@@ -807,13 +807,12 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
     });
 
     let popup = |menu: egui::Id, position: egui::Pos2, body: &mut dyn FnMut(&mut Ui)| {
-        egui::Popup::new(
+        crate::ui::widgets::menu_popup_at(
             menu,
             ctx.clone(),
             egui::PopupAnchor::Position(position),
             egui::LayerId::new(egui::Order::Foreground, menu),
         )
-        .kind(egui::PopupKind::Menu)
         .open_memory(None)
         .show(|ui| body(ui));
     };

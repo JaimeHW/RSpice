@@ -690,7 +690,7 @@ pub fn show_header(
             .chain(listed.into_iter().map(Entry::Expression))
             .collect();
         let max_height = trace_list::max_height(ui.ctx(), list.rect);
-        let open = egui::Popup::menu(&list)
+        let open = rspice_ui_kit::widgets::menu_popup(&list)
             .align(egui::RectAlign::BOTTOM_END)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {

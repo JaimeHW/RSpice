@@ -609,7 +609,7 @@ pub fn show_menu_rows(ui: &mut Ui, rows: &[MenuRow]) -> Option<MenuChoice> {
         let chosen = match row {
             MenuRow::Command(row) => command_row(ui, row),
             MenuRow::Separator => {
-                menu_separator(ui);
+                crate::ui::widgets::menu_separator(ui);
                 None
             }
             MenuRow::Submenu {
@@ -726,21 +726,6 @@ fn sentence(reason: &str) -> String {
     })
 }
 
-const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
-
-fn menu_separator(ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), MENU_SEPARATOR_HEIGHT),
-        Sense::hover(),
-    );
-    ui.painter().hline(
-        (rect.left() + 5.0)..=(rect.right() - 5.0),
-        rect.top() + 4.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-}
-
 /// The identity of the submenu row labelled `label`.
 pub fn submenu_row_id(label: &str) -> Id {
     Id::new(("workbench.title_menu.submenu", label))
@@ -853,7 +838,7 @@ pub(super) fn menu_rows_height(ui: &Ui, rows: &[MenuRow]) -> f32 {
     visible_rows(rows)
         .into_iter()
         .map(|row| match row {
-            MenuRow::Separator => MENU_SEPARATOR_HEIGHT,
+            MenuRow::Separator => tokens::MENU_SEPARATOR_HEIGHT,
             MenuRow::Command(_) | MenuRow::Submenu { .. } => row_height,
         })
         .sum()

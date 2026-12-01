@@ -1174,7 +1174,7 @@ fn display_menu(ui: &mut Ui, filter: &mut EventFilter, radix: Option<&mut BusRad
         .menu()
         .accessible_label("Event display options")
         .show(ui);
-    egui::Popup::menu(&display)
+    rspice_ui_kit::widgets::menu_popup(&display)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             egui::Grid::new("rspice.results.events.display")

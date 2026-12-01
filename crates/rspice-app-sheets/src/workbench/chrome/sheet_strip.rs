@@ -462,7 +462,7 @@ fn sheet_chip(ui: &mut Ui, entry: &SheetEntry, selected: bool, height: f32) -> C
     theme::paint_focus_ring(ui, &response, rect);
 
     let mut menu = None;
-    egui::Popup::context_menu(&response).show(|ui| {
+    crate::ui::widgets::context_menu_popup(&response).show(|ui| {
         ui.set_min_width(200.0);
         if ui.button("Rename\u{2026}").clicked() {
             menu = Some(ChipMenu::Rename);

@@ -4,7 +4,7 @@
 use egui::{Id, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 
 use crate::theme;
-use crate::tokens::Tokens;
+use crate::tokens::{MENU_SEPARATOR_HEIGHT, Tokens};
 
 /// Where a value starts inside the well and inside a drop-down row.
 const VALUE_INSET: f32 = 8.0;
@@ -395,6 +395,7 @@ pub fn editable_select_mono(
         .align(egui::RectAlign::BOTTOM_START)
         .width(rect.width())
         .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .style(super::menu_style)
         .show(|ui| {
             ui.set_min_width(rect.width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -680,6 +681,7 @@ fn select_with_font(
         } else {
             egui::PopupCloseBehavior::CloseOnClick
         })
+        .style(super::menu_style)
         .show(|ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_width(width.max(rect.width()));
@@ -699,11 +701,13 @@ fn select_with_font(
             if let Some(switch) = switch {
                 // Under a rule and outside the scrolling choices, so it is at
                 // the list's foot however long the list is.
-                let rule = ui.cursor().top() + 3.5;
-                ui.add_space(7.0);
+                let rule = ui
+                    .painter()
+                    .round_to_pixel_center(ui.cursor().top() + MENU_SEPARATOR_HEIGHT * 0.5);
+                ui.add_space(MENU_SEPARATOR_HEIGHT);
                 ui.painter()
                     .hline(ui.max_rect().x_range(), rule, Stroke::new(1.0, c.border));
-                let row_height = t.metrics.ctl_h.max(24.0);
+                let row_height = t.metrics.menu_row_height();
                 let mut on = switch.on;
                 let flipped = ui
                     .allocate_ui_with_layout(
@@ -752,7 +756,7 @@ fn option_list(
     let mut picked = None;
     // A long list scrolls inside the drop-down rather than running
     // the drop-down off the screen; a short one is laid out as is.
-    let option_rows = t.metrics.ctl_h.max(24.0) * SELECT_VISIBLE_OPTIONS as f32;
+    let option_rows = t.metrics.menu_row_height() * SELECT_VISIBLE_OPTIONS as f32;
     let listbox = egui::ScrollArea::vertical()
         .id_salt(("rspice.select.options", id_salt))
         .max_height(option_rows)
@@ -763,10 +767,8 @@ fn option_list(
                     let unavailable = disabled
                         .iter()
                         .find_map(|(candidate, reason)| (*candidate == index).then_some(*reason));
-                    // The owning surface may raise `ctl_h` for a coarse pointer;
-                    // option rows must honor the same target rather than falling
-                    // back to a mouse-only 24 px hit area.
-                    let option_height = t.metrics.ctl_h.max(24.0);
+                    // A coarse pointer's option is a finger's target.
+                    let option_height = t.metrics.menu_row_height();
                     let (row, row_response) = ui.allocate_exact_size(
                         vec2(ui.available_width(), option_height),
                         if unavailable.is_some() {
@@ -1054,7 +1056,7 @@ mod tests {
         let rect = ctx
             .memory(|memory| memory.area_rect(popup.expect("the frame ran")))
             .expect("the drop-down is shown");
-        let row = Tokens::get(&ctx).metrics.ctl_h.max(24.0);
+        let row = Tokens::get(&ctx).metrics.menu_row_height();
         assert!(
             rect.height() <= row * (SELECT_VISIBLE_OPTIONS as f32 + 1.0),
             "the drop-down is {} tall for {} options",

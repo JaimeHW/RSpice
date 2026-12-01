@@ -566,7 +566,7 @@ fn row(
             intent.open = Some(route.clone());
         }
     }
-    response.context_menu(|ui| {
+    crate::ui::widgets::context_menu_popup(&response).show(|ui| {
         if ui.button("Copy").clicked() {
             let selection = view.selection;
             intent.clipboard = Some(copy_of(context.source, context.rows, |key| {

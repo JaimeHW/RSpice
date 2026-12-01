@@ -60,7 +60,9 @@ impl Combo {
         let Self { inner, font } = self;
         let list_font = font.clone();
         let inner = inner
+            // A menu's rows: one height, no gap between them.
             .popup_style(StyleModifier::new(move |style| {
+                super::menu_style(style);
                 style.override_font_id = Some(list_font.clone());
             }))
             // The select's own chevron: egui's filled triangle marked every

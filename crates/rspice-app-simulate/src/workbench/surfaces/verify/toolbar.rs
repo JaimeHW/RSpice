@@ -489,7 +489,7 @@ impl PageToolbar<'_> {
             OVERFLOW_ROW_H
         };
         let mut taken = None;
-        egui::Popup::menu(&response)
+        crate::ui::widgets::menu_popup(&response)
             .width(OVERFLOW_MENU_W)
             .show(|ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
@@ -525,13 +525,12 @@ pub(super) fn action_menu(
         OVERFLOW_ROW_H
     };
     let mut taken = None;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         id,
         ctx.clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_memory(open.then_some(egui::SetOpenCommand::Bool(true)))
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .width(OVERFLOW_MENU_W)

@@ -6,7 +6,7 @@
 //! [`egui::Ui::menu_button`], so every submenu draws the arrow the title bar's
 //! menus draw.
 
-use egui::containers::menu::{MenuButton, MenuState, SubMenu, is_in_menu};
+use egui::containers::menu::{MenuButton, MenuConfig, MenuState, SubMenu, is_in_menu};
 use egui::{Atom, InnerResponse, IntoAtoms, Ui, Vec2};
 
 use crate::panels::WorkbenchIcon;
@@ -24,7 +24,9 @@ pub fn menu_button<'a, R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> InnerResponse<Option<R>> {
     if !is_in_menu(ui) {
-        let (response, inner) = MenuButton::new(atoms).ui(ui, add_contents);
+        let (response, inner) = MenuButton::new(atoms)
+            .config(MenuConfig::new().style(super::menu_style))
+            .ui(ui, add_contents);
         return InnerResponse::new(inner.map(|shown| shown.inner), response);
     }
     let row_id = ui.next_auto_id();
@@ -57,7 +59,7 @@ pub fn menu_button<'a, R>(
 
 #[cfg(test)]
 mod tests {
-    use egui::{CentralPanel, Context, Popup, PopupCloseBehavior, RawInput, Shape};
+    use egui::{CentralPanel, Context, PopupCloseBehavior, RawInput, Shape};
 
     use super::*;
 
@@ -70,7 +72,7 @@ mod tests {
             let output = ctx.run_ui(RawInput::default(), |ui| {
                 CentralPanel::default().show(ui, |ui| {
                     let anchor = ui.button("Menu");
-                    Popup::menu(&anchor)
+                    crate::widgets::menu_popup(&anchor)
                         .open(true)
                         .close_behavior(PopupCloseBehavior::IgnoreClicks)
                         .show(|ui| row(ui));

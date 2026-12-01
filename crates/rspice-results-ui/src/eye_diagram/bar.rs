@@ -356,7 +356,7 @@ fn display_menu(
         .show(ui);
     let width = display.rect.width();
     ui.data_mut(|data| data.insert_temp(display_width_id(ui), width));
-    egui::Popup::menu(&display)
+    rspice_ui_kit::widgets::menu_popup(&display)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             egui::Grid::new("rspice.eye.display")

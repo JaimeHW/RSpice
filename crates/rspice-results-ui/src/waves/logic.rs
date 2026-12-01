@@ -624,7 +624,7 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
     {
         ui.ctx().data_mut(|data| data.insert_temp(menu_row, row));
     }
-    response.context_menu(|ui| {
+    rspice_ui_kit::widgets::context_menu_popup(&response).show(|ui| {
         let Some((index, member)) = ui
             .ctx()
             .data(|data| data.get_temp::<(usize, Option<usize>)>(menu_row))

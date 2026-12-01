@@ -198,7 +198,7 @@ fn picker(ui: &mut Ui, state: &BarState, choices: &[Choice]) -> Option<Configura
         button.on_hover_text(&state.name)
     };
     let mut picked = None;
-    egui::Popup::menu(&button).show(|ui| {
+    crate::ui::widgets::menu_popup(&button).show(|ui| {
         ui.set_min_width(button.rect.width().max(200.0));
         for choice in choices {
             let mut item =
@@ -229,7 +229,7 @@ fn more(ui: &mut Ui, state: &BarState) -> Option<BarIntent> {
     );
     let write = (!state.write_allowed).then_some(READ_ONLY);
     let mut asked = None;
-    egui::Popup::menu(&more).show(|ui| {
+    crate::ui::widgets::menu_popup(&more).show(|ui| {
         ui.set_min_width(160.0);
         if menu_item(ui, "New\u{2026}", write) {
             asked = Some(BarIntent::Open(ConfigurationDialogRequest::New));

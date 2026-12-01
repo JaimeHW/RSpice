@@ -1683,7 +1683,7 @@ fn instance_row(
         notations.display_element(&node.path),
         counted(node.count, "quantity", "quantities")
     ));
-    response.context_menu(|ui| {
+    crate::ui::widgets::context_menu_popup(&response).show(|ui| {
         let plot = format!("Plot all {}", grouped_count(node.count));
         if ui.button(plot).clicked() {
             set_result_quantities_ticked(state, &instance_leaf_keys(runs, row), true);
