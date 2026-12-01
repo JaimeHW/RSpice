@@ -19,11 +19,13 @@ use rspice_core::netlist::wave_file::WAVE_BITS;
 use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::drafts::TranWaveFile;
 
-use super::{FormNames, stale_line, sub_header_words};
-use crate::ui::tokens::Tokens;
+use super::{FormNames, sub_header_words};
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TableState, fitted_standard_width,
+    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
+    TableState, fitted_standard_width,
 };
 use crate::workbench::surfaces::simulate::name_field::{NOTHING_MATCHES, NameList, matching};
 
@@ -315,13 +317,55 @@ pub(in crate::workbench::surfaces::simulate) fn wave_files(
         table(ui, &mut grid, files, &problems, names);
         row_menu(ui, &mut grid, files);
         if let Some(refused) = &grid.refused {
-            stale_line(ui, &refused.reason);
+            reason_line(ui, &refused.reason);
         }
         for (_, reason) in problems.iter().flatten() {
-            stale_line(ui, reason);
+            reason_line(ui, reason);
         }
     }
     ui.data_mut(|data| data.insert_temp(id, grid));
+}
+
+/// One row's reason under the table, behind the failure mark, the mark and
+/// the words where a marked cell of its first column has them, across the
+/// table's width, wrapped rather than cut.
+fn reason_line(ui: &mut Ui, reason: &str) {
+    let t = Tokens::get(ui.ctx());
+    let side = rspice_ui_kit::widgets::PROBLEM_MARK_SIDE;
+    let width = ui.available_width();
+    let left = rspice_ui_kit::widgets::PROBLEM_MARK_ADVANCE;
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let first_line = ui.fonts_mut(|fonts| fonts.row_height(&font));
+    let galley = ui.painter().layout(
+        reason.to_owned(),
+        font,
+        t.color.text_dim,
+        (width - left).max(1.0),
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(width, galley.size().y + 2.0 * tokens::SP_2),
+        egui::Sense::hover(),
+    );
+    let announced = Problem::Failure.announce(reason);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &announced)
+    });
+    rspice_ui_kit::widgets::paint_problem_mark(
+        ui.painter(),
+        egui::Rect::from_center_size(
+            egui::pos2(
+                rect.left() + side * 0.5,
+                rect.top() + tokens::SP_2 + first_line * 0.5,
+            ),
+            egui::vec2(side, side),
+        ),
+        Problem::Failure,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + left, rect.top() + tokens::SP_2),
+        galley,
+        t.color.text_dim,
+    );
 }
 
 /// What a press in the table asked for.
@@ -378,7 +422,7 @@ fn table(
     }
     let keys = (0..count as u64).map(RowKey::Number).collect::<Vec<_>>();
 
-    let widths = Col::ALL.map(|col| {
+    let mut widths = Col::ALL.map(|col| {
         let typed = grid
             .open
             .iter()
@@ -394,6 +438,9 @@ fn table(
                 .chain(typed.iter()),
         )
     });
+    // The first column's words stand off the table's edge by its inset, not
+    // by a cell's padding.
+    widths[0] += TABLE_EDGE_INSET - CELL_PAD;
     let columns = [
         Column::words(Col::File.head(), widths[0]),
         Column::number(Col::Bits.head(), widths[1]),
@@ -438,7 +485,6 @@ fn table(
         text: &mut open.text,
         focus: std::mem::take(&mut open.focus),
     });
-    let head = ui.cursor().top();
     let response = DataTable::new(TABLE_ID, &columns, count)
         .state(&mut grid.table)
         .keys(&keys)
@@ -447,12 +493,6 @@ fn table(
         .multi_select()
         .editing(editor)
         .show(ui, |index| cells.get(index).cloned().unwrap_or_default());
-    // The head is the band's grey: a rule stands between them.
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        head,
-        egui::Stroke::new(1.0, Tokens::get(ui.ctx()).color.border),
-    );
 
     let mut acts = Vec::new();
     match response.edited {
@@ -702,7 +742,10 @@ mod tests {
             split_signals("V(out), V(a, b), {V(out)/2}"),
             ["V(out)", "V(a, b)", "V(out)/2"]
         );
-        assert_eq!(with_last_signal("V(out), V(a", "V(a, b)"), "V(out), V(a, b)");
+        assert_eq!(
+            with_last_signal("V(out), V(a", "V(a, b)"),
+            "V(out), V(a, b)"
+        );
         assert_eq!(with_last_signal("V(o", "V(out)"), "V(out)");
     }
 }
