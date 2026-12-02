@@ -101,11 +101,41 @@ pub(super) fn nice_step(raw: f64) -> f64 {
     nice * magnitude
 }
 
+/// The 1-2-2.5-5 step nearest `raw` by ratio, below it or above.
+fn nearest_step(raw: f64) -> f64 {
+    let up = nice_step(raw);
+    if !(raw.is_finite() && raw > 0.0) {
+        return up;
+    }
+    let magnitude = 10f64.powf(raw.log10().floor());
+    let down = [5.0, 2.5, 2.0, 1.0]
+        .iter()
+        .map(|nice| nice * magnitude)
+        .find(|down| *down <= raw)
+        .unwrap_or(up);
+    if (raw / down).ln() < (up / raw).ln() {
+        down
+    } else {
+        up
+    }
+}
+
 /// Bin `samples`, each a value and whether its trial passed, with `limits`
-/// drawn over them.
+/// drawn over them: about 1.5·√n bins across the samples' own spread, so
+/// forty samples get nine or ten bars and ten thousand get the cap.
 ///
 /// Returns `None` when there is no finite sample to bin.
 pub(super) fn histogram_model(samples: &[(f64, bool)], limits: &[Bound]) -> Option<HistogramModel> {
+    histogram_model_binned(samples, limits, 1.5)
+}
+
+/// [`histogram_model`] with about `per_root`·√n bins across the samples'
+/// spread: a small picture takes finer bars than a plot.
+pub(super) fn histogram_model_binned(
+    samples: &[(f64, bool)],
+    limits: &[Bound],
+    per_root: f64,
+) -> Option<HistogramModel> {
     let judged = samples
         .iter()
         .copied()
@@ -146,11 +176,10 @@ pub(super) fn histogram_model(samples: &[(f64, bool)], limits: &[Bound]) -> Opti
         axis_high += half;
     }
 
-    // Bin width: about 1.5·√n bins across the samples' own spread, so forty
-    // samples get nine or ten bars and ten thousand get the cap.
-    let target_bins = (count.sqrt() * 1.5).clamp(8.0, 48.0);
+    // Bin width: the round step nearest the spread over the bins wanted.
+    let target_bins = (count.sqrt() * per_root).clamp(8.0, 96.0);
     let spread = (high - low).max((axis_high - axis_low) * 0.25);
-    let width = nice_step(spread / target_bins);
+    let width = nearest_step(spread / target_bins);
     // A limit sits on a bin edge; without one, zero does.
     let anchor = limits.first().map_or(0.0, |limit| limit.value);
     let first = anchor - ((anchor - axis_low) / width).ceil() * width;

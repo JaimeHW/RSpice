@@ -23,9 +23,9 @@ const RULE_W: f32 = 1.5;
 const DOT_RADIUS: f32 = 2.5;
 /// The legend row under a plot, and its swatches.
 const LEGEND_H: f32 = 22.0;
-const SWATCH_W: f32 = 12.0;
-const SWATCH_GAP: f32 = 5.0;
-const ENTRY_GAP: f32 = 16.0;
+const SWATCH_W: f32 = 10.0;
+const SWATCH_GAP: f32 = 4.0;
+const ENTRY_GAP: f32 = 12.0;
 
 /// The value axis both pictures share: the bins' span, on decades for a log
 /// distribution.

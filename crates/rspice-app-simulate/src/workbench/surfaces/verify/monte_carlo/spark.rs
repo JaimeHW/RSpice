@@ -8,7 +8,9 @@
 
 use egui::{Color32, Painter, Rect, Stroke, pos2};
 
-use super::super::histogram::{Bound, HistogramModel, Side, histogram_model};
+use super::super::histogram::{
+    Bound, HistogramModel, Side, histogram_model, histogram_model_binned,
+};
 use crate::ui::tokens::Tokens;
 
 /// One specification's trials, binned on the axis they are drawn on.
@@ -16,6 +18,9 @@ use crate::ui::tokens::Tokens;
 pub(in super::super) struct Distribution {
     /// The bins, in the axis's space: the logarithm for a log axis.
     pub(in super::super) bins: HistogramModel,
+    /// The same trials in bins half as wide, for the small picture a row
+    /// carries: forty trials there read as a shape, not a few blocks.
+    pub(in super::super) fine: HistogramModel,
     /// The axis is the base-ten logarithm of the values.
     pub(in super::super) log: bool,
 }
@@ -37,19 +42,23 @@ impl Distribution {
 
     /// The normal fit's height over `at`, in trials per bin.
     pub(in super::super) fn fit(&self, at: f64) -> f64 {
-        let bins = &self.bins;
-        let total = bins.counts.iter().sum::<usize>() as f64;
-        let width = bins
-            .edges
-            .get(1)
-            .zip(bins.edges.first())
-            .map_or(0.0, |(b, a)| b - a);
-        if bins.std_dev <= 0.0 || width <= 0.0 {
-            return 0.0;
-        }
-        let z = (at - bins.mean) / bins.std_dev;
-        total * width * (-0.5 * z * z).exp() / (bins.std_dev * (2.0 * std::f64::consts::PI).sqrt())
+        fit_over(&self.bins, at)
     }
+}
+
+/// The normal fit of `bins`'s trials over `at`, in trials per bin.
+fn fit_over(bins: &HistogramModel, at: f64) -> f64 {
+    let total = bins.counts.iter().sum::<usize>() as f64;
+    let width = bins
+        .edges
+        .get(1)
+        .zip(bins.edges.first())
+        .map_or(0.0, |(b, a)| b - a);
+    if bins.std_dev <= 0.0 || width <= 0.0 {
+        return 0.0;
+    }
+    let z = (at - bins.mean) / bins.std_dev;
+    total * width * (-0.5 * z * z).exp() / (bins.std_dev * (2.0 * std::f64::consts::PI).sqrt())
 }
 
 /// Bin `samples`, each a value and whether its trial passed, against
@@ -81,6 +90,7 @@ pub(in super::super) fn distribution(
         .collect::<Vec<_>>();
     Some(Distribution {
         bins: histogram_model(&samples, &limits)?,
+        fine: histogram_model_binned(&samples, &limits, 3.0)?,
         log,
     })
 }
@@ -143,7 +153,7 @@ pub(in super::super) fn paint_spark(
     model: &Distribution,
     inks: Inks,
 ) {
-    let bins = &model.bins;
+    let bins = &model.fine;
     let (low, high) = bins.axis;
     if high.partial_cmp(&low) != Some(std::cmp::Ordering::Greater)
         || room.width() < 4.0
@@ -157,7 +167,7 @@ pub(in super::super) fn paint_spark(
         (0..=24)
             .map(|step| {
                 let at = low + (high - low) * f64::from(step) / 24.0;
-                model.fit(at)
+                fit_over(bins, at)
             })
             .fold(0.0, f64::max),
     ) * 1.08;
@@ -196,7 +206,7 @@ pub(in super::super) fn paint_spark(
         let curve = (0..=steps)
             .map(|step| {
                 let at = low + (high - low) * step as f64 / steps as f64;
-                pos2(x(at), y(model.fit(at)).max(room.top()))
+                pos2(x(at), y(fit_over(bins, at)).max(room.top()))
             })
             .collect::<Vec<_>>();
         painter.add(egui::Shape::line(curve, Stroke::new(1.0, inks.fit)));
