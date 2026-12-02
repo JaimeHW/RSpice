@@ -202,6 +202,29 @@ impl SimulationRun {
         self.data.prepared_receipt()
     }
 
+    /// How many of this run's tasks failed, and of how many: one answer for
+    /// the run chip and the status bar alike, so the two cannot disagree.
+    ///
+    /// The tasks are those its receipt prepared, or the analyses it kept
+    /// where it kept more. A task that kept no result, or kept a failed one,
+    /// failed, and a run that did not succeed failed at least one. A failure
+    /// is one count however many lines the run's log gives it.
+    #[must_use]
+    pub fn failed_tasks(&self) -> (usize, usize) {
+        let tasks = self
+            .prepared_receipt()
+            .map_or(0, |receipt| receipt.tasks().len())
+            .max(self.analyses.len())
+            .max(1);
+        let solved = self
+            .analyses
+            .iter()
+            .filter(|analysis| analysis.error_message.is_none())
+            .count();
+        let failed = tasks.saturating_sub(solved).max(usize::from(!self.success));
+        (failed, tasks)
+    }
+
     #[must_use]
     pub fn execution_identity(&self) -> Option<SimulationExecutionIdentity> {
         self.data.execution_identity()

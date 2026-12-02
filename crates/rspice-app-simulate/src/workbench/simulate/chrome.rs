@@ -264,11 +264,7 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
     else {
         return ChipState::Idle;
     };
-    let tasks = run
-        .prepared_receipt()
-        .map_or(0, |receipt| receipt.tasks().len())
-        .max(run.analyses.len())
-        .max(1);
+    let (failed, tasks) = run.failed_tasks();
     if run.success {
         return ChipState::Finished {
             run: run.id,
@@ -278,15 +274,10 @@ fn chip_state<'a>(cx: &'a Cx<'_, SimulateFeature>) -> ChipState<'a> {
             known_after: known_after(model, run),
         };
     }
-    let solved = run
-        .analyses
-        .iter()
-        .filter(|analysis| analysis.error_message.is_none())
-        .count();
     ChipState::Failed {
         run: run.id,
         name: run.own_name(),
-        failed: tasks.saturating_sub(solved).max(1),
+        failed,
         tasks,
         why: run
             .log

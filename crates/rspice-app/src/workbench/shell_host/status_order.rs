@@ -501,7 +501,13 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
         count => Some(format!("{count} {many}")),
     };
     let warnings = count(LogSeverity::Warning, "warning", "warnings");
-    let errors = count(LogSeverity::Error, "error", "errors");
+    // A run that failed says how many of its tasks failed, in the run chip's
+    // words and by its count: one failure is one count, not one for each line
+    // the run's log gives it, its own closing line among them.
+    let failed = || {
+        let (failed, tasks) = run.failed_tasks();
+        (failed > 0 && tasks > 1).then(|| format!("{failed} of {tasks} tasks failed"))
+    };
     let (verdict, raised, mark) = match run.lifecycle {
         // A transient its results storage stopped kept what it wrote; the
         // run says where it stopped and why, before any count.
@@ -538,7 +544,7 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
             };
             (
                 Cow::Owned(verdict),
-                errors,
+                failed(),
                 StatusMark::Problem(Problem::Failure),
             )
         }
@@ -553,12 +559,12 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
         ),
         Lifecycle::Failed if run.analyses.iter().any(|analysis| analysis.success) => (
             Cow::Borrowed("completed with errors"),
-            errors,
+            failed(),
             StatusMark::Problem(Problem::Failure),
         ),
         Lifecycle::Failed => (
             Cow::Borrowed("failed"),
-            errors,
+            failed(),
             StatusMark::Problem(Problem::Failure),
         ),
         Lifecycle::Interrupted => (
@@ -570,8 +576,11 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
         _ => return None,
     };
     // A run of several tasks says how many it held, by the name the run chip
-    // gives them; one task goes without saying.
-    let tasks = (run.analyses.len() > 1).then(|| format!("{} tasks", run.analyses.len()));
+    // gives them, unless it said so in how many of them failed; one task goes
+    // without saying.
+    let counted = raised.is_some() && mark == StatusMark::Problem(Problem::Failure);
+    let tasks =
+        (run.analyses.len() > 1 && !counted).then(|| format!("{} tasks", run.analyses.len()));
     let text = std::iter::once(format!("Run {} {verdict}", run.id))
         .chain(tasks)
         .chain(raised)
@@ -996,9 +1005,59 @@ mod tests {
         );
     }
 
+    /// A run with one failed task says so once, in the run chip's words,
+    /// though its log has two error lines: the failure and the run's own
+    /// closing line.
+    #[test]
+    fn one_failed_task_is_one_count_in_the_run_segment() {
+        use rspice_app_state::diagnostics::{LogSeverity, LogSource};
+        use rspice_app_state::state::{
+            AnalysisResult, AnalysisType, SimulationRun, SimulationRunLifecycle,
+        };
+        use rspice_vocabulary::run_log::RunLogLine;
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(AnalysisResult::new(1, AnalysisType::Transient, "TRAN"));
+        run.add_analysis(AnalysisResult::new(2, AnalysisType::Ac, "AC"));
+        run.add_analysis(AnalysisResult::failed(
+            3,
+            AnalysisType::AcMismatch,
+            "AC mismatch",
+            "The design declares no statistics.".to_owned(),
+        ));
+        for message in [
+            "AC mismatch failed: Invalid configuration: AC mismatch analysis error: no statistics",
+            "Run 1 completed with errors in 0.311 s: 1 error, 0 warnings",
+        ] {
+            run.log.push(RunLogLine {
+                unix_ms: 0,
+                severity: LogSeverity::Error,
+                source: LogSource::Run,
+                message: message.to_owned(),
+            });
+        }
+        run.success = false;
+        run.lifecycle = SimulationRunLifecycle::Failed;
+        run.elapsed_time = 0.311;
+        let (run_id, elapsed) = (run.run_id, run.elapsed_time);
+        assert_eq!(run.failed_tasks(), (1, 3), "the run chip's count");
+        app.state.model.simulation.retained.runs = vec![run].into();
+        app.state.runs.run_watch.last_ended = Some(run_id);
+
+        let outcome = run_outcome(&app, &EngineAvailability::Ready).expect("the run ended");
+
+        let elapsed = rspice_app_state::quantity::format_elapsed(elapsed);
+        assert_eq!(
+            outcome.text,
+            format!("Run 1 completed with errors \u{b7} 1 of 3 tasks failed \u{b7} {elapsed}")
+        );
+        assert_eq!(outcome.mark, StatusMark::Problem(Problem::Failure));
+    }
+
     /// A transient its results storage stopped kept what it wrote, so its
     /// run completed; the run segment says where it stopped and why, in
-    /// plain text with the failure mark, before the run's count of errors.
+    /// plain text with the failure mark, before how many tasks failed.
     #[test]
     fn the_run_segment_says_a_full_results_storage_stopped_the_run() {
         use rspice_app_state::state::{
