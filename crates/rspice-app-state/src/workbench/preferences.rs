@@ -798,14 +798,10 @@ pub enum TogglePreference {
     WaveMinorGrid,
     KeepSaveBackup,
     EditorWordWrap,
-    /// Whether a project that sets no cap of its own holds each run's disk
-    /// to "Disk per run": off, a run takes what its drive has above the
-    /// reserve.
-    DiskPerRunCap,
 }
 
 impl TogglePreference {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::ReducedMotion,
         Self::CanvasKeyboardNavigation,
         Self::HierarchicalEditInPlace,
@@ -820,7 +816,6 @@ impl TogglePreference {
         Self::WaveMinorGrid,
         Self::KeepSaveBackup,
         Self::EditorWordWrap,
-        Self::DiskPerRunCap,
     ];
 
     pub const fn stable_id(self) -> &'static str {
@@ -839,7 +834,6 @@ impl TogglePreference {
             Self::WaveMinorGrid => "wave-minor-grid",
             Self::KeepSaveBackup => "keep-save-backup",
             Self::EditorWordWrap => "editor-word-wrap",
-            Self::DiskPerRunCap => "disk-per-run-cap",
         }
     }
 
@@ -847,9 +841,8 @@ impl TogglePreference {
     /// ask for: an animation budget, a diagnostics upload, and a design-check
     /// pass on every save. An inverted wheel is off because it is the
     /// exception, not the convention, the minor grid because a waveform
-    /// view has always started without it, word wrap because a deck's
-    /// columns read best unbroken, and a cap on a run's disk because the
-    /// drive's reserve is what protects the disk: a cap is a choice.
+    /// view has always started without it, and word wrap because a deck's
+    /// columns read best unbroken.
     const fn default_value(self) -> bool {
         !matches!(
             self,
@@ -859,7 +852,6 @@ impl TogglePreference {
                 | Self::InvertWheelZoom
                 | Self::WaveMinorGrid
                 | Self::EditorWordWrap
-                | Self::DiskPerRunCap
         )
     }
 }
@@ -878,7 +870,7 @@ pub enum ScalarPreference {
     /// inside, oldest dropped first.
     CheckpointBudgetMib,
     /// The cap, in MiB, on the disk one run's saved outputs may take in a
-    /// project that sets no figure of its own, while "Disk per run" is on.
+    /// project that sets no cap of its own; 0, the default, is no cap.
     DiskPerRunMib,
     /// The free space, in MiB, a run leaves on the drive its results go
     /// to: a run that reaches it pauses until there is room again.
@@ -926,7 +918,9 @@ impl ScalarPreference {
             // The conventional depth of an EDA File menu.
             Self::RecentFilesListed => 8,
             Self::CheckpointBudgetMib => 512,
-            Self::DiskPerRunMib => (RunRetention::FIRST_CAP_BYTES >> 20) as u32,
+            // No cap: the drive's reserve is what protects the disk, and a
+            // cap is a choice.
+            Self::DiskPerRunMib => 0,
             Self::DiskReserveMib => (RunRetention::DEFAULT_RESERVE_BYTES >> 20) as u32,
         }
     }
@@ -943,7 +937,7 @@ impl ScalarPreference {
             // From one MiB to what a u32 count of MiB can say: the budget
             // governs only automatic checkpoints, so no figure loses work.
             Self::CheckpointBudgetMib => (1, u32::MAX),
-            Self::DiskPerRunMib => (1, u32::MAX),
+            Self::DiskPerRunMib => (0, u32::MAX),
             // No reserve at all is a choice: a run then pauses only when the
             // drive cannot take its next write.
             Self::DiskReserveMib => (0, u32::MAX),
@@ -1556,18 +1550,14 @@ impl UserPreferences {
         self.scalar(ScalarPreference::RunsKept) as usize
     }
 
-    /// Whether a project that sets no cap of its own holds a run's disk to
-    /// [`Self::disk_per_run_bytes`].
-    #[must_use]
-    pub fn disk_per_run_capped(&self) -> bool {
-        self.toggle(TogglePreference::DiskPerRunCap)
-    }
-
     /// The cap on the disk one run's saved outputs may take in a project that
-    /// sets no figure of its own, kept while the cap is off.
+    /// sets no cap of its own; `None`, no cap.
     #[must_use]
-    pub fn disk_per_run_bytes(&self) -> u64 {
-        u64::from(self.scalar(ScalarPreference::DiskPerRunMib)) * MIB
+    pub fn disk_per_run_cap(&self) -> Option<u64> {
+        match self.scalar(ScalarPreference::DiskPerRunMib) {
+            0 => None,
+            mib => Some(u64::from(mib) * MIB),
+        }
     }
 
     /// The free space a run leaves on the drive its results go to.

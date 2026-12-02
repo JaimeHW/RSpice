@@ -6,7 +6,7 @@ use super::{browser_rows, strip_tabs};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use crate::workbench::commands::vocabulary::ShellCommand;
-use egui::accesskit::{Action, ActionData, ActionRequest, Node, NodeId, Role, TreeId};
+use egui::accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId};
 use rspice_app_results::workbench::chrome::document_bar::results::{show_run, shown_document};
 use rspice_app_results::workbench::documents::result_document::{
     AnalysisPresentationKey, ResultViewer, working_view,
@@ -284,18 +284,6 @@ impl Desk {
             .accesskit_update
             .expect("accessibility tree")
             .nodes
-    }
-
-    /// Give the numeric field `node` `value`, as a screen reader's set
-    /// value does, and draw the frames it takes.
-    fn set_value(&mut self, node: NodeId, value: f64) {
-        self.frame(vec![egui::Event::AccessKitActionRequest(ActionRequest {
-            action: Action::SetValue,
-            target_tree: TreeId::ROOT,
-            target_node: node,
-            data: Some(ActionData::NumericValue(value)),
-        })]);
-        self.settle();
     }
 
     /// Click `node`, as AccessKit's default action does, and draw the
@@ -1127,79 +1115,4 @@ fn a_runs_pin_on_its_row_pins_and_releases_it() {
     assert_eq!(toggled, Some(Toggled::True));
     desk.click(button);
     assert!(!pinned(&desk), "pressed again, the pin lets the run go");
-}
-
-/// The run list's bar says what the project keeps of its runs, Preferences'
-/// figures until it is changed there; the runs kept and the cap on a run's
-/// disk set on it are the project's, and the next run is prepared under
-/// them. A run's disk has no cap until a switch sets one.
-#[test]
-fn the_run_list_bar_sets_what_the_project_keeps_and_a_run_is_prepared_under_it() {
-    use rspice_app_state::state::SimulationRunIntent;
-    use rspice_app_state::workbench::preferences::ScalarPreference;
-    let mut state = session_with_a_run();
-    for (key, value) in [
-        (ScalarPreference::RunsKept, 9),
-        (ScalarPreference::DiskPerRunMib, 64),
-    ] {
-        state
-            .model
-            .preferences
-            .set_scalar(key, value)
-            .expect("inside the preference domain");
-    }
-    let mut desk = Desk::new(state);
-    let nodes = desk.nodes();
-    let (tab, _) = nodes
-        .iter()
-        .find(|(_, node)| {
-            node.label()
-                .is_some_and(|label| label.starts_with("Datasets,"))
-        })
-        .expect("the Datasets tab");
-    desk.click(*tab);
-    let prepared = |desk: &Desk| {
-        let policy = SimulationController::build_prepared_snapshot(
-            &desk.app.state,
-            SimulationRunIntent::SimulateRunSet,
-        )
-        .expect("the plan prepares")
-        .save_policy();
-        (
-            policy.retained_dataset_limit(),
-            policy.maximum_storage_bytes(),
-        )
-    };
-    assert_eq!(
-        prepared(&desk),
-        (Some(9), None),
-        "Preferences' figures, until the project sets its own, and no cap"
-    );
-    let field = |desk: &mut Desk, label: &str| {
-        desk.nodes()
-            .into_iter()
-            .find(|(_, node)| node.role() == Role::SpinButton && node.label() == Some(label))
-            .unwrap_or_else(|| panic!("the run list's bar has {label}"))
-            .0
-    };
-    let runs = field(&mut desk, "Runs kept");
-    desk.set_value(runs, 7.0);
-    let (switch, _) = desk
-        .nodes()
-        .into_iter()
-        .find(|(_, node)| node.label() == Some("Cap the disk per run"))
-        .expect("the run list's bar has the cap's switch");
-    desk.click(switch);
-    assert_eq!(
-        prepared(&desk),
-        (Some(7), Some(64 << 20)),
-        "the switch caps a run at Preferences' size"
-    );
-    let disk = field(&mut desk, "Disk per run");
-    desk.set_value(disk, 512.0);
-    let retained = &desk.app.state.model.simulation.retained;
-    assert_eq!(retained.retained_dataset_limit, Some(7));
-    assert_eq!(retained.disk_cap, Some(true));
-    assert_eq!(retained.disk_per_run_bytes, Some(512 << 20));
-    assert_eq!(prepared(&desk), (Some(7), Some(512 << 20)));
 }

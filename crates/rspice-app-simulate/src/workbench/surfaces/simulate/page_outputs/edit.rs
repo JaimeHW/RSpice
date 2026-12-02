@@ -61,7 +61,12 @@ pub enum SaveChoice {
     /// Each of these blocks kept at every level, skipped, or left to Keep
     /// and Depth (`None`).
     Blocks(Vec<SaveBlockTarget>, Option<SaveBlockKeep>),
-    /// Every choice back to its default; the block rules stay.
+    /// The runs a plan of this project keeps; `None` follows Preferences.
+    RunsKept(Option<usize>),
+    /// This project's cap on one run's disk; `None` follows Preferences.
+    DiskPerRun(Option<u64>),
+    /// Every choice back to its default, and the project's storage back to
+    /// following Preferences; the block rules stay.
     RestoreDefaults,
 }
 
@@ -134,6 +139,16 @@ fn apply_block_rules(
 pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
     let mut policy = cx.model.sim_setup.save_policy;
     let detail = match choice {
+        SaveChoice::RunsKept(runs) => {
+            let bytes = cx.model.simulation.retained.disk_per_run_bytes;
+            set_storage(cx, runs, bytes);
+            return;
+        }
+        SaveChoice::DiskPerRun(bytes) => {
+            let runs = cx.model.simulation.retained.retained_dataset_limit;
+            set_storage(cx, runs, bytes);
+            return;
+        }
         SaveChoice::Blocks(targets, keep) => {
             apply_block_rules(cx, &targets, keep);
             return;
@@ -177,6 +192,7 @@ pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
             "A transient keeps its points at a new interval.".to_owned()
         }
         SaveChoice::RestoreDefaults => {
+            set_storage(cx, None, None);
             policy = SimulationSavePolicy::default();
             "A run saves what it saves by default.".to_owned()
         }
@@ -282,6 +298,20 @@ pub fn apply_save_choice(cx: &mut Cx<'_, SimulateFeature>, choice: SaveChoice) {
             record_plan_refusal(cx, error.to_string());
         }
     }
+}
+
+/// The project's own storage figures: the runs a plan keeps and the cap on
+/// one run's disk, each `None` to follow Preferences. They are kept with the
+/// project's results rather than in the plan, so they take no step of Undo;
+/// the check is stale once they change, as the disk warning reads the cap.
+fn set_storage(cx: &mut Cx<'_, SimulateFeature>, runs: Option<usize>, bytes: Option<u64>) {
+    let retained = &mut cx.model.simulation.retained;
+    if (retained.retained_dataset_limit, retained.disk_per_run_bytes) == (runs, bytes) {
+        return;
+    }
+    retained.retained_dataset_limit = runs;
+    retained.disk_per_run_bytes = bytes;
+    cx.runs.preflight.invalidate();
 }
 
 /// Open `col` of `row` for entry, seeded with what it holds: the refused

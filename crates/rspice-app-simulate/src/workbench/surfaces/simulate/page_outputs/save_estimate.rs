@@ -192,7 +192,7 @@ pub enum CapPlace {
     /// Preferences, on the Simulation page, for every project that sets no
     /// cap of its own.
     Preferences,
-    /// The project, in the Results run list's storage.
+    /// The project, in the Save panel's Storage section.
     Project,
     /// The browser, which holds every run to what a page can address.
     Browser,
@@ -205,7 +205,7 @@ impl CapPlace {
         match self {
             Self::Preferences => "The cap is set in Preferences, on the Simulation page.",
             Self::Project => {
-                "This project sets its own cap in the storage under the Results run list."
+                "This project sets its own cap in the Save panel\u{2019}s Storage section."
             }
             Self::Browser => "A browser keeps at most 4 GiB of one run.",
         }
@@ -223,7 +223,7 @@ pub fn room(
     if let Some(bytes) = retention.cap(cfg!(target_arch = "wasm32")) {
         let place = if retention.disk_per_run_bytes.is_none() {
             CapPlace::Browser
-        } else if model.simulation.retained.disk_cap.is_some() {
+        } else if model.simulation.retained.disk_per_run_bytes.is_some() {
             CapPlace::Project
         } else {
             CapPlace::Preferences

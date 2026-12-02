@@ -2,9 +2,10 @@
 //!
 //! A size strip says what a run of the test keeps and where that stands
 //! against the per-run limit; below it, what the engine keeps (Signals),
-//! which blocks it keeps whole or skips (Blocks) and what it keeps of the
-//! waveforms (Waveforms); a footer restores the defaults. Each change
-//! applies as it is made, one step of Undo, and the panel stays open.
+//! which blocks it keeps whole or skips (Blocks), what it keeps of the
+//! waveforms (Waveforms) and what the project keeps of its runs (Storage);
+//! a footer restores the defaults. Each change applies as it is made, one
+//! step of Undo for the plan's choices, and the panel stays open.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -93,6 +94,7 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
                 blocks(ui, &policy, &rules, estimate, &mut choice);
             }
             waveforms(ui, &policy, &mut choice);
+            storage(ui, cx.model, &mut choice);
             choice
         },
         |ui| {
@@ -567,6 +569,19 @@ fn count_field(ui: &mut Ui, levels: Option<u32>) -> Option<SaveChoice> {
 /// A short field showing `shown`; returns what the reader typed once they
 /// leave it with something else, or press Enter on it.
 fn typed_field(ui: &mut Ui, salt: &str, name: &str, shown: &str, width: f32) -> Option<String> {
+    edited_field(ui, salt, name, shown, None, width).filter(|typed| !typed.is_empty())
+}
+
+/// [`typed_field`] for a figure that may be left empty to follow another:
+/// `hint` stands in it, faint, while it is, and emptying it returns `""`.
+fn edited_field(
+    ui: &mut Ui,
+    salt: &str,
+    name: &str,
+    shown: &str,
+    hint: Option<&str>,
+    width: f32,
+) -> Option<String> {
     let id = egui::Id::new((TABLE_ID, salt));
     let draft = id.with("typed");
     let mut text = if ui.memory(|memory| memory.has_focus(id)) {
@@ -580,6 +595,7 @@ fn typed_field(ui: &mut Ui, salt: &str, name: &str, shown: &str, width: f32) -> 
         vec2(width, crate::ui::widgets::control_height(ui)),
         egui::TextEdit::singleline(&mut text)
             .id(id)
+            .hint_text(hint.unwrap_or_default())
             .font(theme::field_mono())
             .vertical_align(egui::Align::Center)
             .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
@@ -622,7 +638,7 @@ fn typed_field(ui: &mut Ui, salt: &str, name: &str, shown: &str, width: f32) -> 
         )
     });
     let typed = text.trim();
-    (!escaped && !typed.is_empty() && (typed != shown || entered)).then(|| typed.to_owned())
+    (!escaped && (typed != shown || entered)).then(|| typed.to_owned())
 }
 
 /// One row of the Blocks table: a block, a fold of an instance array, a
@@ -1420,6 +1436,114 @@ fn waveforms(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<Sav
             "When a run fails or is stopped, its waveforms so far are kept",
         );
     });
+}
+
+/// The width of the Storage section's two fields: a cap such as
+/// "1.639 GiB" and a count of runs, one under the other.
+const STORAGE_FIELD_WIDTH: f32 = 88.0;
+
+/// The Storage section: what this project keeps of its runs. Each field
+/// left empty follows Preferences, whose figure stands in it, faint.
+fn storage(
+    ui: &mut Ui,
+    model: &crate::workbench::app_state::Model,
+    choice: &mut Option<SaveChoice>,
+) {
+    band(ui, "Storage", None);
+    let retained = &model.simulation.retained;
+    let preferences = &model.preferences;
+    row(ui, "Runs kept", None, |ui| {
+        let shown = retained
+            .retained_dataset_limit
+            .map(|runs| runs.to_string())
+            .unwrap_or_default();
+        let inherited = preferences.runs_kept().to_string();
+        let typed = edited_field(
+            ui,
+            "save.runs-kept",
+            "Runs kept",
+            &shown,
+            Some(&inherited),
+            STORAGE_FIELD_WIDTH,
+        );
+        if let Some(typed) = typed {
+            *choice = Some(runs_kept_choice(&typed));
+        }
+        described(
+            ui,
+            "Runs a plan keeps before it drops the oldest. Left empty, it follows Preferences.",
+        );
+    });
+    row(ui, "Disk per run", None, |ui| {
+        let shown = retained
+            .disk_per_run_bytes
+            .map(format_bytes)
+            .unwrap_or_default();
+        let inherited = preferences
+            .disk_per_run_cap()
+            .map_or_else(|| "No cap".to_owned(), format_bytes);
+        let typed = edited_field(
+            ui,
+            "save.disk-per-run",
+            "Disk per run",
+            &shown,
+            Some(&inherited),
+            STORAGE_FIELD_WIDTH,
+        );
+        if let Some(typed) = typed {
+            *choice = Some(disk_per_run_choice(&typed));
+        }
+        described(
+            ui,
+            "The most one run\u{2019}s saved outputs may take. Left empty, it follows \
+             Preferences: no cap, or the cap set there.",
+        );
+    });
+}
+
+/// What typing `typed` in Runs kept asks for: the project's own count, or,
+/// emptied, Preferences'.
+pub(super) fn runs_kept_choice(typed: &str) -> SaveChoice {
+    use rspice_simulation_contract::output_policy::RunRetention;
+    if typed.is_empty() {
+        return SaveChoice::RunsKept(None);
+    }
+    match typed.replace([',', '_'], "").parse::<usize>() {
+        Ok(runs) if (1..=RunRetention::MOST_RUNS_KEPT).contains(&runs) => {
+            SaveChoice::RunsKept(Some(runs))
+        }
+        _ => SaveChoice::UnreadableNumber(
+            "Type the runs kept as a count from 1 to 10,000, such as 20.",
+        ),
+    }
+}
+
+/// What typing `typed` in Disk per run asks for: the project's own cap, a
+/// bare number in GiB as Preferences reads one, or, emptied, Preferences'.
+pub(super) fn disk_per_run_choice(typed: &str) -> SaveChoice {
+    const MIB: f64 = 1024.0 * 1024.0;
+    if typed.is_empty() {
+        return SaveChoice::DiskPerRun(None);
+    }
+    match rspice_app_state::workbench::preferences::parse_mib(typed) {
+        Some(mib) if mib.round() >= 1.0 => SaveChoice::DiskPerRun(Some((mib.round() * MIB) as u64)),
+        _ => SaveChoice::UnreadableNumber(
+            "Type the most one run may write, such as 10 GiB or 500 MiB.",
+        ),
+    }
+}
+
+/// What a Storage field says beside it, faint: that left empty it follows
+/// Preferences. `whole`, the whole sentence, is its hover, as a row holds
+/// one line.
+fn described(ui: &mut Ui, whole: &str) {
+    let c = Tokens::get(ui.ctx()).color;
+    ui.label(
+        egui::RichText::new("Left empty, it follows Preferences")
+            .color(c.text_faint)
+            .font(body_font()),
+    )
+    .on_hover_text(whole);
 }
 
 /// `value` with no trailing zeros: `0.1`, `2`.

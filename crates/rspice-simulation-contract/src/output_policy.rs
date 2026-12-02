@@ -266,8 +266,8 @@ impl SimulationSavePolicy {
 
 /// What a project keeps of its runs: how many each plan keeps, and the disk
 /// one run's saved outputs may take when a cap is set. Preferences give the
-/// default and the Results run list sets the project's own, and every run is
-/// prepared under it. A study document states its own or takes the default.
+/// default and the Save panel's Storage section sets the project's own, and
+/// every run is prepared under it. A study document states its own or takes the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRetention {
@@ -292,9 +292,6 @@ impl RunRetention {
         runs_kept: 20,
         disk_per_run_bytes: None,
     };
-
-    /// The cap a cap starts at when it is first turned on: 10 GiB.
-    pub const FIRST_CAP_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 
     /// The most one run in a browser keeps, cap or none: a browser page
     /// addresses 4 GiB, and cannot say what its storage has free.

@@ -1,16 +1,14 @@
-//! The run list's foot bar: what the project keeps of its runs, and what
-//! they take on disk and in memory, under the rows they are.
+//! The run list's foot bar: what the project's runs take on disk and in
+//! memory, under the rows they are. What the project keeps of its runs is
+//! set in Simulate's Save panel.
 
 use egui::Ui;
 use rspice_app_state::time_compat::Instant;
-use rspice_app_state::workbench::preferences::{mib_text, parse_mib};
-use rspice_simulation_contract::output_policy::RunRetention;
 use rspice_simulation_contract::run_set::format_bytes;
 
 use crate::ui::tokens::Tokens;
-use crate::ui::widgets::{SWITCH_WIDTH, paint_switch};
 use crate::workbench::app_state::Model;
-use crate::workbench::design_system::{Fact, fact_label_width, fact_row_control_on, fact_rows_on};
+use crate::workbench::design_system::{Fact, fact_label_width, fact_rows_on};
 
 /// How long a stated figure stands before it is counted again: counting
 /// reads every stored series of every run and asks the disk for each
@@ -19,9 +17,6 @@ const RECOUNT_AFTER_SECONDS: f32 = 1.0;
 
 /// How far the bar's rows stand below its rule and above the dock's foot.
 const BAR_MARGIN_Y: i8 = 4;
-
-const RUNS_KEPT: &str = "Runs kept";
-const DISK_PER_RUN: &str = "Disk per run";
 
 /// One figure the bar states: its row's label, the value the row shows,
 /// and the whole of it, which the row's hover and a screen reader say.
@@ -120,89 +115,8 @@ pub(super) fn storage_facts(model: &Model) -> [Stated; 2] {
     }
 }
 
-const MIB: u64 = 1024 * 1024;
-
-/// The two figures' fields, one width, as Preferences' numeric fields are.
-const FIGURE_W: f32 = 88.0;
-
-/// The project's retention, as the bar's first two rows: the runs it keeps,
-/// and whether a run's disk is capped and at what. They read what
-/// Preferences set until they are changed here; from then on the figures are
-/// the project's, saved with its results.
-fn retention_rows(ui: &mut Ui, model: &mut Model, label_width: f32) {
-    let retention = model.run_retention();
-    let mut runs = retention.runs_kept;
-    let capped = retention.disk_per_run_bytes.is_some();
-    let cap = model
-        .simulation
-        .retained
-        .disk_per_run_bytes
-        .unwrap_or_else(|| model.preferences.disk_per_run_bytes());
-    let mut mib = (cap / MIB).max(1);
-    let changed = fact_row_control_on(ui, RUNS_KEPT, label_width, |ui| {
-        let response = ui.add_sized(
-            [FIGURE_W, ui.spacing().interact_size.y],
-            egui::DragValue::new(&mut runs)
-                .range(1..=RunRetention::MOST_RUNS_KEPT)
-                .speed(0.25),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, RUNS_KEPT)
-        });
-        response.changed()
-    });
-    if changed {
-        model.simulation.retained.retained_dataset_limit = Some(runs);
-    }
-    let (switched, sized) = fact_row_control_on(ui, DISK_PER_RUN, label_width, |ui| {
-        ui.horizontal(|ui| {
-            // Off, a run takes what its drive has above the reserve; on, it
-            // stops at the size beside the switch.
-            let (rect, switch) = ui.allocate_exact_size(
-                egui::vec2(SWITCH_WIDTH, ui.spacing().interact_size.y),
-                egui::Sense::click(),
-            );
-            paint_switch(ui, rect.center(), capped, switch.hovered(), ui.clip_rect());
-            crate::ui::theme::paint_focus_ring(ui, &switch, rect);
-            switch.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    true,
-                    capped,
-                    "Cap the disk per run",
-                )
-            });
-            let size = ui
-                .add_enabled_ui(capped, |ui| {
-                    let response = ui.add_sized(
-                        [FIGURE_W, ui.spacing().interact_size.y],
-                        egui::DragValue::new(&mut mib)
-                            .range(1..=u64::MAX / MIB)
-                            .speed(16.0)
-                            .custom_formatter(|mib, _| mib_text(mib))
-                            .custom_parser(parse_mib),
-                    );
-                    response.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, DISK_PER_RUN)
-                    });
-                    response.changed()
-                })
-                .inner;
-            (switch.clicked(), size)
-        })
-        .inner
-    });
-    if switched {
-        model.simulation.retained.disk_cap = Some(!capped);
-    }
-    if sized {
-        model.simulation.retained.disk_per_run_bytes = Some(mib * MIB);
-    }
-}
-
-/// The bar at the foot of the run list, under its rows: one list of facts
-/// on one label column, the two figures the project keeps its runs by over
-/// the two the store states, counted again once a second. A row elides
+/// The bar at the foot of the run list, under its rows: the store's two
+/// figures on one label column, counted again once a second. A row elides
 /// rather than wraps, so no width leaves a word on a line of its own.
 pub(super) fn show(ui: &mut Ui, model: &mut Model) {
     let t = Tokens::get(ui.ctx());
@@ -238,13 +152,7 @@ pub(super) fn show(ui: &mut Ui, model: &mut Model) {
                 rect.top() - f32::from(BAR_MARGIN_Y) + 0.5,
                 egui::Stroke::new(1.0, t.color.border),
             );
-            let label_width = fact_label_width(
-                ui,
-                [RUNS_KEPT, DISK_PER_RUN]
-                    .into_iter()
-                    .chain(stated.iter().map(|fact| fact.label)),
-            );
-            retention_rows(ui, model, label_width);
+            let label_width = fact_label_width(ui, stated.iter().map(|fact| fact.label));
             let facts = stated
                 .iter()
                 .map(|fact| Fact::new(fact.label, &fact.value).whole(&fact.whole))

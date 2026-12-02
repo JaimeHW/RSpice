@@ -377,7 +377,6 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
         net: "out".to_owned(),
         value: "vstart".to_owned(),
     }];
-    app.state.model.simulation.retained.disk_cap = Some(true);
     app.state.model.simulation.retained.disk_per_run_bytes = Some(BUDGET);
 
     app.invalidate_simulation_preflight();

@@ -7,11 +7,11 @@ use egui::Ui;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::workbench::{ChoicePreference, ScalarPreference, TogglePreference};
+use crate::workbench::{ChoicePreference, ScalarPreference};
 use rspice_app_state::workbench::preferences::{MOST_RUNS_KEPT, mib_text, parse_mib};
 
 use super::super::preferences_shell::{
-    control_width, preference_switch, searchable_row, section_heading, value_column,
+    control_width, searchable_row, section_heading, value_column,
 };
 use super::{NUMERIC_FIELD_WIDTH, PreferencesDialogs, choice_row, solver_threads_row};
 
@@ -30,7 +30,6 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     section_heading(ui, "Runs");
     simultaneous_tasks_row(ui, state);
     runs_kept_row(ui, state);
-    disk_cap_row(ui, state);
     disk_per_run_row(ui, state);
     disk_reserve_row(ui, state);
 }
@@ -121,8 +120,8 @@ fn runs_kept_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     searchable_row(
         ui,
         "Runs kept",
-        "Runs a plan keeps before it drops the oldest, unless the project sets its own on \
-         the Results run list. Baselines are always kept.",
+        "Runs a plan keeps before it drops the oldest, unless the project sets its own in \
+         the Save panel. Baselines are always kept.",
         &["history", "retention", "datasets"],
         |ui| {
             value_column(ui, |ui| {
@@ -151,57 +150,89 @@ fn runs_kept_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     );
 }
 
-/// Whether a run's disk is capped, in a project that sets no cap of its own.
-/// Off, the reserve below is what protects the drive.
-fn disk_cap_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
+/// The cap on a run's disk in a project that sets none of its own: empty,
+/// "No cap" stands in it, faint.
+fn disk_per_run_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     searchable_row(
         ui,
-        "Cap each run's disk",
-        "Off, a run takes what its drive has above the reserve. On, a run stops where its \
-         saved outputs reach the size below, unless the project sets its own on the Results \
-         run list.",
-        &["storage", "budget", "space", "cap", "limit"],
+        "Disk per run",
+        "The most one run's saved outputs may take. Left empty, a run takes what its drive \
+         has above the reserve, unless the project sets its own cap in the Save panel.",
+        &["storage", "budget", "size", "cap", "limit"],
         |ui| {
             value_column(ui, |ui| {
-                let mut capped = state.model.preferences.disk_per_run_capped();
-                if preference_switch(
-                    ui,
-                    TogglePreference::DiskPerRunCap.stable_id(),
-                    "Cap the disk per run",
-                    &mut capped,
-                ) {
+                let shown = state
+                    .model
+                    .preferences
+                    .disk_per_run_cap()
+                    .map(|bytes| mib_text((bytes >> 20) as f64))
+                    .unwrap_or_default();
+                let Some(typed) = cap_field(ui, &shown) else {
+                    return;
+                };
+                let mib = if typed.is_empty() {
+                    Some(0)
+                } else {
+                    parse_mib(&typed)
+                        .map(f64::round)
+                        .filter(|mib| (1.0..=f64::from(u32::MAX)).contains(mib))
+                        .map(|mib| mib as u32)
+                };
+                if let Some(mib) = mib {
                     state
                         .model
                         .preferences
-                        .set_toggle(TogglePreference::DiskPerRunCap, capped);
+                        .set_scalar(ScalarPreference::DiskPerRunMib, mib)
+                        .expect("the field holds the size inside the preference domain");
                 }
             });
         },
     );
 }
 
-/// The cap on a run's disk, which holds while the switch above is on.
-fn disk_per_run_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
-    searchable_row(
-        ui,
-        "Disk per run",
-        "The most one run's saved outputs may take while the cap is on.",
-        &["storage", "budget", "size", "cap", "limit"],
-        |ui| {
-            value_column(ui, |ui| {
-                let capped = state.model.preferences.disk_per_run_capped();
-                ui.add_enabled_ui(capped, |ui| {
-                    size_field(
-                        ui,
-                        state,
-                        ScalarPreference::DiskPerRunMib,
-                        "Disk per run",
-                        1,
-                    );
-                });
-            });
-        },
+/// The Disk per run field: a size, or empty with "No cap" faint in it. What
+/// was typed, once the reader leaves it changed or presses Enter: `""` when
+/// it was emptied. Escape leaves it as it was.
+fn cap_field(ui: &mut Ui, shown: &str) -> Option<String> {
+    let id = egui::Id::new("preferences.simulation.disk-per-run");
+    let draft = id.with("typed");
+    let mut text = if ui.memory(|memory| memory.has_focus(id)) {
+        ui.data(|data| data.get_temp::<String>(draft))
+            .unwrap_or_else(|| shown.to_owned())
+    } else {
+        ui.data_mut(|data| data.remove::<String>(draft));
+        shown.to_owned()
+    };
+    let response = ui.add_sized(
+        [
+            NUMERIC_FIELD_WIDTH.min(control_width(ui)),
+            Tokens::get(ui.ctx()).metrics.ctl_h,
+        ],
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .hint_text("No cap")
+            .font(theme::field_mono())
+            .horizontal_align(egui::Align::Center)
+            .vertical_align(egui::Align::Center),
     );
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label("Disk per run");
+    });
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(draft, text.clone()));
+    }
+    if !response.lost_focus() {
+        return None;
+    }
+    ui.data_mut(|data| data.remove::<String>(draft));
+    let (escaped, entered) = ui.input(|input| {
+        (
+            input.key_pressed(egui::Key::Escape),
+            input.key_pressed(egui::Key::Enter),
+        )
+    });
+    let typed = text.trim();
+    (!escaped && (typed != shown || entered)).then(|| typed.to_owned())
 }
 
 /// The free space a run leaves on the drive its results go to: a run that

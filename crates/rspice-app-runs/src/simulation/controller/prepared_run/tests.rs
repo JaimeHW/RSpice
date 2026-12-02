@@ -611,7 +611,6 @@ fn prepared_snapshot_authenticates_and_enforces_plan_owned_save_policy() {
             .expect("valid output"),
         )
         .expect("plan owns output");
-    state.model.simulation.retained.disk_cap = Some(true);
     state.model.simulation.retained.disk_per_run_bytes = Some(1);
     let error =
         SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
@@ -647,7 +646,6 @@ fn deferred_outputs_share_one_sealed_engine_source_budget_per_analysis() {
     }
     let one_source =
         rspice_simulation::output_contract::retained_engine_source_upper_bound_bytes(1);
-    state.model.simulation.retained.disk_cap = Some(true);
     state.model.simulation.retained.disk_per_run_bytes = Some(one_source);
 
     SimulationController::build_prepared_snapshot(&state, SimulationRunIntent::SimulateRunSet)
@@ -2099,18 +2097,13 @@ fn dispatch_refuses_a_run_whose_added_lines_changed_after_its_check() {
 /// preparation a press hands the worker reads the same.
 #[test]
 fn a_run_is_prepared_under_the_projects_retention_else_the_preferences() {
-    use rspice_app_state::workbench::preferences::{ScalarPreference, TogglePreference};
+    use rspice_app_state::workbench::preferences::ScalarPreference;
     let mut state = runnable_state();
     state
         .model
         .preferences
         .set_scalar(ScalarPreference::RunsKept, 9)
         .expect("nine runs is inside the preference domain");
-    state
-        .model
-        .preferences
-        .set_scalar(ScalarPreference::DiskPerRunMib, 64)
-        .expect("64 MiB is inside the preference domain");
     let prepared = |state: &RunTestHost| {
         let live = SimulationController::build_prepared_snapshot(
             state,
@@ -2129,25 +2122,28 @@ fn a_run_is_prepared_under_the_projects_retention_else_the_preferences() {
         );
         (live.retained_dataset_limit(), live.maximum_storage_bytes())
     };
-    // No cap until one is set: the size waits behind the switch.
+    // No cap until one is set.
     assert_eq!(prepared(&state), (Some(9), None));
     state
         .model
         .preferences
-        .set_toggle(TogglePreference::DiskPerRunCap, true);
+        .set_scalar(ScalarPreference::DiskPerRunMib, 64)
+        .expect("64 MiB is inside the preference domain");
     assert_eq!(prepared(&state), (Some(9), Some(64 << 20)));
 
+    // The project's own figures outrank Preferences'.
     state.model.simulation.retained.retained_dataset_limit = Some(7);
     state.model.simulation.retained.disk_per_run_bytes = Some(5 << 20);
     assert_eq!(prepared(&state), (Some(7), Some(5 << 20)));
 
-    // The project's own switch outranks Preferences', either way.
-    state.model.simulation.retained.disk_cap = Some(false);
-    assert_eq!(prepared(&state), (Some(7), None));
+    // Cleared, the project takes Preferences' cap again, and with none set,
+    // no cap.
+    state.model.simulation.retained.disk_per_run_bytes = None;
+    assert_eq!(prepared(&state), (Some(7), Some(64 << 20)));
     state
         .model
         .preferences
-        .set_toggle(TogglePreference::DiskPerRunCap, false);
-    state.model.simulation.retained.disk_cap = Some(true);
-    assert_eq!(prepared(&state), (Some(7), Some(5 << 20)));
+        .set_scalar(ScalarPreference::DiskPerRunMib, 0)
+        .expect("no cap is inside the preference domain");
+    assert_eq!(prepared(&state), (Some(7), None));
 }

@@ -341,8 +341,8 @@ impl Model {
             .collect()
     }
 
-    /// What the project keeps of its runs: the counts it sets on the
-    /// Results run list, else the ones Preferences set.
+    /// What the project keeps of its runs: the figures it sets in the Save
+    /// panel's Storage section, else the ones Preferences set.
     #[must_use]
     pub fn run_retention(&self) -> rspice_simulation_contract::output_policy::RunRetention {
         let retained = &self.simulation.retained;
@@ -351,13 +351,8 @@ impl Model {
                 .retained_dataset_limit
                 .unwrap_or_else(|| self.preferences.runs_kept()),
             disk_per_run_bytes: retained
-                .disk_cap
-                .unwrap_or_else(|| self.preferences.disk_per_run_capped())
-                .then(|| {
-                    retained
-                        .disk_per_run_bytes
-                        .unwrap_or_else(|| self.preferences.disk_per_run_bytes())
-                }),
+                .disk_per_run_bytes
+                .or_else(|| self.preferences.disk_per_run_cap()),
         }
     }
 

@@ -406,3 +406,71 @@ fn the_save_menu_choices_are_the_tests_and_each_is_one_step() {
     assert!(!policy.live_streaming_enabled);
     assert!(!policy.retain_failure_diagnostics);
 }
+
+/// The Save panel's Storage section sets what this project keeps of its
+/// runs: a count and a cap typed are the project's own, emptied they follow
+/// Preferences again, and Restore defaults returns both to Preferences.
+#[test]
+fn the_storage_section_sets_the_projects_own_figures_and_empty_follows_preferences() {
+    use super::save_panel::{disk_per_run_choice, runs_kept_choice};
+    assert_eq!(runs_kept_choice("7"), SaveChoice::RunsKept(Some(7)));
+    assert_eq!(runs_kept_choice(""), SaveChoice::RunsKept(None));
+    assert!(matches!(
+        runs_kept_choice("0"),
+        SaveChoice::UnreadableNumber(_)
+    ));
+    assert_eq!(
+        disk_per_run_choice("500 MiB"),
+        SaveChoice::DiskPerRun(Some(500 << 20))
+    );
+    assert_eq!(
+        disk_per_run_choice("10"),
+        SaveChoice::DiskPerRun(Some(10 << 30)),
+        "a bare number is GiB, as Preferences reads it"
+    );
+    assert_eq!(disk_per_run_choice(""), SaveChoice::DiskPerRun(None));
+    assert!(matches!(
+        disk_per_run_choice("plenty"),
+        SaveChoice::UnreadableNumber(_)
+    ));
+
+    let mut harness = SimulateTestHost::harness();
+    harness
+        .model
+        .preferences
+        .set_scalar(
+            rspice_app_state::workbench::preferences::ScalarPreference::DiskPerRunMib,
+            64,
+        )
+        .expect("64 MiB is inside the preference domain");
+    let retention = |harness: &FeatureHarness<SimulateFeature>| {
+        let retention = harness.model.run_retention();
+        (retention.runs_kept, retention.disk_per_run_bytes)
+    };
+    assert_eq!(retention(&harness), (20, Some(64 << 20)), "Preferences'");
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::RunsKept(Some(7)));
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::DiskPerRun(Some(500 << 20)));
+    assert_eq!(
+        retention(&harness),
+        (7, Some(500 << 20)),
+        "the project's own"
+    );
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::DiskPerRun(None));
+    assert_eq!(
+        retention(&harness),
+        (7, Some(64 << 20)),
+        "emptied, Preferences' cap"
+    );
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::DiskPerRun(Some(1 << 30)));
+    edit::apply_save_choice(&mut harness.cx(), SaveChoice::RestoreDefaults);
+    assert_eq!(
+        retention(&harness),
+        (20, Some(64 << 20)),
+        "restored, Preferences' both"
+    );
+    let retained = &harness.model.simulation.retained;
+    assert_eq!(
+        (retained.retained_dataset_limit, retained.disk_per_run_bytes),
+        (None, None)
+    );
+}

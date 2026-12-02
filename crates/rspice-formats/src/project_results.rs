@@ -101,12 +101,8 @@ pub struct ProjectSimulationResultsData {
     /// visible was running under.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retained_dataset_limit: Option<usize>,
-    /// Whether this project caps one run's disk. Absent means the switch
-    /// Preferences set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disk_cap: Option<bool>,
-    /// The cap on one run's disk in this project, kept while the cap is
-    /// off. Absent means the figure Preferences set.
+    /// This project's own cap on one run's disk. Absent means the one
+    /// Preferences set, which may be none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_per_run_bytes: Option<u64>,
     /// Stable v2 selection identity.
@@ -134,7 +130,6 @@ impl Default for ProjectSimulationResultsData {
             imported_transient_checkpoints: Default::default(),
             next_run_id: 0,
             retained_dataset_limit: None,
-            disk_cap: None,
             disk_per_run_bytes: None,
             active_run_stable_id: None,
             active_dataset_id: None,
@@ -156,7 +151,6 @@ impl ProjectSimulationResultsData {
             && self.overlay_dataset_ids.is_empty()
             && self.executed_decks.is_empty()
             && self.retained_dataset_limit.is_none()
-            && self.disk_cap.is_none()
             && self.disk_per_run_bytes.is_none()
     }
 
