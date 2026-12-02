@@ -79,11 +79,19 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
              .PAC LIN 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=3 SWEEPTYPE=RELATIVE \
              RELHARMNUM=2 FROM=PSS",
         ),
-        // An hbac reports as many sidebands as its hb keeps harmonics.
+        // An hbac reports as many sidebands as its hb keeps harmonics, and
+        // no more when it asks for more; the hb keeps twice those harmonics,
+        // which RSpice reads the sidebands off.
         (
             "hb1 hb funds=[\"frf\"] maxharms=[8]\nhbac1 hbac start=1k stop=100k dec=5",
-            ".HB 1Meg HARMS=8 SOURCE1=VVRF\n\
+            ".HB 1Meg HARMS=16 SOURCE1=VVRF\n\
              .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=8 FROM=HB",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[6]\n\
+             hbac1 hbac start=1k stop=100k dec=5 maxsideband=9",
+            ".HB 1Meg HARMS=12 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=6 FROM=HB",
         ),
         (
             "hb1 hb funds=[\"frf\"]\n\
@@ -114,10 +122,39 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
             ".PSS FUND=1Meg\n\
              .PNOISE DEC 5 1k 100k OUT=V(out,vdd) MAXSIDEBAND=7 OUTSIDEBAND=1 FROM=PSS",
         ),
+        // Spectre counts the input sideband from the output frequency, and
+        // .PNOISE counts it from the swept offset.
+        (
+            "pss1 pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=100k dec=5 sweeptype=relative relharmnum=1 \
+             iprobe=VRF refsideband=-1",
+            ".PSS FUND=1Meg\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 INPUT=VVRF INPUTSIDEBAND=0 \
+             OUTSIDEBAND=1 FROM=PSS",
+        ),
+        // Around an oscillator Spectre sweeps relative to the first harmonic
+        // when it is not told; RSpice reads an oscillator's noise there.
+        (
+            "pss1 (out 0) pss fund=1M\npac1 pac start=1k stop=100k dec=5",
+            ".PSS FUND=1Meg OSCNODE=out\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=7 SWEEPTYPE=RELATIVE \
+             RELHARMNUM=1 FROM=PSS",
+        ),
+        (
+            "pss1 (out 0) pss fund=1M\npn1 (out 0) pnoise start=1k stop=100k dec=5",
+            ".PSS FUND=1Meg OSCNODE=out\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 FROM=PSS",
+        ),
+        (
+            "pss1 (out 0) pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=100k dec=5 sweeptype=relative relharmnum=1",
+            ".PSS FUND=1Meg OSCNODE=out\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 FROM=PSS",
+        ),
         (
             "hb1 hb funds=[\"frf\"] maxharms=[6]\n\
              hn1 (out 0) hbnoise start=1k stop=100k dec=5 iprobe=VRF refsideband=[0]",
-            ".HB 1Meg HARMS=6 SOURCE1=VVRF\n\
+            ".HB 1Meg HARMS=12 SOURCE1=VVRF\n\
              .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=6 INPUT=VVRF INPUTSIDEBAND=0 \
              FROM=HB",
         ),
@@ -173,10 +210,7 @@ fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
             "pss1 pss fund=1M errpreset=moderate",
             "Spectre pss statement 'pss1' has unsupported parameters: errpreset",
         ),
-        (
-            "hb1 (out 0) hb funds=[\"frf\"]",
-            "names an oscillator node pair",
-        ),
+        ("hb1 (out 0) hb funds=[\"frf\"]", "names oscillator nodes"),
         ("hb1 hb maxharms=[5]", "names no fundamental"),
         (
             "hb1 hb funds=[\"frf\" \"flo\"]",
@@ -208,7 +242,7 @@ fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
         ),
         (
             "pss1 pss fund=1M\npac1 pac start=1k stop=1M dec=5 sweeptype=sideways",
-            "gives sweeptype=sideways; RSpice reads absolute or relative",
+            "gives sweeptype=sideways; RSpice reads absolute, relative or unspecified",
         ),
         (
             "hb1 hb funds=[\"frf\"]\n\
@@ -234,6 +268,17 @@ fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
         (
             "pss1 pss fund=1M\npn1 (out 0) pnoise start=1k stop=1M dec=5 iprobe=R1",
             "names iprobe='R1', which is not an independent source",
+        ),
+        // An oscillator's noise is read at offsets from its first harmonic.
+        (
+            "pss1 (out 0) pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=1M dec=5 sweeptype=absolute",
+            "sweeps absolute frequencies around an oscillator",
+        ),
+        (
+            "pss1 (out 0) pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=1M dec=5 sweeptype=relative relharmnum=2",
+            "sweeps relative to harmonic 2 of an oscillator",
         ),
         // Every source's transfer is not one .PXF path.
         (

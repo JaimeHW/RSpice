@@ -4,7 +4,8 @@
 //! a linear RC's steady state it answers what the circuit answers in closed
 //! form: the `pac` and `hbac` drive is the source carrying `pacmag=`, and the
 //! `pnoise` and `hbnoise` output is the resistor's thermal noise, shaped by
-//! the capacitor.
+//! the capacitor. The `hbac` and `hbnoise` take Spectre's default sideband
+//! bound, the `hb`'s harmonics, which the `hb` keeps enough harmonics for.
 
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -33,8 +34,8 @@ const DECK: &str = "simulator lang=spectre\n\
     pac1 pac start=10k stop=1M dec=3 maxsideband=2\n\
     pn1 (out 0) pnoise start=10k stop=1M dec=3 maxsideband=2\n\
     hb1 hb funds=[\"frf\"] maxharms=[8]\n\
-    hbac1 hbac start=10k stop=1M dec=3 maxsideband=2\n\
-    hn1 (out 0) hbnoise start=10k stop=1M dec=3 maxsideband=2\n";
+    hbac1 hbac start=10k stop=1M dec=3\n\
+    hn1 (out 0) hbnoise start=10k stop=1M dec=3\n";
 
 /// The RC's transfer from the drive to `out`.
 fn transfer(frequency: f64) -> Complex64 {

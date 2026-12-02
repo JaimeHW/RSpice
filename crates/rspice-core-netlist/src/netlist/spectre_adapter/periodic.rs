@@ -12,7 +12,15 @@
 //! Where Spectre's default differs from the dot card's and changes what is
 //! reported, the lowering writes Spectre's: a `pac` or `pnoise` reports
 //! sidebands -7 to 7, an `hbac` or `hbnoise` as many as the `hb` it follows
-//! keeps harmonics, and a one-tone `hb` keeps 10 harmonics.
+//! keeps harmonics, a one-tone `hb` keeps 10 harmonics, and a small-signal
+//! analysis around an oscillator sweeps relative to its first harmonic.
+//!
+//! RSpice's harmonic-balance small-signal analyses read sidebands -n to n off
+//! a steady state that keeps 2n harmonics of its first tone, where Spectre's
+//! read them off the `maxharms` it keeps. So an `hb` that an `hbac` or
+//! `hbnoise` follows keeps twice the harmonics those sidebands need: the
+//! sidebands are Spectre's, and the steady state under them is only less
+//! truncated.
 
 use std::collections::BTreeMap;
 
@@ -88,6 +96,11 @@ pub(super) struct PeriodicSymbols {
     /// which is how many sidebands an `hbac` or `hbnoise` after it reports
     /// when it does not say.
     harmonic_balance: Vec<(usize, String)>,
+    /// Each `hbac` or `hbnoise` statement's line with its `maxsideband=`, if
+    /// it gives one: what the `hb` before it must keep harmonics for.
+    harmonic_balance_sidebands: Vec<(usize, Option<String>)>,
+    /// Each `pss` statement's line, and whether it solves an oscillator.
+    shooting: Vec<(usize, bool)>,
 }
 
 impl PeriodicSymbols {
@@ -127,18 +140,33 @@ impl PeriodicSymbols {
         }
     }
 
-    /// Record an `hb` statement's harmonic count, when it states its tones.
+    /// Record what a periodic analysis says that another one reads: an
+    /// `hb`'s harmonic count, an `hbac`'s or `hbnoise`'s sideband bound, and
+    /// whether a `pss` solves an oscillator.
     pub(super) fn record_analysis(&mut self, instance: &SpectreInstance, line: usize) {
-        if instance.master != "hb" {
-            return;
-        }
-        let array = |name: &str| {
+        let parameter = |name: &str| {
             instance
                 .parameters
                 .iter()
                 .find(|assignment| assignment.name.eq_ignore_ascii_case(name))
-                .map(|assignment| spectre_array(&assignment.value))
+                .map(|assignment| assignment.value.clone())
         };
+        match instance.master.as_str() {
+            "hb" => {}
+            "hbac" | "hbnoise" => {
+                self.harmonic_balance_sidebands
+                    .push((line, parameter("maxsideband")));
+                return;
+            }
+            // Terminals make a `pss` an oscillator; `lower_spectre_pss`
+            // refuses the node lists it cannot read.
+            "pss" => {
+                self.shooting.push((line, !instance.nodes.is_empty()));
+                return;
+            }
+            _ => return,
+        }
+        let array = |name: &str| parameter(name).map(|value| spectre_array(&value));
         let tones = array("funds")
             .or_else(|| array("fundfreqs"))
             .map_or(0, |tones| tones.len());
@@ -230,6 +258,50 @@ impl PeriodicSymbols {
                 )
             })
     }
+
+    /// Whether the `pss` a `pac` or `pnoise` at `line` follows solves an
+    /// oscillator.
+    fn follows_an_oscillator(&self, line: usize) -> bool {
+        self.shooting
+            .iter()
+            .rev()
+            .find(|(pss_line, _)| *pss_line < line)
+            .is_some_and(|(_, oscillator)| *oscillator)
+    }
+
+    /// The harmonics the first tone of the `hb` at `line`, which keeps
+    /// `harmonics`, needs for the `hbac` and `hbnoise` statements after it:
+    /// twice the widest sideband bound they read, which is their own
+    /// `maxsideband=` up to `harmonics`, or `harmonics` when they give none.
+    /// `None` when none follows it, or a count is not a plain number.
+    fn harmonics_for_sidebands(&self, line: usize, harmonics: &str) -> Option<u64> {
+        let kept = integer(harmonics)?;
+        let next = self
+            .harmonic_balance
+            .iter()
+            .map(|(hb_line, _)| *hb_line)
+            .filter(|hb_line| *hb_line > line)
+            .min()
+            .unwrap_or(usize::MAX);
+        let mut widest: Option<u64> = None;
+        for (_, bound) in self
+            .harmonic_balance_sidebands
+            .iter()
+            .filter(|(analysis_line, _)| (line + 1..next).contains(analysis_line))
+        {
+            let sidebands = match bound {
+                Some(bound) => integer(bound)?.min(kept),
+                None => kept,
+            };
+            widest = Some(widest.map_or(sidebands, |widest| widest.max(sidebands)));
+        }
+        widest.map(|sidebands| sidebands.saturating_mul(2))
+    }
+}
+
+/// `value` as a count, when it is written as one.
+fn integer(value: &str) -> Option<u64> {
+    value.trim().parse().ok()
 }
 
 /// Take off a source the parameters only a periodic analysis reads. They
@@ -332,14 +404,14 @@ pub(super) fn lower_spectre_hb(
         return Err(error(
             line,
             format!(
-                "{} names an oscillator node pair; RSpice's harmonic balance solves driven \
-                 circuits, so analyse an oscillator with pss and its node pair instead",
+                "{} names oscillator nodes; RSpice's harmonic balance solves driven circuits, \
+                 so analyse an oscillator with pss and its nodes instead",
                 describe(instance)
             ),
         ));
     }
     let tones = hb_tones(instance, &symbols.periodic, parameters, line)?;
-    let harmonics = match take_assignment(parameters, "maxharms") {
+    let mut harmonics = match take_assignment(parameters, "maxharms") {
         Some(assignment) => {
             let harmonics = spectre_array(&assignment.value);
             if harmonics.len() != tones.len() {
@@ -362,6 +434,14 @@ pub(super) fn lower_spectre_hb(
             tones.len()
         ],
     };
+    // Keep the harmonics the `hbac` and `hbnoise` after this `hb` read their
+    // sidebands off.
+    if let Some(first) = harmonics.first_mut()
+        && let Some(needed) = symbols.periodic.harmonics_for_sidebands(line, first)
+        && integer(first).is_some_and(|kept| kept < needed)
+    {
+        *first = needed.to_string();
+    }
 
     let mut card = String::from(".HB");
     for (frequency, _) in &tones {
@@ -555,7 +635,8 @@ pub(super) fn lower_spectre_periodic_ac(
         card_value(&drive.magnitude),
         card_value(&max_sideband),
     );
-    if let Some(harmonic) = relative_harmonic(instance, parameters, line, carrier)? {
+    let oscillator = carrier == Carrier::Shooting && symbols.periodic.follows_an_oscillator(line);
+    if let Some(harmonic) = relative_harmonic(instance, parameters, line, carrier, oscillator)? {
         card.push_str(&format!(
             " SWEEPTYPE=RELATIVE RELHARMNUM={}",
             card_value(&harmonic)
@@ -645,6 +726,35 @@ pub(super) fn lower_spectre_periodic_noise(
         card_value(&stop),
         card_value(&max_sideband),
     );
+    let oscillator = carrier == Carrier::Shooting && symbols.periodic.follows_an_oscillator(line);
+    let harmonic = relative_harmonic(instance, parameters, line, carrier, oscillator)?;
+    // The output sideband `.PNOISE` names. Around an oscillator RSpice reads
+    // the noise at offsets from the first harmonic, which is the one relative
+    // sweep an oscillator's noise takes there.
+    let output_sideband = match (oscillator, harmonic) {
+        (false, harmonic) => harmonic,
+        (true, Some(harmonic)) if integer(&harmonic) == Some(1) => None,
+        (true, Some(harmonic)) => {
+            return Err(error(
+                line,
+                format!(
+                    "{analysis} sweeps relative to harmonic {harmonic} of an oscillator; RSpice \
+                     reads an oscillator's noise at offsets from its first harmonic, so give \
+                     relharmnum=1"
+                ),
+            ));
+        }
+        (true, None) => {
+            return Err(error(
+                line,
+                format!(
+                    "{analysis} sweeps absolute frequencies around an oscillator; RSpice reads \
+                     an oscillator's noise at offsets from its first harmonic, so give \
+                     sweeptype=relative relharmnum=1, Spectre's default there"
+                ),
+            ));
+        }
+    };
     let input = take_assignment(parameters, "iprobe");
     let input_sideband = take_assignment(parameters, "refsideband");
     match (input, input_sideband) {
@@ -664,7 +774,19 @@ pub(super) fn lower_spectre_periodic_noise(
                 })?;
             card.push_str(&format!(" INPUT={source}"));
             if let Some(sideband) = sideband {
-                let sideband = one_harmonic(&analysis, "refsideband", &sideband.value, line)?;
+                let sideband = one_value(
+                    &analysis,
+                    "refsideband",
+                    &sideband.value,
+                    ("sideband", "sidebands"),
+                    line,
+                )?;
+                // Spectre counts `refsideband=` from the output frequency,
+                // and `.PNOISE` counts both sidebands from the swept offset.
+                let sideband = match &output_sideband {
+                    Some(output_sideband) => sideband_sum(output_sideband, &sideband),
+                    None => sideband,
+                };
                 card.push_str(&format!(" INPUTSIDEBAND={}", card_value(&sideband)));
             }
         }
@@ -679,7 +801,7 @@ pub(super) fn lower_spectre_periodic_noise(
         }
         (None, None) => {}
     }
-    if let Some(harmonic) = relative_harmonic(instance, parameters, line, carrier)? {
+    if let Some(harmonic) = output_sideband {
         card.push_str(&format!(" OUTSIDEBAND={}", card_value(&harmonic)));
     }
     card.push_str(&format!(" FROM={}", carrier.selector()));
@@ -695,25 +817,40 @@ fn max_sideband(
     line: usize,
     carrier: Carrier,
 ) -> Result<String, SpectreModelAdapterError> {
-    if let Some(bound) = take_assignment(parameters, "maxsideband") {
-        return Ok(bound.value);
-    }
-    match carrier {
-        Carrier::Shooting => Ok(SHOOTING_DEFAULT_MAX_SIDEBAND.to_owned()),
-        Carrier::HarmonicBalance => symbols
-            .periodic
-            .preceding_harmonics(instance, line)
-            .map(str::to_owned),
+    let bound = take_assignment(parameters, "maxsideband").map(|bound| bound.value);
+    match (carrier, bound) {
+        (Carrier::Shooting, Some(bound)) => Ok(bound),
+        (Carrier::Shooting, None) => Ok(SHOOTING_DEFAULT_MAX_SIDEBAND.to_owned()),
+        (Carrier::HarmonicBalance, bound) => {
+            let harmonics = symbols.periodic.preceding_harmonics(instance, line)?;
+            // Spectre reads no more sidebands than the `hb` keeps harmonics.
+            Ok(match bound {
+                Some(bound)
+                    if integer(&bound)
+                        .zip(integer(harmonics))
+                        .is_some_and(|(bound, harmonics)| bound > harmonics) =>
+                {
+                    harmonics.to_owned()
+                }
+                Some(bound) => bound,
+                None => harmonics.to_owned(),
+            })
+        }
     }
 }
 
 /// The harmonic a relative sweep counts from, or `None` for an absolute
 /// sweep. A harmonic-balance analysis may spell it `relharmvec=[k]`.
+///
+/// Spectre's sweep type defaults to `unspecified`, which sweeps relative to
+/// the first harmonic around an `oscillator`, whose frequency is not known
+/// until it is solved, and absolute frequencies otherwise.
 fn relative_harmonic(
     instance: &SpectreInstance,
     parameters: &mut Vec<SpectreModelAssignment>,
     line: usize,
     carrier: Carrier,
+    oscillator: bool,
 ) -> Result<Option<String>, SpectreModelAdapterError> {
     let analysis = describe(instance);
     let sweep = take_assignment(parameters, "sweeptype").map(|sweep| sweep.value);
@@ -730,17 +867,27 @@ fn relative_harmonic(
             ));
         }
         (Some(number), None) => Some(number.value),
-        (None, Some(vector)) => Some(one_harmonic(&analysis, "relharmvec", &vector.value, line)?),
+        (None, Some(vector)) => Some(one_value(
+            &analysis,
+            "relharmvec",
+            &vector.value,
+            ("harmonic", "harmonics"),
+            line,
+        )?),
         (None, None) => None,
     };
     let relative = match sweep.as_deref().map(unquoted) {
-        None => false,
+        None => oscillator,
+        Some(sweep) if sweep.eq_ignore_ascii_case("unspecified") => oscillator,
         Some(sweep) if sweep.eq_ignore_ascii_case("absolute") => false,
         Some(sweep) if sweep.eq_ignore_ascii_case("relative") => true,
         Some(sweep) => {
             return Err(error(
                 line,
-                format!("{analysis} gives sweeptype={sweep}; RSpice reads absolute or relative"),
+                format!(
+                    "{analysis} gives sweeptype={sweep}; RSpice reads absolute, relative or \
+                     unspecified"
+                ),
             ));
         }
     };
@@ -762,23 +909,33 @@ fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// The one harmonic a scalar or a one-element vector names.
-fn one_harmonic(
+/// The one value a scalar or a one-element vector names: a harmonic or a
+/// sideband of the first fundamental, as `one` and `many` call it.
+fn one_value(
     analysis: &str,
     parameter: &str,
     value: &str,
+    (one, many): (&str, &str),
     line: usize,
 ) -> Result<String, SpectreModelAdapterError> {
     match <[String; 1]>::try_from(spectre_array(value)) {
-        Ok([harmonic]) => Ok(harmonic),
-        Err(harmonics) => Err(error(
+        Ok([value]) => Ok(value),
+        Err(values) => Err(error(
             line,
             format!(
-                "{analysis} gives {parameter}={value}, {} harmonics; RSpice reads one harmonic of \
-                 the first fundamental",
-                harmonics.len()
+                "{analysis} gives {parameter}={value}, {}; RSpice reads one {one} of the first \
+                 fundamental",
+                counted(values.len(), one, many)
             ),
         )),
+    }
+}
+
+/// `a + b`, as a number when both are written as one, else as an expression.
+fn sideband_sum(a: &str, b: &str) -> String {
+    match (a.trim().parse::<i64>(), b.trim().parse::<i64>()) {
+        (Ok(a), Ok(b)) => a.saturating_add(b).to_string(),
+        _ => format!("({a})+({b})"),
     }
 }
 
