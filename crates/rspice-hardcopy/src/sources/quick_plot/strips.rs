@@ -29,22 +29,12 @@ impl QuickAbscissa {
         }
     }
 
-    /// What the X row's gutter says beside the abscissa's values, as the
-    /// sheet's row says it: "TIME · s", "FREQ · Hz", "VD · V". Time and
-    /// frequency are named by their unit; an axis with a unit and no
-    /// quantity states the unit alone.
+    /// What the X row's gutter says beside the abscissa's values, by the
+    /// rule the sheet's row says it by: "TIME · s", "FREQ · Hz",
+    /// "bandwidth · Hz".
     #[must_use]
     pub fn caption(&self) -> String {
-        let name = match self.unit.as_str() {
-            "s" => "TIME".to_owned(),
-            "Hz" => "FREQ".to_owned(),
-            _ => self.quantity.trim().to_ascii_uppercase(),
-        };
-        match (name.is_empty(), self.unit.is_empty()) {
-            (true, _) => self.unit.clone(),
-            (false, true) => name,
-            (false, false) => format!("{name} \u{b7} {}", self.unit),
-        }
+        rspice_vocabulary::quantity::axis_caption(&self.quantity, &self.unit)
     }
 }
 
@@ -135,7 +125,9 @@ mod tests {
         };
         assert_eq!(caption("Time", "s"), "TIME \u{b7} s");
         assert_eq!(caption("Frequency", "Hz"), "FREQ \u{b7} Hz");
-        assert_eq!(caption("vd", "V"), "VD \u{b7} V");
+        assert_eq!(caption("vd", "V"), "vd \u{b7} V");
+        // A named measurement in hertz reads its name, as on screen.
+        assert_eq!(caption("bandwidth", "Hz"), "bandwidth \u{b7} Hz");
         assert_eq!(caption("", "UI"), "UI");
         assert_eq!(caption("Mode", ""), "MODE");
     }

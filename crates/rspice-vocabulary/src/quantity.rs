@@ -3,6 +3,7 @@
 //! This policy is separate from the simulator's deck lexer and from PDK
 //! database-unit authority. It never rewrites stored result values.
 
+mod axis_caption;
 mod elapsed;
 pub mod engineering;
 mod format;
@@ -11,6 +12,7 @@ mod parse;
 mod preferences;
 mod standard_series;
 
+pub use axis_caption::axis_caption;
 pub use elapsed::format_elapsed;
 pub use engineering::{
     EngineeringPrecision, format_engineering_display, format_engineering_display_with,
