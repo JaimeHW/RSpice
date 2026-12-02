@@ -296,3 +296,84 @@ fn a_save_tick_turned_since_leaves_a_run_computing_otherwise() {
         "the Save tick of an output the run never held"
     );
 }
+
+/// Corners & sweeps is compared as its page names it: a row and a corner by
+/// their own names, switched on or off, and a corner's value by its row's
+/// name, never by the fields the setup stores them under.
+#[test]
+fn corners_and_sweeps_read_as_the_page_names_them() {
+    use crate::run_set::{RunSetAction, RunSetDimensionKind, RunSetState, dispatch};
+    fn set(state: &mut RunSetState, row_on: bool, corner_on: bool, hot: &str) {
+        let row = state.dimensions[0].id.clone();
+        let corner = state.corners[0].id.clone();
+        for action in [
+            RunSetAction::SetEnabled {
+                id: row.clone(),
+                enabled: row_on,
+            },
+            RunSetAction::SetCornerEnabled {
+                id: corner.clone(),
+                enabled: corner_on,
+            },
+            RunSetAction::SetCornerValue {
+                id: corner,
+                dimension_id: row,
+                text: hot.to_owned(),
+            },
+        ] {
+            dispatch(state, action);
+        }
+    }
+    let mut ran = setup();
+    let state = &mut ran.document.run_set;
+    dispatch(
+        state,
+        RunSetAction::AddDimension(RunSetDimensionKind::Temperature),
+    );
+    dispatch(
+        state,
+        RunSetAction::AddCorner {
+            name: "slow".to_owned(),
+        },
+    );
+    let mut now = ran.clone();
+    set(&mut ran.document.run_set, true, true, "125");
+    set(&mut now.document.run_set, false, false, "150");
+
+    let differences = rows(&ran, &now, (&silent, &silent), false);
+    let listed = differences
+        .iter()
+        .map(|row| {
+            (
+                GROUPS[row.group],
+                row.setting.as_str(),
+                row.first.as_deref(),
+                row.second.as_deref(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        listed,
+        [
+            (
+                "Corners & sweeps",
+                "Temperature",
+                Some("switched on"),
+                Some("switched off")
+            ),
+            (
+                "Corners & sweeps",
+                "Corner slow",
+                Some("switched on"),
+                Some("switched off")
+            ),
+            (
+                "Corners & sweeps",
+                "Corner slow · Temperature",
+                Some("125"),
+                Some("150")
+            ),
+        ],
+        "{differences:#?}"
+    );
+}

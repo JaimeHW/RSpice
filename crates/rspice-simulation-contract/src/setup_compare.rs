@@ -3,7 +3,8 @@
 //!
 //! A setting is named the way its page names it where the page has a name
 //! for it: an analysis by the name it shows under, a variable, an output or
-//! a model library by its own name. Everything else a setup holds is read
+//! a model library by its own name, and a row or a corner of Corners &
+//! sweeps by its own name, switched on or off. Everything else a setup holds is read
 //! field by field, so a setting added to a page later is compared without
 //! this file learning of it. Identities and revisions are not settings: two
 //! setups of different tests, or of one test before and after an edit,
@@ -21,6 +22,7 @@ use serde_json::Value;
 use crate::design_variable::DesignVariable;
 use crate::plan_model::AnalysisInstance;
 use crate::plan_payload::SimulationPlanPayload;
+use crate::run_set::{RunSetCompositionMode, RunSetDimensionKind};
 use crate::run_setup::TestSetup;
 
 /// The pages a setting is grouped under, in the order a test is set up.
@@ -511,8 +513,70 @@ fn sweeps(setup: &TestSetup) -> Vec<Record> {
             format!("{} °C", document.reference_pvt.temperature_celsius),
         ),
     ];
-    records.extend(plain_records("", &document.run_set));
+    let state = &document.run_set;
+    records.push(Record::plain("Run", state.mode.label()));
+    records.push(Record::plain(
+        "Combination",
+        match state.composition.mode {
+            RunSetCompositionMode::Cartesian => "Every combination",
+            RunSetCompositionMode::Zipped => "Paired",
+        },
+    ));
+    records.push(Record::plain(
+        "Points switched off",
+        state.composition.excluded_points.len().to_string(),
+    ));
+    let mut seen = HashMap::<String, usize>::new();
+    for row in &state.dimensions {
+        let mut details = vec![("Kind".to_owned(), kind_word(row.kind()).to_owned())];
+        let names = row.target.names_text();
+        if !names.is_empty() {
+            details.push((row.target.names_label().to_owned(), names));
+        }
+        details.push(("Values".to_owned(), row.values_text()));
+        records.push(Record {
+            key: numbered(&mut seen, row.name.clone()),
+            main: switched(row.enabled),
+            details,
+            said: Vec::new(),
+        });
+    }
+    for corner in &state.corners {
+        let details = corner
+            .values()
+            .map(|(axis, value)| {
+                let row = state
+                    .dimension(axis)
+                    .map_or_else(|| axis.to_owned(), |row| row.name.clone());
+                (row, value.lexical.clone())
+            })
+            .collect();
+        records.push(Record {
+            key: numbered(&mut seen, format!("Corner {}", corner.name)),
+            main: switched(corner.enabled),
+            details,
+            said: Vec::new(),
+        });
+    }
+    records.extend(plain_records("Monte Carlo", &state.monte_carlo));
+    records.extend(plain_records("Optimization", &state.optimization));
     records
+}
+
+/// A row's or a corner's switch, as the page says it.
+fn switched(on: bool) -> String {
+    if on { "switched on" } else { "switched off" }.to_owned()
+}
+
+/// A row's kind as the Corners & sweeps page's Kind column names it.
+const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
+    match kind {
+        RunSetDimensionKind::Temperature => "Temperature",
+        RunSetDimensionKind::Supply => "Supply",
+        RunSetDimensionKind::Parameter => "Variable",
+        RunSetDimensionKind::Source => "Source",
+        RunSetDimensionKind::ProcessSection => "Model section",
+    }
 }
 
 fn models(setup: &TestSetup) -> Vec<Record> {
