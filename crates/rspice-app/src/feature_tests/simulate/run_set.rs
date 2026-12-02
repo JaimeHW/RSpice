@@ -285,3 +285,61 @@ fn the_corner_menu_duplicates_and_deletes_the_selected_corner() {
     assert_eq!(left.len(), 1);
     assert_ne!(left[0], "slow", "the selected corner is the one deleted");
 }
+
+/// A right-click on the corners' row under a corner opens that corner's
+/// menu, as its head does. The row's own cells hold nothing a command acts
+/// on, so a right-click there selects nothing and opens no menu.
+#[test]
+fn the_corners_row_opens_its_corners_menu_and_selects_nothing_of_its_own() {
+    let mut replay = run_set_page(|app| {
+        dispatch(
+            &mut app.state.model.sim_setup.run_set,
+            RunSetAction::AddCorner {
+                name: "slow".to_owned(),
+            },
+        );
+    });
+    let corners = |replay: &Replay| replay.app.state.model.sim_setup.run_set.corners.len();
+    let controls = replay.frames(Vec::new());
+    let head = only(&controls, "slow, column menu", Role::Button).center;
+    // The corners' row leads the table; its middle is in the Values column.
+    let row = controls
+        .iter()
+        .find(|control| control.role == Role::Row)
+        .expect("the corners' row")
+        .center;
+    let right_click = |replay: &mut Replay, at: egui::Pos2| {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        replay.frames(vec![egui::Event::PointerMoved(at), button(true)]);
+        replay.frames(vec![button(false)])
+    };
+    let row_selected = |replay: &mut Replay| {
+        let _ = rspice_ui_kit::probe::take(replay.ctx());
+        replay.frame(Vec::new());
+        rspice_ui_kit::probe::take(replay.ctx())
+            .into_iter()
+            .any(|(key, rect)| key == "table.selected" && rect.y_range().contains(row.y))
+    };
+    let menu = |shown: &[crate::feature_tests::replay::Control]| {
+        shown
+            .iter()
+            .any(|control| control.label == "Rename" || control.label == "Duplicate")
+    };
+
+    let shown = right_click(&mut replay, row);
+    assert!(!menu(&shown), "the row's own cells open no menu");
+    assert!(
+        !row_selected(&mut replay),
+        "the row's own cells select nothing"
+    );
+
+    let shown = right_click(&mut replay, egui::pos2(head.x, row.y));
+    assert!(menu(&shown), "the cell under the corner opens its menu");
+    replay.click("Duplicate", Role::Button);
+    assert_eq!(corners(&replay), 2, "the menu copied the corner");
+}

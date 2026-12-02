@@ -549,13 +549,41 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &R
             acts.push(Act::Delete(selected));
         }
     }
-    if let Some(request) = response.context_menu
-        && let Some(axis) = axis_at(state, request.cell.row)
-    {
-        acts.push(Act::Menu(Menu::Axis {
-            axis: axis.id.clone(),
-            at: request.position,
-        }));
+    // A row's menu holds its axis's commands; the corners' row has none of
+    // its own, so a cell of it under a corner holds that corner's.
+    if let Some(request) = response.context_menu {
+        match rows.get(request.cell.row) {
+            Some(Row::Axis(index)) => acts.push(Act::Menu(Menu::Axis {
+                axis: state.dimensions[*index].id.clone(),
+                at: request.position,
+            })),
+            Some(Row::Enabled) => {
+                if let Some(corner) = request
+                    .cell
+                    .column
+                    .and_then(|column| corner_of_column(state, column))
+                {
+                    acts.push(Act::Menu(Menu::Corner {
+                        corner: corner.to_owned(),
+                        at: request.position,
+                    }));
+                }
+            }
+            None => {}
+        }
+    }
+    // The corners' own cells hold nothing a selection could act on: the
+    // row cannot move, copy or go, and a corner's commands need a cell
+    // under the corner.
+    if page.table.selection.as_ref().is_some_and(|lead| {
+        rows.get(lead.row) == Some(&Row::Enabled)
+            && lead
+                .column
+                .is_none_or(|column| corner_of_column(state, column).is_none())
+    }) {
+        page.table.selection = None;
+        page.table.others.clear();
+        page.table.anchor = None;
     }
     if let Some((column, at)) = response.head_menu
         && let Some(corner) = column
@@ -943,9 +971,13 @@ pub(super) fn duplicate_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
 /// The corner whose column holds the table's selected cell.
 pub(super) fn selected_corner(cx: &Cx<'_, SimulateFeature>) -> Option<String> {
     let column = cx.state.run_set.axes.table.selected_column()?;
-    let corners = &cx.model.sim_setup.run_set.corners;
-    let corner = corners.get(column.checked_sub(CORNERS)?)?;
-    Some(corner.id.clone())
+    corner_of_column(&cx.model.sim_setup.run_set, column).map(str::to_owned)
+}
+
+/// The id of the corner whose values stand in the table's `column`.
+fn corner_of_column(state: &RunSetState, column: usize) -> Option<&str> {
+    let corner = state.corners.get(column.checked_sub(CORNERS)?)?;
+    Some(corner.id.as_str())
 }
 
 /// Select the axis `id` on every surface and show its row.
