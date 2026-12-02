@@ -180,6 +180,7 @@ mod builders;
 mod dc_match;
 mod distortion;
 mod frequency_table;
+mod hbxf;
 mod json_admission;
 mod monte_carlo;
 mod numeric_count;
@@ -200,6 +201,7 @@ pub use crate::result_scalar::{
     ComplexSample, ResultScalar, ResultScalarError, ScalarUnavailability, ScalarValue,
 };
 pub use frequency_table::{FrequencyTableColumn, FrequencyTableMetadata};
+pub use hbxf::HbxfPayload;
 pub use quasi_periodic::{QpacPayload, QpnoisePayload, QpspPayload, QpssPayload, QpxfPayload};
 use serde::{Deserialize, Serialize};
 
@@ -637,6 +639,7 @@ impl AnalysisResultDocument {
         pac::validate(self, abort)?;
         pxf::validate(self, abort)?;
         quasi_periodic::validate_primary(self, limits, abort)?;
+        hbxf::validate_primary(self, abort)?;
         self.validate_impulses()?;
         frequency_table::validate(self, abort)?;
         stability::validate(self, abort)?;
@@ -721,6 +724,9 @@ impl AnalysisResultDocument {
             // spectrum can name no other parent.
             AnalysisResultKind::Pstb => Some((false, &[AnalysisKind::Pss])),
             AnalysisResultKind::Envelope => Some((false, &[AnalysisKind::HarmonicBalance])),
+            // The every-source `.PXF` reads only a harmonic-balance steady
+            // state, and its document is meaningless without it.
+            AnalysisResultKind::Hbxf => Some((true, &[AnalysisKind::HarmonicBalance])),
             AnalysisResultKind::Qpac
             | AnalysisResultKind::Qpxf
             | AnalysisResultKind::Qpnoise

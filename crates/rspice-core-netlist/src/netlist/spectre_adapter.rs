@@ -1423,8 +1423,9 @@ spectre_constructs! {
         SpectreNamespace::Master,
         SpectreSupport::Unsupported(
             "Spectre's pxf and hbxf analyses report the transfer from every source into one \
-             output, while RSpice's .PXF reads one source's transfer; state each path as a .PXF \
-             card with INPUT= and FROM=PSS or FROM=HB instead",
+             output and are not lowered yet; state hbxf as a .PXF card with SOURCES=ALL and \
+             FROM=HB after an .HB, and pxf one path at a time as a .PXF card with INPUT= and \
+             FROM=PSS",
         ),
         ["pxf", "hbxf"],
     ),

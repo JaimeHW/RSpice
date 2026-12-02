@@ -21,6 +21,19 @@ pub(super) enum PeriodicAcOutput {
     /// the returned window until the loop gain settles, and accounts for its
     /// own result.
     LoopGain,
+    /// Every source's transfer into one output, read from transposed solves.
+    /// The caller qualifies what it retains once it has resolved its sources.
+    SourceTransfers,
+}
+
+impl PeriodicAcOutput {
+    /// The analysis a sentence about this preparation names.
+    fn analysis(&self) -> &'static str {
+        match self {
+            Self::NodeSpectra | Self::PortScattering | Self::LoopGain => "PAC",
+            Self::SourceTransfers => ".PXF",
+        }
+    }
 }
 
 pub(super) struct PreparedPeriodicAc {
@@ -54,6 +67,7 @@ impl Engine {
             PeriodicAcOutput::NodeSpectra => crate::identity::AnalysisKind::Pac,
             PeriodicAcOutput::PortScattering => crate::identity::AnalysisKind::Psp,
             PeriodicAcOutput::LoopGain => crate::identity::AnalysisKind::Stb,
+            PeriodicAcOutput::SourceTransfers => crate::identity::AnalysisKind::Hbxf,
         };
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
@@ -64,21 +78,22 @@ impl Engine {
                 PacOperatingPoint::HarmonicBalance(point) => point.config().fundamental_freq,
             };
         }
+        let analysis = output.analysis();
         if !config.fundamental_freq.is_finite() || config.fundamental_freq <= 0.0 {
-            return Err(SimulationError::Circuit(
-                "PAC requires a positive fundamental frequency".to_string(),
-            ));
+            return Err(SimulationError::Circuit(format!(
+                "{analysis} requires a positive fundamental frequency"
+            )));
         }
         config
             .validate()
-            .map_err(|e| SimulationError::Circuit(format!("Invalid PAC config: {e}")))?;
+            .map_err(|e| SimulationError::Circuit(format!("Invalid {analysis} config: {e}")))?;
         let frequency_count = config.frequency_point_count().map_err(|error| {
-            SimulationError::Circuit(format!("Invalid PAC frequency sweep: {error}"))
+            SimulationError::Circuit(format!("Invalid {analysis} frequency sweep: {error}"))
         })?;
         let sideband_count = config.num_sidebands();
         let result_record_count = frequency_count.checked_mul(sideband_count).ok_or_else(|| {
             SimulationError::Circuit(format!(
-                "PAC result grid {frequency_count} frequencies x {sideband_count} sidebands overflows this platform"
+                "{analysis} result grid {frequency_count} frequencies x {sideband_count} sidebands overflows this platform"
             ))
         })?;
 
@@ -159,7 +174,12 @@ impl Engine {
         // carries the modules whose state is the charges they contribute.
         Self::ensure_carrier_analysis_capability(
             &circuit,
-            crate::engine::CapabilityAnalysis::Pac,
+            match output {
+                PeriodicAcOutput::SourceTransfers => crate::engine::CapabilityAnalysis::Pxf,
+                PeriodicAcOutput::NodeSpectra
+                | PeriodicAcOutput::PortScattering
+                | PeriodicAcOutput::LoopGain => crate::engine::CapabilityAnalysis::Pac,
+            },
             match &operating_point {
                 Some(PacOperatingPoint::Shooting(_)) => PeriodicCarrier::Shooting,
                 Some(PacOperatingPoint::HarmonicBalance(_)) | None => {
@@ -228,7 +248,7 @@ impl Engine {
                     .and_then(|n| n.checked_mul(n))
                     .and_then(|n| n.checked_mul(frequency_count))
             }
-            PeriodicAcOutput::LoopGain => Some(0),
+            PeriodicAcOutput::LoopGain | PeriodicAcOutput::SourceTransfers => Some(0),
         }
         .ok_or_else(|| {
             SimulationError::Circuit("periodic AC result dimensions overflow this platform".into())
@@ -249,7 +269,8 @@ impl Engine {
             return Err(SimulationError::unsupported_capability(
                 "analysis.pac.periodic_mna",
                 format!(
-                    "PAC exact periodic MNA is unavailable because the circuit contains {summary}"
+                    "{} exact periodic MNA is unavailable because the circuit contains {summary}",
+                    output.analysis()
                 ),
             ));
         }
@@ -362,7 +383,9 @@ impl Engine {
         // switch's do not, and its answer needs the wider window. Port
         // scattering solves its asked window.
         let (solve_sideband_min, solve_sideband_max, conversion_reach) = match output {
-            PeriodicAcOutput::NodeSpectra | PeriodicAcOutput::LoopGain => {
+            PeriodicAcOutput::NodeSpectra
+            | PeriodicAcOutput::LoopGain
+            | PeriodicAcOutput::SourceTransfers => {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
@@ -370,7 +393,8 @@ impl Engine {
                     .conversion_reach(&state, config.reltol)
                     .map_err(|error| {
                         SimulationError::Circuit(format!(
-                            "PAC could not read the steady state's conversion spectra: {error}"
+                            "{} could not read the steady state's conversion spectra: {error}",
+                            output.analysis()
                         ))
                     })?;
                 let (low, high) = conversion_window(
@@ -379,12 +403,20 @@ impl Engine {
                     reach,
                     op_harmonics,
                 );
-                if matches!(output, PeriodicAcOutput::NodeSpectra)
-                    && (low, high) != (config.sideband_min, config.sideband_max)
+                if matches!(
+                    output,
+                    PeriodicAcOutput::NodeSpectra | PeriodicAcOutput::SourceTransfers
+                ) && (low, high) != (config.sideband_min, config.sideband_max)
                 {
                     log::info!(
                         "{}",
-                        solved_window_line(config, (low, high), reach, op_harmonics)
+                        solved_window_line(
+                            output.analysis(),
+                            config,
+                            (low, high),
+                            reach,
+                            op_harmonics
+                        )
                     );
                 }
                 (low, high, reach)
@@ -459,15 +491,17 @@ pub(super) fn lifted_dimension(
     })
 }
 
-/// The run-log line saying how much wider than asked PAC solved, and why.
+/// The run-log line saying how much wider than asked `analysis` solved, and
+/// why.
 fn solved_window_line(
+    analysis: &str,
     config: &PacConfig,
     (low, high): (i32, i32),
     reach: usize,
     harmonics: usize,
 ) -> String {
     let solved = format!(
-        "PAC solved sidebands {low} to {high} to report {} to {}",
+        "{analysis} solved sidebands {low} to {high} to report {} to {}",
         config.sideband_min, config.sideband_max
     );
     let reach_wide = i64::try_from(reach).unwrap_or(i64::MAX);

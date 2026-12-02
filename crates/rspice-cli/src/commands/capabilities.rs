@@ -106,6 +106,7 @@ fn execution_support(kind: AnalysisKind) -> Support {
         | AnalysisKind::Pss
         | AnalysisKind::Pac
         | AnalysisKind::Pxf
+        | AnalysisKind::Hbxf
         | AnalysisKind::PNoise
         | AnalysisKind::Pstb
         | AnalysisKind::HarmonicBalance

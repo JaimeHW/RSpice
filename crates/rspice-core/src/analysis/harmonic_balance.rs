@@ -42,6 +42,6 @@ pub use solver::{
 };
 pub(crate) use solver::{
     ExactPeriodicNetwork, HbDcSeedPolicy, PeriodicNoiseOutput, PeriodicNoiseProjection,
-    PeriodicSidebandWindow,
+    PeriodicObservation, PeriodicSidebandWindow,
 };
 pub(crate) use solver::{ScaledNonnegative, normalize_scaled_noise_waveform};

@@ -115,22 +115,22 @@ pub(in crate::execution::result_document) struct PrimaryProjection {
     signals: Vec<ResultSignal>,
 }
 impl PrimaryProjection {
-    fn new(points: usize) -> Self {
+    pub(in crate::execution::result_document) fn new(points: usize) -> Self {
         Self {
             points,
             axes: Vec::new(),
             signals: Vec::new(),
         }
     }
-    fn axis(mut self, axis: ResultAxis) -> Self {
+    pub(in crate::execution::result_document) fn axis(mut self, axis: ResultAxis) -> Self {
         self.axes.push(axis);
         self
     }
-    fn signal(mut self, signal: ResultSignal) -> Self {
+    pub(in crate::execution::result_document) fn signal(mut self, signal: ResultSignal) -> Self {
         self.signals.push(signal);
         self
     }
-    fn finish(
+    pub(in crate::execution::result_document) fn finish(
         self,
         analysis: AnalysisInstanceId,
         payload: ResultPayload,

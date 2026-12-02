@@ -348,6 +348,19 @@ fn coverage(kind: AnalysisResultKind) -> FamilyCoverage {
             series: Some(("output_frequency", "hertz")),
             scalar: Some("peak_gain_db"),
         }),
+        // The every-source form reads each source of the shared divider into
+        // one output; the first source's baseband transfer is the checked
+        // series.
+        AnalysisResultKind::Hbxf => FamilyCoverage::Document(FamilyRun {
+            circuit: None,
+            library: None,
+            cards: ".HB 1k\n.PXF DEC 2 1k 10k OUT=V(out) SOURCES=ALL MAXSIDEBAND=1\n",
+            flags: &[],
+            artifact: "hbxf-001",
+            analysis_tag: "hbxf-001",
+            series: Some(("V(OUT)/V1[sb=+0]", "dimensionless")),
+            scalar: None,
+        }),
         // Floquet stability needs a loop probe to read the orbit at, and a
         // probe is an inductor current: the shared divider has no inductor, so
         // this family is driven against a series-RLC. The carrier is a

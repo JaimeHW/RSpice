@@ -1137,6 +1137,47 @@
               }
             }
           }
+        },
+        {
+          "result": "hbxf",
+          "surfaces": {
+            "CLI": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "Engine adapter": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "WASM": {
+              "scalar": {
+                "reason": "the WASM frontend runs the app's analysis plans, which have no every-source PXF kind",
+                "status": "unsupported"
+              },
+              "stepped": {
+                "reason": "the WASM frontend runs the app's analysis plans, which have no every-source PXF kind",
+                "status": "unsupported"
+              },
+              "temperature": {
+                "reason": "the WASM frontend runs the app's analysis plans, which have no every-source PXF kind",
+                "status": "unsupported"
+              }
+            }
+          }
         }
       ],
       "signals": [

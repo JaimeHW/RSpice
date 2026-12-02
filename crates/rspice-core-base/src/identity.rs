@@ -49,12 +49,13 @@ pub enum AnalysisKind {
     DcMatch,
     AcMatch,
     Qpsp,
+    Hbxf,
 }
 
 impl AnalysisKind {
     /// Canonical inventory for capability discovery and persisted plan inspection.
     /// Entries retain their identity even when a frontend cannot execute them.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::ImplicitOp,
         Self::Op,
         Self::Dc,
@@ -88,6 +89,7 @@ impl AnalysisKind {
         Self::DcMatch,
         Self::AcMatch,
         Self::Qpsp,
+        Self::Hbxf,
     ];
 
     /// The control command that runs this analysis directly, if the control
@@ -131,7 +133,8 @@ impl AnalysisKind {
             | Self::Qpnoise
             | Self::Qpxf
             | Self::AcMatch
-            | Self::Qpsp => None,
+            | Self::Qpsp
+            | Self::Hbxf => None,
         }
     }
 
@@ -176,6 +179,7 @@ impl AnalysisKind {
             Self::Qpxf => AnalysisResultKind::Qpxf,
             Self::Qpnoise => AnalysisResultKind::Qpnoise,
             Self::Qpsp => AnalysisResultKind::Qpsp,
+            Self::Hbxf => AnalysisResultKind::Hbxf,
             // No shared result-document projection is implemented for these kinds.
             Self::Optimize | Self::Psp | Self::Hbsp | Self::HbNoise => return None,
         })
@@ -242,6 +246,7 @@ analysis_kind_tags! {
     DcMatch => "dcmatch",
     AcMatch => "acmatch",
     Qpsp => "qpsp",
+    Hbxf => "hbxf",
 }
 
 /// Result families that must be mapped intentionally by every non-UI surface.
@@ -281,10 +286,11 @@ pub enum AnalysisResultKind {
     Qpxf,
     Qpnoise,
     Qpsp,
+    Hbxf,
 }
 
 impl AnalysisResultKind {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::OperatingPoint,
         Self::DcSweep,
         Self::Ac,
@@ -314,6 +320,7 @@ impl AnalysisResultKind {
         Self::Qpxf,
         Self::Qpnoise,
         Self::Qpsp,
+        Self::Hbxf,
     ];
 
     pub const fn tag(self) -> &'static str {
@@ -347,6 +354,7 @@ impl AnalysisResultKind {
             Self::Qpxf => "qpxf",
             Self::Qpnoise => "qpnoise",
             Self::Qpsp => "qpsp",
+            Self::Hbxf => "hbxf",
         }
     }
 }
@@ -482,6 +490,7 @@ mod tests {
             AnalysisKind::DcMatch,
             AnalysisKind::AcMatch,
             AnalysisKind::Qpsp,
+            AnalysisKind::Hbxf,
         ];
 
         assert_eq!(AnalysisKind::ALL, kinds);

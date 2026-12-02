@@ -265,6 +265,7 @@ fn queue_manual_deck_analyses(
             AnalysisCommand::Pss(_)
                 | AnalysisCommand::Pac(_)
                 | AnalysisCommand::Pxf(_)
+                | AnalysisCommand::Hbxf(_)
                 | AnalysisCommand::Pstb(_)
                 | AnalysisCommand::Pnoise(_)
         ) {
@@ -927,7 +928,7 @@ fn command_name(command: &AnalysisCommand) -> &'static str {
         AnalysisCommand::Temp { .. } => ".temp",
         AnalysisCommand::Pss(_) => ".pss",
         AnalysisCommand::Pac(_) => ".pac",
-        AnalysisCommand::Pxf(_) => ".pxf",
+        AnalysisCommand::Pxf(_) | AnalysisCommand::Hbxf(_) => ".pxf",
         AnalysisCommand::Pstb(_) => ".pstb",
         AnalysisCommand::Pnoise(_) => ".pnoise",
         AnalysisCommand::Envelope(_) => ".envelope",
@@ -1714,6 +1715,7 @@ pub(crate) fn command_to_queue_item(
         AnalysisCommand::Pss(_)
         | AnalysisCommand::Pac(_)
         | AnalysisCommand::Pxf(_)
+        | AnalysisCommand::Hbxf(_)
         | AnalysisCommand::Pstb(_)
         | AnalysisCommand::Pnoise(_) => Err(format!(
             "{} is queued from the deck's own card by the periodic reader, which binds it to \

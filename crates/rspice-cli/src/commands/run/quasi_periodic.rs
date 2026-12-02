@@ -196,7 +196,9 @@ pub(super) fn run_qpnoise(ctx: &RunContext<'_>, card: &QpnoiseCard) -> Result<()
     )
 }
 
-fn publish(
+/// Publish one shared result document: the document itself under `-f json`,
+/// and its flat projection under the authored output contract otherwise.
+pub(super) fn publish(
     ctx: &RunContext<'_>,
     artifact: &PeriodicArtifact,
     builder: Result<AnalysisResultDocumentBuilder, ResultDocumentError>,

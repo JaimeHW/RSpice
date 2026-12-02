@@ -65,7 +65,8 @@ use veriloga::HbVerilogADevice;
 
 pub(crate) use devices::ScaledNonnegative;
 pub(crate) use periodic_ac::{
-    PeriodicNoiseOutput, PeriodicNoiseProjection, normalize_scaled_noise_waveform,
+    PeriodicNoiseOutput, PeriodicNoiseProjection, PeriodicObservation,
+    normalize_scaled_noise_waveform,
 };
 
 pub use periodic_ac::{PeriodicAcExcitation, PeriodicFlickerNoise, PeriodicNoiseSource};

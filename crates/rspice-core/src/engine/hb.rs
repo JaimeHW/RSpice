@@ -33,6 +33,7 @@ use std::collections::BTreeSet;
 mod currents;
 mod drive;
 mod envelope_result;
+mod hbxf;
 mod integral_seed;
 mod noise_figure;
 #[cfg(test)]

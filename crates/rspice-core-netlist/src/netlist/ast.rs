@@ -3099,6 +3099,11 @@ pub enum AnalysisCommand {
     /// sideband around a periodic operating point: `.PXF`.
     Pxf(Box<PxfCard>),
 
+    /// Periodic transfer functions from every independent source, at every
+    /// input sideband, to one output around a harmonic-balance steady state:
+    /// `.PXF ... SOURCES=`.
+    Hbxf(Box<super::HbxfCard>),
+
     /// Periodic (cyclostationary) noise around a periodic operating
     /// point: `.PNOISE`.
     Pnoise(Box<PnoiseCard>),
@@ -3788,6 +3793,12 @@ pub enum AnalysisCardIssue {
         field: &'static str,
         setting: &'static str,
     },
+    /// A field this form of the card does not read; `reason` finishes the
+    /// sentence after the field's name and says what to write instead.
+    Inapplicable {
+        field: &'static str,
+        reason: &'static str,
+    },
 }
 
 impl std::fmt::Display for AnalysisCardIssue {
@@ -3825,6 +3836,7 @@ impl std::fmt::Display for AnalysisCardIssue {
                 formatter,
                 "{field} only applies with {setting}; add {setting} or remove {field}"
             ),
+            Self::Inapplicable { field, reason } => write!(formatter, "{field} {reason}"),
         }
     }
 }

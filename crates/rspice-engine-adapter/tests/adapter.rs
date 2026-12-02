@@ -492,6 +492,15 @@ fn family_expectation(kind: AnalysisResultKind) -> FamilyExpectation {
                    C1 out 0 1p\n\
                    .pss fund=1g\n.pxf dec 2 1k 10k input=v1 out=v(out) maxsideband=1\n.end\n",
         },
+        AnalysisResultKind::Hbxf => FamilyExpectation::Runs {
+            request_kind: "hbxf",
+            analysis_tag: "hbxf-001",
+            declared: DeclaredStatus::Mapped,
+            library: None,
+            deck: "rf every-source transfer\nV1 in 0 SIN(0 1 1G)\nR1 in out 1k\n\
+                   C1 out 0 1p\n\
+                   .hb 1g\n.pxf dec 2 1k 10k out=v(out) sources=all maxsideband=1\n.end\n",
+        },
         // A loop probe is an inductor current, so this family needs a deck
         // with an inductor, and its carrier must be a shooting `.PSS`.
         AnalysisResultKind::Pstb => FamilyExpectation::Runs {

@@ -390,6 +390,7 @@ mod tests {
             A::Pss(_) => "Pss",
             A::Pac(_) => "Pac",
             A::Pxf(_) => "Pxf",
+            A::Hbxf(_) => "Hbxf",
             A::Pnoise(_) => "Pnoise",
             A::Pstb(_) => "Pstb",
             A::Envelope(_) => "Envelope",
@@ -404,7 +405,7 @@ mod tests {
     #[test]
     fn run_executes_exactly_the_analyses_static_admission_accepts() {
         // (variant, card, whether the control host executes it)
-        const ANALYSES: [(&str, &str, bool); 30] = [
+        const ANALYSES: [(&str, &str, bool); 31] = [
             ("Op", ".op", true),
             ("Dc", ".dc V1 0 1 .5", true),
             ("Ac", ".ac lin 2 1 10", true),
@@ -438,6 +439,7 @@ mod tests {
             ("Pss", ".pss fund=1k", false),
             ("Pac", ".pac lin 2 1 10 input=V1 out=V(out)", false),
             ("Pxf", ".pxf lin 2 1 10 input=V1 out=V(out)", false),
+            ("Hbxf", ".pxf lin 2 1 10 out=V(out) sources=all", false),
             ("Pnoise", ".pnoise lin 2 1 10 out=V(out)", false),
             ("Pstb", ".pstb probe=V1 maxharm=3", false),
             ("Envelope", ".envelope tstop=1m maxstep=1u", false),

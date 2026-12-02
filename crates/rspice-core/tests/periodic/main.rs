@@ -59,6 +59,7 @@ mod pss_dependent_analysis;
 mod pss_retained_identity;
 mod pss_shooting;
 mod pss_transmission_line;
+mod pxf_every_source;
 mod qpss_capacitor_clocks;
 mod sampled_pnoise_document;
 mod spectre_periodic_statements;

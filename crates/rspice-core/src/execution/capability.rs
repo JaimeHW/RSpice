@@ -137,7 +137,7 @@ const fn adapter_typed_axes() -> SurfaceCapability {
 ///
 /// Every constructor is deliberately visible in source: unsupported cells are
 /// declarations, never a wildcard/default inferred by the renderer.
-pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 29] = [
+pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 30] = [
     AnalysisResultCapability {
         result: AnalysisResultKind::OperatingPoint,
         cli: cli_mapped_axes(),
@@ -289,6 +289,14 @@ pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 29] = [
     quasiperiodic_capability(AnalysisResultKind::Qpxf),
     quasiperiodic_capability(AnalysisResultKind::Qpnoise),
     quasiperiodic_capability(AnalysisResultKind::Qpsp),
+    AnalysisResultCapability {
+        result: AnalysisResultKind::Hbxf,
+        cli: cli_mapped_axes(),
+        wasm: SurfaceCapability::unsupported(
+            "the WASM frontend runs the app's analysis plans, which have no every-source PXF kind",
+        ),
+        engine_adapter: adapter_typed_axes(),
+    },
 ];
 
 const fn quasiperiodic_capability(result: AnalysisResultKind) -> AnalysisResultCapability {
@@ -504,7 +512,9 @@ mod tests {
                         | AnalysisResultKind::Qpxf
                         | AnalysisResultKind::Qpnoise
                         | AnalysisResultKind::Qpsp => surface != NonUiSurface::Cli,
-                        AnalysisResultKind::AcMatch => surface == NonUiSurface::Wasm,
+                        AnalysisResultKind::AcMatch | AnalysisResultKind::Hbxf => {
+                            surface == NonUiSurface::Wasm
+                        }
                         _ => false,
                     };
                     if declared_unsupported {

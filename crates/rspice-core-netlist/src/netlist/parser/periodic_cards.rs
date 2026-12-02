@@ -9,10 +9,11 @@
 //! module adds the ones only the periodic family defines.
 
 use super::analysis_card_scan::{
-    at_card_end, at_keyword, bind_once, card_bool, card_count, card_error, card_name, card_number,
-    card_output_probe, card_signed, take_keyword,
+    at_card_end, at_keyword, bind_once, card_bool, card_choice, card_count, card_error, card_list,
+    card_name, card_number, card_output_probe, card_signed, take_keyword,
 };
 use super::*;
+use crate::netlist::{HbxfCard, HbxfFrequencyAxis, HbxfOutput, HbxfSidebands, HbxfSources};
 
 mod sampling;
 
@@ -852,9 +853,14 @@ pub(super) fn parse_pac_command(
 
 /// Parse `.PXF DEC|LIN|OCT np fstart fstop KEY=VALUE ...`.
 ///
-/// The sweep is the offset-frequency grid the transfer is reported over, the
-/// same grid `.PAC` sweeps, because a `.PXF` run is one path read out of the
-/// conversion matrix a `.PAC` solve fills.
+/// Two forms share the card. `INPUT=` reads one conversion path: the sweep
+/// is the offset grid `.PAC` sweeps, because that run is one element of the
+/// conversion matrix a `.PAC` solve fills. `SOURCES=` reads every source at
+/// every input sideband into one output read at the swept frequency, as
+/// Spectre's pxf and hbxf do, so the keywords that place a single path
+/// (`INPUTSIDEBAND=`, `OUTSIDEBAND=`) are refused there, and the ones only
+/// that form reads (`SIDEBANDS=`, `SWEEPTYPE=`, `RELHARMNUM=`, `FREQAXIS=`,
+/// `OUT=I(...)`) are refused on a single path.
 ///
 /// `RELTOL=`/`ABSTOL=` follow `.PAC`: they govern the periodic operating
 /// point, and the Studio's writer omits them because its Solver options
@@ -876,6 +882,11 @@ pub(super) fn parse_pxf_command(
     let mut reltol = None;
     let mut abstol = None;
     let mut source = None;
+    let mut sources = None;
+    let mut listed_sidebands: Option<Vec<i32>> = None;
+    let mut relative = None;
+    let mut relative_harmonic = None;
+    let mut frequency_axis = None;
 
     loop {
         skip_commas(stream);
@@ -901,11 +912,76 @@ pub(super) fn parse_pxf_command(
             )?,
             "OUT" => bind_once(
                 &mut output,
-                card_output_probe(stream, line_num, CARD)?,
+                pxf_output(stream, line_num)?,
                 CARD,
                 line_num,
                 "OUT",
             )?,
+            "SOURCES" => {
+                let selected = if stream.check(&TokenKind::LParen) {
+                    HbxfSources::Named(card_list(stream, line_num, CARD, |stream| {
+                        card_name(stream, line_num, CARD, "SOURCES")
+                            .map(|name| name.to_ascii_uppercase())
+                    })?)
+                } else {
+                    let value = card_name(stream, line_num, CARD, "SOURCES")?;
+                    if !value.eq_ignore_ascii_case("ALL") {
+                        return Err(card_error(
+                            CARD,
+                            line_num,
+                            AnalysisCardIssue::InvalidChoice {
+                                field: "SOURCES",
+                                value,
+                                expected: "ALL or a parenthesized list of source names",
+                            },
+                        ));
+                    }
+                    HbxfSources::All
+                };
+                bind_once(&mut sources, selected, CARD, line_num, "SOURCES")?;
+            }
+            "SIDEBANDS" => bind_once(
+                &mut listed_sidebands,
+                card_list(stream, line_num, CARD, |stream| {
+                    card_signed(stream, line_num, params, CARD, "SIDEBANDS", i32::MIN)
+                })?,
+                CARD,
+                line_num,
+                "SIDEBANDS",
+            )?,
+            "SWEEPTYPE" => {
+                let value = card_choice(
+                    stream,
+                    line_num,
+                    CARD,
+                    "SWEEPTYPE",
+                    &["ABSOLUTE", "RELATIVE"],
+                )?;
+                bind_once(
+                    &mut relative,
+                    value == "RELATIVE",
+                    CARD,
+                    line_num,
+                    "SWEEPTYPE",
+                )?;
+            }
+            "RELHARMNUM" => bind_once(
+                &mut relative_harmonic,
+                card_signed(stream, line_num, params, CARD, "RELHARMNUM", 0)?.unsigned_abs(),
+                CARD,
+                line_num,
+                "RELHARMNUM",
+            )?,
+            "FREQAXIS" => {
+                let value =
+                    card_choice(stream, line_num, CARD, "FREQAXIS", &["ABSIN", "IN", "OUT"])?;
+                let axis = match value.as_str() {
+                    "IN" => HbxfFrequencyAxis::Input,
+                    "OUT" => HbxfFrequencyAxis::Output,
+                    _ => HbxfFrequencyAxis::AbsoluteInput,
+                };
+                bind_once(&mut frequency_axis, axis, CARD, line_num, "FREQAXIS")?;
+            }
             "INPUTSIDEBAND" => bind_once(
                 &mut input_sideband,
                 card_signed(stream, line_num, params, CARD, "INPUTSIDEBAND", i32::MIN)?,
@@ -977,6 +1053,148 @@ pub(super) fn parse_pxf_command(
         }
     }
 
+    let Some(output) = output else {
+        return Err(card_error(
+            CARD,
+            line_num,
+            AnalysisCardIssue::MissingField { field: "OUT" },
+        ));
+    };
+    if let HbxfOutput::Voltage {
+        node,
+        reference: Some(reference),
+    } = &output
+        && reference.eq_ignore_ascii_case(node)
+    {
+        return Err(card_error(
+            CARD,
+            line_num,
+            AnalysisCardIssue::ConflictingFields {
+                first: "OUT node",
+                second: "OUT reference",
+            },
+        ));
+    }
+    let reltol = reltol.unwrap_or(PxfCard::DEFAULT_RELTOL);
+    let abstol = abstol.unwrap_or(PxfCard::DEFAULT_ABSTOL);
+    let source = source.unwrap_or_default();
+
+    if let Some(sources) = sources {
+        if input_source.is_some() {
+            return Err(card_error(
+                CARD,
+                line_num,
+                AnalysisCardIssue::ConflictingFields {
+                    first: "SOURCES",
+                    second: "INPUT",
+                },
+            ));
+        }
+        for (field, given) in [
+            ("INPUTSIDEBAND", input_sideband.is_some()),
+            ("OUTSIDEBAND", output_sideband.is_some()),
+        ] {
+            if given {
+                return Err(card_error(
+                    CARD,
+                    line_num,
+                    AnalysisCardIssue::Inapplicable {
+                        field,
+                        reason: "does not apply with SOURCES=, which reads every input sideband \
+                                 into the output at the swept frequency; remove it, and state an \
+                                 output harmonic with SWEEPTYPE=RELATIVE and RELHARMNUM= instead",
+                    },
+                ));
+            }
+        }
+        if let HbxfSources::Named(names) = &sources {
+            let mut sorted = names.iter().collect::<Vec<_>>();
+            sorted.sort_unstable();
+            if sorted.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(card_error(
+                    CARD,
+                    line_num,
+                    AnalysisCardIssue::Inapplicable {
+                        field: "SOURCES",
+                        reason: "names a source more than once; list each source once",
+                    },
+                ));
+            }
+        }
+        let sidebands = match (max_sideband, listed_sidebands) {
+            (Some(_), Some(_)) => {
+                return Err(card_error(
+                    CARD,
+                    line_num,
+                    AnalysisCardIssue::ConflictingFields {
+                        first: "MAXSIDEBAND",
+                        second: "SIDEBANDS",
+                    },
+                ));
+            }
+            (Some(bound), None) => HbxfSidebands::Max(bound.unsigned_abs()),
+            (None, Some(mut listed)) => {
+                listed.sort_unstable();
+                if listed.windows(2).any(|pair| pair[0] == pair[1]) {
+                    return Err(card_error(
+                        CARD,
+                        line_num,
+                        AnalysisCardIssue::Inapplicable {
+                            field: "SIDEBANDS",
+                            reason: "names a sideband more than once; list each sideband once",
+                        },
+                    ));
+                }
+                HbxfSidebands::Listed(listed)
+            }
+            (None, None) => HbxfSidebands::Widest,
+        };
+        let relative_harmonic = match (relative.unwrap_or(false), relative_harmonic) {
+            (true, harmonic) => Some(harmonic.unwrap_or(1)),
+            (false, None) => None,
+            (false, Some(_)) => {
+                return Err(card_error(
+                    CARD,
+                    line_num,
+                    AnalysisCardIssue::RequiresSetting {
+                        field: "RELHARMNUM",
+                        setting: "SWEEPTYPE=RELATIVE",
+                    },
+                ));
+            }
+        };
+        return Ok(AnalysisCommand::Hbxf(Box::new(HbxfCard {
+            sweep,
+            output,
+            sources,
+            sidebands,
+            relative_harmonic,
+            frequency_axis: frequency_axis.unwrap_or_default(),
+            reltol,
+            abstol,
+            source,
+        })));
+    }
+
+    // The keywords only the every-source form reads.
+    for (field, given) in [
+        ("SIDEBANDS", listed_sidebands.is_some()),
+        ("SWEEPTYPE", relative.is_some()),
+        ("RELHARMNUM", relative_harmonic.is_some()),
+        ("FREQAXIS", frequency_axis.is_some()),
+        ("OUT=I(...)", matches!(output, HbxfOutput::Current { .. })),
+    ] {
+        if given {
+            return Err(card_error(
+                CARD,
+                line_num,
+                AnalysisCardIssue::RequiresSetting {
+                    field,
+                    setting: "SOURCES=",
+                },
+            ));
+        }
+    }
     let Some(input_source) = input_source else {
         return Err(card_error(
             CARD,
@@ -984,12 +1202,12 @@ pub(super) fn parse_pxf_command(
             AnalysisCardIssue::MissingField { field: "INPUT" },
         ));
     };
-    let Some((output_node, output_ref)) = output else {
-        return Err(card_error(
-            CARD,
-            line_num,
-            AnalysisCardIssue::MissingField { field: "OUT" },
-        ));
+    let HbxfOutput::Voltage {
+        node: output_node,
+        reference: output_ref,
+    } = output
+    else {
+        unreachable!("a current output was refused above");
     };
 
     let input_sideband = input_sideband.unwrap_or(PxfCard::DEFAULT_INPUT_SIDEBAND);
@@ -1014,32 +1232,52 @@ pub(super) fn parse_pxf_command(
             ));
         }
     }
-    if output_ref
-        .as_deref()
-        .is_some_and(|reference| reference.eq_ignore_ascii_case(&output_node))
-    {
-        return Err(card_error(
-            CARD,
-            line_num,
-            AnalysisCardIssue::ConflictingFields {
-                first: "OUT node",
-                second: "OUT reference",
-            },
-        ));
-    }
 
     Ok(AnalysisCommand::Pxf(Box::new(PxfCard {
         sweep,
         input_source: input_source.to_ascii_uppercase(),
         input_sideband,
-        output_node: output_node.to_ascii_uppercase(),
-        output_ref: output_ref.map(|node| node.to_ascii_uppercase()),
+        output_node,
+        output_ref,
         output_sideband,
         max_sideband,
-        reltol: reltol.unwrap_or(PxfCard::DEFAULT_RELTOL),
-        abstol: abstol.unwrap_or(PxfCard::DEFAULT_ABSTOL),
-        source: source.unwrap_or_default(),
+        reltol,
+        abstol,
+        source,
     })))
+}
+
+/// Read `.PXF`'s `OUT=`: `V(node[,ref])`, a bare node, or `I(Vname)` for the
+/// current through a voltage source. Names are upper-cased as every periodic
+/// card stores them.
+fn pxf_output(stream: &mut TokenStream, line: usize) -> Result<HbxfOutput, ParseError> {
+    const CARD: AnalysisCard = AnalysisCard::Pxf;
+    let current = matches!(&stream.peek().kind, TokenKind::Ident(name) if name.eq_ignore_ascii_case("I"))
+        && stream.peek_n(1).kind == TokenKind::LParen;
+    if !current {
+        let (node, reference) = card_output_probe(stream, line, CARD)?;
+        return Ok(HbxfOutput::Voltage {
+            node: node.to_ascii_uppercase(),
+            reference: reference.map(|reference| reference.to_ascii_uppercase()),
+        });
+    }
+    stream.advance();
+    stream.advance();
+    let source = card_name(stream, line, CARD, "OUT")?;
+    if !stream.consume(&TokenKind::RParen) {
+        return Err(card_error(
+            CARD,
+            line,
+            AnalysisCardIssue::InvalidChoice {
+                field: "OUT",
+                value: stream.peek().lexeme.clone(),
+                expected: "V(node), V(node,ref), a bare node name or I(Vname)",
+            },
+        ));
+    }
+    Ok(HbxfOutput::Current {
+        source: source.to_ascii_uppercase(),
+    })
 }
 
 //=============================================================================
@@ -1559,9 +1797,10 @@ fn card_source_list(
 #[cfg(test)]
 mod tests {
     use crate::netlist::{
-        AnalysisCard, AnalysisCardIssue, AnalysisCommand, EnvelopeCard, FreqVariation, Netlist,
-        PacCard, ParseError, PeriodicSourceSelector, PnoiseCard, PnoiseReference, PssCard,
-        PstbCard, PxfCard,
+        AnalysisCard, AnalysisCardIssue, AnalysisCommand, EnvelopeCard, FreqVariation, HbxfCard,
+        HbxfFrequencyAxis, HbxfOutput, HbxfSidebands, HbxfSources, Netlist, PacCard, ParseError,
+        PeriodicSourceSelector, PeriodicSweep, PnoiseCard, PnoiseReference, PssCard, PstbCard,
+        PxfCard,
     };
 
     const CIRCUIT: &str = "periodic card parser\n\
@@ -1600,6 +1839,14 @@ mod tests {
         match netlist.analyses.into_iter().next_back() {
             Some(AnalysisCommand::Pac(card)) => card,
             other => panic!("expected .PAC, got {other:?}"),
+        }
+    }
+
+    fn hbxf(card: &str) -> Box<HbxfCard> {
+        let netlist = Netlist::parse(&deck(card)).expect("card parses");
+        match netlist.analyses.into_iter().next_back() {
+            Some(AnalysisCommand::Hbxf(card)) => card,
+            other => panic!("expected an every-source .PXF, got {other:?}"),
         }
     }
 
@@ -2344,6 +2591,195 @@ mod tests {
             card_failure(".HB 1G\n.PXF DEC 10 1k 1G INPUT=VRF OUT=out FROM=TRAN").2,
             AnalysisCardIssue::InvalidChoice { field: "FROM", .. }
         ));
+    }
+
+    #[test]
+    fn every_source_pxf_defaults_every_optional_field() {
+        let card = hbxf(".HB 1G\n.PXF DEC 10 1k 1G OUT=V(out) SOURCES=ALL");
+        assert_eq!(
+            *card,
+            HbxfCard {
+                sweep: PeriodicSweep {
+                    variation: FreqVariation::Dec,
+                    points: 10,
+                    start_freq: 1.0e3,
+                    stop_freq: 1.0e9,
+                },
+                output: HbxfOutput::Voltage {
+                    node: "OUT".into(),
+                    reference: None,
+                },
+                sources: HbxfSources::All,
+                sidebands: HbxfSidebands::Widest,
+                relative_harmonic: None,
+                frequency_axis: HbxfFrequencyAxis::AbsoluteInput,
+                reltol: PacCard::DEFAULT_RELTOL,
+                abstol: PacCard::DEFAULT_ABSTOL,
+                source: PeriodicSourceSelector::Preceding,
+            }
+        );
+    }
+
+    #[test]
+    fn every_source_pxf_binds_every_authored_field() {
+        let card = hbxf(
+            ".HB 1G\n.pxf lin 5 1k 5k out=i(vprobe) sources=(vdd,iin) sidebands=(1,-2,0) \
+             sweeptype=relative relharmnum=2 freqaxis=out reltol=1e-6 abstol=1e-14 from=hb",
+        );
+        assert_eq!(
+            card.output,
+            HbxfOutput::Current {
+                source: "VPROBE".into()
+            }
+        );
+        assert_eq!(
+            card.sources,
+            HbxfSources::Named(vec!["VDD".into(), "IIN".into()])
+        );
+        assert_eq!(card.sidebands, HbxfSidebands::Listed(vec![-2, 0, 1]));
+        assert_eq!(card.relative_harmonic, Some(2));
+        assert_eq!(card.frequency_axis, HbxfFrequencyAxis::Output);
+        assert_eq!((card.reltol, card.abstol), (1e-6, 1e-14));
+        assert_eq!(card.source, PeriodicSourceSelector::Hb);
+        // A relative sweep counts from the first harmonic unless told otherwise.
+        let first = hbxf(".HB 1G\n.PXF LIN 2 1k 2k OUT=V(out,ref) SOURCES=ALL SWEEPTYPE=RELATIVE");
+        assert_eq!(first.relative_harmonic, Some(1));
+        assert_eq!(
+            first.output,
+            HbxfOutput::Voltage {
+                node: "OUT".into(),
+                reference: Some("REF".into())
+            }
+        );
+        let bounded = hbxf(".HB 1G\n.PXF LIN 2 1k 2k OUT=out SOURCES=ALL MAXSIDEBAND=3");
+        assert_eq!(bounded.sidebands, HbxfSidebands::Max(3));
+        let absolute = hbxf(".HB 1G\n.PXF LIN 2 1k 2k OUT=out SOURCES=ALL SWEEPTYPE=ABSOLUTE");
+        assert_eq!(absolute.relative_harmonic, None);
+    }
+
+    #[test]
+    fn every_source_pxf_reads_back_the_line_it_writes() {
+        for line in [
+            ".PXF DEC 10 1k 1G OUT=V(out) SOURCES=ALL",
+            ".PXF LIN 3 1k 3k OUT=V(out,ref) SOURCES=(VDD,IIN) MAXSIDEBAND=2 FREQAXIS=IN FROM=HB",
+            ".PXF OCT 4 10 1meg OUT=I(VPROBE) SOURCES=ALL SIDEBANDS=(-3,0,2) SWEEPTYPE=RELATIVE \
+             RELHARMNUM=2 FREQAXIS=OUT RELTOL=1e-7 ABSTOL=1e-15",
+        ] {
+            let card = hbxf(&format!(".HB 1G\n{line}"));
+            let written = card.to_spice();
+            assert_eq!(
+                hbxf(&format!(".HB 1G\n{written}")),
+                card,
+                "{line} wrote {written}"
+            );
+        }
+        assert_eq!(
+            hbxf(".HB 1G\n.PXF LIN 3 1k 3k OUT=V(out) SOURCES=(VDD,IIN) SIDEBANDS=(1,-1) FROM=HB")
+                .to_spice(),
+            ".PXF LIN 3 1000 3000 OUT=V(OUT) SOURCES=(VDD,IIN) SIDEBANDS=(-1,1) RELTOL=0.001 \
+             ABSTOL=0.000000000001 FROM=HB"
+        );
+    }
+
+    #[test]
+    fn every_source_pxf_refuses_the_single_path_fields_with_what_to_write() {
+        assert!(matches!(
+            card_failure(".HB 1G\n.PXF DEC 10 1k 1G OUT=out SOURCES=ALL INPUT=VRF").2,
+            AnalysisCardIssue::ConflictingFields {
+                first: "SOURCES",
+                second: "INPUT"
+            }
+        ));
+        for field in ["INPUTSIDEBAND", "OUTSIDEBAND"] {
+            let issue = card_failure(&format!(
+                ".HB 1G\n.PXF DEC 10 1k 1G OUT=out SOURCES=ALL {field}=1"
+            ))
+            .2;
+            assert_eq!(
+                issue.to_string(),
+                format!(
+                    "{field} does not apply with SOURCES=, which reads every input sideband into \
+                     the output at the swept frequency; remove it, and state an output harmonic \
+                     with SWEEPTYPE=RELATIVE and RELHARMNUM= instead"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn every_source_pxf_refuses_a_card_that_contradicts_itself() {
+        assert!(matches!(
+            card_failure(
+                ".HB 1G\n.PXF DEC 10 1k 1G OUT=out SOURCES=ALL MAXSIDEBAND=2 SIDEBANDS=(1)"
+            )
+            .2,
+            AnalysisCardIssue::ConflictingFields {
+                first: "MAXSIDEBAND",
+                second: "SIDEBANDS"
+            }
+        ));
+        assert_eq!(
+            card_failure(".HB 1G\n.PXF DEC 10 1k 1G OUT=out SOURCES=ALL SIDEBANDS=(1,-1,1)")
+                .2
+                .to_string(),
+            "SIDEBANDS names a sideband more than once; list each sideband once"
+        );
+        assert_eq!(
+            card_failure(".HB 1G\n.PXF DEC 10 1k 1G OUT=out SOURCES=(vdd,VDD)")
+                .2
+                .to_string(),
+            "SOURCES names a source more than once; list each source once"
+        );
+        assert!(matches!(
+            card_failure(".HB 1G\n.PXF DEC 10 1k 1G OUT=out SOURCES=ALL RELHARMNUM=2").2,
+            AnalysisCardIssue::RequiresSetting {
+                field: "RELHARMNUM",
+                setting: "SWEEPTYPE=RELATIVE"
+            }
+        ));
+        assert!(matches!(
+            card_failure(".HB 1G\n.PXF DEC 10 1k 1G OUT=V(out,OUT) SOURCES=ALL").2,
+            AnalysisCardIssue::ConflictingFields {
+                first: "OUT node",
+                second: "OUT reference"
+            }
+        ));
+        assert!(matches!(
+            card_failure(".HB 1G\n.PXF DEC 10 1k 1G OUT=out SOURCES=SOME").2,
+            AnalysisCardIssue::InvalidChoice {
+                field: "SOURCES",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn single_path_pxf_refuses_the_fields_only_the_every_source_form_reads() {
+        for (extra, field) in [
+            ("SIDEBANDS=(1)", "SIDEBANDS"),
+            ("SWEEPTYPE=RELATIVE", "SWEEPTYPE"),
+            ("RELHARMNUM=1", "RELHARMNUM"),
+            ("FREQAXIS=OUT", "FREQAXIS"),
+        ] {
+            assert_eq!(
+                card_failure(&format!(
+                    ".HB 1G\n.PXF DEC 10 1k 1G INPUT=VRF OUT=out {extra}"
+                ))
+                .2,
+                AnalysisCardIssue::RequiresSetting {
+                    field,
+                    setting: "SOURCES="
+                },
+                "{extra}"
+            );
+        }
+        assert_eq!(
+            card_failure(".HB 1G\n.PXF DEC 10 1k 1G INPUT=VRF OUT=I(VPROBE)").2,
+            AnalysisCardIssue::RequiresSetting {
+                field: "OUT=I(...)",
+                setting: "SOURCES="
+            }
+        );
     }
 
     //-------------------------------------------------------------------------

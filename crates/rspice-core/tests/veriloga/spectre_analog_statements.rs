@@ -259,6 +259,28 @@ fn periodic_analyses_lower_to_the_spice_cards_that_state_them() {
         .expect("each small-signal analysis binds to the steady state before it");
 }
 
+const EVERY_SOURCE_TRANSFER_REFUSAL: &str = "Spectre's pxf and hbxf analyses report the \
+     transfer from every source into one output and are not lowered yet; state hbxf as a .PXF \
+     card with SOURCES=ALL and FROM=HB after an .HB, and pxf one path at a time as a .PXF card \
+     with INPUT= and FROM=PSS";
+
+#[test]
+fn every_source_transfers_are_refused_with_the_spice_cards_that_state_them() {
+    for (name, statement) in [
+        ("pxf", "pxf1 (out 0) pxf start=1k stop=1M dec=10"),
+        ("hbxf", "hbxf1 (out 0) hbxf start=1k stop=1M dec=10"),
+    ] {
+        let message = refuse(name, &format!("simulator lang=spectre\n{statement}\n"));
+        assert!(
+            message.contains(&format!(
+                "unsupported native Spectre instance master '{name}': \
+                 {EVERY_SOURCE_TRANSFER_REFUSAL}"
+            )),
+            "{message}"
+        );
+    }
+}
+
 const HARMONIC_BALANCE_LOOP_GAIN_REFUSAL: &str = "hbstb is a harmonic-balance loop-gain \
      analysis RSpice cannot yet read from a Spectre deck; state it in SPICE as .HB and .STB \
      FROM=HB instead";

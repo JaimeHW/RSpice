@@ -770,6 +770,34 @@ impl DeckPlan {
                                 last_periodic,
                             )?)
                         }
+                        // The every-source `.PXF` reads its transposed solve
+                        // off a harmonic-balance steady state; a shooting
+                        // `.PSS` is refused rather than bound to it.
+                        AnalysisCommand::Hbxf(card) => {
+                            use crate::netlist::PeriodicSourceSelector;
+                            let upstream = match (card.source, last_periodic) {
+                                (PeriodicSourceSelector::Pss, _) => None,
+                                (PeriodicSourceSelector::Hb, _) | (_, None) => {
+                                    Some(last_hb.ok_or(DeckPlanError::MissingUpstreamAnalysis {
+                                        card: ".PXF",
+                                        required: "a preceding .HB",
+                                    })?)
+                                }
+                                (PeriodicSourceSelector::Preceding, Some(upstream)) => {
+                                    Some(upstream)
+                                }
+                            }
+                            .filter(|upstream| upstream.kind() == AnalysisKind::HarmonicBalance)
+                            .ok_or(
+                                DeckPlanError::UnsupportedUpstreamAnalysis {
+                                    card: ".PXF SOURCES=",
+                                    reason: "reads every source from a harmonic-balance steady \
+                                         state and cannot read a .PSS; author an .HB above it \
+                                         and write FROM=HB on the card",
+                                },
+                            )?;
+                            AnalysisRequest::new(kind).with_upstream(upstream)
+                        }
                         AnalysisCommand::Pnoise(card) => {
                             AnalysisRequest::new(kind).with_upstream(resolve_periodic_source(
                                 card.source,
@@ -1246,6 +1274,14 @@ pub enum DeckPlanError {
         /// What the card needs to attach to.
         required: &'static str,
     },
+    /// A periodic small-signal card follows an upstream periodic analysis
+    /// that cannot carry it.
+    UnsupportedUpstreamAnalysis {
+        /// Dot-command spelling of the dependent card.
+        card: &'static str,
+        /// Finishes the sentence after the card's name, saying what to write.
+        reason: &'static str,
+    },
     AnalysisCountOverflow(AnalysisKind),
     Allocation {
         object: &'static str,
@@ -1337,6 +1373,9 @@ impl fmt::Display for DeckPlanError {
             ),
             Self::MissingUpstreamAnalysis { card, required } => {
                 write!(formatter, "{card} requires {required} in the same deck")
+            }
+            Self::UnsupportedUpstreamAnalysis { card, reason } => {
+                write!(formatter, "{card} {reason}")
             }
             Self::AnalysisCountOverflow(kind) => {
                 write!(
@@ -1552,6 +1591,7 @@ pub(super) fn analysis_kind(command: &crate::netlist::AnalysisCommand) -> Analys
         AnalysisCommand::Pss(_) => AnalysisKind::Pss,
         AnalysisCommand::Pac(_) => AnalysisKind::Pac,
         AnalysisCommand::Pxf(_) => AnalysisKind::Pxf,
+        AnalysisCommand::Hbxf(_) => AnalysisKind::Hbxf,
         AnalysisCommand::Pnoise(_) => AnalysisKind::PNoise,
         AnalysisCommand::Pstb(_) => AnalysisKind::Pstb,
         AnalysisCommand::Envelope(_) => AnalysisKind::Envelope,

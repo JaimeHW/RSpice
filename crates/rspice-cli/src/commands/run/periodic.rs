@@ -16,7 +16,7 @@
 
 use rspice_core::execution::{AnalysisInstanceId, AnalysisResultDocument, AnalysisResultKind};
 use rspice_core::netlist::{
-    EnvelopeCard, PacCard, PeriodicSweep, PnoiseCard, PssCard, PstbCard, PxfCard,
+    EnvelopeCard, HbxfCard, PacCard, PeriodicSweep, PnoiseCard, PssCard, PstbCard, PxfCard,
 };
 
 use super::RunContext;
@@ -143,6 +143,58 @@ pub(super) fn run_pxf_card(ctx: &RunContext<'_>, card: &PxfCard) -> Result<(), C
         return Ok(());
     };
     export_pxf(ctx, &artifact, path, upstream, card, &result)
+}
+
+/// Run one authored every-source `.PXF` card against the harmonic-balance
+/// carrier the plan bound it to.
+///
+/// There is no shooting branch here, and none is missing: the plan refuses the
+/// every-source form after a `.PSS`.
+pub(super) fn run_hbxf_card(ctx: &RunContext<'_>, card: &HbxfCard) -> Result<(), CliError> {
+    let artifact = ctx.resolve_periodic_analysis("hbxf")?;
+    preflight_periodic_sweep(ctx, &card.sweep, "PXF")?;
+    let upstream = ctx.planned_upstream(artifact.analysis, "PXF")?;
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "Running every-source PXF analysis around {upstream}: {} points",
+            card.sweep.points
+        ))?;
+    }
+    let result = {
+        let periodic = ctx.periodic();
+        let Some((operating_point, _)) = periodic.hb(upstream) else {
+            return Err(missing_carrier(".PXF", artifact.analysis, upstream));
+        };
+        ctx.engine.run_hbxf_card_from_hb_with_abort(
+            ctx.netlist,
+            card,
+            operating_point,
+            &crate::abort::ProcessAbort,
+        )
+    }
+    .map_err(|error| map_advanced_simulation_error(ctx, "PXF", error))?;
+    ensure_not_cancelled(ctx)?;
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "✓ PXF complete: {} sources at {} input sidebands into {}",
+            result.sources.len(),
+            result.sidebands.len(),
+            result.output.label()
+        ))?;
+    }
+    if artifact.path.is_none() {
+        return Ok(());
+    }
+    super::quasi_periodic::publish(
+        ctx,
+        &artifact,
+        AnalysisResultDocument::from_hbxf(
+            artifact.analysis,
+            upstream,
+            &result,
+            &ctx.engine.config().resource_limits,
+        ),
+    )
 }
 
 /// Run one authored `.PSTB` card against the shooting carrier the plan bound

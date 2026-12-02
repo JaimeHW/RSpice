@@ -81,6 +81,7 @@ use crate::result_scalar::{
 };
 use crate::solver::{InstanceUnknown, SimulationResult};
 
+pub(super) mod hbxf;
 pub(super) mod quasi_periodic;
 
 //=============================================================================

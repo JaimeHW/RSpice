@@ -856,6 +856,12 @@ fn document_for(kind: AnalysisResultKind) -> AnalysisResultDocument {
             let (card, result) = pxf_measurement();
             AnalysisResultDocument::from_pxf(instance(AnalysisKind::Pxf), &card, &result)
         }
+        AnalysisResultKind::Hbxf => AnalysisResultDocument::from_hbxf(
+            instance(AnalysisKind::Hbxf),
+            instance(AnalysisKind::HarmonicBalance),
+            &hbxf_result(),
+            &crate::ResourceLimits::default(),
+        ),
         AnalysisResultKind::PNoise => AnalysisResultDocument::from_pnoise(
             instance(AnalysisKind::PNoise),
             &PeriodicNoiseResult::Spectral(pnoise_result()),
@@ -1158,6 +1164,41 @@ fn pxf_measurement() -> (crate::netlist::PxfCard, crate::analysis::pxf::PxfResul
     }
     result.compute_metrics();
     (card, result)
+}
+
+/// Every source of two, one of each kind, read at three input sidebands into
+/// one voltage at two output frequencies of a relative sweep.
+fn hbxf_result() -> crate::analysis::hbxf::HbxfResult {
+    use crate::analysis::hbxf::{
+        HbxfFrequencyAxis, HbxfInput, HbxfObservation, HbxfQuantity, HbxfResult,
+    };
+    HbxfResult {
+        output: HbxfObservation::Voltage {
+            node: "OUT".to_owned(),
+            reference: None,
+        },
+        fundamental_hz: 1.0e6,
+        swept_hz: vec![1.0e3, 2.0e3],
+        relative_harmonic: Some(1),
+        output_frequencies_hz: vec![1.001e6, 1.002e6],
+        sidebands: vec![-1, 0, 1],
+        sources: vec![
+            HbxfInput {
+                name: "VDD".to_owned(),
+                quantity: HbxfQuantity::Voltage,
+            },
+            HbxfInput {
+                name: "IIN".to_owned(),
+                quantity: HbxfQuantity::Current,
+            },
+        ],
+        frequency_axis: HbxfFrequencyAxis::Output,
+        transfers: (0..12)
+            .map(|index| Complex64::new(0.5 - 0.1 * f64::from(index), 0.02 * f64::from(index)))
+            .collect(),
+        solved_sideband_min: -3,
+        solved_sideband_max: 3,
+    }
 }
 
 /// One authored `.PSTB` measurement and the spectrum it produced.

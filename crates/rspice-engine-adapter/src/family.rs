@@ -62,6 +62,7 @@ pub const REQUEST_KINDS: &[(&str, PlannedAnalysisKind)] = &[
     ("pss", PlannedAnalysisKind::Pss),
     ("pac", PlannedAnalysisKind::Pac),
     ("pxf", PlannedAnalysisKind::Pxf),
+    ("hbxf", PlannedAnalysisKind::Hbxf),
     ("pstb", PlannedAnalysisKind::Pstb),
     ("pnoise", PlannedAnalysisKind::PNoise),
     ("s_parameters", PlannedAnalysisKind::Sp),
@@ -700,6 +701,30 @@ pub(crate) fn run_directive(
                 .map(|builder| builder.parent_analysis(upstream_id))
                 .map_err(map_result_document_error)
         }
+        AnalysisCommand::Hbxf(card) => {
+            let (upstream_id, upstream) = upstream_card(analysis, peers)?;
+            // The every-source form reads a harmonic-balance steady state
+            // only; the plan refuses it after a `.PSS`.
+            let AnalysisCommand::Hb(hb) = upstream else {
+                return Err(DirectiveFailure::ResultDocument(format!(
+                    "the canonical plan bound {id} to {upstream_id}, which is not a .HB carrier"
+                )));
+            };
+            let carrier = engine.run_hb_with_abort(netlist, hb_config(netlist, hb)?, abort)?;
+            let result = engine.run_hbxf_card_from_hb_with_abort(
+                netlist,
+                card,
+                &carrier.operating_point,
+                abort,
+            )?;
+            AnalysisResultDocument::from_hbxf(
+                id,
+                upstream_id,
+                &result,
+                &engine.config().resource_limits,
+            )
+            .map_err(map_result_document_error)
+        }
         AnalysisCommand::Pstb(card) => {
             let (upstream_id, upstream) = upstream_card(analysis, peers)?;
             // Only a shooting `.PSS` retains a monodromy matrix, and the plan
@@ -1007,6 +1032,7 @@ mod tests {
                 | AnalysisResultKind::Pss
                 | AnalysisResultKind::Pac
                 | AnalysisResultKind::Pxf
+                | AnalysisResultKind::Hbxf
                 | AnalysisResultKind::Pstb
                 | AnalysisResultKind::Envelope
                 | AnalysisResultKind::DcMatch
