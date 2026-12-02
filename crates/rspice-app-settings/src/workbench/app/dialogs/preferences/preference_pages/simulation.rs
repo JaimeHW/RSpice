@@ -30,6 +30,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     section_heading(ui, "Runs");
     simultaneous_tasks_row(ui, state);
     runs_kept_row(ui, state);
+    disk_cap_row(ui, state);
     disk_per_run_row(ui, state);
     disk_reserve_row(ui, state);
 }
@@ -150,40 +151,53 @@ fn runs_kept_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     );
 }
 
-/// Whether a run's disk is capped, and the cap, in a project that sets no
-/// cap of its own. Off, the reserve below is what protects the drive.
+/// Whether a run's disk is capped, in a project that sets no cap of its own.
+/// Off, the reserve below is what protects the drive.
+fn disk_cap_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
+    searchable_row(
+        ui,
+        "Cap each run's disk",
+        "Off, a run takes what its drive has above the reserve. On, a run stops where its \
+         saved outputs reach the size below, unless the project sets its own on the Results \
+         run list.",
+        &["storage", "budget", "space", "cap", "limit"],
+        |ui| {
+            value_column(ui, |ui| {
+                let mut capped = state.model.preferences.disk_per_run_capped();
+                if preference_switch(
+                    ui,
+                    TogglePreference::DiskPerRunCap.stable_id(),
+                    "Cap the disk per run",
+                    &mut capped,
+                ) {
+                    state
+                        .model
+                        .preferences
+                        .set_toggle(TogglePreference::DiskPerRunCap, capped);
+                }
+            });
+        },
+    );
+}
+
+/// The cap on a run's disk, which holds while the switch above is on.
 fn disk_per_run_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     searchable_row(
         ui,
         "Disk per run",
-        "Off, a run takes what its drive has above the reserve. On, a run stops where its \
-         saved outputs reach this size, unless the project sets its own on the Results run \
-         list.",
-        &["storage", "budget", "space", "size", "cap", "limit"],
+        "The most one run's saved outputs may take while the cap is on.",
+        &["storage", "budget", "size", "cap", "limit"],
         |ui| {
             value_column(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let mut capped = state.model.preferences.disk_per_run_capped();
-                    if preference_switch(
+                let capped = state.model.preferences.disk_per_run_capped();
+                ui.add_enabled_ui(capped, |ui| {
+                    size_field(
                         ui,
-                        TogglePreference::DiskPerRunCap.stable_id(),
-                        "Cap the disk per run",
-                        &mut capped,
-                    ) {
-                        state
-                            .model
-                            .preferences
-                            .set_toggle(TogglePreference::DiskPerRunCap, capped);
-                    }
-                    ui.add_enabled_ui(capped, |ui| {
-                        size_field(
-                            ui,
-                            state,
-                            ScalarPreference::DiskPerRunMib,
-                            "Disk per run",
-                            1,
-                        );
-                    });
+                        state,
+                        ScalarPreference::DiskPerRunMib,
+                        "Disk per run",
+                        1,
+                    );
                 });
             });
         },
@@ -201,7 +215,13 @@ fn disk_reserve_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
         &["storage", "space", "free", "drive", "pause"],
         |ui| {
             value_column(ui, |ui| {
-                size_field(ui, state, ScalarPreference::DiskReserveMib, "Disk reserve", 0);
+                size_field(
+                    ui,
+                    state,
+                    ScalarPreference::DiskReserveMib,
+                    "Disk reserve",
+                    0,
+                );
             });
         },
     );
