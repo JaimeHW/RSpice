@@ -3,8 +3,9 @@ use super::super::{
     component::{Component, LibraryCellInstance},
     component_edit::{self, ComponentModelOverride, ComponentPlacement, SelectionTransform},
     component_type::ComponentType,
+    document::SchematicDocument,
     junction_edit,
-    label_side::{LabelGround, followed_label_sides, net_label_side_at},
+    label_side::{LabelGround, follow_label_sides, net_label_side_at},
     net_label::{NetLabelKind, NetLabelSide},
     selection::Selection,
 };
@@ -137,7 +138,7 @@ impl Schematic {
     }
     /// Turn each net label the pending operation carried onto a pin or wire
     /// end, or whose pin or wire end it turned or reached from another side,
-    /// to read away from what it stands on now ([`followed_label_sides`]),
+    /// to read away from what it stands on now ([`follow_label_sides`]),
     /// inside that operation. A label whose ground reads the same way as
     /// when the operation began keeps its side, one chosen in the Inspector
     /// included. `hidden` names the cell view's other sheets' objects, and
@@ -159,18 +160,27 @@ impl Schematic {
             net_labels: &baseline.net_labels,
             hidden: &hidden,
         };
-        let sides: std::collections::HashMap<u64, NetLabelSide> =
-            followed_label_sides(before, LabelGround::of(&self.document, &hidden), symbol)
-                .into_iter()
-                .collect();
-        let turns: Vec<(usize, NetLabelSide)> = self
-            .document
-            .net_labels
-            .iter()
-            .enumerate()
-            .filter_map(|(index, label)| sides.get(&label.id).map(|side| (index, *side)))
-            .collect();
-        self.set_net_label_sides(&turns)
+        let turned = follow_label_sides(&mut self.document, before, symbol);
+        if turned {
+            self.invalidate_topology();
+        }
+        turned
+    }
+    /// [`Self::follow_net_labels_to_attachment`] from `before` rather than
+    /// from an open operation: a preview drawn on a copy of the live
+    /// drawing, which shows its labels reading as the edit will land them.
+    pub fn follow_net_labels_from<'s>(
+        &mut self,
+        before: &SchematicDocument,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> bool {
+        let turned =
+            follow_label_sides(&mut self.document, LabelGround::of(before, &hidden), symbol);
+        if turned {
+            self.invalidate_topology();
+        }
+        turned
     }
     /// Stand the label at each index on its side. Says whether any did.
     fn set_net_label_sides(&mut self, turns: &[(usize, NetLabelSide)]) -> bool {

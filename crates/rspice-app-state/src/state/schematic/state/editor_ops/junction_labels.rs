@@ -102,6 +102,18 @@ impl SchematicState {
         }
         turned
     }
+
+    /// On a preview's copy of the live drawing, `before`: turn the labels
+    /// the previewed edit turns, as it will when it lands. Says whether any
+    /// name moved.
+    pub fn follow_net_labels_from<'s>(
+        &mut self,
+        before: &rspice_design::schematic::document::SchematicDocument,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
+    ) -> bool {
+        self.design.follow_net_labels_from(before, hidden, symbol)
+    }
 }
 
 #[cfg(test)]

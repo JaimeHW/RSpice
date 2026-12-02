@@ -423,6 +423,14 @@ pub(super) fn move_preview_candidate(
             )
         },
     );
+    // The labels float reading the way the commit will land them.
+    if matches!(result, Ok(true)) {
+        candidate.follow_net_labels_from(
+            state.model.schematic.document(),
+            super::sheet_visibility::off_active_sheet(&state.model.workspace),
+            |part| symbol_context.resolved_symbol(part),
+        );
+    }
     (candidate, result)
 }
 
@@ -437,14 +445,27 @@ pub(super) fn stretch_preview_candidate(
     Option<rspice_design::schematic::document::SchematicDocument>,
     rspice_design::schematic::stretch::StretchSelectionError,
 > {
-    state.model.schematic.preview_stretch_target_resolved(
+    let hidden = super::sheet_visibility::off_active_sheet(&state.model.workspace);
+    let mut candidate = state.model.schematic.preview_stretch_target_resolved(
         delta,
         target,
         policy,
         |component| symbol_context.terminal_points(component),
         |component| symbol_context.component_bounds_tuple(component),
-        super::sheet_visibility::off_active_sheet(&state.model.workspace),
-    )
+        &hidden,
+    )?;
+    // The labels read the way the commit will land them.
+    if let Some(candidate) = candidate.as_mut() {
+        rspice_design::schematic::label_side::follow_label_sides(
+            candidate,
+            rspice_design::schematic::label_side::LabelGround::of(
+                state.model.schematic.document(),
+                &hidden,
+            ),
+            |part| symbol_context.resolved_symbol(part),
+        );
+    }
+    Ok(candidate)
 }
 
 fn draw_array_selection_preview(

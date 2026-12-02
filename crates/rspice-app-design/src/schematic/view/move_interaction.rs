@@ -608,6 +608,67 @@ mod tests {
         );
     }
 
+    /// The Move preview floats a turned part's label reading the way the
+    /// commit lands it: away from the pin it stands on, not the way it read
+    /// before the turn.
+    #[test]
+    fn the_move_preview_turns_a_label_as_the_commit_will() {
+        use rspice_design::schematic::net_label::NetLabelSide;
+
+        // R1 at the origin with "in" on its left end, reading left, selected
+        // with Move armed and one clockwise turn floating.
+        let mut state = DesignTestHost::default();
+        let part = Component::new(1, ComponentType::Resistor, Point::origin());
+        let left = part
+            .terminal_positions()
+            .into_iter()
+            .map(|(_, end)| end)
+            .min_by_key(|end| end.x)
+            .expect("the resistor's ends");
+        let mut label = crate::state::NetLabel::new(2, left, "in".to_owned());
+        label.side = NetLabelSide::Left;
+        let document = state.model.schematic.document_mut_for_test();
+        document.components.push(part);
+        document.net_labels.push(label);
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_only_component(1);
+        state.model.schematic.init_undo_history();
+        arm_test_move(&mut state, crate::state::MoveSelectionMode::Connected);
+        state
+            .design
+            .move_selection
+            .turns
+            .push(crate::schematic::view::selection_transform::SelectionTransform::RotateClockwise);
+        let symbols = schematic_symbol_context(&state);
+
+        let (preview, result) = crate::schematic::view::preview::move_preview_candidate(
+            &canvas_facts(&state),
+            &symbols,
+            Point::origin(),
+            crate::state::MoveSelectionMode::Connected,
+        );
+        assert_eq!(result, Ok(true));
+        let floated = preview.document().net_labels[0].clone();
+        assert_ne!(floated.side, NetLabelSide::Left, "the label turned");
+        commit_armed_move_selection(&mut canvas_parts(&mut state), &symbols);
+
+        assert_eq!(
+            state.model.schematic.undo_description(),
+            Some("move selection"),
+            "the Move landed"
+        );
+        assert_eq!(
+            state.model.schematic.document().net_labels[0],
+            floated,
+            "the label lands as it floated"
+        );
+    }
+
     /// Esc during a Move puts everything back as it was: the place and the
     /// turn the Move carried. Nothing reaches the undo history.
     #[test]

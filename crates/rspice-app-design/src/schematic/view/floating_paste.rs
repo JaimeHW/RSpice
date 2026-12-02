@@ -113,6 +113,13 @@ pub(super) fn draw_floating_paste_preview(
                     );
                 },
             );
+            // The copy's labels float reading the way the click will land
+            // them.
+            candidate.follow_net_labels_from(
+                state.model.schematic.document(),
+                off_active_sheet(&state.model.workspace),
+                |part| symbol_context.resolved_symbol(part),
+            );
         }
         let diff = preview::TransformCandidateDiff::between(
             state.model.schematic.document(),

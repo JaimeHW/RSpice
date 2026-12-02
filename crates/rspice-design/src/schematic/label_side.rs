@@ -138,6 +138,29 @@ pub fn followed_label_sides<'s>(
         .collect()
 }
 
+/// Stand each label of `document` that an edit from `before` turned
+/// ([`followed_label_sides`]) on the side it reads on now, judging both
+/// states without the objects `before` hides. Says whether any did.
+pub fn follow_label_sides<'s>(
+    document: &mut SchematicDocument,
+    before: LabelGround<'_>,
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> bool {
+    let sides: HashMap<u64, NetLabelSide> =
+        followed_label_sides(before, LabelGround::of(document, before.hidden), symbol)
+            .into_iter()
+            .collect();
+    if sides.is_empty() {
+        return false;
+    }
+    for label in &mut document.net_labels {
+        if let Some(side) = sides.get(&label.id) {
+            label.side = *side;
+        }
+    }
+    true
+}
+
 /// The parts of one state of a drawing by the points their pins end at.
 struct PinIndex<'d>(HashMap<Point, Vec<&'d Component>>);
 
