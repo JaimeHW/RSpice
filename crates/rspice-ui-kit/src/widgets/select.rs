@@ -102,6 +102,7 @@ pub fn select_with_disabled_response(
         disabled,
         &[],
         None,
+        false,
     )
     .0
 }
@@ -126,6 +127,37 @@ pub fn select_with_response(
         &[],
         &[],
         None,
+        false,
+    )
+    .0
+}
+
+/// [`select_with_response`] whose value stands in the faint tone while
+/// `muted`: a value that follows another setting rather than one chosen
+/// here, beside a field whose own figure is faint for the same reason. The
+/// well and its chevron keep their look.
+pub fn select_with_response_muted(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    selected: &str,
+    options: &[String],
+    width: f32,
+    muted: bool,
+) -> SelectOutput {
+    select_with_font(
+        ui,
+        id_salt,
+        accessible_label,
+        selected,
+        options,
+        width,
+        theme::field_sans(),
+        false,
+        &[],
+        &[],
+        None,
+        muted,
     )
     .0
 }
@@ -153,6 +185,7 @@ pub fn compact_select_with_response(
         &[],
         &[],
         None,
+        false,
     )
     .0
 }
@@ -180,6 +213,7 @@ pub fn compact_select_mono_with_response(
         &[],
         &[],
         None,
+        false,
     )
     .0
 }
@@ -211,6 +245,7 @@ pub fn select_with_details(
         &[],
         details,
         None,
+        false,
     )
     .0
 }
@@ -269,6 +304,7 @@ pub fn compact_select_mono_with_details(
         &[],
         details,
         None,
+        false,
     )
     .0
 }
@@ -296,6 +332,7 @@ pub fn select_mono_with_response(
         &[],
         &[],
         None,
+        false,
     )
     .0
 }
@@ -447,6 +484,7 @@ pub fn select_with_switch(
         &[],
         &[],
         Some(switch),
+        false,
     );
     (output.picked, switched)
 }
@@ -582,9 +620,11 @@ fn select_with_font(
     disabled: &[(usize, &'static str)],
     details: &[String],
     switch: Option<SelectSwitch<'_>>,
+    muted: bool,
 ) -> (SelectOutput, bool) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
+    let ink = if muted { c.text_faint } else { c.text };
 
     let width = width.max(if t.metrics.ctl_h >= 44.0 { 44.0 } else { 0.0 });
     let height = if compact {
@@ -611,7 +651,7 @@ fn select_with_font(
         ui,
         selected,
         &value_font,
-        c.text,
+        ink,
         value_room - selected_detail.map_or(0.0, |(_, room)| room),
     );
     let response = if shown == selected {
@@ -643,7 +683,7 @@ fn select_with_font(
             egui::Align2::LEFT_CENTER,
             shown,
             value_font.clone(),
-            c.text,
+            ink,
         );
     paint_select_chevron(
         painter,

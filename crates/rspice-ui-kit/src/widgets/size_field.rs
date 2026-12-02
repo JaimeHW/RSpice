@@ -374,13 +374,18 @@ impl<'a> SizeField<'a> {
                                 .horizontal_align(Align::Center);
                         }
                         let response = ui.add_sized(vec2(number_width, height), field);
-                        let picked = super::select_with_response(
+                        // Following another setting, the unit is as faint as
+                        // the figure beside it: neither was set here.
+                        let inheriting =
+                            text.is_empty() && !response.has_focus() && self.stand_in.is_some();
+                        let picked = super::select_with_response_muted(
                             ui,
                             "unit",
                             &unit_label,
                             unit.label(),
                             &options,
                             unit_width,
+                            inheriting,
                         )
                         .picked;
                         (response, picked)
@@ -435,8 +440,19 @@ impl<'a> SizeField<'a> {
             } else {
                 &resting
             };
-            if picked != unit && parse_size(typed).is_some() {
-                edit = self.commit(&mut held, typed, picked, true).or(edit);
+            // Empty, the figure standing in it is the number a pick keeps,
+            // so the field then holds its own size; with none standing in
+            // it, the pick only sets the unit a number typed next is in.
+            let typed = if typed.trim().is_empty() {
+                self.stand_in
+                    .and_then(|(inherited, _)| inherited)
+                    .map(|bytes| size_number(bytes, unit))
+                    .unwrap_or_default()
+            } else {
+                typed.clone()
+            };
+            if picked != unit && parse_size(&typed).is_some() {
+                edit = self.commit(&mut held, &typed, picked, true).or(edit);
             } else if picked != unit {
                 held.unit = Some((self.value, picked));
             }
