@@ -686,8 +686,9 @@ impl SimulationController {
         if dispatch.intent() == SimulationRunIntent::SimulateRunSet {
             // The retained report describes a one-shot authorization. Once its
             // permit has been consumed, leaving that report reusable would
-            // advertise authority the controller no longer owns.
-            state.runs_mut().preflight.invalidate();
+            // advertise authority the controller no longer owns; what its
+            // decks insert stays readable as the run's.
+            state.runs_mut().preflight.spend();
         }
         if behind_another {
             self.queue_run(state, dispatch, prepared_deck);

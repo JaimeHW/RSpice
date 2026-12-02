@@ -189,6 +189,10 @@ pub struct PreflightDialogState {
     /// The converters the decks of [`Self::report`]'s run insert, as the
     /// engine built them. Kept beside the report and dropped with it.
     pub converters: Vec<CheckedConverters>,
+    /// The report and converters of the last run the check let start: once
+    /// the run spends its check, what its decks inserted is still read on
+    /// Connect rules, while the design and the test stand as it ran them.
+    pub ran: Option<RanConverters>,
     /// The run [`Self::report`] authorizes, which Run asked for and which
     /// needs more memory than the machine has free: what it needs, against
     /// what is free. Nothing of it dispatches until the reader runs it
@@ -199,6 +203,14 @@ pub struct PreflightDialogState {
     /// may write, against what the drive has. It waits, as a run held for
     /// memory does, for Run anyway or Stop.
     pub held_for_disk: Option<rspice_simulation::execution::run_disk::DiskWarning>,
+}
+
+/// The converters a started run's decks inserted, with the report its
+/// check gave, which says whether the design still stands as it ran.
+#[derive(Debug, Clone)]
+pub struct RanConverters {
+    pub report: PreflightReport,
+    pub converters: Vec<CheckedConverters>,
 }
 
 /// The converters a set of the checked run's decks insert.
@@ -254,6 +266,19 @@ impl PreflightDialogState {
         self.converters.clear();
         self.held_for_memory = None;
         self.held_for_disk = None;
+    }
+
+    /// Spend the check on the run it let start: the report goes, as
+    /// [`Self::invalidate`] drops it, and the converters the run's decks
+    /// insert stay, as [`Self::ran`], with the report that checked them.
+    pub fn spend(&mut self) {
+        if let Some(report) = self.report.take() {
+            self.ran = Some(RanConverters {
+                report,
+                converters: std::mem::take(&mut self.converters),
+            });
+        }
+        self.invalidate();
     }
 
     /// Whether the run Run asked for waits for Run anyway or Stop: held for
