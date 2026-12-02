@@ -515,6 +515,7 @@ pub(super) const fn analysis_manifest_id(analysis: AnalysisType) -> &'static str
         AnalysisType::TransientNoise => "tnoise",
         AnalysisType::DcMismatch => "dcmatch",
         AnalysisType::AcMismatch => "acmatch",
+        AnalysisType::Qpsp => "qpsp",
     }
 }
 
@@ -1123,6 +1124,7 @@ mod tests {
             A::TransientNoise,
             A::DcMismatch,
             A::AcMismatch,
+            A::Qpsp,
         ] {
             let analysis = AnalysisResult::new(1, analysis_type, "analysis").with_waveforms(vec![
                 RetainedTrace::new("V(out)", vec![1.0, 2.0], vec![0.0, 1.0], "#55aaff"),

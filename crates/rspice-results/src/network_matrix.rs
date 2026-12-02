@@ -67,10 +67,48 @@ pub fn trace_identity(name: &str) -> Option<SParameterTraceIdentity> {
     })
 }
 
+/// One wave's sideband: a harmonic of a single carrier (`k=+1`), or a
+/// vector with one index per tone of a quasi-periodic lattice (`k=(1,-1)`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Sideband {
+    Harmonic(i32),
+    Lattice(Vec<i32>),
+}
+
+impl Sideband {
+    /// Read one sideband from the front of `text`, returning what follows it.
+    fn read(text: &str) -> Option<(Self, &str)> {
+        if let Some(rest) = text.strip_prefix('(') {
+            let (inner, rest) = rest.split_once(')')?;
+            let indices = inner
+                .split(',')
+                .map(|index| index.trim().parse().ok())
+                .collect::<Option<Vec<i32>>>()?;
+            return (indices.len() >= 2).then_some((Self::Lattice(indices), rest));
+        }
+        let end = text.find(',').unwrap_or(text.len());
+        Some((Self::Harmonic(text[..end].parse().ok()?), &text[end..]))
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Harmonic(index) => format!("{index:+}"),
+            Self::Lattice(indices) => format!(
+                "({})",
+                indices
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct BlockKey {
     mixed: bool,
-    sidebands: Option<(i32, i32)>,
+    sidebands: Option<(Sideband, Sideband)>,
 }
 
 impl BlockKey {
@@ -80,8 +118,10 @@ impl BlockKey {
         } else {
             "Single-ended"
         };
-        match self.sidebands {
-            Some((output, input)) => format!("{basis} · k={output:+}, m={input:+}"),
+        match &self.sidebands {
+            Some((output, input)) => {
+                format!("{basis} · k={}, m={}", output.label(), input.label())
+            }
             None => basis.to_owned(),
         }
     }
@@ -137,14 +177,18 @@ fn coefficient_name(waveform: &RetainedWaveform) -> &str {
 fn term(name: &str, ports: usize) -> Option<(BlockKey, usize, usize)> {
     let name = name.trim().trim_matches('|');
     let (base, sidebands) = if let Some((base, tail)) = name.split_once('[') {
-        let (output, input) = tail.strip_suffix(']')?.split_once(',')?;
-        (
-            base,
-            Some((
-                output.strip_prefix("k=")?.parse().ok()?,
-                input.strip_prefix("m=")?.parse().ok()?,
-            )),
-        )
+        let tail = tail.strip_suffix(']')?;
+        let (output, rest) = Sideband::read(tail.strip_prefix("k=")?)?;
+        let (input, rest) = Sideband::read(rest.strip_prefix(",m=")?)?;
+        let comparable = match (&output, &input) {
+            (Sideband::Harmonic(_), Sideband::Harmonic(_)) => true,
+            (Sideband::Lattice(output), Sideband::Lattice(input)) => output.len() == input.len(),
+            _ => false,
+        };
+        if !rest.is_empty() || !comparable {
+            return None;
+        }
+        (base, Some((output, input)))
     } else {
         (name, None)
     };
@@ -177,7 +221,7 @@ pub fn resolve<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>) -> Opti
     if !analysis.success
         || !matches!(
             analysis.analysis_type,
-            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp
+            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp | AnalysisType::Qpsp
         )
     {
         return None;
@@ -280,7 +324,10 @@ impl NetworkLayout {
         analysis.success
             && matches!(
                 analysis.analysis_type,
-                AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp
+                AnalysisType::SParameter
+                    | AnalysisType::Psp
+                    | AnalysisType::Hbsp
+                    | AnalysisType::Qpsp
             )
             && matches!(&analysis.family_metadata, Some(AnalysisResultFamilyMetadata::SParameter { reference_impedances_ohm, .. }) if reference_impedances_ohm == &self.references)
     }
@@ -481,12 +528,34 @@ mod tests {
             Some((
                 BlockKey {
                     mixed: false,
-                    sidebands: Some((-2, 3))
+                    sidebands: Some((Sideband::Harmonic(-2), Sideband::Harmonic(3)))
                 },
                 11,
                 9
             ))
         );
+        let (key, row, column) = term("S21[k=(1,-1),m=(0,0)]", 2).unwrap();
+        assert_eq!(
+            key,
+            BlockKey {
+                mixed: false,
+                sidebands: Some((
+                    Sideband::Lattice(vec![1, -1]),
+                    Sideband::Lattice(vec![0, 0])
+                ))
+            }
+        );
+        assert_eq!((row, column), (1, 0));
+        assert_eq!(key.label(), "Single-ended · k=(1,-1), m=(0,0)");
+        for refused in [
+            "S21[k=(1,-1),m=(0,0,0)]",
+            "S21[k=(1,-1),m=+0]",
+            "S21[k=(1),m=(0)]",
+            "S21[k=(1,-1),m=(0,0)x]",
+            "S21[k=(1,-1)]",
+        ] {
+            assert!(term(refused, 2).is_none(), "{refused}");
+        }
         assert!(term("S12[k=0]", 2).is_none());
         assert!(term("S00", 2).is_none());
     }

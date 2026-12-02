@@ -325,7 +325,7 @@ const fn domain_meta(analysis: AnalysisType) -> DomainMeta {
             axis: "iteration / candidate",
             precision: "f64",
         },
-        A::SParameter | A::Hbsp | A::Psp => DomainMeta {
+        A::SParameter | A::Hbsp | A::Psp | A::Qpsp => DomainMeta {
             axis: "frequency",
             precision: "complex128",
         },
@@ -1071,6 +1071,7 @@ mod tests {
             AnalysisType::TransientNoise,
             AnalysisType::DcMismatch,
             AnalysisType::AcMismatch,
+            AnalysisType::Qpsp,
         ];
         for kind in kinds {
             let meta = row_for_analysis(AnalysisResult::new(1, kind, "domain", 0.0));

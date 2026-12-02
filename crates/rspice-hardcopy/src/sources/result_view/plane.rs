@@ -341,7 +341,7 @@ fn polar_loci<W: AsRef<RetainedWaveform>>(
 fn network_impedances<W>(analysis: &AnalysisResult<W>) -> Option<&[f64]> {
     match (&analysis.analysis_type, analysis.family_metadata.as_ref()) {
         (
-            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp,
+            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp | AnalysisType::Qpsp,
             Some(AnalysisResultFamilyMetadata::SParameter {
                 reference_impedances_ohm,
                 ..

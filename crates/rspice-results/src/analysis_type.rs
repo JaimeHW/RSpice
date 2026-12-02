@@ -68,6 +68,8 @@ pub enum AnalysisType {
     TransientNoise,
     DcMismatch,
     AcMismatch,
+    /// Scattering between the sidebands of a quasi-periodic steady state.
+    Qpsp,
 }
 
 impl AnalysisType {
@@ -112,10 +114,10 @@ impl AnalysisType {
     }
 
     /// Whether retained samples are a multiport network's scattering
-    /// parameters against frequency: SP, and the periodic PSP and HBSP. They
+    /// parameters against frequency: SP, and the periodic PSP, HBSP and QPSP. They
     /// are drawn on the S-parameter sheet, never in loop-gain margin logic.
     pub const fn is_network_response(self) -> bool {
-        matches!(self, Self::SParameter | Self::Psp | Self::Hbsp)
+        matches!(self, Self::SParameter | Self::Psp | Self::Hbsp | Self::Qpsp)
     }
 
     /// Whether the abscissa is a swept frequency, drawn on a decade axis:
@@ -168,6 +170,7 @@ impl AnalysisType {
             AnalysisType::TransientNoise => ".tnoise",
             AnalysisType::DcMismatch => ".dcmatch",
             AnalysisType::AcMismatch => ".acmatch",
+            AnalysisType::Qpsp => ".qpsp",
         }
     }
 
@@ -207,6 +210,7 @@ impl AnalysisType {
             AnalysisType::TransientNoise => "Transient Noise",
             AnalysisType::DcMismatch => "DC Mismatch Contribution",
             AnalysisType::AcMismatch => "AC Mismatch Contribution",
+            AnalysisType::Qpsp => "Quasi-Periodic S-Parameters",
         }
     }
 
@@ -246,6 +250,7 @@ impl AnalysisType {
             AnalysisType::TransientNoise => "TN",
             AnalysisType::DcMismatch => "DM",
             AnalysisType::AcMismatch => "AM",
+            AnalysisType::Qpsp => "QPSP",
         }
     }
 
@@ -306,6 +311,9 @@ impl AnalysisType {
             AnalysisType::DcMismatch => ("Parameter", "", "Contribution", "%"),
             // The spreads are curves against the AC sweep's frequency.
             AnalysisType::AcMismatch => ("Frequency", "Hz", "Sigma", "V"),
+            // A QPSP sweep states the probe offset; each sideband's absolute
+            // frequency is the offset plus that sideband's tone combination.
+            AnalysisType::Qpsp => ("Offset Frequency", "Hz", "Magnitude", ""),
         }
     }
 }

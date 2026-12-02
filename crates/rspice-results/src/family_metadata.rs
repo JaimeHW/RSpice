@@ -174,7 +174,10 @@ impl AnalysisResultFamilyMetadata {
                 )
                 | (
                     Self::SParameter { .. },
-                    AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp
+                    AnalysisType::SParameter
+                        | AnalysisType::Psp
+                        | AnalysisType::Hbsp
+                        | AnalysisType::Qpsp
                 )
         );
         if !compatible {

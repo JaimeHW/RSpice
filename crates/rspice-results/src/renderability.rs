@@ -307,7 +307,7 @@ pub fn smith_structure_is_renderable(
     if !analysis.success
         || !matches!(
             analysis.analysis_type,
-            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp
+            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp | AnalysisType::Qpsp
         )
     {
         return false;
@@ -400,7 +400,7 @@ pub enum PolarQuantitySource<'a> {
 pub fn polar_reference_impedances(analysis: &Analysis) -> Option<&[f64]> {
     match (&analysis.analysis_type, analysis.family_metadata.as_ref()) {
         (
-            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp,
+            AnalysisType::SParameter | AnalysisType::Psp | AnalysisType::Hbsp | AnalysisType::Qpsp,
             Some(AnalysisResultFamilyMetadata::SParameter {
                 reference_impedances_ohm,
                 ..

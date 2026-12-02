@@ -350,7 +350,8 @@ pub(crate) const fn axis_signal_for_analysis_type(
         | A::Qpnoise
         | A::Hbnoise
         // AC mismatch spreads are curves against the AC sweep's frequency.
-        | A::AcMismatch => ("frequency", SignalType::Frequency),
+        | A::AcMismatch
+        | A::Qpsp => ("frequency", SignalType::Frequency),
         A::DcSweep => ("voltage", SignalType::Unknown),
         A::Pstb => ("mode", SignalType::Unknown),
         A::PoleZero => ("real", SignalType::Unknown),
@@ -507,6 +508,7 @@ mod tests {
             (AnalysisType::Qpnoise, "frequency", SignalType::Frequency),
             (AnalysisType::Hbnoise, "frequency", SignalType::Frequency),
             (AnalysisType::AcMismatch, "frequency", SignalType::Frequency),
+            (AnalysisType::Qpsp, "frequency", SignalType::Frequency),
             (AnalysisType::DcSweep, "voltage", SignalType::Unknown),
             (AnalysisType::Pstb, "mode", SignalType::Unknown),
             (AnalysisType::PoleZero, "real", SignalType::Unknown),

@@ -2302,6 +2302,7 @@ const fn analysis_type_tag(analysis_type: AnalysisType) -> u8 {
         AnalysisType::TransientNoise => 32,
         AnalysisType::DcMismatch => 33,
         AnalysisType::AcMismatch => 34,
+        AnalysisType::Qpsp => 35,
     }
 }
 

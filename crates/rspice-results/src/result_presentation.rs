@@ -287,7 +287,7 @@ impl ResultViewer {
             // measured is read against what was swept.
             A::Parametric | A::Corner => &[V::Sweep, V::Table],
             A::Optimization => &[V::Optimization, V::Table],
-            A::SParameter | A::Hbsp | A::Psp => &[
+            A::SParameter | A::Hbsp | A::Psp | A::Qpsp => &[
                 V::SParameters,
                 V::Smith,
                 V::NetworkMatrix,
@@ -831,7 +831,7 @@ mod tests {
         assert!(trace.visible, "a trace written without visibility is shown");
     }
 
-    const EVERY_KIND: [AnalysisType; 31] = [
+    const EVERY_KIND: [AnalysisType; 32] = [
         AnalysisType::DcOp,
         AnalysisType::DcSweep,
         AnalysisType::Ac,
@@ -863,6 +863,7 @@ mod tests {
         AnalysisType::Qpnoise,
         AnalysisType::Qpxf,
         AnalysisType::TransientNoise,
+        AnalysisType::Qpsp,
     ];
 
     /// Each kind names its sheets once, and the sheet a kind streams into
