@@ -29,6 +29,7 @@ use rspice_results::verification::{
 };
 
 use crate::io::file_exchange::{self, FileKind};
+use crate::product::AnalysisInstanceId;
 use crate::state::{SpecEntry, SpecPointScope, SpecificationDefinition, VerificationPage};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -1421,15 +1422,27 @@ fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> She
 /// in the order the plan first names it. With fewer than two analyses named,
 /// plan order and no heads.
 pub(crate) fn grouped_order(model: &Model, sheet: &Sheet) -> (Vec<usize>, Vec<Group>) {
+    let analyses = sheet
+        .rows
+        .iter()
+        .map(|row| row.producing_analysis)
+        .collect::<Vec<_>>();
+    grouped_by_analysis(model, &analyses)
+}
+
+/// [`grouped_order`] over rows whose analyses are `analyses`, a row's by its
+/// place in the sheet; `None` for a row that names none.
+pub(crate) fn grouped_by_analysis(
+    model: &Model,
+    analyses: &[Option<AnalysisInstanceId>],
+) -> (Vec<usize>, Vec<Group>) {
     let mut producers = Vec::new();
-    for row in &sheet.rows {
-        if let Some(id) = row.producing_analysis
-            && !producers.contains(&id)
-        {
-            producers.push(id);
+    for id in analyses.iter().flatten() {
+        if !producers.contains(id) {
+            producers.push(*id);
         }
     }
-    let plain = (0..sheet.rows.len()).collect::<Vec<_>>();
+    let plain = (0..analyses.len()).collect::<Vec<_>>();
     if producers.len() < 2 {
         return (plain, Vec::new());
     }
@@ -1446,7 +1459,7 @@ pub(crate) fn grouped_order(model: &Model, sheet: &Sheet) -> (Vec<usize>, Vec<Gr
     let mut order = plain
         .iter()
         .copied()
-        .filter(|index| sheet.rows[*index].producing_analysis.is_none())
+        .filter(|index| analyses[*index].is_none())
         .collect::<Vec<_>>();
     let mut groups = Vec::new();
     for id in producers {
@@ -1455,7 +1468,7 @@ pub(crate) fn grouped_order(model: &Model, sheet: &Sheet) -> (Vec<usize>, Vec<Gr
             plain
                 .iter()
                 .copied()
-                .filter(|index| sheet.rows[*index].producing_analysis == Some(id)),
+                .filter(|index| analyses[*index] == Some(id)),
         );
     }
     (order, groups)

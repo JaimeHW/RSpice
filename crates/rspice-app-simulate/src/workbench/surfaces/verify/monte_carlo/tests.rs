@@ -9,7 +9,7 @@ use super::super::histogram::{Bound, Side, histogram_model};
 use super::super::raster::{
     PageGeometry, SeededCampaign, VerifyStage, limit, page_input, page_pass, refresh_verification,
     seed_monte_carlo, seed_monte_carlo_at_two_points, seed_monte_carlo_campaigns,
-    seed_monte_carlo_over_different_trials,
+    seed_monte_carlo_in_two_analyses, seed_monte_carlo_over_different_trials,
 };
 use super::model::{
     Digest, campaigns, log_axis, margin, margin_key, sheet_columns, sheet_trials, spans_decades,
@@ -230,6 +230,46 @@ fn one_campaign_at_one_point_is_one_band() {
     assert_eq!(
         inspect::heading(&harness.model, &harness.state.verification),
         Some(("gain".to_owned(), "Specification"))
+    );
+}
+
+/// Specifications that name no analysis stand under the analysis their
+/// trials measured them in, by the plan's name for it, in the order the
+/// sheet first reaches it.
+#[test]
+fn specifications_band_by_the_analysis_their_trials_measured() {
+    let mut harness = SimulateTestHost::harness();
+    seed_monte_carlo_in_two_analyses(&mut harness.model);
+    let sheet = sheet(&harness);
+    assert!(
+        sheet
+            .rows
+            .iter()
+            .all(|row| row.producing_analysis.is_none())
+    );
+    let bands = yield_bands(&harness.model, (sheet, &Digest::of(sheet)), &GATE_95);
+    let named = bands
+        .iter()
+        .map(|band| {
+            let rows = band
+                .rows
+                .iter()
+                .map(|at| sheet.rows[at.row].measurement.as_str())
+                .collect::<Vec<_>>();
+            (band.label.as_str(), rows)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        named,
+        [
+            ("Operating point", vec!["idd"]),
+            ("AC", vec!["gain", "bandwidth"]),
+        ]
+    );
+    assert!(
+        bands
+            .iter()
+            .all(|band| band.rows.iter().all(|at| at.point.is_none()))
     );
 }
 

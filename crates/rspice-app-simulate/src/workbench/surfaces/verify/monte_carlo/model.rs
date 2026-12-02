@@ -374,7 +374,12 @@ pub(crate) fn yield_bands(
         let Some(campaign) = campaigns.first() else {
             return Vec::new();
         };
-        let (order, groups) = super::super::specifications::grouped_order(model, sheet);
+        let analyses = sheet
+            .rows
+            .iter()
+            .map(|row| measured_by(run, row))
+            .collect::<Vec<_>>();
+        let (order, groups) = super::super::specifications::grouped_by_analysis(model, &analyses);
         let rows = order
             .iter()
             .copied()
@@ -465,6 +470,26 @@ pub(crate) fn yield_bands(
         }
     }
     bands
+}
+
+/// The plan's analysis a row measures: the one it names, else the one its
+/// trials were read from, when every trial was read from the same one.
+fn measured_by(
+    run: Option<&crate::state::SimulationRun>,
+    row: &Row,
+) -> Option<crate::product::AnalysisInstanceId> {
+    if row.producing_analysis.is_some() {
+        return row.producing_analysis;
+    }
+    let run = run?;
+    let mut read = row.statistics.as_ref()?.trials.iter().map(|trial| {
+        run.analyses
+            .get(trial.analysis)?
+            .provenance()
+            .map(|provenance| provenance.authored_source_instance_id())
+    });
+    let first = read.next()??;
+    read.all(|id| id == Some(first)).then_some(first)
 }
 
 /// How many trials gave some specification no value, in words.
