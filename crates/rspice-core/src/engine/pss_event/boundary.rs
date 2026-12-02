@@ -4,7 +4,12 @@
 //! instant farthest from every event: no event within the guard `g` and no
 //! `transition` or `slew` ramp in flight. The segment restarts the
 //! integrator at order one at `t0`, so the period map depends on the image's
-//! accepted state alone.
+//! accepted state alone. An event is known only to the step it was found in,
+//! so candidates whose distances differ by less than that step are equally
+//! quiet, and the earliest of them is the boundary: which one is farther is
+//! then where the stabilization's steps fell, which roundoff moves. A switch
+//! closed for exactly half its period puts a candidate in each phase at the
+//! same distance from its two changes.
 //!
 //! The nominal mesh is the stabilization's accepted points over the window
 //! `(t0, t0 + T]`, without the points beside its state-dependent events: the
@@ -98,14 +103,18 @@ pub(super) enum NoQuietBoundary {
 ///
 /// `events` are the stabilization's events; an event `e` of the last period
 /// also stands for `e + T` and `e - T`. A candidate is quiet when no event
-/// and no ramp in flight lies within `guard` of it.
+/// and no ramp in flight lies within `guard` of it. `candidates` are in time
+/// order, and a later one is quieter only by more than the steps the events
+/// nearest the two were found in.
 pub(super) fn choose(
     candidates: &[(Value, &Probe)],
     events: &[ObservedEvent],
     period: Value,
     guard: Value,
 ) -> Result<BoundaryChoice, NoQuietBoundary> {
-    let mut best: Option<BoundaryChoice> = None;
+    // The quietest candidate so far, and the step its nearest event was
+    // found in.
+    let mut best: Option<(BoundaryChoice, Value)> = None;
     let mut ramping = None;
     let mut busiest = None;
     for (index, &(time, probe)) in candidates.iter().enumerate() {
@@ -114,32 +123,39 @@ pub(super) fn choose(
             continue;
         }
         let mut distance = Value::INFINITY;
-        let mut nearest = None;
+        let mut nearest: Option<&ObservedEvent> = None;
         for event in events {
             for shift in [-period, 0.0, period] {
                 let gap = (event.time + shift - time).abs();
                 if gap < distance {
                     distance = gap;
-                    nearest = Some(event.quantity);
+                    nearest = Some(event);
                 }
             }
         }
         if distance <= guard {
-            busiest = busiest.or(nearest);
+            busiest = busiest.or(nearest.map(|event| event.quantity));
             continue;
         }
-        if best.as_ref().is_none_or(|best| distance > best.distance) {
-            best = Some(BoundaryChoice {
-                candidate: index,
-                distance,
-            });
+        let found_in = nearest.map_or(0.0, |event| event.time - event.before);
+        if best.as_ref().is_none_or(|(best, best_found_in)| {
+            distance > best.distance + found_in.max(*best_found_in)
+        }) {
+            best = Some((
+                BoundaryChoice {
+                    candidate: index,
+                    distance,
+                },
+                found_in,
+            ));
         }
     }
-    best.ok_or(match (ramping, busiest) {
-        (Some(instance), _) => NoQuietBoundary::Ramping(instance),
-        (None, Some(quantity)) => NoQuietBoundary::Busy(quantity),
-        (None, None) => NoQuietBoundary::Busy(0),
-    })
+    best.map(|(choice, _)| choice)
+        .ok_or(match (ramping, busiest) {
+            (Some(instance), _) => NoQuietBoundary::Ramping(instance),
+            (None, Some(quantity)) => NoQuietBoundary::Busy(quantity),
+            (None, None) => NoQuietBoundary::Busy(0),
+        })
 }
 
 /// The last whole multiple of the period at or before `end`, as the double
@@ -273,5 +289,28 @@ mod tests {
             1e-3,
         );
         assert!(matches!(busy, Err(NoQuietBoundary::Busy(3))));
+    }
+
+    #[test]
+    fn candidates_nearer_than_their_events_were_found_tie_to_the_earliest() {
+        // Changes at a quarter and three quarters of the period: the
+        // candidates at 0 and 0.5 are equally far from them but for the 1e-6
+        // the later change was found late by.
+        let (a, b) = (Probe::quiet(0.0), Probe::quiet(0.5));
+        let candidates = [(0.0, &a), (0.5, &b)];
+        let changes = |found_in: Value| {
+            [0.25, 0.75 + 1.0e-6].map(|time| ObservedEvent {
+                time,
+                before: time - found_in,
+                quantity: 0,
+                value: 1,
+                state_dependent: true,
+                slope: None,
+            })
+        };
+        let choice = choose(&candidates, &changes(1.0e-3), 1.0, 1e-9).expect("quiet");
+        assert_eq!(choice.candidate, 0);
+        let choice = choose(&candidates, &changes(1.0e-9), 1.0, 1e-9).expect("quiet");
+        assert_eq!(choice.candidate, 1);
     }
 }
