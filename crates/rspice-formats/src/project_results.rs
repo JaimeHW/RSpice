@@ -368,6 +368,12 @@ pub struct ProjectSimulationRun {
     /// dataset digest: what a task took is not what it made.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub task_times: Vec<rspice_results::run::TaskTime>,
+    /// What its Monte Carlo trials drew: one record per quantity table, each
+    /// analysis's rows held once however many analyses share them, and each
+    /// analysis naming its rows. Outside the dataset digest, introduced in
+    /// result schema v58.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub monte_carlo_draws: Vec<rspice_results::monte_carlo_draws::MonteCarloDraws>,
 }
 
 impl ProjectSimulationRun {
@@ -401,11 +407,21 @@ impl ProjectSimulationRun {
         let dataset_id = self
             .dataset_id
             .ok_or_else(|| format!("simulation run sequence {} has no dataset id", self.id))?;
+        let draws = rspice_results::monte_carlo_draws::place_run_draws(
+            &self.monte_carlo_draws,
+            self.analyses
+                .iter()
+                .map(|analysis| analysis.monte_carlo_draws),
+        )
+        .map_err(|error| format!("simulation run sequence {}: {error}", self.id))?;
         let mut analyses = self
             .analyses
             .into_iter()
             .map(restore_analysis)
             .collect::<Result<Vec<_>, _>>()?;
+        for (analysis, draws) in analyses.iter_mut().zip(draws) {
+            analysis.as_mut().monte_carlo_draws = draws;
+        }
         if self.dataset_content_digest.is_null() {
             return Err(format!(
                 "simulation run sequence {} has an explicitly null dataset content digest",
@@ -766,7 +782,7 @@ impl ProjectSimulationRun {
     where
         A: AsRef<AnalysisResult<W>>,
     {
-        Self::record(
+        let mut record = Self::record(
             run,
             run.analyses
                 .iter()
@@ -777,7 +793,17 @@ impl ProjectSimulationRun {
             PersistedField::Value(
                 run.dataset_content_digest_with_encoding(ResultDigestEncoding::CURRENT),
             ),
-        )
+        );
+        let (draws, places) = rspice_results::monte_carlo_draws::gather_run_draws(
+            run.analyses
+                .iter()
+                .map(|analysis| analysis.as_ref().monte_carlo_draws.as_ref()),
+        );
+        for (analysis, place) in record.analyses.iter_mut().zip(places) {
+            analysis.monte_carlo_draws = place;
+        }
+        record.monte_carlo_draws = draws;
+        record
     }
 
     /// The run's record with each analysis by its header alone: no samples,
@@ -853,6 +879,7 @@ impl ProjectSimulationRun {
             setup: run.setup.clone(),
             reruns: run.reruns.clone(),
             task_times: run.task_times.clone(),
+            monte_carlo_draws: Vec::new(),
         }
     }
 }
@@ -934,6 +961,10 @@ pub struct ProjectAnalysisResult {
     /// Missing means unknown; explicit null is invalid current evidence.
     #[serde(default, skip_serializing_if = "PersistedField::is_missing")]
     pub import_source: PersistedField<rspice_results::result_import::ResultImportSource>,
+    /// Where what its Monte Carlo trials drew stands among its run's records,
+    /// introduced in result schema v58. Absent where it drew nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monte_carlo_draws: Option<rspice_results::monte_carlo_draws::DrawsPlace>,
 }
 
 /// Project-file representation of one frozen prepared analysis task.
@@ -1197,6 +1228,8 @@ impl ProjectAnalysisResult {
             convergence: self.convergence.into_value().map(std::sync::Arc::new),
             provenance,
             import_source: self.import_source.into_value(),
+            // Its run places what it drew, from the run's records.
+            monte_carlo_draws: None,
         };
         Ok(analysis)
     }
@@ -1362,6 +1395,7 @@ impl ProjectAnalysisResult {
                 .provenance
                 .as_ref()
                 .map(ProjectAnalysisResultProvenance::from),
+            monte_carlo_draws: None,
         }
     }
 
@@ -1427,6 +1461,8 @@ impl ProjectAnalysisResult {
                 .provenance
                 .as_ref()
                 .map(ProjectAnalysisResultProvenance::from),
+            // Its run places it among the run's records.
+            monte_carlo_draws: None,
         }
     }
 }
@@ -1515,7 +1551,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 57;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 58;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {

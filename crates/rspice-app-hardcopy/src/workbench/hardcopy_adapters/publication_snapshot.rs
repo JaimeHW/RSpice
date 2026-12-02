@@ -1858,6 +1858,7 @@ mod tests {
                 failure_capability: None,
                 provenance: None,
                 import_source: None,
+                monte_carlo_draws: None,
             },
         }
     }

@@ -967,7 +967,31 @@ impl<A> SimulationRun<A> {
         if !data.success {
             self.success = false;
         }
+        self.share_draws_with_earlier(data);
         self.analyses.push(analysis);
+    }
+
+    /// Let `analysis` share the quantity table of what its trial drew with
+    /// the run's last analysis that holds one, and its row where it drew the
+    /// same: the analyses of one trial drew one circuit, and the trials of a
+    /// run the same quantities.
+    pub fn share_draws_with_earlier<W: AsRef<RetainedWaveform>>(
+        &self,
+        analysis: &mut AnalysisResult<W>,
+    ) where
+        A: AsRef<AnalysisResult<W>>,
+    {
+        let Some(draws) = analysis.monte_carlo_draws.as_mut() else {
+            return;
+        };
+        if let Some(earlier) = self
+            .analyses
+            .iter()
+            .rev()
+            .find_map(|earlier| earlier.as_ref().monte_carlo_draws.as_ref())
+        {
+            draws.share_values_with(earlier);
+        }
     }
 
     pub fn next_available_analysis_id<W: AsRef<RetainedWaveform>>(&self) -> u64

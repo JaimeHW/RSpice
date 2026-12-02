@@ -12,8 +12,9 @@
 //! rounded draw.
 //!
 //! At 10,000 trials of 2,000 quantities the values are 80 MB in memory and
-//! 107 MB in a file (base64); the quantity table adds about 200 kB.
+//! 107 MB in a file (base64); the quantity table adds about 350 kB.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -366,6 +367,136 @@ impl MonteCarloDraws {
     }
 }
 
+/// Where an analysis's draws stand among its run's records, as a file holds
+/// them: rows `row..row + rows` of record `record`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrawsPlace {
+    pub record: usize,
+    pub row: usize,
+    pub rows: usize,
+}
+
+/// A run's analyses' draws gathered as a file keeps them: one record per
+/// quantity table, holding each analysis's rows once however many analyses
+/// share them, and where each analysis's rows stand.
+#[must_use]
+pub fn gather_run_draws<'a>(
+    analyses: impl IntoIterator<Item = Option<&'a MonteCarloDraws>>,
+) -> (Vec<MonteCarloDraws>, Vec<Option<DrawsPlace>>) {
+    struct Gathering {
+        quantities: Arc<[DrawnQuantity]>,
+        trials: Vec<usize>,
+        columns: Vec<Vec<f32>>,
+        unattributed: usize,
+    }
+    let mut gatherings: Vec<Gathering> = Vec::new();
+    // Rows already gathered, by the values they were read from.
+    let mut gathered: HashMap<(usize, usize), DrawsPlace> = HashMap::new();
+    let places = analyses
+        .into_iter()
+        .map(|draws| {
+            let draws = draws?;
+            let record = gatherings
+                .iter()
+                .position(|gathering| Arc::ptr_eq(&gathering.quantities, &draws.quantities))
+                .or_else(|| {
+                    gatherings
+                        .iter()
+                        .position(|gathering| gathering.quantities == draws.quantities)
+                })
+                .unwrap_or_else(|| {
+                    gatherings.push(Gathering {
+                        quantities: Arc::clone(&draws.quantities),
+                        trials: Vec::new(),
+                        columns: vec![Vec::new(); draws.quantities.len()],
+                        unattributed: 0,
+                    });
+                    gatherings.len() - 1
+                });
+            let values = (record, Arc::as_ptr(&draws.values).cast::<f32>().addr());
+            if let Some(place) = gathered.get(&values) {
+                return Some(*place);
+            }
+            let gathering = &mut gatherings[record];
+            let place = DrawsPlace {
+                record,
+                row: gathering.trials.len(),
+                rows: draws.trials.len(),
+            };
+            gathering.trials.extend(draws.trials.iter());
+            for (index, column) in gathering.columns.iter_mut().enumerate() {
+                column.extend_from_slice(draws.column(index));
+            }
+            gathering.unattributed = gathering.unattributed.max(draws.unattributed);
+            gathered.insert(values, place);
+            Some(place)
+        })
+        .collect();
+    let records = gatherings
+        .into_iter()
+        .map(|gathering| MonteCarloDraws {
+            values: gathering.columns.concat().into(),
+            quantities: gathering.quantities,
+            trials: gathering.trials.into(),
+            unattributed: gathering.unattributed,
+        })
+        .collect();
+    (records, places)
+}
+
+/// The draws each analysis held, read back from its run's `records` at
+/// `places`: the analyses that held one table share it again, and those
+/// that held one row share that.
+pub fn place_run_draws(
+    records: &[MonteCarloDraws],
+    places: impl IntoIterator<Item = Option<DrawsPlace>>,
+) -> Result<Vec<Option<MonteCarloDraws>>, String> {
+    let mut placed: HashMap<DrawsPlace, MonteCarloDraws> = HashMap::new();
+    places
+        .into_iter()
+        .map(|place| {
+            let Some(place) = place else {
+                return Ok(None);
+            };
+            if let Some(draws) = placed.get(&place) {
+                return Ok(Some(draws.clone()));
+            }
+            let record = records.get(place.record).ok_or_else(|| {
+                format!(
+                    "an analysis names Monte Carlo draws record {} of its run, which holds {}",
+                    place.record,
+                    records.len()
+                )
+            })?;
+            let end = place
+                .row
+                .checked_add(place.rows)
+                .filter(|&end| end <= record.trials.len() && place.rows > 0)
+                .ok_or_else(|| {
+                    format!(
+                        "an analysis names rows {} to {} of a Monte Carlo draws record of {} rows",
+                        place.row,
+                        place.row.saturating_add(place.rows),
+                        record.trials.len()
+                    )
+                })?;
+            let mut values = Vec::with_capacity(record.quantities.len() * place.rows);
+            for index in 0..record.quantities.len() {
+                values.extend_from_slice(&record.column(index)[place.row..end]);
+            }
+            let draws = MonteCarloDraws {
+                quantities: Arc::clone(&record.quantities),
+                trials: record.trials[place.row..end].into(),
+                values: values.into(),
+                unattributed: record.unattributed,
+            };
+            placed.insert(place, draws.clone());
+            Ok(Some(draws))
+        })
+        .collect()
+}
+
 /// The values as the file holds them: little-endian `f32`, column after
 /// column, in base64.
 #[derive(Serialize, Deserialize)]
@@ -477,6 +608,64 @@ mod tests {
             quantity("VTH0", QuantityOwner::Instance("m1".into())),
         ];
         assert!(MonteCarloDraws::new(repeated, vec![0], [vec![0.0], vec![0.0]], 0).is_err());
+    }
+
+    #[test]
+    fn a_run_writes_each_table_and_each_row_once() {
+        let table = vec![
+            quantity("vth0", QuantityOwner::Instance("M1".into())),
+            quantity("vth0", QuantityOwner::Instance("M2".into())),
+        ];
+        let first =
+            MonteCarloDraws::new(table.clone(), vec![0], [vec![1.0], vec![2.0]], 0).unwrap();
+        let mut again = first.clone();
+        again.share_values_with(&first);
+        let mut second = MonteCarloDraws::new(table, vec![1], [vec![3.0], vec![4.0]], 2).unwrap();
+        second.share_quantities_with(&first);
+        let other = MonteCarloDraws::new(
+            vec![quantity("kp", QuantityOwner::Model("nch".into()))],
+            vec![0, 1],
+            [vec![5.0, 6.0]],
+            0,
+        )
+        .unwrap();
+        let analyses = [
+            Some(&first),
+            Some(&again),
+            None,
+            Some(&second),
+            Some(&other),
+        ];
+        let (records, places) = gather_run_draws(analyses);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].trials(), [0, 1]);
+        assert_eq!(records[0].column(1), [2.0, 4.0]);
+        assert_eq!(records[0].unattributed(), 2);
+        assert_eq!(places[0], places[1]);
+        assert_eq!(places[2], None);
+        assert_eq!(
+            places[3],
+            Some(DrawsPlace {
+                record: 0,
+                row: 1,
+                rows: 1
+            })
+        );
+        let text = serde_json::to_string(&records).unwrap();
+        let records: Vec<MonteCarloDraws> = serde_json::from_str(&text).unwrap();
+        let read = place_run_draws(&records, places).unwrap();
+        let [Some(first), Some(again), None, Some(second), Some(other)] = &read[..] else {
+            panic!("every analysis reads back its draws: {read:?}");
+        };
+        assert!(again.shares_values(first) && second.shares_quantities(first));
+        assert_eq!(second.column(0), [3.0]);
+        assert_eq!(other.trials(), [0, 1]);
+        let beyond = DrawsPlace {
+            record: 1,
+            row: 1,
+            rows: 2,
+        };
+        assert!(place_run_draws(&records, [Some(beyond)]).is_err());
     }
 
     #[test]

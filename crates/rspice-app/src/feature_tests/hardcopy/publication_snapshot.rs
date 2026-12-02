@@ -48,6 +48,7 @@ fn analysis(label: &str, waveforms: Vec<RetainedTrace>) -> AnalysisResult {
             failure_capability: None,
             provenance: None,
             import_source: None,
+            monte_carlo_draws: None,
         },
     }
 }

@@ -230,6 +230,10 @@ pub struct AnalysisResult<W = RetainedWaveform> {
     pub provenance: Option<AnalysisResultProvenance>,
     /// External adapter attribution; absent for native and historical unknown sources.
     pub import_source: Option<ResultImportSource>,
+    /// What the Monte Carlo trials this result is of drew, quantity by
+    /// quantity; `None` where it is of no trial, or its trials drew nothing
+    /// they could name.
+    pub monte_carlo_draws: Option<crate::monte_carlo_draws::MonteCarloDraws>,
 }
 
 impl<W> AnalysisResult<W> {
@@ -261,6 +265,7 @@ impl<W> AnalysisResult<W> {
             convergence,
             provenance,
             import_source,
+            monte_carlo_draws,
         } = self;
         AnalysisResult {
             id: *id,
@@ -285,6 +290,7 @@ impl<W> AnalysisResult<W> {
             convergence: convergence.clone(),
             provenance: provenance.clone(),
             import_source: import_source.clone(),
+            monte_carlo_draws: monte_carlo_draws.clone(),
         }
     }
 
@@ -384,6 +390,7 @@ impl<W> AnalysisResult<W> {
             convergence,
             provenance,
             import_source,
+            monte_carlo_draws,
         } = self;
         AnalysisResult {
             id,
@@ -408,6 +415,7 @@ impl<W> AnalysisResult<W> {
             convergence,
             provenance,
             import_source,
+            monte_carlo_draws,
         }
     }
 }
@@ -555,6 +563,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             convergence: None,
             provenance: None,
             import_source: None,
+            monte_carlo_draws: None,
         }
     }
 
@@ -589,6 +598,7 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
             convergence: None,
             provenance: None,
             import_source: None,
+            monte_carlo_draws: None,
         }
     }
 
