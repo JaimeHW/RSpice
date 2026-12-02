@@ -36,7 +36,7 @@ use crate::analysis::stb::{
 use crate::{Complex64, Netlist, Value};
 use std::f64::consts::PI;
 
-mod loop_gain;
+pub(super) mod loop_gain;
 
 // A completed STB result deliberately retains both its primary sweep and the
 // derived Bode/Nyquist records.  Resource accounting must charge the copies
@@ -161,46 +161,13 @@ impl Engine {
         let progress = StudyProgress::new(abort)?;
         let setup = progress.stage(0.0, 0.15);
         let abort: &dyn AbortSignal = &setup;
-        let frequency_count = config
-            .frequency_point_count()
-            .map_err(|err| SimulationError::Circuit(format!("Invalid STB config: {err}")))?;
-        let retained_result_values =
-            stb_retained_result_value_count(frequency_count, config.compute_nyquist)
-                .map_err(map_stb_analysis_error)?;
-        self.ensure_result_values(retained_result_values)?;
-
-        let probe_name = config
-            .probe_node
-            .as_deref()
-            .ok_or_else(|| {
-                SimulationError::Circuit(
-                    "STB requires a probe: name a 0 V voltage source placed in the loop"
-                        .to_string(),
-                )
-            })?
-            .trim();
-        if probe_name.is_empty() {
-            return Err(SimulationError::Circuit(
-                "STB probe name is empty".to_string(),
-            ));
-        }
-        let probe_name = try_owned_probe_name(probe_name)?;
-
-        // Reserve every user-sized retained STB vector before circuit
-        // construction. A hostile or unallocatable request therefore cannot
-        // consume operating-point/frequency-solve work before it fails.
-        let frequencies = config
-            .try_frequency_points_with_abort(abort)
-            .map_err(map_stb_analysis_error)?;
-        if frequencies.len() != frequency_count {
-            return Err(map_stb_analysis_error(StbAnalysisError::CapacityOverflow {
-                object: "STB frequency grid",
-            }));
-        }
-        let mut loop_gains = Vec::new();
-        try_reserve_stb_values(&mut loop_gains, frequency_count, "STB loop-gain result")?;
-        let prepared_result = StbResult::try_with_capacity(frequency_count, config.compute_nyquist)
-            .map_err(map_stb_analysis_error)?;
+        let StbSweep {
+            probe_name,
+            frequencies,
+            mut loop_gains,
+            prepared_result,
+            retained_result_values,
+        } = self.prepare_stb_sweep(&config, abort)?;
 
         let engine = self.resolved_for_netlist(netlist);
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
@@ -212,69 +179,25 @@ impl Engine {
         Self::ensure_analysis_capability(&circuit, super::CapabilityAnalysis::Stb)?;
         Self::ensure_supported_dynamic_charges(&circuit, "STB")?;
 
-        // Each probe of the run, resolved and checked alike: a 0 V source with
-        // both terminals on circuit nodes. Returns its + and - terminal nodes
-        // and its branch ordinal.
-        let resolve = |probe_name: &str| -> Result<(usize, usize, usize), SimulationError> {
-            let probe_idx = circuit
-                .voltage_sources
-                .names
-                .iter()
-                .position(|n| n.eq_ignore_ascii_case(probe_name))
-                .ok_or_else(|| {
-                    SimulationError::Circuit(format!(
-                        "STB probe '{probe_name}' is not a voltage source in the circuit; \
-                         insert a 0 V source in the loop and name it as the probe"
-                    ))
-                })?;
-
-            let dc_value = circuit.voltage_sources.dc_values[probe_idx];
-            if dc_value != 0.0 {
-                return Err(SimulationError::Circuit(format!(
-                    "STB probe '{probe_name}' has DC value {dc_value} V; the probe must be \
-                     a 0 V source so it only senses the loop"
-                )));
-            }
-
-            let node_pos = circuit.voltage_sources.node_pos[probe_idx];
-            let node_neg = circuit.voltage_sources.node_neg[probe_idx];
-            if node_pos == 0 || node_neg == 0 {
-                // With one terminal on the reference node the method is blind,
-                // not merely inaccurate: the zero-volt probe shorts the current
-                // injection straight to ground, so the second experiment carries
-                // no loop information and the formula degenerates to T = 0 for
-                // any circuit. Ground is the nodal reference, not a branch of
-                // the loop — there is nothing to break there.
-                return Err(SimulationError::Circuit(format!(
-                    "STB probe '{probe_name}' has a grounded terminal; place the probe in \
-                     series with the loop's signal path (both terminals on circuit nodes), \
-                     e.g. between the output and the feedback network"
-                )));
-            }
-
-            Ok((
-                node_pos,
-                node_neg,
-                circuit.voltage_sources.branch_indices[probe_idx],
-            ))
-        };
-        let (node_pos, node_neg, br_ordinal) = resolve(&probe_name)?;
+        let first = resolve_stb_probe(&circuit, &probe_name)?;
+        let (node_pos, node_neg, br_ordinal) = (
+            first.positive,
+            first.negative,
+            circuit.voltage_sources.branch_indices[first.source],
+        );
         // Loop gain is independent of the probe orientation (Tian's method
         // is symmetric); measure at the + terminal by convention.
         let sense_node = node_pos;
-        let pair = match &config.probe_pair {
-            None => None,
-            Some((second, mode)) => {
-                let second = second.trim();
-                if second.eq_ignore_ascii_case(&probe_name) {
-                    return Err(SimulationError::Circuit(format!(
-                        "STB probe '{probe_name}' is named as its own second probe; a \
-                         differential loop is broken by two probes, one in each half"
-                    )));
-                }
-                Some((resolve(second)?, mode.sign()))
-            }
-        };
+        let pair = resolve_stb_pair(&circuit, &probe_name, &config)?.map(|(second, sign)| {
+            (
+                (
+                    second.positive,
+                    second.negative,
+                    circuit.voltage_sources.branch_indices[second.source],
+                ),
+                sign,
+            )
+        });
 
         progress.report(0.15)?;
         let bias = progress.stage(0.15, 0.35);
@@ -464,23 +387,107 @@ impl Engine {
             Err(error) => return Err(error),
         };
         progress.report(0.975)?;
-        let analyzer = StbAnalyzer::new(config);
         let projection = progress.stage(0.975, 0.99);
-        let mut result = analyzer
-            .analyze_preallocated_with_abort(
-                &frequencies,
-                &loop_gains,
+        let result = engine.complete_stb(
+            config,
+            StbSweep {
+                probe_name,
+                frequencies,
+                loop_gains,
                 prepared_result,
-                &projection,
-            )
-            .map_err(map_stb_analysis_error)?;
-        result.circuit_poles = circuit_poles;
-        result.margins.dc_loop_gain = dc_loop_gain;
-        if let Some(warning) = dc_warning {
-            result.warnings.push(warning);
-        }
+                retained_result_values,
+            },
+            StbEvidence {
+                circuit_poles,
+                dc_loop_gain,
+                warnings: dc_warning.into_iter().collect(),
+            },
+            &projection,
+        )?;
+        progress.complete(result)
+    }
 
-        engine.ensure_result_values(
+    /// Everything a loop-gain sweep retains, sized and reserved before any
+    /// circuit is built, so a hostile or unallocatable request cannot consume
+    /// operating-point or frequency-solve work before it fails. The probe's
+    /// name is read here too, in the order the checks have always run.
+    pub(super) fn prepare_stb_sweep(
+        &self,
+        config: &StbConfig,
+        abort: &dyn AbortSignal,
+    ) -> Result<StbSweep, SimulationError> {
+        let frequency_count = config
+            .frequency_point_count()
+            .map_err(|err| SimulationError::Circuit(format!("Invalid STB config: {err}")))?;
+        let retained_result_values =
+            stb_retained_result_value_count(frequency_count, config.compute_nyquist)
+                .map_err(map_stb_analysis_error)?;
+        self.ensure_result_values(retained_result_values)?;
+
+        let probe_name = config
+            .probe_node
+            .as_deref()
+            .ok_or_else(|| {
+                SimulationError::Circuit(
+                    "STB requires a probe: name a 0 V voltage source placed in the loop"
+                        .to_string(),
+                )
+            })?
+            .trim();
+        if probe_name.is_empty() {
+            return Err(SimulationError::Circuit(
+                "STB probe name is empty".to_string(),
+            ));
+        }
+        let probe_name = try_owned_probe_name(probe_name)?;
+
+        let frequencies = config
+            .try_frequency_points_with_abort(abort)
+            .map_err(map_stb_analysis_error)?;
+        if frequencies.len() != frequency_count {
+            return Err(map_stb_analysis_error(StbAnalysisError::CapacityOverflow {
+                object: "STB frequency grid",
+            }));
+        }
+        let mut loop_gains = Vec::new();
+        try_reserve_stb_values(&mut loop_gains, frequency_count, "STB loop-gain result")?;
+        let prepared_result = StbResult::try_with_capacity(frequency_count, config.compute_nyquist)
+            .map_err(map_stb_analysis_error)?;
+        Ok(StbSweep {
+            probe_name,
+            frequencies,
+            loop_gains,
+            prepared_result,
+            retained_result_values,
+        })
+    }
+
+    /// Bode, Nyquist and margins from a filled sweep, with the evidence the
+    /// sweep's own route measured beside it, checked against the resource
+    /// limits as one retained result.
+    pub(super) fn complete_stb(
+        &self,
+        config: StbConfig,
+        sweep: StbSweep,
+        evidence: StbEvidence,
+        projection: &dyn AbortSignal,
+    ) -> Result<StbAnalysisResult, SimulationError> {
+        let StbSweep {
+            probe_name,
+            frequencies,
+            loop_gains,
+            prepared_result,
+            retained_result_values,
+        } = sweep;
+        let analyzer = StbAnalyzer::new(config);
+        let mut result = analyzer
+            .analyze_preallocated_with_abort(&frequencies, &loop_gains, prepared_result, projection)
+            .map_err(map_stb_analysis_error)?;
+        result.circuit_poles = evidence.circuit_poles;
+        result.margins.dc_loop_gain = evidence.dc_loop_gain;
+        result.warnings.extend(evidence.warnings);
+
+        self.ensure_result_values(
             retained_result_values.saturating_add(
                 result
                     .circuit_poles
@@ -497,18 +504,112 @@ impl Engine {
         crate::ResourceLimitError::ensure(
             crate::ResourceKind::ExternalDataBytes,
             diagnostic_bytes,
-            engine.config.resource_limits.max_external_data_bytes,
+            self.config.resource_limits.max_external_data_bytes,
         )?;
         result
-            .validate_with_abort(&engine.config.resource_limits, &projection)
+            .validate_with_abort(&self.config.resource_limits, projection)
             .map_err(map_stb_analysis_error)?;
-        progress.complete(StbAnalysisResult {
+        Ok(StbAnalysisResult {
             frequencies,
             loop_gains,
             result,
             probe_name,
         })
     }
+}
+
+/// A loop-gain sweep's retained vectors, reserved before its circuit is built.
+pub(super) struct StbSweep {
+    pub probe_name: String,
+    pub frequencies: Vec<Value>,
+    pub loop_gains: Vec<Complex64>,
+    pub prepared_result: StbResult,
+    pub retained_result_values: usize,
+}
+
+/// What a loop-gain route measured beside its sweep.
+pub(super) struct StbEvidence {
+    pub circuit_poles: CircuitPoleEvidence,
+    pub dc_loop_gain: Option<Complex64>,
+    pub warnings: Vec<String>,
+}
+
+/// A loop probe resolved against a built circuit: its voltage source's index
+/// and its + and - terminal nodes, both circuit nodes.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ResolvedProbe {
+    pub source: usize,
+    pub positive: usize,
+    pub negative: usize,
+}
+
+/// Each probe of a run, resolved and checked alike: a 0 V source with both
+/// terminals on circuit nodes.
+pub(super) fn resolve_stb_probe(
+    circuit: &crate::circuit::CircuitData,
+    probe_name: &str,
+) -> Result<ResolvedProbe, SimulationError> {
+    let probe_idx = circuit
+        .voltage_sources
+        .names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case(probe_name))
+        .ok_or_else(|| {
+            SimulationError::Circuit(format!(
+                "STB probe '{probe_name}' is not a voltage source in the circuit; \
+                 insert a 0 V source in the loop and name it as the probe"
+            ))
+        })?;
+
+    let dc_value = circuit.voltage_sources.dc_values[probe_idx];
+    if dc_value != 0.0 {
+        return Err(SimulationError::Circuit(format!(
+            "STB probe '{probe_name}' has DC value {dc_value} V; the probe must be \
+             a 0 V source so it only senses the loop"
+        )));
+    }
+
+    let node_pos = circuit.voltage_sources.node_pos[probe_idx];
+    let node_neg = circuit.voltage_sources.node_neg[probe_idx];
+    if node_pos == 0 || node_neg == 0 {
+        // With one terminal on the reference node the method is blind, not
+        // merely inaccurate: the zero-volt probe shorts the current injection
+        // straight to ground, so the second experiment carries no loop
+        // information and the formula degenerates to T = 0 for any circuit.
+        // Ground is the nodal reference, not a branch of the loop — there is
+        // nothing to break there.
+        return Err(SimulationError::Circuit(format!(
+            "STB probe '{probe_name}' has a grounded terminal; place the probe in \
+             series with the loop's signal path (both terminals on circuit nodes), \
+             e.g. between the output and the feedback network"
+        )));
+    }
+
+    Ok(ResolvedProbe {
+        source: probe_idx,
+        positive: node_pos,
+        negative: node_neg,
+    })
+}
+
+/// The second probe of a differential or common-mode pair, resolved as the
+/// first is, with the sign it is driven with; `None` for one probe.
+pub(super) fn resolve_stb_pair(
+    circuit: &crate::circuit::CircuitData,
+    probe_name: &str,
+    config: &StbConfig,
+) -> Result<Option<(ResolvedProbe, f64)>, SimulationError> {
+    let Some((second, mode)) = &config.probe_pair else {
+        return Ok(None);
+    };
+    let second = second.trim();
+    if second.eq_ignore_ascii_case(probe_name) {
+        return Err(SimulationError::Circuit(format!(
+            "STB probe '{probe_name}' is named as its own second probe; a \
+             differential loop is broken by two probes, one in each half"
+        )));
+    }
+    Ok(Some((resolve_stb_probe(circuit, second)?, mode.sign())))
 }
 
 #[cfg(test)]
