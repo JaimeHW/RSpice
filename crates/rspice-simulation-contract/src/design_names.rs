@@ -128,7 +128,7 @@ impl AnalysisDraft {
                 field("Output \u{2212}", Net, &mut setup.output_neg),
             ],
             Self::Sensitivity(setup) => vec![field("Output", Signal, &mut setup.output_expr)],
-            Self::Pac(setup) => vec![
+            Self::Pac(setup) | Self::Hbac(setup) => vec![
                 field("Input source", Source, &mut setup.input_source),
                 field("Output", Net, &mut setup.output_node),
                 field("Output ref", Net, &mut setup.output_ref),

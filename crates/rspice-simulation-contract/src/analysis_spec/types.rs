@@ -641,6 +641,9 @@ pub enum AnalysisSpec {
     /// inside the transient that carries it: this specification decides which
     /// spectrum of that solve is published, never how one is computed.
     Fft { request: crate::config::FftRequest },
+    /// Periodic AC on a harmonic-balance steady state. Its settings travel
+    /// as PAC's, with the carrier fixed to the harmonic balance.
+    Hbac,
 }
 
 impl AnalysisSpec {

@@ -309,6 +309,7 @@ mod manifest_tests {
             AnalysisKind::Qpxf,
             AnalysisKind::DcMismatch,
             AnalysisKind::Fft,
+            AnalysisKind::Hbac,
         ] {
             let draft = AnalysisDraft::for_kind(kind);
             let spec = rspice_simulation::analysis_preparation::analysis_draft_spec(
@@ -327,6 +328,7 @@ mod manifest_tests {
                     | (AnalysisKind::Qpxf, AnalysisSpec::Qpxf { .. })
                     | (AnalysisKind::DcMismatch, AnalysisSpec::DcMismatch { .. })
                     | (AnalysisKind::Fft, AnalysisSpec::Fft { .. })
+                    | (AnalysisKind::Hbac, AnalysisSpec::Hbac)
             ));
             assert!(spec.validate().is_ok());
         }

@@ -820,6 +820,12 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         if config.sideband_min != -config.sideband_max {
             writer.i32(config.sideband_min);
         }
+        // A conditional tail, as the bottom of the range is: an absolute
+        // sweep writes nothing and digests as it always did.
+        if let Some(harmonic) = config.relative_harmonic {
+            writer.string("relative-sweep");
+            writer.usize(harmonic as usize);
+        }
     });
     writer.option(options.pxf.as_ref(), |writer, config| {
         writer.f64(config.pss_fundamental_freq);
@@ -1017,6 +1023,7 @@ pub const fn canonical_analysis_kind(spec: &AnalysisSpec) -> CanonicalAnalysisKi
         AnalysisSpec::Sensitivity { .. } => CanonicalAnalysisKind::Sensitivity,
         AnalysisSpec::PoleZero { .. } => CanonicalAnalysisKind::PoleZero,
         AnalysisSpec::Pac => CanonicalAnalysisKind::Pac,
+        AnalysisSpec::Hbac => CanonicalAnalysisKind::Hbac,
         AnalysisSpec::Pnoise => CanonicalAnalysisKind::Pnoise,
         AnalysisSpec::Pxf => CanonicalAnalysisKind::Pxf,
         AnalysisSpec::Pstb => CanonicalAnalysisKind::Pstb,

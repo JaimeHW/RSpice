@@ -25,7 +25,7 @@ pub(super) fn run_frequency_spec(
     let abort = context.abort;
     super::ensure_not_aborted(abort)?;
     match spec {
-        AnalysisSpec::Pac => run_pac(netlist, options, dependencies, context),
+        AnalysisSpec::Pac | AnalysisSpec::Hbac => run_pac(netlist, options, dependencies, context),
         AnalysisSpec::Pxf => run_pxf(netlist, options, dependencies, context),
         AnalysisSpec::Pnoise => run_pnoise(netlist, options, dependencies, context),
         AnalysisSpec::Pstb => run_pstb(netlist, options, dependencies, context),

@@ -737,6 +737,7 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::PssSpectrum { .. }
             | AnalysisSpec::HarmonicBalance { .. }
             | AnalysisSpec::Pac
+            | AnalysisSpec::Hbac
             | AnalysisSpec::SParameter { .. }
             | AnalysisSpec::Envelope { .. }
             | AnalysisSpec::Fourier { .. }

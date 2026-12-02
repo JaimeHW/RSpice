@@ -27,6 +27,7 @@ pub fn execution_resource_policy_blocker(
             | AnalysisSpec::Disto { .. }
             | AnalysisSpec::DcMismatch { .. }
             | AnalysisSpec::Pac
+            | AnalysisSpec::Hbac
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pnoise
             | AnalysisSpec::Pstb

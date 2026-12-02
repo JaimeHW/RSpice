@@ -44,6 +44,13 @@ use super::{SimulationController, analysis_inputs};
 ///
 /// Each entry is `(kind, dotted field path, reason)`.
 const INERT_FIELDS: &[(AnalysisKind, &str, &str)] = &[
+    // Harmonic-balance AC shares PAC's draft, whose carrier position it
+    // never reads: the harmonic balance always carries it.
+    (
+        AnalysisKind::Hbac,
+        "carrier_idx",
+        "harmonic-balance AC is always carried by the harmonic balance",
+    ),
     // Touchstone export happens after the solve, from the retained result. It
     // is a real contract with its own tests; it is simply not part of what the
     // engine is asked to compute.

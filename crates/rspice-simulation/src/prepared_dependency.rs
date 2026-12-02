@@ -94,7 +94,9 @@ pub fn required_artifact_kinds(
         }
         | AnalysisSpec::Qpss { .. }
         | AnalysisSpec::HarmonicBalance { .. } => DC_SEED,
-        AnalysisSpec::Pac => for_carrier(options.pac.as_ref().map(|config| config.carrier)),
+        AnalysisSpec::Pac | AnalysisSpec::Hbac => {
+            for_carrier(options.pac.as_ref().map(|config| config.carrier))
+        }
         AnalysisSpec::Pxf => for_carrier(options.pxf.as_ref().map(|config| config.carrier)),
         AnalysisSpec::Pnoise => for_carrier(options.pnoise.as_ref().map(|config| config.carrier)),
         // `.PSTB` reads a monodromy matrix and only a shooting solve produces
@@ -184,6 +186,7 @@ pub fn validate_prepared_dependency_contract_with_options(
         consumer,
         AnalysisSpec::PssSpectrum { .. }
             | AnalysisSpec::Pac
+            | AnalysisSpec::Hbac
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pnoise
             | AnalysisSpec::Pstb
@@ -194,6 +197,15 @@ pub fn validate_prepared_dependency_contract_with_options(
                 .pnoise
                 .as_ref()
                 .is_some_and(|config| config.noise_ref == crate::periodic::PnoiseReference::Phase);
+        // Harmonic-balance AC is carried by a harmonic balance and nothing else.
+        if matches!(consumer, AnalysisSpec::Hbac)
+            && !matches!(producer, AnalysisSpec::HarmonicBalance { .. })
+        {
+            return Err(ExecutionArtifactError::ContractMismatch(format!(
+                "HBAC linearizes around a harmonic balance and cannot consume a state produced by {}",
+                producer.run_type().display_name()
+            )));
+        }
         // The carrier family this request named. A harmonic-balance producer
         // is admitted only where the request's `FROM=` admits it, so a sealed
         // specification cannot be linearized about a solution other than the

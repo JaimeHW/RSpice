@@ -335,6 +335,7 @@ pub(super) fn run_spec_request_in_context(
         AnalysisSpec::SParameter { .. }
         | AnalysisSpec::Tf { .. }
         | AnalysisSpec::Pac
+        | AnalysisSpec::Hbac
         | AnalysisSpec::Pxf
         | AnalysisSpec::Pnoise
         | AnalysisSpec::Stb { .. }
@@ -436,6 +437,7 @@ fn spec_variant_name(spec: &AnalysisSpec) -> &'static str {
         AnalysisSpec::SParameter { .. } => "AnalysisSpec::SParameter",
         AnalysisSpec::Tf { .. } => "AnalysisSpec::Tf",
         AnalysisSpec::Pac => "AnalysisSpec::Pac",
+        AnalysisSpec::Hbac => "AnalysisSpec::Hbac",
         AnalysisSpec::Pxf => "AnalysisSpec::Pxf",
         AnalysisSpec::Pnoise => "AnalysisSpec::Pnoise",
         AnalysisSpec::Stb { .. } => "AnalysisSpec::Stb",

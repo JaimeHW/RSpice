@@ -27,6 +27,7 @@ impl From<&PacRunConfig> for WorkerPacRunConfig {
             reltol: value.reltol,
             abstol: value.abstol,
             carrier: WorkerPeriodicCarrier::from(value.carrier),
+            relative_harmonic: value.relative_harmonic,
         }
     }
 }
@@ -51,6 +52,7 @@ impl From<WorkerPacRunConfig> for PacRunConfig {
             reltol: value.reltol,
             abstol: value.abstol,
             carrier: PeriodicCarrier::from(value.carrier),
+            relative_harmonic: value.relative_harmonic,
         }
     }
 }

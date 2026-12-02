@@ -136,6 +136,14 @@ where
                 .map_err(|error| format!("invalid PAC settings: {error}"))?;
             AnalysisSpec::Pac
         }
+        AnalysisDraft::Hbac(draft) => {
+            let mut draft = draft.carried_by_harmonic_balance();
+            draft.ensure_initialized();
+            draft
+                .to_config()
+                .map_err(|error| format!("invalid HBAC settings: {error}"))?;
+            AnalysisSpec::Hbac
+        }
         AnalysisDraft::Pnoise(draft) => {
             let mut draft = draft.clone();
             draft.ensure_initialized();

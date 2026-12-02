@@ -1121,7 +1121,7 @@ fn initial_status_for_spec(
         AnalysisSpec::Tf { .. } => SimulationStatus::DcOperatingPoint,
         AnalysisSpec::Sensitivity { .. } => SimulationStatus::Sensitivity,
         AnalysisSpec::PoleZero { .. } => SimulationStatus::PoleZero,
-        AnalysisSpec::Pac => {
+        AnalysisSpec::Pac | AnalysisSpec::Hbac => {
             let pac = options.pac.as_ref().cloned().unwrap_or_default();
             SimulationStatus::AcAnalysis {
                 freq: pac.start_freq,

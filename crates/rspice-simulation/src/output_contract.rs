@@ -287,6 +287,7 @@ fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunTyp
                 | AnalysisRunType::Optimization
                 | AnalysisRunType::SParameter
                 | AnalysisRunType::Pac
+                | AnalysisRunType::Hbac
                 | AnalysisRunType::Pnoise
                 | AnalysisRunType::Pxf
                 | AnalysisRunType::Pss

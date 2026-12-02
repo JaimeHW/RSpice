@@ -276,7 +276,7 @@ fn select_graded_sweep_mode(draft: &mut AnalysisDraft, mode: usize) -> bool {
         AnalysisDraft::Disto(setup) => setup.sweep.sweep = mode,
         AnalysisDraft::Stb(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::SParameter(setup) => setup.sweep_type_idx = mode,
-        AnalysisDraft::Pac(setup) => setup.sweep_type_idx = mode,
+        AnalysisDraft::Pac(setup) | AnalysisDraft::Hbac(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::Pnoise(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::Pxf(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::Hbsp(setup) | AnalysisDraft::Psp(setup) => setup.sweep.sweep = mode,

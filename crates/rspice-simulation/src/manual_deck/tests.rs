@@ -1383,7 +1383,10 @@ fn an_hb_carrier_accepts_the_periodic_dependents_that_can_read_it() {
                 .find(|task| {
                     matches!(
                         task.spec,
-                        AnalysisSpec::Pac | AnalysisSpec::Pxf | AnalysisSpec::Pnoise
+                        AnalysisSpec::Pac
+                            | AnalysisSpec::Hbac
+                            | AnalysisSpec::Pxf
+                            | AnalysisSpec::Pnoise
                     )
                 })
                 .unwrap_or_else(|| panic!("`{card}` queues a dependent task"));

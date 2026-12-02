@@ -334,7 +334,7 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                 runs.next().value("noise");
             }
         }
-        AnalysisDraft::Pac(pac) => {
+        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => {
             runs.sweep(
                 &pac.start_freq,
                 &pac.stop_freq,

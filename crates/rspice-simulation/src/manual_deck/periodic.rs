@@ -304,9 +304,16 @@ pub(super) fn parse_periodic_tasks(
                     abstol,
                 )
                 .map_err(|error| vec![format!("line {line}: {error}")])?;
+                // The card harmonic-balance AC writes is `.PAC FROM=HB`, so a
+                // deck that names that carrier reads back as that analysis.
+                let spec = if matches!(config.carrier, CarrierSelector::Hb) {
+                    AnalysisSpec::Hbac
+                } else {
+                    AnalysisSpec::Pac
+                };
                 QueuedAnalysis {
                     numeric_override: None,
-                    spec: AnalysisSpec::Pac,
+                    spec,
                     config: None,
                     spec_options: SpecExecutionOptions {
                         pac: Some(config),
@@ -639,6 +646,8 @@ fn parse_pac(
             "pacmag",
             "includedc",
             "from",
+            "sweeptype",
+            "relharmnum",
         ],
         ".PAC",
     )?;
@@ -670,6 +679,7 @@ fn parse_pac(
         reltol: optional_value(card, "reltol", reltol, params)?,
         abstol: optional_value(card, "abstol", abstol, params)?,
         carrier: periodic_source_selector(card, ".PAC")?,
+        relative_harmonic: relative_harmonic(card, params)?,
     };
     validate_frequency_contract(
         ".PAC",
@@ -694,6 +704,43 @@ fn parse_pac(
         return Err(".PAC includedc=no withholds the only sideband this card analyses".to_owned());
     }
     Ok(config)
+}
+
+/// The harmonic a `.PAC` sweep counts from, as the engine's card reads it:
+/// `SWEEPTYPE=RELATIVE` counts from `RELHARMNUM=`, the first harmonic when it
+/// is unsaid, and a harmonic named for an absolute sweep is refused.
+fn relative_harmonic(card: &ParsedCard, params: &ParamContext) -> Result<Option<u32>, String> {
+    let relative = match card.keyed.get("sweeptype") {
+        None => false,
+        Some(value) => match unquote(value).to_ascii_lowercase().as_str() {
+            "absolute" => false,
+            "relative" => true,
+            other => {
+                return Err(format!(
+                    ".PAC sweeptype must be ABSOLUTE or RELATIVE, got '{other}'"
+                ));
+            }
+        },
+    };
+    let harmonic = card
+        .keyed
+        .get("relharmnum")
+        .map(|value| usize_value(value, ".PAC relharmnum", params))
+        .transpose()?
+        .map(|harmonic| {
+            u32::try_from(harmonic)
+                .map_err(|_| ".PAC relharmnum is beyond any harmonic a carrier holds".to_owned())
+        })
+        .transpose()?;
+    match (relative, harmonic) {
+        (true, harmonic) => Ok(Some(harmonic.unwrap_or(1))),
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(
+            ".PAC relharmnum only applies with sweeptype=relative; add sweeptype=relative or \
+             remove relharmnum"
+                .to_owned(),
+        ),
+    }
 }
 
 fn parse_pnoise(

@@ -41,6 +41,11 @@ pub struct PacRunConfig {
     /// bind different producers in the plan, and because the state the run is
     /// handed has to be checked against the family the request named.
     pub carrier: PeriodicCarrier,
+    /// The harmonic a relative sweep counts from, or `None` for an absolute
+    /// sweep: each input frequency is the swept value plus this many
+    /// fundamentals, and the swept values stay the result's axis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_harmonic: Option<u32>,
 }
 
 impl Default for PacRunConfig {
@@ -63,6 +68,7 @@ impl Default for PacRunConfig {
             reltol: 1e-3,
             abstol: 1e-12,
             carrier: PeriodicCarrier::Preceding,
+            relative_harmonic: None,
         }
     }
 }
@@ -132,6 +138,10 @@ impl PacRunConfig {
             .with_tolerances(self.reltol, self.abstol)
             .with_dc(self.include_dc)
             .with_fundamental(self.pss_fundamental_freq);
+
+        if let Some(harmonic) = self.relative_harmonic {
+            pac_config = pac_config.with_relative_harmonic(harmonic);
+        }
 
         if let Some(output_ref) = &self.output_ref {
             let trimmed = output_ref.trim();

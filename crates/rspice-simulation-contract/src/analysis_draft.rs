@@ -102,6 +102,9 @@ pub enum AnalysisDraft {
     AcData(AcDataDraft),
     #[serde(rename = "fft")]
     Fft(FftDraft),
+    /// PAC's draft, always carried by the harmonic-balance steady state.
+    #[serde(rename = "hbac")]
+    Hbac(PacDialogState),
 }
 
 macro_rules! initialized_default {
@@ -154,6 +157,7 @@ impl AnalysisDraft {
             AnalysisKind::DcMismatch => Self::DcMismatch(DcMismatchDraft::default()),
             AnalysisKind::AcData => Self::AcData(AcDataDraft::default()),
             AnalysisKind::Fft => Self::Fft(FftDraft::default()),
+            AnalysisKind::Hbac => Self::Hbac(PacDialogState::on_harmonic_balance()),
         }
     }
 
@@ -250,6 +254,7 @@ impl AnalysisDraft {
             Self::DcMismatch(_) => AnalysisKind::DcMismatch,
             Self::AcData(_) => AnalysisKind::AcData,
             Self::Fft(_) => AnalysisKind::Fft,
+            Self::Hbac(_) => AnalysisKind::Hbac,
         }
     }
 
@@ -305,7 +310,10 @@ impl AnalysisDraft {
     pub fn periodic_carrier_kinds(&self) -> &'static [AnalysisKind] {
         const EITHER_PERIODIC_SOLVE: &[AnalysisKind] =
             &[AnalysisKind::Pss, AnalysisKind::HarmonicBalance];
-        if self.periodic_carrier().is_some() {
+        const HB: &[AnalysisKind] = &[AnalysisKind::HarmonicBalance];
+        if matches!(self, Self::Hbac(_)) {
+            HB
+        } else if self.periodic_carrier().is_some() {
             EITHER_PERIODIC_SOLVE
         } else {
             &[]
@@ -315,7 +323,8 @@ impl AnalysisDraft {
     /// Make the family of `prerequisite` this draft's carrier, so its card
     /// states `FROM=` for the solve it is bound to: choosing a harmonic-balance
     /// analysis is choosing `FROM=HB`. Nothing changes for a draft that names
-    /// no carrier, or for a prerequisite that is not a periodic solve.
+    /// no carrier, for a prerequisite that is not a periodic solve, or for
+    /// harmonic-balance AC, whose carrier is always the harmonic balance.
     pub fn follow_carrier(&mut self, prerequisite: AnalysisKind) {
         let carrier = match prerequisite {
             AnalysisKind::Pss => PeriodicCarrier::Pss,
@@ -358,6 +367,7 @@ impl AnalysisDraft {
             Self::Pac(draft) => Some(PeriodicCarrier::at(draft.carrier_idx)),
             Self::Pxf(draft) => Some(PeriodicCarrier::at(draft.carrier_idx)),
             Self::Pnoise(draft) => Some(PeriodicCarrier::at(draft.carrier_idx)),
+            Self::Hbac(_) => Some(PeriodicCarrier::Hb),
             _ => None,
         }
     }
@@ -382,6 +392,10 @@ impl AnalysisDraft {
             Self::HarmonicBalance(state) => state.initialized = true,
             Self::SParameter(state) => state.initialized = true,
             Self::Pac(state) => state.initialized = true,
+            Self::Hbac(state) => {
+                state.initialized = true;
+                state.carrier_idx = PeriodicCarrier::Hb.index();
+            }
             Self::Pnoise(state) => state.initialized = true,
             Self::Pxf(state) => state.initialized = true,
             Self::Pstb(state) => state.initialized = true,

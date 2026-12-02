@@ -104,7 +104,7 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
             }
             _ => format!("{} ports · Z0 {}", sp.ports.len(), sp.z0),
         },
-        AnalysisDraft::Pac(pac) => format!(
+        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => format!(
             "{} <- {} · {} -> {}",
             pac.output_node, pac.input_source, pac.start_freq, pac.stop_freq
         ),
@@ -224,7 +224,7 @@ fn draft_validation_error(draft: &AnalysisDraft, reference_celsius: f64) -> Opti
         // and the ad-hoc table the draft owns, and leaves the placed-port
         // roster to the dispatching path that can read the design.
         AnalysisDraft::SParameter(sp) => sp.to_config(None).err(),
-        AnalysisDraft::Pac(pac) => pac.to_config().err(),
+        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => pac.to_config().err(),
         AnalysisDraft::Pnoise(pnoise) => pnoise.to_config().err(),
         AnalysisDraft::Pxf(pxf) => pxf.to_config().err(),
         AnalysisDraft::Pstb(pstb) => pstb.to_config().err(),

@@ -41,6 +41,7 @@ impl AnalysisSpec {
             AnalysisSpec::TransientNoise { .. } => AnalysisRunType::TransientNoise,
             AnalysisSpec::DcMismatch { .. } => AnalysisRunType::DcMismatch,
             AnalysisSpec::Fft { .. } => AnalysisRunType::Fft,
+            AnalysisSpec::Hbac => AnalysisRunType::Hbac,
         }
     }
 }

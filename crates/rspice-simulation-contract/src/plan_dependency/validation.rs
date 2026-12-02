@@ -100,7 +100,10 @@ pub fn dependency_configuration_issue(
     // harmonic-balance role in any carrier position.
     if matches!(
         dependent,
-        AnalysisDraft::Pac(_) | AnalysisDraft::Pnoise(_) | AnalysisDraft::Pxf(_)
+        AnalysisDraft::Pac(_)
+            | AnalysisDraft::Hbac(_)
+            | AnalysisDraft::Pnoise(_)
+            | AnalysisDraft::Pxf(_)
     ) && matches!(prerequisite, AnalysisDraft::HarmonicBalance(_))
     {
         let (consumer, require_autonomous) = match periodic_state_requirement(dependent) {
@@ -176,6 +179,10 @@ pub fn periodic_state_requirement(
             .to_config()
             .map(|_| ("PAC", false))
             .map_err(|detail| format!("PAC configuration is invalid: {detail}")),
+        AnalysisDraft::Hbac(draft) => draft
+            .to_config()
+            .map(|_| ("HBAC", false))
+            .map_err(|detail| format!("HBAC configuration is invalid: {detail}")),
         AnalysisDraft::Pxf(draft) => draft
             .to_config()
             .map(|_| ("PXF", false))

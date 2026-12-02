@@ -94,7 +94,7 @@ impl AnalysisDraft {
             ]),
             Self::Stb(stb) => first(&[(empty(&stb.probe_source), Field::LoopProbe)]),
             Self::Pstb(pstb) => first(&[(empty(&pstb.probe), Field::LoopProbe)]),
-            Self::Pac(pac) => first(&[
+            Self::Pac(pac) | Self::Hbac(pac) => first(&[
                 (empty(&pac.input_source), Field::InputSource),
                 (empty(&pac.output_node), Field::OutputNode),
             ]),

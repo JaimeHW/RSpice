@@ -633,6 +633,9 @@ fn worker_spec_request_preserves_pac_pxf_execution_options() {
         // absent key rather than the present one.
         sideband_min: -2,
         sideband_max: 4,
+        // A relative sweep is written only when there is one, so the round
+        // trip proves the present key.
+        relative_harmonic: Some(3),
     };
     let pxf = crate::periodic::PxfRunConfig {
         pss_fundamental_freq: 1.5e6,

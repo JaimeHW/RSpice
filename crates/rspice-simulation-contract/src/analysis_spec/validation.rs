@@ -55,6 +55,7 @@ impl AnalysisSpec {
             // operating point carries no policy at all.
             AnalysisSpec::LegacyDcOp
             | AnalysisSpec::Pac
+            | AnalysisSpec::Hbac
             | AnalysisSpec::Pnoise
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pstb

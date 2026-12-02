@@ -82,6 +82,10 @@ pub struct WorkerPacRunConfig {
     /// worker wrote, and absent is the preceding periodic solve.
     #[serde(default)]
     pub carrier: WorkerPeriodicCarrier,
+    /// The harmonic a relative sweep counts from. Absent on a request an
+    /// older worker wrote, and absent is an absolute sweep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_harmonic: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

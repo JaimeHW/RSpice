@@ -49,7 +49,7 @@ R2 n_out 0 10k
 /// or ask for something no default can invent — and which ones those are is
 /// [`KINDS_THAT_STATE_NO_DIRECTIVE`], not something the reader has to work out
 /// from the gap.
-const KINDS_THAT_EMIT_A_DIRECTIVE: usize = 29;
+const KINDS_THAT_EMIT_A_DIRECTIVE: usize = 30;
 
 /// The kinds whose default draft reaches no directive, and what they are
 /// waiting for.
@@ -383,6 +383,71 @@ fn the_periodic_small_signal_options_round_trip_through_the_deck_reader() {
         pnoise.noise_ref,
         rspice_simulation::periodic::PnoiseReference::Output
     );
+}
+
+/// Harmonic-balance AC writes PAC's card carried by the `.HB`, and a relative
+/// sweep reaches that card and reads back through the deck reader as the
+/// analysis that wrote it: harmonic-balance AC, on the harmonic balance,
+/// counting from the harmonic the form named.
+///
+/// The draft's stored carrier is set to the shooting position first, because
+/// that is PAC's field: nothing stored in it may rebind this analysis.
+#[test]
+fn a_harmonic_balance_ac_relative_sweep_round_trips_through_the_deck_reader() {
+    use crate::simulation::plan::AnalysisDraft;
+    use rspice_simulation_contract::periodic_carrier::PeriodicCarrier;
+
+    let mut hbac_draft = fixture_draft(AnalysisKind::Hbac);
+    let AnalysisDraft::Hbac(hbac) = &mut hbac_draft else {
+        panic!("the HBAC kind carries a PAC draft");
+    };
+    hbac.initialized = true;
+    hbac.sweep_relative = true;
+    hbac.relative_harmonic = "2".to_owned();
+    hbac.carrier_idx = PeriodicCarrier::Pss.index();
+
+    let controller = SimulationController::new();
+    let state = engine_facing_state();
+    let hbac_directive = controller
+        .analysis_draft_directive(&state.model, &hbac_draft)
+        .expect("an HBAC draft emits a card");
+    assert!(hbac_directive.starts_with(".pac "), "{hbac_directive}");
+    assert!(
+        hbac_directive.contains(" sweeptype=relative relharmnum=2"),
+        "{hbac_directive}"
+    );
+    assert!(hbac_directive.ends_with(" from=hb"), "{hbac_directive}");
+
+    let hb_directive = controller
+        .analysis_draft_directive(
+            &engine_facing_state().model,
+            &fixture_draft(AnalysisKind::HarmonicBalance),
+        )
+        .expect("an HB draft emits a card");
+    let deck = format!("{FIXTURE_DECK}{hb_directive}\n{hbac_directive}\n.end\n");
+    rspice_core::netlist::parse_netlist(&deck)
+        .unwrap_or_else(|error| panic!("the engine must read the deck back: {error}\n{deck}"));
+    let queue = super::manual_deck::build_manual_deck_queue(
+        state.model.sim_setup.reference_pvt.temperature_celsius,
+        &deck,
+    )
+    .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
+    let queued = queue
+        .iter()
+        .find(|queued| queued.spec_options.pac.is_some())
+        .expect("the deck reader recovers the PAC configuration");
+    assert!(
+        matches!(queued.spec, AnalysisSpec::Hbac),
+        "{:?}",
+        queued.spec
+    );
+    let pac = queued
+        .spec_options
+        .pac
+        .as_ref()
+        .expect("the configuration was found above");
+    assert_eq!(pac.relative_harmonic, Some(2));
+    assert_eq!(pac.carrier, PeriodicCarrier::Hb);
 }
 
 /// Every `.PXF` and `.PSTB` control the form holds reaches the engine's own

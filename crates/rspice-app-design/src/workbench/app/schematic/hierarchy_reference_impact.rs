@@ -288,6 +288,7 @@ const fn saved_output_kind_supports_analysis(
                 | AnalysisKind::HarmonicBalance
                 | AnalysisKind::SParameter
                 | AnalysisKind::Pac
+                | AnalysisKind::Hbac
                 | AnalysisKind::Pnoise
                 | AnalysisKind::Pxf
                 | AnalysisKind::Envelope

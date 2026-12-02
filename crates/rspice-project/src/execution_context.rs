@@ -473,7 +473,9 @@ fn validate_choice_indices(draft: &AnalysisDraft) -> Result<(), String> {
         )],
         AnalysisDraft::HarmonicBalance(hb) => vec![("solver_idx", hb.solver_idx, 1)],
         AnalysisDraft::SParameter(sp) => vec![("sweep_type_idx", sp.sweep_type_idx, 2)],
-        AnalysisDraft::Pac(pac) => vec![("sweep_type_idx", pac.sweep_type_idx, 2)],
+        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => {
+            vec![("sweep_type_idx", pac.sweep_type_idx, 2)]
+        }
         AnalysisDraft::Pnoise(pnoise) => vec![
             ("sweep_type_idx", pnoise.sweep_type_idx, 2),
             ("noise_ref_idx", pnoise.noise_ref_idx, 2),

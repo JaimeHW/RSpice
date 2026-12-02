@@ -173,7 +173,9 @@ pub(super) fn form(
         AnalysisDraft::SParameter(setup) => {
             s_parameter::fields(ui, setup, placed_rf_ports, policy, locale)
         }
-        AnalysisDraft::Pac(setup) => pac::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Pac(setup) | AnalysisDraft::Hbac(setup) => {
+            pac::fields(ui, setup, names, policy, locale);
+        }
         AnalysisDraft::Pnoise(setup) => pnoise::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Pxf(setup) => pxf::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Pstb(setup) => pstb::fields(ui, setup, names),

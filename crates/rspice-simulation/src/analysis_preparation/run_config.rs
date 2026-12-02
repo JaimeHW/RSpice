@@ -147,6 +147,7 @@ pub fn pac_run_config_from_dialog(
         reltol,
         abstol,
         carrier: pac_cfg.carrier,
+        relative_harmonic: pac_cfg.relative_harmonic,
     })
 }
 

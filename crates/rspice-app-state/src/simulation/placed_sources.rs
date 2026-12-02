@@ -959,7 +959,9 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         }),
         AnalysisDraft::Stb(stb) => named(&stb.probe_source, "loop probe source"),
         AnalysisDraft::TransferFunction(xf) => named(&xf.input_source, "transfer-function input"),
-        AnalysisDraft::Pac(pac) => named(&pac.input_source, "periodic AC input"),
+        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => {
+            named(&pac.input_source, "periodic AC input")
+        }
         AnalysisDraft::Pnoise(pnoise) => named(&pnoise.input_source, "periodic noise input"),
         AnalysisDraft::Pxf(pxf) => named(&pxf.input_source, "periodic transfer input"),
         AnalysisDraft::HarmonicBalance(hb) => named(&hb.fundamental_source, "HB fundamental")

@@ -62,6 +62,8 @@ pub enum AnalysisRunType {
     Qpxf,
     TransientNoise,
     DcMismatch,
+    /// Periodic AC on a harmonic-balance steady state
+    Hbac,
 }
 
 impl AnalysisRunType {
@@ -101,6 +103,7 @@ impl AnalysisRunType {
             AnalysisRunType::Qpxf => "QPXF",
             AnalysisRunType::TransientNoise => "Transient Noise",
             AnalysisRunType::DcMismatch => "DC Mismatch Contribution",
+            AnalysisRunType::Hbac => "HBAC",
         }
     }
 }

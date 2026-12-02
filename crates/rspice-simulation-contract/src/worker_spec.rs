@@ -713,6 +713,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
             | AnalysisSpec::Qpxf { .. }
             | AnalysisSpec::TransientNoise { .. }
             | AnalysisSpec::DcMismatch { .. }
+            | AnalysisSpec::Hbac
             // The FFT request is the card, which is already a stable serde
             // payload; a second mirror of it would add no transport behavior.
             | AnalysisSpec::Fft { .. } => Self::CanonicalSpec(value.clone()),

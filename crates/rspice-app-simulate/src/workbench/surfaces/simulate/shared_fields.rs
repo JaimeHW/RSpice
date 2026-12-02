@@ -138,7 +138,7 @@ fn band(draft: &mut AnalysisDraft) -> Option<Band<'_>> {
             &mut s.num_points,
             &mut s.sweep_type_idx,
         ),
-        D::Pac(s) => Band::indexed(
+        D::Pac(s) | D::Hbac(s) => Band::indexed(
             &mut s.start_freq,
             &mut s.stop_freq,
             &mut s.num_points,

@@ -169,7 +169,7 @@ impl StudyTask {
     fn execution_options(&self) -> Result<SpecExecutionOptions, String> {
         let mut options = SpecExecutionOptions::default();
         match (&self.analysis, &self.periodic) {
-            (AnalysisSpec::Pac, Some(StudyPeriodicSettings::Pac(config))) => {
+            (AnalysisSpec::Pac | AnalysisSpec::Hbac, Some(StudyPeriodicSettings::Pac(config))) => {
                 config.validate()?;
                 options.pac = Some(config.clone());
             }
@@ -186,7 +186,11 @@ impl StudyTask {
                 options.pstb = Some(config.clone());
             }
             (
-                AnalysisSpec::Pac | AnalysisSpec::Pxf | AnalysisSpec::Pnoise | AnalysisSpec::Pstb,
+                AnalysisSpec::Pac
+                | AnalysisSpec::Hbac
+                | AnalysisSpec::Pxf
+                | AnalysisSpec::Pnoise
+                | AnalysisSpec::Pstb,
                 _,
             ) => {
                 return Err("periodic settings must explicitly match the analysis kind".into());

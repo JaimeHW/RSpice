@@ -37,6 +37,19 @@ pub fn analysis_spec_execution_options(
                 ..Default::default()
             })
         }
+        AnalysisSpec::Hbac => {
+            let AnalysisDraft::Hbac(draft) = draft else {
+                return Err("HBAC specification requires its authored draft".into());
+            };
+            Ok(SpecExecutionOptions {
+                pac: Some(crate::analysis_preparation::pac_run_config_from_dialog(
+                    sim_setup,
+                    &draft.carried_by_harmonic_balance(),
+                    periodic_producer,
+                )?),
+                ..Default::default()
+            })
+        }
         AnalysisSpec::Pxf => {
             let AnalysisDraft::Pxf(draft) = draft else {
                 return Err("PXF specification requires its authored draft".into());

@@ -86,6 +86,11 @@ pub struct PacConfig {
     /// preceding periodic solve of either family, which is what an absent key
     /// means, the preceding `.PSS`, or the preceding `.HB`.
     pub carrier: PeriodicCarrier,
+    /// The harmonic a relative sweep counts from, or `None` for an absolute
+    /// sweep. Each input frequency is the swept value plus this many
+    /// fundamentals, and the swept values stay the result's axis: the card's
+    /// `SWEEPTYPE=RELATIVE` and `RELHARMNUM=`.
+    pub relative_harmonic: Option<u32>,
 }
 
 impl Default for PacConfig {
@@ -106,6 +111,7 @@ impl Default for PacConfig {
             reltol: None,
             abstol: None,
             carrier: PeriodicCarrier::Preceding,
+            relative_harmonic: None,
         }
     }
 }
@@ -153,7 +159,8 @@ impl PacConfig {
     /// `rspice-core/src/netlist/parser/periodic_cards.rs::parse_pac_command`
     /// reads `.PAC DEC|LIN|OCT np fstart fstop KEY=VALUE ...` and refuses any
     /// keyword outside `INPUT`, `OUT`, `MAXSIDEBAND`, `SIDEBANDMIN`,
-    /// `SIDEBANDMAX`, `RELTOL`, `ABSTOL`, `PACMAG`, `INCLUDEDC` and `FROM`.
+    /// `SIDEBANDMAX`, `RELTOL`, `ABSTOL`, `PACMAG`, `INCLUDEDC`, `SWEEPTYPE`,
+    /// `RELHARMNUM` and `FROM`.
     /// The output probe is `OUT=`, spelled `V(node)` or `V(node,ref)` or a
     /// bare node name.
     ///
@@ -213,6 +220,15 @@ impl PacConfig {
         }
         if let Some(abstol) = self.abstol {
             cmd.push_str(&format!(" abstol={abstol:e}"));
+        }
+
+        // The card counts a relative sweep from the first harmonic unless it
+        // names another, so the harmonic is written only when it is another.
+        if let Some(harmonic) = self.relative_harmonic {
+            cmd.push_str(" sweeptype=relative");
+            if harmonic != 1 {
+                cmd.push_str(&format!(" relharmnum={harmonic}"));
+            }
         }
 
         // `FROM=` has no spelling for "the preceding periodic solve": the
@@ -343,6 +359,14 @@ pub struct PacDialogState {
     /// card those projects wrote and the binding they ran.
     #[serde(default)]
     pub carrier_idx: usize,
+    /// Whether the sweep counts from a harmonic of the carrier. Absent in
+    /// every project saved before the choice existed, and absent is the
+    /// absolute sweep those projects ran.
+    #[serde(default)]
+    pub sweep_relative: bool,
+    /// The harmonic a relative sweep counts from; empty is the first.
+    #[serde(default)]
+    pub relative_harmonic: String,
     /// Initialized flag
     #[serde(skip)]
     pub initialized: bool,
@@ -371,6 +395,8 @@ impl PacDialogState {
             pac_magnitude: config.pac_magnitude.to_string(),
             include_dc: config.include_dc,
             carrier_idx: config.carrier.index(),
+            sweep_relative: config.relative_harmonic.is_some(),
+            relative_harmonic: config.relative_harmonic.unwrap_or(1).to_string(),
             initialized: true,
         }
     }
@@ -396,6 +422,12 @@ impl PacDialogState {
             .parse()
             .map_err(|_| "Invalid magnitude")?;
 
+        let relative_harmonic = if self.sweep_relative {
+            Some(relative_harmonic(&self.relative_harmonic)?)
+        } else {
+            None
+        };
+
         let sweep_type = match self.sweep_type_idx {
             0 => FrequencySweep::Decade,
             1 => FrequencySweep::Octave,
@@ -418,10 +450,32 @@ impl PacDialogState {
             reltol,
             abstol,
             carrier: PeriodicCarrier::at(self.carrier_idx),
+            relative_harmonic,
         };
 
         config.validate()?;
         Ok(config)
+    }
+
+    /// A fresh draft carried by the harmonic-balance steady state, the only
+    /// carrier harmonic-balance AC reads.
+    #[must_use]
+    pub fn on_harmonic_balance() -> Self {
+        Self::from_config(&PacConfig {
+            carrier: PeriodicCarrier::Hb,
+            ..PacConfig::default()
+        })
+    }
+
+    /// This draft with its carrier set to the harmonic balance: how
+    /// harmonic-balance AC hands its settings to PAC's machinery, so no
+    /// stored position can rebind it to a shooting solve.
+    #[must_use]
+    pub fn carried_by_harmonic_balance(&self) -> Self {
+        let mut draft = self.clone();
+        draft.ensure_initialized();
+        draft.carrier_idx = PeriodicCarrier::Hb.index();
+        draft
     }
 
     /// Ensure initialized
@@ -452,6 +506,18 @@ fn optional_integer(text: &str, label: &str) -> Result<Option<i32>, String> {
         .parse()
         .map(Some)
         .map_err(|_| format!("Invalid {label}"))
+}
+
+/// Read the harmonic a relative sweep counts from: a whole number of
+/// fundamentals, the first when the field is empty.
+fn relative_harmonic(text: &str) -> Result<u32, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(1);
+    }
+    trimmed.parse().map_err(|_| {
+        format!("The relative harmonic must be a whole number of fundamentals, 0 or more; got '{trimmed}'")
+    })
 }
 
 fn optional_integer_text(value: Option<i32>) -> String {
@@ -554,6 +620,57 @@ mod tests {
             }
             .to_spice(),
             ".pac dec 10 1k 1G maxsideband=5 input=VRF out=VOUT from=hb"
+        );
+    }
+
+    /// A relative sweep reaches the card in the engine's keywords, naming its
+    /// harmonic only when it is not the first, and the form reads back the
+    /// sweep it wrote.
+    #[test]
+    fn a_relative_sweep_reaches_the_card_and_reads_back() {
+        let first = PacConfig {
+            relative_harmonic: Some(1),
+            ..PacConfig::default()
+        };
+        assert_eq!(
+            first.to_spice(),
+            ".pac dec 10 1k 1G maxsideband=5 input=VRF out=VOUT sweeptype=relative"
+        );
+        let second = PacConfig {
+            relative_harmonic: Some(2),
+            ..PacConfig::default()
+        };
+        assert_eq!(
+            second.to_spice(),
+            ".pac dec 10 1k 1G maxsideband=5 input=VRF out=VOUT sweeptype=relative relharmnum=2"
+        );
+        let draft = PacDialogState::from_config(&second);
+        assert!(draft.sweep_relative);
+        assert_eq!(
+            draft
+                .to_config()
+                .expect("the draft reads")
+                .relative_harmonic,
+            Some(2)
+        );
+
+        let mut absolute = PacDialogState::from_config(&PacConfig::default());
+        absolute.relative_harmonic = "3".to_owned();
+        assert_eq!(
+            absolute
+                .to_config()
+                .expect("an absolute sweep reads")
+                .relative_harmonic,
+            None,
+            "the harmonic means nothing until the sweep is relative"
+        );
+        absolute.sweep_relative = true;
+        absolute.relative_harmonic = String::new();
+        assert_eq!(absolute.to_config().unwrap().relative_harmonic, Some(1));
+        absolute.relative_harmonic = "-1".to_owned();
+        assert_eq!(
+            absolute.to_config().unwrap_err(),
+            "The relative harmonic must be a whole number of fundamentals, 0 or more; got '-1'"
         );
     }
 

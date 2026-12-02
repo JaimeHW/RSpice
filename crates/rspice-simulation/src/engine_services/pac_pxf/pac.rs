@@ -336,7 +336,9 @@ pub(crate) fn run_pac_analysis_on_materialized_with_context(
         ));
     }
 
-    let frequencies = pac_result.frequencies.clone();
+    // A relative sweep is read against its own swept values; each frequency
+    // the engine drove is that value plus the harmonic it counted from.
+    let frequencies = pac_result.sweep_values().to_vec();
     let output_node_name = pac_internal.output_node_name;
 
     let traces_per_sideband = pac_result
@@ -474,6 +476,7 @@ mod tests {
             reltol: 1.0e-9,
             abstol: 1.0e-15,
             carrier: PeriodicCarrier::Preceding,
+            relative_harmonic: None,
         }
     }
 

@@ -449,6 +449,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             encode_op_bias_files(writer, bias_files);
         }
         AnalysisSpec::Pac
+        | AnalysisSpec::Hbac
         | AnalysisSpec::Pnoise
         | AnalysisSpec::Pxf
         | AnalysisSpec::Pstb

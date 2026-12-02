@@ -76,6 +76,12 @@ fn analysis_card<R, A>(
             };
             build_pac_command(draft)
         }
+        AnalysisSpec::Hbac => {
+            let AnalysisDraft::Hbac(draft) = draft else {
+                return Err("HBAC specification requires its authored draft".into());
+            };
+            build_pac_command(&draft.carried_by_harmonic_balance())
+        }
         AnalysisSpec::Pnoise => {
             let AnalysisDraft::Pnoise(draft) = draft else {
                 return Err("PNOISE specification requires its authored draft".into());

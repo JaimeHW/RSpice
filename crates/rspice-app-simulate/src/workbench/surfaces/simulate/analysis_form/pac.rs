@@ -44,6 +44,16 @@ pub(super) fn fields(
         &mut setup.num_points,
     );
     choice_row(ui, "Spacing", SWEEP_KINDS, &mut setup.sweep_type_idx);
+    // A relative sweep counts its band from a harmonic of the carrier, so
+    // Start and Stop read as offsets from that harmonic.
+    switch_row(ui, "Relative sweep", &mut setup.sweep_relative);
+    hinted_input_row_enabled(
+        ui,
+        "From harmonic",
+        &mut setup.relative_harmonic,
+        "1",
+        setup.sweep_relative,
+    );
     design_name_row(
         ui,
         "Input source",
