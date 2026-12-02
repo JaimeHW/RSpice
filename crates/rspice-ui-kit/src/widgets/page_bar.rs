@@ -11,6 +11,16 @@
 //! rule is in the border colour a table head and a section band are ruled
 //! in, and a head or a band right under the bar draws its rule on that same
 //! row: the two are one line, never a second one beside it.
+//!
+//! Controls the page keeps at the bar's right end stand there right to
+//! left, and the controls from the left stop short of them. The page's
+//! actions after its controls (see [`bar_actions`]) stand on the bar while
+//! it has room for them and fold, the last first, into one More menu when
+//! it does not, so no control stands under another or past the bar's end.
+
+mod actions;
+
+pub use actions::{ActionPlace, bar_actions, bar_button, bar_menu};
 
 use std::hash::Hash;
 
@@ -68,7 +78,33 @@ impl PageBar {
     /// right, then the report into what they leave. Returns what `controls`
     /// returned.
     pub fn show<R>(self, ui: &mut Ui, controls: impl FnOnce(&mut Ui) -> R) -> R {
+        self.lay(ui, controls, None::<fn(&mut Ui)>)
+    }
+
+    /// As [`Self::show`], with `end` at the bar's right end, right to left.
+    /// `controls` stand in what `end` leaves them, so none reaches under it.
+    pub fn show_with_end<R>(
+        self,
+        ui: &mut Ui,
+        controls: impl FnOnce(&mut Ui) -> R,
+        end: impl FnOnce(&mut Ui),
+    ) -> R {
+        self.lay(ui, controls, Some(end))
+    }
+
+    fn lay<R>(
+        self,
+        ui: &mut Ui,
+        controls: impl FnOnce(&mut Ui) -> R,
+        end: Option<impl FnOnce(&mut Ui)>,
+    ) -> R {
         let t = Tokens::get(ui.ctx());
+        let bar = ui.next_auto_id().with("page-bar");
+        // The end's width as it was last drawn, which the controls stand
+        // clear of.
+        let held = ui
+            .ctx()
+            .data(|data| data.get_temp::<f32>(end_width_id(bar)));
         // The visible width, not the content's: a bar inside a wider scroll
         // still ends at the pane's edge, its report in sight.
         let width = ui
@@ -91,14 +127,46 @@ impl PageBar {
             pos2(rect.left() + PANEL_INSET, rect.top()),
             pos2(rect.right() - PANEL_INSET, rect.bottom() - RULE),
         );
+        let mut end = end;
+        // An end not measured yet is laid first, so the controls know the
+        // room it leaves them; once measured it comes after them, as it
+        // reads.
+        let end_width = match (held, end.is_some()) {
+            (Some(held), true) => held,
+            (None, true) => end.take().map_or(0.0, |end| lay_end(ui, bar, inner, end)),
+            (_, false) => 0.0,
+        };
+        let controls_end = if end_width > 0.0 {
+            (inner.right() - end_width - PAGE_BAR_GAP).max(inner.left())
+        } else {
+            inner.right()
+        };
         let mut row = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(inner)
+                .id(bar.with("controls"))
+                .max_rect(Rect::from_x_y_ranges(
+                    inner.left()..=controls_end,
+                    inner.y_range(),
+                ))
                 .layout(Layout::left_to_right(Align::Center)),
         );
         row.set_clip_rect(inner.intersect(ui.clip_rect()));
         row.spacing_mut().item_spacing.x = PAGE_BAR_GAP;
         let shown = controls(&mut row);
+        if let Some(end) = end {
+            let drawn = lay_end(ui, bar, inner, end);
+            if (drawn - end_width).abs() > 0.5 {
+                // The end changed width since it was measured: where the
+                // controls reached under it, the bar is laid out again
+                // before it is shown, and otherwise on the next frame.
+                if row.min_rect().right() > inner.right() - drawn - PAGE_BAR_GAP + 0.5 {
+                    ui.ctx()
+                        .request_discard("a page bar's controls reached under its end");
+                } else {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         if let Some((text, problem)) = &self.report {
             let used = row.min_rect();
             let left = if used.width() > 0.0 {
@@ -106,11 +174,34 @@ impl PageBar {
             } else {
                 inner.left()
             };
-            let line = Rect::from_x_y_ranges(left..=inner.right().max(left), inner.y_range());
+            let line = Rect::from_x_y_ranges(left..=controls_end.max(left), inner.y_range());
             paint_report(ui, line, text, *problem);
         }
         shown
     }
+}
+
+/// Lay a bar's `end` at the right of `inner`, right to left, and keep its
+/// width for the frames after. Returns that width.
+fn lay_end(ui: &mut Ui, bar: Id, inner: Rect, end: impl FnOnce(&mut Ui)) -> f32 {
+    let mut tail = ui.new_child(
+        egui::UiBuilder::new()
+            .id(bar.with("end"))
+            .max_rect(inner)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    tail.set_clip_rect(inner.intersect(ui.clip_rect()));
+    tail.spacing_mut().item_spacing.x = PAGE_BAR_GAP;
+    end(&mut tail);
+    let drawn = tail.min_rect().width();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(end_width_id(bar), drawn));
+    drawn
+}
+
+/// Where a bar keeps its end's width.
+fn end_width_id(bar: Id) -> Id {
+    bar.with("end width")
 }
 
 fn report_font() -> egui::FontId {
@@ -247,3 +338,6 @@ pub fn page_bar_kind(
     let width = select_width(ui, choices);
     select(ui, id_salt, name, shown, choices, width)
 }
+
+#[cfg(test)]
+mod tests;

@@ -82,57 +82,61 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let mut outputs = None;
     let mut run_set = None;
     let mut models = None;
-    PageBar::new().show(ui, |ui| {
-        let t = Tokens::get(ui.ctx());
-        ui.label(
-            RichText::new(&test)
-                .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
-                .color(t.color.text),
-        );
-        ui.label(
-            RichText::new(&design)
-                .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                .color(t.color.text_dim),
-        );
-        picked = configuration_select(ui, &choices);
-        // Each page's buttons are its own controls, not the ones in that
-        // place on the page before: Remove here and the Variables page's
-        // Import… would otherwise be one control to egui.
-        let own = |ui: &mut Ui, label: &str, unavailable: Option<&str>| {
-            ui.push_id(label, |ui| {
-                Button::new(label)
-                    .unavailable(unavailable)
-                    .show(ui)
-                    .clicked()
-            })
-            .inner
-        };
-        if let Some((label, _)) = action {
-            let spent = page == SimulationPage::Solver && !page_solver::resets_anything(cx.model);
-            acted = own(
-                ui,
-                label,
-                spent.then_some("Every option is already at its default."),
+    PageBar::new().show_with_end(
+        ui,
+        |ui| {
+            let t = Tokens::get(ui.ctx());
+            ui.label(
+                RichText::new(&test)
+                    .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
+                    .color(t.color.text),
             );
-        }
-        if page == SimulationPage::Analyses {
-            let unchosen = selection.is_empty().then_some("Select an analysis first.");
-            duplicate = own(ui, "Duplicate", unchosen);
-            remove = own(ui, "Remove", unchosen);
-        }
-        if page == SimulationPage::Variables {
-            variables = Some(page_variables::bar(ui, cx));
-        }
-        if page == SimulationPage::Outputs {
-            outputs = Some(page_outputs::bar(ui, cx));
-        }
-        if page == SimulationPage::RunSet {
-            run_set = Some(page_runset::bar(ui, cx));
-        }
-        if page == SimulationPage::Models {
-            models = Some(page_models::bar(ui, cx));
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(&design)
+                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                    .color(t.color.text_dim),
+            );
+            picked = configuration_select(ui, &choices);
+            // Each page's buttons are its own controls, not the ones in that
+            // place on the page before: Remove here and the Variables page's
+            // Import… would otherwise be one control to egui.
+            let own = |ui: &mut Ui, label: &str, unavailable: Option<&str>| {
+                ui.push_id(label, |ui| {
+                    Button::new(label)
+                        .unavailable(unavailable)
+                        .show(ui)
+                        .clicked()
+                })
+                .inner
+            };
+            if let Some((label, _)) = action {
+                let spent =
+                    page == SimulationPage::Solver && !page_solver::resets_anything(cx.model);
+                acted = own(
+                    ui,
+                    label,
+                    spent.then_some("Every option is already at its default."),
+                );
+            }
+            if page == SimulationPage::Analyses {
+                let unchosen = selection.is_empty().then_some("Select an analysis first.");
+                duplicate = own(ui, "Duplicate", unchosen);
+                remove = own(ui, "Remove", unchosen);
+            }
+            if page == SimulationPage::Variables {
+                variables = Some(page_variables::bar(ui, cx));
+            }
+            if page == SimulationPage::Outputs {
+                outputs = Some(page_outputs::bar(ui, cx));
+            }
+            if page == SimulationPage::RunSet {
+                run_set = Some(page_runset::bar(ui, cx));
+            }
+            if page == SimulationPage::Models {
+                models = Some(page_models::bar(ui, cx));
+            }
+        },
+        |ui| {
             if let Some(prior) = &prior {
                 let hover = match &prior.name {
                     Some(name) => format!(
@@ -149,8 +153,8 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             if let Some((label, availability)) = &plot {
                 toggle_split = split_button(ui, label, availability);
             }
-        });
-    });
+        },
+    );
     if let Some(design) = picked
         && let Err(error) = plan_configuration::commit_design_configuration(cx, design)
     {

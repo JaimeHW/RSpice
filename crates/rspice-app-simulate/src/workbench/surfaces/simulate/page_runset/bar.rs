@@ -1,7 +1,8 @@
 //! The page's buttons in Simulate's bar: the run mode, then for sweeps and
 //! corners Add row, Add corner, the Row and Corner menus on the selected row
-//! and the selected corner, how the axes combine, Import… and Export…, for
-//! Monte Carlo Add parameter, and for an optimization Add goal and Use best
+//! and the selected corner, how the axes combine, Import… and Export…, which
+//! fold into the bar's More menu where it has no room for them, for Monte
+//! Carlo Add parameter, and for an optimization Add goal and Use best
 //! values.
 
 use egui::Ui;
@@ -10,8 +11,8 @@ use rspice_simulation_contract::run_set::{
 };
 
 use crate::ui::widgets::{
-    Button, MenuRowReason, SegmentedWidth, menu_button, menu_radio_rows, pressed_while_disabled,
-    refuse_press, segmented,
+    ActionPlace, Button, MenuRowReason, SegmentedWidth, bar_actions, bar_button, bar_menu,
+    menu_button, menu_radio_rows, pressed_while_disabled, refuse_press, segmented,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -55,6 +56,29 @@ pub(super) enum AddRow {
     /// The supply, applied to the design's source of this name.
     Supply(String),
 }
+
+/// The actions of a run set of sweeps and corners, in their order on the
+/// bar: the last folds first into the bar's More menu.
+#[derive(Debug, Clone, Copy)]
+enum SweepAction {
+    AddRow,
+    AddCorner,
+    Row,
+    Corner,
+    Combination,
+    Import,
+    Export,
+}
+
+const SWEEP_ACTIONS: [SweepAction; 7] = [
+    SweepAction::AddRow,
+    SweepAction::AddCorner,
+    SweepAction::Row,
+    SweepAction::Corner,
+    SweepAction::Combination,
+    SweepAction::Import,
+    SweepAction::Export,
+];
 
 /// How the bar's combination menu names each way the axes combine.
 const COMBINATIONS: [(&str, RunSetCompositionMode); 2] = [
@@ -111,44 +135,86 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
             }
             return;
         }
-        let add = Button::new("Add row").menu().show(ui);
-        crate::ui::widgets::menu_popup(&add).show(|ui| {
-            presses.add = add_menu(ui, cx);
-            if presses.add.is_some() {
-                ui.close();
-            }
-        });
-        presses.add_corner = Button::new("Add corner")
-            .show(ui)
-            .on_hover_text("Add a named corner: one value on each row, in a column of its own.")
+        bar_actions(
+            ui,
+            "run-set-actions",
+            &SWEEP_ACTIONS,
+            |ui, action, place| {
+                sweep_action(ui, place, action, cx, &mut presses);
+            },
+        );
+    });
+    presses
+}
+
+/// One of a sweeps and corners run set's actions, where `place` puts it.
+fn sweep_action(
+    ui: &mut Ui,
+    place: ActionPlace,
+    action: SweepAction,
+    cx: &Cx<'_, SimulateFeature>,
+    presses: &mut BarPresses,
+) {
+    match action {
+        SweepAction::AddRow => {
+            bar_menu(ui, place, "Add row", None, |ui| {
+                presses.add = add_menu(ui, cx);
+                if presses.add.is_some() {
+                    ui.close();
+                }
+            });
+        }
+        SweepAction::AddCorner => {
+            presses.add_corner |= bar_hover(
+                bar_button(ui, place, "Add corner", None),
+                place,
+                "Add a named corner: one value on each row, in a column of its own.",
+            )
             .clicked();
-        row_menu(ui, cx, &mut presses);
-        corner_menu(ui, cx, &mut presses);
-        let mode = cx.model.sim_setup.run_set.composition.mode;
-        let chosen = COMBINATIONS
-            .iter()
-            .position(|(_, held)| *held == mode)
-            .unwrap_or(0);
-        let combine = Button::new(COMBINATIONS[chosen].0).menu().show(ui);
-        crate::ui::widgets::menu_popup(&combine).show(|ui| {
-            let names = COMBINATIONS.map(|(name, _)| name);
-            if let Some(index) = menu_radio_rows(ui, &names, chosen, false) {
-                presses.combination = Some(COMBINATIONS[index].1).filter(|picked| *picked != mode);
-                ui.close();
-            }
-        });
-        presses.import = Button::new("Import\u{2026}")
-            .show(ui)
-            .on_hover_text("Replace the rows and corners with the ones a CSV file lists.")
+        }
+        SweepAction::Row => row_menu(ui, place, cx, presses),
+        SweepAction::Corner => corner_menu(ui, place, cx, presses),
+        SweepAction::Combination => {
+            let mode = cx.model.sim_setup.run_set.composition.mode;
+            let chosen = COMBINATIONS
+                .iter()
+                .position(|(_, held)| *held == mode)
+                .unwrap_or(0);
+            bar_menu(ui, place, COMBINATIONS[chosen].0, None, |ui| {
+                let names = COMBINATIONS.map(|(name, _)| name);
+                if let Some(index) = menu_radio_rows(ui, &names, chosen, false) {
+                    presses.combination =
+                        Some(COMBINATIONS[index].1).filter(|picked| *picked != mode);
+                    ui.close();
+                }
+            });
+        }
+        SweepAction::Import => {
+            presses.import |= bar_hover(
+                bar_button(ui, place, "Import\u{2026}", None),
+                place,
+                "Replace the rows and corners with the ones a CSV file lists.",
+            )
             .clicked();
-        presses.export = Button::new("Export\u{2026}")
-            .show(ui)
-            .on_hover_text(
+        }
+        SweepAction::Export => {
+            presses.export |= bar_hover(
+                bar_button(ui, place, "Export\u{2026}", None),
+                place,
                 "Write the rows and corners to a CSV file that Import\u{2026} reads back.",
             )
             .clicked();
-    });
-    presses
+        }
+    }
+}
+
+/// What an action says while the pointer rests on it, on the bar. A row of
+/// the More menu says its label alone, so no hover covers the row under it.
+fn bar_hover(response: egui::Response, place: ActionPlace, text: &str) -> egui::Response {
+    match place {
+        ActionPlace::Bar => response.on_hover_text(text),
+        ActionPlace::Menu => response,
+    }
 }
 
 /// The Add row menu: temperature, a variable of the test, a source or the
@@ -275,22 +341,23 @@ fn menu_command(ui: &mut Ui, label: &str, unavailable: Option<&str>) -> bool {
 }
 
 /// Row: Move up, Move down and Duplicate, on the selected row.
-fn row_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPresses) {
+fn row_menu(
+    ui: &mut Ui,
+    place: ActionPlace,
+    cx: &Cx<'_, SimulateFeature>,
+    presses: &mut BarPresses,
+) {
     let state = &cx.model.sim_setup.run_set;
     let axis = cx
         .state
         .selected_run_set_dimension
         .as_deref()
         .and_then(|id| state.index_of(id).map(|index| (id, index)));
-    let button = Button::new("Row")
-        .menu()
-        .unavailable(axis.is_none().then_some("Select a row first."))
-        .show(ui)
-        .on_hover_text("Move or copy the selected row.");
-    let Some((id, index)) = axis else {
-        return;
-    };
-    crate::ui::widgets::menu_popup(&button).show(|ui| {
+    let unavailable = axis.is_none().then_some("Select a row first.");
+    let button = bar_menu(ui, place, "Row", unavailable, |ui| {
+        let Some((id, index)) = axis else {
+            return;
+        };
         let first = (index == 0).then_some("The selected row is already the first.");
         let last = (index + 1 >= state.dimensions.len())
             .then_some("The selected row is already the last.");
@@ -307,25 +374,25 @@ fn row_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPresses)
             ui.close();
         }
     });
+    let _ = bar_hover(button, place, "Move or copy the selected row.");
 }
 
 /// Corner: Rename, Duplicate and Delete, on the corner whose column holds
 /// the selected cell.
-fn corner_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPresses) {
+fn corner_menu(
+    ui: &mut Ui,
+    place: ActionPlace,
+    cx: &Cx<'_, SimulateFeature>,
+    presses: &mut BarPresses,
+) {
     let corner = super::axes::selected_corner(cx);
-    let button = Button::new("Corner")
-        .menu()
-        .unavailable(
-            corner
-                .is_none()
-                .then_some("Select a cell in a corner's column first."),
-        )
-        .show(ui)
-        .on_hover_text("Rename, copy or delete the selected corner.");
-    let Some(corner) = corner else {
-        return;
-    };
-    crate::ui::widgets::menu_popup(&button).show(|ui| {
+    let unavailable = corner
+        .is_none()
+        .then_some("Select a cell in a corner's column first.");
+    let button = bar_menu(ui, place, "Corner", unavailable, |ui| {
+        let Some(corner) = corner else {
+            return;
+        };
         if menu_command(ui, "Rename", None) {
             presses.rename_corner = Some(corner.clone());
         }
@@ -343,6 +410,7 @@ fn corner_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, presses: &mut BarPress
             ui.close();
         }
     });
+    let _ = bar_hover(button, place, "Rename, copy or delete the selected corner.");
 }
 
 /// Apply what was pressed in the bar.

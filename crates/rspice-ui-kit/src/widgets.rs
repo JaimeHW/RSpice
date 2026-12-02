@@ -120,7 +120,10 @@ pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};
 pub use ordered_chips::{
     OrderedChipsEdit, ordered_chips, ordered_chips_width, required_ordered_chips,
 };
-pub use page_bar::{PAGE_BAR_GAP, PageBar, PageBarFilter, page_bar_height, page_bar_kind};
+pub use page_bar::{
+    ActionPlace, PAGE_BAR_GAP, PageBar, PageBarFilter, bar_actions, bar_button, bar_menu,
+    page_bar_height, page_bar_kind,
+};
 pub use pane::{
     PANE_FOOTER_H, PANE_HEADER_H, PANE_INSET, PANE_RAIL_W, PaneSide, pane_footer,
     pane_footer_inset, pane_header, pane_header_height, pane_header_inset, two_pane,
