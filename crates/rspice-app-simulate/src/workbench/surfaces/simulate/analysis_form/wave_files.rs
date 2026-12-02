@@ -24,7 +24,7 @@ use super::{FormNames, sub_header_words};
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
-    TableState, fitted_standard_width,
+    TableState, fitted_standard_width, reading_runs,
 };
 use crate::workbench::surfaces::simulate::name_field::{NOTHING_MATCHES, NameList, matching};
 
@@ -35,6 +35,10 @@ const ADD: &str = "Add file\u{2026}";
 
 /// The empty table's height: the kit's empty state, its action under it.
 const EMPTY_HEIGHT: f32 = 168.0;
+
+/// The digits a rate is shown to: a WAV file holds whole hertz, up to ten
+/// digits of them, so a rate shows every digit it keeps.
+const RATE_DIGITS: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Col {
@@ -235,7 +239,8 @@ fn stored_cells(file: &TranWaveFile, problem: Option<&(Col, String)>) -> Vec<Cel
         .map(|col| {
             let text = text_of(file, col);
             let cell = match col {
-                Col::Bits | Col::Rate => Cell::number(text),
+                Col::Bits => Cell::number(text),
+                Col::Rate => rate_cell(&text),
                 Col::File | Col::Signals => Cell::code(text),
             };
             match problem.filter(|(at, _)| *at == col) {
@@ -245,6 +250,19 @@ fn stored_cells(file: &TranWaveFile, problem: Option<&(Col, String)>) -> Vec<Cel
             .editable()
         })
         .to_vec()
+}
+
+/// A sample rate as the other Simulate tables show a value: the number in
+/// the primary text and its unit muted, `44.1 kHz`, at the whole hertz the
+/// file holds. A rate that does not read as a number shows as it was typed.
+fn rate_cell(text: &str) -> Cell {
+    match rspice_results::spice_value::parse_spice_value_checked(text.trim()) {
+        Ok(rate) if rate.is_finite() => {
+            let shown = rspice_results::number_format::fmt_reading(rate.round(), "Hz", RATE_DIGITS);
+            Cell::runs(reading_runs(&shown, "Hz"))
+        }
+        _ => Cell::number(text),
+    }
 }
 
 /// The Add file… row: the file once taken, its depth and rate, and its
