@@ -1175,13 +1175,27 @@ pub(super) fn searchable_row<R>(
     terms: &[&str],
     add_value: impl FnOnce(&mut Ui) -> R,
 ) {
+    refusable_row(ui, title, help, None, terms, add_value);
+}
+
+/// A [`searchable_row`] whose control may refuse what was typed into it:
+/// while `refusal` holds the reason, the row states it in the error tone
+/// where its help stands. A search still finds the row by its help.
+pub(super) fn refusable_row<R>(
+    ui: &mut Ui,
+    title: &str,
+    help: &str,
+    refusal: Option<&str>,
+    terms: &[&str],
+    add_value: impl FnOnce(&mut Ui) -> R,
+) {
     if let Some(query) = active_query(ui.ctx()) {
         if !row_matches(title, help, terms, &query) {
             return;
         }
         accept_filtered_row(ui);
     }
-    setting_row(ui, title, help, add_value);
+    setting_row(ui, title, help, refusal, add_value);
 }
 
 /// Count a match and, if this is the first on its page, name the page.
@@ -1205,12 +1219,21 @@ fn accept_filtered_row(ui: &mut Ui) {
 /// a row carrying wrapped help or a stack of controls grows.
 ///
 /// A phone stacks the two: the label, then the control at full width.
-pub(super) fn setting_row<R>(
+///
+/// A `refusal` stands in the help's place in the error tone, the row as
+/// tall as its help leaves it, so the label holds still above it.
+fn setting_row<R>(
     ui: &mut Ui,
     title: &str,
     help: &str,
+    refusal: Option<&str>,
     add_value: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    let t = Tokens::get(ui.ctx());
+    let (copy, tone) = match refusal {
+        Some(refusal) => (refusal, t.color.err),
+        None => (help, t.color.text_faint),
+    };
     let phone = ui.ctx().content_rect().width() <= PHONE_MAX_WIDTH;
     let horizontal = content_inset(ui) as i8;
     let response = egui::Frame::NONE
@@ -1226,7 +1249,7 @@ pub(super) fn setting_row<R>(
                     ui.spacing_mut().item_spacing.y = SETTING_ROW_PHONE_VALUE_GAP;
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        setting_copy(ui, title, help, ui.available_width());
+                        setting_copy(ui, title, (copy, tone), ui.available_width());
                     });
                     ui.scope(|ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1250,7 +1273,8 @@ pub(super) fn setting_row<R>(
                 // carries two lines of help sits above the row's middle by
                 // half the help, and by a different amount on the next row,
                 // so a column of controls drifts against its own rows.
-                let copy_height = setting_copy_height(ui, title, help, label_width);
+                let copy_height = setting_copy_height(ui, title, help, label_width)
+                    .max(setting_copy_height(ui, title, copy, label_width));
                 // Every row reserves the height of a label with one line of
                 // help, which is what most of them carry, and grows past it
                 // only for content that needs more. Without the floor a row
@@ -1267,7 +1291,7 @@ pub(super) fn setting_row<R>(
                         ui.set_width(label_width);
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add_space((row_height - copy_height) * 0.5);
-                        setting_copy(ui, title, help, label_width);
+                        setting_copy(ui, title, (copy, tone), label_width);
                     });
                     ui.vertical(|ui| {
                         ui.set_width(control_width);
@@ -1321,7 +1345,8 @@ fn setting_copy_height(ui: &mut Ui, title: &str, help: &str, width: f32) -> f32 
     height
 }
 
-fn setting_copy(ui: &mut Ui, title: &str, help: &str, width: f32) {
+fn setting_copy(ui: &mut Ui, title: &str, copy: (&str, egui::Color32), width: f32) {
+    let (help, tone) = copy;
     let t = Tokens::get(ui.ctx());
     let title_response = ui.add(
         egui::Label::new(
@@ -1343,7 +1368,7 @@ fn setting_copy(ui: &mut Ui, title: &str, help: &str, width: f32) {
                 egui::Label::new(
                     egui::RichText::new(help)
                         .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                        .color(t.color.text_faint),
+                        .color(tone),
                 )
                 .wrap(),
             );

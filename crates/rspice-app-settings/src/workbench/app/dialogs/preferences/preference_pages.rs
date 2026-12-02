@@ -31,9 +31,11 @@ use super::preferences_shell::{
 };
 use super::{PreferencePageActions, PreferencesDialogs};
 
-/// Width of a numeric field, which is sized to the digits it holds rather
-/// than to the control column the selects share.
-const NUMERIC_FIELD_WIDTH: f32 = 88.0;
+/// Width of a numeric field, which is sized to the figures it holds rather
+/// than to the control column the selects share: a size's number with its
+/// unit menu after it, so a size stands as wide as the figures above and
+/// below it.
+const NUMERIC_FIELD_WIDTH: f32 = 124.0;
 
 /// What the autosave timer writes. The desktop also keeps a recovery copy of
 /// a changed schematic that has a file; the browser keeps only the session.

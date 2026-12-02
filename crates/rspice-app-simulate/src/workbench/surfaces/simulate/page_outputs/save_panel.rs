@@ -26,8 +26,8 @@ use rspice_vocabulary::quantity::engineering::{
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
-    AnchoredPanel, Button, CheckState, SWITCH_WIDTH, SegmentedWidth, name_control, paint_check_box,
-    paint_switch, search_field, segmented,
+    AnchoredPanel, Button, CheckState, SWITCH_WIDTH, SegmentedWidth, SizeEdit, SizeField,
+    name_control, paint_check_box, paint_switch, search_field, segmented,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -1438,9 +1438,9 @@ fn waveforms(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<Sav
     });
 }
 
-/// The width of the Storage section's two fields: a cap such as
-/// "1.639 GiB" and a count of runs, one under the other.
-const STORAGE_FIELD_WIDTH: f32 = 88.0;
+/// The width of the Storage section's two fields, one under the other: a
+/// count of runs, and a cap's number with its unit menu after it.
+const STORAGE_FIELD_WIDTH: f32 = 124.0;
 
 /// The Storage section: what this project keeps of its runs. Each field
 /// left empty follows Preferences, whose figure stands in it, faint.
@@ -1472,31 +1472,29 @@ fn storage(
         described(
             ui,
             "Runs a plan keeps before it drops the oldest. Left empty, it follows Preferences.",
+            None,
         );
     });
     row(ui, "Disk per run", None, |ui| {
-        let shown = retained
-            .disk_per_run_bytes
-            .map(format_bytes)
-            .unwrap_or_default();
-        let inherited = preferences
-            .disk_per_run_cap()
-            .map_or_else(|| "No cap".to_owned(), format_bytes);
-        let typed = edited_field(
-            ui,
-            "save.disk-per-run",
+        const MIB: u64 = 1 << 20;
+        let output = SizeField::new(
+            egui::Id::new((TABLE_ID, "save.disk-per-run")),
             "Disk per run",
-            &shown,
-            Some(&inherited),
-            STORAGE_FIELD_WIDTH,
-        );
-        if let Some(typed) = typed {
-            *choice = Some(disk_per_run_choice(&typed));
+            retained.disk_per_run_bytes,
+        )
+        .may_be_empty(preferences.disk_per_run_cap(), "No cap")
+        .range(MIB, u64::from(u32::MAX) * MIB)
+        .show(ui, STORAGE_FIELD_WIDTH);
+        match output.edit {
+            Some(SizeEdit::Set(bytes)) => *choice = Some(SaveChoice::DiskPerRun(Some(bytes))),
+            Some(SizeEdit::Cleared) => *choice = Some(SaveChoice::DiskPerRun(None)),
+            None => {}
         }
         described(
             ui,
             "The most one run\u{2019}s saved outputs may take. Left empty, it follows \
              Preferences: no cap, or the cap set there.",
+            output.refusal.as_deref(),
         );
     });
 }
@@ -1518,32 +1516,28 @@ pub(super) fn runs_kept_choice(typed: &str) -> SaveChoice {
     }
 }
 
-/// What typing `typed` in Disk per run asks for: the project's own cap, a
-/// bare number in GiB as Preferences reads one, or, emptied, Preferences'.
-pub(super) fn disk_per_run_choice(typed: &str) -> SaveChoice {
-    const MIB: f64 = 1024.0 * 1024.0;
-    if typed.is_empty() {
-        return SaveChoice::DiskPerRun(None);
-    }
-    match rspice_app_state::workbench::preferences::parse_mib(typed) {
-        Some(mib) if mib.round() >= 1.0 => SaveChoice::DiskPerRun(Some((mib.round() * MIB) as u64)),
-        _ => SaveChoice::UnreadableNumber(
-            "Type the most one run may write, such as 10 GiB or 500 MiB.",
-        ),
-    }
-}
-
 /// What a Storage field says beside it, faint: that left empty it follows
 /// Preferences. `whole`, the whole sentence, is its hover, as a row holds
-/// one line.
-fn described(ui: &mut Ui, whole: &str) {
+/// one line. While the field refuses what it holds, `refusal` says why in
+/// the error tone instead.
+fn described(ui: &mut Ui, whole: &str, refusal: Option<&str>) {
     let c = Tokens::get(ui.ctx()).color;
-    ui.label(
-        egui::RichText::new("Left empty, it follows Preferences")
-            .color(c.text_faint)
-            .font(body_font()),
-    )
-    .on_hover_text(whole);
+    match refusal {
+        Some(refusal) => {
+            ui.add(
+                egui::Label::new(egui::RichText::new(refusal).color(c.err).font(body_font()))
+                    .truncate(),
+            );
+        }
+        None => {
+            ui.label(
+                egui::RichText::new("Left empty, it follows Preferences")
+                    .color(c.text_faint)
+                    .font(body_font()),
+            )
+            .on_hover_text(whole);
+        }
+    }
 }
 
 /// `value` with no trailing zeros: `0.1`, `2`.

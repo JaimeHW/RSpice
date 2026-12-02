@@ -950,25 +950,6 @@ pub const MOST_RUNS_KEPT: u32 = 10_000;
 
 const MIB: u64 = 1024 * 1024;
 
-/// A size held as a count of MiB, stated as the surfaces state a size:
-/// "10 GiB", "1.5 GiB".
-#[must_use]
-pub fn mib_text(mib: f64) -> String {
-    rspice_simulation_contract::run_set::format_bytes((mib.max(0.0).round() as u64) * MIB)
-}
-
-/// A size typed into a field that holds MiB: "512 MiB", "2 GiB", "1.5 GB".
-/// A bare number is GiB, the unit a run's disk is stated in.
-#[must_use]
-pub fn parse_mib(text: &str) -> Option<f64> {
-    let trimmed = text.trim();
-    let bytes = match trimmed.replace([',', '_'], "").parse::<f64>() {
-        Ok(gib) => gib * (1024 * MIB) as f64,
-        Err(_) => rspice_simulation_contract::run_set::parse_bytes(trimmed).ok()? as f64,
-    };
-    (bytes.is_finite() && bytes >= 0.0).then(|| bytes / MIB as f64)
-}
-
 /// The spaces offered for a project's automatic checkpoints, in MiB,
 /// smallest first: Preferences and the History page's inspector offer the
 /// same ones. The shipped one is 512 MiB.

@@ -80,6 +80,7 @@ mod pane;
 mod searchable_select;
 mod segmented;
 mod select;
+mod size_field;
 mod status_mark;
 mod switch;
 pub mod table;
@@ -141,6 +142,7 @@ pub use select::{
     select_with_details, select_with_disabled, select_with_response, select_with_switch,
 };
 pub use select::{SelectOutput, select, select_panel};
+pub use size_field::{SizeEdit, SizeField, SizeFieldOutput, SizeUnit, parse_size, size_number};
 pub use status_mark::{
     Outcome, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, Problem, StatusMark,
     busy_mark, paint_busy_mark, paint_outcome_mark, paint_problem_mark, paint_status_mark,

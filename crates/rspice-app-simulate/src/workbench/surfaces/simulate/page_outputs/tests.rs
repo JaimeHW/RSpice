@@ -412,25 +412,11 @@ fn the_save_menu_choices_are_the_tests_and_each_is_one_step() {
 /// Preferences again, and Restore defaults returns both to Preferences.
 #[test]
 fn the_storage_section_sets_the_projects_own_figures_and_empty_follows_preferences() {
-    use super::save_panel::{disk_per_run_choice, runs_kept_choice};
+    use super::save_panel::runs_kept_choice;
     assert_eq!(runs_kept_choice("7"), SaveChoice::RunsKept(Some(7)));
     assert_eq!(runs_kept_choice(""), SaveChoice::RunsKept(None));
     assert!(matches!(
         runs_kept_choice("0"),
-        SaveChoice::UnreadableNumber(_)
-    ));
-    assert_eq!(
-        disk_per_run_choice("500 MiB"),
-        SaveChoice::DiskPerRun(Some(500 << 20))
-    );
-    assert_eq!(
-        disk_per_run_choice("10"),
-        SaveChoice::DiskPerRun(Some(10 << 30)),
-        "a bare number is GiB, as Preferences reads it"
-    );
-    assert_eq!(disk_per_run_choice(""), SaveChoice::DiskPerRun(None));
-    assert!(matches!(
-        disk_per_run_choice("plenty"),
         SaveChoice::UnreadableNumber(_)
     ));
 
