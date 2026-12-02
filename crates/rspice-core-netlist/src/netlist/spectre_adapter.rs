@@ -1415,6 +1415,14 @@ spectre_constructs! {
         SpectreSupport::OwnedElsewhere("the separate periodic/RF analysis-card work package"),
         ["pss"],
     ),
+    MasterHarmonicBalance => (
+        SpectreNamespace::Master,
+        SpectreSupport::Unsupported(
+            "hb and hbac are harmonic-balance analyses RSpice cannot yet read from a Spectre \
+             deck; state them in SPICE as .HB and .PAC FROM=HB instead",
+        ),
+        ["hb", "hbac"],
+    ),
     MasterPac => (
         SpectreNamespace::Master,
         SpectreSupport::OwnedElsewhere("the separate periodic/RF analysis-card work package"),
@@ -1876,6 +1884,12 @@ fn lower_spectre_instance(
         "nmos" | "pmos" => Ok(render_model_or_subcircuit_instance(instance, "M")),
         "npn" | "pnp" => Ok(render_model_or_subcircuit_instance(instance, "Q")),
         "njf" | "pjf" | "njfet" | "pjfet" => Ok(render_model_or_subcircuit_instance(instance, "J")),
+        // A Spectre analysis this adapter does not lower is refused as one,
+        // never handed to the Verilog-A route below as a module instance:
+        // `hb1 hb funds=[1G]` would otherwise become `Xhb1 ... hb`.
+        _ if super::deck_index::SPECTRE_ANALYSES.contains(&instance.master.as_str()) => Err(
+            unsupported_construct(SpectreNamespace::Master, &instance.master, line),
+        ),
         // A Verilog-A source the deck compiles in declares masters of its own,
         // and only the Verilog-A compiler knows their names. So an unclaimed
         // master becomes the same subcircuit card the canonical `.VERILOGA`

@@ -212,6 +212,67 @@ fn recognized_but_unsupported_constructs_say_why() {
     }
 }
 
+const HARMONIC_BALANCE_REFUSAL: &str = "hb and hbac are harmonic-balance analyses RSpice \
+     cannot yet read from a Spectre deck; state them in SPICE as .HB and .PAC FROM=HB instead";
+
+#[test]
+fn harmonic_balance_analyses_are_refused_as_ones_a_spectre_deck_cannot_yet_state() {
+    for (name, statement) in [
+        ("hb", "hb1 hb fund=1G harms=8"),
+        ("hbac", "hbac1 hbac start=1k stop=1M dec=10"),
+    ] {
+        let message = refuse(name, &format!("simulator lang=spectre\n{statement}\n"));
+        assert!(
+            message.contains(&format!(
+                "unsupported native Spectre instance master '{name}': {HARMONIC_BALANCE_REFUSAL}"
+            )),
+            "{message}"
+        );
+    }
+}
+
+/// A deck that compiles Verilog-A hands every master it does not know to the
+/// module route, but an analysis statement names an analysis, not a module:
+/// it is refused as the analysis it is rather than instantiated.
+#[test]
+fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
+    let source = DeclaredSource::write("analysis_guard", "analysis_guard");
+    for (name, statement, expected) in [
+        ("hb", "hb1 hb fund=1G harms=8", HARMONIC_BALANCE_REFUSAL),
+        (
+            "hbac",
+            "hbac1 hbac start=1k stop=1M dec=10",
+            HARMONIC_BALANCE_REFUSAL,
+        ),
+        (
+            "pss",
+            "pss1 pss fund=1G harms=5",
+            "periodic/RF analysis-card work package",
+        ),
+        (
+            "pz",
+            "pz1 pz start=1 stop=1G",
+            "unknown native Spectre instance master 'pz'",
+        ),
+    ] {
+        let message = refuse(
+            &format!("va-analysis-{name}"),
+            &format!(
+                "simulator lang=spectre\n\
+                 ahdl_include \"{}\"\n\
+                 V1 (in 0) vsource dc=1\n\
+                 x1 (in 0) analysis_guard\n\
+                 {statement}\n",
+                source.quoted()
+            ),
+        );
+        assert!(
+            message.contains(expected),
+            "'{name}' in a Verilog-A deck must be refused as an analysis, got: {message}"
+        );
+    }
+}
+
 #[test]
 fn dependent_and_behavioral_sources_lower_to_typed_elements() {
     let netlist = adapt(

@@ -3960,7 +3960,7 @@ fn card_kind(head: &str, fields: &[Range<usize>], text: &str) -> DeckCardKind {
 }
 
 /// The analyses a named Spectre statement can run: `tran1 tran stop=1u`.
-const SPECTRE_ANALYSES: &[&str] = &[
+pub(super) const SPECTRE_ANALYSES: &[&str] = &[
     "ac",
     "acmatch",
     "dc",
