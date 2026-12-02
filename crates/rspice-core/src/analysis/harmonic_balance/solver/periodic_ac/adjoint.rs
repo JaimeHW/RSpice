@@ -8,6 +8,18 @@
 
 use super::*;
 
+/// One observation a transposed solve is driven by: a weighted sum of solved
+/// unknowns, each read at one sideband of the window.
+#[derive(Debug, Clone)]
+pub(crate) struct PeriodicObservation {
+    /// Observation response to one radian of phase shift of the full orbit.
+    /// Read only when an autonomous orbit borders the operator.
+    pub phase_response: Option<Complex64>,
+    /// `(unknown, sideband, weight)`, with the MNA unknowns ordered as the
+    /// lifted system orders them: nodes first, then branches.
+    pub terms: Vec<(usize, i32, Complex64)>,
+}
+
 /// Certified plain-transpose adjoints, one per observation.
 pub(crate) struct PeriodicAdjoints {
     /// Observation-major, then MNA-unknown-major, then sideband-min to
@@ -31,7 +43,7 @@ impl HbSolver {
         &mut self,
         state: &HbSolverState,
         window: PeriodicSidebandWindow,
-        outputs: &[PeriodicNoiseProjection],
+        outputs: &[PeriodicObservation],
         autonomous_tolerance: Option<Value>,
         abort: &dyn AbortSignal,
     ) -> Result<PeriodicAdjoints, HbError> {
@@ -56,30 +68,6 @@ impl HbSolver {
             ));
         }
         validate_periodic_state(state, n, "periodic adjoint")?;
-        for projection in outputs {
-            for (output, weight) in &projection.terms {
-                if !complex_is_finite(*weight) {
-                    return Err(HbError::InvalidCircuit(
-                        "a periodic observation has a non-finite weight".into(),
-                    ));
-                }
-                if output.node_pos.is_some_and(|node| node >= n) {
-                    return Err(HbError::InvalidCircuit(
-                        "a periodic observation names a node outside the circuit".into(),
-                    ));
-                }
-                if output.node_neg.is_some_and(|node| node >= n) {
-                    return Err(HbError::InvalidCircuit(
-                        "a periodic observation names a reference node outside the circuit".into(),
-                    ));
-                }
-                if output.sideband < sideband_min || output.sideband > sideband_max {
-                    return Err(HbError::InvalidCircuit(
-                        "the sideband window must hold every observed sideband".into(),
-                    ));
-                }
-            }
-        }
         let num_unknowns = n
             .checked_add(self.periodic_mna_branches.len())
             .ok_or_else(|| {
@@ -87,6 +75,25 @@ impl HbSolver {
                     "the periodic node and branch count overflows usize".to_string(),
                 )
             })?;
+        for observation in outputs {
+            for &(unknown, sideband, weight) in &observation.terms {
+                if !complex_is_finite(weight) {
+                    return Err(HbError::InvalidCircuit(
+                        "a periodic observation has a non-finite weight".into(),
+                    ));
+                }
+                if unknown >= num_unknowns {
+                    return Err(HbError::InvalidCircuit(
+                        "a periodic observation names an unknown outside the circuit".into(),
+                    ));
+                }
+                if sideband < sideband_min || sideband > sideband_max {
+                    return Err(HbError::InvalidCircuit(
+                        "the sideband window must hold every observed sideband".into(),
+                    ));
+                }
+            }
+        }
         let (s, size, span) = periodic_sideband_geometry(
             "periodic adjoint",
             num_unknowns,
@@ -165,19 +172,15 @@ impl HbSolver {
             }
             let mut rhs =
                 try_zeroed_complex_values(solve_size, "periodic adjoint right-hand side")?;
-            for (output, weight) in &output.terms {
-                let band = usize::try_from(i64::from(output.sideband) - i64::from(sideband_min))
-                    .map_err(|_| {
+            for &(unknown, sideband, weight) in &output.terms {
+                let band = usize::try_from(i64::from(sideband) - i64::from(sideband_min)).map_err(
+                    |_| {
                         HbError::InvalidCircuit(
                             "an observed sideband index exceeds this platform".into(),
                         )
-                    })?;
-                if let Some(node) = output.node_pos {
-                    rhs[node * s + band] += *weight;
-                }
-                if let Some(node) = output.node_neg {
-                    rhs[node * s + band] -= *weight;
-                }
+                    },
+                )?;
+                rhs[unknown * s + band] += weight;
             }
             adjoint_operator.prepare_noise_rhs(&mut rhs, output.phase_response)?;
             if rhs.iter().any(|value| !complex_is_finite(*value)) {

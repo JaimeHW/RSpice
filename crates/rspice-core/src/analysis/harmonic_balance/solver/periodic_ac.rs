@@ -22,7 +22,7 @@ use std::f64::consts::PI;
 mod adjoint;
 mod neutral_phase;
 mod noise_correlation;
-pub(crate) use adjoint::PeriodicAdjoints;
+pub(crate) use adjoint::{PeriodicAdjoints, PeriodicObservation};
 use neutral_phase::{
     NeutralPhaseOperator, NoiseAdjointOperator, NoisePreconditioner, refine_krylov_candidate,
 };

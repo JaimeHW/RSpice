@@ -25,6 +25,50 @@ pub(crate) struct PeriodicNoiseProjection {
     pub terms: Vec<(PeriodicNoiseOutput, Complex64)>,
 }
 
+/// Each differential voltage as the transposed solve reads it: its positive
+/// node's row weighted `+w` and its negative node's `-w`.
+fn voltage_observations(
+    outputs: &[PeriodicNoiseProjection],
+    num_nodes: usize,
+) -> Result<Vec<PeriodicObservation>, HbError> {
+    let allocation = |error: std::collections::TryReserveError| {
+        HbError::InvalidCircuit(format!("periodic observation allocation failed: {error}"))
+    };
+    let mut observations = Vec::new();
+    observations
+        .try_reserve_exact(outputs.len())
+        .map_err(allocation)?;
+    for projection in outputs {
+        let mut terms = Vec::new();
+        terms
+            .try_reserve_exact(projection.terms.len().saturating_mul(2))
+            .map_err(allocation)?;
+        for &(output, weight) in &projection.terms {
+            if output.node_pos.is_some_and(|node| node >= num_nodes) {
+                return Err(HbError::InvalidCircuit(
+                    "a periodic observation names a node outside the circuit".into(),
+                ));
+            }
+            if output.node_neg.is_some_and(|node| node >= num_nodes) {
+                return Err(HbError::InvalidCircuit(
+                    "a periodic observation names a reference node outside the circuit".into(),
+                ));
+            }
+            if let Some(node) = output.node_pos {
+                terms.push((node, output.sideband, weight));
+            }
+            if let Some(node) = output.node_neg {
+                terms.push((node, output.sideband, -weight));
+            }
+        }
+        observations.push(PeriodicObservation {
+            phase_response: projection.phase_response,
+            terms,
+        });
+    }
+    Ok(observations)
+}
+
 /// The same two-pass, compensated accumulation is used for PSD and complex
 /// covariance; only diagonal entries must be real and nonnegative.
 fn source_covariance(
@@ -298,11 +342,18 @@ impl HbSolver {
         let covariance_len = channels.checked_mul(channels).ok_or_else(|| {
             HbError::InvalidCircuit("pnoise covariance dimensions overflow this platform".into())
         })?;
+        let observations = voltage_observations(outputs, n)?;
         let PeriodicAdjoints {
             values: adjoints,
             size,
             sidebands: s,
-        } = self.solve_periodic_adjoints(state, window, outputs, autonomous_tolerance, abort)?;
+        } = self.solve_periodic_adjoints(
+            state,
+            window,
+            &observations,
+            autonomous_tolerance,
+            abort,
+        )?;
         let PeriodicSidebandWindow { sideband_min, .. } = window;
         let mut covariance = try_zeroed_complex_values(covariance_len, "pnoise covariance")?;
         let gain_len = channels.checked_mul(s).ok_or_else(|| {
