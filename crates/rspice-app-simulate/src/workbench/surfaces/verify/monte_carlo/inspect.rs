@@ -18,8 +18,8 @@ use super::*;
 use crate::ui::widgets::table::{TextRun, fitted_plain_width, reading_runs};
 use crate::ui::widgets::{Button, SegmentedWidth, segmented};
 use crate::workbench::design_system::{
-    PANEL_INSET, PANEL_SECTION_H, property_row, property_row_toned, section_header,
-    section_header_words,
+    PANEL_INSET, PANEL_SECTION_H, panel_bleed, property_row, property_row_control_columns,
+    property_row_toned, section_header, section_header_words,
 };
 
 /// The two pictures of a specification's trials, in the order the
@@ -420,9 +420,10 @@ fn specification(
     asked
 }
 
-/// A list of facts three columns wide, read as property rows read: a name,
-/// a value, and a figure at the right edge; the values in `failing` columns
-/// in the failing tone. Returns the line the reader pressed.
+/// A list of facts three columns wide, read as property rows read: a name
+/// in the muted tone, a value where the property rows above set theirs, and
+/// a figure at the right edge; the values in `failing` columns in the
+/// failing tone. Returns the line the reader pressed.
 fn fact_list(
     ui: &mut Ui,
     id: &'static str,
@@ -434,10 +435,17 @@ fn fact_list(
             .iter()
             .enumerate()
             .map(|(column, runs)| {
+                let runs = if column == 0 {
+                    runs.iter()
+                        .map(|run| TextRun::Muted(run.text().to_owned()))
+                        .collect()
+                } else {
+                    runs.clone()
+                };
                 let cell = if runs.is_empty() {
                     Cell::empty()
                 } else {
-                    Cell::runs(runs.clone())
+                    Cell::runs(runs)
                 };
                 if failing.contains(&column) {
                     cell.toned(crate::ui::widgets::table::Tone::Error)
@@ -451,9 +459,17 @@ fn fact_list(
     let fitted =
         |column: usize| fitted_plain_width(ui, rows.iter().filter_map(|row| row.get(column)));
     let edge = crate::ui::widgets::table::TABLE_EDGE_INSET - crate::ui::widgets::table::CELL_PAD;
+    // The names take the property rows' label column, a longer one cut short
+    // as a long label is, so the values start where the rows above start
+    // theirs. The rows are measured from the body's inset; the table, from
+    // the panel's edge it reaches out to.
+    let given = ui.available_rect_before_wrap();
+    let reach = given.left() - panel_bleed(ui, given).left();
+    let (_, value_left) = property_row_control_columns(ui, given.width());
+    let names = reach + value_left - crate::ui::widgets::table::CELL_PAD;
     let columns = [
-        Column::name("Name", fitted(0) + edge),
-        Column::words("Value", fitted(1)),
+        Column::words("Name", names),
+        Column::name("Value", fitted(1)),
         Column::number("Margin", fitted(2) + edge),
     ];
     DataTable::new(id, &columns, lines.len())
