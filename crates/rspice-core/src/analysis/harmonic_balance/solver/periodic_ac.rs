@@ -3626,9 +3626,10 @@ mod matrix_free_tests {
     }
 
     /// GMRES leaves rounding remnants in a block no stimulus reaches (PSP's
-    /// noise nodes in periodic AC), each a componentwise error of one
-    /// however small. The block's equations reference only one another, so
-    /// the structure proves its zero and the refined candidate certifies;
+    /// noise nodes in periodic AC), each the whole weight of its equation
+    /// and far above the certificate's roundoff floor. The block's equations
+    /// reference only one another, so the structure proves its zero and the
+    /// refined candidate certifies;
     /// an unknown whose equation references a driven one is solved, not
     /// zeroed, and so is a driven unknown that references the block.
     #[test]
@@ -3671,8 +3672,8 @@ mod matrix_free_tests {
         solution[2] = Complex64::new(0.5, 0.0);
         solution[8] = Complex64::new(1.0, 0.0);
         let mut remnant = solution.clone();
-        remnant[4] = Complex64::new(1.0e-33, 0.0);
-        remnant[7] = Complex64::new(0.0, -3.0e-34);
+        remnant[4] = Complex64::new(1.0e-17, 0.0);
+        remnant[7] = Complex64::new(0.0, -3.0e-18);
         let visit = |visitor: &mut dyn FnMut(usize, usize, Complex64)| {
             operator.visit_entries(|row, column, value| visitor(column, row, value));
         };
@@ -3680,7 +3681,7 @@ mod matrix_free_tests {
             rspice_matrix::certify_complex_transpose_solution_by_entry_visitor(
                 size, size, &remnant, &rhs, visit
             ),
-            Err(rspice_matrix::SolverError::InaccurateSolution(error)) if error >= 0.5
+            Err(rspice_matrix::SolverError::InaccurateSolution(_))
         ));
         let reach = SidebandReach::new(size, 2, false, |visitor| operator.visit_entries(visitor));
         let refined = refine_krylov_candidate(
@@ -3692,7 +3693,7 @@ mod matrix_free_tests {
             super::super::krylov::GmresOutcome {
                 solution: remnant,
                 iterations: 4,
-                relative_residual: 1.0e-33,
+                relative_residual: 1.0e-17,
                 converged: true,
             },
             4,

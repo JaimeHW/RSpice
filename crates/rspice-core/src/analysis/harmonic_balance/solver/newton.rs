@@ -3989,8 +3989,8 @@ mod exact_matrix_free_tests {
         }
         let mut candidate = exact.clone();
         for harmonic in 0..operator.num_components {
-            candidate[operator.re_idx(0, harmonic)] = Complex64::new(1.0e-30, 0.0);
-            candidate[operator.re_idx(2, harmonic)] = Complex64::new(3.0e-30, 0.0);
+            candidate[operator.re_idx(0, harmonic)] = Complex64::new(1.0e-17, 0.0);
+            candidate[operator.re_idx(2, harmonic)] = Complex64::new(3.0e-17, 0.0);
         }
         let homogeneous = operator.homogeneous_rows();
         let unprojected = exact_hb_certificate(&operator, &candidate, &rhs)
@@ -4015,9 +4015,10 @@ mod exact_matrix_free_tests {
     fn candidate_report_certifies_a_node_whose_dc_row_is_a_lone_conductance() {
         // Node 2's harmonic-0 row is its conductance alone; a capacitor
         // couples it to node 1 only at the harmonics. With no DC drive there,
-        // V2(0) is exactly zero, and GMRES roundoff in it is a componentwise
-        // backward error of one. No voltage source touches the row, so a
-        // projection limited to grounded sources leaves the solve uncertified.
+        // V2(0) is exactly zero, and GMRES roundoff in it is the row's whole
+        // weight, far above the certificate's roundoff floor. No voltage
+        // source touches the row, so a projection limited to grounded
+        // sources leaves the solve uncertified.
         let g = vec![(0, 0, 2.0), (1, 1, 4.0)];
         let capacitance = 1.0e-9;
         let c = vec![
@@ -4045,12 +4046,11 @@ mod exact_matrix_free_tests {
         let dc_row = operator.re_idx(1, 0);
         assert_eq!(rhs[dc_row], Complex64::new(0.0, 0.0));
         let mut candidate = exact;
-        candidate[dc_row] = Complex64::new(-8.3e-39, 0.0);
+        candidate[dc_row] = Complex64::new(-8.3e-18, 0.0);
 
         let (unprojected, _) = exact_hb_certificate(&operator, &candidate, &rhs)
             .expect("the roundoff candidate has a finite full certificate");
         assert!(!unprojected.is_accepted());
-        assert!((unprojected.componentwise_error() - 1.0).abs() < 1.0e-12);
 
         let (report, _) = exact_hb_candidate_report(
             &operator,

@@ -5742,8 +5742,18 @@ impl ComplexTransposeBackwardErrorReport {
 /// certifies `A^T*x=b` without conjugating entries, so the candidate contains
 /// `equations` values and the right-hand side contains `unknowns` values.
 ///
-/// The analysis uses the same strict, floor-free componentwise
-/// backward-error tolerance as RSpice's sparse complex solves. Entries with
+/// The analysis is the Oettli-Prager componentwise backward error, held to
+/// the same per-equation tolerance as RSpice's sparse complex solves: each
+/// equation's residual is measured against its weight `|b| + |A|*|x|`, and
+/// that weight is floored at `n*eps*(sum|a| * max|x| + |b|)` over the
+/// equation's own coefficients, its share of `n*eps*(‖A‖∞‖x‖∞ + ‖b‖∞)` for `n`
+/// equations. An equation whose unknowns are rounding noise of exactly
+/// cancelling ones, as at a node a balanced cell holds at zero, has a weight
+/// at roundoff and could never pass a pure componentwise test; the floor
+/// still asks its residual to sit far below roundoff of its own coefficients.
+/// An equation with real weight is judged componentwise, and because the
+/// floor is the equation's own, a badly scaled equation is not excused by
+/// larger ones elsewhere. Entries with
 /// duplicate coordinates deliberately remain separate physical
 /// contributions: each nonzero contribution participates independently in
 /// `|A|*|x|` and the per-equation rounding budget. Callers requiring the
@@ -5788,6 +5798,7 @@ pub fn analyze_complex_transpose_solution_by_entry_visitor(
     let mut compensation = try_filled_vec(certificate_equations, Complex64::new(0.0, 0.0))?;
     let mut denominator = try_filled_vec(certificate_equations, 0.0)?;
     let mut row_nnz = try_filled_vec(certificate_equations, 0usize)?;
+    let mut row_magnitude = try_filled_vec::<Value>(certificate_equations, 0.0)?;
     for (row, &value) in rhs.iter().enumerate() {
         denominator[row] = complex_abs1(value);
     }
@@ -5826,6 +5837,8 @@ pub fn analyze_complex_transpose_solution_by_entry_visitor(
                 return Err(SolverError::Overflow);
             }
             denominator[equation] = (denominator[equation] + magnitude).min(Value::MAX);
+            row_magnitude[equation] =
+                (row_magnitude[equation] + complex_abs1(value)).min(Value::MAX);
             if value != Complex64::new(0.0, 0.0) {
                 row_nnz[equation] = row_nnz[equation].saturating_add(1);
             }
@@ -5850,13 +5863,21 @@ pub fn analyze_complex_transpose_solution_by_entry_visitor(
         return Err(error);
     }
 
+    let largest_unknown = solution.iter().fold(0.0, |largest: Value, &value| {
+        largest.max(complex_abs1(value))
+    });
+    let roundoff = certificate_equations as Value * Value::EPSILON;
     let mut componentwise_error: Value = 0.0;
     let mut acceptance_ratio: Value = 0.0;
     let mut accepted = true;
     for equation in 0..certificate_equations {
         residual[equation] += compensation[equation];
         let residual_abs = complex_abs1(residual[equation]);
-        let scale = denominator[equation];
+        let weight = denominator[equation];
+        let row_scale = (row_magnitude[equation] * largest_unknown).min(Value::MAX);
+        let floor = (row_scale + complex_abs1(rhs[equation])).min(Value::MAX) * roundoff;
+        let scale = weight.max(floor);
+        denominator[equation] = scale;
         if !complex_is_finite(residual[equation])
             || !residual_abs.is_finite()
             || !scale.is_finite()
@@ -11712,6 +11733,119 @@ mod tests {
             rounded_to_rhs_result,
             Err(SolverError::InaccurateSolution(error)) if error == Value::MAX
         ));
+    }
+
+    /// A balanced cell: a differential pair `y0 = -y1 = 0.5` drives the
+    /// common node `y2` through `-y0 - y1`, which cancels exactly, and `y3`
+    /// hangs off `y2` alone. Both common unknowns are zero, and the last
+    /// equation's weight is whatever noise they carry.
+    fn balanced_cell(visitor: &mut dyn FnMut(usize, usize, Complex64)) {
+        let equations: [&[(usize, Value)]; 4] = [
+            &[(0, 2.0), (2, -1.0)],
+            &[(1, 2.0), (2, -1.0)],
+            &[(0, -1.0), (1, -1.0), (2, 3.0), (3, -1.0)],
+            &[(2, -1.0), (3, 2.0)],
+        ];
+        for (equation, coefficients) in equations.into_iter().enumerate() {
+            for &(unknown, value) in coefficients {
+                // The certificate reads A^T*x=b, so the equation is the column.
+                visitor(unknown, equation, Complex64::new(value, 0.0));
+            }
+        }
+    }
+
+    const BALANCED_CELL_RHS: [Complex64; 4] = [
+        Complex64::new(1.0, 0.0),
+        Complex64::new(-1.0, 0.0),
+        Complex64::new(0.0, 0.0),
+        Complex64::new(0.0, 0.0),
+    ];
+
+    #[test]
+    fn transpose_entry_visitor_certificate_accepts_a_balanced_row_whose_weight_is_roundoff() {
+        // Noise at the common node, the size a solve leaves where two equal
+        // currents cancel. The last equation's residual is a third of its
+        // weight, so a pure componentwise test refuses this candidate, but
+        // both are far below roundoff of the equation's own coefficients.
+        let noise = Value::powi(2.0, -140);
+        let candidate = [
+            Complex64::new(0.5, 0.0),
+            Complex64::new(-0.5, 0.0),
+            Complex64::new(noise, 0.0),
+            Complex64::new(noise, 0.0),
+        ];
+        let report = analyze_complex_transpose_solution_by_entry_visitor(
+            4,
+            4,
+            &candidate,
+            &BALANCED_CELL_RHS,
+            balanced_cell,
+        )
+        .expect("finite candidate");
+        assert_eq!(report.residual()[3], Complex64::new(-noise, 0.0));
+        assert!(report.is_accepted(), "{}", report.componentwise_error());
+        assert!(report.componentwise_error() < 1.0e-25);
+        certify_complex_transpose_solution_by_entry_visitor(
+            4,
+            4,
+            &candidate,
+            &BALANCED_CELL_RHS,
+            balanced_cell,
+        )
+        .expect("a balanced cell's roundoff row certifies");
+    }
+
+    #[test]
+    fn transpose_entry_visitor_certificate_still_rejects_a_wrong_unknown_in_a_weighted_row() {
+        let exact = [
+            Complex64::new(0.5, 0.0),
+            Complex64::new(-0.5, 0.0),
+            Complex64::new(0.0, 0.0),
+            Complex64::new(0.0, 0.0),
+        ];
+        certify_complex_transpose_solution_by_entry_visitor(
+            4,
+            4,
+            &exact,
+            &BALANCED_CELL_RHS,
+            balanced_cell,
+        )
+        .expect("the exact balanced solution certifies");
+
+        // One part in 1e9 on a driven unknown: its equations have real
+        // weight, so they are judged componentwise and refuse it.
+        let mut skewed = exact;
+        skewed[0] *= 1.0 + 1.0e-9;
+        let error = certify_complex_transpose_solution_by_entry_visitor(
+            4,
+            4,
+            &skewed,
+            &BALANCED_CELL_RHS,
+            balanced_cell,
+        )
+        .expect_err("a perturbed driven unknown is refused");
+        let SolverError::InaccurateSolution(componentwise_error) = error else {
+            panic!("expected componentwise rejection, got {error}");
+        };
+        assert!(componentwise_error > 1.0e-10, "{componentwise_error}");
+
+        // A common-node response well above roundoff gives the last equation
+        // real weight, and the wrong ratio between its unknowns is refused.
+        let mut unbalanced = exact;
+        unbalanced[2] = Complex64::new(1.0e-9, 0.0);
+        unbalanced[3] = Complex64::new(1.0e-9, 0.0);
+        let error = certify_complex_transpose_solution_by_entry_visitor(
+            4,
+            4,
+            &unbalanced,
+            &BALANCED_CELL_RHS,
+            balanced_cell,
+        )
+        .expect_err("a common-node response above roundoff is judged componentwise");
+        let SolverError::InaccurateSolution(componentwise_error) = error else {
+            panic!("expected componentwise rejection, got {error}");
+        };
+        assert!(componentwise_error > 0.1, "{componentwise_error}");
     }
 
     #[test]
