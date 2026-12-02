@@ -231,6 +231,25 @@ fn harmonic_balance_analyses_are_refused_as_ones_a_spectre_deck_cannot_yet_state
     }
 }
 
+const HARMONIC_BALANCE_LOOP_GAIN_REFUSAL: &str = "hbstb is a harmonic-balance loop-gain \
+     analysis RSpice cannot yet read from a Spectre deck; state it in SPICE as .HB and .STB \
+     FROM=HB instead";
+
+#[test]
+fn a_harmonic_balance_loop_gain_is_refused_with_the_spice_cards_that_state_it() {
+    let message = refuse(
+        "hbstb",
+        "simulator lang=spectre\nhbstb1 hbstb start=1k stop=1G dec=10 probe=vprobe\n",
+    );
+    assert!(
+        message.contains(&format!(
+            "unsupported native Spectre instance master 'hbstb': \
+             {HARMONIC_BALANCE_LOOP_GAIN_REFUSAL}"
+        )),
+        "{message}"
+    );
+}
+
 /// A deck that compiles Verilog-A hands every master it does not know to the
 /// module route, but an analysis statement names an analysis, not a module:
 /// it is refused as the analysis it is rather than instantiated.
@@ -243,6 +262,11 @@ fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
             "hbac",
             "hbac1 hbac start=1k stop=1M dec=10",
             HARMONIC_BALANCE_REFUSAL,
+        ),
+        (
+            "hbstb",
+            "hbstb1 hbstb start=1k stop=1G dec=10 probe=vprobe",
+            HARMONIC_BALANCE_LOOP_GAIN_REFUSAL,
         ),
         (
             "pss",

@@ -1423,6 +1423,14 @@ spectre_constructs! {
         ),
         ["hb", "hbac"],
     ),
+    MasterHarmonicBalanceStability => (
+        SpectreNamespace::Master,
+        SpectreSupport::Unsupported(
+            "hbstb is a harmonic-balance loop-gain analysis RSpice cannot yet read from a \
+             Spectre deck; state it in SPICE as .HB and .STB FROM=HB instead",
+        ),
+        ["hbstb"],
+    ),
     MasterPac => (
         SpectreNamespace::Master,
         SpectreSupport::OwnedElsewhere("the separate periodic/RF analysis-card work package"),

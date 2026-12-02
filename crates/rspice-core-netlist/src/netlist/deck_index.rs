@@ -3970,6 +3970,7 @@ pub(super) const SPECTRE_ANALYSES: &[&str] = &[
     "hbac",
     "hbnoise",
     "hbsp",
+    "hbstb",
     "hbxf",
     "montecarlo",
     "noise",
