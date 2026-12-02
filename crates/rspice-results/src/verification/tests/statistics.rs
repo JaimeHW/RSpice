@@ -129,6 +129,7 @@ fn joint_yield_counts_the_trials_that_pass_every_requirement() {
             passing: 2,
             total: 4,
             specifications: 2,
+            points: 1,
         })
     );
 
@@ -184,6 +185,7 @@ fn a_trials_analyses_are_one_draw() {
             passing: 2,
             total: 4,
             specifications: 2,
+            points: 1,
         })
     );
 }
@@ -273,4 +275,224 @@ fn monte_carlo_trials_at_each_corner_are_that_corner() {
         })
         .collect::<Vec<_>>();
     assert_eq!(per_point, [(Some("typical"), 2, 2), (Some("hot"), 2, 1)]);
+}
+
+/// Trial `number` of a plan's Monte Carlo run, seed 5, at the corner
+/// `corner`, measuring each `(name, value)`.
+fn corner_trial(corner: &str, number: u64, values: &[(&str, f64)]) -> AnalysisResult {
+    let point = at("TT", 1.8, 27.0, false)
+        .with_corner(Some(crate::provenance::trial_point_name(corner, number)))
+        .expect("a named point")
+        .with_trial(Some(AnalysisResultTrial { number, seed: 5 }));
+    measured(AnalysisType::Ac, Some(point), values)
+}
+
+/// Forty trials at three corners, gain failing eight of them at fast_hot
+/// alone: each trial is one die at three conditions, failing where it fails
+/// at any. The specification yields 32 of 40 trials, not 112 of 120, its
+/// interval counts 40, the joint yield is the same, and a 90 % gate blocks
+/// the run. Each corner keeps its own yield.
+#[test]
+fn a_trial_at_several_corners_is_one_trial_failing_where_any_corner_fails() {
+    let gain = entry("gain", Some(40.0), None, "dB");
+    let specifications = vec![governed(&gain, |_| {})];
+    let policy = SpecificationPolicy {
+        monte_carlo: MonteCarloSpecificationGate::YieldAtLeast { percent: 90.0 },
+        ..SpecificationPolicy::default()
+    };
+    let mut analyses = Vec::new();
+    for corner in ["typical", "slow_cold", "fast_hot"] {
+        for number in 1..=40 {
+            let fails = corner == "fast_hot" && number % 5 == 0;
+            let gain = if fails { 39.5 } else { 42.0 };
+            analyses.push(corner_trial(corner, number, &[("gain", gain)]));
+        }
+    }
+    let run = history(analyses);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    let statistics = sheet.rows[0]
+        .statistics
+        .as_ref()
+        .expect("the row has trials");
+    assert_eq!(statistics.trials.len(), 120, "each corner's trial is kept");
+    assert_eq!(statistics.draws, 40);
+    let count = statistics.yield_count.expect("a limited row has a yield");
+    assert_eq!((count.passing, count.total), (32, 40));
+    assert_eq!(count.interval, wilson_interval(32, 40), "n is the trials");
+    assert_eq!(
+        sheet.joint_yield,
+        Some(JointYield::Counted {
+            passing: 32,
+            total: 40,
+            specifications: 1,
+            points: 3,
+        })
+    );
+    assert_eq!(
+        sheet.summary.acceptance,
+        Some(Acceptance {
+            blocked: true,
+            blocking: vec![0],
+        }),
+        "80 % of the trials hold, under the 90 % gate"
+    );
+    let per_point = statistics
+        .per_point
+        .iter()
+        .map(|point| {
+            let at = &sheet.points[point.point.expect("a point")];
+            let count = point.yield_count.expect("a limited row has a yield");
+            (at.corner.as_deref(), count.passing, count.total)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        per_point,
+        [
+            (Some("typical"), 40, 40),
+            (Some("slow_cold"), 40, 40),
+            (Some("fast_hot"), 32, 40)
+        ]
+    );
+}
+
+/// A trial that fails gain at one corner and phase margin at the other is
+/// one failing trial in the joint yield, not two; each specification counts
+/// it failing once.
+#[test]
+fn a_trial_failing_two_specifications_at_two_corners_fails_once() {
+    let specifications = vec![
+        limit("gain", Some(40.0), None, "dB"),
+        limit("pm", Some(45.0), None, "deg"),
+    ];
+    let policy = SpecificationPolicy::default();
+    let mut analyses = Vec::new();
+    for corner in ["cold", "hot"] {
+        for number in 1..=4 {
+            let gain = if corner == "cold" && number == 2 {
+                39.0
+            } else {
+                42.0
+            };
+            let pm = if corner == "hot" && number == 2 {
+                44.0
+            } else {
+                50.0
+            };
+            analyses.push(corner_trial(corner, number, &[("gain", gain), ("pm", pm)]));
+        }
+    }
+    let run = history(analyses);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    for row in &sheet.rows {
+        let count = row
+            .statistics
+            .as_ref()
+            .and_then(|statistics| statistics.yield_count)
+            .expect("a limited row has a yield");
+        assert_eq!((count.passing, count.total), (3, 4), "{}", row.name);
+    }
+    assert_eq!(
+        sheet.joint_yield,
+        Some(JointYield::Counted {
+            passing: 3,
+            total: 4,
+            specifications: 2,
+            points: 2,
+        })
+    );
+}
+
+/// Where one trial ran at a corner another did not, as a run stopped between
+/// corners leaves them, no trial can be said to pass across them all.
+#[test]
+fn trials_that_ran_at_different_corners_have_no_joint_yield() {
+    let specifications = vec![limit("gain", Some(40.0), None, "dB")];
+    let policy = SpecificationPolicy::default();
+    let run = history(vec![
+        corner_trial("cold", 1, &[("gain", 42.0)]),
+        corner_trial("cold", 2, &[("gain", 42.0)]),
+        corner_trial("hot", 1, &[("gain", 39.0)]),
+    ]);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    let count = sheet.rows[0]
+        .statistics
+        .as_ref()
+        .and_then(|statistics| statistics.yield_count)
+        .expect("a limited row has a yield");
+    assert_eq!(
+        (count.passing, count.total),
+        (1, 2),
+        "each trial where it ran"
+    );
+    assert_eq!(sheet.joint_yield, Some(JointYield::DifferentTrials));
+}
+
+/// A run whose trials ran at one point counts as it always has: every
+/// trial, the ones that hold, and the interval on them, to the bit.
+#[test]
+fn trials_at_one_point_count_as_they_always_have() {
+    let specifications = vec![
+        limit("gain", Some(40.0), None, "dB"),
+        limit("pm", Some(45.0), None, "deg"),
+    ];
+    let policy = SpecificationPolicy::default();
+    let gains = [
+        Some(42.0),
+        Some(39.0),
+        None,
+        Some(45.0),
+        Some(41.0),
+        Some(40.5),
+    ];
+    let pms = [
+        Some(50.0),
+        Some(50.0),
+        Some(50.0),
+        Some(44.0),
+        Some(50.0),
+        Some(46.0),
+    ];
+    let run = history(vec![monte_carlo(
+        None,
+        77,
+        &[("gain", &gains), ("pm", &pms)],
+    )]);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    for (row, values, floor) in [(0, &gains, 40.0), (1, &pms, 45.0)] {
+        let statistics = sheet.rows[row]
+            .statistics
+            .as_ref()
+            .expect("the row has trials");
+        let passing = values
+            .iter()
+            .filter(|value| value.is_some_and(|value| value >= floor))
+            .count();
+        assert_eq!(statistics.draws, values.len());
+        let count = statistics.yield_count.expect("a limited row has a yield");
+        assert_eq!((count.passing, count.total), (passing, values.len()));
+        let (low, high) = count.interval.expect("an interval");
+        let (pooled_low, pooled_high) =
+            wilson_interval(passing, values.len()).expect("an interval");
+        assert_eq!(
+            (low.to_bits(), high.to_bits()),
+            (pooled_low.to_bits(), pooled_high.to_bits())
+        );
+    }
+    assert_eq!(
+        sheet.joint_yield,
+        Some(JointYield::Counted {
+            passing: 3,
+            total: 6,
+            specifications: 2,
+            points: 1,
+        })
+    );
 }

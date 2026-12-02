@@ -452,7 +452,7 @@ fn monte_carlo_flow(
             .rows
             .iter()
             .filter_map(|row| row.statistics.as_ref())
-            .map(|statistics| statistics.trials.len())
+            .map(|statistics| statistics.draws)
             .max()
             .filter(|trials| *trials > 0)
             .map_or_else(

@@ -8,8 +8,9 @@ use egui::Color32;
 use super::super::histogram::{Bound, Side, histogram_model};
 use super::super::raster::{
     PageGeometry, SeededCampaign, VerifyStage, limit, page_input, page_pass, refresh_verification,
-    seed_monte_carlo, seed_monte_carlo_at_two_points, seed_monte_carlo_campaigns,
-    seed_monte_carlo_in_two_analyses, seed_monte_carlo_over_different_trials,
+    seed_monte_carlo, seed_monte_carlo_at_three_corners, seed_monte_carlo_at_two_points,
+    seed_monte_carlo_campaigns, seed_monte_carlo_in_two_analyses,
+    seed_monte_carlo_over_different_trials,
 };
 use super::model::{
     Digest, campaigns, log_axis, margin, margin_key, sheet_columns, sheet_trials, spans_decades,
@@ -288,6 +289,49 @@ fn specifications_band_by_the_analysis_their_trials_measured() {
             .iter()
             .all(|band| band.rows.iter().all(|at| at.point.is_none()))
     );
+}
+
+/// A plan's trials at three corners are forty trials, each one die at
+/// three conditions: the toolbar's joint yield counts 32 of 40 at all 3
+/// corners, the Views row says 80.0 % of 40 trials behind the failing mark,
+/// and each corner's band keeps its own yield.
+#[test]
+fn trials_at_three_corners_are_counted_once_each() {
+    use crate::workbench::docks::navigator::verify::{FlowMark, verification_flow_presentation};
+
+    let mut harness = SimulateTestHost::harness();
+    seed_monte_carlo_at_three_corners(&mut harness.model);
+    let sheet = sheet(&harness);
+    let digest = Digest::of(sheet);
+    let summary = monte_carlo_summary((sheet, &digest), &GATE_95);
+    assert!(
+        words(&summary).starts_with("Joint yield 80.0 % (32 of 40 trials at all 3 corners)"),
+        "{}",
+        words(&summary)
+    );
+    assert!(words(&summary).contains("gain yields less than 95 %"));
+    let flow = verification_flow_presentation(
+        &harness.model,
+        &harness.state,
+        VerificationPage::MonteCarlo,
+    );
+    assert_eq!(flow.result, "80.0 % \u{b7} 40 trials");
+    assert_eq!(flow.mark, FlowMark::Problem(Problem::Failure));
+
+    let bands = yield_bands(&harness.model, (sheet, &digest), &GATE_95);
+    let joints = bands
+        .iter()
+        .map(|band| {
+            band.facts
+                .iter()
+                .filter_map(|run| match run {
+                    TextRun::Value(words) => Some(words.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(joints, [["100.0 %"], ["100.0 %"], ["80.0 %"]]);
 }
 
 /// Trials at two points stand in a band per point, each stating its own

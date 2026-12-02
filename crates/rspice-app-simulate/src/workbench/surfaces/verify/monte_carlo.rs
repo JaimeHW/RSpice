@@ -207,9 +207,10 @@ fn gate_text(gate: &MonteCarloSpecificationGate) -> Option<String> {
 /// A row too narrow for it takes it without the interval, then without the
 /// count.
 ///
-/// The joint yield is the run's, over every trial at every point: the gate
-/// signs off the whole population. Over different trials there is none, and
-/// the lowest campaign's stands for it.
+/// The joint yield is the run's, each trial once over every point it ran
+/// at, as the gate signs it off: "32 of 40 trials at all 3 corners". Over
+/// different trials there is none, and the lowest campaign's stands for it;
+/// where one trial ran at corners another did not, there is none at all.
 pub(super) fn monte_carlo_summary(
     (sheet, digest): (&Sheet, &model::Digest),
     gate: &MonteCarloSpecificationGate,
@@ -231,6 +232,12 @@ pub(super) fn monte_carlo_summary(
         .map(|campaign| campaign.points().into_iter().flatten().count())
         .max()
         .unwrap_or(0);
+    // The corners every trial the joint yield counts ran at, where each
+    // trial ran at several.
+    let joined = match sheet.joint_yield {
+        Some(JointYield::Counted { points, .. }) => points,
+        _ => 1,
+    };
     let (lead, (count, brief), interval) = match (model::run_joint(sheet), &sheet.joint_yield) {
         (Some(joint), _) => {
             // How many trials pass, in brackets after the yield they make,
@@ -245,7 +252,11 @@ pub(super) fn monte_carlo_summary(
                 if !noun.is_empty() {
                     count.push(words(noun));
                 }
-                if corners > 1 {
+                if joined == 2 {
+                    count.push(words(" at both corners"));
+                } else if joined > 2 {
+                    count.push(words(&format!(" at all {joined} corners")));
+                } else if corners > 1 {
                     count.push(words(&format!(" over {corners} corners")));
                 }
                 count.push(words(")"));
@@ -269,6 +280,14 @@ pub(super) fn monte_carlo_summary(
                 ],
                 (figures(" trials"), figures("")),
                 interval,
+            )
+        }
+        (None, Some(JointYield::DifferentTrials)) if campaigns.len() < 2 => {
+            let count = vec![words(" \u{00b7} not every trial ran at every corner")];
+            (
+                vec![words("No joint yield")],
+                (count.clone(), count),
+                Vec::new(),
             )
         }
         (None, Some(JointYield::DifferentTrials)) => {
@@ -298,7 +317,7 @@ pub(super) fn monte_carlo_summary(
                 .rows
                 .iter()
                 .filter_map(|row| row.statistics.as_ref())
-                .map(|statistics| statistics.trials.len())
+                .map(|statistics| statistics.draws)
                 .max()
                 .unwrap_or(0);
             (

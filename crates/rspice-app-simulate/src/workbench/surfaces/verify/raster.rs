@@ -553,6 +553,42 @@ fn seed_plan_trials(model: &mut Model, measured: &[Measured<'_>]) {
     assert!(model.simulation.select_run(0));
 }
 
+/// Forty trials of a plan's Monte Carlo run, each solved at three corners,
+/// typical, slow_cold and fast_hot, in one run: gain fails every fifth
+/// trial at fast_hot alone.
+pub fn seed_monte_carlo_at_three_corners(model: &mut Model) {
+    let source = AnalysisInstanceId::new();
+    let mut analyses = Vec::new();
+    for corner in ["typical", "slow_cold", "fast_hot"] {
+        for number in 1..=40_u64 {
+            let gain = if corner == "fast_hot" && number % 5 == 0 {
+                39.5
+            } else {
+                41.0 + 0.05 * number as f64
+            };
+            let point =
+                crate::state::AnalysisResultPvtPoint::new("TT", Some(1.8), 27.0, None, false)
+                    .and_then(|point| {
+                        point.with_corner(Some(rspice_results::provenance::trial_point_name(
+                            corner, number,
+                        )))
+                    })
+                    .expect("a named point")
+                    .with_trial(Some(rspice_results::provenance::AnalysisResultTrial {
+                        number,
+                        seed: MONTE_CARLO_SEED,
+                    }));
+            let mut analysis = AnalysisResult::new(1, AnalysisType::Ac, "AC");
+            analysis.success = true;
+            analysis.measurements = vec![rspice_core::MeasureResult::success("gain", gain)];
+            analyses.push(attributed_at(analysis, source, point));
+        }
+    }
+    seed_analyses(model, analyses);
+    set_limits(model, vec![limit("gain", Some(40.0), None, "dB")]);
+    refresh_verification(model);
+}
+
 /// Forty gain trials at the nominal point and forty at SS 1.62 V 125 °C, in
 /// one run: three fail at the nominal point and seven at the slow corner.
 pub fn seed_monte_carlo_at_two_points(model: &mut Model) {

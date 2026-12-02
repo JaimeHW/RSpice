@@ -455,7 +455,12 @@ pub(crate) fn status_of<C: Borrow<Candidate>>(candidates: &mut [C]) -> Specifica
 }
 
 /// The Monte Carlo trials among one requirement's candidates, as the yield
-/// gate counts them: every trial, and the ones that hold.
+/// gate counts them: every trial once, and the ones that hold.
+///
+/// One trial is one draw of the statistical parameters, solved at every
+/// point the run took it to: one die at several conditions. It holds only
+/// where it held at each of them, and a point where it gave no value is one
+/// where it did not.
 ///
 /// One count for the gate and for every surface that states a yield, so a
 /// yield shown beside a limit is the population the sign-off divides.
@@ -466,18 +471,56 @@ pub(crate) struct TrialCount {
 }
 
 pub(crate) fn trial_count<C: Borrow<Candidate>>(candidates: &[C]) -> TrialCount {
-    let trials = || {
-        candidates
+    let trials = candidates
+        .iter()
+        .map(|candidate| -> &Candidate { candidate.borrow() })
+        .filter(|candidate| candidate.is_monte_carlo)
+        .collect::<Vec<_>>();
+    let draws = joined_draws(
+        &trials
             .iter()
-            .map(|candidate| -> &Candidate { candidate.borrow() })
-            .filter(|candidate| candidate.is_monte_carlo)
-    };
+            .map(|candidate| candidate.member.as_ref())
+            .collect::<Vec<_>>(),
+    );
     TrialCount {
-        passing: trials()
-            .filter(|candidate| candidate_is_passing(candidate))
+        passing: draws
+            .iter()
+            .filter(|draw| draw.iter().all(|at| candidate_is_passing(trials[*at])))
             .count(),
-        total: trials().count(),
+        total: draws.len(),
     }
+}
+
+/// Each Monte Carlo trial once, in the order it first stands in `members`:
+/// the positions that are its draw, at whichever points and from whichever
+/// analyses it was read. A draw is the trial's number and seed, and a
+/// sequence trial's policy; an entry that is no trial's draw, a value an
+/// analysis measured as a whole, stands alone.
+pub(crate) fn joined_draws(members: &[Option<&FamilyMemberId>]) -> Vec<Vec<usize>> {
+    let mut draws: Vec<Vec<usize>> = Vec::new();
+    let mut found: std::collections::HashMap<(usize, u64, Option<&str>), usize> =
+        std::collections::HashMap::new();
+    for (at, member) in members.iter().enumerate() {
+        let draw = match member {
+            Some(FamilyMemberId::MonteCarloTrial { index, seed }) => Some((*index, *seed, None)),
+            Some(FamilyMemberId::MonteCarloSequenceTrial {
+                index,
+                seed,
+                policy,
+            }) => Some((*index, *seed, Some(policy.as_str()))),
+            Some(FamilyMemberId::SweepPoint { .. } | FamilyMemberId::Corner { .. }) | None => None,
+        };
+        match draw.and_then(|draw| found.get(&draw).copied()) {
+            Some(known) => draws[known].push(at),
+            None => {
+                if let Some(draw) = draw {
+                    found.insert(draw, draws.len());
+                }
+                draws.push(vec![at]);
+            }
+        }
+    }
+    draws
 }
 
 pub fn acceptance_is_blocked<'a, W: AsRef<RetainedWaveform> + 'a>(

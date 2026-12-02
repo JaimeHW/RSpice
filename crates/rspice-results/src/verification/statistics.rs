@@ -5,7 +5,7 @@ use super::points::RunPoints;
 use super::sheet::Row;
 use crate::family_measurements::FamilyMemberId;
 use crate::population::wilson_interval;
-use crate::specification_verdict::{Candidate, candidate_is_passing, trial_count};
+use crate::specification_verdict::{Candidate, candidate_is_passing, joined_draws, trial_count};
 use crate::yield_analysis::{
     DistributionStats, SpecLimitType, YieldSpec, calculate_distribution_stats,
 };
@@ -94,10 +94,14 @@ pub struct PointStatistics {
 /// Every Monte Carlo trial that answered one specification.
 #[derive(Debug, Clone)]
 pub struct Statistics {
-    /// In retained order, the order the yield gate counts them in.
+    /// In retained order, the order the yield gate counts them in: a trial
+    /// solved at several points once at each.
     pub trials: Vec<Trial>,
+    /// How many trials, each once however many points it ran at.
+    pub draws: usize,
     /// `None` for a specification with no limit, or a run that does not
-    /// answer this plan's limits.
+    /// answer this plan's limits. It counts each trial once, holding where
+    /// it held at every point it ran at.
     pub yield_count: Option<YieldCount>,
     /// Mean, sigma, extremes and capability of the trials' finite values.
     pub distribution: DistributionStats,
@@ -122,14 +126,20 @@ impl Statistics {
 /// Trials that passed every specification with a yield.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JointYield {
-    /// Over the trials every such specification was judged on.
+    /// Over the trials every such specification was judged on, each trial
+    /// once, passing only where it passed at every point it ran at.
     Counted {
         passing: usize,
         total: usize,
         specifications: usize,
+        /// The points each trial ran at, all of them; `1` where every trial
+        /// ran at one point, so trials at different points are different
+        /// draws.
+        points: usize,
     },
-    /// The specifications were judged over different trials, so no trial
-    /// can be said to pass them all.
+    /// The specifications were judged over different trials, or one trial
+    /// ran at points another did not, so no trial can be said to pass them
+    /// all.
     DifferentTrials,
 }
 
@@ -189,9 +199,37 @@ pub(super) fn row_statistics(
     Some(Statistics {
         yield_count: limits.map(|_| YieldCount::new(count.passing, count.total)),
         distribution: distribution(trials.iter(), &spec),
+        draws: joined(&trials).len(),
         trials,
         per_point,
     })
+}
+
+/// One trial of a row, once: its places in the row's trials, and the points
+/// it ran at, in point order.
+struct Joined {
+    at: Vec<usize>,
+    points: Vec<Option<usize>>,
+}
+
+/// A row's trials, each once over the points it ran at.
+fn joined(trials: &[Trial]) -> Vec<Joined> {
+    let members = trials
+        .iter()
+        .map(|trial| trial.member.as_ref())
+        .collect::<Vec<_>>();
+    joined_draws(&members)
+        .into_iter()
+        .map(|at| {
+            let mut points = at
+                .iter()
+                .map(|place| trials[*place].point)
+                .collect::<Vec<_>>();
+            points.sort_unstable();
+            points.dedup();
+            Joined { at, points }
+        })
+        .collect()
 }
 
 /// The limit the capability is computed against, as the yield judge states
@@ -221,33 +259,58 @@ fn distribution<'a>(
     calculate_distribution_stats(&samples, spec)
 }
 
-/// Trials that passed every row with a yield, counted only when every such
-/// row was judged over the same trials: the same draws, in one order.
+/// Trials that passed every row with a yield at every point they ran at,
+/// each trial once, counted only when every such row was judged over the
+/// same trials at the same points: the same draws, in one order.
+///
+/// A trial solved at several points is one die at several conditions, as
+/// the run drew it: it passes only where it passes at each. Where the
+/// trials ran at different points, as a run stopped between points leaves
+/// them, no trial can be said to pass across them all.
 pub(super) fn joint_yield(rows: &[Row]) -> Option<JointYield> {
     let judged = rows
         .iter()
         .filter_map(|row| {
             let statistics = row.statistics.as_ref()?;
-            statistics.yield_count.map(|_| &statistics.trials)
+            statistics
+                .yield_count
+                .map(|_| (&statistics.trials, joined(&statistics.trials)))
         })
         .collect::<Vec<_>>();
-    let first = judged.first()?;
-    let same_trials = |trials: &&Vec<Trial>| {
-        trials.len() == first.len()
-            && trials
-                .iter()
-                .zip(first.iter())
-                .all(|(left, right)| left.same_draw(right))
+    let (first_trials, first) = judged.first()?;
+    // The same trial: the same draw, or for a value measured as a whole the
+    // same analysis's, at the same points.
+    let same = |(trials, left): (&Vec<Trial>, &Joined), right: &Joined| {
+        let (one, other) = (&trials[left.at[0]], &first_trials[right.at[0]]);
+        let draw = match (&one.member, &other.member) {
+            (Some(one), Some(other)) => one == other,
+            _ => one.analysis == other.analysis && one.member == other.member,
+        };
+        draw && left.points == right.points
     };
-    if !judged.iter().all(same_trials) {
+    let same_trials = judged.iter().all(|(trials, draws)| {
+        draws.len() == first.len()
+            && draws
+                .iter()
+                .zip(first)
+                .all(|(left, right)| same((*trials, left), right))
+    });
+    let joins = first.iter().any(|draw| draw.points.len() > 1);
+    let one_set = first.iter().all(|draw| draw.points == first[0].points);
+    if !same_trials || (joins && !one_set) {
         return Some(JointYield::DifferentTrials);
     }
     let passing = (0..first.len())
-        .filter(|index| judged.iter().all(|trials| trials[*index].passing))
+        .filter(|index| {
+            judged
+                .iter()
+                .all(|(trials, draws)| draws[*index].at.iter().all(|place| trials[*place].passing))
+        })
         .count();
     Some(JointYield::Counted {
         passing,
         total: first.len(),
         specifications: judged.len(),
+        points: if joins { first[0].points.len() } else { 1 },
     })
 }

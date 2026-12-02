@@ -481,7 +481,7 @@ fn verdict(ui: &mut Ui, model: &Model, measurement: &str) {
         let _ = property_row(ui, "Worst at", &at);
     }
     if let Some(statistics) = &row.statistics {
-        let _ = property_row(ui, "Trials", &statistics.trials.len().to_string());
+        let _ = property_row(ui, "Trials", &statistics.draws.to_string());
     }
     // The status above already says whether the limit held; what the verdict
     // adds is how many of the values it judged were in bound, or, with none,
