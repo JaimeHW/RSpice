@@ -120,7 +120,7 @@ fn grouped(count: u64) -> String {
     let digits = count.to_string();
     let mut text = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(',');
         }
         text.push(digit);
@@ -296,6 +296,7 @@ fn band(ui: &mut Ui, title: &str, summary: Option<&str>) {
             c.text_dim,
         );
     }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::Heading);
         node.set_label(title);
@@ -357,6 +358,7 @@ fn hint(ui: &mut Ui, text: &str) {
 fn switch(ui: &mut Ui, name: &str, on: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(SWITCH_WIDTH, ROW_HEIGHT), Sense::click());
     paint_switch(ui, rect.center(), on, response.hovered(), ui.clip_rect());
+    theme::paint_focus_ring(ui, &response, rect);
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), on, name)
     });
@@ -609,7 +611,7 @@ fn blocks(
         .unwrap_or_default();
     band(ui, "Blocks", Some(&rules_summary(rules)));
     let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
-    // The filter, and Instances | Cells.
+    // The filter, and Blocks | Cells.
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), ROW_HEIGHT + tokens::SP_3),
         Sense::hover(),
@@ -623,7 +625,7 @@ fn blocks(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     bar.spacing_mut().item_spacing.x = tokens::SP_4;
-    let switch_width = segmented_natural(&bar, &["Instances", "Cells"]);
+    let switch_width = segmented_natural(&bar, &["Blocks", "Cells"]);
     let filter_width = bar.available_width() - switch_width - tokens::SP_4;
     search_field(
         &mut bar,
@@ -636,7 +638,7 @@ fn blocks(
     if let Some(picked) = choose(
         &mut bar,
         "save.blocks.view",
-        &["Instances", "Cells"],
+        &["Blocks", "Cells"],
         usize::from(view.cells),
     ) {
         view.cells = picked == 1;
@@ -645,7 +647,7 @@ fn blocks(
     ui.painter()
         .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.border));
     // The head.
-    let (head, _) =
+    let (head, head_response) =
         ui.allocate_exact_size(vec2(ui.available_width(), TABLE_ROW_HEIGHT), Sense::hover());
     ui.painter().rect_filled(head, 0.0, c.bg_panel);
     ui.painter()
@@ -659,7 +661,7 @@ fn blocks(
             true,
         ),
         (
-            if view.cells { "Instances" } else { "Cell" },
+            if view.cells { "Placed" } else { "Cell" },
             CELL_X,
             Align2::LEFT_CENTER,
             true,
@@ -668,6 +670,12 @@ fn blocks(
         ("Every level", EVERY_LEVEL_X, Align2::CENTER_CENTER, true),
         ("Skip", SKIP_X, Align2::CENTER_CENTER, all),
     ];
+    let spoken = columns
+        .iter()
+        .map(|(title, ..)| *title)
+        .collect::<Vec<_>>()
+        .join(", ");
+    head_response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
     for (title, x, align, live) in columns {
         ui.painter().text(
             pos2(head.left() + x, head.center().y),
@@ -700,21 +708,24 @@ fn blocks(
         .auto_shrink([false, true])
         .show_rows(ui, TABLE_ROW_HEIGHT, rows.len().max(1), |ui, range| {
             if rows.is_empty() {
-                let (rect, _) = ui.allocate_exact_size(
+                let (rect, response) = ui.allocate_exact_size(
                     vec2(ui.available_width(), TABLE_ROW_HEIGHT),
                     Sense::hover(),
                 );
+                let says = if filter.is_empty() {
+                    "The design has no blocks."
+                } else {
+                    "No block matches the filter."
+                };
                 ui.painter().text(
                     pos2(rect.left() + LABEL_X, rect.center().y),
                     Align2::LEFT_CENTER,
-                    if filter.is_empty() {
-                        "The design has no blocks."
-                    } else {
-                        "No block matches the filter."
-                    },
+                    says,
                     body_font(),
                     c.text_faint,
                 );
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, says));
                 return;
             }
             for row in &rows[range] {
@@ -1080,6 +1091,7 @@ fn block_row(
             body_font(),
             c.text_dim,
         );
+        theme::paint_focus_ring(ui, &response, response.rect);
         let name = format!("{} {}", if open { "Collapse" } else { "Expand" }, row.name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
         if response.clicked() {
@@ -1151,6 +1163,7 @@ fn block_row(
             live && !passed_down,
             response.hovered(),
         );
+        theme::paint_focus_ring(ui, &response, response.rect);
         let name = match keep {
             SaveBlockKeep::EveryLevel => format!("Save every level inside {}", row.name),
             SaveBlockKeep::Skip => format!("Skip {} when saving", row.name),
