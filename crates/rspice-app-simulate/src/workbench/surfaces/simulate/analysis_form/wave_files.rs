@@ -654,13 +654,12 @@ fn row_menu(ui: &Ui, grid: &mut Grid, files: &mut Vec<TranWaveFile>) {
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let mut open = true;
     let mut remove = false;
-    egui::Popup::new(
+    crate::ui::widgets::menu_popup_at(
         menu_id,
         ui.ctx().clone(),
         egui::PopupAnchor::Position(position),
         egui::LayerId::new(egui::Order::Foreground, menu_id),
     )
-    .kind(egui::PopupKind::Menu)
     .open_bool(&mut open)
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
