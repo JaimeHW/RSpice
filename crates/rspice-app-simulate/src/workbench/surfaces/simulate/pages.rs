@@ -69,7 +69,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
 /// [`whole_design_excitations`](crate::simulation::placed_sources::whole_design_excitations),
 /// beside the count the navigator rail states for this page, so the number on
 /// the way in and the rows on the way out cannot come from different designs.
-fn design_excitations(
+pub(super) fn design_excitations(
     model: &Model,
 ) -> (
     Vec<crate::simulation::placed_sources::PlacedSource>,

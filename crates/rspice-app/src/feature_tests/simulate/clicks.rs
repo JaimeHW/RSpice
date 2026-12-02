@@ -822,11 +822,11 @@ fn advanced_option_sections_open_on_a_press_and_stay_open() {
 
 // ------------------------------------------------------------- excitations
 
-/// A source row's re-adoption runs in the frame it is pressed, at the row, so
-/// the rows drawn after it in that frame already read the re-adopted design.
-/// The press asks for the next frame straight away, and that frame's row
-/// offers what the re-adopted instance offers: its definition and its editor,
-/// and no re-adoption, because it holds the library's revision again.
+/// A source row's re-adoption, pressed on Simulate's bar with the row
+/// selected, runs in the frame it is pressed. The press asks for the next
+/// frame straight away, and that frame's row offers what the re-adopted
+/// instance offers: its definition and its editor, and no re-adoption,
+/// because it holds the library's revision again.
 ///
 /// This harness draws the Simulate surface on every pass; in the product the
 /// reveal that comes with the re-adoption takes the reader to the design.
@@ -864,25 +864,23 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
 
     let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
     studio.app.state.workbench.activate(Workspace::Simulate);
-    // The row's Actions cell, in its last column, opens the row's menu.
-    let press_actions = |studio: &mut Studio| {
-        let at = studio
-            .controls
-            .iter()
-            .find(|(label, _)| label == "Actions")
-            .map(|(_, rect)| *rect)
-            .expect("the source's Actions cell")
-            .center();
-        studio.pass(click_events(at));
-        studio.pass(Vec::new());
-    };
-    press_actions(&mut studio);
+    // The row is the widest control that announces the reference.
+    let row = studio
+        .controls
+        .iter()
+        .filter(|(label, _)| label.contains("VSENSE"))
+        .map(|(_, rect)| *rect)
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the source's row")
+        .left_center()
+        + vec2(24.0, 0.0);
+    studio.send(click_events(row));
     let at = studio
         .controls
         .iter()
         .find(|(label, _)| label == "Re-adopt r2")
         .map(|(_, rect)| rect.center())
-        .expect("a source behind its definition offers its re-adoption");
+        .expect("the bar offers the selected source's re-adoption");
 
     studio.pass(click_events(at));
 
@@ -908,13 +906,31 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
     );
 
     studio.pass(Vec::new());
-    press_actions(&mut studio);
+    // The row's right-click menu, which lists only what the row offers,
+    // stands below the bar: its entries are the ones under the press.
+    let right = |pressed| egui::Event::PointerButton {
+        pos: row,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    studio.send(vec![
+        egui::Event::PointerMoved(row),
+        right(true),
+        right(false),
+    ]);
+    let in_menu = |studio: &Studio, matches: &dyn Fn(&str) -> bool| {
+        studio
+            .controls
+            .iter()
+            .any(|(label, rect)| matches(label) && rect.top() >= row.y - 1.0)
+    };
     assert!(
-        studio.announces(|announced| announced == "Open in Stimulus Library"),
+        in_menu(&studio, &|announced| announced == "Open in Stimulus Library"),
         "the next frame's row still offers the definition it adopted"
     );
     assert!(
-        !studio.announces(|announced| announced.starts_with("Re-adopt")),
+        !in_menu(&studio, &|announced| announced.starts_with("Re-adopt")),
         "the next frame's row holds the library's revision, so it offers no re-adoption"
     );
 
@@ -944,7 +960,8 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
 
 /// A press on a source row selects it where it stands, and Simulate stays in
 /// front. The row's menu shows the source on the schematic, selected, and so
-/// does a double-click on the row.
+/// does a double-click on the row. Simulate's bar acts on the selected row,
+/// and on none while nothing is selected.
 #[test]
 fn a_pressed_source_row_is_selected_in_place_and_its_menu_and_a_double_click_show_it() {
     use rspice_app_state::state::{ComponentType, Point};
@@ -968,6 +985,33 @@ fn a_pressed_source_row_is_selected_in_place_and_its_menu_and_a_double_click_sho
     let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
     studio.app.state.workbench.activate(Workspace::Simulate);
     studio.pass(Vec::new());
+    // Nothing is selected yet, so the bar's verbs are greyed: a press on
+    // one leaves Simulate in front and selects nothing on the drawing.
+    let bar_show = |studio: &Studio| {
+        studio
+            .controls
+            .iter()
+            .filter(|(label, _)| label == "Show in schematic")
+            .map(|(_, rect)| *rect)
+            .min_by(|a, b| a.top().total_cmp(&b.top()))
+            .expect("the bar's Show in schematic")
+            .center()
+    };
+    let at = bar_show(&studio);
+    studio.send(click_events(at));
+    assert_eq!(studio.app.state.workbench.workspace, Workspace::Simulate);
+    assert!(
+        !studio
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .has_component(id),
+        "a greyed verb acts on nothing"
+    );
     // The row and its Reference cell both announce the reference; the row
     // is the wider of the two.
     let at = studio
@@ -1021,13 +1065,39 @@ fn a_pressed_source_row_is_selected_in_place_and_its_menu_and_a_double_click_sho
         right(false),
     ]);
     assert_eq!(studio.app.state.workbench.workspace, Workspace::Simulate);
+    // The bar offers the same verbs, so the menu's are the ones under the
+    // press.
+    let in_menu = |studio: &Studio, wanted: &str| {
+        studio
+            .controls
+            .iter()
+            .find(|(label, rect)| label == wanted && rect.top() >= at.y - 1.0)
+            .map(|(_, rect)| rect.center())
+    };
     assert!(
-        studio.announces(|label| label == "Properties"),
+        in_menu(&studio, "Properties").is_some(),
         "the right-click opened the row's menu"
     );
-    studio.click(|label| label == "Show in schematic");
+    let show = in_menu(&studio, "Show in schematic").expect("the menu shows the source");
+    studio.send(click_events(show));
     assert_eq!(studio.app.state.workbench.workspace, Workspace::Design);
     assert!(selected_on_sheet(&studio), "the menu selected the source");
+
+    // The bar's verb acts on the selected row as the menu's does.
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio
+        .app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .clear();
+    studio.pass(Vec::new());
+    studio.send(click_events(bar_show(&studio)));
+    assert_eq!(studio.app.state.workbench.workspace, Workspace::Design);
+    assert!(selected_on_sheet(&studio), "the bar selected the source");
 
     studio.app.state.workbench.activate(Workspace::Simulate);
     studio

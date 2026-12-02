@@ -4,8 +4,9 @@
 //! other registry pages own something the plan itself holds, so they can edit
 //! it in place. This one does not — a source is a placed instance, and the
 //! sheet that owns it is the schematic. So the page reads: a press selects a
-//! row where it stands, and the row's menu and a double-click show the
-//! instance on the schematic rather than pretending to edit it here.
+//! row where it stands, Simulate's bar offers the row's verbs, as does its
+//! right-click menu, and a double-click shows the instance on the schematic
+//! rather than pretending to edit it here.
 //!
 //! Both this page and the Design navigator's rail render
 //! [`crate::simulation::placed_sources::design_sources`] and
@@ -29,8 +30,7 @@ use crate::simulation::placed_sources::{
 };
 use crate::state::InstancePath;
 use crate::state::stimulus_library::provenance::ProvenanceState;
-use crate::ui::icons::Icon;
-use crate::ui::widgets::Problem;
+use crate::ui::widgets::{Button, Problem};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, Group, RowKey, TABLE_EDGE_INSET, TableState, TextRun,
     Tone as Ink, fitted_standard_width,
@@ -46,20 +46,18 @@ use super::page_kit::Tone;
 const TABLE_ID: &str = "simulation.stimuli";
 
 /// The heads, in the page's order: reference, quantity, the occurrence it is
-/// reached through, what it applies, terminals, what reads it, which stimulus
-/// definition it copied, and the row's own verbs.
+/// reached through, what it applies, terminals, what reads it, and which
+/// stimulus definition it copied.
 ///
 /// The occurrence sits beside the reference because it qualifies it: `V1` is
 /// not a name in a hierarchical design until the path in front of it is read,
-/// and two rows can carry one reference. The quantity and the verb columns
-/// are unlabelled: one carries a single letter the row itself explains, and
-/// the other carries a control that names itself.
+/// and two rows can carry one reference. The quantity column is unlabelled:
+/// it carries a single letter the row itself explains.
 ///
-/// The Definition column is last before the verbs because it is the one cell a
-/// reader acts on: what it says and what the menu beside it offers are the
-/// same subject, and splitting them across the table would put the verb a
-/// column away from the fact that justifies it.
-const HEADS: [&str; 8] = [
+/// A row has no control of its own: its verbs stand on Simulate's bar, acting
+/// on the selected row, and on its right-click menu, so no column of controls
+/// stands apart from the facts it acts on.
+const HEADS: [&str; 7] = [
     "Reference",
     "",
     "Occurrence",
@@ -67,14 +65,13 @@ const HEADS: [&str; 8] = [
     "Terminals",
     "Read by",
     "Definition",
-    "",
 ];
 
-/// The column of the row's verbs.
-const ACTIONS: usize = 7;
+/// The last column, which takes the spare width.
+const LAST: usize = 6;
 
 /// What each head stands for, on its hover.
-const HEAD_HOVERS: [&str; 8] = [
+const HEAD_HOVERS: [&str; 7] = [
     "Its reference on the schematic, such as V1 or P1.",
     "V for a voltage source, I for a current source, P for an RF port.",
     "The sheet path the run reaches it through; / is the design's top level.",
@@ -84,7 +81,6 @@ const HEAD_HOVERS: [&str; 8] = [
     "The analyses that are switched on and read it, and the part it plays in each.",
     "The Stimulus Library definition the source copied, and whether the library has \
      changed it since.",
-    "",
 ];
 
 /// The page renders the lists its own heading counted.
@@ -135,7 +131,7 @@ pub(super) fn show(
         .map(|(index, (head, hover))| {
             // The table's outer columns keep its edge inset, not a cell's
             // pad, between their words and the edge.
-            let edge = if index == 0 || index == ACTIONS {
+            let edge = if index == 0 || index == LAST {
                 TABLE_EDGE_INSET - CELL_PAD
             } else {
                 0.0
@@ -143,9 +139,8 @@ pub(super) fn show(
             let width =
                 fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(index)))
                     + edge;
-            // The definition takes what the other columns leave, so the
-            // verbs stand at the table's right edge.
-            let column = if index == ACTIONS - 1 {
+            // The definition takes what the other columns leave.
+            let column = if index == LAST {
                 Column::name(*head, width)
             } else {
                 Column::words(*head, width)
@@ -209,16 +204,7 @@ pub(super) fn show(
     }
 
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
-    if let Some((row, ACTIONS)) = response.edit
-        && row < sources.len()
-    {
-        let at = response.edit_rect.map_or_else(
-            || ui.ctx().pointer_latest_pos().unwrap_or_default(),
-            |cell| cell.left_bottom(),
-        );
-        ui.data_mut(|data| data.insert_temp(menu_id, (row, at)));
-        ui.ctx().request_repaint();
-    } else if let Some(request) = &response.context_menu {
+    if let Some(request) = &response.context_menu {
         ui.data_mut(|data| data.insert_temp(menu_id, (request.cell.row, request.position)));
         ui.ctx().request_repaint();
     } else if let Some(row) = response.activate
@@ -419,7 +405,6 @@ fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
             Cell::text(source.definition_cell.clone()),
             definition_tone(source.provenance),
         ),
-        Cell::text("Actions").trailing(Icon::ChevronDown).editable(),
     ]
 }
 
@@ -473,7 +458,6 @@ fn port_cells(
         Cell::code(port.nets.join(" \u{2192} ")),
         marked(Cell::text(readers), tone).hint(reading),
         Cell::empty(),
-        Cell::empty(),
     ]
 }
 
@@ -507,7 +491,7 @@ fn definition_tone(provenance: ProvenanceState) -> Tone {
 
 /// One verb a source row offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum SourceVerb {
+pub(super) enum SourceVerb {
     /// Show the drawing with the instance selected and centred, as a
     /// double-click on the row does.
     Show,
@@ -566,9 +550,8 @@ fn source_verbs(source: &PlacedSource) -> Vec<SourceVerb> {
     verbs
 }
 
-/// The menu a row's Actions cell opened under the cell, or a right-click
-/// opened where it pressed, and the verb taken from it acted on. A port's
-/// row offers only to show the port.
+/// The menu a right-click opened on a row, where it pressed, and the verb
+/// taken from it acted on. A port's row offers only to show the port.
 ///
 /// The verbs that act on the instance need it on the sheet in front of the
 /// reader, so they are greyed, with why, on a row drawn inside another sheet;
@@ -623,19 +606,101 @@ fn verbs_menu(
     if !open || taken.is_some() {
         ui.data_mut(|data| data.remove::<(usize, egui::Pos2)>(menu_id));
     }
-    match taken {
-        Some(SourceVerb::Show) => show_in_schematic(cx, occurrence.as_ref(), component_id),
-        Some(SourceVerb::Properties) => cx.wb.outbox.push(OpenPropertyEditor {
+    if let Some(verb) = taken {
+        take(cx, occurrence, component_id, verb);
+    }
+}
+
+/// Act on the instance `component_id` reached through `occurrence`.
+fn take(
+    cx: &mut Cx<'_, SimulateFeature>,
+    occurrence: Option<InstancePath>,
+    component_id: u64,
+    verb: SourceVerb,
+) {
+    match verb {
+        SourceVerb::Show => show_in_schematic(cx, occurrence.as_ref(), component_id),
+        SourceVerb::Properties => cx.wb.outbox.push(OpenPropertyEditor {
             component_id,
             occurrence,
         }),
-        Some(SourceVerb::OpenDefinition(definition)) => {
+        SourceVerb::OpenDefinition(definition) => {
             cx.wb.outbox.push(OpenStimulusDefinition(definition));
         }
-        Some(SourceVerb::Readopt(definition)) => {
+        SourceVerb::Readopt(definition) => {
             readopt(cx, occurrence.as_ref(), component_id, &definition);
         }
-        None => {}
+    }
+}
+
+/// The page's verbs on Simulate's bar, acting on the selected row, in the
+/// order its menu lists them: each greyed, with why, while the row does not
+/// offer it.
+pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<SourceVerb> {
+    let (sources, ports) = super::pages::design_excitations(cx.model);
+    let row = cx
+        .state
+        .selected_stimulus
+        .as_ref()
+        .and_then(|(occurrence, id)| {
+            (0..sources.len() + ports.len()).find(|row| {
+                instance_at(&sources, &ports, *row)
+                    .is_some_and(|(held, held_id)| held == occurrence.as_ref() && held_id == *id)
+            })
+        });
+    let source = row.and_then(|row| sources.get(row));
+    let offered = match (row, source) {
+        (Some(_), Some(source)) => source_verbs(source),
+        (Some(_), None) => vec![SourceVerb::Show],
+        (None, _) => Vec::new(),
+    };
+    let provenance = source.map_or(ProvenanceState::FromSchematic, |source| source.provenance);
+    let unreachable = row
+        .and_then(|row| instance_at(&sources, &ports, row))
+        .and_then(|(occurrence, _)| unreachable(cx.model, occurrence));
+    let definition = source
+        .and_then(|source| source.definition.clone())
+        .unwrap_or_default();
+    let verbs = [
+        SourceVerb::Show,
+        SourceVerb::Properties,
+        SourceVerb::OpenDefinition(definition.clone()),
+        SourceVerb::Readopt(definition),
+    ];
+    let mut taken = None;
+    for (index, verb) in verbs.into_iter().enumerate() {
+        let why = if row.is_none() {
+            Some("Select a source first.")
+        } else if !offered.contains(&verb) {
+            Some(match (&verb, source) {
+                (_, None) => "An RF port is only shown on the schematic.",
+                (SourceVerb::Readopt(_), Some(_)) => {
+                    "The source is as its Stimulus Library definition has it."
+                }
+                _ => "The source copied no Stimulus Library definition.",
+            })
+        } else {
+            verb_unavailable(&verb, unreachable)
+        };
+        let label = verb.row_label(provenance);
+        let pressed = ui
+            .push_id(("stimuli verb", index), |ui| {
+                Button::new(&label).unavailable(why).show(ui).clicked()
+            })
+            .inner;
+        if pressed {
+            taken = Some(verb);
+        }
+    }
+    taken
+}
+
+/// Act on the selected row with the verb its bar pressed.
+pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, verb: Option<SourceVerb>) {
+    if let (Some(verb), Some((occurrence, component_id))) =
+        (verb, cx.state.selected_stimulus.clone())
+    {
+        take(cx, occurrence, component_id, verb);
     }
 }
 

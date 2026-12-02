@@ -98,7 +98,7 @@ type PageAction = fn(&mut Cx<'_, SimulateFeature>);
 /// The one thing a page adds or does, where it has one: an analysis, the
 /// Options page's Reset to defaults. A source is placed on the schematic, so
 /// the other pages have none here; the Variables, Outputs, Corners & sweeps,
-/// Models and Connect rules pages have controls of their own.
+/// Models, Stimuli and Connect rules pages have controls of their own.
 fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
     match page {
         SimulationPage::Analyses => Some((SimulateCommand::AddAnalysis.spec().label, |cx| {
@@ -148,6 +148,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let mut run_set = None;
     let mut models = None;
     let mut connect_rules = None;
+    let mut excitations = None;
     PageBar::new().show_with_end(
         ui,
         |ui| {
@@ -204,6 +205,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             if page == SimulationPage::ConnectRules {
                 connect_rules = Some(page_connect_rules::bar(ui, cx));
             }
+            if page == SimulationPage::Excitations {
+                excitations = Some(page_excitations::bar(ui, cx));
+            }
         },
         |ui| {
             if let Some(prior) = &prior {
@@ -244,6 +248,9 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     }
     if let Some(presses) = connect_rules {
         page_connect_rules::hold_presses(cx, presses);
+    }
+    if let Some(verb) = excitations {
+        page_excitations::hold_presses(cx, verb);
     }
     if acted && let Some((_, act)) = action {
         act(cx);
