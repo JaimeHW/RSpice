@@ -985,7 +985,7 @@ fn digital_events_off_keeps_only_the_event_nets_the_outputs_read() {
         None,
         "on writes no event saves"
     );
-    let mut off = on.clone();
+    let mut off = on;
     off.digital_events = false;
     assert_eq!(
         engine_event_saves(&off, &[output("q", "D(dig1)"), output("v", "V(in)")]).as_deref(),

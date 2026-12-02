@@ -1,3 +1,6 @@
+//! Which of the Save panel's two over-limit lines a size says, and when it
+//! says none.
+
 use super::*;
 
 fn estimate(proven_bytes: u64, bytes: u64) -> SaveEstimate {

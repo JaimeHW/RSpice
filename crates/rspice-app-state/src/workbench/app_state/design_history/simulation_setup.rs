@@ -298,8 +298,6 @@ impl SetupSnapshot {
 }
 
 impl Model {
-    /// The `parts` of the setup as they stand, for a commit to record.
-    #[must_use]
     /// Change the payload of `plan_id` through `change`, validated and
     /// committed as one step of the setup's history named for `page`, and
     /// record the plan's receipt. Returns the receipt's line, or why the
@@ -342,6 +340,8 @@ impl Model {
         Ok(())
     }
 
+    /// The `parts` of the setup as they stand, for a commit to record.
+    #[must_use]
     pub fn setup_snapshot(&self, parts: SetupParts) -> SetupSnapshot {
         let setup = &self.sim_setup;
         let plan = self.active_plan_revision();

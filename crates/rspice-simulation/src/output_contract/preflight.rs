@@ -381,7 +381,7 @@ pub fn analysis_point_count(spec: &AnalysisSpec, interval: Option<f64>) -> Optio
 
 /// The points `spec`'s own request fixes before it solves.
 fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
-    let count = match spec {
+    match spec {
         AnalysisSpec::DcOp { .. } => Some(1_usize),
         AnalysisSpec::DcSweep {
             start,
@@ -483,8 +483,7 @@ fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
         // a recorded FFT's point count is bounded by its own request.
         AnalysisSpec::Fft { request } => Some(request.points / 2 + 1),
         _ => None,
-    };
-    count
+    }
 }
 
 /// Count the native effective axis independently of output compatibility. The

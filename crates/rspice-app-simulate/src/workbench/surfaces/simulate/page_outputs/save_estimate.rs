@@ -101,9 +101,12 @@ struct EstimateKey {
     run_set: u64,
 }
 
+/// The estimate last built, what it was built from, and the output check it
+/// read.
+type Held = (EstimateKey, Arc<OutputCheck>, Arc<SaveEstimate>);
+
 thread_local! {
-    static HELD: std::cell::RefCell<Option<(EstimateKey, Arc<OutputCheck>, Arc<SaveEstimate>)>> =
-        const { std::cell::RefCell::new(None) };
+    static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The open test's estimate, built when what it reads changed and read
