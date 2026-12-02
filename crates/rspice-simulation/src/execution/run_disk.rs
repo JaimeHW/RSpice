@@ -139,7 +139,7 @@ impl DiskWarning {
     #[must_use]
     pub fn of(bytes: u64, drive: Option<ResultsDrive>, reserve_bytes: u64) -> Option<Self> {
         let drive = drive?;
-        (bytes > drive.free_bytes.saturating_sub(reserve_bytes)).then(|| Self {
+        (bytes > drive.free_bytes.saturating_sub(reserve_bytes)).then_some(Self {
             bytes,
             drive: drive.name,
             free_bytes: drive.free_bytes,
