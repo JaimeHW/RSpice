@@ -470,11 +470,15 @@ pub fn seed_monte_carlo_in_two_analyses(model: &mut Model) {
     refresh_verification(model);
 }
 
+/// A measurement a trial's analysis of a kind makes, and its value in each
+/// trial.
+type Measured<'a> = (AnalysisKind, &'a str, &'a dyn Fn(u64) -> f64);
+
 /// A run of the plan in Corners & sweeps' Monte Carlo mode, forty trials
 /// each solving one analysis of the plan per kind `measured` names, as Run
 /// seals them: a task of its own at a point of its own. Each analysis
 /// measures the measurements its kind is paired with, `value(trial)` each.
-fn seed_plan_trials(model: &mut Model, measured: &[(AnalysisKind, &str, &dyn Fn(u64) -> f64)]) {
+fn seed_plan_trials(model: &mut Model, measured: &[Measured<'_>]) {
     let plan = model
         .sim_setup
         .stable_analysis_plan_mut()
@@ -518,7 +522,7 @@ fn seed_plan_trials(model: &mut Model, measured: &[(AnalysisKind, &str, &dyn Fn(
         analysis.measurements = measured
             .iter()
             .filter(|(of, _, _)| *of == kind)
-            .map(|(_, name, value)| rspice_core::MeasureResult::success(*name, value(number)))
+            .map(|(_, name, value)| rspice_core::MeasureResult::success(name, value(number)))
             .collect();
         analysis
     };
