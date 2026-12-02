@@ -722,7 +722,10 @@ fn a_sheet_overflow_finding_shows_the_first_object_or_reviews_them_all() {
 
     app.state.open_workspace_view(aux.clone());
     app.state.workbench.activate(Workspace::Results);
-    app.state.model.diagnostics.request_route(show_first.clone());
+    app.state
+        .model
+        .diagnostics
+        .request_route(show_first.clone());
     apply_pending(&context(), &mut app);
     assert_eq!(
         app.state
@@ -752,7 +755,10 @@ fn a_sheet_overflow_finding_shows_the_first_object_or_reviews_them_all() {
     assert!(!app.state.sheets.drawing_sheet_overflow_open);
 
     app.state.open_workspace_view(aux);
-    app.state.model.diagnostics.request_route(review_all.clone());
+    app.state
+        .model
+        .diagnostics
+        .request_route(review_all.clone());
     apply_pending(&context(), &mut app);
     assert_eq!(
         app.state

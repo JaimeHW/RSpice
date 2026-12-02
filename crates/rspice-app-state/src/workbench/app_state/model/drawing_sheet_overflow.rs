@@ -63,8 +63,7 @@ impl Model {
         if let Some(summary) = self.schematic.session.overflow_summary.reported(&key) {
             let stands = match self.diagnostics.batch(&inputs) {
                 Some(batch) => {
-                    !summary.is_clear()
-                        && self.diagnostic_batch_standing(batch, facts).is_current()
+                    !summary.is_clear() && self.diagnostic_batch_standing(batch, facts).is_current()
                 }
                 None => summary.is_clear(),
             };
@@ -438,12 +437,8 @@ pub(in crate::workbench) fn sheet_overflow_digest(
     });
     crate::workbench::app_state::diagnostic_store::digest_of(&(
         model.workspace.content.project.id(),
-        crate::state::canonical_cell_view_owner_key(
-            &subject.library,
-            &subject.cell,
-            &subject.view,
-        )
-        .to_string(),
+        crate::state::canonical_cell_view_owner_key(&subject.library, &subject.cell, &subject.view)
+            .to_string(),
         sheet,
         drawing,
         page,
@@ -482,6 +477,9 @@ mod tests {
             overflow_breakdown(&summary(1, 1, 1)),
             "1 lies outside the border, beyond the paper edge, and 1 overlaps the title block."
         );
-        assert_eq!(overflow_breakdown(&summary(0, 0, 3)), "3 overlap the title block.");
+        assert_eq!(
+            overflow_breakdown(&summary(0, 0, 3)),
+            "3 overlap the title block."
+        );
     }
 }

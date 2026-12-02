@@ -1242,9 +1242,8 @@ fn content_outside_the_drawing_area_is_a_problem_not_a_line_under_the_size() {
     app.state.model.refresh_sheet_overflow(facts);
 
     {
-        let listed = rspice_app_state::workbench::app_state::diagnostic_store::listing::listing(
-            &app.state,
-        );
+        let listed =
+            rspice_app_state::workbench::app_state::diagnostic_store::listing::listing(&app.state);
         assert_eq!(listed.len(), 1, "the sheet's overflow is listed once");
         let row = listed.row(0).expect("the one finding");
         assert_eq!(

@@ -342,11 +342,7 @@ impl NavigationParts<'_> {
     /// the drawing first where another is open. Returns whether it came: a
     /// drawing or a sheet that will not come forward has said why, and the
     /// reader stays where they were.
-    pub fn show_sheet(
-        &mut self,
-        cell_view: &CellViewRef,
-        sheet: Option<SheetId>,
-    ) -> bool {
+    pub fn show_sheet(&mut self, cell_view: &CellViewRef, sheet: Option<SheetId>) -> bool {
         // The point and the object are the drawing's own, so the drawing
         // opens first. A view that will not open (an edit in the inspector
         // that cannot commit) leaves the reader where they were rather than

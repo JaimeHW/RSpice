@@ -266,7 +266,11 @@ fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_act
 
     let (show_first, review_all) = {
         let listed = listing(&state);
-        assert_eq!(listed.len(), 1, "three objects outside the area are one row");
+        assert_eq!(
+            listed.len(),
+            1,
+            "three objects outside the area are one row"
+        );
         let counts = listed.counts();
         assert_eq!(
             (counts.errors, counts.warnings, counts.advisories),

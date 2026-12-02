@@ -41,6 +41,7 @@ mod veriloga_parameters;
 pub use assembly_variants::BASE_DESIGN;
 pub use cross_probe::SignalPlace;
 pub use definition_index::DefinitionRow;
+pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;
 pub use generated_instance::{GeneratedInstanceLocation, GeneratedNetLocation};
 pub use in_place_layout::InPlaceLayout;
 pub use library_catalog::{
@@ -55,7 +56,6 @@ pub use library_files::{
 };
 pub use plan_model_files::{PlanModelOrigin, PlanModelProblem};
 pub use plan_outcome::AnalysisLifecycleOutcome;
-pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;
 pub use project_technology::ProjectTechnologyVerdict;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
