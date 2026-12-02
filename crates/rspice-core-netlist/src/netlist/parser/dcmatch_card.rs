@@ -12,8 +12,6 @@ use super::analysis_card_scan::{
 };
 use super::*;
 
-const CARD: AnalysisCard = AnalysisCard::DcMatch;
-
 /// Parse `.DCMATCH OUT=V(node[,ref])|I(element) [MISMATCH=yes|no]
 /// [PROCESS=yes|no] [CONTRIBUTORS=<n>] [THRESHOLD=<share>] [SIGMA=<k>]
 /// [MOMENT_RELTOL=<tolerance>] [MOMENT_MAX_POINTS=<n>]`.
@@ -22,6 +20,18 @@ pub(super) fn parse_dcmatch_command(
     line_num: usize,
     params: &ParamContext,
 ) -> Result<AnalysisCommand, ParseError> {
+    parse_mismatch_report(stream, line_num, params, AnalysisCard::DcMatch)
+        .map(|card| AnalysisCommand::DcMatch(Box::new(card)))
+}
+
+/// Read the output, scope and report keywords both mismatch cards share,
+/// through the end of the card. `card` is the card a refusal is about.
+pub(super) fn parse_mismatch_report(
+    stream: &mut TokenStream,
+    line_num: usize,
+    params: &ParamContext,
+    card: AnalysisCard,
+) -> Result<DcMatchCard, ParseError> {
     let mut output = None;
     let mut mismatch = None;
     let mut process = None;
@@ -41,7 +51,7 @@ pub(super) fn parse_dcmatch_command(
             // style of `.TF`, so it is answered by naming the field it meant
             // rather than by calling the probe a stray token.
             return Err(card_error(
-                CARD,
+                card,
                 line_num,
                 if output.is_none() {
                     AnalysisCardIssue::MissingField { field: "OUT" }
@@ -59,40 +69,40 @@ pub(super) fn parse_dcmatch_command(
                     stream,
                     line_num,
                     params,
-                    CARD,
+                    card,
                     "MOMENT_RELTOL",
                     "a relative tolerance in (0, 0.1]",
                     |value| value > 0.0 && value <= 0.1,
                 )?,
-                CARD,
+                card,
                 line_num,
                 "MOMENT_RELTOL",
             )?,
             "MOMENT_MAX_POINTS" => bind_once(
                 &mut moment_points,
-                card_count(stream, line_num, params, CARD, "MOMENT_MAX_POINTS", 1024)?,
-                CARD,
+                card_count(stream, line_num, params, card, "MOMENT_MAX_POINTS", 1024)?,
+                card,
                 line_num,
                 "MOMENT_MAX_POINTS",
             )?,
             "OUT" => bind_once(
                 &mut output,
-                card_dcmatch_probe(stream, line_num)?,
-                CARD,
+                card_dcmatch_probe(stream, line_num, card)?,
+                card,
                 line_num,
                 "OUT",
             )?,
             "MISMATCH" => bind_once(
                 &mut mismatch,
-                card_bool(stream, line_num, CARD, "MISMATCH")?,
-                CARD,
+                card_bool(stream, line_num, card, "MISMATCH")?,
+                card,
                 line_num,
                 "MISMATCH",
             )?,
             "PROCESS" => bind_once(
                 &mut process,
-                card_bool(stream, line_num, CARD, "PROCESS")?,
-                CARD,
+                card_bool(stream, line_num, card, "PROCESS")?,
+                card,
                 line_num,
                 "PROCESS",
             )?,
@@ -100,8 +110,8 @@ pub(super) fn parse_dcmatch_command(
             // count has no minimum of its own.
             "CONTRIBUTORS" => bind_once(
                 &mut contributors,
-                card_count(stream, line_num, params, CARD, "CONTRIBUTORS", 0)?,
-                CARD,
+                card_count(stream, line_num, params, card, "CONTRIBUTORS", 0)?,
+                card,
                 line_num,
                 "CONTRIBUTORS",
             )?,
@@ -111,12 +121,12 @@ pub(super) fn parse_dcmatch_command(
                     stream,
                     line_num,
                     params,
-                    CARD,
+                    card,
                     "THRESHOLD",
                     "a variance share in [0, 1]",
                     |value| (0.0..=1.0).contains(&value),
                 )?,
-                CARD,
+                card,
                 line_num,
                 "THRESHOLD",
             )?,
@@ -126,18 +136,18 @@ pub(super) fn parse_dcmatch_command(
                     stream,
                     line_num,
                     params,
-                    CARD,
+                    card,
                     "SIGMA",
                     "a positive multiple of sigma",
                     |value| value > 0.0,
                 )?,
-                CARD,
+                card,
                 line_num,
                 "SIGMA",
             )?,
             _ => {
                 return Err(card_error(
-                    CARD,
+                    card,
                     line_num,
                     AnalysisCardIssue::UnknownKeyword { keyword },
                 ));
@@ -147,7 +157,7 @@ pub(super) fn parse_dcmatch_command(
 
     let Some((output_node, reference_node, output_is_current)) = output else {
         return Err(card_error(
-            CARD,
+            card,
             line_num,
             AnalysisCardIssue::MissingField { field: "OUT" },
         ));
@@ -159,7 +169,7 @@ pub(super) fn parse_dcmatch_command(
     // for the deck whose statistics block declares neither scope.
     if !mismatch && !process {
         return Err(card_error(
-            CARD,
+            card,
             line_num,
             AnalysisCardIssue::InvalidChoice {
                 field: "PROCESS",
@@ -169,7 +179,7 @@ pub(super) fn parse_dcmatch_command(
             },
         ));
     }
-    Ok(AnalysisCommand::DcMatch(Box::new(DcMatchCard {
+    Ok(DcMatchCard {
         moments: crate::netlist::StatisticalMomentOptions {
             relative_tolerance: moment_tolerance
                 .unwrap_or(crate::netlist::StatisticalMomentOptions::default().relative_tolerance),
@@ -184,18 +194,19 @@ pub(super) fn parse_dcmatch_command(
         contributor_limit: contributors.unwrap_or(DcMatchCard::DEFAULT_CONTRIBUTORS),
         threshold: threshold.unwrap_or(0.0),
         sigma_multiplier: sigma.unwrap_or(1.0),
-    })))
+    })
 }
 
 /// Read `OUT=V(node[,ref])`, `OUT=I(element)` or a bare node name.
 fn card_dcmatch_probe(
     stream: &mut TokenStream,
     line: usize,
+    card: AnalysisCard,
 ) -> Result<(String, Option<String>, bool), ParseError> {
-    if let Some(element) = take_current_probe(stream, line)? {
+    if let Some(element) = take_current_probe(stream, line, card)? {
         return Ok((element, None, true));
     }
-    let (node, reference) = card_output_probe(stream, line, CARD)?;
+    let (node, reference) = card_output_probe(stream, line, card)?;
     Ok((node, reference, false))
 }
 
@@ -204,7 +215,11 @@ fn card_dcmatch_probe(
 /// The lexer may hand the accessor back merged with its operand, so both
 /// spellings are recognized before the voltage probe is tried; anything else
 /// leaves the stream untouched.
-fn take_current_probe(stream: &mut TokenStream, line: usize) -> Result<Option<String>, ParseError> {
+fn take_current_probe(
+    stream: &mut TokenStream,
+    line: usize,
+    card: AnalysisCard,
+) -> Result<Option<String>, ParseError> {
     let TokenKind::Ident(spelling) = &stream.peek().kind else {
         return Ok(None);
     };
@@ -215,10 +230,10 @@ fn take_current_probe(stream: &mut TokenStream, line: usize) -> Result<Option<St
         }
         stream.advance();
         stream.advance();
-        let element = card_name(stream, line, CARD, "OUT")?;
+        let element = card_name(stream, line, card, "OUT")?;
         if !stream.consume(&TokenKind::RParen) {
             return Err(card_error(
-                CARD,
+                card,
                 line,
                 AnalysisCardIssue::InvalidChoice {
                     field: "OUT",

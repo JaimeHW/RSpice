@@ -78,7 +78,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-mod moments;
+pub(super) mod moments;
 use moments::{assemble, central_difference, contributor};
 
 use super::core::DcOpStartup;
@@ -98,7 +98,10 @@ use crate::{Netlist, Value};
 /// A process variable belongs to no instance: every instance reads the same
 /// draw. Naming one of them would suggest the variable could be attributed to
 /// it, and leaving the field empty would make the row unreadable.
-const PROCESS_OWNER: &str = "(design)";
+pub(super) const PROCESS_OWNER: &str = "(design)";
+
+/// The card a refusal of `.DCMATCH` names.
+const CARD: &str = ".DCMATCH";
 
 impl Engine {
     /// Cost is two operating points per `(instance, variable)` mismatch pair
@@ -126,13 +129,111 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        validate_card(card)?;
+        validate_report(
+            CARD,
+            &MismatchReport {
+                mismatch: card.mismatch,
+                process: card.process,
+                threshold: card.threshold,
+                sigma_multiplier: card.sigma_multiplier,
+            },
+        )?;
+        let study = self.mismatch_study(
+            netlist,
+            CARD,
+            MismatchScopes {
+                mismatch: card.mismatch,
+                process: card.process,
+            },
+            moments,
+            abort,
+        )?;
+
+        // Ranking and correlated variance need all candidate rows before the
+        // authored report limit can be applied. Bound that retained numeric
+        // state before allocating it or running any displaced operating points.
+        let candidate_count = study.variables.len();
+        self.ensure_result_values(DcMatchResult::value_count_for_contributors(candidate_count))?;
+        let mut contributors = Vec::new();
+        contributors
+            .try_reserve_exact(candidate_count)
+            .map_err(|source| {
+                SimulationError::reserve_failed(
+                    &contributors,
+                    candidate_count,
+                    "DC mismatch contributors",
+                    source,
+                )
+            })?;
+        let probe = MismatchProbe::of_dc_card(card);
+        let output = self.resolve_mismatch_probe(&study.base, &probe, CARD, abort)?;
+        let nominal = self.run_dc_op_state_with_startup_and_abort(
+            &study.base,
+            DcOpStartup::Automatic { use_hints: true },
+            abort,
+        )?;
+        let nominal_value = Self::dc_sensitivity_output_value(&nominal.result, &output)?;
+
+        let mut warm_start_iterations = 0usize;
+        let mut warm_start_solves = 0usize;
+        for variable in &study.variables {
+            let mut displaced_output = |value: Value| {
+                self.displaced_output(
+                    &variable.displaced(&study.base, value),
+                    &nominal.solution,
+                    &output,
+                    variable,
+                    abort,
+                    &mut warm_start_iterations,
+                    &mut warm_start_solves,
+                )
+            };
+            let up = displaced_output(variable.nominal + variable.sigma)?;
+            let down = displaced_output(variable.nominal - variable.sigma)?;
+            contributors.push(contributor(
+                variable.scope,
+                variable.instance.clone(),
+                variable.parameter.clone(),
+                variable.sigma,
+                central_difference(up, down, variable.sigma)?,
+            )?);
+        }
+
+        let label = probe.label();
+        log::debug!(
+            ".DCMATCH {label}: {} contributor(s), {warm_start_solves} warm operating point(s), \
+             {warm_start_iterations} Newton assembly/assemblies in total",
+            contributors.len()
+        );
+        assemble(
+            card,
+            label,
+            nominal_value,
+            contributors,
+            &study.correlations,
+            abort,
+        )
+    }
+
+    /// Everything a mismatch analysis varies, read from the design's own
+    /// `statistics` block: the nominal design, every `(scope, owner,
+    /// variable)` it displaces, and the correlation each scope declares.
+    ///
+    /// `card` names the analysis in a refusal. A design that declares no
+    /// statistics, or none in the scopes asked for, is refused by name.
+    pub(super) fn mismatch_study(
+        &self,
+        netlist: &Netlist,
+        card: &'static str,
+        scopes: MismatchScopes,
+        moments: StatisticalMomentOptions,
+        abort: &dyn AbortSignal,
+    ) -> Result<MismatchStudy, SimulationError> {
         if netlist.spectre_statistics.variations.is_empty() {
-            return Err(SimulationError::Circuit(
-                ".DCMATCH needs a `statistics { mismatch { vary ... } }` block; none is bound to \
-                 this design"
-                    .to_owned(),
-            ));
+            return Err(SimulationError::Circuit(format!(
+                "{card} needs a `statistics {{ mismatch {{ vary ... }} }}` block; none is bound \
+                 to this design"
+            )));
         }
 
         // The nominal coordinate is the absence of one: with no coordinate the
@@ -161,26 +262,26 @@ impl Engine {
                     error => SimulationError::Circuit(error.to_string()),
                 })
         };
-        let mismatch = if card.mismatch {
+        let mismatch = if scopes.mismatch {
             compute_moments(SpectreVariationScope::Mismatch)?
         } else {
             SpectreScopeMoments::default()
         };
-        let process = if card.process {
+        let process = if scopes.process {
             compute_moments(SpectreVariationScope::Process)?
         } else {
             SpectreScopeMoments::default()
         };
         if mismatch.sigmas.is_empty() && process.sigmas.is_empty() {
             return Err(SimulationError::Circuit(format!(
-                ".DCMATCH has nothing to vary: the card selects {}, and this design's \
+                "{card} has nothing to vary: the card selects {}, and this design's \
                  `statistics` block declares no variation there",
-                requested_scopes(card)
+                scopes.requested()
             )));
         }
         if mismatch.evaluated_points + process.evaluated_points > 0 {
             log::info!(
-                ".DCMATCH conditional moments: {} integration points, maximum relative error estimate {:.3e}",
+                "{card} conditional moments: {} integration points, maximum relative error estimate {:.3e}",
                 mismatch.evaluated_points + process.evaluated_points,
                 mismatch
                     .relative_error_estimate
@@ -210,9 +311,6 @@ impl Engine {
             )?,
         };
 
-        // Ranking and correlated variance need all candidate rows before the
-        // authored report limit can be applied. Bound that retained numeric
-        // state before allocating it or running any displaced operating points.
         let active_mismatch = mismatch_sigmas
             .iter()
             .filter(|sigma| sigma.standard_deviation != 0.0)
@@ -220,156 +318,60 @@ impl Engine {
         let instances = if active_mismatch == 0 {
             Vec::new()
         } else {
-            self.mismatch_instances(&base, abort)?
+            self.mismatch_instances(&base, card, abort)?
         };
-        let candidate_count = process_sigmas
+        // A process variable is displaced once for the whole design; a
+        // mismatch variable once per scope that draws it. A zero spread
+        // displaces nothing and is not a contributor.
+        let mut variables = Vec::new();
+        for sigma in process_sigmas
             .iter()
             .filter(|sigma| sigma.standard_deviation != 0.0)
-            .count()
-            .saturating_add(instances.len().saturating_mul(active_mismatch));
-        self.ensure_result_values(DcMatchResult::value_count_for_contributors(candidate_count))?;
-        let mut contributors = Vec::new();
-        contributors
-            .try_reserve_exact(candidate_count)
-            .map_err(|source| {
-                SimulationError::reserve_failed(
-                    &contributors,
-                    candidate_count,
-                    "DC mismatch contributors",
-                    source,
-                )
-            })?;
-        let output = self.resolve_probe(&base, card, abort)?;
-        let nominal = self.run_dc_op_state_with_startup_and_abort(
-            &base,
-            DcOpStartup::Automatic { use_hints: true },
-            abort,
-        )?;
-        let nominal_value = Self::dc_sensitivity_output_value(&nominal.result, &output)?;
-
-        let mut warm_start_iterations = 0usize;
-        let mut warm_start_solves = 0usize;
-
-        for sigma in &process_sigmas {
-            if sigma.standard_deviation == 0.0 {
-                continue;
-            }
-            // The elaborator's own process route: a process sample reaches
-            // every instance as a design parameter, so displacing the
-            // parameter displaces them all at once.
-            let displaced = |value: Value| {
-                let mut perturbed = base.clone();
-                perturbed.params.set(&sigma.parameter, value);
-                perturbed
-            };
-            let up = self.displaced_output(
-                &displaced(sigma.nominal + sigma.standard_deviation),
-                &nominal.solution,
-                &output,
-                DcMatchScope::Process,
-                PROCESS_OWNER,
-                &sigma.parameter,
-                abort,
-                &mut warm_start_iterations,
-                &mut warm_start_solves,
-            )?;
-            let down = self.displaced_output(
-                &displaced(sigma.nominal - sigma.standard_deviation),
-                &nominal.solution,
-                &output,
-                DcMatchScope::Process,
-                PROCESS_OWNER,
-                &sigma.parameter,
-                abort,
-                &mut warm_start_iterations,
-                &mut warm_start_solves,
-            )?;
-            contributors.push(contributor(
-                DcMatchScope::Process,
-                PROCESS_OWNER.to_owned(),
-                sigma.parameter.clone(),
-                sigma.standard_deviation,
-                central_difference(up, down, sigma.standard_deviation)?,
-            )?);
+        {
+            variables.push(StudyVariable {
+                scope: DcMatchScope::Process,
+                instance: PROCESS_OWNER.to_owned(),
+                parameter: sigma.parameter.clone(),
+                nominal: sigma.nominal,
+                sigma: sigma.standard_deviation,
+            });
         }
-
-        if !mismatch_sigmas.is_empty() {
-            for instance in instances {
-                for sigma in &mismatch_sigmas {
-                    if sigma.standard_deviation == 0.0 {
-                        continue;
-                    }
-                    let displaced = |value: Value| {
-                        let mut perturbed = base.clone();
-                        perturbed.set_spectre_mismatch_override(Some(
-                            SpectreMismatchOverride::single(&instance, &sigma.parameter, value),
-                        ));
-                        perturbed
-                    };
-                    let up = self.displaced_output(
-                        &displaced(sigma.nominal + sigma.standard_deviation),
-                        &nominal.solution,
-                        &output,
-                        DcMatchScope::Mismatch,
-                        &instance,
-                        &sigma.parameter,
-                        abort,
-                        &mut warm_start_iterations,
-                        &mut warm_start_solves,
-                    )?;
-                    let down = self.displaced_output(
-                        &displaced(sigma.nominal - sigma.standard_deviation),
-                        &nominal.solution,
-                        &output,
-                        DcMatchScope::Mismatch,
-                        &instance,
-                        &sigma.parameter,
-                        abort,
-                        &mut warm_start_iterations,
-                        &mut warm_start_solves,
-                    )?;
-                    contributors.push(contributor(
-                        DcMatchScope::Mismatch,
-                        instance.clone(),
-                        sigma.parameter.clone(),
-                        sigma.standard_deviation,
-                        central_difference(up, down, sigma.standard_deviation)?,
-                    )?);
-                }
+        for instance in instances {
+            for sigma in mismatch_sigmas
+                .iter()
+                .filter(|sigma| sigma.standard_deviation != 0.0)
+            {
+                variables.push(StudyVariable {
+                    scope: DcMatchScope::Mismatch,
+                    instance: instance.clone(),
+                    parameter: sigma.parameter.clone(),
+                    nominal: sigma.nominal,
+                    sigma: sigma.standard_deviation,
+                });
             }
         }
-
-        let label = probe_label(card);
-        log::debug!(
-            ".DCMATCH {label}: {} contributor(s), {warm_start_solves} warm operating point(s), \
-             {warm_start_iterations} Newton assembly/assemblies in total",
-            contributors.len()
-        );
-        assemble(
-            card,
-            label,
-            nominal_value,
-            contributors,
-            &correlations,
-            abort,
-        )
+        Ok(MismatchStudy {
+            base,
+            variables,
+            correlations,
+        })
     }
 
-    /// Resolve the card's probe against the elaborated design.
-    fn resolve_probe(
+    /// Resolve a mismatch analysis's probe against the elaborated design.
+    pub(super) fn resolve_mismatch_probe(
         &self,
         netlist: &Netlist,
-        card: &DcMatchCard,
+        probe: &MismatchProbe<'_>,
+        card: &'static str,
         abort: &dyn AbortSignal,
     ) -> Result<AcSensitivityOutput, SimulationError> {
-        if card.output_is_current {
-            return Ok(AcSensitivityOutput::BranchCurrent(card.output_node.clone()));
+        if probe.is_current {
+            return Ok(AcSensitivityOutput::BranchCurrent(probe.node.to_owned()));
         }
         let resolver = super::NodeResolver::build_with_abort(self, netlist, abort)?;
         Ok(AcSensitivityOutput::Voltage {
-            positive: resolver.resolve(&card.output_node, ".DCMATCH output")?,
-            negative: resolver
-                .resolve_reference(card.reference_node.as_deref(), ".DCMATCH reference")?,
+            positive: resolver.resolve(probe.node, &format!("{card} output"))?,
+            negative: resolver.resolve_reference(probe.reference, &format!("{card} reference"))?,
         })
     }
 
@@ -382,6 +384,7 @@ impl Engine {
     fn mismatch_instances(
         &self,
         netlist: &Netlist,
+        card: &'static str,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<String>, SimulationError> {
         let (flattened, _) = flatten_netlist_with_parameter_direction(
@@ -399,7 +402,7 @@ impl Engine {
                 crate::netlist::ParseError::ResourceLimit(error),
             ) => SimulationError::ResourceLimit(error),
             crate::netlist::ParseWithAbortError::Parse(error) => SimulationError::Netlist(format!(
-                ".DCMATCH could not elaborate the design to enumerate its mismatch scopes: {error}"
+                "{card} could not elaborate the design to enumerate its mismatch scopes: {error}"
             )),
         })?;
         Ok(flattened
@@ -414,15 +417,12 @@ impl Engine {
     }
 
     /// One displaced operating point, warm started from the nominal solution.
-    #[allow(clippy::too_many_arguments)]
     fn displaced_output(
         &self,
         displaced: &Netlist,
         nominal_solution: &[Value],
         output: &AcSensitivityOutput,
-        scope: DcMatchScope,
-        instance: &str,
-        parameter: &str,
+        variable: &StudyVariable,
         abort: &dyn AbortSignal,
         iterations: &mut usize,
         solves: &mut usize,
@@ -433,20 +433,8 @@ impl Engine {
                 DcOpStartup::PreviousSolution(nominal_solution),
                 abort,
             )
-            .map_err(|error| match error {
-                // Cancellation, resource exhaustion and a misconfigured engine
-                // are not statements about this variable, so they keep their
-                // own category.
-                error @ (SimulationError::Aborted
-                | SimulationError::TimeLimitExceeded
-                | SimulationError::ResourceLimit(_)
-                | SimulationError::Configuration(_)
-                | SimulationError::ModelFinished(_)) => error,
-                error => SimulationError::Circuit(format!(
-                    ".DCMATCH could not re-solve the operating point with {} variable '{parameter}' \
-                     of '{instance}' displaced by one standard deviation: {error}",
-                    scope.tag()
-                )),
+            .map_err(|error| {
+                variable.displacement_error(CARD, "re-solve the operating point", error)
             })?;
         *solves = solves.saturating_add(1);
         *iterations = iterations.saturating_add(self.convergence_quality().total_iterations);
@@ -454,57 +442,164 @@ impl Engine {
     }
 }
 
+/// The scopes a mismatch card asks for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MismatchScopes {
+    pub mismatch: bool,
+    pub process: bool,
+}
+
+impl MismatchScopes {
+    /// The scopes the card asked for, for a refusal that names what was
+    /// requested.
+    fn requested(self) -> &'static str {
+        match (self.mismatch, self.process) {
+            (true, true) => "both the mismatch and the process scope",
+            (true, false) => "the mismatch scope",
+            (false, true) => "the process scope",
+            (false, false) => "no scope",
+        }
+    }
+}
+
+/// The report fields a mismatch card shares: its scopes, the share a
+/// contributor must carry to be listed, and the multiple of sigma it quotes.
+pub(super) struct MismatchReport {
+    pub mismatch: bool,
+    pub process: bool,
+    pub threshold: Value,
+    pub sigma_multiplier: Value,
+}
+
 /// Reject a card whose numeric fields the parser could not have produced.
 ///
 /// The parser validates every authored field, so this only fires for a card
 /// built in code. It is still checked: a non-finite multiplier would travel
 /// all the way into a result document before anything noticed.
-fn validate_card(card: &DcMatchCard) -> Result<(), SimulationError> {
-    if !card.sigma_multiplier.is_finite() || card.sigma_multiplier <= 0.0 {
+pub(super) fn validate_report(
+    card: &'static str,
+    report: &MismatchReport,
+) -> Result<(), SimulationError> {
+    if !report.sigma_multiplier.is_finite() || report.sigma_multiplier <= 0.0 {
         return Err(SimulationError::Circuit(format!(
-            ".DCMATCH SIGMA must be a positive finite multiple, got {}",
-            card.sigma_multiplier
+            "{card} SIGMA must be a positive finite multiple, got {}",
+            report.sigma_multiplier
         )));
     }
-    if !card.threshold.is_finite() || !(0.0..=1.0).contains(&card.threshold) {
+    if !report.threshold.is_finite() || !(0.0..=1.0).contains(&report.threshold) {
         return Err(SimulationError::Circuit(format!(
-            ".DCMATCH THRESHOLD must be a variance share in [0, 1], got {}",
-            card.threshold
+            "{card} THRESHOLD must be a variance share in [0, 1], got {}",
+            report.threshold
         )));
     }
-    if !card.mismatch && !card.process {
-        return Err(SimulationError::Circuit(
-            ".DCMATCH has nothing to vary: the card selects neither the mismatch nor the process \
+    if !report.mismatch && !report.process {
+        return Err(SimulationError::Circuit(format!(
+            "{card} has nothing to vary: the card selects neither the mismatch nor the process \
              scope"
-                .to_owned(),
-        ));
+        )));
     }
     Ok(())
 }
 
-/// The scopes the card asked for, for a refusal that names what was requested.
-fn requested_scopes(card: &DcMatchCard) -> &'static str {
-    match (card.mismatch, card.process) {
-        (true, true) => "both the mismatch and the process scope",
-        (true, false) => "the mismatch scope",
-        (false, true) => "the process scope",
-        (false, false) => "no scope",
+/// The output a mismatch card probes, as the deck spelled it.
+pub(super) struct MismatchProbe<'a> {
+    /// Node of a `V(...)` probe, element of an `I(...)` probe.
+    pub node: &'a str,
+    /// Reference node of a differential `V(out,ref)` probe.
+    pub reference: Option<&'a str>,
+    pub is_current: bool,
+}
+
+impl<'a> MismatchProbe<'a> {
+    fn of_dc_card(card: &'a DcMatchCard) -> Self {
+        Self {
+            node: &card.output_node,
+            reference: card.reference_node.as_deref(),
+            is_current: card.output_is_current,
+        }
+    }
+
+    /// The probe as the deck spelled it.
+    pub fn label(&self) -> String {
+        if self.is_current {
+            return format!("I({})", self.node);
+        }
+        match self.reference {
+            Some(reference) => format!("V({},{reference})", self.node),
+            None => format!("V({})", self.node),
+        }
     }
 }
 
-/// The probe as the deck spelled it.
-fn probe_label(card: &DcMatchCard) -> String {
-    if card.output_is_current {
-        return format!("I({})", card.output_node);
+/// What one mismatch analysis varies.
+pub(super) struct MismatchStudy {
+    /// The design at its nominal statistical coordinate.
+    pub base: Netlist,
+    /// Every variable the analysis displaces, in canonical order: process
+    /// variables first, then each mismatch scope's variables.
+    pub variables: Vec<StudyVariable>,
+    pub correlations: ScopeCorrelations,
+}
+
+/// One statistical variable of one owner, with the spread it is displaced by.
+pub(super) struct StudyVariable {
+    pub scope: DcMatchScope,
+    /// The mismatch scope that draws the variable, or the design for a
+    /// process variable.
+    pub instance: String,
+    /// Canonical (upper-case) statistical parameter name.
+    pub parameter: String,
+    pub nominal: Value,
+    /// The variable's own standard deviation, never zero.
+    pub sigma: Value,
+}
+
+impl StudyVariable {
+    /// The design with this one variable set to `value` and every other
+    /// variable at its nominal value.
+    pub fn displaced(&self, base: &Netlist, value: Value) -> Netlist {
+        let mut perturbed = base.clone();
+        match self.scope {
+            // The elaborator's own process route: a process sample reaches
+            // every instance as a design parameter, so displacing the
+            // parameter displaces them all at once.
+            DcMatchScope::Process => perturbed.params.set(&self.parameter, value),
+            DcMatchScope::Mismatch => perturbed.set_spectre_mismatch_override(Some(
+                SpectreMismatchOverride::single(&self.instance, &self.parameter, value),
+            )),
+        }
+        perturbed
     }
-    match &card.reference_node {
-        Some(reference) => format!("V({},{reference})", card.output_node),
-        None => format!("V({})", card.output_node),
+
+    /// The failure of a displaced solve, said about this variable.
+    ///
+    /// Cancellation, resource exhaustion and a misconfigured engine are not
+    /// statements about this variable, so they keep their own category.
+    pub fn displacement_error(
+        &self,
+        card: &'static str,
+        solve: &str,
+        error: SimulationError,
+    ) -> SimulationError {
+        match error {
+            error @ (SimulationError::Aborted
+            | SimulationError::TimeLimitExceeded
+            | SimulationError::ResourceLimit(_)
+            | SimulationError::Configuration(_)
+            | SimulationError::ModelFinished(_)) => error,
+            error => SimulationError::Circuit(format!(
+                "{card} could not {solve} with {} variable '{}' of '{}' displaced by one \
+                 standard deviation: {error}",
+                self.scope.tag(),
+                self.parameter,
+                self.instance
+            )),
+        }
     }
 }
 
 /// One scope's declared correlation, with the order its rows are in.
-struct ScopeCorrelation {
+pub(super) struct ScopeCorrelation {
     /// How many `correlate` statements of this scope the result applied.
     statements: usize,
     /// Canonical (upper-case) parameter names in the matrix's own row order —
@@ -522,8 +617,9 @@ impl ScopeCorrelation {
             .position(|name| name == parameter)
             .ok_or_else(|| {
                 SimulationError::Circuit(format!(
-                    ".DCMATCH formed a {} contributor for '{parameter}', which is not one of the \
-                     variables that scope's correlation matrix is over; this is an internal error",
+                    "a mismatch analysis formed a {} contributor for '{parameter}', which is not \
+                     one of the variables that scope's correlation matrix is over; this is an \
+                     internal error",
                     scope.tag()
                 ))
             })
@@ -531,7 +627,7 @@ impl ScopeCorrelation {
 }
 
 /// What each scope declares about its own variables.
-struct ScopeCorrelations {
+pub(super) struct ScopeCorrelations {
     mismatch: Option<ScopeCorrelation>,
     process: Option<ScopeCorrelation>,
 }
@@ -544,7 +640,8 @@ impl ScopeCorrelations {
         }
     }
 
-    fn statements(&self, scope: DcMatchScope) -> usize {
+    /// How many `correlate` statements of `scope` the variance applies.
+    pub fn statements(&self, scope: DcMatchScope) -> usize {
         self.for_scope(scope)
             .map_or(0, |correlation| correlation.statements)
     }
@@ -569,8 +666,8 @@ fn scope_correlation(
     };
     if matrix.values().len() != order.len() {
         return Err(SimulationError::Circuit(format!(
-            ".DCMATCH read a {} correlation matrix of {} variable(s) for a scope that resolves \
-             {} standard deviation(s); this is an internal error",
+            "a mismatch analysis read a {} correlation matrix of {} variable(s) for a scope that \
+             resolves {} standard deviation(s); this is an internal error",
             scope_tag(scope),
             matrix.values().len(),
             order.len()

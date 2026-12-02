@@ -34,7 +34,7 @@ fn sum(
         return Err(SimulationError::Aborted);
     }
     result.map_err(|error| {
-        SimulationError::Circuit(format!(".DCMATCH covariance arithmetic: {error:?}"))
+        SimulationError::Circuit(format!("mismatch covariance arithmetic: {error:?}"))
     })
 }
 
@@ -101,57 +101,118 @@ fn positive_variance(
         return Ok(ScaledValue::new(0.0));
     }
     Err(SimulationError::Circuit(format!(
-        ".DCMATCH formed a negative or invalid {} variance from a validated correlation matrix",
+        "a mismatch analysis formed a negative or invalid {} variance from a validated \r
+         correlation matrix",
         scope.tag()
     )))
 }
 
+/// One contributor's identity, as the variance groups it: by scope, then by
+/// the owner whose variables are drawn together.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::engine) struct Member<'a> {
+    pub scope: DcMatchScope,
+    pub instance: &'a str,
+    pub parameter: &'a str,
+}
+
+/// The variance a set of signed contributions forms, scope by scope, and each
+/// contribution's Euler allocation of it.
+pub(in crate::engine) struct Allocation {
+    pub mismatch: ScaledValue,
+    pub process: ScaledValue,
+    /// `c_i * (R c)_i`, in the order of the members.
+    pub members: Vec<ScaledValue>,
+}
+
+/// Form `c^T R c` over each group of variables drawn together, with `R` the
+/// correlation each scope declares, and allocate it to the contributions.
+pub(in crate::engine) fn allocate(
+    members: &[Member<'_>],
+    contributions: &[Value],
+    correlations: &ScopeCorrelations,
+    abort: &dyn AbortSignal,
+) -> Result<Allocation, SimulationError> {
+    if members.len() != contributions.len() {
+        return Err(SimulationError::Circuit(format!(
+            "a mismatch analysis allocated {} contribution(s) to {} contributor(s); this is an \
+             internal error",
+            contributions.len(),
+            members.len()
+        )));
+    }
+    let mut allocations = vec![ScaledValue::new(0.0); members.len()];
+    let mismatch = scope_variance(
+        DcMatchScope::Mismatch,
+        members,
+        contributions,
+        correlations.for_scope(DcMatchScope::Mismatch),
+        &mut allocations,
+        abort,
+    )?;
+    let process = scope_variance(
+        DcMatchScope::Process,
+        members,
+        contributions,
+        correlations.for_scope(DcMatchScope::Process),
+        &mut allocations,
+        abort,
+    )?;
+    Ok(Allocation {
+        mismatch,
+        process,
+        members: allocations,
+    })
+}
+
 fn scope_variance(
     scope: DcMatchScope,
-    contributors: &[DcMatchContributor],
+    members: &[Member<'_>],
+    contributions: &[Value],
     correlation: Option<&ScopeCorrelation>,
     allocations: &mut [ScaledValue],
     abort: &dyn AbortSignal,
 ) -> Result<ScaledValue, SimulationError> {
     let one = ScaledValue::new(1.0);
-    let squares = contributors
+    let squares = members
         .iter()
-        .filter(|entry| entry.scope == scope)
-        .map(|entry| {
-            let c = ScaledValue::new(entry.contribution);
+        .zip(contributions)
+        .filter(|(member, _)| member.scope == scope)
+        .map(|(_, &contribution)| {
+            let c = ScaledValue::new(contribution);
             [c, c, one]
         });
     let magnitude = sum(squares, abort)?;
     let Some(correlation) = correlation else {
-        for (index, entry) in contributors.iter().enumerate() {
+        for (index, (member, &contribution)) in members.iter().zip(contributions).enumerate() {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            if entry.scope == scope {
-                let c = ScaledValue::new(entry.contribution);
+            if member.scope == scope {
+                let c = ScaledValue::new(contribution);
                 allocations[index] = c.multiply(c);
             }
         }
         return Ok(magnitude);
     };
     let mut groups = BTreeMap::<&str, Vec<(usize, usize)>>::new();
-    for (index, entry) in contributors.iter().enumerate() {
+    for (index, member) in members.iter().enumerate() {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        if entry.scope == scope {
+        if member.scope == scope {
             groups
-                .entry(&entry.instance)
+                .entry(member.instance)
                 .or_default()
-                .push((index, correlation.row(scope, &entry.parameter)?));
+                .push((index, correlation.row(scope, member.parameter)?));
         }
     }
     let matrix = correlation.matrix.values();
     let term = |(i, row): (usize, usize), (j, column): (usize, usize)| {
         [
-            ScaledValue::new(contributors[i].contribution),
+            ScaledValue::new(contributions[i]),
             ScaledValue::new(matrix[row][column]),
-            ScaledValue::new(contributors[j].contribution),
+            ScaledValue::new(contributions[j]),
         ]
     };
     for members in groups.values() {
@@ -177,21 +238,23 @@ pub(super) fn assemble(
     correlations: &ScopeCorrelations,
     abort: &dyn AbortSignal,
 ) -> Result<DcMatchResult, SimulationError> {
-    let mut allocations = vec![ScaledValue::new(0.0); contributors.len()];
-    let mismatch = scope_variance(
-        DcMatchScope::Mismatch,
-        &contributors,
-        correlations.for_scope(DcMatchScope::Mismatch),
-        &mut allocations,
-        abort,
-    )?;
-    let process = scope_variance(
-        DcMatchScope::Process,
-        &contributors,
-        correlations.for_scope(DcMatchScope::Process),
-        &mut allocations,
-        abort,
-    )?;
+    let members = contributors
+        .iter()
+        .map(|entry| Member {
+            scope: entry.scope,
+            instance: &entry.instance,
+            parameter: &entry.parameter,
+        })
+        .collect::<Vec<_>>();
+    let contributions = contributors
+        .iter()
+        .map(|entry| entry.contribution)
+        .collect::<Vec<_>>();
+    let Allocation {
+        mismatch,
+        process,
+        members: allocations,
+    } = allocate(&members, &contributions, correlations, abort)?;
     let total = mismatch.plus(process);
     if !total.is_zero() {
         for (entry, allocation) in contributors.iter_mut().zip(allocations) {
