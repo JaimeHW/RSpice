@@ -87,7 +87,7 @@ fn statistic_cell(
             text => Cell::runs(limit_runs(&text)),
         },
         Statistic::Distribution => {
-            distribution_cell(shown.distribution.as_ref(), inks, shown.trials)
+            distribution_cell(shown.distribution.as_ref(), (inks, None), shown.trials)
         }
         Statistic::Yield => yield_meter(shown.yield_count, gate),
         Statistic::Mean if measured => reading_of(shown.stats.mean, &row.unit),
@@ -137,6 +137,21 @@ fn number_cell(trial: &Trial) -> Cell {
     })
 }
 
+/// Whether the bar `pick` was drawn for a specification of `campaign` at
+/// `point`: the trials the Trials view lists alone while it shows them.
+pub(in super::super) fn pick_applies(
+    sheet: &Sheet,
+    campaign: &Campaign,
+    point: Option<usize>,
+    pick: &MonteCarloPick,
+) -> bool {
+    pick.point == point
+        && campaign
+            .rows
+            .iter()
+            .any(|row| sheet.rows[*row].measurement == pick.measurement)
+}
+
 /// What the Trials view shows, and of which campaign and point.
 pub(in super::super) struct TrialSheet<'s> {
     pub(in super::super) sheet: &'s Sheet,
@@ -167,7 +182,17 @@ impl<'s> TrialSheet<'s> {
                 point,
                 &session.monte_carlo_hidden,
             ),
-            trials: sheet_trials(campaign, point, session.monte_carlo_failing_only),
+            trials: {
+                let mut trials = sheet_trials(campaign, point, session.monte_carlo_failing_only);
+                if let Some(pick) = session
+                    .monte_carlo_pick
+                    .as_ref()
+                    .filter(|pick| pick_applies(sheet, campaign, point, pick))
+                {
+                    trials.retain(|trial| pick.trials.contains(trial));
+                }
+                trials
+            },
         }
     }
 

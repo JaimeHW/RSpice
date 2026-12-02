@@ -165,6 +165,9 @@ pub(crate) struct Facts {
 /// revision of the sheet, so a frame over ten thousand trials only draws.
 #[derive(Debug)]
 pub(crate) struct Digest {
+    /// What the sheet stated when this digest was worked out; answers kept
+    /// beside the digest are kept under it.
+    pub(crate) stamp: u64,
     pub(crate) campaigns: Vec<Campaign>,
     /// How many trials left a specification without a value.
     pub(crate) unfinished: usize,
@@ -217,6 +220,7 @@ impl Digest {
             }
         }
         Self {
+            stamp: 0,
             campaigns,
             unfinished,
             log,
@@ -265,7 +269,10 @@ pub(crate) fn digest(ctx: &egui::Context, sheet: &Sheet, revision: u64) -> Arc<D
     {
         return digest;
     }
-    let digest = Arc::new(Digest::of(sheet));
+    let digest = Arc::new(Digest {
+        stamp: key,
+        ..Digest::of(sheet)
+    });
     ctx.data_mut(|data| data.insert_temp(id, (key, Arc::clone(&digest))));
     digest
 }

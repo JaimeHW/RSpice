@@ -117,6 +117,46 @@ pub enum MonteCarloView {
     Trials,
 }
 
+/// How the Monte Carlo inspector draws a specification's trials: binned,
+/// against a normal's quantiles, or against another specification's values.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MonteCarloPicture {
+    #[default]
+    Histogram,
+    Quantile,
+    Scatter,
+}
+
+/// What the inspector's Against trial count plot follows as the trials add
+/// up: the yield, the mean or the standard deviation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MonteCarloTrend {
+    #[default]
+    Yield,
+    Mean,
+    StdDev,
+}
+
+/// The specification the reader drew another against, picked from the
+/// Moves with list of `of`, both by measurement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonteCarloPartner {
+    pub of: String,
+    pub with: String,
+}
+
+/// The trials a histogram bar holds, which the Trials view lists alone: the
+/// specification and point the bar was drawn for, the values it spans and
+/// the trials, by their place in the campaign.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MonteCarloPick {
+    pub measurement: String,
+    pub point: Option<usize>,
+    pub low: f64,
+    pub high: f64,
+    pub trials: Vec<usize>,
+}
+
 /// What the Monte Carlo inspector states: a specification, at the point its
 /// row stands for when the trials ran at several, or one trial.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,10 +310,22 @@ pub struct VerificationSessionState {
     /// What the Monte Carlo inspector states.
     #[serde(skip)]
     pub monte_carlo_chosen: Option<MonteCarloChoice>,
-    /// The inspector draws a specification's trials as a quantile plot
-    /// rather than a histogram.
+    /// How the inspector draws a specification's trials.
     #[serde(default)]
-    pub monte_carlo_quantile: bool,
+    pub monte_carlo_picture: MonteCarloPicture,
+    /// What the inspector's Against trial count plot follows.
+    #[serde(default)]
+    pub monte_carlo_trend: MonteCarloTrend,
+    /// The specification the chosen one is drawn against in Scatter.
+    #[serde(skip)]
+    pub monte_carlo_partner: Option<MonteCarloPartner>,
+    /// The trial last chosen, by its campaign key, marked on every
+    /// histogram of its values until another is chosen.
+    #[serde(skip)]
+    pub monte_carlo_marked: Option<(usize, Option<usize>)>,
+    /// The histogram bar whose trials the Trials view lists alone.
+    #[serde(skip)]
+    pub monte_carlo_pick: Option<MonteCarloPick>,
     /// The Checks view's table: its selection, sort and sideways scroll.
     #[serde(skip)]
     pub checks_table: crate::ui::widgets::table::TableState,

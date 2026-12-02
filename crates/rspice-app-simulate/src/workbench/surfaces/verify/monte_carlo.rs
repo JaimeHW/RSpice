@@ -24,7 +24,9 @@ use rspice_results::specification::{MonteCarloSpecificationGate, SpecificationCo
 use rspice_results::verification::{JointYield, Row, Sheet, Statistics, Trial, YieldCount};
 use rspice_results::yield_analysis::{DistributionStats, monte_carlo_provenance};
 
-use super::super::super::state::{MonteCarloChoice, MonteCarloView, YieldLimitDraft};
+use super::super::super::state::{
+    MonteCarloChoice, MonteCarloPick, MonteCarloView, YieldLimitDraft,
+};
 use super::corners::{Evidence, FactSection, export_csv, limit_text, open_in_results, point_name};
 use super::toolbar::{
     PageToolbar, RunChoice, RunRole, Summary, SummaryInk, ToolbarAction, ToolbarViews, empty_line,
@@ -36,6 +38,7 @@ use crate::ui::widgets::table::{
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 
+mod explore;
 pub(crate) mod inspect;
 mod model;
 mod plots;
@@ -652,6 +655,47 @@ fn shown_set(sets: &[(usize, Option<usize>, String)], session: &VerificationSess
         .unwrap_or(0)
 }
 
+/// Choose `choice` for the inspector; a trial stays marked on every
+/// histogram of its values until another trial is chosen.
+fn choose(session: &mut VerificationSessionState, choice: MonteCarloChoice) {
+    if let MonteCarloChoice::Trial { analysis, number } = &choice {
+        session.monte_carlo_marked = Some((*analysis, *number));
+    }
+    session.monte_carlo_chosen = Some(choice);
+}
+
+/// The trials a histogram bar holds, said as the Trials view lists them
+/// alone: `4 trials with gain from 41.5 to 41.8 dB`.
+fn pick_summary(sheet: &Sheet, pick: &MonteCarloPick, listed: usize) -> Summary {
+    let words = |text: &str| (text.to_owned(), SummaryInk::Words);
+    let figure = |text: String| (text, SummaryInk::Figure);
+    let row = sheet
+        .rows
+        .iter()
+        .find(|row| row.measurement == pick.measurement);
+    let (name, unit) = row.map_or(("", ""), |row| (row.name.as_str(), row.unit.as_str()));
+    let bound = |value: f64| rspice_results::verification::format_bound(value, unit);
+    let high = bound(pick.high);
+    let low = bound(pick.low);
+    // The unit once, after the upper bound, where both share it.
+    let low = high
+        .rsplit_once(' ')
+        .and_then(|(_, suffix)| low.strip_suffix(&format!(" {suffix}")).map(str::to_owned))
+        .unwrap_or(low);
+    let noun = if listed == 1 { " trial" } else { " trials" };
+    Summary::in_runs(
+        vec![
+            figure(listed.to_string()),
+            words(&format!("{noun} with {name} from ")),
+            figure(low),
+            words(" to "),
+            figure(high),
+        ],
+        None,
+    )
+    .with_action("Show all trials")
+}
+
 /// Which file the reader asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Export {
@@ -685,10 +729,32 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         },
         MonteCarloView::Yield => RunChoice::default(),
     };
-    let summary = sheet
-        .zip(digest.as_deref())
-        .filter(|_| !campaigns.is_empty())
-        .map(|shown| monte_carlo_summary(shown, &gate));
+    // A bar's trials, listed alone, are what the Trials view's toolbar
+    // states.
+    let picked = match (view, sheet.zip(digest.as_deref()), sets.get(set)) {
+        (MonteCarloView::Trials, Some((sheet, digest)), Some((campaign, point, _))) => cx
+            .state
+            .verification
+            .monte_carlo_pick
+            .as_ref()
+            .filter(|pick| trials_view::pick_applies(sheet, &campaigns[*campaign], *point, pick))
+            .map(|pick| {
+                let shown = trials_view::TrialSheet::new(
+                    (sheet, digest),
+                    &campaigns[*campaign],
+                    *point,
+                    &cx.state.verification,
+                );
+                pick_summary(sheet, pick, shown.trials.len())
+            }),
+        _ => None,
+    };
+    let summary = picked.or_else(|| {
+        sheet
+            .zip(digest.as_deref())
+            .filter(|_| !campaigns.is_empty())
+            .map(|shown| monte_carlo_summary(shown, &gate))
+    });
     // The Columns menu: every specification of the set the view shows, in
     // the order the view sets them, ticked while shown.
     let columns = match (sheet.zip(digest.as_deref()), sets.get(set)) {
@@ -746,6 +812,10 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         session.monte_carlo_campaign = Some(*campaign);
         session.monte_carlo_point = *point;
         session.monte_carlo_trials_table.selection = None;
+        session.monte_carlo_pick = None;
+    }
+    if output.summary_action {
+        session.monte_carlo_pick = None;
     }
     if let Some((_, row)) = output.checked
         && let Some((measurement, _)) = columns.get(row)
@@ -880,10 +950,13 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             if let Some((analysis, number)) =
                 asked.trial.and_then(|trial| campaign.trials.get(trial))
             {
-                session.monte_carlo_chosen = Some(MonteCarloChoice::Trial {
-                    analysis: *analysis,
-                    number: *number,
-                });
+                choose(
+                    session,
+                    MonteCarloChoice::Trial {
+                        analysis: *analysis,
+                        number: *number,
+                    },
+                );
             }
             open = asked.open.and_then(|trial| {
                 let run = cx.model.simulation.active_run()?;

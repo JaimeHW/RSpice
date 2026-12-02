@@ -11,20 +11,42 @@
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 use rspice_results::verification::{Row, Sheet, Trial};
 
+use rspice_results::population_statistics::ppcc_normality;
+
+use super::super::super::super::state::{
+    MonteCarloPartner, MonteCarloPick, MonteCarloPicture, MonteCarloTrend,
+};
+use super::explore::{
+    Known, Partner, bar_trials, fitted_line, marked_value, mean_trend, moves_with, pairs,
+    spread_trend, yield_known_since, yield_trend,
+};
 use super::model::{Campaign, Digest, log_statistics, margin, mean_to_limit};
-use super::plots::{Swatch, legend, paint_histogram, paint_quantile};
+use super::plots::{
+    ScatterSpec, Swatch, TrendSpec, fit_words, legend, paint_histogram, paint_quantile,
+    paint_scatter, paint_trend,
+};
 use super::spark::Inks;
 use super::*;
-use crate::ui::widgets::table::{TextRun, fitted_plain_width, reading_runs};
-use crate::ui::widgets::{Button, SegmentedWidth, segmented};
+use crate::ui::widgets::table::{TableState, TextRun, fitted_plain_width, reading_runs};
+use crate::ui::widgets::{Button, SegmentedWidth, segmented_where};
 use crate::workbench::design_system::{
     PANEL_INSET, PANEL_SECTION_H, panel_bleed, property_row, property_row_control_columns,
     property_row_toned, section_header, section_header_words,
 };
 
-/// The two pictures of a specification's trials, in the order the
+/// The pictures of a specification's trials, in the order the
 /// Distribution band's segmented group names them.
-const PICTURES: [&str; 2] = ["Histogram", "Quantile"];
+const PICTURES: [(MonteCarloPicture, &str); 3] = [
+    (MonteCarloPicture::Histogram, "Histogram"),
+    (MonteCarloPicture::Quantile, "Quantile"),
+    (MonteCarloPicture::Scatter, "Scatter"),
+];
+/// What Against trial count follows, in the order its group names them.
+const TRENDS: [(MonteCarloTrend, &str); 3] = [
+    (MonteCarloTrend::Yield, "Yield"),
+    (MonteCarloTrend::Mean, "Mean"),
+    (MonteCarloTrend::StdDev, "Std dev"),
+];
 /// The picture's height at its least and most, as a share of its width
 /// between.
 const PICTURE_LEAST_H: f32 = 170.0;
@@ -135,8 +157,14 @@ pub(crate) fn heading(
 struct Asked {
     /// Choose this in place of what is chosen.
     choose: Option<MonteCarloChoice>,
-    /// Show the other picture.
-    quantile: Option<bool>,
+    /// Draw the trials this way.
+    picture: Option<MonteCarloPicture>,
+    /// Follow this as the trials add up.
+    trend: Option<MonteCarloTrend>,
+    /// Draw the chosen specification against this one.
+    partner: Option<MonteCarloPartner>,
+    /// List these trials alone in the Trials view, of this campaign.
+    pick: Option<(MonteCarloPick, usize)>,
     /// Open this trial in Results.
     open: Option<Evidence>,
 }
@@ -161,14 +189,11 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             )?,
         ))
     }) {
-        Some((_, digest, Subject::Specification { index, row, point })) => specification(
+        Some((sheet, digest, Subject::Specification { index, row, point })) => specification(
             ui,
-            (cx.model, digest),
+            (cx.model, sheet, digest),
             (index, row, point),
-            (
-                cx.state.verification.monte_carlo_quantile,
-                duration.as_deref(),
-            ),
+            (&cx.state.verification, duration.as_deref()),
         ),
         Some((sheet, _, Subject::Trial { campaign, trial })) => {
             chosen_trial(ui, cx.model, sheet, (campaign, trial))
@@ -190,11 +215,29 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         }
     };
     let session = &mut cx.state.verification;
-    if let Some(quantile) = asked.quantile {
-        session.monte_carlo_quantile = quantile;
+    if let Some(picture) = asked.picture {
+        session.monte_carlo_picture = picture;
+    }
+    if let Some(trend) = asked.trend {
+        session.monte_carlo_trend = trend;
+    }
+    if let Some(partner) = asked.partner {
+        session.monte_carlo_partner = Some(partner);
+        session.monte_carlo_picture = MonteCarloPicture::Scatter;
+    }
+    if let Some((pick, campaign)) = asked.pick {
+        // The Trials view opens on the bar's trials, every one of them.
+        session.monte_carlo_campaign = Some(campaign);
+        if pick.point.is_some() {
+            session.monte_carlo_point = pick.point;
+        }
+        session.monte_carlo_pick = Some(pick);
+        session.monte_carlo_failing_only = false;
+        session.monte_carlo_trials_table.selection = None;
+        session.monte_carlo_view = MonteCarloView::Trials;
     }
     if let Some(choose) = asked.choose {
-        session.monte_carlo_chosen = Some(choose);
+        super::choose(session, choose);
     }
     if let Some(evidence) = asked.open {
         open_in_results(cx, evidence);
@@ -220,13 +263,88 @@ fn figure(value: f64) -> String {
     }
 }
 
-/// A chosen specification: its distribution, statistics, failing trials and
-/// campaign.
+/// The Distribution band's or another band's segmented group, standing on
+/// the right of the header `title` gives it: `options`, greyed where
+/// `enabled` says so, `chosen` among them. Returns the option pressed.
+fn band_switch(
+    ui: &mut Ui,
+    (title, id): (&str, &'static str),
+    options: &[&str],
+    enabled: &[bool],
+    chosen: usize,
+) -> Option<usize> {
+    section_header(ui, title, None);
+    // The band the header just took, after whatever gap stands above it.
+    let band_bottom = ui.min_rect().bottom();
+    let band = Rect::from_x_y_ranges(
+        ui.max_rect().x_range(),
+        band_bottom - PANEL_SECTION_H..=band_bottom,
+    );
+    let width = crate::ui::widgets::segmented_natural_width(ui, options);
+    let place = Rect::from_min_size(
+        pos2(band.right() - PANEL_INSET - width, band.top() + 2.0),
+        vec2(width, PANEL_SECTION_H - 4.0),
+    );
+    let mut group = ui.new_child(
+        UiBuilder::new()
+            .max_rect(place)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    group.spacing_mut().interact_size.y = place.height();
+    let mut picked = chosen;
+    segmented_where(
+        &mut group,
+        id,
+        options,
+        enabled,
+        &mut picked,
+        SegmentedWidth::Natural,
+    )
+    .then_some(picked)
+}
+
+/// A plot's room under its band: as tall as its share of the width, within
+/// the least and most a picture reads at, a child to draw it in.
+fn plot_room(ui: &mut Ui) -> Ui {
+    let height = (ui.available_width() * 0.62).clamp(PICTURE_LEAST_H, PICTURE_MOST_H);
+    let (room, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+    ui.new_child(UiBuilder::new().max_rect(room.shrink2(vec2(0.0, 6.0))))
+}
+
+/// `make`'s answer kept in `ui`'s memory under `key` while the sheet's
+/// digest stands, so a specification of ten thousand trials is worked out
+/// once, not every frame.
+fn kept<T: Clone + Send + Sync + 'static>(
+    ui: &Ui,
+    digest: &Digest,
+    key: impl std::hash::Hash + std::fmt::Debug,
+    make: impl FnOnce() -> T,
+) -> T {
+    let id = egui::Id::new(("verify.monte_carlo.kept", digest.stamp, key));
+    if let Some(kept) = ui.ctx().data(|data| data.get_temp::<std::sync::Arc<T>>(id)) {
+        return (*kept).clone();
+    }
+    let made = make();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(id, std::sync::Arc::new(made.clone())));
+    made
+}
+
+/// A correlation as a list states it: signed, to two places, `+0.82`.
+fn signed_r(r: f64) -> String {
+    let sign = if r < 0.0 { '\u{2212}' } else { '+' };
+    format!("{sign}{:.2}", r.abs())
+}
+
+/// A chosen specification: its distribution, statistics, how they settled
+/// as the trials added up, what moves with it, the trials that fail it and
+/// the campaign.
 fn specification(
     ui: &mut Ui,
-    (model, digest): (&Model, &Digest),
+    (model, sheet, digest): (&Model, &Sheet, &Digest),
     (index, row, point): (usize, &Row, Option<usize>),
-    (quantile, duration): (bool, Option<&str>),
+    (session, duration): (&VerificationSessionState, Option<&str>),
 ) -> Asked {
     let mut asked = Asked::default();
     let Some(shown) = row
@@ -239,71 +357,140 @@ fn specification(
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let inks = Inks::of(&t);
+    let campaign_at = digest
+        .campaigns
+        .iter()
+        .position(|campaign| campaign.rows.contains(&index));
+    let campaign = campaign_at.map(|at| &digest.campaigns[at]);
+    let partners = campaign.map_or_else(Vec::new, |campaign| {
+        kept(ui, digest, ("partners", index, point), || {
+            moves_with((sheet, digest), campaign, point, index)
+        })
+    });
+    let partner = session
+        .monte_carlo_partner
+        .as_ref()
+        .filter(|partner| partner.of == row.measurement)
+        .and_then(|partner| {
+            partners
+                .iter()
+                .find(|other| sheet.rows[other.row].measurement == partner.with)
+        })
+        .copied();
 
-    // The Distribution band, its two pictures a segmented group on it.
-    let band_top = ui.cursor().top();
-    section_header(ui, "Distribution", None);
-    let band = Rect::from_x_y_ranges(
-        ui.max_rect().x_range(),
-        band_top..=band_top + PANEL_SECTION_H,
-    );
-    let mut picture = usize::from(quantile);
-    let width = crate::ui::widgets::segmented_natural_width(ui, &PICTURES);
-    let place = Rect::from_min_size(
-        pos2(band.right() - PANEL_INSET - width, band.top() + 2.0),
-        vec2(width, PANEL_SECTION_H - 4.0),
-    );
-    let mut pictures = ui.new_child(
-        UiBuilder::new()
-            .max_rect(place)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    pictures.spacing_mut().interact_size.y = place.height();
-    if segmented(
-        &mut pictures,
-        "verify.monte_carlo.picture",
-        &PICTURES,
-        &mut picture,
-        SegmentedWidth::Natural,
+    // The Distribution band, its pictures a segmented group on it; Scatter
+    // once a specification is picked from Moves with.
+    let picture = match session.monte_carlo_picture {
+        MonteCarloPicture::Scatter if partner.is_none() => MonteCarloPicture::Histogram,
+        picture => picture,
+    };
+    let names = PICTURES.map(|(_, name)| name);
+    let chosen = PICTURES
+        .iter()
+        .position(|(shown, _)| *shown == picture)
+        .unwrap_or(0);
+    if let Some(at) = band_switch(
+        ui,
+        ("Distribution", "verify.monte_carlo.picture"),
+        &names,
+        &[true, true, partner.is_some()],
+        chosen,
     ) {
-        asked.quantile = Some(picture == 1);
+        asked.picture = Some(PICTURES[at].0);
     }
     let samples = shown.samples();
-    match digest
-        .facts(index, point)
-        .and_then(|facts| facts.distribution.as_deref())
-    {
-        Some(distribution) => {
-            let height = (ui.available_width() * 0.62).clamp(PICTURE_LEAST_H, PICTURE_MOST_H);
-            let (room, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
-            let mut plot_ui = ui.new_child(UiBuilder::new().max_rect(room.shrink2(vec2(0.0, 6.0))));
-            let ground = c.bg_panel;
-            if picture == 1 {
-                paint_quantile(&mut plot_ui, row, distribution, &samples, ground);
+    let ground = c.bg_panel;
+    match (
+        digest
+            .facts(index, point)
+            .and_then(|facts| facts.distribution.as_deref()),
+        picture,
+    ) {
+        (Some(_), MonteCarloPicture::Scatter) => {
+            if let (Some(partner), Some(campaign)) = (partner, campaign) {
+                let other = &sheet.rows[partner.row];
+                let spec = ScatterSpec {
+                    y: (row, digest.log(index)),
+                    x: (other, digest.log(partner.row)),
+                };
+                let drawn = pairs((sheet, digest), campaign, point, (index, partner.row));
+                let fit = fitted_line(&drawn);
+                let count = drawn.len().max(1) as f64;
+                let middle = (
+                    drawn.iter().map(|(y, _, _)| y).sum::<f64>() / count,
+                    drawn.iter().map(|(_, x, _)| x).sum::<f64>() / count,
+                );
+                paint_scatter(&mut plot_room(ui), spec, &drawn, fit, ground);
+                let words = fit_words(spec, partner.r, fit.map(|(slope, _)| slope), middle);
                 legend(
                     ui,
                     &[
                         (Swatch::Dot(c.text_dim), "Pass"),
                         (Swatch::Dot(inks.limit), "Fail"),
-                        (Swatch::Line(c.text_dim), "Normal population"),
-                    ],
-                );
-            } else {
-                paint_histogram(&mut plot_ui, row, distribution, ground);
-                legend(
-                    ui,
-                    &[
-                        (Swatch::Bar(inks.bar, c.text_faint), "Pass"),
-                        (Swatch::Bar(inks.failing_bar, inks.limit), "Fail"),
-                        (Swatch::Line(c.text_dim), "Normal fit"),
-                        (Swatch::Rule(c.text), "Mean"),
-                        (Swatch::Dotted(c.text_faint), "\u{00b1}3\u{03c3}"),
+                        (Swatch::Line(c.text_dim), &words),
                     ],
                 );
             }
         }
-        None => rspice_ui_kit::panels::inspector::muted_inspector_copy(ui, "No trial gave a value"),
+        (Some(distribution), MonteCarloPicture::Quantile) => {
+            paint_quantile(&mut plot_room(ui), row, distribution, &samples, ground);
+            legend(
+                ui,
+                &[
+                    (Swatch::Dot(c.text_dim), "Pass"),
+                    (Swatch::Dot(inks.limit), "Fail"),
+                    (Swatch::Line(c.text_dim), "Normal population"),
+                ],
+            );
+        }
+        (Some(distribution), _) => {
+            let mark = marked_value((sheet, digest), index, point, session.monte_carlo_marked);
+            let edges = &distribution.bins.edges;
+            // The bar whose trials the Trials view lists alone, read from
+            // the edges the pick was made from.
+            let picked = session
+                .monte_carlo_pick
+                .as_ref()
+                .filter(|pick| pick.measurement == row.measurement && pick.point == point)
+                .and_then(|pick| {
+                    edges.windows(2).position(|edge| {
+                        distribution.value(edge[0]).to_bits() == pick.low.to_bits()
+                            && distribution.value(edge[1]).to_bits() == pick.high.to_bits()
+                    })
+                });
+            let pressed = paint_histogram(
+                &mut plot_room(ui),
+                row,
+                distribution,
+                (mark, picked, ground),
+            );
+            legend(
+                ui,
+                &[
+                    (Swatch::Bar(inks.bar, c.text_faint), "Pass"),
+                    (Swatch::Bar(inks.failing_bar, inks.limit), "Fail"),
+                    (Swatch::Line(c.text_dim), "Normal fit"),
+                    (Swatch::Rule(c.text), "Mean"),
+                    (Swatch::Dotted(c.text_faint), "\u{00b1}3\u{03c3}"),
+                ],
+            );
+            if let (Some(bin), Some(campaign)) = (pressed, campaign_at) {
+                let edges = &distribution.bins.edges;
+                asked.pick = Some((
+                    MonteCarloPick {
+                        measurement: row.measurement.clone(),
+                        point,
+                        low: distribution.value(edges[bin]),
+                        high: distribution.value(edges[bin + 1]),
+                        trials: bar_trials(&shown, distribution, bin),
+                    },
+                    campaign,
+                ));
+            }
+        }
+        (None, _) => {
+            rspice_ui_kit::panels::inspector::muted_inspector_copy(ui, "No trial gave a value");
+        }
     }
 
     // The statistics the row leaves out.
@@ -311,6 +498,7 @@ fn specification(
     let unit = row.unit.as_str();
     let stats = shown.distribution;
     let failing_ink = c.err;
+    let log = digest.log(index);
     if stats.count > 0 {
         let reading = |ui: &mut Ui, label: &str, value: f64| {
             let text = format_value(value, unit);
@@ -334,11 +522,7 @@ fn specification(
             }
         };
         let values = samples.iter().map(|(value, _)| *value).collect::<Vec<_>>();
-        match digest
-            .log(index)
-            .then(|| log_statistics(row, &values))
-            .flatten()
-        {
+        match log.then(|| log_statistics(row, &values)).flatten() {
             Some(logs) => {
                 let _ = property_row(
                     ui,
@@ -364,11 +548,90 @@ fn specification(
         if let Some(kurtosis) = stats.kurtosis {
             let _ = property_row(ui, "Excess kurtosis", &figure(kurtosis));
         }
+        // Filliben's test, on the logarithms where those are drawn.
+        let tested = kept(ui, digest, ("normality", index, point), || {
+            let read = values
+                .iter()
+                .filter(|value| !log || **value > 0.0)
+                .map(|value| if log { value.log10() } else { *value })
+                .collect::<Vec<_>>();
+            ppcc_normality(&read).map(|test| (test, read.len()))
+        });
+        if let Some((test, count)) = tested {
+            let (label, of) = if log {
+                ("Log normality", "the logarithms of ")
+            } else {
+                ("Normality", "")
+            };
+            let verdict = if test.normal() {
+                "Consistent"
+            } else {
+                "Rejected"
+            };
+            let _ = property_row(
+                ui,
+                label,
+                &format!("{verdict} (r = {:.3})", test.correlation),
+            )
+            .on_hover_text(format!(
+                "Filliben's probability-plot correlation test at 5 %: {of}{count} values \
+                 from a normal population give r of at least {:.3} in 95 % of samples.",
+                test.critical
+            ));
+        }
     }
     let unfinished = super::model::no_value(&shown);
     if unfinished > 0 {
         let words = super::model::unfinished_words(unfinished);
         let _ = property_row_toned(ui, "No value", &words, failing_ink);
+    }
+
+    // How the yield, mean or spread settled as the trials added up.
+    against_trial_count(
+        ui,
+        (model, digest),
+        (index, row, point),
+        session,
+        &mut asked,
+    );
+
+    // The other specifications that move with it.
+    if !partners.is_empty() {
+        section_header_words(ui, "Moves with", Some("Correlation"));
+        let lines = partners
+            .iter()
+            .map(|other| {
+                [
+                    vec![TextRun::Value(sheet.rows[other.row].name.clone())],
+                    Vec::new(),
+                    vec![TextRun::Value(signed_r(other.r))],
+                ]
+            })
+            .collect::<Vec<_>>();
+        let hints = partners
+            .iter()
+            .map(|other: &Partner| match other.trials {
+                1 => "Worked out over 1 trial with both values.".to_owned(),
+                trials => format!("Worked out over {trials} trials with both values."),
+            })
+            .collect::<Vec<_>>();
+        let selected = partner.and_then(|partner| {
+            partners
+                .iter()
+                .position(|other| other.row == partner.row)
+                .filter(|_| picture == MonteCarloPicture::Scatter)
+        });
+        if let Some(line) = fact_list_marked(
+            ui,
+            "verify.monte_carlo.moves_with",
+            &lines,
+            (&[], selected, &hints),
+        ) {
+            asked.partner = Some(MonteCarloPartner {
+                of: row.measurement.clone(),
+                with: sheet.rows[partners[line].row].measurement.clone(),
+            });
+        }
     }
 
     // The trials that fail it, each choosing itself when pressed.
@@ -420,6 +683,147 @@ fn specification(
     asked
 }
 
+/// The Against trial count band: the yield, mean or standard deviation
+/// after each trial in the order they were drawn, its interval at the
+/// run's confidence, the yield target dashed, and a line saying what is
+/// known.
+fn against_trial_count(
+    ui: &mut Ui,
+    (model, digest): (&Model, &Digest),
+    (index, row, point): (usize, &Row, Option<usize>),
+    session: &VerificationSessionState,
+    asked: &mut Asked,
+) {
+    let Some(shown) = row
+        .statistics
+        .as_ref()
+        .and_then(|statistics| population(statistics, point))
+    else {
+        return;
+    };
+    let judged = shown.yield_count.is_some();
+    let trend = match session.monte_carlo_trend {
+        MonteCarloTrend::Yield if !judged => MonteCarloTrend::Mean,
+        trend => trend,
+    };
+    let names = TRENDS.map(|(_, name)| name);
+    let chosen = TRENDS
+        .iter()
+        .position(|(shown, _)| *shown == trend)
+        .unwrap_or(0);
+    if let Some(at) = band_switch(
+        ui,
+        ("Against trial count", "verify.monte_carlo.trend"),
+        &names,
+        &[judged, true, true],
+        chosen,
+    ) {
+        asked.trend = Some(TRENDS[at].0);
+    }
+    let confidence = model.sim_setup.run_set.monte_carlo.confidence_pct;
+    let gate = monte_carlo_gate(model);
+    let target = match gate {
+        rspice_results::specification::MonteCarloSpecificationGate::YieldAtLeast { percent } => {
+            Some(percent)
+        }
+        rspice_results::specification::MonteCarloSpecificationGate::NotGated => None,
+    };
+    let unit = row.unit.as_str();
+    // An ungated plan asks every trial to pass.
+    let asked_for = target.unwrap_or(100.0);
+    let (points, known) = kept(
+        ui,
+        digest,
+        (
+            "trend",
+            (index, point, trend),
+            (confidence.to_bits(), asked_for.to_bits()),
+        ),
+        || match trend {
+            MonteCarloTrend::Yield => {
+                let points = yield_trend(&shown, confidence);
+                let known = yield_known_since(&shown, &points, asked_for, confidence);
+                (points, known)
+            }
+            MonteCarloTrend::Mean => (mean_trend(&shown, confidence), None),
+            MonteCarloTrend::StdDev => (spread_trend(&shown, confidence), None),
+        },
+    );
+    let Some(last) = points.last().copied() else {
+        rspice_ui_kit::panels::inspector::muted_inspector_copy(ui, "Too few trials gave a value");
+        return;
+    };
+    let ground = Tokens::get(ui.ctx()).color.bg_panel;
+    let (name, shown_unit, dashed) = match trend {
+        MonteCarloTrend::Yield => ("Yield", "%", target),
+        MonteCarloTrend::Mean => ("Mean", unit, None),
+        MonteCarloTrend::StdDev => ("Std dev", unit, None),
+    };
+    paint_trend(
+        &mut plot_room(ui),
+        TrendSpec {
+            name,
+            unit: shown_unit,
+            target: dashed,
+        },
+        &points,
+        ground,
+    );
+    let level = format!("{}\u{a0}%", figure_trimmed(confidence));
+    let line = match trend {
+        MonteCarloTrend::Yield => {
+            let percent = format!("{}\u{a0}%", figure_trimmed(asked_for));
+            match known {
+                Some((Known::Above, after)) => {
+                    format!("The yield is known to be above {percent} after {after} trials.")
+                }
+                Some((Known::Below, after)) => {
+                    format!("The yield is known to be below {percent} after {after} trials.")
+                }
+                None => "Not known yet: run more trials.".to_owned(),
+            }
+        }
+        MonteCarloTrend::Mean | MonteCarloTrend::StdDev => {
+            let what = if trend == MonteCarloTrend::Mean {
+                "mean"
+            } else {
+                "standard deviation"
+            };
+            match last.band {
+                Some((low, high)) => {
+                    let (low, high) = range_words(low, high, unit);
+                    format!(
+                        "After {} trials the {what} lies between {low} and {high} at {level} \
+                         confidence.",
+                        last.trials
+                    )
+                }
+                None => "Not known yet: run more trials.".to_owned(),
+            }
+        }
+    };
+    rspice_ui_kit::panels::inspector::muted_inspector_copy(ui, &line);
+}
+
+/// The two ends of a range as a sentence states them: the unit once where
+/// both share it, and each figure held to its unit across a line's end,
+/// `42.69 and 42.98 dB`.
+fn range_words(low: f64, high: f64, unit: &str) -> (String, String) {
+    let high = format_value(high, unit);
+    let low = format_value(low, unit);
+    let low = high
+        .rsplit_once(' ')
+        .and_then(|(_, suffix)| low.strip_suffix(&format!(" {suffix}")).map(str::to_owned))
+        .unwrap_or(low);
+    (low.replace(' ', "\u{a0}"), high.replace(' ', "\u{a0}"))
+}
+
+/// A percentage without the zeros nobody wrote: `95`, `99.5`.
+fn figure_trimmed(value: f64) -> String {
+    let text = format!("{value:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// A list of facts three columns wide, read as property rows read: a name
 /// in the muted tone, a value where the property rows above set theirs, and
 /// a figure at the right edge; the values in `failing` columns in the
@@ -429,6 +833,17 @@ fn fact_list(
     id: &'static str,
     lines: &[[Vec<TextRun>; 3]],
     failing: &[usize],
+) -> Option<usize> {
+    fact_list_marked(ui, id, lines, (failing, None, &[]))
+}
+
+/// A [`fact_list`] with its `selected` line in the selection's wash, and a
+/// hover note for each line that has one in `hints`.
+fn fact_list_marked(
+    ui: &mut Ui,
+    id: &'static str,
+    lines: &[[Vec<TextRun>; 3]],
+    (failing, selected, hints): (&[usize], Option<usize>, &[String]),
 ) -> Option<usize> {
     let cells = |line: usize| {
         lines[line]
@@ -446,6 +861,10 @@ fn fact_list(
                     Cell::empty()
                 } else {
                     Cell::runs(runs)
+                };
+                let cell = match hints.get(line) {
+                    Some(hint) => cell.hint(hint),
+                    None => cell,
                 };
                 if failing.contains(&column) {
                     cell.toned(crate::ui::widgets::table::Tone::Error)
@@ -472,9 +891,16 @@ fn fact_list(
         Column::name("Value", fitted(1)),
         Column::number("Margin", fitted(2) + edge),
     ];
+    // The selection is drawn from the reader's choice each frame, never
+    // kept by the list.
+    let mut state = TableState::default();
+    if let Some(line) = selected {
+        state.select(line, None);
+    }
     DataTable::new(id, &columns, lines.len())
         .list()
         .plain_rows()
+        .state(&mut state)
         .show(ui, |line| rows[line].clone())
         .clicked
 }

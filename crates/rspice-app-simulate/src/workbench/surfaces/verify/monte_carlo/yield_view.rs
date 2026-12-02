@@ -9,7 +9,8 @@ use std::sync::Arc;
 use rspice_results::specification::MonteCarloSpecificationGate;
 use rspice_results::verification::{Row, Sheet};
 
-use super::model::{Digest, YieldBand, YieldRow, no_value};
+use super::explore::marked_value;
+use super::model::{Digest, TrialKey, YieldBand, YieldRow, no_value};
 use super::spark::{Distribution, Inks, bounds_of, distribution, paint_spark};
 use super::*;
 use crate::ui::widgets::Outcome;
@@ -38,18 +39,19 @@ pub(in super::super) fn row_distribution(
     distribution(&shown.samples(), &bounds_of(&row.comparison), log)
 }
 
-/// A Distribution cell: the trials drawn small, the words saying what the
-/// picture shows.
+/// A Distribution cell: the trials drawn small, the chosen trial's value
+/// `mark` ticked on them, the words saying what the picture shows.
 pub(in super::super) fn distribution_cell(
     model: Option<&Arc<Distribution>>,
-    inks: Inks,
+    (inks, mark): (Inks, Option<f64>),
     trials: usize,
 ) -> Cell {
     let words = format!("Histogram of {trials} trials");
     match model {
         Some(model) => {
             let model = Arc::clone(model);
-            Cell::text(words).painted(move |painter, room| paint_spark(painter, room, &model, inks))
+            Cell::text(words)
+                .painted(move |painter, room| paint_spark(painter, room, &model, (inks, mark)))
         }
         None => Cell::empty(),
     }
@@ -133,7 +135,7 @@ pub(in super::super) fn reading_of(value: f64, unit: &str) -> Cell {
 /// `unfinished`.
 fn row_cells(
     (sheet, digest): (&Sheet, &Digest),
-    at: YieldRow,
+    (at, marked): (YieldRow, Option<TrialKey>),
     gate: &MonteCarloSpecificationGate,
     (inks, unfinished, editable): (Inks, bool, Option<bool>),
 ) -> Vec<Cell> {
@@ -189,7 +191,14 @@ fn row_cells(
         mark,
         Cell::text(&row.name),
         limit,
-        distribution_cell(shown.distribution.as_ref(), inks, shown.trials),
+        distribution_cell(
+            shown.distribution.as_ref(),
+            (
+                inks,
+                marked_value((sheet, digest), at.row, at.point, marked),
+            ),
+            shown.trials,
+        ),
         yield_meter(shown.yield_count, gate),
         interval_cell(shown.yield_count),
         stat(shown.stats.mean),
@@ -297,7 +306,12 @@ pub(in super::super) fn yield_view(
         .iter()
         .map(|at| {
             let editable = entry_allowed.then(|| nameable(&sheet.rows[at.row]));
-            row_cells((sheet, digest), *at, gate, (inks, unfinished, editable))
+            row_cells(
+                (sheet, digest),
+                (*at, session.monte_carlo_marked),
+                gate,
+                (inks, unfinished, editable),
+            )
         })
         .collect::<Vec<_>>();
     let columns = columns(ui, &cells, unfinished);

@@ -82,8 +82,13 @@ fn inspected(
     let _ = settled(ctx, harness);
     let mut output = None;
     for _ in 0..2 {
+        // Tall enough that every section of the inspector is drawn.
+        let mut input = page_input(Vec::new());
+        input.screen_rect = input.screen_rect.map(|screen| {
+            egui::Rect::from_min_size(screen.min, egui::vec2(screen.width(), 4000.0))
+        });
         output = Some(
-            page_pass(ctx, page_input(Vec::new()), |ui| {
+            page_pass(ctx, input, |ui| {
                 inspect::show(ui, &mut harness.cx());
             })
             .0,
@@ -583,7 +588,8 @@ fn the_inspector_states_a_specification_or_a_trial() {
     }
     assert!(!says(&output, "No value"));
 
-    harness.state.verification.monte_carlo_quantile = true;
+    harness.state.verification.monte_carlo_picture =
+        super::super::super::super::state::MonteCarloPicture::Quantile;
     let output = inspected(&ctx, &mut harness);
     assert!(says(&output, "Normal population"));
 
@@ -1136,4 +1142,324 @@ fn a_large_campaign_draws_inside_a_frame() {
             "{view:?} took {each:.2} ms a frame over 10000 trials of 20 specifications"
         );
     }
+
+    // The inspector of one of them: its trends, the specifications that
+    // move with it and its normality are worked out once, then only drawn.
+    harness.state.verification.monte_carlo_chosen = Some(MonteCarloChoice::Specification {
+        measurement: "spec0".to_owned(),
+        point: None,
+    });
+    let inspector = |harness: &mut FeatureHarness<SimulateFeature>| {
+        let _ = page_pass(&ctx, page_input(Vec::new()), |ui| {
+            inspect::show(ui, &mut harness.cx());
+        });
+    };
+    let start = rspice_app_state::time_compat::Instant::now();
+    inspector(&mut harness);
+    let first = start.elapsed().as_secs_f64() * 1000.0;
+    inspector(&mut harness);
+    let frames = 10;
+    let start = rspice_app_state::time_compat::Instant::now();
+    for _ in 0..frames {
+        inspector(&mut harness);
+    }
+    let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
+    assert!(
+        each < 40.0,
+        "the inspector took {each:.2} ms a frame over 10000 trials, {first:.2} ms the first"
+    );
+}
+
+/// Close to `want` within a part in a billion.
+fn near(got: f64, want: f64) -> bool {
+    (got - want).abs() <= 1.0e-9 * want.abs().max(1.0)
+}
+
+/// The rows of the ten-trial sheet: gain, then the supply current.
+fn ten_trial_rows(sheet: &Sheet) -> (usize, usize) {
+    let at = |name: &str| {
+        sheet
+            .rows
+            .iter()
+            .position(|row| row.measurement == name)
+            .expect("a row")
+    };
+    (at("gain"), at("idd"))
+}
+
+/// The yield after each trial in drawn order, with the Clopper-Pearson
+/// interval auto-stop reads: (0.025)^(1/k) under k passing trials of k, and
+/// scipy's `beta.ppf` bounds for 2 of 3 and 8 of 10.
+#[test]
+fn the_yield_trend_counts_trials_in_drawn_order_with_clopper_pearson() {
+    let harness = seeded(vec![(None, ten_trials())], ten_trial_limits());
+    let sheet = sheet(&harness);
+    let (gain, _) = ten_trial_rows(sheet);
+    let shown = population(sheet.rows[gain].statistics.as_ref().expect("trials"), None)
+        .expect("every trial");
+    let trend = explore::yield_trend(&shown, 95.0);
+    assert_eq!(trend.len(), 10);
+    let band = |at: usize| trend[at].band.expect("an interval");
+    assert!(near(trend[0].value, 100.0) && near(band(0).0, 2.5));
+    assert!(near(band(1).0, 100.0 * 0.025_f64.sqrt()));
+    assert!(near(trend[2].value, 200.0 / 3.0), "trial 3 fails");
+    assert!(near(band(2).0, 9.429_932_405_024_609));
+    assert!(near(band(2).1, 99.159_624_134_038_74));
+    assert_eq!(trend[9].trials, 10);
+    assert!(near(trend[9].value, 80.0));
+    assert!(near(band(9).0, 44.390_453_769_235_85));
+    assert!(near(band(9).1, 97.478_927_367_316_66));
+}
+
+/// The yield is known on the side its interval stands, from the first trial
+/// after which it has stayed there; a run that comes back inside the target
+/// is not known.
+#[test]
+fn a_yield_is_known_from_where_its_interval_stays_clear_of_the_target() {
+    let point = |trials: usize, low: f64, high: f64| explore::TrendPoint {
+        trials,
+        value: (low + high) / 2.0,
+        band: Some((low, high)),
+    };
+    let above = [
+        point(1, 10.0, 90.0),
+        point(2, 55.0, 99.0),
+        point(3, 45.0, 95.0),
+        point(4, 52.0, 98.0),
+        point(5, 60.0, 99.0),
+    ];
+    assert_eq!(
+        explore::known_since(&above, 50.0),
+        Some((explore::Known::Above, 4))
+    );
+    let below = [
+        point(1, 1.0, 60.0),
+        point(2, 1.0, 40.0),
+        point(3, 0.5, 30.0),
+    ];
+    assert_eq!(
+        explore::known_since(&below, 50.0),
+        Some((explore::Known::Below, 2))
+    );
+    assert_eq!(explore::known_since(&above[..3], 50.0), None);
+}
+
+/// The running mean and standard deviation leave out a trial with no value,
+/// and their last intervals are the Student's t and chi-square intervals of
+/// every value (scipy's `t.ppf` and `chi2.ppf`).
+#[test]
+fn the_mean_and_spread_trends_carry_t_and_chi_square_intervals() {
+    let harness = seeded(vec![(None, ten_trials())], ten_trial_limits());
+    let sheet = sheet(&harness);
+    let (gain, idd) = ten_trial_rows(sheet);
+    let of = |row: usize| {
+        population(sheet.rows[row].statistics.as_ref().expect("trials"), None).expect("every trial")
+    };
+    let mean = explore::mean_trend(&of(gain), 95.0);
+    let last = mean.last().expect("a mean");
+    assert!(near(last.value, 41.08));
+    let (low, high) = last.band.expect("an interval");
+    assert!(near(low, 40.449_294_788_138_104) && near(high, 41.710_705_211_861_89));
+    assert!(mean[0].band.is_none(), "one value has no interval");
+    let spread = explore::spread_trend(&of(gain), 95.0);
+    let (low, high) = spread
+        .last()
+        .and_then(|last| last.band)
+        .expect("an interval");
+    assert!(near(low, 0.606_440_290_403_075_3) && near(high, 1.609_576_768_369_732_6));
+    assert_eq!(spread[0].trials, 2, "a spread needs two values");
+    let current = explore::mean_trend(&of(idd), 95.0);
+    let last = current.last().expect("a mean");
+    assert_eq!(last.trials, 10, "every trial read, eight with a value");
+    let (low, high) = last.band.expect("an interval");
+    assert!(
+        (low - 1.016_590_806_278_768_5e-3).abs() < 1.0e-15
+            && (high - 1.070_909_193_721_231_4e-3).abs() < 1.0e-15,
+        "{low} {high}"
+    );
+}
+
+/// Moves with ranks the campaign's other specifications by |r| over the
+/// trials where both gave a value (numpy's Pearson r), the stronger first,
+/// and counts those trials.
+#[test]
+fn moves_with_ranks_the_other_specifications_by_their_correlation() {
+    let trials = (0..10)
+        .map(|trial| {
+            let x = f64::from(trial);
+            let wobble = if trial % 2 == 0 { 0.5 } else { -0.5 };
+            vec![
+                ("a", "V", Some(x)),
+                ("b", "V", Some(x + wobble)),
+                ("c", "V", Some(-2.0 * x + 1.0)),
+                ("d", "V", (trial != 4).then_some(f64::from(trial % 3))),
+            ]
+        })
+        .collect();
+    let limits = ["a", "b", "c", "d"]
+        .map(|name| limit(name, None, Some(100.0), "V"))
+        .to_vec();
+    let harness = seeded(vec![(None, trials)], limits);
+    let sheet = sheet(&harness);
+    let digest = Digest::of(sheet);
+    let at = |name: &str| {
+        sheet
+            .rows
+            .iter()
+            .position(|row| row.measurement == name)
+            .expect("a row")
+    };
+    let partners = explore::moves_with((sheet, &digest), &digest.campaigns[0], None, at("a"));
+    let order = partners
+        .iter()
+        .map(|partner| sheet.rows[partner.row].measurement.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(order, ["c", "b", "d"]);
+    assert!(near(partners[0].r, -1.0));
+    assert!(near(partners[1].r, 0.984_731_927_834_661_6));
+    assert!(near(partners[2].r, 0.065_360_645_264_817_5));
+    assert_eq!(partners[2].trials, 9, "the fifth trial gave d no value");
+    assert_eq!(partners[0].trials, 10);
+}
+
+/// A histogram bar holds exactly the trials its count holds, every trial
+/// with a value in one bar; the chosen trial's value is read for each row
+/// of its campaign, and none where it gave no value.
+#[test]
+fn a_bar_holds_its_counted_trials_and_a_marked_trial_reads_each_row() {
+    let harness = seeded(vec![(None, ten_trials())], ten_trial_limits());
+    let sheet = sheet(&harness);
+    let digest = Digest::of(sheet);
+    let (gain, idd) = ten_trial_rows(sheet);
+    let shown = population(sheet.rows[gain].statistics.as_ref().expect("trials"), None)
+        .expect("every trial");
+    let model = digest
+        .facts(gain, None)
+        .and_then(|facts| facts.distribution.clone())
+        .expect("a histogram");
+    let mut every = Vec::new();
+    for (bin, count) in model.bins.counts.iter().enumerate() {
+        let held = explore::bar_trials(&shown, &model, bin);
+        assert_eq!(held.len(), *count, "bar {bin}");
+        every.extend(held);
+    }
+    every.sort_unstable();
+    assert_eq!(every, (0..10).collect::<Vec<_>>());
+
+    let campaign = &digest.campaigns[0];
+    let fifth = campaign.trials[4];
+    let marked =
+        |row: usize, trial| explore::marked_value((sheet, &digest), row, None, Some(trial));
+    assert!(near(marked(gain, fifth).expect("a gain"), 41.4));
+    assert!(near(marked(idd, fifth).expect("a current"), 1.04e-3));
+    assert_eq!(marked(idd, campaign.trials[3]), None, "no value");
+}
+
+/// A picked bar's trials are all the Trials view lists, and the toolbar
+/// says how many and where: `2 trials with gain from 41 to 41.5 dB`.
+#[test]
+fn a_picked_bar_filters_the_trials_and_the_toolbar_says_so() {
+    let mut harness = seeded(vec![(None, ten_trials())], ten_trial_limits());
+    let pick = crate::workbench::state::MonteCarloPick {
+        measurement: "gain".to_owned(),
+        point: None,
+        low: 41.0,
+        high: 41.5,
+        trials: vec![0, 4],
+    };
+    harness.state.verification.monte_carlo_pick = Some(pick.clone());
+    let sheet = harness
+        .model
+        .simulation
+        .verification_sheet()
+        .expect("judged");
+    let digest = Digest::of(sheet);
+    let shown = TrialSheet::new(
+        (sheet, &digest),
+        &digest.campaigns[0],
+        None,
+        &harness.state.verification,
+    );
+    assert_eq!(shown.trials, [0, 4]);
+    let summary = pick_summary(sheet, &pick, shown.trials.len());
+    assert_eq!(words(&summary), "2 trials with gain from 41 to 41.5 dB");
+    assert_eq!(summary.action, Some("Show all trials"));
+    assert!(trials_view::pick_applies(
+        sheet,
+        &digest.campaigns[0],
+        None,
+        &pick
+    ));
+    assert!(!trials_view::pick_applies(
+        sheet,
+        &digest.campaigns[0],
+        Some(1),
+        &pick
+    ));
+}
+
+/// The inspector states the normality test among the statistics, and how
+/// the yield settled as the trials added up.
+#[test]
+fn the_inspector_states_normality_and_the_trend() {
+    let ctx = context();
+    let mut harness = monte_carlo_app();
+    let output = inspected(&ctx, &mut harness);
+    assert!(says(&output, "Normality"));
+    assert!(says(&output, "Against trial count"));
+}
+
+/// Past a few hundred trials the trend is worked out at 256 counts spread
+/// from the first trial to the last, and where the yield became known is
+/// still found trial by trial: the count every interval from it on clears
+/// the target.
+#[test]
+fn a_long_trend_is_drawn_at_spread_counts_and_known_trial_by_trial() {
+    let trials = (0..600)
+        .map(|trial| {
+            let gain = if trial < 3 { 39.5 } else { 41.0 };
+            vec![("gain", "dB", Some(gain))]
+        })
+        .collect();
+    let harness = seeded(
+        vec![(None, trials)],
+        vec![limit("gain", Some(40.0), None, "dB")],
+    );
+    let sheet = sheet(&harness);
+    let shown =
+        population(sheet.rows[0].statistics.as_ref().expect("trials"), None).expect("every trial");
+    let trend = explore::yield_trend(&shown, 95.0);
+    assert_eq!(trend.len(), 256);
+    assert_eq!((trend[0].trials, trend[255].trials), (1, 600));
+    let known = explore::yield_known_since(&shown, &trend, 95.0, 95.0);
+    let mut since = None;
+    for total in 1..=600_u64 {
+        let passing = total.saturating_sub(3);
+        let (low, _) =
+            rspice_simulation::monte_carlo::auto_stop::clopper_pearson(passing, total, 95.0)
+                .expect("an interval");
+        since = match (low > 95.0 / 100.0, since) {
+            (true, None) => Some(total as usize),
+            (true, held) => held,
+            (false, _) => None,
+        };
+    }
+    let since = since.expect("known within 600 trials");
+    assert!(
+        !trend.iter().any(|point| point.trials == since),
+        "the count falls between two drawn counts"
+    );
+    assert_eq!(known, Some((explore::Known::Above, since)));
+}
+
+/// The fit's slope is spelled per the prefix of X's unit that puts its
+/// figure from 1 to 1000; a unit that takes no prefix keeps its own.
+#[test]
+fn a_fit_slope_is_spelled_per_a_prefixed_unit() {
+    assert_eq!(
+        plots::slope_words(-3.195e-5, "dB", "Hz"),
+        "\u{2212}31.95 dB/MHz"
+    );
+    assert_eq!(plots::slope_words(2.5e3, "mV", "A"), "2.500 mV/mA");
+    assert_eq!(plots::slope_words(0.25, "dB", "dB"), "0.2500 dB/dB");
 }

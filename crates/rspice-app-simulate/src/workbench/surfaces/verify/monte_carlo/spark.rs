@@ -126,6 +126,8 @@ pub(in super::super) struct Inks {
     pub(in super::super) fit: Color32,
     pub(in super::super) axis: Color32,
     pub(in super::super) faint: Color32,
+    /// The chosen trial's tick: the selection's amber.
+    pub(in super::super) mark: Color32,
 }
 
 impl Inks {
@@ -139,6 +141,7 @@ impl Inks {
             fit: c.text_dim,
             axis: c.border_strong,
             faint: c.text_faint,
+            mark: c.accent,
         }
     }
 }
@@ -146,12 +149,13 @@ impl Inks {
 /// Paint `model` small across `room`: the failing side of each limit
 /// washed, the bars from the foot, the failing part of each in the failing
 /// wash, the normal fit over them, the limits and the foot rule; `log` in
-/// the corner when the axis is the logarithm's.
+/// the corner when the axis is the logarithm's; and the chosen trial's
+/// value `mark` as a thin tick in the selection's amber.
 pub(in super::super) fn paint_spark(
     painter: &Painter,
     room: Rect,
     model: &Distribution,
-    inks: Inks,
+    (inks, mark): (Inks, Option<f64>),
 ) {
     let bins = &model.fine;
     let (low, high) = bins.axis;
@@ -220,6 +224,10 @@ pub(in super::super) fn paint_spark(
         room.bottom() - 0.5,
         Stroke::new(1.0, inks.axis),
     );
+    if let Some(at) = mark.and_then(|value| model.at(value)) {
+        let at = x(at.clamp(low, high)).round() + 0.5;
+        painter.vline(at, room.y_range(), Stroke::new(1.0, inks.mark));
+    }
     if model.log {
         painter.text(
             pos2(room.left() + 2.0, room.top()),
