@@ -857,6 +857,13 @@ impl RSpiceApp {
 /// machine down with it: the work it could lose is kept before it
 /// dispatches.
 fn run_plan_anyway(app: &mut RSpiceApp) {
+    let disk = match (
+        &app.state.runs.preflight.held_for_memory,
+        &app.state.runs.preflight.held_for_disk,
+    ) {
+        (None, Some(warning)) => Some(warning.drive.clone()),
+        _ => None,
+    };
     if !rspice_app_runs::workbench::preflight::run_held_run_anyway(&mut app.state) {
         return;
     }
@@ -867,10 +874,15 @@ fn run_plan_anyway(app: &mut RSpiceApp) {
         .active_plan_name()
         .as_str()
         .to_owned();
-    let said = app.state.workbench.messages().format(
-        rspice_app_workbench::workbench::localization::MessageId::NetlistMemoryRunningAnyway,
-        &[("name", &plan)],
-    );
+    let said = match disk {
+        Some(drive) => format!(
+            "Running {plan} though it may write more than {drive} has above its reserve."
+        ),
+        None => app.state.workbench.messages().format(
+            rspice_app_workbench::workbench::localization::MessageId::NetlistMemoryRunningAnyway,
+            &[("name", &plan)],
+        ),
+    };
     app.state.model.record(
         rspice_app_state::diagnostics::LogSeverity::Info,
         rspice_app_state::diagnostics::LogSource::Run,

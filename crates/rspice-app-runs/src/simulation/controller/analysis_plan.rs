@@ -59,6 +59,29 @@ impl SimulationController {
             .collect()
     }
 
+    /// The most the open test's run writes: every value it keeps at full
+    /// width, over every point it keeps, the Save panel's "up to" figure.
+    /// Run weighs it against the room on the results drive before the run
+    /// starts. `None` when the test or the design does not resolve.
+    #[must_use]
+    pub fn run_size_bound(model: &Model) -> Option<u64> {
+        use rspice_simulation::output_contract::save_census::{SaveCensus, kept_bytes};
+        let plan_id = model.sim_setup.stable_analysis_plan().ok()?.id();
+        let payload = model.workspace.content.plan_data(plan_id)?;
+        let occurrences = model.simulation_occurrence_nets().ok()?;
+        let (points, _) = Self::points_kept(model)?;
+        let policy = &model.sim_setup.save_policy;
+        let outputs = payload
+            .saved_outputs
+            .iter()
+            .filter(|output| output.save)
+            .count() as u64;
+        let signals = SaveCensus::new(&occurrences)
+            .kept_signals(policy, &payload.save_blocks, &occurrences)
+            .saturating_add(outputs);
+        Some(kept_bytes(signals, policy.precision.value_bytes(), points))
+    }
+
     /// What each analysis the plan runs keeps, for the Save panel's size:
     /// its own points (a transient's at the plan's fixed interval, when it
     /// keeps points at one) times the Run Set points it runs at, in the
@@ -66,6 +89,13 @@ impl SimulationController {
     /// over. `None` when the plan does not prepare.
     pub fn save_points(
         &self,
+        model: &Model,
+    ) -> Option<(Vec<u64>, rspice_simulation::capture_ledger::CaptureWorkload)> {
+        Self::points_kept(model)
+    }
+
+    /// [`Self::save_points`], which reads only the model.
+    fn points_kept(
         model: &Model,
     ) -> Option<(Vec<u64>, rspice_simulation::capture_ledger::CaptureWorkload)> {
         let plan = Self::build_analysis_plan(&model.sim_setup).ok()?;

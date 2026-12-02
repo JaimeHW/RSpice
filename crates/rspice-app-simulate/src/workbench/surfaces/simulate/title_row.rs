@@ -25,6 +25,36 @@ pub(super) fn memory_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         Some(crate::ui::widgets::HeldRunAnswer::Stop) => cx.execute(ids::STOP_SIMULATION),
         None => {}
     }
+    disk_band(ui, cx);
+}
+
+/// The band of the plan's run held because it may write more than its
+/// results drive has above the reserve, and what the reader answers there.
+/// Nothing while no run is held for it.
+fn disk_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let Some(warning) = cx.runs.preflight.held_for_disk.clone() else {
+        return;
+    };
+    let answer = crate::ui::widgets::held_run_band(
+        ui,
+        &crate::ui::widgets::HeldRunBand {
+            numbers: &warning.numbers(),
+            message: &warning.message(),
+            caution: None,
+            run_anyway: "Run anyway",
+            run_anyway_hint: "Start the run: it pauses if the drive comes down to the reserve",
+            stop: "Stop",
+            stop_hint: "Drop the run before it starts",
+        },
+    );
+    match answer {
+        Some(crate::ui::widgets::HeldRunAnswer::RunAnyway) => cx
+            .wb
+            .outbox
+            .push(crate::workbench::framework::requests::RunPlanAnyway),
+        Some(crate::ui::widgets::HeldRunAnswer::Stop) => cx.execute(ids::STOP_SIMULATION),
+        None => {}
+    }
 }
 
 /// What a page's own action does.

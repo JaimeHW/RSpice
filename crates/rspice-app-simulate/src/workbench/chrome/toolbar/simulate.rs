@@ -41,6 +41,9 @@ pub(in crate::workbench) struct RunControls<'a> {
     /// The plan's run waits for Run anyway or Stop: it needs more memory
     /// than is free.
     pub(in crate::workbench) held_for_memory: bool,
+    /// The plan's run waits for Run anyway or Stop: it may write more than
+    /// its results drive has above the reserve.
+    pub(in crate::workbench) held_for_disk: bool,
     /// Run, or Run deck where Run runs a deck.
     pub(in crate::workbench) primary: RunEntry,
     /// Run enabled tests, its count of ticked tests in its label.
@@ -107,7 +110,10 @@ pub(in crate::workbench) fn run_controls(
     // being prepared, and a plan's run waiting for memory are stopped the way
     // a run is: Stop stands beside Run until they finish.
     let checking = controls.checking;
-    let preparing = checking || controls.preparing_deck || controls.held_for_memory;
+    let preparing = checking
+        || controls.preparing_deck
+        || controls.held_for_memory
+        || controls.held_for_disk;
     let execution_active = model.simulation.execution.has_active_execution() || preparing;
     let cancellation_pending = model.simulation.cancellation_is_pending();
     let mut pressed = None;
@@ -311,6 +317,8 @@ pub(in crate::workbench) fn run_controls(
             "Stop preparing the deck's run"
         } else if controls.held_for_memory {
             "Stop the run waiting for memory"
+        } else if controls.held_for_disk {
+            "Stop the run waiting for disk space"
         } else if cancellation_pending {
             "Simulation cancellation in progress"
         } else {

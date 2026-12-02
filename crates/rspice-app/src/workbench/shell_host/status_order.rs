@@ -422,6 +422,11 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
             "{} Run anyway above the plan runs it; Stop drops it.",
             warning.message()
         ))
+    } else if let Some(warning) = &app.state.runs.preflight.held_for_disk {
+        Cow::Owned(format!(
+            "{} Run anyway above the plan runs it; Stop drops it.",
+            warning.numbers()
+        ))
     } else if let Some(deck) = &app.state.runs.preparing_deck {
         Cow::Owned(match deck.action {
             DeckAction::Run => format!("Preparing the run of {}. Stop drops it.", deck.name),
@@ -610,9 +615,18 @@ fn deck_preparing_words(app: &RSpiceApp) -> Option<String> {
 
 /// What a run waiting for more memory than is free needs, against what is
 /// free: "Needs about 3.5 GB of memory · 3.1 GB free". The deck's run,
-/// prepared, or the plan's, authorized.
+/// prepared, or the plan's, authorized. A plan's run waiting for more disk
+/// than its drive has above the reserve says what it may write, against
+/// what the drive has.
 fn memory_words(app: &RSpiceApp) -> Option<String> {
-    Some(held_warning(app)?.status())
+    held_warning(app).map(|warning| warning.status()).or_else(|| {
+        app.state
+            .runs
+            .preflight
+            .held_for_disk
+            .as_ref()
+            .map(rspice_simulation::execution::run_disk::DiskWarning::status)
+    })
 }
 
 /// What the run waiting for Run anyway needs: the deck's, or the plan's.
@@ -628,7 +642,8 @@ fn held_warning(
 /// Whether a run waits for the reader to run it anyway or stop it, and no
 /// check speaks over it.
 fn held_for_memory(app: &RSpiceApp) -> bool {
-    held_warning(app).is_some() && preflight_checking(app).is_none()
+    (held_warning(app).is_some() || app.state.runs.preflight.held_for_disk.is_some())
+        && preflight_checking(app).is_none()
 }
 
 /// What waits for a Verilog-A compile before it is prepared: a manual deck's

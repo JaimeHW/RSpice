@@ -143,6 +143,14 @@ impl DiskWarning {
         })
     }
 
+    /// Whether the run waits for Run anyway under `cap`, the most it may
+    /// keep: not when a cap within the drive's room above the reserve stops
+    /// it first.
+    #[must_use]
+    pub fn waits_under(&self, cap: Option<u64>) -> bool {
+        cap.is_none_or(|cap| cap > self.free_bytes.saturating_sub(self.reserve_bytes))
+    }
+
     /// What the run may write against what the drive has: the band's words.
     #[must_use]
     pub fn numbers(&self) -> String {
@@ -231,6 +239,14 @@ mod tests {
             DiskWarning::of(8 * GIB + 1, drive(10 * GIB), 2 * GIB).expect("past the room");
         assert_eq!(warning.free_bytes, 10 * GIB);
         assert_eq!(DiskWarning::of(u64::MAX, None, 2 * GIB), None, "no drive, no warning");
+    }
+
+    #[test]
+    fn a_run_waits_unless_a_cap_within_the_room_stops_it_first() {
+        let warning = DiskWarning::of(20 * GIB, drive(10 * GIB), 2 * GIB).expect("past the room");
+        assert!(warning.waits_under(None), "no cap: the run waits");
+        assert!(warning.waits_under(Some(8 * GIB + 1)), "a cap past the room");
+        assert!(!warning.waits_under(Some(8 * GIB)), "a cap within the room stops it first");
     }
 
     #[test]

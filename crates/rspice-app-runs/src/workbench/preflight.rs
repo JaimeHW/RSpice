@@ -135,6 +135,7 @@ pub fn run_design_check(
 pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, queue: bool) {
     // A pass replaces the run a hold kept, and a Run press asks again.
     state.runs_mut().preflight.held_for_memory = None;
+    state.runs_mut().preflight.held_for_disk = None;
     if queue {
         // A run already authorized and waiting for the next frame starts (or
         // queues) now, so this press prepares a run of its own behind it.
@@ -637,7 +638,8 @@ fn conclude(
 
 /// Queue a retained authorized report only while every revision it names is
 /// still current. A run that needs more memory than the machine has free is
-/// held instead, for the reader to run anyway or stop.
+/// held instead, for the reader to run anyway or stop, and so is one that
+/// may write more than its results drive has above the reserve.
 pub fn queue_retained_run(state: &mut impl RunHost) -> bool {
     if !retained_run_is_runnable(&*state) {
         return false;
@@ -650,23 +652,73 @@ pub fn queue_retained_run(state: &mut impl RunHost) -> bool {
         .and_then(|report| report.prepared.as_ref()?.memory_warning);
     match needs {
         Some(warning) => hold_for_memory(state, warning),
-        None => state.queue_run_set(),
+        None => queue_unless_short_of_disk(state),
     }
     true
 }
 
-/// Run anyway: queue the run held for memory, the run the retained report
-/// authorizes, as Run queues it. Whether one was held and is still
-/// authorized; the caller keeps the project's unsaved work as an autosave
-/// before the run dispatches.
+/// Run anyway: queue the run held for memory or for disk space, the run the
+/// retained report authorizes, as Run queues it. A run let past the memory
+/// warning is weighed against the disk next, and may be held again for it.
+/// Whether one was held and is still authorized; the caller keeps the
+/// project's unsaved work as an autosave before the run dispatches.
 pub fn run_held_run_anyway(state: &mut impl RunHost) -> bool {
-    if state.runs_mut().preflight.held_for_memory.take().is_none()
-        || !retained_run_is_runnable(&*state)
-    {
+    let preflight = &mut state.runs_mut().preflight;
+    let for_memory = preflight.held_for_memory.take().is_some();
+    let for_disk = preflight.held_for_disk.take().is_some();
+    if !(for_memory || for_disk) || !retained_run_is_runnable(&*state) {
         return false;
     }
-    state.queue_run_set();
+    if for_memory {
+        queue_unless_short_of_disk(state);
+    } else {
+        state.queue_run_set();
+    }
     true
+}
+
+/// Queue the retained run, unless the most it may write is more than its
+/// results drive has above the reserve: then hold it for Run anyway or Stop.
+/// Never refused for it: a run that reaches the reserve pauses.
+fn queue_unless_short_of_disk(state: &mut impl RunHost) {
+    let model = state.model();
+    let warning = SimulationController::run_size_bound(model).and_then(|bytes| {
+        rspice_simulation::execution::run_disk::DiskWarning::of(
+            bytes,
+            rspice_simulation::execution::run_disk::results_drive(),
+            model.preferences.disk_reserve_bytes(),
+        )
+    });
+    let cap = state
+        .model()
+        .run_retention()
+        .cap(cfg!(target_arch = "wasm32"));
+    match warning {
+        Some(warning) if warning.waits_under(cap) => hold_for_disk(state, warning),
+        _ => state.queue_run_set(),
+    }
+}
+
+/// Hold the run the retained report authorizes, which may write more than
+/// its results drive has above the reserve (`warning`): nothing of it
+/// dispatches until the reader runs it anyway or stops it.
+fn hold_for_disk(
+    state: &mut impl RunHost,
+    warning: rspice_simulation::execution::run_disk::DiskWarning,
+) {
+    let plan = state
+        .model()
+        .sim_setup
+        .active_plan_name()
+        .as_str()
+        .to_owned();
+    state.model_mut().record(
+        LogSeverity::Warning,
+        LogSource::Run,
+        format!("{plan}: {}", warning.message()),
+    );
+    state.runs_mut().preflight.held_for_disk = Some(warning);
+    state.show_held_run();
 }
 
 /// Hold the run the retained report authorizes, which needs more memory

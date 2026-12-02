@@ -24,6 +24,7 @@ mod block_cross_probe;
 mod connect_rules;
 mod directive_note;
 mod engine;
+mod disk;
 mod memory;
 mod model_files;
 mod name_fields;

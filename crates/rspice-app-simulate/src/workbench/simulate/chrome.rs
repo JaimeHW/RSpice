@@ -134,10 +134,12 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
     let checking = cx.runs.preflight.checking.is_some();
     let preparing_deck = cx.runs.preparing_deck.is_some();
     let held_for_memory = cx.runs.preflight.held_for_memory.is_some();
+    let held_for_disk = cx.runs.preflight.held_for_disk.is_some();
     let execution_active = cx.model.simulation.execution.has_active_execution()
         || checking
         || preparing_deck
-        || held_for_memory;
+        || held_for_memory
+        || held_for_disk;
     let primary = SimulateCommand::Run.key();
     let entry = |key: CommandKey| {
         let availability = cx.foreign_availability(key);
@@ -186,6 +188,7 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
         checking,
         preparing_deck,
         held_for_memory,
+        held_for_disk,
         primary,
         enabled_tests,
         stop: entry(SimulateCommand::Stop.key()),

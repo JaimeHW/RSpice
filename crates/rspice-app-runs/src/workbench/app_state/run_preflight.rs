@@ -194,6 +194,11 @@ pub struct PreflightDialogState {
     /// what is free. Nothing of it dispatches until the reader runs it
     /// anyway; Stop drops it, and so does anything that drops the report.
     pub held_for_memory: Option<rspice_simulation::execution::run_memory::MemoryWarning>,
+    /// The run [`Self::report`] authorizes, which Run asked for and which
+    /// may write more than its results drive has above the reserve: what it
+    /// may write, against what the drive has. It waits, as a run held for
+    /// memory does, for Run anyway or Stop.
+    pub held_for_disk: Option<rspice_simulation::execution::run_disk::DiskWarning>,
 }
 
 /// The converters a set of the checked run's decks insert.
@@ -248,6 +253,14 @@ impl PreflightDialogState {
         self.report = None;
         self.converters.clear();
         self.held_for_memory = None;
+        self.held_for_disk = None;
+    }
+
+    /// Whether the run Run asked for waits for Run anyway or Stop: held for
+    /// memory, or for disk space.
+    #[must_use]
+    pub const fn holds_run(&self) -> bool {
+        self.held_for_memory.is_some() || self.held_for_disk.is_some()
     }
 
     /// Ask the frame loop to run the governed preflight-and-queue pass.

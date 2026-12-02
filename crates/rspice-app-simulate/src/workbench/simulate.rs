@@ -81,6 +81,10 @@ impl SimulateFeature {
 const HELD_FOR_MEMORY: &str =
     "Run is waiting for your answer to the memory warning: choose Run anyway or Stop";
 
+/// Why Run waits while the run it started is held on the disk question.
+const HELD_FOR_DISK: &str =
+    "Run is waiting for your answer to the disk space warning: choose Run anyway or Stop";
+
 impl CommandSet for SimulateCommand {
     type Feature = SimulateFeature;
     const REGISTERED: &'static [Self] = &Self::ALL;
@@ -120,6 +124,8 @@ impl CommandSet for SimulateCommand {
             Self::RunEnabledTests => {
                 if reads.runs.preflight.held_for_memory.is_some() {
                     (false, HELD_FOR_MEMORY)
+                } else if reads.runs.preflight.held_for_disk.is_some() {
+                    (false, HELD_FOR_DISK)
                 } else if simulation.execution.trigger_simulation
                     || reads.runs.preparing_deck.is_some()
                     || reads.runs.waiting.enabled_tests.is_some()
@@ -136,6 +142,7 @@ impl CommandSet for SimulateCommand {
             // not yet prepared holds the next one back, and a run held on the
             // memory question waits for its answer.
             Self::Run if reads.runs.preflight.held_for_memory.is_some() => (false, HELD_FOR_MEMORY),
+            Self::Run if reads.runs.preflight.held_for_disk.is_some() => (false, HELD_FOR_DISK),
             Self::Run => (
                 !simulation.execution.trigger_simulation && reads.runs.preparing_deck.is_none(),
                 "the last Run is still starting",
@@ -143,7 +150,7 @@ impl CommandSet for SimulateCommand {
             Self::Stop => (
                 reads.runs.preflight.checking.is_some()
                     || reads.runs.preparing_deck.is_some()
-                    || reads.runs.preflight.held_for_memory.is_some()
+                    || reads.runs.preflight.holds_run()
                     || !reads.runs.waiting.is_empty()
                     || simulation.can_request_abort_active_run(),
                 if simulation.cancellation_is_pending() {
@@ -201,8 +208,11 @@ impl CommandSet for SimulateCommand {
                     cx.model
                         .record(LogSeverity::Info, LogSource::Run, message.clone());
                     cx.wb.prompt(message);
-                } else if cx.runs.preflight.held_for_memory.take().is_some() {
-                    // Nothing of the plan's run held for memory has started.
+                } else if cx.runs.preflight.held_for_memory.take().is_some()
+                    | cx.runs.preflight.held_for_disk.take().is_some()
+                {
+                    // Nothing of the plan's run held for memory or for disk
+                    // space has started.
                     let plan = cx.model.sim_setup.active_plan_name().as_str();
                     let message = format!("Stopped {plan} before it ran.");
                     cx.model
