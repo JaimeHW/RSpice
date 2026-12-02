@@ -47,10 +47,11 @@ never a silent approximation.
 ## Quick start
 
 The toolchain is pinned to Rust 1.94 by [rust-toolchain.toml](rust-toolchain.toml);
-rustup picks it up automatically.
+rustup picks it up automatically. The validation corpora make the full
+history large, so clone it shallow unless you need it.
 
 ```bash
-git clone https://github.com/JaimeHW/RSpice.git
+git clone --depth 1 https://github.com/JaimeHW/RSpice.git
 cd RSpice
 cargo build --release -p rspice-cli
 ```
