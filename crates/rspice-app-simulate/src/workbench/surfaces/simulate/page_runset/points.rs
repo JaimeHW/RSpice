@@ -5,13 +5,11 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use egui::{Layout, RichText, Ui};
+use egui::Ui;
 use rspice_simulation_contract::run_set::{self, RunSetAction};
 
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{RowKey, TableState};
-use crate::ui::widgets::{PageBar, PageBarFilter, Problem, problem_line};
+use crate::ui::widgets::{PageBar, PageBarFilter, Problem};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
@@ -86,8 +84,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSet
     menu(ui, cx, frame, &shown);
 }
 
-/// The band over the table: "Points", how many of them run, a refusal that
-/// is about no one row, and the filter at the right.
+/// The band over the table: "Points", how many of them run and the filter
+/// beside them, and a refusal that is about no one row at the right.
 fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
     let refusal = frame
         .validation
@@ -99,32 +97,16 @@ fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
         .points()
         .map(|table| format!("{} of {} on", frame.points_on(), table.rows.len()));
     let mut query = cx.state.run_set.points.filter.clone();
-    let typed = PageBar::new().show(ui, |ui| {
-        let t = Tokens::get(ui.ctx());
-        ui.label(
-            RichText::new("Points")
-                .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
-                .color(t.color.text),
-        );
-        if let Some(count) = &count {
-            ui.label(
-                RichText::new(count)
-                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.text_dim),
-            );
-        }
-        if let Some(refusal) = &refusal {
-            problem_line(ui, Problem::Failure, refusal);
-        }
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            PageBarFilter::new(TABLE_ID, "Filter points")
-                .hint("Filter points\u{2026}")
-                .show(ui, &mut query)
-                .changed()
-        })
-        .inner
-    });
-    if typed {
+    let mut bar = PageBar::new().title("Points");
+    if let Some(count) = count {
+        bar = bar.count(count);
+    }
+    if let Some(refusal) = refusal {
+        bar = bar.report(refusal, Some(Problem::Failure));
+    }
+    let filter = PageBarFilter::new(TABLE_ID, "Filter points").hint("Filter points\u{2026}");
+    bar.filter(filter, &mut query).show(ui, |_| {});
+    if query != cx.state.run_set.points.filter {
         cx.state.run_set.points.filter = query;
     }
 }
