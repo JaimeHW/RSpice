@@ -177,3 +177,23 @@ fn rendered_top_cell() -> String {
         .simulation_root_reference()
         .cell
 }
+
+/// A source no Stimulus Library definition overrides says where its card
+/// comes from, in words, and nothing in front of them.
+#[test]
+fn a_source_no_definition_overrides_reads_from_schematic() {
+    let rendered = render_with(
+        SimulationPage::Excitations,
+        1200.0,
+        hierarchical_excitations,
+    );
+
+    assert!(
+        rendered.lines().any(|line| line.trim() == "From schematic"),
+        "the supply's Definition cell:\n{rendered}"
+    );
+    assert!(
+        !rendered.contains("\u{2014} \u{b7} from schematic"),
+        "no dash stands in front of the words:\n{rendered}"
+    );
+}

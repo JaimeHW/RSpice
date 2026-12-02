@@ -1086,7 +1086,7 @@ mod tests {
         let sources = placed_sources(&schematic, &StimulusLibrary::default(), None);
         let source = sources.first().expect("the fixture places one source");
         assert_eq!(source.provenance, ProvenanceState::FromSchematic);
-        assert_eq!(source.definition_cell, "— · from schematic");
+        assert_eq!(source.definition_cell, "From schematic");
         assert_eq!(
             source_verbs(source),
             vec![SourceVerb::Show, SourceVerb::Properties]

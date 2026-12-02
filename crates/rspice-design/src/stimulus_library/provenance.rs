@@ -119,13 +119,14 @@ impl ProvenanceState {
     /// The Studio Excitations "Definition" cell, which names the definition as
     /// well as the state because the column has no other place to put it.
     ///
-    /// An instance that adopted nothing has no name to show, so the cell opens
-    /// with an em dash rather than leaving the column ragged.
+    /// An instance that adopted nothing has no name to show, so the cell says
+    /// where its card comes from and nothing more: a dash in front of it read
+    /// as a broken cell.
     #[must_use]
     pub fn studio_cell(&self, definition: Option<&str>) -> String {
         let definition = definition.unwrap_or("—");
         match self {
-            Self::FromSchematic => "— · from schematic".to_owned(),
+            Self::FromSchematic => "From schematic".to_owned(),
             Self::Adopted { revision } => format!("{definition} · r{revision}"),
             Self::Behind { adopted, library } => {
                 format!("{definition} · r{adopted} · library r{library}")
@@ -454,10 +455,7 @@ mod tests {
 
         assert_eq!(state, ProvenanceState::FromSchematic);
         assert_eq!(state.label(), "from schematic");
-        assert_eq!(
-            library.studio_definition_cell(&component),
-            "— · from schematic"
-        );
+        assert_eq!(library.studio_definition_cell(&component), "From schematic");
         assert!(!state.offers_readoption());
     }
 
