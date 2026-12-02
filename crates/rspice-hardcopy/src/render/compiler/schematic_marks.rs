@@ -190,7 +190,11 @@ impl SemanticSceneCompiler<'_> {
                 stroke,
                 fill: None,
             });
-            for [start, end] in label_layout::connector_tab_marks(tab, direction) {
+            for [start, end] in label_layout::connector_tab_marks(
+                tab,
+                direction,
+                label_layout::connector_tab_leads(label),
+            ) {
                 self.primitives.push(ScenePrimitive::Line {
                     from: self.layout_point(start)?,
                     to: self.layout_point(end)?,

@@ -5,8 +5,9 @@
 //! paint and hit geometry so selection never depends on an approximate
 //! character-count box.
 //!
-//! An off-sheet connector is the same object with a direction tab drawn after
-//! its name. The tab reads the way the schematic's port glyph does: the arrow
+//! An off-sheet connector is the same object with a direction tab drawn at
+//! the far end of its name from its point. The tab reads the way the
+//! schematic's port glyph does: the arrow
 //! points at the label when signal arrives on this sheet and away from it when
 //! signal leaves for another. Because the tab is part of the one decoration
 //! rect, selection, hover and marquee bounds follow it with no second path.
@@ -175,10 +176,13 @@ fn screen_layout(
         } else {
             (CONNECTOR_TAB_WIDTH_WORLD * zoom).max(1.0)
         };
-        let rect = Rect::from_min_size(
-            text_rect.right_top() + vec2(CONNECTOR_TAB_GAP_WORLD * zoom, 0.0),
-            egui::Vec2::new(width, text_rect.height()),
-        );
+        let gap = CONNECTOR_TAB_GAP_WORLD * zoom;
+        let min = if label_layout::connector_tab_leads(label) {
+            text_rect.left_top() - vec2(gap + width, 0.0)
+        } else {
+            text_rect.right_top() + vec2(gap, 0.0)
+        };
+        let rect = Rect::from_min_size(min, egui::Vec2::new(width, text_rect.height()));
         (rect, direction)
     });
     let painted = match (&text, connector_tab) {
@@ -217,8 +221,8 @@ fn screen_layout(
 fn paint_connector_tab(
     painter: &Painter,
     zoom: f32,
-    rect: Rect,
-    direction: CrossSheetPortDirection,
+    (rect, direction): (Rect, CrossSheetPortDirection),
+    leads: bool,
     color: Color32,
 ) {
     let stroke = Stroke::new(
@@ -231,18 +235,20 @@ fn paint_connector_tab(
         color,
     );
     painter.rect_stroke(rect, 2.0, stroke, egui::StrokeKind::Inside);
-    for segment in connector_tab_marks(rect, direction) {
+    for segment in connector_tab_marks(rect, direction, leads) {
         painter.line_segment(segment, stroke);
     }
 }
 
-/// Letter where an off-sheet connector's partners stand after its tab, in
+/// Letter where an off-sheet connector's partners stand beyond its tab, in
 /// the dimmer ink of derived text and at the name's size, as KiCad letters
-/// intersheet references beside a global label.
+/// intersheet references beside a global label: after the tab, or before
+/// one that `leads` its name.
 fn paint_partner_reference(
     painter: &Painter,
     viewport: &Viewport,
     tab: Rect,
+    leads: bool,
     partners: &str,
     font_size: f32,
     palette: &Palette,
@@ -255,7 +261,12 @@ fn paint_partner_reference(
             palette.canvas_text_dim,
         )
     });
-    let at = tab.right_top() + vec2(CONNECTOR_TAB_GAP_WORLD * viewport.zoom, 0.0);
+    let gap = CONNECTOR_TAB_GAP_WORLD * viewport.zoom;
+    let at = if leads {
+        tab.left_top() - vec2(gap + galley.size().x, 0.0)
+    } else {
+        tab.right_top() + vec2(gap, 0.0)
+    };
     let at = at + vec2(0.0, (tab.height() - galley.size().y) * 0.5);
     painter.galley(at, galley, palette.canvas_text_dim);
 }
@@ -265,12 +276,13 @@ fn paint_partner_reference(
 pub(crate) fn connector_tab_marks(
     rect: Rect,
     direction: CrossSheetPortDirection,
+    leads: bool,
 ) -> Vec<[Pos2; 2]> {
     let rect = LayoutRect {
         min: LayoutPoint::new(rect.min.x, rect.min.y),
         max: LayoutPoint::new(rect.max.x, rect.max.y),
     };
-    label_layout::connector_tab_marks(rect, direction)
+    label_layout::connector_tab_marks(rect, direction, leads)
         .into_iter()
         .map(|[start, end]| [layout_pos(start), layout_pos(end)])
         .collect()
@@ -428,8 +440,9 @@ pub fn draw_net_label_attached(
             } else {
                 painter.galley(layout.text_rect.min, galley, text_color);
             }
-            if let Some((tab, direction)) = layout.connector_tab {
-                paint_connector_tab(painter, viewport.zoom, tab, direction, text_color);
+            if let Some(connector_tab) = layout.connector_tab {
+                let leads = label_layout::connector_tab_leads(label);
+                paint_connector_tab(painter, viewport.zoom, connector_tab, leads, text_color);
                 if let Some(partners) = partners.filter(|_| !preview)
                     && let TextLod::Draw(font_size) = lod::text_lod(
                         label_layout::net_label_font_world(label),
@@ -438,7 +451,15 @@ pub fn draw_net_label_attached(
                         TextClass::Electrical,
                     )
                 {
-                    paint_partner_reference(painter, viewport, tab, partners, font_size, palette);
+                    paint_partner_reference(
+                        painter,
+                        viewport,
+                        connector_tab.0,
+                        leads,
+                        partners,
+                        font_size,
+                        palette,
+                    );
                 }
             }
         }
@@ -491,10 +512,19 @@ pub fn world_bounds(label: &NetLabel) -> (Point, Point) {
     } else {
         0.0
     };
+    // A tab that leads its name stands before it, any other after it.
+    let (before, after) = if label_layout::connector_tab_leads(label) {
+        (tab_width, 0.0)
+    } else {
+        (0.0, tab_width)
+    };
     let text = Rect::from_min_max(
-        Pos2::new(corner.x, corner.y - LABEL_LINE_HEIGHT_WORLD * font_ratio),
         Pos2::new(
-            corner.x + glyphs * LABEL_GLYPH_WIDTH_WORLD * font_ratio + tab_width,
+            corner.x - before,
+            corner.y - LABEL_LINE_HEIGHT_WORLD * font_ratio,
+        ),
+        Pos2::new(
+            corner.x + glyphs * LABEL_GLYPH_WIDTH_WORLD * font_ratio + after,
             corner.y,
         ),
     );

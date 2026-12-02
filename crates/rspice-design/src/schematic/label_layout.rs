@@ -454,6 +454,51 @@ mod tests {
         (pin, Point::new(pin.x + along.x, pin.y + along.y))
     }
 
+    /// A connector whose name reads left of its point stands its tab at the
+    /// far end of the name, clear of the point and the pin or wire there,
+    /// and turns its arrow so an arriving signal still points at the name.
+    #[test]
+    fn a_connector_read_left_stands_its_tab_before_its_name() {
+        let point = 100.0;
+        let mut connector = NetLabel::off_sheet(
+            1,
+            Point::new(100, 100),
+            "BIAS",
+            CrossSheetPortDirection::Input,
+        );
+        connector.side = NetLabelSide::Left;
+        let layout = net_label_layout(&connector);
+        let (tab, direction) = layout.tab.expect("a connector has a tab");
+        let name_end = layout.corner.x + 4.0 * NET_LABEL_GLYPH_WIDTH_WORLD;
+        assert!(
+            tab.max.x < layout.corner.x,
+            "the tab {tab:?} leads the name"
+        );
+        assert!(name_end < point, "the name ends short of its point");
+
+        // The two strokes of the arrowhead meet at its tip.
+        let tip = |leads: bool| {
+            let marks = connector_tab_marks(tab, direction, leads);
+            marks[1][0]
+        };
+        assert!(
+            tip(false).x < tab.center().x,
+            "after its name, it points back"
+        );
+        assert!(
+            tip(true).x > tab.center().x,
+            "before its name, it points on"
+        );
+
+        connector.side = NetLabelSide::Right;
+        let layout = net_label_layout(&connector);
+        let (tab, _) = layout.tab.expect("a connector has a tab");
+        assert!(
+            tab.min.x > layout.corner.x,
+            "read right, the tab follows the name"
+        );
+    }
+
     #[test]
     fn an_amplifiers_name_and_value_stand_clear_of_its_supply_leads() {
         for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
@@ -829,8 +874,17 @@ pub struct NetLabelLayout<'a> {
     pub diamond_half: f32,
     /// Half the side of the open-pin square, 0 when it draws none.
     pub open_pin_half: f32,
-    /// An off-sheet connector's tab after a name of the estimated width.
+    /// An off-sheet connector's tab beside a name of the estimated width:
+    /// after it, or before it when [`connector_tab_leads`] says so.
     pub tab: Option<(LayoutRect, CrossSheetPortDirection)>,
+}
+
+/// Whether an off-sheet connector's tab stands before its name rather than
+/// after it. A name read to the left of its point ends just short of the
+/// point, so its tab stands at the far end of it, clear of the point and of
+/// the pin or wire the label names; the tab's arrow turns with it.
+pub fn connector_tab_leads(label: &NetLabel) -> bool {
+    label.side == NetLabelSide::Left
 }
 
 pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
@@ -838,12 +892,14 @@ pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
     let corner = net_label_name_corner(label);
     let height = NET_LABEL_FONT_WORLD * LINE_BOX_EM;
     let tab = label.kind.off_sheet_direction().map(|direction| {
-        let min = LayoutPoint::new(
+        let left = if connector_tab_leads(label) {
+            corner.x - CONNECTOR_TAB_GAP_WORLD - CONNECTOR_TAB_WIDTH_WORLD
+        } else {
             corner.x
                 + name.chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD
-                + CONNECTOR_TAB_GAP_WORLD,
-            corner.y - height,
-        );
+                + CONNECTOR_TAB_GAP_WORLD
+        };
+        let min = LayoutPoint::new(left, corner.y - height);
         (
             LayoutRect {
                 min,
@@ -872,8 +928,25 @@ pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
 /// The marks inside a connector tab, in whatever space `rect` is in: the
 /// schematic port glyph's arrow with its head at the end the signal travels
 /// toward, both heads when the net is bidirectional, and a barred stem for
-/// a supply.
+/// a supply. The arrow of a tab that `leads` its name is turned end for
+/// end, so an arriving signal still points at the name.
 pub fn connector_tab_marks(
+    rect: LayoutRect,
+    direction: CrossSheetPortDirection,
+    leads: bool,
+) -> Vec<[LayoutPoint; 2]> {
+    let marks = tab_marks_after_name(rect, direction);
+    if !leads {
+        return marks;
+    }
+    let mirror = |point: LayoutPoint| LayoutPoint::new(rect.min.x + rect.max.x - point.x, point.y);
+    marks
+        .into_iter()
+        .map(|[start, end]| [mirror(start), mirror(end)])
+        .collect()
+}
+
+fn tab_marks_after_name(
     rect: LayoutRect,
     direction: CrossSheetPortDirection,
 ) -> Vec<[LayoutPoint; 2]> {

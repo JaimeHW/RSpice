@@ -218,20 +218,28 @@ pub fn net_label_text(label: &NetLabel) -> SchematicText {
 }
 
 /// Where an off-sheet connector's partners stand, `partners` such as
-/// `[p2 B3]`, lettered as the canvas letters it: a tab's gap after its tab,
-/// centred on it, at the connector's name size. `None` for a label with no
-/// tab.
+/// `[p2 B3]`, lettered as the canvas letters it: a tab's gap beyond its tab
+/// (after it, or before a tab that leads its name), centred on it, at the
+/// connector's name size. `None` for a label with no tab.
 pub fn partner_reference_text(label: &NetLabel, partners: &str) -> Option<SchematicText> {
     let layout = label_layout::net_label_layout(label);
     let (tab, _) = layout.tab?;
+    let (x, horizontal) = if label_layout::connector_tab_leads(label) {
+        (
+            tab.min.x - label_layout::CONNECTOR_TAB_GAP_WORLD,
+            TextEdge::End,
+        )
+    } else {
+        (
+            tab.max.x + label_layout::CONNECTOR_TAB_GAP_WORLD,
+            TextEdge::Start,
+        )
+    };
     Some(SchematicText {
         class: SchematicTextClass::PartnerReference,
         placed: PlacedText {
-            anchor: LayoutPoint::new(
-                tab.max.x + label_layout::CONNECTOR_TAB_GAP_WORLD,
-                (tab.min.y + tab.max.y) * 0.5,
-            ),
-            horizontal: TextEdge::Start,
+            anchor: LayoutPoint::new(x, (tab.min.y + tab.max.y) * 0.5),
+            horizontal,
             vertical: TextEdge::Center,
             upward: false,
         },
