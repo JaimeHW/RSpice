@@ -111,6 +111,18 @@ fn coverage(kind: AnalysisResultKind) -> FamilyCoverage {
                 scalar: None,
             })
         }
+        AnalysisResultKind::Qpsp => FamilyCoverage::Document(FamilyRun {
+            circuit: Some(
+                "* quasiperiodic S-parameter coverage\nP1 a 0 portnum=1 z0=50\nRA a 0 50\nV1 l1 0 SIN(0 1 1k)\nV2 l2 0 SIN(0 1 1.4142135623730951k)\nB1 0 b I=0.01*V(a)*V(l1)*V(l2)\nRB b 0 50\nP2 b 0 portnum=2 z0=50\n",
+            ),
+            library: None,
+            cards: ".QPSS 1k 1.4142135623730951k HARMS=1\n.QPSP LIN 2 10 100 LATTICES=((0,0),(1,1))\n",
+            flags: &[],
+            artifact: "qpsp-001",
+            analysis_tag: "qpsp-001",
+            series: Some(("S21[k=(1,1),m=(0,0)]", "dimensionless")),
+            scalar: None,
+        }),
         AnalysisResultKind::OperatingPoint => FamilyCoverage::Document(FamilyRun {
             circuit: None,
             library: None,

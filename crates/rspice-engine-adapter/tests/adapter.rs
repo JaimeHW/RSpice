@@ -364,6 +364,9 @@ fn family_expectation(kind: AnalysisResultKind) -> FamilyExpectation {
         AnalysisResultKind::Qpnoise => FamilyExpectation::Unsupported {
             request_kind: "qpnoise",
         },
+        AnalysisResultKind::Qpsp => FamilyExpectation::Unsupported {
+            request_kind: "qpsp",
+        },
 
         AnalysisResultKind::OperatingPoint => FamilyExpectation::Runs {
             request_kind: "operating_point",
