@@ -122,8 +122,8 @@ fn the_excitations_page_states_every_occurrence_the_run_drives_a_source_at() {
             .lines()
             .filter(|line| line.trim() == "Occurrence")
             .count(),
-        2,
-        "both ledger heads name the column that qualifies a reference:\n{rendered}"
+        1,
+        "the one head over both bands names the column that qualifies a reference:\n{rendered}"
     );
     for occurrence in ["/XA", "/XB"] {
         assert_eq!(
@@ -136,7 +136,7 @@ fn the_excitations_page_states_every_occurrence_the_run_drives_a_source_at() {
         );
     }
     assert!(
-        rendered.contains("Port number 1 is claimed by more than one placed port"),
+        rendered.contains("port number 1 shared"),
         "one port drawn once and reached twice claims one index of one matrix:\n{rendered}"
     );
 }

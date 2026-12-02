@@ -11,10 +11,10 @@
 //! [`crate::simulation::placed_sources::design_rf_ports`] and nothing else, so
 //! the two can never disagree about which analysis reads which excitation.
 //!
-//! The two lists share one table under two heads rather than sitting in two
-//! cards. A reader asking what drives this circuit is asking one question, and
-//! a port is an answer to it — but the third column means a different thing for
-//! each, so each block names its own columns.
+//! The two lists are one table, a band each. A reader asking what drives this
+//! circuit is asking one question, and a port is an answer to it: the
+//! Stimulus column states what each row applies, a waveform for a source and
+//! a termination for a port, and each band says what its rows amount to.
 //!
 //! Both are whole-design lists. A run flattens the hierarchy, so a source drawn
 //! inside a child master drives this circuit exactly as one drawn at the root
@@ -28,53 +28,61 @@ use crate::simulation::placed_sources::{
 };
 use crate::state::InstancePath;
 use crate::state::stimulus_library::provenance::ProvenanceState;
+use crate::ui::icons::Icon;
+use crate::ui::widgets::Problem;
+use crate::ui::widgets::table::{
+    CELL_PAD, Cell, Column, DataTable, Group, RowKey, TABLE_EDGE_INSET, TableState, TextRun,
+    Tone as Ink, fitted_standard_width,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::{OpenPropertyEditor, OpenStimulusDefinition};
 use crate::workbench::simulate::SimulateFeature;
 
-use super::page_kit;
-use super::page_kit::{RowPress, Tone, card, card_note, ledger_head, ledger_row};
+use super::page_kit::Tone;
 
-/// Reference, quantity, the occurrence it is reached through, waveform,
-/// terminals, what reads it, which stimulus definition it copied, and the
-/// row's own verbs.
+/// The table's name, under which it keeps its state and its menu.
+const TABLE_ID: &str = "simulation.stimuli";
+
+/// The heads, in the page's order: reference, quantity, the occurrence it is
+/// reached through, what it applies, terminals, what reads it, which stimulus
+/// definition it copied, and the row's own verbs.
 ///
 /// The occurrence sits beside the reference because it qualifies it: `V1` is
 /// not a name in a hierarchical design until the path in front of it is read,
-/// and two rows can carry one reference.
+/// and two rows can carry one reference. The quantity and the verb columns
+/// are unlabelled: one carries a single letter the row itself explains, and
+/// the other carries a control that names itself.
 ///
 /// The Definition column is last before the verbs because it is the one cell a
-/// reader acts on: what it says and what the button beside it offers are the
+/// reader acts on: what it says and what the menu beside it offers are the
 /// same subject, and splitting them across the table would put the verb a
 /// column away from the fact that justifies it.
-const EXCITATION_COLUMNS: [f32; 8] = [0.11, 0.04, 0.11, 0.16, 0.14, 0.18, 0.18, 0.08];
-
-/// The head labels of a source block. The quantity and the verb columns are
-/// unlabelled: one carries a single letter the row itself explains, and the
-/// other carries a control that names itself.
-const EXCITATION_HEAD: [&str; 8] = [
+const HEADS: [&str; 8] = [
     "Reference",
     "",
     "Occurrence",
-    "Waveform",
+    "Stimulus",
     "Terminals",
     "Read by",
     "Definition",
     "",
 ];
 
-/// The head labels of the RF-port block. A port's third cell states what the
-/// port is and the impedance it presents, which is not a waveform, and a port
-/// adopts no stimulus definition.
-const PORT_HEAD: [&str; 8] = [
-    "Reference",
-    "",
-    "Occurrence",
-    "Port",
-    "Terminals",
-    "Read by",
-    "",
+/// The column of the row's verbs.
+const ACTIONS: usize = 7;
+
+/// What each head stands for, on its hover.
+const HEAD_HOVERS: [&str; 8] = [
+    "Its reference on the schematic, such as V1 or P1.",
+    "V for a voltage source, I for a current source, P for an RF port.",
+    "The sheet path the run reaches it through; / is the design's top level.",
+    "A source's waveform and its key figure; a port's termination and its reference \
+     impedance.",
+    "The nets it connects, in pin order.",
+    "The analyses that are switched on and read it, and the part it plays in each.",
+    "The Stimulus Library definition the source copied, and whether the library has \
+     changed it since.",
     "",
 ];
 
@@ -89,93 +97,147 @@ pub(super) fn show(
     sources: &[PlacedSource],
     ports: &[PlacedRfPort],
 ) {
-    // Readership is run-scoped: a disabled instance is not in the run this plan
-    // would dispatch, so a source only it names is one the run drives without
-    // reading.
-    let unread = sources.iter().filter(|source| !source.is_read()).count();
-    let verdict = verdict(sources, ports);
+    if sources.is_empty() && ports.is_empty() {
+        crate::workbench::design_system::empty_state(
+            ui,
+            crate::workbench::design_system::WorkbenchIcon::Source,
+            "No sources placed",
+            "This design places no independent sources. An analysis that names a source will \
+             not resolve until one is drawn on the schematic.",
+        );
+        return;
+    }
+    let collisions = duplicate_port_numbers(ports);
+    let ports_read = ports.iter().any(PlacedRfPort::is_read);
+    let cells = sources
+        .iter()
+        .map(|source| source_cells(cx.model, source))
+        .chain(
+            ports
+                .iter()
+                .map(|port| port_cells(cx.model, port, &collisions, ports_read, sources)),
+        )
+        .collect::<Vec<_>>();
+    let keys = sources
+        .iter()
+        .map(|source| row_key(source.occurrence.as_ref(), source.component_id))
+        .chain(
+            ports
+                .iter()
+                .map(|port| row_key(port.occurrence.as_ref(), port.component_id)),
+        )
+        .collect::<Vec<_>>();
+    let columns = HEADS
+        .iter()
+        .zip(HEAD_HOVERS)
+        .enumerate()
+        .map(|(index, (head, hover))| {
+            // The table's outer columns keep its edge inset, not a cell's
+            // pad, between their words and the edge.
+            let edge = if index == 0 || index == ACTIONS {
+                TABLE_EDGE_INSET - CELL_PAD
+            } else {
+                0.0
+            };
+            let width =
+                fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(index)))
+                    + edge;
+            // The definition takes what the other columns leave, so the
+            // verbs stand at the table's right edge.
+            let column = if index == ACTIONS - 1 {
+                Column::name(*head, width)
+            } else {
+                Column::words(*head, width)
+            };
+            if hover.is_empty() {
+                column
+            } else {
+                column.tooltip(hover)
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut groups = Vec::new();
+    if !sources.is_empty() {
+        groups.push(banded(Group::new("Sources", 0), source_verdict(sources)));
+    }
+    if !ports.is_empty() {
+        groups.push(banded(
+            Group::new("RF ports", sources.len()),
+            port_verdict(sources, ports).or_else(|| {
+                (!collisions.is_empty()).then(|| (shared_numbers(&collisions), Tone::Neutral))
+            }),
+        ));
+    }
 
-    card(
-        ui,
-        "Placed excitations",
-        verdict.as_ref().map(|(text, tone)| (text.as_str(), *tone)),
-        |ui| {
-            if sources.is_empty() && ports.is_empty() {
-                card_note(
-                    ui,
-                    "This design places no independent sources. An analysis that names a source \
-                     will not resolve until one is drawn on the schematic.",
-                );
-                return;
-            }
-            if !sources.is_empty() {
-                ledger_head(ui, &EXCITATION_COLUMNS, &EXCITATION_HEAD);
-                for source in sources {
-                    let row = excitation_row(ui, cx.model, source);
-                    if let Some(verb) = source_row_verbs(ui, cx.model, source, row.rect) {
-                        match verb {
-                            SourceVerb::Properties => cx.wb.outbox.push(OpenPropertyEditor {
-                                component_id: source.component_id,
-                                occurrence: source.occurrence.clone(),
-                            }),
-                            SourceVerb::OpenDefinition(definition) => {
-                                cx.wb.outbox.push(OpenStimulusDefinition(definition));
-                            }
-                            SourceVerb::Readopt(definition) => readopt(
-                                cx,
-                                source.occurrence.as_ref(),
-                                source.component_id,
-                                &definition,
-                            ),
-                        }
-                    } else if row.clicked() {
-                        reveal(cx, source.occurrence.as_ref(), source.component_id);
-                    }
+    let state_id = egui::Id::new((TABLE_ID, "state"));
+    let mut state = ui
+        .data(|data| data.get_temp::<TableState>(state_id))
+        .unwrap_or_default();
+    let response = DataTable::new(TABLE_ID, &columns, cells.len())
+        .state(&mut state)
+        .keys(&keys)
+        .groups(&groups)
+        .standard_rows()
+        .max_height(ui.available_height())
+        .show(ui, |index| cells.get(index).cloned().unwrap_or_default());
+    ui.data_mut(|data| data.insert_temp(state_id, state));
+
+    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    match response.edit {
+        Some((row, ACTIONS)) if row < sources.len() => {
+            let at = response.edit_rect.map_or_else(
+                || ui.ctx().pointer_latest_pos().unwrap_or_default(),
+                |cell| cell.left_bottom(),
+            );
+            ui.data_mut(|data| data.insert_temp(menu_id, (row, at)));
+            ui.ctx().request_repaint();
+        }
+        _ => {
+            if let Some(row) = response.clicked {
+                if let Some(source) = sources.get(row) {
+                    reveal(cx, source.occurrence.as_ref(), source.component_id);
+                } else if let Some(port) = ports.get(row - sources.len()) {
+                    reveal(cx, port.occurrence.as_ref(), port.component_id);
                 }
             }
-            // A second head rather than a group caption: a port's third cell
-            // states what the port is and the impedance it presents, which is
-            // not a waveform, and a column label that covered both would name
-            // neither.
-            if !ports.is_empty() {
-                ledger_head(ui, &EXCITATION_COLUMNS, &PORT_HEAD);
-                for port in ports {
-                    let row = port_row(ui, cx.model, port);
-                    if row.clicked() {
-                        reveal(cx, port.occurrence.as_ref(), port.component_id);
-                    }
-                }
-            }
-            if unread > 0 {
-                card_note(ui, &unread_source_note(unread));
-            }
-            if sources.is_empty() && !ports.iter().any(PlacedRfPort::is_read) {
-                card_note(ui, &unread_port_note(ports.len()));
-            }
-            let collisions = duplicate_port_numbers(ports);
-            if !collisions.is_empty() {
-                card_note(ui, &duplicate_port_note(&collisions));
-            }
-        },
-    );
+        }
+    }
+    verbs_menu(ui, cx, sources);
 }
 
-/// What the card's chip says this design's excitations amount to.
+/// A row's key: the component, under the occurrence it is reached through,
+/// since one drawn source reached twice is two rows.
+fn row_key(occurrence: Option<&InstancePath>, component_id: u64) -> RowKey {
+    RowKey::Text(format!(
+        "{}#{component_id}",
+        occurrence.map(ToString::to_string).unwrap_or_default()
+    ))
+}
+
+/// A band with its verdict at the right end, in the warning's ink when it
+/// is a finding.
+fn banded(group: Group, verdict: Option<(String, Tone)>) -> Group {
+    match verdict {
+        Some((words, tone)) => group.facts(
+            vec![TextRun::Value(words)],
+            if tone == Tone::Warn {
+                Ink::Caution
+            } else {
+                Ink::Neutral
+            },
+        ),
+        None => group,
+    }
+}
+
+/// What the Sources band says its rows amount to.
 ///
-/// An RF port is an excitation a plan can read, so a testbench whose every
-/// excitation is a placed port is not a design with nothing placed on it —
-/// which is what this chip said, in the flow this product is sharpest at.
-///
-/// Port readership decides the chip only when the ports are all there is. A
-/// port is a Z0 termination in every analysis, loading the design exactly as a
-/// resistor does, so an unread port beside sources that are driving is the
-/// ordinary state of an RF testbench swept in the time domain rather than a
-/// finding. The one design where nothing reading the ports is the finding is
-/// the one with nothing else to read.
-///
-/// A design whose excitations are all read says nothing: success is the
-/// absence of a status.
-fn verdict(sources: &[PlacedSource], ports: &[PlacedRfPort]) -> Option<(String, Tone)> {
+/// The library having published past what these instances copied outranks
+/// a source no analysis reads: an unread source still drives the circuit,
+/// while a source behind its definition drives it with a card the project no
+/// longer describes. A band whose sources are all read says nothing: success
+/// is the absence of a status.
+fn source_verdict(sources: &[PlacedSource]) -> Option<(String, Tone)> {
     let unread = sources.iter().filter(|source| !source.is_read()).count();
     let adopted = sources
         .iter()
@@ -190,77 +252,81 @@ fn verdict(sources: &[PlacedSource], ports: &[PlacedRfPort]) -> Option<(String, 
             )
         })
         .count();
-    let stated = |text: &str, tone| Some((text.to_owned(), tone));
-    if sources.is_empty() && ports.is_empty() {
-        stated("no sources placed", Tone::Neutral)
-    } else if ports.iter().any(PlacedRfPort::is_read) && !duplicate_port_numbers(ports).is_empty() {
-        // Only once something indexes them. Two ports sharing a number is a
-        // defect the moment a run addresses one by number, and until then it is
-        // a bench still being drawn — flagging it before there is an `.sp` to
-        // confuse would fire on every second port the moment it is placed.
-        stated("ports share a number", Tone::Warn)
-    } else if behind > 0 {
-        // The library has published past what these instances copied, and the
-        // row that says so also carries the verb that fixes it. It outranks
-        // the unread finding because an unread source still drives the
-        // circuit, while a source behind its definition drives it with a card
-        // the project no longer describes.
+    if behind > 0 {
         Some((
             format!("{adopted} adopted \u{00b7} {behind} behind"),
             Tone::Warn,
         ))
     } else if unread > 0 {
-        stated("sources with no reader", Tone::Warn)
-    } else if !sources.is_empty() || ports.iter().any(PlacedRfPort::is_read) {
+        Some(("sources with no reader".to_owned(), Tone::Warn))
+    } else {
         None
-    } else {
-        stated("ports with no S-parameter run", Tone::Warn)
     }
 }
 
-/// What the page says about the sources no analysis that is switched on
-/// reads: how many, and what they still do. A switched-off analysis that
-/// names one is said on that source's row, not here.
-fn unread_source_note(unread: usize) -> String {
-    if unread == 1 {
-        "No analysis that is switched on reads this source. It is still in the netlist and \
-         still drives the circuit."
-            .to_owned()
-    } else {
-        format!(
-            "No analysis that is switched on reads these {unread} sources. They are still in \
-             the netlist and still drive the circuit."
-        )
-    }
-}
-
-/// What the page says about a design whose only excitations are RF ports that
-/// nothing reads.
+/// What the RF ports band says its rows amount to.
 ///
-/// The verb follows the count, as it does in [`unread_source_note`]. The note
-/// states what the ports still are rather than only what they are not: a
+/// An RF port is an excitation a plan can read, so a testbench whose every
+/// excitation is a placed port is not a design with nothing placed on it.
+///
+/// Port readership is a finding only when the ports are all there is. A port
+/// is a Z0 termination in every analysis, loading the design exactly as a
+/// resistor does, so an unread port beside sources that are driving is the
+/// ordinary state of an RF testbench swept in the time domain rather than a
+/// finding.
+///
+/// Two ports sharing a number is a finding only once something indexes them:
+/// it is a defect the moment a run addresses one by number, and until then
+/// it is a bench still being drawn — flagging it before there is an `.sp` to
+/// confuse would fire on every second port the moment it is placed.
+fn port_verdict(sources: &[PlacedSource], ports: &[PlacedRfPort]) -> Option<(String, Tone)> {
+    let read = ports.iter().any(PlacedRfPort::is_read);
+    if read && !duplicate_port_numbers(ports).is_empty() {
+        Some(("ports share a number".to_owned(), Tone::Warn))
+    } else if sources.is_empty() && !read && !ports.is_empty() {
+        Some(("ports with no S-parameter run".to_owned(), Tone::Warn))
+    } else {
+        None
+    }
+}
+
+/// The port numbers more than one port claims, as the RF ports band states
+/// them while nothing reads the ports.
+fn shared_numbers(collisions: &[u32]) -> String {
+    let numbers: Vec<String> = collisions.iter().map(u32::to_string).collect();
+    if collisions.len() == 1 {
+        format!("port number {} shared", numbers.join(", "))
+    } else {
+        format!("port numbers {} shared", numbers.join(", "))
+    }
+}
+
+/// What a source's Read by cell says on its hover when no analysis that is
+/// switched on reads it: what it still does.
+fn unread_source_note() -> &'static str {
+    "No analysis that is switched on reads this source. It is still in the netlist and still \
+     drives the circuit."
+}
+
+/// What a port's Read by cell says on its hover when the ports are all the
+/// design places and nothing reads them.
+///
+/// The note states what the port still is rather than only what it is not: a
 /// terminator no run indexes is doing half its job, and a reader who has just
 /// been told nothing reads it needs to know the other half is unaffected.
-fn unread_port_note(ports: usize) -> String {
-    let (subject, verb) = if ports == 1 {
-        ("this port", "It is")
-    } else {
-        ("these ports", "They are")
-    };
-    format!(
-        "No enabled S-parameter analysis in this plan reads {subject} \u{2014} and no other \
-         analysis addresses a port by number. {verb} still netlisted, and still terminating the \
-         design into the reference impedance each one declares."
-    )
+fn unread_port_note() -> &'static str {
+    "No enabled S-parameter analysis in this plan reads this port, and no other analysis \
+     addresses a port by number. It is still netlisted, and still terminates the design into \
+     the reference impedance it declares."
 }
 
-/// What the page says when two placed ports claim one port number.
+/// What a port's Reference cell says on its hover when another placed port
+/// claims its number.
 ///
-/// The numbers are named rather than counted: the reader's next action is to
-/// open the ports carrying them, and a note saying "2 collisions" sends them
-/// through every port on the sheet to find which. Which port wins, and whether
-/// the run is refused, is the dispatching surface's answer to give — this only
-/// states that the design asked one question twice.
+/// The number is named rather than counted: the reader's next action is to
+/// open the ports carrying it. Which port wins, and whether the run is
+/// refused, is the dispatching surface's answer to give — this only states
+/// that the design asked one question twice.
 fn duplicate_port_note(collisions: &[u32]) -> String {
     let numbers: Vec<String> = collisions.iter().map(u32::to_string).collect();
     let (subject, verb) = if collisions.len() == 1 {
@@ -276,42 +342,104 @@ fn duplicate_port_note(collisions: &[u32]) -> String {
     )
 }
 
-/// One source's row. The reader column carries the finding, so it is the only
-/// cell that takes a tone.
-fn excitation_row(ui: &mut Ui, model: &Model, source: &PlacedSource) -> egui::Response {
+/// One source's cells. The reader column carries the finding, so it is the
+/// only cell besides the definition that takes a mark.
+fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
     let (readers, tone) = readers_cell(&source.consumers, ("no reader", Tone::Warn));
-    let terminals = source.nets.join(" \u{2192} ");
-    let selected = reveals(model, source.occurrence.as_ref(), source.component_id);
     let summary = source.summary();
     let occurrence = source.occurrence_label();
-    ledger_row(
-        ui,
-        &EXCITATION_COLUMNS,
-        &[
-            (source.reference.as_str(), Tone::Neutral),
-            (source.quantity(), Tone::Text),
-            (occurrence.as_str(), Tone::Neutral),
-            (summary.as_str(), Tone::Neutral),
-            (terminals.as_str(), Tone::Neutral),
-            (readers.as_str(), tone),
-            (
-                source.definition_cell.as_str(),
-                definition_tone(source.provenance),
-            ),
-            ("", Tone::Neutral),
-        ],
-        selected,
-        RowPress::Taken,
-    )
-    .on_hover_text(row_tooltip(
+    let identity = row_tooltip(
         &format!(
             "{occurrence} \u{00b7} {} \u{00b7} {summary} \u{00b7} {}",
             source.reference, source.definition_cell
         ),
-        &source.consumers,
-        "No analysis in this plan names this source, and none reads every source",
         elsewhere(model, source.occurrence.as_ref()),
-    ))
+    );
+    let mut reading = reader_lines(
+        &source.consumers,
+        "No analysis in this plan names this source, and none reads every source.",
+    );
+    if !source.is_read() {
+        reading.push('\n');
+        reading.push_str(unread_source_note());
+    }
+    vec![
+        Cell::text(source.reference.clone()).hint(identity),
+        Cell::text(source.quantity()),
+        Cell::code(occurrence),
+        Cell::text(summary),
+        Cell::code(source.nets.join(" \u{2192} ")),
+        marked(Cell::text(readers), tone).hint(reading),
+        marked(
+            Cell::text(source.definition_cell.clone()),
+            definition_tone(source.provenance),
+        ),
+        Cell::text("Actions").trailing(Icon::ChevronDown).editable(),
+    ]
+}
+
+/// One RF port's cells, in the columns the source rows above it use.
+///
+/// The unread cell is stated rather than flagged. A port no `.sp` run indexes
+/// is still terminating the design, which is not the case a `no reader` warning
+/// was written for, and painting every termination in a time-domain testbench
+/// as a finding is how a page stops being read.
+fn port_cells(
+    model: &Model,
+    port: &PlacedRfPort,
+    collisions: &[u32],
+    read: bool,
+    sources: &[PlacedSource],
+) -> Vec<Cell> {
+    let (readers, tone) = readers_cell(&port.consumers, ("no S-parameter run", Tone::Neutral));
+    let summary = port.summary();
+    let occurrence = port.occurrence_label();
+    let mut identity = row_tooltip(
+        &format!(
+            "{occurrence} \u{00b7} {} \u{00b7} port {} \u{00b7} {summary}",
+            port.reference, port.port_number
+        ),
+        elsewhere(model, port.occurrence.as_ref()),
+    );
+    let shared = collisions.contains(&port.port_number);
+    if shared {
+        identity.push('\n');
+        identity.push_str(&duplicate_port_note(&[port.port_number]));
+    }
+    let mut reading = reader_lines(
+        &port.consumers,
+        "No S-parameter analysis in this plan reads this port.",
+    );
+    if sources.is_empty() && !read {
+        reading.push('\n');
+        reading.push_str(unread_port_note());
+    }
+    let reference = Cell::text(port.reference.clone());
+    let reference = if shared && read {
+        reference.marked(Problem::Warning)
+    } else {
+        reference
+    };
+    vec![
+        reference.hint(identity),
+        Cell::text(port.quantity()),
+        Cell::code(occurrence),
+        Cell::text(summary),
+        Cell::code(port.nets.join(" \u{2192} ")),
+        marked(Cell::text(readers), tone).hint(reading),
+        Cell::empty(),
+        Cell::empty(),
+    ]
+}
+
+/// A cell whose tone is a finding behind the warning's mark, its hint read
+/// with the row.
+fn marked(cell: Cell, tone: Tone) -> Cell {
+    if tone == Tone::Warn {
+        cell.marked(Problem::Warning)
+    } else {
+        cell
+    }
 }
 
 /// What the Definition cell's mark says.
@@ -388,91 +516,76 @@ fn source_verbs(source: &PlacedSource) -> Vec<SourceVerb> {
     verbs
 }
 
-/// Paint the row's trailing verb control and report the verb taken.
+/// The menu a row's Actions cell opened, under the cell, and the verb taken
+/// from it acted on.
 ///
-/// The control is placed over the row's own last column rather than in a
-/// column of its own layout: the row owns its height and its selection, and a
-/// second allocation would put the menu on a line of its own. Within a layer
-/// the later widget wins the pointer, so the button takes the press and the
-/// row keeps every other part of itself — the same order the run-set table's
-/// per-row controls keep.
-fn source_row_verbs(
-    ui: &mut Ui,
-    model: &Model,
-    source: &PlacedSource,
-    row: egui::Rect,
-) -> Option<SourceVerb> {
+/// The verbs that act on the instance need it on the sheet in front of the
+/// reader, so they are greyed, with why, on a row drawn inside another sheet;
+/// the library's definition opens from anywhere.
+fn verbs_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, sources: &[PlacedSource]) {
+    let menu_id = egui::Id::new((TABLE_ID, "menu"));
+    let Some((row, at)) = ui.data(|data| data.get_temp::<(usize, egui::Pos2)>(menu_id)) else {
+        return;
+    };
+    let Some(source) = sources.get(row) else {
+        ui.data_mut(|data| data.remove::<(usize, egui::Pos2)>(menu_id));
+        return;
+    };
     let verbs = source_verbs(source);
-    let cells = page_kit::column_rects(row, &EXCITATION_COLUMNS);
-    let cell = *cells.last()?;
-    let unreachable = elsewhere(model, source.occurrence.as_ref())
+    let unreachable = elsewhere(cx.model, source.occurrence.as_ref())
         .is_some()
         .then_some(
             "This source is drawn inside another sheet; open that sheet from the design \
-         navigator's Excitations rail first",
+             navigator's Excitations rail first",
         );
-    let choices: Vec<page_kit::PopupChoice> = verbs
-        .iter()
-        .map(|verb| page_kit::PopupChoice {
-            label: verb.row_label(source.provenance),
-            detail: None,
-            unavailable: match verb {
+    let mut open = true;
+    let mut taken = None;
+    crate::ui::widgets::menu_popup_at(
+        menu_id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(at),
+        egui::LayerId::new(egui::Order::Foreground, menu_id),
+    )
+    .open_bool(&mut open)
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| {
+        for verb in &verbs {
+            let unavailable = match verb {
                 SourceVerb::Properties | SourceVerb::Readopt(_) => unreachable,
                 SourceVerb::OpenDefinition(_) => None,
-            },
-        })
-        .collect();
-    let salt = format!("excitation-verbs-{}", source.component_id);
-    let mut child = page_kit::cell_ui(ui, cell);
-    let taken = page_kit::command_popup(
-        &mut child,
-        &salt,
-        crate::ui::widgets::Button::new("Actions")
-            .ghost()
-            .accessible_label(&source.reference),
-        "This source offers no action here",
-        &choices,
-    )?;
-    verbs.get(taken).cloned()
-}
-
-/// One RF port's row, in the columns the source rows above it use.
-///
-/// The unread cell is stated rather than flagged. A port no `.sp` run indexes
-/// is still terminating the design, which is not the case a `no reader` warning
-/// was written for, and painting every termination in a time-domain testbench
-/// as a finding is how a page stops being read.
-fn port_row(ui: &mut Ui, model: &Model, port: &PlacedRfPort) -> egui::Response {
-    let (readers, tone) = readers_cell(&port.consumers, ("no S-parameter run", Tone::Neutral));
-    let terminals = port.nets.join(" \u{2192} ");
-    let selected = reveals(model, port.occurrence.as_ref(), port.component_id);
-    let summary = port.summary();
-    let occurrence = port.occurrence_label();
-    ledger_row(
-        ui,
-        &EXCITATION_COLUMNS,
-        &[
-            (port.reference.as_str(), Tone::Neutral),
-            (port.quantity(), Tone::Text),
-            (occurrence.as_str(), Tone::Neutral),
-            (summary.as_str(), Tone::Neutral),
-            (terminals.as_str(), Tone::Neutral),
-            (readers.as_str(), tone),
-            ("", Tone::Neutral),
-            ("", Tone::Neutral),
-        ],
-        selected,
-        RowPress::Taken,
-    )
-    .on_hover_text(row_tooltip(
-        &format!(
-            "{occurrence} \u{00b7} {} \u{00b7} port {} \u{00b7} {summary}",
-            port.reference, port.port_number
+            };
+            let response = ui.add_enabled(
+                unavailable.is_none(),
+                egui::Button::new(verb.row_label(source.provenance)),
+            );
+            let response = match unavailable {
+                Some(reason) => response.on_disabled_hover_text(reason),
+                None => response,
+            };
+            if response.clicked() {
+                taken = Some(verb.clone());
+            }
+        }
+    });
+    if !open || taken.is_some() {
+        ui.data_mut(|data| data.remove::<(usize, egui::Pos2)>(menu_id));
+    }
+    match taken {
+        Some(SourceVerb::Properties) => cx.wb.outbox.push(OpenPropertyEditor {
+            component_id: source.component_id,
+            occurrence: source.occurrence.clone(),
+        }),
+        Some(SourceVerb::OpenDefinition(definition)) => {
+            cx.wb.outbox.push(OpenStimulusDefinition(definition));
+        }
+        Some(SourceVerb::Readopt(definition)) => readopt(
+            cx,
+            source.occurrence.as_ref(),
+            source.component_id,
+            &definition,
         ),
-        &port.consumers,
-        "No S-parameter analysis in this plan reads this port",
-        elsewhere(model, port.occurrence.as_ref()),
-    ))
+        None => {}
+    }
 }
 
 /// The occurrence a row is drawn in when that is not the one on screen.
@@ -483,26 +596,10 @@ fn elsewhere<'a>(model: &Model, occurrence: Option<&'a InstancePath>) -> Option<
     occurrence.filter(|occurrence| **occurrence != model.workspace.content.occurrence_path())
 }
 
-/// Whether the drawing on screen is showing this row's instance selected.
-///
-/// The occurrence is part of the question because the list crosses masters: a
-/// component id is unique inside one buffer and repeats across them, so a row
-/// naming an instance of a child master would otherwise paint itself selected
-/// whenever the sheet on screen happened to hold that id.
-fn reveals(model: &Model, occurrence: Option<&InstancePath>, component_id: u64) -> bool {
-    elsewhere(model, occurrence).is_none()
-        && model
-            .schematic
-            .session
-            .editor
-            .selection
-            .has_component(component_id)
-}
-
 /// The `Read by` cell: who reads this row, and whether that is a finding.
 ///
 /// Only the instances the run contains are counted. A disabled one is named in
-/// the tooltip, marked disabled, because it is the thing a reader re-enables to
+/// the hover, marked disabled, because it is the thing a reader re-enables to
 /// change this answer — and it still shows here, because a plan holding a
 /// disabled reader is a different situation from one holding none.
 ///
@@ -529,7 +626,7 @@ fn readers_cell(
         ),
         // The roles differ once whole-design readers are listed beside named
         // ones, and naming the first consumer's role for all of them would
-        // state a part the other analyses do not play. The tooltip has room
+        // state a part the other analyses do not play. The hover has room
         // for the full reading.
         count => {
             let first = reading[0].role;
@@ -546,26 +643,16 @@ fn readers_cell(
     }
 }
 
-/// Everything the row had to shorten: every reader, the part it plays, and
-/// what the click does.
-///
-/// The closing line follows the occurrence. A row on the sheet in front of the
-/// reader is selected by clicking it; a row inside a child master is reached by
-/// descending to that occurrence first, which the Design navigator's excitation
-/// rail does — so the line names the occurrence rather than promising a
-/// selection this page cannot make.
-fn row_tooltip(
-    identity: &str,
-    consumers: &[SourceConsumer],
-    nothing_reads: &str,
-    elsewhere: Option<&InstancePath>,
-) -> String {
-    let mut lines = vec![identity.to_owned()];
+/// Everything the Read by cell had to shorten: every reader and the part it
+/// plays, a disabled one marked so.
+fn reader_lines(consumers: &[SourceConsumer], nothing_reads: &str) -> String {
     if consumers.is_empty() {
-        lines.push(nothing_reads.to_owned());
-    } else {
-        for consumer in consumers {
-            lines.push(format!(
+        return nothing_reads.to_owned();
+    }
+    consumers
+        .iter()
+        .map(|consumer| {
+            format!(
                 "{} \u{00b7} {}{}",
                 consumer.analysis,
                 consumer.role,
@@ -574,26 +661,38 @@ fn row_tooltip(
                 } else {
                     " \u{00b7} disabled"
                 }
-            ));
-        }
-    }
-    lines.push(elsewhere.map_or_else(
-        || "Click to select it on the schematic".to_owned(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The Reference cell's hover: the row's whole identity, and what the click
+/// does.
+///
+/// The closing line follows the occurrence. A row on the sheet in front of the
+/// reader is selected by clicking it; a row inside a child master is reached by
+/// descending to that occurrence first, which the Design navigator's excitation
+/// rail does — so the line names the occurrence rather than promising a
+/// selection this page cannot make.
+fn row_tooltip(identity: &str, elsewhere: Option<&InstancePath>) -> String {
+    let click = elsewhere.map_or_else(
+        || "Click to select it on the schematic.".to_owned(),
         |occurrence| {
             format!(
-                "Drawn inside {occurrence} \u{2014} open that occurrence from the design \
-                 navigator's Excitations rail to select it"
+                "It is drawn inside {occurrence}. Open that occurrence from the design \
+                 navigator's Excitations rail to select it."
             )
         },
-    ));
-    lines.join("\n")
+    );
+    format!("{identity}\n{click}")
 }
 
 /// Select the instance and centre the drawing on it, then show the drawing.
 ///
 /// The transaction itself is
 /// [`rspice_app_workbench::workbench::app::reveal::placed_instance_in`], which every
-/// list that names an instance elsewhere comes through; the tooltip on this
+/// list that names an instance elsewhere comes through; the hover on this
 /// page is what says which occurrence to descend to when the row's instance is
 /// not in the buffer on screen.
 fn reveal(cx: &mut Cx<'_, SimulateFeature>, occurrence: Option<&InstancePath>, component_id: u64) {
@@ -624,8 +723,8 @@ fn readopt(
 #[cfg(test)]
 mod tests {
     use super::{
-        ProvenanceState, SourceVerb, Tone, definition_tone, duplicate_port_note, readers_cell,
-        source_verbs, verdict,
+        ProvenanceState, SourceVerb, Tone, definition_tone, duplicate_port_note, port_verdict,
+        readers_cell, source_verbs, source_verdict,
     };
     use crate::simulation::placed_sources::{placed_rf_ports, placed_sources};
     use crate::simulation::plan::{AnalysisKind, SimulationPlan};
@@ -663,7 +762,7 @@ mod tests {
         let schematic =
             schematic_with(vec![rf_port(1, "P1", "port=1"), rf_port(2, "P2", "port=2")]);
         let ports = placed_rf_ports(&schematic, Some(&plan_with(AnalysisKind::SParameter, true)));
-        assert_eq!(verdict(&[], &ports), None);
+        assert_eq!(port_verdict(&[], &ports), None);
     }
 
     /// The note names the numbers, because they are what the reader opens next.
@@ -685,25 +784,15 @@ mod tests {
 
         let read = placed_rf_ports(&schematic, Some(&plan_with(AnalysisKind::SParameter, true)));
         assert_eq!(
-            verdict(&[], &read),
+            port_verdict(&[], &read),
             Some(("ports share a number".to_owned(), Tone::Warn))
         );
 
         let unread = placed_rf_ports(&schematic, None);
         assert_eq!(
-            verdict(&[], &unread),
+            port_verdict(&[], &unread),
             Some(("ports with no S-parameter run".to_owned(), Tone::Warn)),
             "with nothing indexing them the bench is unfinished, not miswired"
-        );
-    }
-
-    /// A design with nothing on it still says so, in the words it always used,
-    /// as a plain empty state rather than a warning.
-    #[test]
-    fn a_design_that_places_nothing_still_states_that_it_places_nothing() {
-        assert_eq!(
-            verdict(&[], &[]),
-            Some(("no sources placed".to_owned(), Tone::Neutral))
         );
     }
 
@@ -720,7 +809,7 @@ mod tests {
         ] {
             let ports = placed_rf_ports(&schematic, plan.as_ref());
             assert_eq!(
-                verdict(&[], &ports),
+                port_verdict(&[], &ports),
                 Some(("ports with no S-parameter run".to_owned(), Tone::Warn)),
                 "{plan:?}"
             );
@@ -741,9 +830,14 @@ mod tests {
         let sources = placed_sources(&schematic, &StimulusLibrary::default(), Some(&transient));
         let ports = placed_rf_ports(&schematic, Some(&transient));
         assert_eq!(
-            verdict(&sources, &ports),
+            source_verdict(&sources),
             None,
             "every source read is the normal state, and states nothing"
+        );
+        assert_eq!(
+            port_verdict(&sources, &ports),
+            None,
+            "a termination beside driving sources is the ordinary state"
         );
     }
 
@@ -759,7 +853,7 @@ mod tests {
         let ac = ac_only.instances()[0].display_name().to_owned();
         let sources = placed_sources(&schematic, &StimulusLibrary::default(), Some(&ac_only));
 
-        assert_eq!(verdict(&sources, &[]), None);
+        assert_eq!(source_verdict(&sources), None);
         assert_eq!(
             readers_cell(&sources[0].consumers, ("no reader", Tone::Warn)),
             (format!("{ac} \u{00b7} DC bias"), Tone::Neutral)
@@ -877,14 +971,14 @@ mod tests {
         let (schematic, library) = adopted_design(2);
         let sources = placed_sources(&schematic, &library, None);
         assert_eq!(
-            verdict(&sources, &[]),
+            source_verdict(&sources),
             Some(("1 adopted · 1 behind".to_owned(), Tone::Warn))
         );
 
         let (schematic, library) = adopted_design(1);
         let sources = placed_sources(&schematic, &library, None);
         assert_eq!(
-            verdict(&sources, &[]),
+            source_verdict(&sources),
             Some(("sources with no reader".to_owned(), Tone::Warn)),
             "with nothing behind, the page states the finding it always stated"
         );

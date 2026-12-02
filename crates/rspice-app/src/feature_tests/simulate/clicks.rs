@@ -864,16 +864,14 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
 
     let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
     studio.app.state.workbench.activate(Workspace::Simulate);
-    // The row and its Actions button both announce the reference; the button
-    // is the narrower of the two, inside the row's last column.
+    // The row's Actions cell, in its last column, opens the row's menu.
     let press_actions = |studio: &mut Studio| {
         let at = studio
             .controls
             .iter()
-            .filter(|(label, _)| label == "VSENSE")
+            .find(|(label, _)| label == "Actions")
             .map(|(_, rect)| *rect)
-            .min_by(|a, b| a.width().total_cmp(&b.width()))
-            .expect("the source's row and its Actions button")
+            .expect("the source's Actions cell")
             .center();
         studio.pass(click_events(at));
         studio.pass(Vec::new());
