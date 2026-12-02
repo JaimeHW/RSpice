@@ -215,10 +215,14 @@ pub fn draw_net_label_preview(
         None => NetLabel::new(0, position, name),
     };
     // The ghost reads the way the label will: away from the pin or wire end
-    // under the pointer.
-    if let Some(side) = net_label_side_at(view.design.document, position, |part| {
-        symbol_context.resolved_symbol(part)
-    }) {
+    // under the pointer on this sheet.
+    let visible = view.design.visibility_test();
+    if let Some(side) = net_label_side_at(
+        view.design.document,
+        position,
+        |id| !visible(id),
+        |part| symbol_context.resolved_symbol(part),
+    ) {
         ghost.side = side;
     }
     draw_net_label(

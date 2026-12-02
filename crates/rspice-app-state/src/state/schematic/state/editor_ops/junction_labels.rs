@@ -67,15 +67,19 @@ impl SchematicState {
     }
 
     /// Stand the name of each of `labels` away from the pin or wire end it
-    /// stands on; one on the middle of a wire keeps its side. `symbol` gives
-    /// the authored symbol a library cell instance is drawn with. Says
-    /// whether any name moved.
+    /// stands on; one on the middle of a wire keeps its side. `hidden` names
+    /// the cell view's other sheets' objects, and `symbol` gives the
+    /// authored symbol a library cell instance is drawn with. Says whether
+    /// any name moved.
     pub fn turn_net_labels_to_attachment<'s>(
         &mut self,
         labels: &[u64],
+        hidden: impl Fn(u64) -> bool,
         symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
     ) -> bool {
-        let turned = self.design.turn_net_labels_to_attachment(labels, symbol);
+        let turned = self
+            .design
+            .turn_net_labels_to_attachment(labels, hidden, symbol);
         if turned {
             self.session.is_dirty = true;
         }

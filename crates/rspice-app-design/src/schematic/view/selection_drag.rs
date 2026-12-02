@@ -6,7 +6,7 @@ use super::{
     parts::CanvasParts,
     requests::editor_request_source,
     sheet_visibility::{
-        follow_net_labels_on_active_sheet, select_in_rect_on_active_sheet,
+        follow_net_labels_on_active_sheet, off_active_sheet, select_in_rect_on_active_sheet,
         with_active_wire_topology,
     },
     viewport::Viewport,
@@ -482,10 +482,11 @@ fn turn_dragged_labels(state: &mut CanvasParts<'_>, symbols: &SchematicSymbolCon
         return;
     }
     let labels: Vec<u64> = selection.net_labels.iter().copied().collect();
-    state
-        .model
-        .schematic
-        .turn_net_labels_to_attachment(&labels, |part| symbols.resolved_symbol(part));
+    state.model.schematic.turn_net_labels_to_attachment(
+        &labels,
+        off_active_sheet(&state.model.workspace),
+        |part| symbols.resolved_symbol(part),
+    );
 }
 
 /// Move one part's name or value by `delta` inside the drag's operation: the

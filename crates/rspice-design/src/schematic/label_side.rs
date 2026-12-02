@@ -82,14 +82,17 @@ impl<'d> LabelGround<'d> {
 /// wire end it stands on. `None` where nothing settles it: the middle of a
 /// wire, a point things reach from more than one side, or open sheet.
 ///
-/// `symbol` gives the authored symbol a library cell instance is drawn
-/// with, as the canvas resolves it, so the pin is judged where it is drawn.
+/// `hidden` names the cell view's other sheets' objects, which share the
+/// sheet's coordinates but are not what the label stands on. `symbol`
+/// gives the authored symbol a library cell instance is drawn with, as the
+/// canvas resolves it, so the pin is judged where it is drawn.
 pub fn net_label_side_at<'s>(
     document: &SchematicDocument,
     at: Point,
+    hidden: impl Fn(u64) -> bool,
     symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 ) -> Option<NetLabelSide> {
-    let ground = LabelGround::of(document, &|_| false);
+    let ground = LabelGround::of(document, &hidden);
     side_among(ground.parts(), ground, at, &symbol)
 }
 
@@ -383,7 +386,7 @@ mod tests {
     }
 
     fn side(document: &SchematicDocument, at: Point) -> Option<NetLabelSide> {
-        net_label_side_at(document, at, |_| None)
+        net_label_side_at(document, at, |_| false, |_| None)
     }
 
     /// The pin ends of `part` at the far left, far right, top and bottom of

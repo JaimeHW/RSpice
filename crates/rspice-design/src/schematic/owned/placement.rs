@@ -111,12 +111,14 @@ impl Schematic {
     /// Stand the name of each of `labels` away from the pin or wire end it
     /// stands on ([`net_label_side_at`]); a label on the middle of a wire,
     /// or one things reach from more than one side, keeps its side. A
-    /// rail's name follows its symbol and is left alone. `symbol` gives the
-    /// authored symbol a library cell instance is drawn with. Says whether
-    /// any name moved.
+    /// rail's name follows its symbol and is left alone. `hidden` names the
+    /// cell view's other sheets' objects, which the labels do not stand on.
+    /// `symbol` gives the authored symbol a library cell instance is drawn
+    /// with. Says whether any name moved.
     pub fn turn_net_labels_to_attachment<'s>(
         &mut self,
         labels: &[u64],
+        hidden: impl Fn(u64) -> bool,
         symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
     ) -> bool {
         let turns: Vec<(usize, NetLabelSide)> = self
@@ -126,7 +128,7 @@ impl Schematic {
             .enumerate()
             .filter(|(_, label)| labels.contains(&label.id) && label.kind.supply_glyph().is_none())
             .filter_map(|(index, label)| {
-                net_label_side_at(&self.document, label.pos, &symbol)
+                net_label_side_at(&self.document, label.pos, &hidden, &symbol)
                     .filter(|side| *side != label.side)
                     .map(|side| (index, side))
             })

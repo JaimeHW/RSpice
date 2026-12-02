@@ -604,6 +604,37 @@ fn a_label_dragged_onto_a_pin_end_turns_away_from_the_part() {
     assert_eq!((label.pos, label.side), (from, NetLabelSide::Right));
 }
 
+/// A label put down on the second sheet where the first sheet's part has a
+/// pin end stands on open sheet: the other sheet's pin does not turn it.
+#[test]
+fn another_sheets_pin_under_a_placed_label_does_not_turn_it() {
+    let mut bench = Bench::new(&[(
+        "r1",
+        ComponentType::Resistor,
+        Point::new(200, 100),
+        Rotation::R0,
+    )]);
+    let resistor = bench.state().model.schematic.document().components[0].id;
+    let [left, _] = ends_of(&bench.app, resistor);
+    bench.activate_sheet(1);
+
+    commit_entry(&mut bench.app.state, left, "in");
+    bench.state_mut().sync_active_schematic_to_workspace();
+    let label = bench
+        .state()
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .find(|label| label.name == "in")
+        .map(|label| label.id)
+        .expect("the label");
+    assert_eq!(bench.sheet_of(label), 1);
+    assert_eq!(bench.sheet_of(resistor), 0);
+    assert_eq!(side_of(&bench.app, "in"), NetLabelSide::Right);
+}
+
 /// A bench with the resistor r1 at (200, 100) turned to `rotation`, "in"
 /// on its first end and "out" on its second, each reading away from it, and
 /// nothing on the undo history. The resistor's id and the labels' ids.
@@ -624,7 +655,7 @@ fn labelled_resistor(rotation: Rotation) -> (Bench, u64, [u64; 2]) {
     state
         .model
         .schematic
-        .turn_net_labels_to_attachment(&labels, |_| None);
+        .turn_net_labels_to_attachment(&labels, |_| false, |_| None);
     state.sync_active_schematic_to_workspace();
     bench.forget_history();
     (bench, resistor, labels)
