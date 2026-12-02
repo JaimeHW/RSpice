@@ -104,6 +104,16 @@ pub(crate) struct Linearization {
     phase: Option<phase::PhaseTangent>,
 }
 
+/// One offset's translated forward operator, built once so that every drive
+/// at that offset is solved against the same factors or preconditioner.
+pub(crate) struct Translated {
+    offset_hz: Value,
+    frequencies: Vec<Value>,
+    linear: Vec<Vec<LinearEntry>>,
+    divisors: Vec<Value>,
+    operator: linear::Operator,
+}
+
 impl Linearization {
     pub(crate) fn prepare(
         circuit: &mut impl Circuit,
@@ -270,6 +280,44 @@ impl Linearization {
         self.solve_impl(circuit, offset_hz, sources, None, abort)
     }
 
+    /// Build one offset's forward operator for a driven orbit, so that every
+    /// drive at that offset is solved against the same matrix or the same
+    /// certified preconditioner.
+    pub(crate) fn translate(
+        &mut self,
+        circuit: &impl Circuit,
+        offset_hz: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Translated, Error> {
+        check_abort(abort)?;
+        if self.phase.is_some() || self.orientation != Orientation::Forward {
+            return Err(Error::InvalidConfig(
+                "QPAC shares one translated operator only among drives of a driven orbit".into(),
+            ));
+        }
+        if !offset_hz.is_finite() {
+            return Err(Error::InvalidConfig(
+                "QPAC requires a finite offset and complete finite complex MNA source spectra"
+                    .into(),
+            ));
+        }
+        let (frequencies, linear) = self.translated_entries(circuit, offset_hz, None, abort)?;
+        self.factor(offset_hz, frequencies, linear, abort)
+    }
+
+    /// Solve one drive against an operator [`Self::translate`] built.
+    pub(crate) fn solve_translated(
+        &mut self,
+        translated: &mut Translated,
+        sources: &[Vec<Complex64>],
+        abort: &dyn AbortSignal,
+    ) -> Result<QuasiPeriodicAcSolution, Error> {
+        check_abort(abort)?;
+        self.check_sources(translated.offset_hz, sources)?;
+        let rhs: Vec<_> = sources.iter().flatten().copied().collect();
+        self.solve_factored(translated, &rhs, abort)
+    }
+
     fn solve_impl(
         &mut self,
         circuit: &impl Circuit,
@@ -279,7 +327,18 @@ impl Linearization {
         abort: &dyn AbortSignal,
     ) -> Result<QuasiPeriodicAcSolution, Error> {
         check_abort(abort)?;
-        let config = self.config.clone();
+        self.check_sources(offset_hz, sources)?;
+        let (frequencies, linear) =
+            self.translated_entries(circuit, offset_hz, translated_frequencies, abort)?;
+        let rhs: Vec<_> = sources.iter().flatten().copied().collect();
+        if self.phase.is_some() {
+            return self.solve_phase(circuit, offset_hz, &frequencies, &linear, &rhs, abort);
+        }
+        let mut translated = self.factor(offset_hz, frequencies, linear, abort)?;
+        self.solve_factored(&mut translated, &rhs, abort)
+    }
+
+    fn check_sources(&self, offset_hz: Value, sources: &[Vec<Complex64>]) -> Result<(), Error> {
         if !offset_hz.is_finite()
             || sources.len() != self.unknowns
             || sources
@@ -291,6 +350,22 @@ impl Linearization {
                     .into(),
             ));
         }
+        Ok(())
+    }
+
+    /// The frequency-domain MNA entries at every lattice tuple's translated
+    /// frequency, charged against the retained-value budget.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the translated frequencies and their entries are built together"
+    )]
+    fn translated_entries(
+        &self,
+        circuit: &impl Circuit,
+        offset_hz: Value,
+        translated_frequencies: Option<&[Value]>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(Vec<Value>, Vec<Vec<LinearEntry>>), Error> {
         let mut linear = Vec::with_capacity(self.grid.len());
         let mut frequencies = Vec::with_capacity(self.grid.len());
         let mut retained = self.base_values;
@@ -316,17 +391,45 @@ impl Linearization {
             linear.push(entries);
             frequencies.push(frequency);
         }
-        let rhs: Vec<_> = sources.iter().flatten().copied().collect();
-        if self.phase.is_some() {
-            return self.solve_phase(circuit, offset_hz, &frequencies, &linear, &rhs, abort);
-        }
+        Ok((frequencies, linear))
+    }
+
+    fn factor(
+        &mut self,
+        offset_hz: Value,
+        frequencies: Vec<Value>,
+        linear: Vec<Vec<LinearEntry>>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Translated, Error> {
+        let config = self.config.clone();
         let divisors = self.equation_divisors(&frequencies, &linear, abort)?;
-        let solution = if config.linear.uses_krylov(rhs.len()) {
-            self.iterative(&frequencies, &linear, &divisors, &rhs, &config, abort)?
-        } else {
-            self.direct(&frequencies, &linear, &rhs, abort)?
-        };
-        let applied = self.apply(&frequencies, &linear, &solution, abort)?;
+        let operator = self.operator(&frequencies, &linear, &divisors, &config, abort)?;
+        Ok(Translated {
+            offset_hz,
+            frequencies,
+            linear,
+            divisors,
+            operator,
+        })
+    }
+
+    fn solve_factored(
+        &mut self,
+        translated: &mut Translated,
+        rhs: &[Complex64],
+        abort: &dyn AbortSignal,
+    ) -> Result<QuasiPeriodicAcSolution, Error> {
+        let config = self.config.clone();
+        let Translated {
+            offset_hz,
+            frequencies,
+            linear,
+            divisors,
+            operator,
+        } = translated;
+        let solution =
+            self.solve_operator(operator, frequencies, linear, divisors, rhs, &config, abort)?;
+        let applied = self.apply(frequencies, linear, &solution, abort)?;
         let merit = if self.orientation == Orientation::Adjoint {
             let norm = |values: &[Complex64]| {
                 values
@@ -335,10 +438,10 @@ impl Linearization {
                     .map(|(i, v)| v.norm() / divisors[i / self.grid.len()])
                     .fold(0.0_f64, Value::max)
             };
-            let scale = config.linear.relative_tolerance * norm(&rhs).max(norm(&applied));
+            let scale = config.linear.relative_tolerance * norm(rhs).max(norm(&applied));
             let residual = applied
                 .iter()
-                .zip(&rhs)
+                .zip(rhs)
                 .enumerate()
                 .map(|(i, (a, b))| (*a - *b).norm() / divisors[i / self.grid.len()])
                 .fold(0.0_f64, Value::max);
@@ -357,7 +460,7 @@ impl Linearization {
             merit
         } else {
             let mut merit: Value = 0.0;
-            for (index, (actual, expected)) in applied.iter().zip(&rhs).enumerate() {
+            for (index, (actual, expected)) in applied.iter().zip(rhs).enumerate() {
                 let absolute = if self.voltage_rows[index / self.grid.len()] {
                     config.voltage_absolute_tolerance
                 } else {
@@ -382,7 +485,7 @@ impl Linearization {
         };
         check_abort(abort)?;
         Ok(QuasiPeriodicAcSolution {
-            offset_hz,
+            offset_hz: *offset_hz,
             spectra: solution
                 .chunks_exact(self.grid.len())
                 .map(<[_]>::to_vec)

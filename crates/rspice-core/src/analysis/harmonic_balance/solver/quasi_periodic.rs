@@ -252,7 +252,8 @@ impl HbSolver {
     }
 
     /// Linearize a real driven QP orbit once, then solve every drive at every
-    /// offset, offset by offset in drive order. A drive lists its nonzero
+    /// offset, offset by offset in drive order, each offset's operator built
+    /// once for all its drives. A drive lists its nonzero
     /// `(MNA row, lattice index, amplitude)` entries on the full signed
     /// lattice. Each solution is handed to `visit(offset, drive, solution)`
     /// and dropped, so only what the caller keeps is retained.
@@ -327,11 +328,13 @@ impl HbSolver {
         )?;
         let mut sources = vec![vec![Complex64::ZERO; grid.len()]; unknowns];
         for (offset_index, &offset) in offsets_hz.iter().enumerate() {
+            // Every drive at this offset shares one translated operator.
+            let mut translated = work.translate(self, offset, abort)?;
             for (drive_index, drive) in drives.iter().enumerate() {
                 for &(row, index, value) in drive {
                     sources[row][index] += value;
                 }
-                let solution = work.solve(self, offset, &sources, abort)?;
+                let solution = work.solve_translated(&mut translated, &sources, abort)?;
                 for &(row, index, _) in drive {
                     sources[row][index] = Complex64::ZERO;
                 }
