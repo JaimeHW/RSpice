@@ -85,8 +85,8 @@ fn a_spectre_qpsp_statement_is_refused_with_the_cards_to_write_instead() {
     .to_string();
     assert!(
         error.contains(
-            "Spectre's periodic analyses are not lowered yet; write the circuit's quasi-periodic \
-             analyses as RSpice .QPSS and .QPSP cards"
+            "Spectre's quasi-periodic analyses are not lowered yet; write the circuit's \
+             quasi-periodic analyses as RSpice .QPSS and .QPSP cards"
         ),
         "{error}"
     );

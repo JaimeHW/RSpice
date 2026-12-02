@@ -18,10 +18,12 @@ use std::ops::Range;
 use std::path::Path;
 
 mod names;
+mod periodic;
 mod values;
 
 use names::SpectreNames;
 pub(crate) use names::{SpectreDeckNames, SpectreSourceNames};
+use periodic::{Carrier, PeriodicSymbols};
 use values::{card_value, lower_spectre_value, spectre_value_identifiers};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +127,9 @@ struct SpectreSymbols {
     /// module; the names are bound after the front end, by the same builder
     /// step the canonical `.VERILOGA` route uses.
     declares_veriloga_modules: bool,
+    /// What the sources say for a periodic analysis (`pacmag=`, `fundname=`)
+    /// and what each `hb` keeps.
+    periodic: PeriodicSymbols,
 }
 
 /// Whether `path` names a `.scs` file, which is Spectre from its first line.
@@ -537,10 +542,7 @@ fn record_instance_names(names: &mut SpectreNames, instance: &SpectreInstance, l
     for node in &instance.nodes {
         names.node(node, line);
     }
-    let analysis = matches!(
-        instance.master.as_str(),
-        "tran" | "dc" | "ac" | "noise" | "sweep" | "acmatch"
-    );
+    let analysis = LOWERED_ANALYSES.contains(&instance.master.as_str());
     let primitive = SpectreConstruct::exact(SpectreNamespace::Master, &instance.master).is_some();
     if !primitive {
         names.master_reference(&instance.master, line);
@@ -551,6 +553,9 @@ fn record_instance_names(names: &mut SpectreNames, instance: &SpectreInstance, l
                 names.instance(&parameter.value, line, false)
             }
             "param" if analysis => names.parameter(&parameter.value, line, false),
+            // These select a keyword (`relative`, `timeaverage`), not a
+            // parameter.
+            "sweeptype" | "noisetype" if analysis => {}
             // A primitive's `type=` selects a keyword (`sine`, `pulse`), not
             // a parameter.
             "type" if primitive => {}
@@ -1273,8 +1278,6 @@ enum SpectreSupport {
     /// Recognized and deliberately refused. The text says why, and becomes
     /// the refusal a deck sees.
     Unsupported(&'static str),
-    /// Preserved verbatim for a different effort, which the text names.
-    OwnedElsewhere(&'static str),
 }
 
 /// Declare the construct inventory once.
@@ -1410,18 +1413,20 @@ spectre_constructs! {
         ),
         ["sp"],
     ),
-    MasterPss => (
-        SpectreNamespace::Master,
-        SpectreSupport::OwnedElsewhere("the separate periodic/RF analysis-card work package"),
-        ["pss"],
-    ),
-    MasterHarmonicBalance => (
+    MasterPss => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pss"]),
+    MasterPac => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pac"]),
+    MasterPnoise => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pnoise"]),
+    MasterHb => (SpectreNamespace::Master, SpectreSupport::Lowered, ["hb"]),
+    MasterHbac => (SpectreNamespace::Master, SpectreSupport::Lowered, ["hbac"]),
+    MasterHbnoise => (SpectreNamespace::Master, SpectreSupport::Lowered, ["hbnoise"]),
+    MasterPeriodicTransfer => (
         SpectreNamespace::Master,
         SpectreSupport::Unsupported(
-            "hb and hbac are harmonic-balance analyses RSpice cannot yet read from a Spectre \
-             deck; state them in SPICE as .HB and .PAC FROM=HB instead",
+            "Spectre's pxf and hbxf analyses report the transfer from every source into one \
+             output, while RSpice's .PXF reads one source's transfer; state each path as a .PXF \
+             card with INPUT= and FROM=PSS or FROM=HB instead",
         ),
-        ["hb", "hbac"],
+        ["pxf", "hbxf"],
     ),
     MasterHarmonicBalanceStability => (
         SpectreNamespace::Master,
@@ -1431,21 +1436,11 @@ spectre_constructs! {
         ),
         ["hbstb"],
     ),
-    MasterPac => (
-        SpectreNamespace::Master,
-        SpectreSupport::OwnedElsewhere("the separate periodic/RF analysis-card work package"),
-        ["pac"],
-    ),
-    MasterPnoise => (
-        SpectreNamespace::Master,
-        SpectreSupport::OwnedElsewhere("the separate periodic/RF analysis-card work package"),
-        ["pnoise"],
-    ),
     MasterQpsp => (
         SpectreNamespace::Master,
         SpectreSupport::Unsupported(
-            "Spectre's periodic analyses are not lowered yet; write the circuit's quasi-periodic \
-             analyses as RSpice .QPSS and .QPSP cards",
+            "Spectre's quasi-periodic analyses are not lowered yet; write the circuit's \
+             quasi-periodic analyses as RSpice .QPSS and .QPSP cards",
         ),
         ["qpsp"],
     ),
@@ -1577,12 +1572,6 @@ fn unsupported_construct(
             line,
             format!("unsupported native Spectre {description} '{name}': {reason}"),
         ),
-        Some(SpectreSupport::OwnedElsewhere(owner)) => error(
-            line,
-            format!(
-                "unsupported native Spectre {description} '{name}': it is owned by {owner}; no statement was discarded"
-            ),
-        ),
         Some(SpectreSupport::Lowered) => error(
             line,
             format!(
@@ -1600,6 +1589,9 @@ fn unsupported_construct(
 impl SpectreSymbols {
     fn from_statements(statements: &[SpectreStatement]) -> Result<Self, SpectreModelAdapterError> {
         let mut symbols = Self::default();
+        // The subcircuits open around the statement being read, innermost
+        // last.
+        let mut open_subcircuits = Vec::<&str>::new();
         for statement in statements {
             match &statement.kind {
                 SpectreStatementKind::Model {
@@ -1625,22 +1617,36 @@ impl SpectreSymbols {
                 }
                 SpectreStatementKind::Subcircuit { name, .. } => {
                     symbols.subcircuits.insert(name.to_ascii_lowercase());
+                    open_subcircuits.push(name);
                 }
                 SpectreStatementKind::Instance(instance) => {
                     let prefix = match instance.master.to_ascii_lowercase().as_str() {
                         "vsource" => "V",
                         "isource" => "I",
-                        _ => continue,
+                        _ => {
+                            symbols.periodic.record_analysis(instance, statement.line);
+                            continue;
+                        }
                     };
-                    symbols.sources.insert(
-                        instance.name.to_ascii_lowercase(),
-                        format!("{prefix}{}", instance.name),
+                    let canonical = format!("{prefix}{}", instance.name);
+                    symbols.periodic.record_source(
+                        instance,
+                        &canonical,
+                        open_subcircuits.last().copied(),
                     );
+                    symbols
+                        .sources
+                        .insert(instance.name.to_ascii_lowercase(), canonical);
                 }
                 SpectreStatementKind::VerilogASource(_) => {
                     symbols.declares_veriloga_modules = true;
                 }
-                SpectreStatementKind::Lowered(_) | SpectreStatementKind::Statistics(_) => {}
+                SpectreStatementKind::Lowered(lowered) => {
+                    if lowered.starts_with(".ends") {
+                        open_subcircuits.pop();
+                    }
+                }
+                SpectreStatementKind::Statistics(_) => {}
             }
         }
         Ok(symbols)
@@ -1859,7 +1865,7 @@ fn lower_spectre_instance(
         "vcvs" => lower_voltage_controlled_source(instance, "E", "gain", line),
         "vccs" => lower_voltage_controlled_source(instance, "G", "gm", line),
         "bsource" => lower_behavioral_source(instance, line),
-        "tran" | "dc" | "ac" | "noise" | "sweep" | "acmatch" => {
+        analysis if LOWERED_ANALYSES.contains(&analysis) => {
             lower_spectre_analysis(instance, symbols, line)
         }
         _ if symbols.subcircuits.contains(&master) => {
@@ -1894,7 +1900,7 @@ fn lower_spectre_instance(
         "njf" | "pjf" | "njfet" | "pjfet" => Ok(render_model_or_subcircuit_instance(instance, "J")),
         // A Spectre analysis this adapter does not lower is refused as one,
         // never handed to the Verilog-A route below as a module instance:
-        // `hb1 hb funds=[1G]` would otherwise become `Xhb1 ... hb`.
+        // `pz1 pz start=1 stop=1G` would otherwise become `Xpz1 ... pz`.
         _ if super::deck_index::SPECTRE_ANALYSES.contains(&instance.master.as_str()) => Err(
             unsupported_construct(SpectreNamespace::Master, &instance.master, line),
         ),
@@ -2037,6 +2043,36 @@ fn lower_spectre_analysis(
         "noise" => lower_spectre_noise(instance, symbols, &mut parameters, line)?,
         "sweep" => lower_spectre_sweep(instance, &mut parameters, line)?,
         "acmatch" => lower_spectre_acmatch(instance, symbols, &mut parameters, line)?,
+        "pss" => periodic::lower_spectre_pss(instance, &mut parameters, line)?,
+        "hb" => periodic::lower_spectre_hb(instance, symbols, &mut parameters, line)?,
+        "pac" => periodic::lower_spectre_periodic_ac(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            Carrier::Shooting,
+        )?,
+        "hbac" => periodic::lower_spectre_periodic_ac(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            Carrier::HarmonicBalance,
+        )?,
+        "pnoise" => periodic::lower_spectre_periodic_noise(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            Carrier::Shooting,
+        )?,
+        "hbnoise" => periodic::lower_spectre_periodic_noise(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            Carrier::HarmonicBalance,
+        )?,
         _ => {
             return Err(unsupported_construct(
                 SpectreNamespace::Master,
@@ -2053,6 +2089,12 @@ fn lower_spectre_analysis(
 /// reporting. They name files and console annotation, never circuit or
 /// analysis semantics, so dropping them cannot change a result.
 const ANALYSIS_TOOL_CONTROLS: &[&str] = &["write", "writefinal", "annotate", "title"];
+
+/// The Spectre analyses this adapter lowers to a canonical card.
+const LOWERED_ANALYSES: &[&str] = &[
+    "tran", "dc", "ac", "noise", "sweep", "acmatch", "pss", "hb", "pac", "hbac", "pnoise",
+    "hbnoise",
+];
 
 fn lower_spectre_transient(
     instance: &SpectreInstance,
@@ -2572,6 +2614,7 @@ fn lower_independent_source(
 
     let ac_magnitude = take_assignment(&mut parameters, "mag").map(|value| value.value);
     let ac_phase = take_assignment(&mut parameters, "phase").map(|value| value.value);
+    periodic::take_source_parameters(&mut parameters);
     if !parameters.is_empty() {
         return Err(error(
             line,
@@ -3692,10 +3735,6 @@ mod tests {
                 SpectreSupport::Unsupported(reason) => assert!(
                     message.contains(reason) && !message.contains("unknown native Spectre"),
                     "{construct:?} must be refused with its recorded reason: {message}"
-                ),
-                SpectreSupport::OwnedElsewhere(owner) => assert!(
-                    message.contains(owner) && !message.contains("unknown native Spectre"),
-                    "{construct:?} must name its owner: {message}"
                 ),
             }
         }

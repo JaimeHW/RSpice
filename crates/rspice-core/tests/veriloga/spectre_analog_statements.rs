@@ -189,11 +189,6 @@ fn recognized_but_unsupported_constructs_say_why() {
             "no port mapping is defined",
         ),
         (
-            "pss",
-            "simulator lang=spectre\npss1 pss fund=1G harms=5\n",
-            "periodic/RF analysis-card work package",
-        ),
-        (
             "options",
             "simulator lang=spectre\nmyopts options reltol=1e-3\n",
             "would change numerical results without saying so",
@@ -212,23 +207,56 @@ fn recognized_but_unsupported_constructs_say_why() {
     }
 }
 
-const HARMONIC_BALANCE_REFUSAL: &str = "hb and hbac are harmonic-balance analyses RSpice \
-     cannot yet read from a Spectre deck; state them in SPICE as .HB and .PAC FROM=HB instead";
-
+/// A Spectre deck's periodic statements reach the engine as the SPICE cards
+/// that state them: `pss` and `hb` as `.PSS` and `.HB`, `pac` and `hbac` as
+/// `.PAC` around them, and `pnoise` and `hbnoise` as `.PNOISE`.
 #[test]
-fn harmonic_balance_analyses_are_refused_as_ones_a_spectre_deck_cannot_yet_state() {
-    for (name, statement) in [
-        ("hb", "hb1 hb fund=1G harms=8"),
-        ("hbac", "hbac1 hbac start=1k stop=1M dec=10"),
-    ] {
-        let message = refuse(name, &format!("simulator lang=spectre\n{statement}\n"));
-        assert!(
-            message.contains(&format!(
-                "unsupported native Spectre instance master '{name}': {HARMONIC_BALANCE_REFUSAL}"
-            )),
-            "{message}"
-        );
-    }
+fn periodic_analyses_lower_to_the_spice_cards_that_state_them() {
+    let netlist = adapt(
+        "periodic-analyses",
+        "simulator lang=spectre\n\
+         VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=1\n\
+         R1 (in out) resistor r=1k\n\
+         C1 (out 0) capacitor c=1n\n\
+         pss1 pss fund=1M\n\
+         pac1 pac start=1k stop=100k dec=5\n\
+         pn1 (out 0) pnoise start=1k stop=100k dec=5\n\
+         hb1 hb funds=[\"frf\"] maxharms=[8]\n\
+         hbac1 hbac start=1k stop=100k dec=5 maxsideband=4\n\
+         hn1 (out 0) hbnoise start=1k stop=100k dec=5 maxsideband=4\n",
+    );
+    let kinds = netlist
+        .analyses
+        .iter()
+        .map(|analysis| match analysis {
+            AnalysisCommand::Pss(_) => ".PSS",
+            AnalysisCommand::Hb(_) => ".HB",
+            AnalysisCommand::Pac(card) => match card.source {
+                rspice_core::netlist::PeriodicSourceSelector::Pss => ".PAC FROM=PSS",
+                rspice_core::netlist::PeriodicSourceSelector::Hb => ".PAC FROM=HB",
+                _ => ".PAC",
+            },
+            AnalysisCommand::Pnoise(card) => match card.source {
+                rspice_core::netlist::PeriodicSourceSelector::Pss => ".PNOISE FROM=PSS",
+                rspice_core::netlist::PeriodicSourceSelector::Hb => ".PNOISE FROM=HB",
+                _ => ".PNOISE",
+            },
+            other => panic!("a periodic statement lowered to {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            ".PSS",
+            ".PAC FROM=PSS",
+            ".PNOISE FROM=PSS",
+            ".HB",
+            ".PAC FROM=HB",
+            ".PNOISE FROM=HB"
+        ]
+    );
+    rspice_core::execution::DeckPlan::from_netlist(&netlist, &Default::default())
+        .expect("each small-signal analysis binds to the steady state before it");
 }
 
 const HARMONIC_BALANCE_LOOP_GAIN_REFUSAL: &str = "hbstb is a harmonic-balance loop-gain \
@@ -252,16 +280,25 @@ fn a_harmonic_balance_loop_gain_is_refused_with_the_spice_cards_that_state_it() 
 
 /// A deck that compiles Verilog-A hands every master it does not know to the
 /// module route, but an analysis statement names an analysis, not a module:
-/// it is refused as the analysis it is rather than instantiated.
+/// it is lowered or refused as the analysis it is rather than instantiated.
 #[test]
 fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
     let source = DeclaredSource::write("analysis_guard", "analysis_guard");
+    let deck = |statement: &str| {
+        format!(
+            "simulator lang=spectre\n\
+             ahdl_include \"{}\"\n\
+             V1 (in 0) vsource dc=1 pacmag=1\n\
+             x1 (in 0) analysis_guard\n\
+             {statement}\n",
+            source.quoted()
+        )
+    };
     for (name, statement, expected) in [
-        ("hb", "hb1 hb fund=1G harms=8", HARMONIC_BALANCE_REFUSAL),
         (
             "hbac",
             "hbac1 hbac start=1k stop=1M dec=10",
-            HARMONIC_BALANCE_REFUSAL,
+            "Spectre hbac analysis 'hbac1' follows no hb analysis",
         ),
         (
             "hbstb",
@@ -269,9 +306,9 @@ fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
             HARMONIC_BALANCE_LOOP_GAIN_REFUSAL,
         ),
         (
-            "pss",
-            "pss1 pss fund=1G harms=5",
-            "periodic/RF analysis-card work package",
+            "pxf",
+            "pxf1 (in 0) pxf start=1k stop=1M dec=10",
+            "unsupported native Spectre instance master 'pxf'",
         ),
         (
             "pz",
@@ -279,20 +316,31 @@ fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
             "unknown native Spectre instance master 'pz'",
         ),
     ] {
-        let message = refuse(
-            &format!("va-analysis-{name}"),
-            &format!(
-                "simulator lang=spectre\n\
-                 ahdl_include \"{}\"\n\
-                 V1 (in 0) vsource dc=1\n\
-                 x1 (in 0) analysis_guard\n\
-                 {statement}\n",
-                source.quoted()
-            ),
-        );
+        let message = refuse(&format!("va-analysis-{name}"), &deck(statement));
         assert!(
             message.contains(expected),
             "'{name}' in a Verilog-A deck must be refused as an analysis, got: {message}"
+        );
+    }
+    for (name, statement) in [
+        ("hb", "hb1 hb fundfreqs=[1G] maxharms=[8]"),
+        ("pss", "pss1 pss fund=1G harms=5"),
+    ] {
+        let netlist = adapt(&format!("va-analysis-{name}"), &deck(statement));
+        assert!(
+            matches!(
+                netlist.analyses.as_slice(),
+                [AnalysisCommand::Hb(_) | AnalysisCommand::Pss(_)]
+            ),
+            "'{name}' in a Verilog-A deck must lower to its analysis card, got: {:?}",
+            netlist.analyses
+        );
+        assert!(
+            !netlist
+                .elements
+                .iter()
+                .any(|element| element.name.eq_ignore_ascii_case(&format!("X{name}1"))),
+            "'{name}' in a Verilog-A deck must not become a module instance"
         );
     }
 }

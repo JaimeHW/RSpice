@@ -1,0 +1,339 @@
+use std::path::Path;
+
+use crate::netlist::{AnalysisCommand, Netlist};
+
+// `AnalysisCommand` has no equality of its own; every card it holds prints
+// each field it carries, so two that print alike are the same card.
+
+/// The circuit every statement below is read against: one sine drive that
+/// names its fundamental and carries the periodic small-signal drive, and a
+/// second source that does neither.
+const CIRCUIT: &str = "simulator lang=spectre\n\
+    VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=1\n\
+    VDD (vdd 0) vsource dc=1\n\
+    R1 (in out) resistor r=1k\n\
+    C1 (out 0) capacitor c=1n\n";
+
+/// The same circuit in SPICE, named as the Spectre one lowers.
+const DOT_CIRCUIT: &str = "dot spelling\n\
+    VVRF in 0 SIN(0 0.1 1Meg)\n\
+    VVDD vdd 0 DC 1\n\
+    R1 in out 1k\n\
+    C1 out 0 1n\n";
+
+fn spectre(circuit: &str, statements: &str) -> Result<Netlist, String> {
+    Netlist::parse_with_path(
+        &format!("{circuit}{statements}\n"),
+        Path::new("periodic.scs"),
+    )
+    .map_err(|error| error.to_string())
+}
+
+fn analyses(statements: &str) -> Vec<AnalysisCommand> {
+    spectre(CIRCUIT, statements)
+        .unwrap_or_else(|error| panic!("{statements}: {error}"))
+        .analyses
+}
+
+fn dot_analyses(cards: &str) -> Vec<AnalysisCommand> {
+    Netlist::parse(&format!("{DOT_CIRCUIT}{cards}\n.end\n"))
+        .unwrap_or_else(|error| panic!("{cards}: {error}"))
+        .analyses
+}
+
+fn refusal(circuit: &str, statements: &str) -> String {
+    spectre(circuit, statements)
+        .err()
+        .unwrap_or_else(|| panic!("{statements} must be refused"))
+}
+
+#[test]
+fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
+    for (statements, cards) in [
+        // A driven steady state, at a frequency or at an exact period.
+        ("pss1 pss fund=1M harms=5", ".PSS FUND=1Meg HARMS=5"),
+        ("pss1 pss period=1u tstab=2u", ".PSS FUND={1/(1u)} TSTAB=2u"),
+        // An oscillator, whose period is a seed and whose node detects it.
+        ("pss1 (out 0) pss fund=1M", ".PSS FUND=1Meg OSCNODE=out"),
+        (
+            "pss1 (out) pss period=1u",
+            ".PSS PERIODGUESS=1u OSCNODE=out",
+        ),
+        // A tone named by its source's fundname=, or given as a frequency.
+        ("hb1 hb funds=[\"frf\"]", ".HB 1Meg HARMS=10 SOURCE1=VVRF"),
+        ("hb1 hb fundfreqs=[(1M)] maxharms=[8]", ".HB 1Meg HARMS=8"),
+        (
+            "hb1 hb funds=[\"frf\"] fundfreqs=[1M] maxharms=[6] annotate=status",
+            ".HB 1Meg HARMS=6 SOURCE1=VVRF",
+        ),
+        // The drive is the source carrying pacmag=; every node is reported.
+        (
+            "pss1 pss fund=1M\npac1 pac start=1k stop=100k dec=5",
+            ".PSS FUND=1Meg\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=7 FROM=PSS",
+        ),
+        (
+            "pss1 pss fund=1M\n\
+             pac1 pac start=1k stop=100k lin=5 sweeptype=relative relharmnum=2 maxsideband=3",
+            ".PSS FUND=1Meg\n\
+             .PAC LIN 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=3 SWEEPTYPE=RELATIVE \
+             RELHARMNUM=2 FROM=PSS",
+        ),
+        // An hbac reports as many sidebands as its hb keeps harmonics.
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[8]\nhbac1 hbac start=1k stop=100k dec=5",
+            ".HB 1Meg HARMS=8 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=8 FROM=HB",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\n\
+             hbac1 hbac start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1] \
+             maxsideband=4",
+            ".HB 1Meg HARMS=10 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=4 SWEEPTYPE=RELATIVE \
+             RELHARMNUM=1 FROM=HB",
+        ),
+        // Noise at a node or a node pair, referred to a source, or offset
+        // from a harmonic.
+        (
+            "pss1 pss fund=1M\npn1 (out 0) pnoise start=1k stop=100k dec=5",
+            ".PSS FUND=1Meg\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 FROM=PSS",
+        ),
+        (
+            "pss1 pss fund=1M\n\
+             pn1 (out) pnoise start=1k stop=100k dec=5 iprobe=VRF refsideband=0 maxsideband=3 \
+             noisetype=timeaverage",
+            ".PSS FUND=1Meg\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=3 INPUT=VVRF INPUTSIDEBAND=0 \
+             FROM=PSS",
+        ),
+        (
+            "pss1 pss fund=1M\n\
+             pn1 (out vdd) pnoise start=1k stop=100k dec=5 sweeptype=relative relharmnum=1",
+            ".PSS FUND=1Meg\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out,vdd) MAXSIDEBAND=7 OUTSIDEBAND=1 FROM=PSS",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[6]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 iprobe=VRF refsideband=[0]",
+            ".HB 1Meg HARMS=6 SOURCE1=VVRF\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=6 INPUT=VVRF INPUTSIDEBAND=0 \
+             FROM=HB",
+        ),
+    ] {
+        assert_eq!(
+            format!("{:?}", analyses(statements)),
+            format!("{:?}", dot_analyses(cards)),
+            "{statements}"
+        );
+    }
+}
+
+#[test]
+fn a_several_tone_hb_binds_each_fundamental_to_the_source_that_names_it() {
+    let circuit = "simulator lang=spectre\n\
+        VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\"\n\
+        VLO (lo 0) vsource type=sine ampl=1 freq=1.1M fundname=\"flo\"\n\
+        R1 (in lo) resistor r=1k\n";
+    let lowered = spectre(circuit, "hb1 hb funds=[\"frf\" \"flo\"] maxharms=[3 2]")
+        .unwrap_or_else(|error| panic!("{error}"))
+        .analyses;
+    let dot = Netlist::parse(
+        "dot spelling\nVVRF in 0 SIN(0 0.1 1Meg)\nVVLO lo 0 SIN(0 1 1.1Meg)\nR1 in lo 1k\n\
+         .HB 1Meg 1.1Meg HARMS=3,2 SOURCE1=VVRF SOURCE2=VVLO\n.end\n",
+    )
+    .unwrap()
+    .analyses;
+    assert_eq!(format!("{lowered:?}"), format!("{dot:?}"));
+
+    // Unsaid, Spectre keeps one harmonic of each of several tones.
+    let lowered = spectre(circuit, "hb1 hb funds=[\"frf\" \"flo\"]")
+        .unwrap_or_else(|error| panic!("{error}"))
+        .analyses;
+    let [AnalysisCommand::Hb(card)] = lowered.as_slice() else {
+        panic!("one .HB card: {lowered:?}");
+    };
+    assert_eq!(card.harmonics, vec![1, 1]);
+}
+
+#[test]
+fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
+    for (statements, expected) in [
+        (
+            "pss1 pss fund=1M period=1u",
+            "gives both fund= and period=, which state one period",
+        ),
+        ("pss1 pss harms=5", "requires fund= or period="),
+        (
+            "pss1 (out vdd) pss fund=1M",
+            "detects its oscillation between 'out' and 'vdd'",
+        ),
+        (
+            "pss1 pss fund=1M errpreset=moderate",
+            "Spectre pss statement 'pss1' has unsupported parameters: errpreset",
+        ),
+        (
+            "hb1 (out 0) hb funds=[\"frf\"]",
+            "names an oscillator node pair",
+        ),
+        ("hb1 hb maxharms=[5]", "names no fundamental"),
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]",
+            "names fundamental 'flo' in funds=, and no source in this file declares it",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[3 4]",
+            "lists 2 harmonic counts in maxharms= for 1 fundamental; give one for each",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"] fundfreqs=[1M 2M]",
+            "names 1 fundamental in funds= and 2 frequencies in fundfreqs=",
+        ),
+        (
+            "pac1 (out 0) pac start=1k stop=1M dec=5",
+            "does not take a node list",
+        ),
+        (
+            "hbac1 hbac start=1k stop=1M dec=5",
+            "Spectre hbac analysis 'hbac1' follows no hb analysis in this file",
+        ),
+        (
+            "pss1 pss fund=1M\npac1 pac start=1k stop=1M dec=5 sidebands=[-1 0 1]",
+            "unsupported parameters: sidebands",
+        ),
+        (
+            "pss1 pss fund=1M\npac1 pac start=1k stop=1M dec=5 relharmnum=2",
+            "names the harmonic of a relative sweep for an absolute one",
+        ),
+        (
+            "pss1 pss fund=1M\npac1 pac start=1k stop=1M dec=5 sweeptype=sideways",
+            "gives sweeptype=sideways; RSpice reads absolute or relative",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\n\
+             hbac1 hbac start=1k stop=1M dec=5 sweeptype=relative relharmvec=[1 1]",
+            "gives relharmvec=[1 1], 2 harmonics",
+        ),
+        (
+            "pss1 pss fund=1M\npn1 pnoise start=1k stop=1M dec=5 oprobe=R1",
+            "measures the noise of oprobe='R1'",
+        ),
+        (
+            "pss1 pss fund=1M\npn1 pnoise start=1k stop=1M dec=5",
+            "Spectre pnoise analysis 'pn1' names no output",
+        ),
+        (
+            "pss1 pss fund=1M\npn1 (out 0) pnoise start=1k stop=1M dec=5 noisetype=pmjitter",
+            "asks for noisetype=pmjitter",
+        ),
+        (
+            "pss1 pss fund=1M\npn1 (out 0) pnoise start=1k stop=1M dec=5 refsideband=-1",
+            "gives refsideband=, the input sideband of input-referred noise, without iprobe=",
+        ),
+        (
+            "pss1 pss fund=1M\npn1 (out 0) pnoise start=1k stop=1M dec=5 iprobe=R1",
+            "names iprobe='R1', which is not an independent source",
+        ),
+        // Every source's transfer is not one .PXF path.
+        (
+            "pss1 pss fund=1M\npx1 (out 0) pxf start=1k stop=1M dec=5",
+            "unsupported native Spectre instance master 'pxf': Spectre's pxf and hbxf analyses report \
+             the transfer from every source",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\nhx1 (out 0) hbxf start=1k stop=1M dec=5",
+            "unsupported native Spectre instance master 'hbxf'",
+        ),
+    ] {
+        let message = refusal(CIRCUIT, statements);
+        assert!(message.contains(expected), "{statements}: {message}");
+    }
+}
+
+#[test]
+fn a_pac_drives_exactly_one_top_level_source_at_zero_phase() {
+    let refused = |sources: &str| {
+        refusal(
+            &format!("simulator lang=spectre\n{sources}R1 (in out) resistor r=1k\n"),
+            "pss1 pss fund=1M\npac1 pac start=1k stop=1M dec=5",
+        )
+    };
+    assert!(
+        refused("VRF (in 0) vsource dc=0\n")
+            .contains("no source in this file carries one; set pacmag= on the source"),
+    );
+    // A zero pacmag= drives nothing, in Spectre and here.
+    assert!(refused("VRF (in 0) vsource dc=0 pacmag=0\n").contains("no source in this file"));
+    assert!(
+        refused("VRF (in 0) vsource dc=0 pacmag=1\nVLO (out 0) vsource dc=0 pacmag=1\n")
+            .contains("would drive 'VRF' and 'VLO' together")
+    );
+    assert!(
+        refused("VRF (in 0) vsource dc=0 pacmag=1 pacphase=90\n")
+            .contains("drives source 'VRF' at pacphase=90")
+    );
+    assert!(
+        refused("subckt stage (a)\nVIN (a 0) vsource dc=0 pacmag=1\nends stage\nX1 (in) stage\n")
+            .contains("drives source 'VIN' inside subcircuit 'stage'")
+    );
+
+    // Zero phase is the drive `.PAC` applies, so stating it is honoured.
+    let lowered = spectre(
+        "simulator lang=spectre\nVRF (in 0) vsource dc=0 pacmag=2 pacphase=0\n\
+         R1 (in out) resistor r=1k\n",
+        "pss1 pss fund=1M\npac1 pac start=1k stop=1M dec=5",
+    )
+    .unwrap_or_else(|error| panic!("{error}"))
+    .analyses;
+    let Some(AnalysisCommand::Pac(card)) = lowered.last() else {
+        panic!("a .PAC card: {lowered:?}");
+    };
+    assert_eq!(card.input_source, "VVRF");
+    assert_eq!(card.pac_magnitude, 2.0);
+    assert_eq!(card.output_node, None);
+}
+
+#[test]
+fn an_hb_reads_one_frequency_from_every_source_naming_a_fundamental() {
+    let circuit =
+        |sources: &str| format!("simulator lang=spectre\n{sources}R1 (in out) resistor r=1k\n");
+    assert!(
+        refusal(
+            &circuit(
+                "VA (in 0) vsource type=sine ampl=1 freq=1M fundname=\"frf\"\n\
+                 VB (out 0) vsource type=sine ampl=1 freq=2M fundname=\"frf\"\n"
+            ),
+            "hb1 hb funds=[\"frf\"]",
+        )
+        .contains("sources 'VA' and 'VB' declare fundamental 'frf' at freq=1e6 and freq=2e6")
+    );
+    assert!(
+        refusal(
+            &circuit(
+                "VA (in 0) vsource type=sine ampl=1 freq=1M fundname=\"frf\"\n\
+                 VB (out 0) vsource type=sine ampl=1 freq=2M fundname=\"flo\"\n"
+            ),
+            "hb1 hb funds=[\"frf\"]",
+        )
+        .contains(
+            "source 'VB' declares fundname=\"flo\", which Spectre hb analysis 'hb1' leaves out"
+        )
+    );
+
+    // Two sources at one frequency share the tone, which then names neither.
+    let lowered = spectre(
+        &circuit(
+            "VA (in 0) vsource type=sine ampl=1 freq=1M fundname=\"frf\"\n\
+             VB (out 0) vsource type=sine ampl=1 freq=1M fundname=\"frf\"\n",
+        ),
+        "hb1 hb funds=[\"frf\"]",
+    )
+    .unwrap_or_else(|error| panic!("{error}"))
+    .analyses;
+    let [AnalysisCommand::Hb(card)] = lowered.as_slice() else {
+        panic!("one .HB card: {lowered:?}");
+    };
+    assert_eq!(card.frequencies, vec![1.0e6]);
+    assert!(card.sources.is_empty(), "{:?}", card.sources);
+}
