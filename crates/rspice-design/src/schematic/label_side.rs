@@ -89,7 +89,8 @@ pub fn net_label_side_at<'s>(
     at: Point,
     symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 ) -> Option<NetLabelSide> {
-    side_in(LabelGround::of(document, &|_| false), at, &symbol)
+    let ground = LabelGround::of(document, &|_| false);
+    side_among(ground.parts(), ground, at, &symbol)
 }
 
 /// The labels an edit from `before` to `after` changed the ground under,
@@ -110,21 +111,51 @@ pub fn followed_label_sides<'s>(
 ) -> Vec<(u64, NetLabelSide)> {
     let changed = ChangedGround::between(before, after, &symbol);
     let stood: HashMap<u64, Point> = before.labels().map(|label| (label.id, label.pos)).collect();
-    after
+    // Only a label that moved, or one on ground the edit changed, can read
+    // another way now.
+    let touched: Vec<(&NetLabel, Option<Point>)> = after
         .labels()
         .filter(|label| label.kind.supply_glyph().is_none())
-        .filter_map(|label| {
-            let was = stood.get(&label.id).copied();
-            // Only a label that moved, or one on ground the edit changed,
-            // can read another way now.
-            if was == Some(label.pos) && !changed.reaches(label.pos) {
-                return None;
-            }
-            let now = side_in(after, label.pos, &symbol)?;
-            let then = was.and_then(|was| side_in(before, was, &symbol));
+        .map(|label| (label, stood.get(&label.id).copied()))
+        .filter(|(label, was)| *was != Some(label.pos) || changed.reaches(label.pos))
+        .collect();
+    if touched.is_empty() {
+        return Vec::new();
+    }
+    // Each state's pins are found once, not once for every label: a Move of
+    // a whole sheet carries every label on it.
+    let (pins_then, pins_now) = (PinIndex::of(before, &symbol), PinIndex::of(after, &symbol));
+    touched
+        .into_iter()
+        .filter_map(|(label, was)| {
+            let now = side_among(pins_now.at(label.pos), after, label.pos, &symbol)?;
+            let then = was.and_then(|was| side_among(pins_then.at(was), before, was, &symbol));
             (then != Some(now) && label.side != now).then_some((label.id, now))
         })
         .collect()
+}
+
+/// The parts of one state of a drawing by the points their pins end at.
+struct PinIndex<'d>(HashMap<Point, Vec<&'d Component>>);
+
+impl<'d> PinIndex<'d> {
+    fn of<'s>(
+        ground: LabelGround<'d>,
+        symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> Self {
+        let mut index: HashMap<Point, Vec<&'d Component>> = HashMap::new();
+        for part in ground.parts() {
+            for (_, tip) in part.terminal_positions_resolved(symbol(part)) {
+                index.entry(tip).or_default().push(part);
+            }
+        }
+        Self(index)
+    }
+
+    /// The parts with a pin that ends at `at`.
+    fn at(&self, at: Point) -> impl Iterator<Item = &'d Component> + '_ {
+        self.0.get(&at).into_iter().flatten().copied()
+    }
 }
 
 /// Where an edit changed what a label can stand on: the pin ends of each
@@ -182,14 +213,15 @@ impl ChangedGround {
     }
 }
 
-/// [`net_label_side_at`] in `ground`.
-fn side_in<'s>(
+/// [`net_label_side_at`] in `ground`, of whose parts only `parts` can have
+/// a pin that ends at `at`.
+fn side_among<'d, 's>(
+    parts: impl Iterator<Item = &'d Component>,
     ground: LabelGround<'_>,
     at: Point,
     symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 ) -> Option<NetLabelSide> {
-    let leads: Vec<Point> = ground
-        .parts()
+    let leads: Vec<Point> = parts
         .filter_map(|component| pin_lead_at(component, symbol(component), at))
         .collect();
     let runs = conductor_runs_at(ground, at);
