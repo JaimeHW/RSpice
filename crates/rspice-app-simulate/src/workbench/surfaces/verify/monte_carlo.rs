@@ -222,18 +222,26 @@ pub(super) fn monte_carlo_summary(
         .map(|campaign| campaign.points().into_iter().flatten().count())
         .max()
         .unwrap_or(0);
-    let (lead, count, interval) = match (model::run_joint(sheet), &sheet.joint_yield) {
+    let (lead, (count, brief), interval) = match (model::run_joint(sheet), &sheet.joint_yield) {
         (Some(joint), _) => {
-            let mut count = vec![
-                words(" \u{00b7} "),
-                figure(joint.passing.to_string()),
-                words(" of "),
-                figure(joint.total.to_string()),
-                words(" trials pass"),
-            ];
-            if corners > 1 {
-                count.push(words(&format!(" over {corners} corners")));
-            }
+            // How many trials pass, in brackets after the yield they make,
+            // and the same figures without their noun for a narrow bar.
+            let figures = |noun: &str| {
+                let mut count = vec![
+                    words(" ("),
+                    figure(joint.passing.to_string()),
+                    words(" of "),
+                    figure(joint.total.to_string()),
+                ];
+                if !noun.is_empty() {
+                    count.push(words(noun));
+                }
+                if corners > 1 {
+                    count.push(words(&format!(" over {corners} corners")));
+                }
+                count.push(words(")"));
+                count
+            };
             let interval = joint.interval.map_or_else(Vec::new, |(low, high)| {
                 let whole = high - low >= 5.0;
                 vec![
@@ -250,7 +258,7 @@ pub(super) fn monte_carlo_summary(
                     words("Joint yield "),
                     figure(format!("{} %", model::yield_figure(&joint))),
                 ],
-                count,
+                (figures(" trials"), figures("")),
                 interval,
             )
         }
@@ -269,15 +277,12 @@ pub(super) fn monte_carlo_summary(
                     ]
                 },
             );
-            (
-                lead,
-                vec![
-                    words(" \u{00b7} "),
-                    figure(campaigns.len().to_string()),
-                    words(" campaigns over different trials"),
-                ],
-                Vec::new(),
-            )
+            let count = vec![
+                words(" \u{00b7} "),
+                figure(campaigns.len().to_string()),
+                words(" campaigns over different trials"),
+            ];
+            (lead, (count.clone(), count), Vec::new())
         }
         (None, _) => {
             let trials = sheet
@@ -292,28 +297,30 @@ pub(super) fn monte_carlo_summary(
                     figure(trials.to_string()),
                     words(" trials \u{00b7} no limits"),
                 ],
-                Vec::new(),
+                (Vec::new(), Vec::new()),
                 Vec::new(),
             )
         }
     };
-    // Said in a short sentence, so the count of passing trials keeps its
-    // place beside it in a narrow bar.
+    // Each specification's own yield against the gate, said of the
+    // specifications so it never reads as the joint yield's verdict.
     let verdict = gate_text(gate)
         .filter(|_| judged)
         .map_or_else(Vec::new, |asked| match failing.as_slice() {
-            [] => vec![words(&format!(" \u{00b7} every yield reaches {asked}"))],
+            [] => vec![words(&format!(
+                " \u{00b7} each specification yields at least {asked}"
+            ))],
             [name] => vec![
                 words(" \u{00b7} "),
                 (
-                    format!("{name} falls short of {asked} yield"),
+                    format!("{name} yields less than {asked}"),
                     SummaryInk::Failing,
                 ),
             ],
             several => vec![
                 words(" \u{00b7} "),
                 (
-                    format!("{} yields fall short of {asked}", several.len()),
+                    format!("{} specifications yield less than {asked}", several.len()),
                     SummaryInk::Failing,
                 ),
             ],
@@ -332,10 +339,13 @@ pub(super) fn monte_carlo_summary(
             problem,
         )
     };
+    // A narrower bar drops the interval, then the count's noun, then the
+    // verdict; the count of trials stays to the last.
     form(&[&lead, &count, &interval, &verdict, &unfinished]).or_shorter(vec![
         form(&[&lead, &count, &verdict, &unfinished]),
-        form(&[&lead, &verdict, &unfinished]),
-        form(&[&lead, &unfinished]),
+        form(&[&lead, &brief, &verdict, &unfinished]),
+        form(&[&lead, &brief, &unfinished]),
+        form(&[&lead, &brief]),
         form(&[&lead]),
     ])
 }

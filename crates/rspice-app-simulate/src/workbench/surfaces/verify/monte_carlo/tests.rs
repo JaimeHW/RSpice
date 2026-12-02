@@ -147,14 +147,15 @@ fn words(summary: &Summary) -> &str {
     &summary.text
 }
 
-/// The toolbar states the joint yield and how many trials pass, then the
-/// interval, and how the gate judges; figures bright among muted words. A
-/// row too narrow drops the interval first.
+/// The toolbar states the joint yield with how many trials pass, then the
+/// interval, and how the gate judges each specification's own yield;
+/// figures bright among muted words. A row too narrow drops the interval
+/// first, and keeps the count to the last.
 #[test]
 fn the_summary_states_the_joint_yield_its_count_and_its_interval() {
     let harness = monte_carlo_app();
     let sheet = sheet(&harness);
-    let line = "Joint yield 92.5 % \u{00b7} 37 of 40 trials pass \u{00b7} 95 % CI 80\u{2013}97 %";
+    let line = "Joint yield 92.5 % (37 of 40 trials) \u{00b7} 95 % CI 80\u{2013}97 %";
     let ungated = monte_carlo_summary(
         (sheet, &Digest::of(sheet)),
         &MonteCarloSpecificationGate::NotGated,
@@ -173,8 +174,18 @@ fn the_summary_states_the_joint_yield_its_count_and_its_interval() {
     );
     assert_eq!(
         words(&ungated.shorter[0]),
-        "Joint yield 92.5 % \u{00b7} 37 of 40 trials pass",
+        "Joint yield 92.5 % (37 of 40 trials)",
         "the interval goes first"
+    );
+    assert_eq!(
+        words(ungated.shorter.last().expect("a shortest form")),
+        "Joint yield 92.5 %",
+    );
+    assert!(
+        ungated.shorter[..ungated.shorter.len() - 1]
+            .iter()
+            .all(|form| words(form).contains("(37 of 40")),
+        "the count stays until the last form"
     );
 
     let gated = monte_carlo_summary(
@@ -183,18 +194,19 @@ fn the_summary_states_the_joint_yield_its_count_and_its_interval() {
     );
     assert_eq!(
         words(&gated),
-        format!("{line} \u{00b7} every yield reaches 90 %")
+        format!("{line} \u{00b7} each specification yields at least 90 %")
     );
     assert_eq!(gated.problem, None);
     let failing = monte_carlo_summary((sheet, &Digest::of(sheet)), &GATE_95);
     assert_eq!(
         words(&failing),
-        format!("{line} \u{00b7} gain falls short of 95 % yield")
+        format!("{line} \u{00b7} gain yields less than 95 %")
     );
-    assert!(failing.runs.contains(&(
-        "gain falls short of 95 % yield".to_owned(),
-        SummaryInk::Failing
-    )));
+    assert!(
+        failing
+            .runs
+            .contains(&("gain yields less than 95 %".to_owned(), SummaryInk::Failing))
+    );
 }
 
 /// One analysis's specifications stand in one unlabelled band; the Yield
@@ -305,7 +317,7 @@ fn trials_at_several_points_band_by_point_with_its_joint_yield() {
     assert!(bands.iter().all(|band| band.tone == Tone::Error));
     assert!(
         words(&monte_carlo_summary((sheet, &Digest::of(sheet)), &GATE_95))
-            .contains("trials pass over 2 corners"),
+            .contains("trials over 2 corners)"),
         "{}",
         words(&monte_carlo_summary((sheet, &Digest::of(sheet)), &GATE_95))
     );
