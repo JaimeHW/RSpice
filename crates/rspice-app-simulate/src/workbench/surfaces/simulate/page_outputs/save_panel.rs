@@ -44,6 +44,11 @@ const ROW_HEIGHT: f32 = 28.0;
 const BAND_HEIGHT: f32 = 22.0;
 const STRIP_HEIGHT: f32 = 34.0;
 const TABLE_ROW_HEIGHT: f32 = 24.0;
+/// The clear gap a row's control keeps to the rules above and below it,
+/// and so the height of a control in a row: the row less its rule and the
+/// two gaps. A control as tall as the row stood on both rules.
+const CONTROL_GAP: f32 = 4.0;
+const CONTROL_HEIGHT: f32 = ROW_HEIGHT - 1.0 - 2.0 * CONTROL_GAP;
 /// The Blocks table's columns: where Cell starts, where Signals ends, and
 /// the centres of Every level and Skip.
 const CELL_X: f32 = 258.0;
@@ -345,6 +350,7 @@ fn row<R>(ui: &mut Ui, name: &str, unavailable: Option<&str>, add: impl FnOnce(&
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     inner.spacing_mut().item_spacing.x = tokens::SP_5;
+    inner.spacing_mut().interact_size.y = CONTROL_HEIGHT;
     if unavailable.is_some() {
         inner.disable();
     }
@@ -512,7 +518,6 @@ fn count_field(ui: &mut Ui, levels: Option<u32>) -> Option<SaveChoice> {
 /// A short field showing `shown`; returns what the reader typed once they
 /// leave it with something else, or press Enter on it.
 fn typed_field(ui: &mut Ui, salt: &str, name: &str, shown: &str, width: f32) -> Option<String> {
-    let t = Tokens::get(ui.ctx());
     let id = egui::Id::new((TABLE_ID, salt));
     let draft = id.with("typed");
     let mut text = if ui.memory(|memory| memory.has_focus(id)) {
@@ -523,7 +528,7 @@ fn typed_field(ui: &mut Ui, salt: &str, name: &str, shown: &str, width: f32) -> 
         shown.to_owned()
     };
     let response = ui.add_sized(
-        vec2(width, t.metrics.ctl_h),
+        vec2(width, crate::ui::widgets::control_height(ui)),
         egui::TextEdit::singleline(&mut text)
             .id(id)
             .font(theme::field_mono())
@@ -623,10 +628,7 @@ fn blocks(
     band(ui, "Blocks", Some(&rules_summary(rules)));
     let all = policy.output_selection_mode == OutputSelectionMode::SaveAll;
     // The filter, and Blocks | Cells.
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ROW_HEIGHT + tokens::SP_3),
-        Sense::hover(),
-    );
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::hover());
     let mut bar = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(
@@ -636,6 +638,7 @@ fn blocks(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     bar.spacing_mut().item_spacing.x = tokens::SP_4;
+    bar.spacing_mut().interact_size.y = CONTROL_HEIGHT;
     let switch_width = segmented_natural(&bar, &["Blocks", "Cells"]);
     let filter_width = bar.available_width() - switch_width - tokens::SP_4;
     search_field(
@@ -1376,23 +1379,23 @@ fn trimmed_number(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// The footer: Restore defaults at its left.
+/// The footer: Restore defaults at its left, as clear of the rule above it
+/// and of the panel's edge below as a row's control is of its rules.
 fn footer(ui: &mut Ui, choice: &mut Option<SaveChoice>) {
     let c = Tokens::get(ui.ctx()).color;
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), ROW_HEIGHT + tokens::SP_5),
-        Sense::hover(),
-    );
-    ui.painter().rect_filled(rect, 0.0, c.bg_panel);
-    let mut inner = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                pos2(rect.left() + LABEL_X, rect.top()),
-                pos2(rect.right() - LABEL_X, rect.bottom()),
-            ))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-    );
-    if Button::new("Restore defaults").show(&mut inner).clicked() {
-        *choice = Some(SaveChoice::RestoreDefaults);
-    }
+    egui::Frame::NONE
+        .fill(c.bg_panel)
+        .inner_margin(egui::Margin {
+            left: LABEL_X as i8,
+            right: LABEL_X as i8,
+            top: CONTROL_GAP as i8,
+            bottom: CONTROL_GAP as i8,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().interact_size.y = CONTROL_HEIGHT;
+            if Button::new("Restore defaults").show(ui).clicked() {
+                *choice = Some(SaveChoice::RestoreDefaults);
+            }
+        });
 }

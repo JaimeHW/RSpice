@@ -42,6 +42,9 @@ pub fn search_field(
     } else {
         FILTER_CLEAR_INSET
     };
+    // No margin above or below the text: the field is the row's control
+    // height and centres its text, and a margin would stand a field in a
+    // short row taller than the controls beside it.
     let field = text_field(
         ui,
         TextEdit::singleline(query)
@@ -51,8 +54,8 @@ pub fn search_field(
             .margin(egui::Margin {
                 left: SEARCH_TEXT_LEFT,
                 right,
-                top: 2,
-                bottom: 2,
+                top: 0,
+                bottom: 0,
             }),
         width,
     );

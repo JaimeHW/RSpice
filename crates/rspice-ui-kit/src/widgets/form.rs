@@ -48,17 +48,20 @@ pub fn mono_input(ui: &mut Ui, label: &str, value: &mut String, width: f32) -> R
     response
 }
 
-/// A single-line text field `width` wide at the theme's control height, with
+/// A single-line text field `width` wide at the control height of `ui`, with
 /// its text centred in it.
 ///
 /// egui sizes a bare [`TextEdit`] from its font's row and a two-point margin,
 /// so a search or filter field stood 21 points tall beside 28-point selects
 /// and buttons, and beside 44-point ones under a finger. The control height is
 /// the one the theme raises to the touch target on a touch screen, so a field
-/// laid out here is as tall as the controls beside it on either. The caller
-/// keeps its own font, hint and margin.
+/// laid out here is as tall as the controls beside it on either; and a row
+/// that sets its own, as a form row does, gets its field at that height, as
+/// it gets its buttons and segmented groups, rather than one that fills the
+/// row and stands on its rules. The caller keeps its own font, hint and
+/// margin.
 pub fn text_field(ui: &mut Ui, edit: TextEdit<'_>, width: f32) -> Response {
-    let height = Tokens::get(ui.ctx()).metrics.ctl_h;
+    let height = super::control_height(ui);
     ui.add_sized(
         vec2(width, height),
         edit.vertical_align(egui::Align::Center),
