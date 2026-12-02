@@ -47,22 +47,121 @@ impl Default for DcMismatchDraft {
 impl DcMismatchDraft {
     /// Resolve blank numerical controls to the engine's defaults.
     pub fn moment_options(&self) -> Result<rspice_core::netlist::StatisticalMomentOptions, String> {
-        let mut options = rspice_core::netlist::StatisticalMomentOptions::default();
-        if !self.moment_relative_tolerance.trim().is_empty() {
-            options.relative_tolerance =
-                crate::options::parse_si_value(&self.moment_relative_tolerance)
-                    .map_err(|error| format!("Invalid moment relative tolerance: {error}"))?;
-        }
-        if !self.moment_max_points.trim().is_empty() {
-            options.max_points = self
-                .moment_max_points
-                .trim()
-                .parse()
-                .map_err(|_| "Maximum moment points must be a whole number".to_owned())?;
-        }
-        options.validate().map_err(|error| error.to_string())?;
-        Ok(options)
+        moment_options(&self.moment_relative_tolerance, &self.moment_max_points)
     }
+}
+
+/// Resolve a mismatch draft's moment controls, each blank one to the
+/// engine's default.
+fn moment_options(
+    relative_tolerance: &str,
+    max_points: &str,
+) -> Result<rspice_core::netlist::StatisticalMomentOptions, String> {
+    let mut options = rspice_core::netlist::StatisticalMomentOptions::default();
+    if !relative_tolerance.trim().is_empty() {
+        options.relative_tolerance = crate::options::parse_si_value(relative_tolerance)
+            .map_err(|error| format!("Invalid moment relative tolerance: {error}"))?;
+    }
+    if !max_points.trim().is_empty() {
+        options.max_points = max_points
+            .trim()
+            .parse()
+            .map_err(|_| "Maximum moment points must be a whole number".to_owned())?;
+    }
+    options.validate().map_err(|error| error.to_string())?;
+    Ok(options)
+}
+
+/// Persisted AC mismatch authoring draft: `.AC`'s band, then the report
+/// controls `.DCMATCH` has, for the same statistics.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcMismatchDraft {
+    /// The band, divided as `.AC` divides it. The study sweeps frequency at
+    /// the operating point, so the AC setup's other choices stay at their
+    /// defaults and are never written.
+    pub sweep: crate::drafts::AcSetup,
+    pub output_expression: String,
+    pub sigma_multiplier: String,
+    pub contributor_limit: String,
+    /// Smallest peak variance share a contributor must carry to be listed.
+    /// Empty is the card's own default of zero.
+    #[serde(default)]
+    pub share_threshold: String,
+    pub include_process: bool,
+    pub include_mismatch: bool,
+    #[serde(default)]
+    pub moment_relative_tolerance: String,
+    #[serde(default)]
+    pub moment_max_points: String,
+}
+
+/// A fresh draft is `.AC`'s default band with the bare card's report: every
+/// default is the engine's or the AC setup's own, so a default study and a
+/// hand-written `.ACMATCH` over the same band are the same analysis.
+impl Default for AcMismatchDraft {
+    fn default() -> Self {
+        let report = DcMismatchDraft::default();
+        Self {
+            sweep: crate::drafts::AcSetup::default(),
+            output_expression: report.output_expression,
+            sigma_multiplier: report.sigma_multiplier,
+            contributor_limit: report.contributor_limit,
+            share_threshold: report.share_threshold,
+            include_process: report.include_process,
+            include_mismatch: report.include_mismatch,
+            moment_relative_tolerance: report.moment_relative_tolerance,
+            moment_max_points: report.moment_max_points,
+        }
+    }
+}
+
+impl AcMismatchDraft {
+    /// The specification this draft runs as, or the first field that does not
+    /// read. Ranges are the specification's to refuse.
+    pub fn to_spec(&self) -> Result<crate::analysis_spec::AnalysisSpec, String> {
+        let frequency = |text: &str, which: &str| {
+            crate::options::parse_si_value(text)
+                .map_err(|error| format!("invalid {which} frequency: {error}"))
+        };
+        let points_per_unit = self
+            .sweep
+            .points
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "the point count must be a whole number".to_owned())?;
+        Ok(crate::analysis_spec::AnalysisSpec::AcMismatch {
+            start_freq: frequency(&self.sweep.fstart, "start")?,
+            stop_freq: frequency(&self.sweep.fstop, "stop")?,
+            points_per_unit,
+            sweep: match self.sweep.sweep {
+                1 => crate::config::FrequencySweep::Octave,
+                2 => crate::config::FrequencySweep::Linear,
+                _ => crate::config::FrequencySweep::Decade,
+            },
+            moment_options: moment_options(
+                &self.moment_relative_tolerance,
+                &self.moment_max_points,
+            )?,
+            output_expression: self.output_expression.trim().to_owned(),
+            sigma_multiplier: crate::options::parse_si_value(&self.sigma_multiplier)
+                .map_err(|error| format!("invalid sigma multiplier: {error}"))?,
+            contributor_limit: self
+                .contributor_limit
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| "contributor limit must be a non-negative integer".to_owned())?,
+            include_process: self.include_process,
+            include_mismatch: self.include_mismatch,
+            contribution_threshold: dc_mismatch_share_threshold(&self.share_threshold)?,
+        })
+    }
+}
+
+/// What an AC mismatch draft refuses on: text that does not read, then the
+/// specification's own refusal, which is the engine card's.
+pub fn validate_ac_mismatch(draft: &AcMismatchDraft) -> Option<String> {
+    draft.to_spec().and_then(|spec| spec.validate()).err()
 }
 
 /// Read an authored DC mismatch share threshold, or `None` for the card's own

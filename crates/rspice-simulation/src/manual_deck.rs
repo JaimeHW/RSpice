@@ -1728,13 +1728,7 @@ pub(crate) fn command_to_queue_item(
         // spelling the engine itself echoes back, which is also the spelling
         // the `.TF` arm above uses.
         AnalysisCommand::DcMatch(card) => {
-            let output_expression = if card.output_is_current {
-                format!("I({})", card.output_node)
-            } else if let Some(reference_node) = &card.reference_node {
-                format!("V({},{reference_node})", card.output_node)
-            } else {
-                format!("V({})", card.output_node)
-            };
+            let output_expression = mismatch_probe(card);
             Ok(QueuedAnalysis {
                 numeric_override: None,
                 config: None,
@@ -1760,15 +1754,47 @@ pub(crate) fn command_to_queue_item(
                 spec_options,
             })
         }
-        // `.ENVELOPE` and `.ACMATCH` stay refused: the queue carries an
-        // `AnalysisSpec`, and neither an envelope run's modulation sources
-        // nor an AC mismatch study has one yet.
-        AnalysisCommand::AcMatch(_) | AnalysisCommand::Envelope(_) | AnalysisCommand::Qpsp(_) => {
-            Err(format!(
-                "{} has no manual-deck queue route in this build",
-                command_name(command)
-            ))
+        // The band converts as `.AC`'s does and the report as `.DCMATCH`'s.
+        AnalysisCommand::AcMatch(card) => {
+            let report = &card.report;
+            Ok(QueuedAnalysis {
+                numeric_override: None,
+                config: None,
+                analysis_line: ".acmatch".to_string(),
+                spec: AnalysisSpec::AcMismatch {
+                    start_freq: card.start_freq,
+                    stop_freq: card.stop_freq,
+                    points_per_unit: card.points,
+                    sweep: corner_frequency_sweep(card.variation),
+                    moment_options: report.moments,
+                    output_expression: mismatch_probe(report),
+                    sigma_multiplier: report.sigma_multiplier,
+                    contributor_limit: report.contributor_limit,
+                    include_process: report.process,
+                    include_mismatch: report.mismatch,
+                    contribution_threshold: (report.threshold != 0.0).then_some(report.threshold),
+                },
+                spec_options,
+            })
         }
+        // `.ENVELOPE` and `.QPSP` stay refused: the queue carries an
+        // `AnalysisSpec`, and neither has a manual-deck route yet.
+        AnalysisCommand::Envelope(_) | AnalysisCommand::Qpsp(_) => Err(format!(
+            "{} has no manual-deck queue route in this build",
+            command_name(command)
+        )),
+    }
+}
+
+/// A mismatch card's probe in the spelling the engine itself echoes back,
+/// which is also the spelling the `.TF` route uses.
+fn mismatch_probe(card: &rspice_core::netlist::DcMatchCard) -> String {
+    if card.output_is_current {
+        format!("I({})", card.output_node)
+    } else if let Some(reference_node) = &card.reference_node {
+        format!("V({},{reference_node})", card.output_node)
+    } else {
+        format!("V({})", card.output_node)
     }
 }
 

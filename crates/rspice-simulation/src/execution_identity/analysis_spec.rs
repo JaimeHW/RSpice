@@ -1263,6 +1263,32 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
                 writer.usize(moment_options.max_points);
             }
         }
+        AnalysisSpec::AcMismatch {
+            start_freq,
+            stop_freq,
+            points_per_unit,
+            sweep,
+            moment_options,
+            output_expression,
+            sigma_multiplier,
+            contributor_limit,
+            include_process,
+            include_mismatch,
+            contribution_threshold,
+        } => {
+            writer.f64(*start_freq);
+            writer.f64(*stop_freq);
+            writer.usize(*points_per_unit);
+            encode_frequency_sweep(writer, *sweep);
+            writer.string(output_expression);
+            writer.f64(*sigma_multiplier);
+            writer.usize(*contributor_limit);
+            writer.bool(*include_process);
+            writer.bool(*include_mismatch);
+            writer.option(contribution_threshold.as_ref(), |w, value| w.f64(*value));
+            writer.f64(moment_options.relative_tolerance);
+            writer.usize(moment_options.max_points);
+        }
         // A brand-new arm, so `writer.option` is free here: there is no
         // previously sealed encoding of this shape for an absent field to
         // move. The card's own qualifiers are optional in the engine too.

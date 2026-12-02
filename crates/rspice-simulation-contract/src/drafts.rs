@@ -14,5 +14,8 @@ pub use core::{AcSetup, DcSetup, DistoDraft, TranNoise, TranSetup};
 pub use fft::FftDraft;
 pub use frequency_sweep::FrequencySweepDraft;
 pub use noise::NoiseDraft;
-pub use statistical::{DcMismatchDraft, dc_mismatch_share_threshold, validate_dc_mismatch};
+pub use statistical::{
+    AcMismatchDraft, DcMismatchDraft, dc_mismatch_share_threshold, validate_ac_mismatch,
+    validate_dc_mismatch,
+};
 pub use transient_cards::{TranSteadyState, TranWaveFile, WaveFileSetting};

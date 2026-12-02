@@ -990,6 +990,7 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         | AnalysisDraft::Sensitivity(_)
         | AnalysisDraft::SParameter(_)
         | AnalysisDraft::DcMismatch(_)
+        | AnalysisDraft::AcMismatch(_)
         | AnalysisDraft::Qpss(_)
         | AnalysisDraft::Pstb(_)
         | AnalysisDraft::Hbsp(_)

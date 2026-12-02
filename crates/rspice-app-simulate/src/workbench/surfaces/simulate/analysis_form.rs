@@ -9,6 +9,7 @@
 
 mod ac;
 mod ac_data;
+mod ac_mismatch;
 mod dc_mismatch;
 mod dc_sweep;
 mod disto;
@@ -206,6 +207,7 @@ pub(super) fn form(
             quasi_periodic::transfer_fields(ui, setup, names, policy, locale)
         }
         AnalysisDraft::DcMismatch(setup) => dc_mismatch::fields(ui, setup, names),
+        AnalysisDraft::AcMismatch(setup) => ac_mismatch::fields(ui, setup, names, policy, locale),
         AnalysisDraft::AcData(setup) => ac_data::fields(ui, setup),
         AnalysisDraft::Fft(setup) => recorded_fft::fields(ui, setup, names, policy, locale),
     }

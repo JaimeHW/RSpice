@@ -166,6 +166,7 @@ impl SimulationResult {
                 | Self::SensitivityStudy { .. }
                 | Self::TransferFunction { .. }
                 | Self::DcMismatch { .. }
+                | Self::AcMismatch { .. }
                 | Self::Pstb { .. } => self.measurement(key),
                 Self::Fft { .. } | Self::Qpss { .. } => self.measurement(key),
                 Self::Qpnoise { .. } => self.qpnoise_study_scalar(key),
@@ -417,6 +418,8 @@ impl SimulationResult {
                 })
                 .map(|(_, value)| value)
                 .filter(|value| value.is_finite()),
+            // Every spread is a curve over the band; none is one number.
+            SimulationResult::AcMismatch { .. } => None,
             SimulationResult::TransferFunction {
                 gain,
                 input_resistance,

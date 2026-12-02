@@ -752,6 +752,7 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::Qpxf { .. }
             | AnalysisSpec::TransientNoise { .. }
             | AnalysisSpec::DcMismatch { .. }
+            | AnalysisSpec::AcMismatch { .. }
     )
 }
 

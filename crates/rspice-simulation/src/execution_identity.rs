@@ -1045,6 +1045,7 @@ pub const fn canonical_analysis_kind(spec: &AnalysisSpec) -> CanonicalAnalysisKi
         AnalysisSpec::Qpxf { .. } => CanonicalAnalysisKind::Qpxf,
         AnalysisSpec::TransientNoise { .. } => CanonicalAnalysisKind::TransientNoise,
         AnalysisSpec::DcMismatch { .. } => CanonicalAnalysisKind::DcMismatch,
+        AnalysisSpec::AcMismatch { .. } => CanonicalAnalysisKind::AcMismatch,
         AnalysisSpec::PssSpectrum { .. } => CanonicalAnalysisKind::PssSpectrum,
         AnalysisSpec::Fft { .. } => CanonicalAnalysisKind::Fft,
     }

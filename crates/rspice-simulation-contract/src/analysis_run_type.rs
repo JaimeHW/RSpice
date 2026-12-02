@@ -64,6 +64,7 @@ pub enum AnalysisRunType {
     DcMismatch,
     /// Periodic AC on a harmonic-balance steady state
     Hbac,
+    AcMismatch,
 }
 
 impl AnalysisRunType {
@@ -104,6 +105,7 @@ impl AnalysisRunType {
             AnalysisRunType::TransientNoise => "Transient Noise",
             AnalysisRunType::DcMismatch => "DC Mismatch Contribution",
             AnalysisRunType::Hbac => "HBAC",
+            AnalysisRunType::AcMismatch => "AC Mismatch Contribution",
         }
     }
 }

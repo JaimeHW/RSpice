@@ -202,6 +202,13 @@ impl AnalysisDraft {
                     &mut setup.output_expression,
                 )]
             }
+            Self::AcMismatch(setup) => {
+                vec![field(
+                    "Output expression",
+                    Signal,
+                    &mut setup.output_expression,
+                )]
+            }
             // A placed probe the drawing lost is refused by the stability
             // analyses' own check; a name typed by hand is the engine's to
             // refuse. A rename still carries either.

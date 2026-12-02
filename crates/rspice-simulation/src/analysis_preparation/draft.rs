@@ -291,6 +291,7 @@ where
                     &draft.share_threshold,
                 )?,
         },
+        AnalysisDraft::AcMismatch(draft) => draft.to_spec()?,
     };
     spell_references_as_the_deck(&mut spec);
     spec.validate()?;
@@ -340,6 +341,9 @@ fn spell_references_as_the_deck(spec: &mut AnalysisSpec) {
             output_expression, ..
         }
         | AnalysisSpec::DcMismatch {
+            output_expression, ..
+        }
+        | AnalysisSpec::AcMismatch {
             output_expression, ..
         } => spell_expression_as_the_deck(output_expression),
         AnalysisSpec::Sensitivity { output_var, .. } => spell_expression_as_the_deck(output_var),

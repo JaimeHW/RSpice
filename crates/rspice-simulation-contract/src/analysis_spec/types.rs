@@ -644,6 +644,27 @@ pub enum AnalysisSpec {
         #[serde(default)]
         contribution_threshold: Option<f64>,
     },
+    /// Linearized AC mismatch spread over `.AC`'s band, frequency by
+    /// frequency, reported with `.DCMATCH`'s controls.
+    AcMismatch {
+        start_freq: f64,
+        stop_freq: f64,
+        /// Points per decade or octave; the total for a linear sweep.
+        points_per_unit: usize,
+        sweep: FrequencySweep,
+        moment_options: rspice_core::netlist::StatisticalMomentOptions,
+        output_expression: String,
+        sigma_multiplier: f64,
+        /// Contributors retained in the report. Zero is the card's own
+        /// spelling of "every contributor".
+        contributor_limit: usize,
+        include_process: bool,
+        include_mismatch: bool,
+        /// Smallest peak variance share a contributor must carry to be
+        /// listed. `None` is the engine's own default of zero, and an authored
+        /// zero canonicalizes to it, so one analysis has one identity.
+        contribution_threshold: Option<f64>,
+    },
     /// One recorded `.FFT` spectrum of a bound transient output.
     ///
     /// The whole request is the card, because the engine evaluates the card

@@ -971,6 +971,7 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
         filtered_catalog_kinds("sign-off"),
         vec![
             AnalysisKind::DcMismatch,
+            AnalysisKind::AcMismatch,
             AnalysisKind::Psp,
             AnalysisKind::Hbsp,
             AnalysisKind::Hbnoise,

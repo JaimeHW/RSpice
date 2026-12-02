@@ -32,7 +32,7 @@ use rspice_simulation_contract::drafts::dc_mismatch_share_threshold;
 #[cfg(test)]
 use rspice_simulation_contract::drafts::validate_dc_mismatch;
 pub use rspice_simulation_contract::drafts::{
-    AcDataDraft, DcMismatchDraft, FftDraft, FrequencySweepDraft, NoiseDraft,
+    AcDataDraft, AcMismatchDraft, DcMismatchDraft, FftDraft, FrequencySweepDraft, NoiseDraft,
 };
 pub use rspice_simulation_contract::hbnoise_draft::HbNoiseDraft;
 pub use rspice_simulation_contract::periodic_network_draft::NetworkPortDraft;
@@ -628,6 +628,7 @@ mod tests {
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
             AnalysisKind::DcMismatch,
+            AnalysisKind::AcMismatch,
             AnalysisKind::AcData,
         ] {
             let draft = AnalysisDraft::for_kind(kind);

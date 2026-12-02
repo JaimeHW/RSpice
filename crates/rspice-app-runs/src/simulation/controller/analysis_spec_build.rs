@@ -308,6 +308,7 @@ mod manifest_tests {
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
             AnalysisKind::DcMismatch,
+            AnalysisKind::AcMismatch,
             AnalysisKind::Fft,
             AnalysisKind::Hbac,
         ] {
@@ -327,6 +328,7 @@ mod manifest_tests {
                     | (AnalysisKind::Qpnoise, AnalysisSpec::Qpnoise { .. })
                     | (AnalysisKind::Qpxf, AnalysisSpec::Qpxf { .. })
                     | (AnalysisKind::DcMismatch, AnalysisSpec::DcMismatch { .. })
+                    | (AnalysisKind::AcMismatch, AnalysisSpec::AcMismatch { .. })
                     | (AnalysisKind::Fft, AnalysisSpec::Fft { .. })
                     | (AnalysisKind::Hbac, AnalysisSpec::Hbac)
             ));

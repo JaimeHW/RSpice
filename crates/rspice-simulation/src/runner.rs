@@ -1276,6 +1276,15 @@ fn initial_status_for_spec(
         // statistical variable. `PostProcessing` described a kind that never
         // reached a solver.
         AnalysisSpec::DcMismatch { .. } => SimulationStatus::DcOperatingPoint,
+        // An operating point and an AC sweep per displaced design.
+        AnalysisSpec::AcMismatch {
+            start_freq,
+            stop_freq,
+            ..
+        } => SimulationStatus::AcAnalysis {
+            freq: *start_freq,
+            stop_freq: *stop_freq,
+        },
     }
 }
 

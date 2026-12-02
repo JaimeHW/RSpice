@@ -577,6 +577,13 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                     AnalysisResultPayload::DcMismatch { evidence },
                 ),
 
+            SimulationResult::AcMismatch { evidence } => self
+                .analysis_result_with_validated_payload(
+                    analysis_type,
+                    label,
+                    AnalysisResultPayload::AcMismatch { evidence },
+                ),
+
             SimulationResult::TransferFunction {
                 input_source,
                 output_expression,

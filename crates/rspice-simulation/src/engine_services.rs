@@ -8,7 +8,9 @@
 
 mod context;
 pub use context::ServiceContext;
+mod acmatch;
 mod dcmatch;
+pub use acmatch::run_ac_mismatch_analysis_with_context;
 pub use dcmatch::run_dc_mismatch_analysis_with_context;
 mod disto;
 pub(crate) use disto::run_disto_analysis_with_bias;

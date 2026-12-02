@@ -296,6 +296,13 @@ pub enum SimulationResult {
         evidence: std::sync::Arc<rspice_results::dc_mismatch::DcMismatchEvidence>,
     },
 
+    /// The spread mismatch puts on an AC response at every frequency of the
+    /// band, with its ranked contributors. As for DC, the evidence is the
+    /// whole answer.
+    AcMismatch {
+        evidence: std::sync::Arc<rspice_results::ac_mismatch::AcMismatchEvidence>,
+    },
+
     /// One `.SENS` study, exactly as the engine's complete entries answered
     /// it: one filter, one grid, and one column per variable per point.
     SensitivityStudy {

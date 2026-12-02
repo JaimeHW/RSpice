@@ -933,6 +933,63 @@ fn a_dc_mismatch_result_survives_the_worker_wire() {
     }
 }
 
+/// An AC mismatch result survives the worker wire intact: every frequency's
+/// spreads, the stated-or-absent magnitude and phase, and each contributor's
+/// complex displacement and signed share.
+#[test]
+fn an_ac_mismatch_result_survives_the_worker_wire() {
+    use rspice_results::ac_mismatch::{AcMismatchContributorEvidence, AcMismatchEvidence};
+    use rspice_results::dc_mismatch::DcMismatchScopeEvidence;
+
+    let row = |instance: &str, real: [f64; 2], imaginary: [f64; 2], shares: [f64; 2]| {
+        AcMismatchContributorEvidence {
+            instance: instance.to_owned(),
+            parameter: "DVTH".to_owned(),
+            scope: DcMismatchScopeEvidence::Mismatch,
+            sigma_parameter: 5.0e-3,
+            contribution_real: real.to_vec(),
+            contribution_imaginary: imaginary.to_vec(),
+            shares: shares.to_vec(),
+        }
+    };
+    let evidence = AcMismatchEvidence {
+        output: "V(OUT)".to_owned(),
+        output_unit: "V".to_owned(),
+        frequencies: vec![1.0e3, 1.0e4],
+        nominal_real: vec![1.0, 0.0],
+        nominal_imaginary: vec![0.0, 0.0],
+        sigma_deviation: vec![5.0e-3, (2.0_f64).sqrt() * 1.0e-3],
+        sigma_magnitude: vec![Some(3.0e-3), None],
+        sigma_phase_degrees: vec![Some(4.0e-3_f64.to_degrees()), None],
+        sigma_multiplier: 3.0,
+        include_mismatch: true,
+        include_process: false,
+        contributor_limit: 0,
+        threshold: 0.0,
+        applied_correlations_mismatch: 0,
+        applied_correlations_process: 0,
+        evaluated_contributors: 2,
+        contributors: vec![
+            row("M1", [3.0e-3, 1.0e-3], [4.0e-3, 0.0], [1.0, 0.5]),
+            row("M2", [0.0, 0.0], [0.0, -1.0e-3], [0.0, 0.5]),
+        ],
+    };
+    assert_eq!(evidence.validate(), Ok(()));
+    let result = round_trip_result(SimulationResult::AcMismatch {
+        evidence: std::sync::Arc::new(evidence.clone()),
+    });
+    match result {
+        SimulationResult::AcMismatch { evidence: restored } => {
+            assert_eq!(*restored, evidence);
+            assert_eq!(
+                restored.contributors[1].contribution_imaginary[1].to_bits(),
+                (-1.0e-3_f64).to_bits()
+            );
+        }
+        other => panic!("expected ac mismatch result, got {other:?}"),
+    }
+}
+
 /// A recorded FFT crosses the worker boundary with every bit intact.
 ///
 /// The coefficients ride the transfer-buffer channel, so this goes through the

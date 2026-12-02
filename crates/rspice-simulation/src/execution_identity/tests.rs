@@ -272,6 +272,104 @@ fn dc_mismatch_moment_controls_preserve_defaults_and_distinguish_policies() {
     }
 }
 
+/// Every control of an AC mismatch plan is part of its identity: the band
+/// as much as the report, or two plans sweeping different bands would
+/// share one cached result.
+#[test]
+fn ac_mismatch_band_and_report_controls_each_move_the_identity() {
+    let base = AnalysisSpec::AcMismatch {
+        start_freq: 1.0,
+        stop_freq: 1.0e9,
+        points_per_unit: 10,
+        sweep: rspice_simulation_contract::config::FrequencySweep::Decade,
+        moment_options: Default::default(),
+        output_expression: "V(out)".to_owned(),
+        sigma_multiplier: 3.0,
+        contributor_limit: 10,
+        include_process: false,
+        include_mismatch: true,
+        contribution_threshold: None,
+    };
+    let digest = |spec: &AnalysisSpec| {
+        analysis_config_digest("", spec, None, &SpecExecutionOptions::default(), None)
+    };
+    let changes: [fn(&mut AnalysisSpec); 9] = [
+        |spec| set_ac_mismatch(spec, |start, _, _, _| *start = 10.0),
+        |spec| set_ac_mismatch(spec, |_, stop, _, _| *stop = 1.0e6),
+        |spec| set_ac_mismatch(spec, |_, _, points, _| *points = 20),
+        |spec| {
+            set_ac_mismatch(spec, |_, _, _, sweep| {
+                *sweep = rspice_simulation_contract::config::FrequencySweep::Octave;
+            })
+        },
+        |spec| {
+            if let AnalysisSpec::AcMismatch {
+                output_expression, ..
+            } = spec
+            {
+                *output_expression = "V(out,in)".to_owned();
+            }
+        },
+        |spec| {
+            if let AnalysisSpec::AcMismatch {
+                sigma_multiplier, ..
+            } = spec
+            {
+                *sigma_multiplier = 6.0;
+            }
+        },
+        |spec| {
+            if let AnalysisSpec::AcMismatch {
+                include_process, ..
+            } = spec
+            {
+                *include_process = true;
+            }
+        },
+        |spec| {
+            if let AnalysisSpec::AcMismatch {
+                contribution_threshold,
+                ..
+            } = spec
+            {
+                *contribution_threshold = Some(0.05);
+            }
+        },
+        |spec| {
+            if let AnalysisSpec::AcMismatch { moment_options, .. } = spec {
+                moment_options.max_points *= 2;
+            }
+        },
+    ];
+    for (index, change) in changes.iter().enumerate() {
+        let mut changed = base.clone();
+        change(&mut changed);
+        assert_ne!(changed, base, "change {index} changed nothing");
+        assert_ne!(digest(&changed), digest(&base), "change {index}");
+    }
+}
+
+fn set_ac_mismatch(
+    spec: &mut AnalysisSpec,
+    edit: impl FnOnce(
+        &mut f64,
+        &mut f64,
+        &mut usize,
+        &mut rspice_simulation_contract::config::FrequencySweep,
+    ),
+) {
+    if let AnalysisSpec::AcMismatch {
+        start_freq,
+        stop_freq,
+        points_per_unit,
+        sweep,
+        ..
+    } = spec
+    {
+        edit(start_freq, stop_freq, points_per_unit, sweep);
+    }
+}
+
 /// A Monte Carlo plan that named no subset digests to exactly the bytes it
 /// digested to when the arm wrote nothing at all.
 ///

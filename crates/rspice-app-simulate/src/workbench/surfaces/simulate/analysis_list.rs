@@ -130,7 +130,8 @@ pub(super) fn family_glyph(kind: AnalysisKind) -> WorkbenchIcon {
         | AnalysisKind::Stb
         | AnalysisKind::PoleZero
         | AnalysisKind::SParameter
-        | AnalysisKind::Disto => WorkbenchIcon::AnalysisSmallSignal,
+        | AnalysisKind::Disto
+        | AnalysisKind::AcMismatch => WorkbenchIcon::AnalysisSmallSignal,
         AnalysisKind::Transient | AnalysisKind::Fourier | AnalysisKind::Fft => {
             WorkbenchIcon::AnalysisTime
         }

@@ -26,8 +26,32 @@ pub(super) fn run_device_spec(
         ref dc_mismatch @ AnalysisSpec::DcMismatch { .. } => {
             run_dc_mismatch(netlist, dc_mismatch, context)
         }
+        ref ac_mismatch @ AnalysisSpec::AcMismatch { .. } => {
+            run_ac_mismatch(netlist, ac_mismatch, context)
+        }
         other => Err(super::misrouted_spec_error("device", &other)),
     }
+}
+
+/// Solve one AC mismatch study and retain it as typed evidence.
+fn run_ac_mismatch(
+    netlist: &str,
+    spec: &AnalysisSpec,
+    context: svc_runner::ServiceContext<'_>,
+) -> Result<SimulationResult, SimulationError> {
+    let abort = context.abort;
+    let card_line = crate::analysis_preparation::build_ac_mismatch_command(spec)
+        .map_err(SimulationError::InvalidConfig)?;
+    let data = super::run_abort_aware_service(abort, || {
+        svc_runner::run_ac_mismatch_analysis_with_context(netlist, &card_line, context)
+    })?;
+    super::ensure_not_aborted(abort)?;
+    let evidence =
+        rspice_results::ac_mismatch::AcMismatchEvidence::from_engine(&data.result, &data.card)
+            .map_err(SimulationError::InvalidConfig)?;
+    Ok(SimulationResult::AcMismatch {
+        evidence: std::sync::Arc::new(evidence),
+    })
 }
 
 /// Solve one DC mismatch spread and retain it as typed evidence.

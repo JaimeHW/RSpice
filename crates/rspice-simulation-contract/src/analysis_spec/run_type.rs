@@ -40,6 +40,7 @@ impl AnalysisSpec {
             AnalysisSpec::Qpxf { .. } => AnalysisRunType::Qpxf,
             AnalysisSpec::TransientNoise { .. } => AnalysisRunType::TransientNoise,
             AnalysisSpec::DcMismatch { .. } => AnalysisRunType::DcMismatch,
+            AnalysisSpec::AcMismatch { .. } => AnalysisRunType::AcMismatch,
             AnalysisSpec::Fft { .. } => AnalysisRunType::Fft,
             AnalysisSpec::Hbac => AnalysisRunType::Hbac,
         }

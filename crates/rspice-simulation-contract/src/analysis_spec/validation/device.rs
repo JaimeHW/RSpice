@@ -113,31 +113,93 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             include_mismatch,
             contribution_threshold,
             ..
+        } => mismatch_report(
+            AnalysisCard::DcMatch,
+            &MismatchReport {
+                moment_options,
+                output_expression,
+                sigma_multiplier: *sigma_multiplier,
+                include_process: *include_process,
+                include_mismatch: *include_mismatch,
+                contribution_threshold: *contribution_threshold,
+            },
+        ),
+        // The band is `.AC`'s and is refused in `.AC`'s words; every other
+        // field is `.DCMATCH`'s report, refused as the AC card.
+        AnalysisSpec::AcMismatch {
+            start_freq,
+            stop_freq,
+            points_per_unit,
+            sweep,
+            moment_options,
+            output_expression,
+            sigma_multiplier,
+            include_process,
+            include_mismatch,
+            contribution_threshold,
+            ..
         } => {
-            moment_options
-                .validate()
-                .map_err(|error| error.to_string())?;
-            // No bound of its own on `contributor_limit`: zero is the card's
-            // authored spelling of "list every contributor", so a limit this
-            // layer refused would refuse a card the engine accepts.
-            if output_expression.trim().is_empty() {
-                return Err(dc_mismatch_missing_output());
+            crate::config::AcAnalysisConfig {
+                start_freq: *start_freq,
+                stop_freq: *stop_freq,
+                num_points: *points_per_unit,
+                sweep_type: *sweep,
             }
-            if !sigma_multiplier.is_finite() || *sigma_multiplier <= 0.0 {
-                return Err(dc_mismatch_sigma_out_of_range(*sigma_multiplier));
-            }
-            if let Some(threshold) = contribution_threshold
-                && (!threshold.is_finite() || !(0.0..=1.0).contains(threshold))
-            {
-                return Err(dc_mismatch_threshold_out_of_range(*threshold));
-            }
-            if !include_process && !include_mismatch {
-                return Err(dc_mismatch_no_scope());
-            }
-            Ok(())
+            .validate()
+            .map_err(|errors| errors.join("; "))?;
+            mismatch_report(
+                AnalysisCard::AcMatch,
+                &MismatchReport {
+                    moment_options,
+                    output_expression,
+                    sigma_multiplier: *sigma_multiplier,
+                    include_process: *include_process,
+                    include_mismatch: *include_mismatch,
+                    contribution_threshold: *contribution_threshold,
+                },
+            )
         }
         other => Err(super::misrouted_specification("device-level", other)),
     }
+}
+
+use rspice_core::netlist::AnalysisCard;
+
+/// The report fields both mismatch cards share.
+struct MismatchReport<'a> {
+    moment_options: &'a rspice_core::netlist::StatisticalMomentOptions,
+    output_expression: &'a str,
+    sigma_multiplier: f64,
+    include_process: bool,
+    include_mismatch: bool,
+    contribution_threshold: Option<f64>,
+}
+
+/// Refuse a mismatch card's report as `card` refuses it.
+fn mismatch_report(card: AnalysisCard, report: &MismatchReport<'_>) -> Result<(), String> {
+    report
+        .moment_options
+        .validate()
+        .map_err(|error| error.to_string())?;
+    // No bound of its own on `contributor_limit`: zero is the card's
+    // authored spelling of "list every contributor", so a limit this
+    // layer refused would refuse a card the engine accepts.
+    if report.output_expression.trim().is_empty() {
+        return Err(mismatch_missing_output(card));
+    }
+    let sigma_multiplier = report.sigma_multiplier;
+    if !sigma_multiplier.is_finite() || sigma_multiplier <= 0.0 {
+        return Err(mismatch_sigma_out_of_range(card, sigma_multiplier));
+    }
+    if let Some(threshold) = report.contribution_threshold
+        && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+    {
+        return Err(mismatch_threshold_out_of_range(card, threshold));
+    }
+    if !report.include_process && !report.include_mismatch {
+        return Err(mismatch_no_scope(card));
+    }
+    Ok(())
 }
 
 /// `.DCMATCH` refuses in the engine's own words, and this is where they are
@@ -156,26 +218,35 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
 ///
 /// The card cannot default a probe, so this is the parser's
 /// `MissingField { field: "OUT" }`.
-fn dc_mismatch_missing_output() -> String {
-    card_refusal(rspice_core::netlist::AnalysisCardIssue::MissingField { field: "OUT" })
+fn mismatch_missing_output(card: AnalysisCard) -> String {
+    card_refusal(
+        card,
+        rspice_core::netlist::AnalysisCardIssue::MissingField { field: "OUT" },
+    )
 }
 
 /// The parser's `SIGMA` range, which is `value > 0.0`.
-fn dc_mismatch_sigma_out_of_range(value: f64) -> String {
-    card_refusal(rspice_core::netlist::AnalysisCardIssue::InvalidNumber {
-        field: "SIGMA",
-        value,
-        expected: "a positive multiple of sigma",
-    })
+fn mismatch_sigma_out_of_range(card: AnalysisCard, value: f64) -> String {
+    card_refusal(
+        card,
+        rspice_core::netlist::AnalysisCardIssue::InvalidNumber {
+            field: "SIGMA",
+            value,
+            expected: "a positive multiple of sigma",
+        },
+    )
 }
 
 /// The parser's `THRESHOLD` range, which is `[0, 1]`.
-fn dc_mismatch_threshold_out_of_range(value: f64) -> String {
-    card_refusal(rspice_core::netlist::AnalysisCardIssue::InvalidNumber {
-        field: "THRESHOLD",
-        value,
-        expected: "a variance share in [0, 1]",
-    })
+fn mismatch_threshold_out_of_range(card: AnalysisCard, value: f64) -> String {
+    card_refusal(
+        card,
+        rspice_core::netlist::AnalysisCardIssue::InvalidNumber {
+            field: "THRESHOLD",
+            value,
+            expected: "a variance share in [0, 1]",
+        },
+    )
 }
 
 /// Both scopes off, in the *analysis* layer's words rather than the parser's.
@@ -184,14 +255,15 @@ fn dc_mismatch_threshold_out_of_range(value: f64) -> String {
 /// wrong on a form that offers two switches and no keywords. `Engine::
 /// run_dc_match` refuses the same card in a sentence that names the scopes,
 /// and that is the one a Studio operator gets.
-fn dc_mismatch_no_scope() -> String {
-    ".DCMATCH has nothing to vary: the card selects neither the mismatch nor the process scope"
-        .to_owned()
+fn mismatch_no_scope(card: AnalysisCard) -> String {
+    format!(
+        "{card} has nothing to vary: the card selects neither the mismatch nor the process scope"
+    )
 }
 
 /// `{card} {issue}`: the directive, then the parser's account of the field.
-fn card_refusal(issue: rspice_core::netlist::AnalysisCardIssue) -> String {
-    format!("{} {issue}", rspice_core::netlist::AnalysisCard::DcMatch)
+fn card_refusal(card: AnalysisCard, issue: rspice_core::netlist::AnalysisCardIssue) -> String {
+    format!("{card} {issue}")
 }
 
 #[cfg(test)]

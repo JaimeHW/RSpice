@@ -72,6 +72,8 @@ pub enum AnalysisKind {
     Qpxf,
     #[serde(rename = "dcmatch")]
     DcMismatch,
+    #[serde(rename = "acmatch")]
+    AcMismatch,
     #[serde(rename = "acdata")]
     AcData,
     #[serde(rename = "fft")]
@@ -82,7 +84,7 @@ pub enum AnalysisKind {
 
 impl AnalysisKind {
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 31] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -113,6 +115,7 @@ impl AnalysisKind {
         Self::AcData,
         Self::Fft,
         Self::Hbac,
+        Self::AcMismatch,
     ];
 
     /// The catalogue's order: group by group, in [`Self::group`]'s order, and
@@ -121,7 +124,7 @@ impl AnalysisKind {
     ///
     /// Monte Carlo is not offered: it is a run mode of Corners & sweeps, where
     /// every analysis of the plan runs per trial.
-    pub const MANIFEST_ORDER: [Self; 30] = [
+    pub const MANIFEST_ORDER: [Self; 31] = [
         // Core
         Self::OperatingPoint,
         Self::DcSweep,
@@ -134,6 +137,7 @@ impl AnalysisKind {
         Self::TransferFunction,
         Self::Sensitivity,
         Self::DcMismatch,
+        Self::AcMismatch,
         Self::SParameter,
         Self::Disto,
         Self::AcData,
@@ -189,6 +193,7 @@ impl AnalysisKind {
             Self::Qpnoise => "qpnoise",
             Self::Qpxf => "qpxf",
             Self::DcMismatch => "dcmatch",
+            Self::AcMismatch => "acmatch",
             Self::AcData => "acdata",
             Self::Fft => "fft",
             Self::Hbac => "hbac",
@@ -229,6 +234,7 @@ impl AnalysisKind {
             Self::AcData => 27,
             Self::Fft => 28,
             Self::Hbac => 29,
+            Self::AcMismatch => 30,
         }
     }
 
@@ -262,6 +268,7 @@ impl AnalysisKind {
             Self::Qpnoise => "Quasi-periodic noise",
             Self::Qpxf => "Quasi-periodic transfer",
             Self::DcMismatch => "DC mismatch",
+            Self::AcMismatch => "AC mismatch",
             Self::AcData => "AC at listed frequencies",
             Self::Fft => "FFT spectrum",
             Self::Hbac => "Harmonic-balance AC",
@@ -303,6 +310,7 @@ impl AnalysisKind {
             Self::Qpnoise => ".qpnoise",
             Self::Qpxf => ".qpxf",
             Self::DcMismatch => ".dcmatch",
+            Self::AcMismatch => ".acmatch",
             Self::Fft => ".fft",
         })
     }
@@ -334,6 +342,7 @@ impl AnalysisKind {
             Self::Qpnoise => "QPNOISE",
             Self::Qpxf => "QPXF",
             Self::DcMismatch => "DCMATCH",
+            Self::AcMismatch => "ACMATCH",
             Self::Fourier => "FOUR",
             Self::Disto => "DISTO",
             Self::AcData => "ACTAB",
@@ -355,6 +364,7 @@ impl AnalysisKind {
             Self::Pstb => "PST",
             Self::Qpnoise => "QPN",
             Self::DcMismatch => "DM",
+            Self::AcMismatch => "AM",
             Self::Fourier => "FO",
             Self::Disto => "DI",
             Self::AcData => "ACT",
@@ -397,6 +407,9 @@ impl AnalysisKind {
             Self::Qpnoise => "Noise around a quasi-periodic steady state",
             Self::Qpxf => "Gain from one input to one output around a QPSS",
             Self::DcMismatch => "Output offset from device mismatch, by contributor",
+            Self::AcMismatch => {
+                "Response spread from device mismatch over frequency, by contributor"
+            }
             Self::Fourier => "Harmonics and distortion of a transient's waveform",
             Self::Fft => "Spectrum of a transient's waveform",
             Self::Disto => "Second- and third-order distortion over a band, from one tone or two",
@@ -415,6 +428,7 @@ impl AnalysisKind {
             | Self::TransferFunction
             | Self::Sensitivity
             | Self::DcMismatch
+            | Self::AcMismatch
             | Self::SParameter
             | Self::Disto
             | Self::AcData => "Small-signal",
@@ -489,6 +503,7 @@ impl AnalysisKind {
             Self::Qpxf => CanonicalAnalysisKind::Qpxf,
             Self::DcMismatch => CanonicalAnalysisKind::DcMismatch,
             Self::Hbac => CanonicalAnalysisKind::Hbac,
+            Self::AcMismatch => CanonicalAnalysisKind::AcMismatch,
         }
     }
 
@@ -580,6 +595,7 @@ impl AnalysisKind {
             | Self::Envelope
             | Self::Disto
             | Self::DcMismatch
+            | Self::AcMismatch
             | Self::Pss
             | Self::HarmonicBalance
             | Self::Qpss => NONE,
@@ -654,6 +670,7 @@ mod tests {
                 AnalysisKind::Qpnoise,
                 AnalysisKind::Qpxf,
                 AnalysisKind::DcMismatch,
+                AnalysisKind::AcMismatch,
             ],
             "the preview set moved; a kind leaving it must also leave the \
              receipt's sign-off blocker"
@@ -737,6 +754,7 @@ mod tests {
             AnalysisKind::SParameter,
             AnalysisKind::TransferFunction,
             AnalysisKind::DcMismatch,
+            AnalysisKind::AcMismatch,
             AnalysisKind::Disto,
             AnalysisKind::Pss,
             AnalysisKind::HarmonicBalance,
@@ -764,11 +782,12 @@ mod tests {
         let manifest = AnalysisKind::MANIFEST_ORDER;
         assert_eq!(manifest.len(), AnalysisKind::ALL.len());
         assert_eq!(manifest[0], AnalysisKind::OperatingPoint);
-        assert_eq!(manifest[12], AnalysisKind::AcData);
-        assert_eq!(manifest[16], AnalysisKind::Hbac);
-        assert_eq!(manifest[23], AnalysisKind::Envelope);
-        assert_eq!(manifest[27], AnalysisKind::Qpxf);
-        assert_eq!(manifest[29], AnalysisKind::Fft);
+        assert_eq!(manifest[10], AnalysisKind::AcMismatch);
+        assert_eq!(manifest[13], AnalysisKind::AcData);
+        assert_eq!(manifest[17], AnalysisKind::Hbac);
+        assert_eq!(manifest[24], AnalysisKind::Envelope);
+        assert_eq!(manifest[28], AnalysisKind::Qpxf);
+        assert_eq!(manifest[30], AnalysisKind::Fft);
         let identities = manifest
             .into_iter()
             .map(AnalysisKind::stable_id)

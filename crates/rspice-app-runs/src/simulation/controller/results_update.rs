@@ -115,6 +115,7 @@ impl SimulationController {
             | SimulationResult::PoleZero { .. }
             | SimulationResult::SensitivityStudy { .. }
             | SimulationResult::DcMismatch { .. }
+            | SimulationResult::AcMismatch { .. }
             | SimulationResult::TransferFunction { .. }
             | SimulationResult::MonteCarlo { .. }
             | SimulationResult::Parametric { .. }

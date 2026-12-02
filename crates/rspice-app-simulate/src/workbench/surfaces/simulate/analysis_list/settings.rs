@@ -451,6 +451,20 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                 runs.next().value("mismatch");
             }
         }
+        AnalysisDraft::AcMismatch(mismatch) => {
+            runs.next().value(mismatch.output_expression.trim());
+            runs.sweep(
+                &mismatch.sweep.fstart,
+                &mismatch.sweep.fstop,
+                &mismatch.sweep.points,
+                mismatch.sweep.sweep,
+            );
+            runs.named("\u{00b1}", &mismatch.sigma_multiplier);
+            runs.muted(" \u{03c3}");
+            if mismatch.include_mismatch {
+                runs.next().value("mismatch");
+            }
+        }
         AnalysisDraft::AcData(data) => {
             if data.from_netlist {
                 runs.next().muted("table ").value(data.table_name.trim());

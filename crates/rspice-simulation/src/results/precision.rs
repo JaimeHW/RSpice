@@ -49,6 +49,7 @@ impl SimulationResult {
             | Self::Qpss { .. }
             | Self::PoleZero { .. }
             | Self::DcMismatch { .. }
+            | Self::AcMismatch { .. }
             | Self::SensitivityStudy { .. }
             | Self::TransferFunction { .. }
             | Self::MonteCarlo { .. }

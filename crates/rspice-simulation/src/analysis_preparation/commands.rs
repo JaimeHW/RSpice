@@ -107,6 +107,7 @@ fn analysis_card<R, A>(
         AnalysisSpec::TransientNoise { .. } => build_transient_noise_command(spec),
         AnalysisSpec::AcData { .. } => build_ac_data_command(spec),
         AnalysisSpec::DcMismatch { .. } => build_dc_mismatch_command(spec),
+        AnalysisSpec::AcMismatch { .. } => build_ac_mismatch_command(spec),
         // The request *is* the card, so there is nothing to build: the one
         // writer of a `.fft` line is the request itself.
         AnalysisSpec::Fft { request } => Ok(request.to_card()),
@@ -575,6 +576,51 @@ pub fn build_dc_mismatch_command(spec: &AnalysisSpec) -> Result<String, String> 
     let mut command = format!(
         ".dcmatch OUT={} MISMATCH={} PROCESS={} CONTRIBUTORS={contributor_limit} \
          SIGMA={sigma_multiplier}",
+        output_expression.trim(),
+        yes_or_no(*include_mismatch),
+        yes_or_no(*include_process),
+    );
+    moment_options
+        .validate()
+        .map_err(|error| error.to_string())?;
+    if *moment_options != rspice_core::netlist::StatisticalMomentOptions::default() {
+        command.push_str(&format!(
+            " MOMENT_RELTOL={} MOMENT_MAX_POINTS={}",
+            moment_options.relative_tolerance, moment_options.max_points
+        ));
+    }
+    if let Some(threshold) = contribution_threshold {
+        command.push_str(&format!(" THRESHOLD={threshold}"));
+    }
+    Ok(command)
+}
+
+/// Write an AC mismatch specification as the `.ACMATCH` card the engine runs:
+/// the band as `.ac` writes it, then the report as `.dcmatch` writes it.
+///
+/// Like the DC card, the line this writes is the one the run executes and
+/// the one the Analyses page shows, so the two cannot disagree.
+pub fn build_ac_mismatch_command(spec: &AnalysisSpec) -> Result<String, String> {
+    let AnalysisSpec::AcMismatch {
+        start_freq,
+        stop_freq,
+        points_per_unit,
+        sweep,
+        moment_options,
+        output_expression,
+        sigma_multiplier,
+        contributor_limit,
+        include_process,
+        include_mismatch,
+        contribution_threshold,
+    } = spec
+    else {
+        return Err("failed to build AC mismatch command".to_string());
+    };
+    let mut command = format!(
+        ".acmatch {} {points_per_unit} {start_freq} {stop_freq} OUT={} MISMATCH={} PROCESS={} \
+         CONTRIBUTORS={contributor_limit} SIGMA={sigma_multiplier}",
+        sweep.runner_keyword(),
         output_expression.trim(),
         yes_or_no(*include_mismatch),
         yes_or_no(*include_process),

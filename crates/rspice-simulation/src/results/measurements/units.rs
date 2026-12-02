@@ -88,6 +88,7 @@ impl SimulationResult {
                 }
             }
             Self::DcMismatch { evidence } => unit(&evidence.output_unit),
+            Self::AcMismatch { evidence } => unit(&evidence.output_unit),
             Self::SensitivityStudy { .. } => {
                 if key.starts_with("normalized:") {
                     unit("1")

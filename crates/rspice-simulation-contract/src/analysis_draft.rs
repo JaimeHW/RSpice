@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis_kind::AnalysisKind;
 use crate::drafts::{
-    AcDataDraft, AcSetup, DcMismatchDraft, DcSetup, DistoDraft, FftDraft, NoiseDraft, TranSetup,
-    validate_dc_mismatch,
+    AcDataDraft, AcMismatchDraft, AcSetup, DcMismatchDraft, DcSetup, DistoDraft, FftDraft,
+    NoiseDraft, TranSetup, validate_ac_mismatch, validate_dc_mismatch,
 };
 use crate::envelope_draft::EnvelopeDialogState;
 use crate::fourier_draft::FourierDialogState;
@@ -98,6 +98,8 @@ pub enum AnalysisDraft {
     Qpxf(QuasiPeriodicTransferDraft),
     #[serde(rename = "dcmatch")]
     DcMismatch(DcMismatchDraft),
+    #[serde(rename = "acmatch")]
+    AcMismatch(AcMismatchDraft),
     #[serde(rename = "acdata")]
     AcData(AcDataDraft),
     #[serde(rename = "fft")]
@@ -155,6 +157,7 @@ impl AnalysisDraft {
             AnalysisKind::Qpnoise => Self::Qpnoise(QuasiPeriodicNoiseDraft::default()),
             AnalysisKind::Qpxf => Self::Qpxf(QuasiPeriodicTransferDraft::default()),
             AnalysisKind::DcMismatch => Self::DcMismatch(DcMismatchDraft::default()),
+            AnalysisKind::AcMismatch => Self::AcMismatch(AcMismatchDraft::default()),
             AnalysisKind::AcData => Self::AcData(AcDataDraft::default()),
             AnalysisKind::Fft => Self::Fft(FftDraft::default()),
             AnalysisKind::Hbac => Self::Hbac(PacDialogState::on_harmonic_balance()),
@@ -252,6 +255,7 @@ impl AnalysisDraft {
             Self::Qpnoise(_) => AnalysisKind::Qpnoise,
             Self::Qpxf(_) => AnalysisKind::Qpxf,
             Self::DcMismatch(_) => AnalysisKind::DcMismatch,
+            Self::AcMismatch(_) => AnalysisKind::AcMismatch,
             Self::AcData(_) => AnalysisKind::AcData,
             Self::Fft(_) => AnalysisKind::Fft,
             Self::Hbac(_) => AnalysisKind::Hbac,
@@ -415,6 +419,7 @@ impl AnalysisDraft {
             | Self::Qpnoise(_)
             | Self::Qpxf(_)
             | Self::DcMismatch(_)
+            | Self::AcMismatch(_)
             | Self::AcData(_)
             | Self::Fft(_) => {}
         }
@@ -515,6 +520,7 @@ impl AnalysisDraft {
             Self::Qpnoise(draft) => draft.to_spec().err(),
             Self::Qpxf(draft) => draft.to_spec().err(),
             Self::DcMismatch(draft) => validate_dc_mismatch(draft),
+            Self::AcMismatch(draft) => validate_ac_mismatch(draft),
             Self::AcData(draft) => draft.to_config().err(),
             Self::Fft(draft) => draft.to_request().err(),
             _ => None,
@@ -552,6 +558,14 @@ impl AnalysisDraft {
             Self::DcMismatch(draft) => Some(format!(
                 "{} · {} sigma · top {}",
                 draft.output_expression, draft.sigma_multiplier, draft.contributor_limit
+            )),
+            Self::AcMismatch(draft) => Some(format!(
+                "{} · {} to {} · {} sigma · top {}",
+                draft.output_expression,
+                draft.sweep.fstart,
+                draft.sweep.fstop,
+                draft.sigma_multiplier,
+                draft.contributor_limit
             )),
             Self::AcData(draft) => Some(draft.summary()),
             Self::Fft(draft) => Some(draft.summary()),

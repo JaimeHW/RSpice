@@ -48,6 +48,7 @@ impl AnalysisSpec {
             AnalysisSpec::Qpnoise { .. } => periodic::validate(self),
             AnalysisSpec::TransientNoise { .. } => time_domain::validate(self),
             AnalysisSpec::DcMismatch { .. } => device::validate(self),
+            AnalysisSpec::AcMismatch { .. } => device::validate(self),
             AnalysisSpec::Tf { .. } => frequency::validate(self),
             // Nothing to refuse. Four of these are dispatched from a periodic
             // solve whose own specification carries every bound, two are

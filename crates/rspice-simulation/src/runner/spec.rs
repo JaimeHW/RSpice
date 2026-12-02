@@ -314,7 +314,9 @@ pub(super) fn run_spec_request_in_context(
             &table_options,
             abort_flag,
         ),
-        AnalysisSpec::Optimization { .. } | AnalysisSpec::DcMismatch { .. } => {
+        AnalysisSpec::Optimization { .. }
+        | AnalysisSpec::DcMismatch { .. }
+        | AnalysisSpec::AcMismatch { .. } => {
             device::run_device_spec(spec, netlist, environment, service_context)
         }
         AnalysisSpec::Pss { .. }
@@ -451,6 +453,7 @@ fn spec_variant_name(spec: &AnalysisSpec) -> &'static str {
         AnalysisSpec::Qpxf { .. } => "AnalysisSpec::Qpxf",
         AnalysisSpec::TransientNoise { .. } => "AnalysisSpec::TransientNoise",
         AnalysisSpec::DcMismatch { .. } => "AnalysisSpec::DcMismatch",
+        AnalysisSpec::AcMismatch { .. } => "AnalysisSpec::AcMismatch",
     }
 }
 
@@ -2598,5 +2601,116 @@ R2 out 0 {r2v}\n";
         )
         .expect_err("an aborted run does not produce evidence");
         assert!(matches!(error, SimulationError::Aborted), "{error:?}");
+    }
+
+    // ------------------------------------------------------------ AC mismatch
+    //
+    // The same divider and statistics, driven by an AC source: a resistive
+    // divider's response does not move with frequency, so its AC spread is
+    // its DC spread at every point of the band.
+
+    fn ac_statistical_divider(cards: &str) -> String {
+        statistical_divider(cards).replacen("V1 in 0 1\n", "V1 in 0 DC 1 AC 1\n", 1)
+    }
+
+    fn ac_mismatch_spec(sigma_multiplier: f64, contributor_limit: usize) -> AnalysisSpec {
+        AnalysisSpec::AcMismatch {
+            start_freq: 1.0,
+            stop_freq: 1.0e6,
+            points_per_unit: 2,
+            sweep: rspice_simulation_contract::config::FrequencySweep::Decade,
+            moment_options: Default::default(),
+            output_expression: "V(out)".to_owned(),
+            sigma_multiplier,
+            contributor_limit,
+            include_process: false,
+            include_mismatch: true,
+            contribution_threshold: None,
+        }
+    }
+
+    /// The whole route, ending on the divider's own numbers at every
+    /// frequency: the nominal 2/3, the root sum of the two displacements, and
+    /// shares of 4/5 and 1/5.
+    #[test]
+    fn an_ac_mismatch_run_of_a_divider_returns_its_dc_spread_at_every_frequency() {
+        let deck = ac_statistical_divider("");
+        assert!(deck.contains("V1 in 0 DC 1 AC 1"), "{deck}");
+        let result = run_dc_mismatch(&deck, ac_mismatch_spec(3.0, 0))
+            .expect("a design with statistics runs");
+        let SimulationResult::AcMismatch { evidence } = result else {
+            panic!("AC mismatch must retain its own evidence family");
+        };
+        assert_eq!(evidence.validate(), Ok(()));
+        assert_eq!(evidence.output_unit, "V");
+        assert_eq!(evidence.sigma_multiplier, 3.0);
+        // Two points a decade over six decades, both ends included.
+        assert_eq!(evidence.frequencies.len(), 13);
+        assert_eq!(evidence.frequencies.first(), Some(&1.0));
+        assert!((evidence.frequencies[12] / 1.0e6 - 1.0).abs() < 1.0e-12);
+
+        let expected =
+            ((2000.0 * 10.0 / 9.0e6_f64).powi(2) + (1000.0 * 10.0 / 9.0e6_f64).powi(2)).sqrt();
+        for (point, frequency) in evidence.frequencies.iter().enumerate() {
+            assert!(
+                (evidence.nominal_real[point] - 2.0 / 3.0).abs() < 1.0e-12,
+                "{frequency} Hz: {}",
+                evidence.nominal_real[point]
+            );
+            let sigma = evidence.sigma_deviation[point];
+            assert!(
+                ((sigma - expected) / expected).abs() < 1.0e-3,
+                "{frequency} Hz: {sigma} against {expected}"
+            );
+        }
+        assert_eq!(evidence.evaluated_contributors, 6);
+        let owners: Vec<(&str, &str, f64)> = evidence
+            .contributors
+            .iter()
+            .filter(|row| row.peak_share() != 0.0)
+            .map(|row| (row.instance.as_str(), row.parameter.as_str(), row.shares[0]))
+            .collect();
+        assert_eq!(owners.len(), 2, "{:?}", evidence.contributors);
+        assert_eq!((owners[0].0, owners[0].1), ("R1", "R1V"));
+        assert!((owners[0].2 - 0.8).abs() < 1.0e-6, "{:?}", owners[0]);
+        assert_eq!((owners[1].0, owners[1].1), ("R2", "R2V"));
+        assert!((owners[1].2 - 0.2).abs() < 1.0e-6, "{:?}", owners[1]);
+    }
+
+    /// The run executes the band and report the Studio wrote, not another
+    /// `.ACMATCH` card that happens to be in the deck.
+    #[test]
+    fn an_ac_mismatch_run_executes_the_card_the_studio_wrote_not_another_card_in_the_deck() {
+        let deck = ac_statistical_divider(".ACMATCH DEC 1 1 10 OUT=V(out) SIGMA=6\n");
+        let result = run_dc_mismatch(&deck, ac_mismatch_spec(3.0, 2))
+            .expect("the deck's own card does not stop the task's card running");
+        let SimulationResult::AcMismatch { evidence } = result else {
+            panic!("AC mismatch must retain its own evidence family");
+        };
+        assert_eq!(evidence.frequencies.len(), 13, "the spec's band ran");
+        assert_eq!(evidence.sigma_multiplier, 3.0, "the spec's multiplier ran");
+        assert_eq!(evidence.contributor_limit, 2);
+        assert_eq!(evidence.retained_contributors(), 2);
+        assert!(evidence.is_trimmed());
+    }
+
+    /// A design with no statistics is refused in the engine's words, with
+    /// the Studio's remedy after them, as `.DCMATCH` is.
+    #[test]
+    fn an_ac_mismatch_run_of_a_design_without_statistics_is_refused_with_the_studio_remedy() {
+        let error = run_dc_mismatch(
+            "no statistics\nV1 in 0 DC 1 AC 1\nR1 in out 1k\nR2 out 0 2k\n.end\n",
+            ac_mismatch_spec(1.0, 10),
+        )
+        .expect_err("a design with no statistics is refused");
+        let message = format!("{error}");
+        assert!(
+            message.contains(".ACMATCH needs a `statistics { mismatch { vary ... } }` block"),
+            "{message}"
+        );
+        assert!(
+            message.contains("Attach a Spectre model library whose bound section declares one"),
+            "{message}"
+        );
     }
 }

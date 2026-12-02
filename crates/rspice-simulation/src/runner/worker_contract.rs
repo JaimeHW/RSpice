@@ -733,6 +733,11 @@ pub(crate) enum WorkerSimulationResult {
     DcMismatch {
         evidence: rspice_results::dc_mismatch::DcMismatchEvidence,
     },
+    /// Linearized AC mismatch spreads over a band and their ranked
+    /// contributors. No protocol bump, for the reason the DC variant gives.
+    AcMismatch {
+        evidence: rspice_results::ac_mismatch::AcMismatchEvidence,
+    },
     TransferFunction {
         input_source: String,
         output_expression: String,
@@ -1376,6 +1381,9 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
             SimulationResult::DcMismatch { evidence } => Ok(Self::DcMismatch {
                 evidence: (*evidence).clone(),
             }),
+            SimulationResult::AcMismatch { evidence } => Ok(Self::AcMismatch {
+                evidence: (*evidence).clone(),
+            }),
             SimulationResult::TransferFunction {
                 input_source,
                 output_expression,
@@ -1720,6 +1728,9 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 evidence: std::sync::Arc::new(evidence),
             },
             WorkerSimulationResult::DcMismatch { evidence } => Self::DcMismatch {
+                evidence: std::sync::Arc::new(evidence),
+            },
+            WorkerSimulationResult::AcMismatch { evidence } => Self::AcMismatch {
                 evidence: std::sync::Arc::new(evidence),
             },
             WorkerSimulationResult::TransferFunction {
