@@ -532,7 +532,10 @@ pub struct Cell {
 /// row stands for: given a painter clipped to the cell and the room between
 /// the cell's pads, a little short of the row's height.
 #[derive(Clone)]
-pub struct CellPainting(std::sync::Arc<dyn Fn(&egui::Painter, Rect) + Send + Sync>);
+pub struct CellPainting(std::sync::Arc<PaintCell>);
+
+/// What a [`CellPainting`] runs: the painter and the room it draws in.
+type PaintCell = dyn Fn(&egui::Painter, Rect) + Send + Sync;
 
 impl std::fmt::Debug for CellPainting {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
