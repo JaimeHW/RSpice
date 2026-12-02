@@ -589,6 +589,7 @@ fn axis_analysis_kind(kind: PlannedAnalysisKind) -> Option<AxisAnalysisKind> {
         PlannedAnalysisKind::Sp => AxisAnalysisKind::SParameters,
         PlannedAnalysisKind::Envelope => AxisAnalysisKind::Envelope,
         PlannedAnalysisKind::DcMatch => AxisAnalysisKind::DcMatch,
+        PlannedAnalysisKind::AcMatch => AxisAnalysisKind::AcMatch,
         _ => return None,
     })
 }

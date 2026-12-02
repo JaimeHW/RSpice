@@ -393,6 +393,7 @@ mod tests {
             A::Pstb(_) => "Pstb",
             A::Envelope(_) => "Envelope",
             A::DcMatch(_) => "DcMatch",
+            A::AcMatch(_) => "AcMatch",
         }
     }
 
@@ -402,7 +403,7 @@ mod tests {
     #[test]
     fn run_executes_exactly_the_analyses_static_admission_accepts() {
         // (variant, card, whether the control host executes it)
-        const ANALYSES: [(&str, &str, bool); 29] = [
+        const ANALYSES: [(&str, &str, bool); 30] = [
             ("Op", ".op", true),
             ("Dc", ".dc V1 0 1 .5", true),
             ("Ac", ".ac lin 2 1 10", true),
@@ -440,6 +441,7 @@ mod tests {
             ("Pstb", ".pstb probe=V1 maxharm=3", false),
             ("Envelope", ".envelope tstop=1m maxstep=1u", false),
             ("DcMatch", ".dcmatch out=V(out)", true),
+            ("AcMatch", ".acmatch dec 2 1 10 out=V(out)", false),
         ];
         let mut variants = std::collections::BTreeSet::new();
         for (name, card, executed) in ANALYSES {

@@ -47,12 +47,13 @@ pub enum AnalysisKind {
     Qpnoise,
     Qpxf,
     DcMatch,
+    AcMatch,
 }
 
 impl AnalysisKind {
     /// Canonical inventory for capability discovery and persisted plan inspection.
     /// Entries retain their identity even when a frontend cannot execute them.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::ImplicitOp,
         Self::Op,
         Self::Dc,
@@ -84,6 +85,7 @@ impl AnalysisKind {
         Self::Qpnoise,
         Self::Qpxf,
         Self::DcMatch,
+        Self::AcMatch,
     ];
 
     /// The control command that runs this analysis directly, if the control
@@ -125,7 +127,8 @@ impl AnalysisKind {
             | Self::Qpss
             | Self::Qpac
             | Self::Qpnoise
-            | Self::Qpxf => None,
+            | Self::Qpxf
+            | Self::AcMatch => None,
         }
     }
 
@@ -164,6 +167,7 @@ impl AnalysisKind {
             Self::Fourier => AnalysisResultKind::Fourier,
             Self::Fft => AnalysisResultKind::Fft,
             Self::DcMatch => AnalysisResultKind::DcMatch,
+            Self::AcMatch => AnalysisResultKind::AcMatch,
             Self::Qpss => AnalysisResultKind::Qpss,
             Self::Qpac => AnalysisResultKind::Qpac,
             Self::Qpxf => AnalysisResultKind::Qpxf,
@@ -232,6 +236,7 @@ analysis_kind_tags! {
     Qpnoise => "qpnoise",
     Qpxf => "qpxf",
     DcMatch => "dcmatch",
+    AcMatch => "acmatch",
 }
 
 /// Result families that must be mapped intentionally by every non-UI surface.
@@ -265,6 +270,7 @@ pub enum AnalysisResultKind {
     HarmonicBalance,
     Envelope,
     DcMatch,
+    AcMatch,
     Qpss,
     Qpac,
     Qpxf,
@@ -272,7 +278,7 @@ pub enum AnalysisResultKind {
 }
 
 impl AnalysisResultKind {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::OperatingPoint,
         Self::DcSweep,
         Self::Ac,
@@ -296,6 +302,7 @@ impl AnalysisResultKind {
         Self::HarmonicBalance,
         Self::Envelope,
         Self::DcMatch,
+        Self::AcMatch,
         Self::Qpss,
         Self::Qpac,
         Self::Qpxf,
@@ -327,6 +334,7 @@ impl AnalysisResultKind {
             Self::HarmonicBalance => "hb",
             Self::Envelope => "envelope",
             Self::DcMatch => "dcmatch",
+            Self::AcMatch => "acmatch",
             Self::Qpss => "qpss",
             Self::Qpac => "qpac",
             Self::Qpxf => "qpxf",
@@ -464,6 +472,7 @@ mod tests {
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
             AnalysisKind::DcMatch,
+            AnalysisKind::AcMatch,
         ];
 
         assert_eq!(AnalysisKind::ALL, kinds);

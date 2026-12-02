@@ -387,6 +387,7 @@ pub enum AxisAnalysisKind {
     SParameters,
     Envelope,
     DcMatch,
+    AcMatch,
 }
 
 impl AxisAnalysisKind {
@@ -414,6 +415,7 @@ impl AxisAnalysisKind {
             Self::SParameters => "sp",
             Self::Envelope => "env",
             Self::DcMatch => "dcmatch",
+            Self::AcMatch => "acmatch",
         }
     }
 }

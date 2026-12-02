@@ -878,6 +878,47 @@
           }
         },
         {
+          "result": "acmatch",
+          "surfaces": {
+            "CLI": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "Engine adapter": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "WASM": {
+              "scalar": {
+                "reason": "the WASM frontend runs the app's analysis plans, which have no AC mismatch kind",
+                "status": "unsupported"
+              },
+              "stepped": {
+                "reason": "the WASM frontend runs the app's analysis plans, which have no AC mismatch kind",
+                "status": "unsupported"
+              },
+              "temperature": {
+                "reason": "the WASM frontend runs the app's analysis plans, which have no AC mismatch kind",
+                "status": "unsupported"
+              }
+            }
+          }
+        },
+        {
           "result": "qpss",
           "surfaces": {
             "CLI": {

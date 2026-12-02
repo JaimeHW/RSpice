@@ -76,6 +76,9 @@ pub enum ResultPayload {
     /// own tag, and `.DCMATCH` spells it as one word.
     #[serde(rename = "dcmatch")]
     DcMatch(DcMatchPayload),
+    /// Renamed for the same reason as `DcMatch`: `.ACMATCH` is one word.
+    #[serde(rename = "acmatch")]
+    AcMatch(AcMatchPayload),
     Qpss(Box<QpssPayload>),
     Qpac(Box<QpacPayload>),
     Qpxf(Box<QpxfPayload>),
@@ -109,6 +112,7 @@ impl ResultPayload {
             Self::Hb(_) => AnalysisResultKind::HarmonicBalance,
             Self::Envelope(_) => AnalysisResultKind::Envelope,
             Self::DcMatch(_) => AnalysisResultKind::DcMatch,
+            Self::AcMatch(_) => AnalysisResultKind::AcMatch,
             Self::Qpss(_) => AnalysisResultKind::Qpss,
             Self::Qpac(_) => AnalysisResultKind::Qpac,
             Self::Qpxf(_) => AnalysisResultKind::Qpxf,
@@ -217,6 +221,20 @@ impl ResultPayload {
                 .len()
                 .saturating_mul(4)
                 .saturating_add(8),
+            // Per contributor its parameter sigma, a complex contribution and a
+            // share at every frequency; the multiplier and three counts.
+            Self::AcMatch(payload) => payload
+                .contributors
+                .iter()
+                .map(|contributor| {
+                    contributor
+                        .contributions
+                        .len()
+                        .saturating_mul(2)
+                        .saturating_add(contributor.shares.len())
+                        .saturating_add(1)
+                })
+                .fold(4, usize::saturating_add),
         }
     }
 
@@ -256,6 +274,7 @@ impl ResultPayload {
             Self::Hb(payload) => payload.validate(),
             Self::Envelope(payload) => payload.validate(),
             Self::DcMatch(payload) => payload.validate(),
+            Self::AcMatch(payload) => payload.validate(),
         }
     }
 }
@@ -1736,6 +1755,82 @@ impl DcMatchPayload {
                 contributor.contribution,
             )?;
             finite("DC mismatch contributor share", contributor.share)?;
+        }
+        Ok(())
+    }
+}
+
+//=============================================================================
+// AC mismatch
+//=============================================================================
+
+/// One statistical variable's displacement of an `.ACMATCH` output's AC
+/// response, at every point of the document's frequency axis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcMatchContributorDocument {
+    /// Instance that owns the variable, or the design for a process variable.
+    pub instance: String,
+    /// Canonical statistical parameter name.
+    pub parameter: String,
+    /// `process` or `mismatch`.
+    #[serde(with = "super::wire::dc_match_scope")]
+    pub scope: DcMatchScope,
+    /// Standard deviation of the parameter itself.
+    pub sigma_parameter: f64,
+    /// The complex response displacement one standard deviation produces,
+    /// one per frequency.
+    pub contributions: Vec<ComplexSample>,
+    /// This contributor's Euler allocation of the deviation variance, one per
+    /// frequency. Signed, as `.DCMATCH`'s shares are.
+    pub shares: Vec<f64>,
+}
+
+/// An `.ACMATCH` result's ranked contributors. The nominal response and the
+/// three spreads are the document's signals on its frequency axis.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcMatchPayload {
+    /// Authored output probe, for example `V(out,in)`.
+    pub output: String,
+    /// The multiple of sigma the card asked to be quoted.
+    pub sigma_multiplier: f64,
+    /// Contributors the card retained, largest peak share first.
+    pub contributors: Vec<AcMatchContributorDocument>,
+    /// How many contributors were evaluated, including any the card's
+    /// limits dropped.
+    pub evaluated_contributors: usize,
+    /// `correlate` statements that entered the mismatch and the process
+    /// variance. Zero means that scope was summed as independent variables.
+    pub applied_correlations_mismatch: usize,
+    pub applied_correlations_process: usize,
+}
+
+impl AcMatchPayload {
+    fn validate(&self) -> Result<(), ResultDocumentError> {
+        super::require_name("AC mismatch output", &self.output)?;
+        finite("AC mismatch sigma multiplier", self.sigma_multiplier)?;
+        if self.contributors.len() > self.evaluated_contributors {
+            return Err(ResultDocumentError::Malformed {
+                location: "AC mismatch payload",
+                detail: format!(
+                    "{} retained contributor(s) cannot exceed the {} evaluated",
+                    self.contributors.len(),
+                    self.evaluated_contributors
+                ),
+            });
+        }
+        for contributor in &self.contributors {
+            super::require_name("AC mismatch contributor instance", &contributor.instance)?;
+            super::require_name("AC mismatch contributor parameter", &contributor.parameter)?;
+            finite("AC mismatch contributor sigma", contributor.sigma_parameter)?;
+            for sample in &contributor.contributions {
+                finite("AC mismatch contribution", sample.real)?;
+                finite("AC mismatch contribution", sample.imaginary)?;
+            }
+            for &share in &contributor.shares {
+                finite("AC mismatch contributor share", share)?;
+            }
         }
         Ok(())
     }

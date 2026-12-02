@@ -539,7 +539,7 @@ fn record_instance_names(names: &mut SpectreNames, instance: &SpectreInstance, l
     }
     let analysis = matches!(
         instance.master.as_str(),
-        "tran" | "dc" | "ac" | "noise" | "sweep"
+        "tran" | "dc" | "ac" | "noise" | "sweep" | "acmatch"
     );
     let primitive = SpectreConstruct::exact(SpectreNamespace::Master, &instance.master).is_some();
     if !primitive {
@@ -547,7 +547,9 @@ fn record_instance_names(names: &mut SpectreNames, instance: &SpectreInstance, l
     }
     for parameter in &instance.parameters {
         match parameter.name.as_str() {
-            "dev" | "iprobe" if analysis => names.instance(&parameter.value, line, false),
+            "dev" | "iprobe" | "oprobe" if analysis => {
+                names.instance(&parameter.value, line, false)
+            }
             "param" if analysis => names.parameter(&parameter.value, line, false),
             // A primitive's `type=` selects a keyword (`sine`, `pulse`), not
             // a parameter.
@@ -1380,6 +1382,7 @@ spectre_constructs! {
     MasterDc => (SpectreNamespace::Master, SpectreSupport::Lowered, ["dc"]),
     MasterAc => (SpectreNamespace::Master, SpectreSupport::Lowered, ["ac"]),
     MasterNoise => (SpectreNamespace::Master, SpectreSupport::Lowered, ["noise"]),
+    MasterAcMatch => (SpectreNamespace::Master, SpectreSupport::Lowered, ["acmatch"]),
     MasterSweep => (SpectreNamespace::Master, SpectreSupport::Lowered, ["sweep"]),
     MasterCcvs => (
         SpectreNamespace::Master,
@@ -1832,7 +1835,9 @@ fn lower_spectre_instance(
         "vcvs" => lower_voltage_controlled_source(instance, "E", "gain", line),
         "vccs" => lower_voltage_controlled_source(instance, "G", "gm", line),
         "bsource" => lower_behavioral_source(instance, line),
-        "tran" | "dc" | "ac" | "noise" | "sweep" => lower_spectre_analysis(instance, symbols, line),
+        "tran" | "dc" | "ac" | "noise" | "sweep" | "acmatch" => {
+            lower_spectre_analysis(instance, symbols, line)
+        }
         _ if symbols.subcircuits.contains(&master) => {
             Ok(render_model_or_subcircuit_instance(instance, "X"))
         }
@@ -2001,6 +2006,7 @@ fn lower_spectre_analysis(
         "ac" => lower_spectre_ac(instance, &mut parameters, line)?,
         "noise" => lower_spectre_noise(instance, symbols, &mut parameters, line)?,
         "sweep" => lower_spectre_sweep(instance, &mut parameters, line)?,
+        "acmatch" => lower_spectre_acmatch(instance, symbols, &mut parameters, line)?,
         _ => {
             return Err(unsupported_construct(
                 SpectreNamespace::Master,
@@ -2153,6 +2159,84 @@ fn lower_spectre_noise(
     Ok(format!(
         ".NOISE V({},{}) {source} {variation} {points} {start} {stop}",
         instance.nodes[0], instance.nodes[1]
+    ))
+}
+
+/// Lower a Spectre `acmatch` analysis to the canonical `.ACMATCH` card.
+///
+/// Spectre names the output either as the analysis's own node list, `(p)` or
+/// `(p n)`, or as `oprobe=` naming the instance whose current it reports. The
+/// sweep is `ac`'s. `mth=` only hides contributors smaller than that
+/// fraction of the largest from Spectre's printed table, so it is taken and
+/// dropped: the canonical card lists every contributor, which keeps every row
+/// that table would show.
+fn lower_spectre_acmatch(
+    instance: &SpectreInstance,
+    symbols: &SpectreSymbols,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<String, SpectreModelAdapterError> {
+    let start = required_assignment(parameters, "start", line, instance)?;
+    let stop = required_assignment(parameters, "stop", line, instance)?;
+    let (variation, points) = spectre_frequency_variation(instance, parameters, line)?;
+    let _ = take_assignment(parameters, "mth");
+    let probe = take_assignment(parameters, "oprobe");
+    let output = match (instance.nodes.as_slice(), probe) {
+        ([node], None) => format!("V({node})"),
+        ([node, reference], None) => format!("V({node},{reference})"),
+        ([], Some(probe)) => {
+            // The canonical card reads a branch current through a source,
+            // named as the source lowered.
+            let source = symbols
+                .sources
+                .get(&probe.value.to_ascii_lowercase())
+                .ok_or_else(|| {
+                    error(
+                        line,
+                        format!(
+                            "Spectre acmatch analysis '{}' names oprobe='{}', which is not an \
+                             independent source declared in this source; RSpice reports a \
+                             mismatch current only through a source",
+                            instance.name, probe.value
+                        ),
+                    )
+                })?;
+            format!("I({source})")
+        }
+        ([], None) => {
+            return Err(error(
+                line,
+                format!(
+                    "Spectre acmatch analysis '{}' names no output: give its node or node pair \
+                     as '{} (p n) acmatch ...', or oprobe= naming a source",
+                    instance.name, instance.name
+                ),
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(error(
+                line,
+                format!(
+                    "Spectre acmatch analysis '{}' names both a node list and oprobe=; it \
+                     reports one output",
+                    instance.name
+                ),
+            ));
+        }
+        (nodes, None) => {
+            return Err(error(
+                line,
+                format!(
+                    "Spectre acmatch analysis '{}' names {} nodes; its output is one node or a \
+                     node pair",
+                    instance.name,
+                    nodes.len()
+                ),
+            ));
+        }
+    };
+    Ok(format!(
+        ".ACMATCH {variation} {points} {start} {stop} OUT={output} CONTRIBUTORS=0"
     ))
 }
 
@@ -3480,6 +3564,90 @@ mod tests {
                     construct.namespace()
                 );
             }
+        }
+    }
+
+    /// The circuit every acmatch statement below is read against.
+    const ACMATCH_CIRCUIT: &str = "simulator lang=spectre\n\
+        V1 (in 0) vsource dc=0 mag=1\n\
+        R1 (in out) resistor r=1k\n\
+        C1 (out 0) capacitor c=1u\n";
+
+    fn spectre_acmatch(statement: &str) -> Result<crate::netlist::Netlist, String> {
+        crate::netlist::Netlist::parse_with_path(
+            &format!("{ACMATCH_CIRCUIT}{statement}\n"),
+            Path::new("acmatch.scs"),
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_spectre_acmatch_reads_as_the_card_its_dot_spelling_writes() {
+        for (statement, card) in [
+            (
+                "match1 (out 0) acmatch start=10 stop=100k dec=5 mth=1e-2",
+                ".ACMATCH DEC 5 10 100k OUT=V(out,0) CONTRIBUTORS=0",
+            ),
+            (
+                "match1 (out) acmatch start=1 stop=1k lin=11",
+                ".ACMATCH LIN 11 1 1k OUT=V(out) CONTRIBUTORS=0",
+            ),
+            (
+                "match1 acmatch start=1 stop=1k dec=2 oprobe=V1",
+                ".ACMATCH DEC 2 1 1k OUT=I(VV1) CONTRIBUTORS=0",
+            ),
+        ] {
+            let spectre = spectre_acmatch(statement).unwrap_or_else(|error| panic!("{error}"));
+            let dot = crate::netlist::Netlist::parse(&format!(
+                "dot spelling\nVV1 in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n{card}\n.end\n"
+            ))
+            .unwrap();
+            let [crate::netlist::AnalysisCommand::AcMatch(spectre)] = spectre.analyses.as_slice() else {
+                panic!("{statement} lowers to one .ACMATCH card: {:?}", spectre.analyses);
+            };
+            let [crate::netlist::AnalysisCommand::AcMatch(dot)] = dot.analyses.as_slice() else {
+                panic!("{card} is one .ACMATCH card");
+            };
+            assert_eq!(spectre, dot, "{statement}");
+        }
+    }
+
+    #[test]
+    fn a_spectre_acmatch_without_one_clear_output_is_refused() {
+        for (statement, expected) in [
+            (
+                "match1 acmatch start=1 stop=1k dec=2",
+                "names no output",
+            ),
+            (
+                "match1 (out 0) acmatch start=1 stop=1k dec=2 oprobe=V1",
+                "names both a node list and oprobe=",
+            ),
+            (
+                "match1 (in out 0) acmatch start=1 stop=1k dec=2",
+                "names 3 nodes",
+            ),
+            (
+                "match1 acmatch start=1 stop=1k dec=2 oprobe=R1",
+                "oprobe='R1', which is not an independent source",
+            ),
+            (
+                "match1 (out) acmatch stop=1k dec=2",
+                "requires start=",
+            ),
+            (
+                "match1 (out) acmatch start=1 stop=1k",
+                "requires dec= or lin=",
+            ),
+            (
+                "match1 (out) acmatch start=1 stop=1k dec=2 groupby=inst",
+                "unsupported parameters: groupby",
+            ),
+        ] {
+            let error = spectre_acmatch(statement)
+                .err()
+                .unwrap_or_else(|| panic!("{statement} must be refused"));
+            assert!(error.contains(expected), "{statement}: {error}");
         }
     }
 

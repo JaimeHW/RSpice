@@ -1541,6 +1541,7 @@ pub(super) fn analysis_kind(command: &crate::netlist::AnalysisCommand) -> Analys
         AnalysisCommand::Pstb(_) => AnalysisKind::Pstb,
         AnalysisCommand::Envelope(_) => AnalysisKind::Envelope,
         AnalysisCommand::DcMatch(_) => AnalysisKind::DcMatch,
+        AnalysisCommand::AcMatch(_) => AnalysisKind::AcMatch,
         AnalysisCommand::Step(_) | AnalysisCommand::Temp { .. } => AnalysisKind::ImplicitOp,
     }
 }

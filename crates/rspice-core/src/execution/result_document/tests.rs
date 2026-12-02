@@ -2,6 +2,7 @@
 
 use num_complex::Complex64;
 
+mod ac_match;
 mod dc_match;
 mod distortion;
 mod json_admission;
@@ -17,6 +18,7 @@ use super::payload::{DigitalBusSourceTag, DigitalEventBus};
 use super::*;
 use crate::abort_signal::{CountingAbort, ImmediateAbort, NoAbort};
 use crate::analysis::ac::AcResult;
+use crate::analysis::acmatch::{AcMatchContributor, AcMatchPoint, AcMatchResult};
 use crate::analysis::dcmatch::{DcMatchContributor, DcMatchResult, DcMatchScope};
 use crate::analysis::distortion::{
     DistortionAnalysisResult, DistortionPointResult, DistortionProduct, DistortionProductResult,
@@ -873,6 +875,10 @@ fn document_for(kind: AnalysisResultKind) -> AnalysisResultDocument {
             instance(AnalysisKind::DcMatch),
             &dc_match_result(),
         ),
+        AnalysisResultKind::AcMatch => AnalysisResultDocument::from_ac_match(
+            instance(AnalysisKind::AcMatch),
+            &ac_match_result(),
+        ),
     };
     builder
         .unwrap_or_else(|error| panic!("{} projection failed: {error}", kind.tag()))
@@ -1174,6 +1180,58 @@ fn dc_match_result() -> DcMatchResult {
         sigma_mismatch: libm::sqrt(2.0) * 0.05,
         sigma_process: 0.0,
         contributors: vec![contributor("M1", 10.0, 0.5), contributor("M2", -10.0, 0.5)],
+        evaluated_contributors: 2,
+        applied_correlations_mismatch: 0,
+        applied_correlations_process: 0,
+    }
+}
+
+/// Two independent contributors over two frequencies. At the first the
+/// response is real and one contributor owns the whole spread, split 3:4
+/// between magnitude and phase; at the second the response is zero, so only
+/// the deviation is stated, and the two share it equally.
+fn ac_match_result() -> AcMatchResult {
+    let contributor = |instance: &str, contributions: [Complex64; 2], shares: [f64; 2]| {
+        AcMatchContributor {
+            instance: instance.to_owned(),
+            parameter: "DVTH".to_owned(),
+            scope: DcMatchScope::Mismatch,
+            sigma_parameter: 5.0e-3,
+            contributions: contributions.to_vec(),
+            shares: shares.to_vec(),
+        }
+    };
+    AcMatchResult {
+        output: "V(out)".to_owned(),
+        sigma_multiplier: 3.0,
+        points: vec![
+            AcMatchPoint {
+                frequency: 1.0e3,
+                nominal: Complex64::new(1.0, 0.0),
+                sigma_deviation: 5.0e-3,
+                sigma_magnitude: Some(3.0e-3),
+                sigma_phase_degrees: Some(4.0e-3_f64.to_degrees()),
+            },
+            AcMatchPoint {
+                frequency: 1.0e4,
+                nominal: Complex64::new(0.0, 0.0),
+                sigma_deviation: libm::sqrt(2.0) * 1.0e-3,
+                sigma_magnitude: None,
+                sigma_phase_degrees: None,
+            },
+        ],
+        contributors: vec![
+            contributor(
+                "M1",
+                [Complex64::new(3.0e-3, 4.0e-3), Complex64::new(1.0e-3, 0.0)],
+                [1.0, 0.5],
+            ),
+            contributor(
+                "M2",
+                [Complex64::new(0.0, 0.0), Complex64::new(0.0, 1.0e-3)],
+                [0.0, 0.5],
+            ),
+        ],
         evaluated_contributors: 2,
         applied_correlations_mismatch: 0,
         applied_correlations_process: 0,

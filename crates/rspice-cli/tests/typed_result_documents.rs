@@ -420,6 +420,35 @@ fn coverage(kind: AnalysisResultKind) -> FamilyCoverage {
             series: None,
             scalar: Some("sigma_total"),
         }),
+        // AC mismatch reads the same statistics. The divider's load capacitor
+        // puts a pole inside the sweep, and the spreads are series on its
+        // frequency axis.
+        AnalysisResultKind::AcMatch => FamilyCoverage::Document(FamilyRun {
+            circuit: Some(
+                "* AC mismatch coverage\n\
+                 .include \"statistics.scs\"\n\
+                 V1 in 0 DC 1 AC 1\n\
+                 R1 in out {r1v}\n\
+                 R2 out 0 {r2v}\n\
+                 C1 out 0 1n\n",
+            ),
+            library: Some(
+                "// Resistor divider mismatch, declared the way a PDK does.\n\
+                 parameters r1v=1000 r2v=2000\n\
+                 statistics {\n\
+                  mismatch {\n\
+                   vary r1v dist=gauss std=10\n\
+                   vary r2v dist=gauss std=10\n\
+                  }\n\
+                 }\n",
+            ),
+            cards: ".ACMATCH DEC 2 10k 1meg OUT=V(out) CONTRIBUTORS=0\n",
+            flags: &[],
+            artifact: "",
+            analysis_tag: "acmatch-001",
+            series: Some(("sigma_deviation", "volt")),
+            scalar: None,
+        }),
     }
 }
 

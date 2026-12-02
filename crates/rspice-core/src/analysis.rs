@@ -23,6 +23,7 @@
 // enforced: `distortion` and `stb` are no less advanced than `noise`, and
 // deciding which of the two to open was guesswork.
 pub mod ac;
+pub mod acmatch;
 mod assertions;
 pub(crate) use assertions::load_vector_file;
 pub mod dc;
@@ -62,6 +63,7 @@ pub mod transient;
 mod working_memory;
 pub(crate) use working_memory::confirm_working_values;
 
+pub use acmatch::{AcMatchContributor, AcMatchPoint, AcMatchResult};
 pub use dcmatch::{DcMatchContributor, DcMatchResult, DcMatchScope};
 pub use floquet::{
     FLOQUET_UNIT_CIRCLE_BAND, FloquetOrbitKind, FloquetSpectrumCertificate,

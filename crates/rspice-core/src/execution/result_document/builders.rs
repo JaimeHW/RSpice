@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashSet};
 use num_complex::Complex64;
 
 use super::payload::{
-    AcPayload, AcSensitivityEntry, CompressionReportDocument, DcMatchContributorDocument,
+    AcMatchContributorDocument, AcMatchPayload, AcPayload, AcSensitivityEntry, CompressionReportDocument, DcMatchContributorDocument,
     DcMatchPayload, DcSweepAxisDocument, DcSweepPayload, DigitalEventBus, DigitalEventPoint,
     DigitalEventTrace, DistortionPayload, DistortionProductSeries, DistortionProductTag,
     DistortionTone, EnvelopeCarrierDocument, EnvelopeContinuationDocument, EnvelopeNodeSpectrum,
@@ -44,6 +44,7 @@ use super::{
 };
 use crate::Value;
 use crate::analysis::ac::AcResult;
+use crate::analysis::acmatch::AcMatchResult;
 use crate::analysis::dcmatch::DcMatchResult;
 use crate::analysis::distortion::{DistortionAnalysisResult, DistortionPointResult};
 use crate::analysis::fourier::{FourierResult, HarmonicComponent};
@@ -1816,6 +1817,156 @@ impl AnalysisResultDocument {
             applied_correlations_process: result.applied_correlations_process,
         };
         Ok(Self::builder(analysis, ResultPayload::DcMatch(payload), 0).scalars(scalars))
+    }
+
+    /// Project one `.ACMATCH` result.
+    ///
+    /// The nominal response and the three spreads are signals on the sweep's
+    /// frequency axis, so they plot and export like any AC trace; the ranked
+    /// contributors are the payload, each with its own value at every point
+    /// of that axis.
+    pub fn from_ac_match(
+        analysis: AnalysisInstanceId,
+        result: &AcMatchResult,
+    ) -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
+        const LOCATION: &str = "AC mismatch result";
+        let point_count = result.points.len();
+        let frequencies = result
+            .points
+            .iter()
+            .map(|point| point.frequency)
+            .collect::<Vec<_>>();
+        let axis = ResultAxis::new(
+            "frequency",
+            "Frequency",
+            ResultAxisKind::Frequency,
+            SignalUnit::Hertz,
+            AxisValues::Real {
+                values: finite_axis(LOCATION, "frequency", &frequencies)?,
+            },
+        )?;
+        let unit = result.output_unit();
+        let nominal = result
+            .points
+            .iter()
+            .map(|point| point.nominal)
+            .collect::<Vec<_>>();
+        let deviation = result
+            .points
+            .iter()
+            .map(|point| point.sigma_deviation)
+            .collect::<Vec<_>>();
+        // A spread the engine could not state at a point is a missing sample,
+        // never a placeholder number.
+        let optional = |name: &str, values: Vec<Option<Value>>| {
+            values
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| match value {
+                    Some(value) if !value.is_finite() => Err(source_error(
+                        LOCATION,
+                        format!("'{name}' sample {index} is {value}, which JSON cannot represent"),
+                    )),
+                    value => Ok(value),
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let signal = |canonical: &str,
+                      display: &str,
+                      unit: SignalUnit,
+                      value_type: SignalValueType,
+                      values: SeriesValues| {
+            ResultSignal::new(
+                analysis_descriptor(LOCATION, canonical, display, unit, value_type, point_count)?,
+                None,
+                SeriesAvailability::Available,
+                values,
+            )
+        };
+        let signals = vec![
+            signal(
+                "nominal",
+                &result.output,
+                unit.clone(),
+                SignalValueType::Complex,
+                SeriesValues::Complex {
+                    samples: finite_complex_samples(LOCATION, "nominal", &nominal)?,
+                },
+            )?,
+            signal(
+                "sigma_deviation",
+                "Deviation sigma",
+                unit.clone(),
+                SignalValueType::Real,
+                SeriesValues::Real {
+                    samples: finite_samples(LOCATION, "sigma_deviation", &deviation)?,
+                },
+            )?,
+            signal(
+                "sigma_magnitude",
+                "Magnitude sigma",
+                unit,
+                SignalValueType::Real,
+                SeriesValues::Real {
+                    samples: optional(
+                        "sigma_magnitude",
+                        result
+                            .points
+                            .iter()
+                            .map(|point| point.sigma_magnitude)
+                            .collect(),
+                    )?,
+                },
+            )?,
+            signal(
+                "sigma_phase",
+                "Phase sigma",
+                SignalUnit::Degree,
+                SignalValueType::Real,
+                SeriesValues::Real {
+                    samples: optional(
+                        "sigma_phase",
+                        result
+                            .points
+                            .iter()
+                            .map(|point| point.sigma_phase_degrees)
+                            .collect(),
+                    )?,
+                },
+            )?,
+        ];
+        // Every number below is checked by `AcMatchPayload::validate` and the
+        // document's own pass, which the builder runs before the document is
+        // handed back.
+        let payload = AcMatchPayload {
+            output: result.output.clone(),
+            sigma_multiplier: result.sigma_multiplier,
+            contributors: result
+                .contributors
+                .iter()
+                .map(|contributor| AcMatchContributorDocument {
+                    instance: contributor.instance.clone(),
+                    parameter: contributor.parameter.clone(),
+                    scope: contributor.scope,
+                    sigma_parameter: contributor.sigma_parameter,
+                    contributions: contributor
+                        .contributions
+                        .iter()
+                        .copied()
+                        .map(ComplexSample::from)
+                        .collect(),
+                    shares: contributor.shares.clone(),
+                })
+                .collect(),
+            evaluated_contributors: result.evaluated_contributors,
+            applied_correlations_mismatch: result.applied_correlations_mismatch,
+            applied_correlations_process: result.applied_correlations_process,
+        };
+        Ok(
+            Self::builder(analysis, ResultPayload::AcMatch(payload), point_count)
+                .axis(axis)
+                .signals(signals),
+        )
     }
 
     /// Project one `.STB` loop-gain result.

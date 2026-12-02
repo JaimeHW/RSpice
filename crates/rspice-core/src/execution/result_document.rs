@@ -174,6 +174,7 @@
 //! yields a parallel `validity` mask so a numeric transfer never has to invent
 //! a placeholder meaning.
 
+mod ac_match;
 mod builders;
 mod dc_match;
 mod distortion;
@@ -202,7 +203,8 @@ pub use quasi_periodic::{QpacPayload, QpnoisePayload, QpssPayload, QpxfPayload};
 use serde::{Deserialize, Serialize};
 
 pub use payload::{
-    AcPayload, AcSensitivityEntry, CompressionAlgorithmTag, CompressionObservationDocument,
+    AcMatchContributorDocument, AcMatchPayload, AcPayload, AcSensitivityEntry,
+    CompressionAlgorithmTag, CompressionObservationDocument,
     CompressionPolicyDocument, CompressionReportDocument, CompressionSampleDomainTag,
     CompressionSignalKindTag, DcMatchContributorDocument, DcMatchPayload, DcSweepAxisDocument,
     DcSweepPayload, DigitalBusSourceTag, DigitalEventBus, DigitalEventPoint, DigitalEventTrace,
@@ -638,6 +640,7 @@ impl AnalysisResultDocument {
         frequency_table::validate(self, abort)?;
         stability::validate(self, abort)?;
         dc_match::validate(self, abort)?;
+        ac_match::validate(self, abort)?;
         monte_carlo::validate(self, abort)?;
         if let ResultPayload::Sensitivity(payload) = &self.payload {
             self.validate_sensitivity_units(abort)?;

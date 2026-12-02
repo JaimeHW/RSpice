@@ -130,6 +130,7 @@ enum AnalysisHead {
     PoleZero,
     Transfer,
     DcMatch,
+    AcMatch,
 }
 
 impl AnalysisHead {
@@ -336,6 +337,12 @@ pub static ANALYSIS_KEYWORDS: &[AnalysisKeyword] = &[
         &[".dcmatch"],
         "out=v(<node>)|i(<element>) [<key>=<value> …]",
         "DC mismatch analysis.",
+    ),
+    card(
+        AnalysisHead::AcMatch,
+        &[".acmatch"],
+        "dec|oct|lin <points> <fstart> <fstop> out=v(<node>)|i(<element>) [<key>=<value> …]",
+        "AC mismatch analysis.",
     ),
 ];
 
@@ -713,6 +720,11 @@ impl ParsedAnalysisCard {
             }
             AnalysisHead::DcMatch => {
                 analysis = Some(dcmatch_card::parse_dcmatch_command(
+                    stream, line_num, params,
+                )?);
+            }
+            AnalysisHead::AcMatch => {
+                analysis = Some(acmatch_card::parse_acmatch_command(
                     stream, line_num, params,
                 )?);
             }

@@ -113,6 +113,7 @@ tagged_enum_adapter!(
         HarmonicBalance => "hb",
         Envelope => "envelope",
         DcMatch => "dcmatch",
+        AcMatch => "acmatch",
         Qpss => "qpss",
         Qpac => "qpac",
         Qpxf => "qpxf",

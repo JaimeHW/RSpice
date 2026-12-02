@@ -931,6 +931,7 @@ fn command_name(command: &AnalysisCommand) -> &'static str {
         AnalysisCommand::Pnoise(_) => ".pnoise",
         AnalysisCommand::Envelope(_) => ".envelope",
         AnalysisCommand::DcMatch(_) => ".dcmatch",
+        AnalysisCommand::AcMatch(_) => ".acmatch",
     }
 }
 
@@ -1747,9 +1748,10 @@ pub(crate) fn command_to_queue_item(
                 spec_options,
             })
         }
-        // `.ENVELOPE` stays refused: the queue carries an `AnalysisSpec`, and
-        // an envelope run's modulation sources have none yet.
-        AnalysisCommand::Envelope(_) => Err(format!(
+        // `.ENVELOPE` and `.ACMATCH` stay refused: the queue carries an
+        // `AnalysisSpec`, and neither an envelope run's modulation sources
+        // nor an AC mismatch study has one yet.
+        AnalysisCommand::AcMatch(_) | AnalysisCommand::Envelope(_) => Err(format!(
             "{} has no manual-deck queue route in this build",
             command_name(command)
         )),

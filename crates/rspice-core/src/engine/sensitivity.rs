@@ -2971,7 +2971,7 @@ impl Engine {
         }
     }
 
-    fn ac_sensitivity_outputs(
+    pub(in crate::engine) fn ac_sensitivity_outputs(
         results: &[crate::analysis::AcResult],
         output: &AcSensitivityOutput,
         expected_frequencies: &[Value],

@@ -78,7 +78,8 @@ pub const fn projection_analysis_kind(kind: AnalysisResultKind) -> Option<Output
         | AnalysisResultKind::Qpac
         | AnalysisResultKind::Qpxf
         | AnalysisResultKind::Qpnoise
-        | AnalysisResultKind::DcMatch => None,
+        | AnalysisResultKind::DcMatch
+        | AnalysisResultKind::AcMatch => None,
     }
 }
 

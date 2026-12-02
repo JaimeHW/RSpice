@@ -537,6 +537,17 @@ fn family_expectation(kind: AnalysisResultKind) -> FamilyExpectation {
                    V1 in 0 1\nR1 in out {r1v}\nR2 out 0 {r2v}\n\
                    .dcmatch out=v(out) contributors=0 sigma=3\n.end\n",
         },
+        // AC mismatch reads the same statistics, here moving a divider whose
+        // load capacitor puts a pole inside the sweep.
+        AnalysisResultKind::AcMatch => FamilyExpectation::Runs {
+            request_kind: "ac_match",
+            analysis_tag: "acmatch-001",
+            declared: DeclaredStatus::Mapped,
+            library: Some(DIVIDER_STATISTICS),
+            deck: "divider ac mismatch\n.include \"statistics.scs\"\n\
+                   V1 in 0 DC 1 AC 1\nR1 in out {r1v}\nR2 out 0 {r2v}\nC1 out 0 1n\n\
+                   .acmatch dec 2 10k 1meg out=v(out) contributors=0\n.end\n",
+        },
         AnalysisResultKind::PortNoise => FamilyExpectation::Child {
             request_kind: "port_noise",
             parent_request_kind: "s_parameters",

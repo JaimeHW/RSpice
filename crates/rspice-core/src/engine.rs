@@ -74,6 +74,7 @@ mod core;
 mod data;
 pub use data::{FrequencyDataColumn, FrequencyDataResult, FrequencyDataTarget};
 mod dc;
+mod acmatch;
 mod dcmatch;
 mod distortion;
 mod exact_constraints;

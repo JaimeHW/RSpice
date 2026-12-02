@@ -6,6 +6,7 @@ use crate::commands::export_table::{ColumnData, ExportColumn, ExportTable};
 use crate::commands::result_signal::qualified_name;
 use std::path::Path;
 
+mod ac_match;
 mod dc_match;
 mod monte_carlo;
 mod pole_zero;
@@ -100,6 +101,15 @@ fn append_payload_columns(
                 .find(|scalar| scalar.name() == "nominal_value")
                 .and_then(|scalar| scalar.unit())
                 .cloned()
+                .unwrap_or(SignalUnit::Unspecified),
+        )?,
+        ResultPayload::AcMatch(payload) => projection.ac_match(
+            payload,
+            document
+                .signals()
+                .iter()
+                .find(|signal| signal.descriptor().canonical_name() == "nominal")
+                .map(|signal| signal.descriptor().unit().clone())
                 .unwrap_or(SignalUnit::Unspecified),
         )?,
         ResultPayload::Distortion(payload) => {

@@ -66,6 +66,7 @@ pub const REQUEST_KINDS: &[(&str, PlannedAnalysisKind)] = &[
     ("s_parameters", PlannedAnalysisKind::Sp),
     ("envelope", PlannedAnalysisKind::Envelope),
     ("dc_match", PlannedAnalysisKind::DcMatch),
+    ("ac_match", PlannedAnalysisKind::AcMatch),
 ];
 
 /// Wire spellings this build recognizes but deliberately does not run, each
@@ -757,6 +758,11 @@ pub(crate) fn run_directive(
             let result = engine.run_dc_match_with_abort(netlist, card, abort)?;
             AnalysisResultDocument::from_dc_match(id, &result).map_err(map_result_document_error)
         }
+        AnalysisCommand::AcMatch(card) => {
+            // As for DC mismatch: every sigma is the design's own.
+            let result = engine.run_ac_match_with_abort(netlist, card, abort)?;
+            AnalysisResultDocument::from_ac_match(id, &result).map_err(map_result_document_error)
+        }
         // Run axes and post-processing cards occupy no planned analysis slot,
         // and every unmapped card was refused above, so reaching this arm is
         // an executor logic error rather than deck content.
@@ -976,7 +982,8 @@ mod tests {
                 | AnalysisResultKind::Pxf
                 | AnalysisResultKind::Pstb
                 | AnalysisResultKind::Envelope
-                | AnalysisResultKind::DcMatch => false,
+                | AnalysisResultKind::DcMatch
+                | AnalysisResultKind::AcMatch => false,
             };
             assert!(
                 runnable ^ refused,

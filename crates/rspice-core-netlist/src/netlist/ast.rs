@@ -3107,6 +3107,10 @@ pub enum AnalysisCommand {
     /// DC mismatch variance of one output, with ranked contributors:
     /// `.DCMATCH`.
     DcMatch(Box<DcMatchCard>),
+
+    /// The spread device mismatch puts on one output's AC response, at each
+    /// frequency of a sweep, with ranked contributors: `.ACMATCH`.
+    AcMatch(Box<AcMatchCard>),
 }
 
 //======================================================================// DC mismatch card
@@ -3167,6 +3171,64 @@ impl DcMatchCard {
             threshold: 0.0,
             sigma_multiplier: 1.0,
         }
+    }
+}
+
+/// Authored `.ACMATCH` card.
+///
+/// `.ACMATCH DEC|OCT|LIN <points> <fstart> <fstop> OUT=V(node[,ref])|I(element)
+/// [MISMATCH=yes|no] [PROCESS=yes|no] [CONTRIBUTORS=<n>] [THRESHOLD=<share>]
+/// [SIGMA=<k>] [MOMENT_RELTOL=<tolerance>] [MOMENT_MAX_POINTS=<n>]`
+///
+/// The sweep is `.AC`'s and reads as `.AC` reads it. Everything after it is
+/// `.DCMATCH`'s grammar with `.DCMATCH`'s defaults, so one output, scope and
+/// report vocabulary serves both mismatch analyses. Spectre's own
+/// `name (p n) acmatch start= stop= dec=|lin= oprobe= mth=` lowers to this.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcMatchCard {
+    pub variation: FreqVariation,
+    /// Points per decade or octave, or the total for a linear sweep.
+    pub points: usize,
+    pub start_freq: Value,
+    pub stop_freq: Value,
+    /// The output, the statistical scopes and the report limits, exactly as
+    /// `.DCMATCH` reads them.
+    pub report: DcMatchCard,
+}
+
+impl AcMatchCard {
+    /// The card as RSpice writes it: the sweep, then every report field by
+    /// name, so reading it back yields this card.
+    pub fn directive(&self) -> String {
+        let report = &self.report;
+        let output = if report.output_is_current {
+            format!("I({})", report.output_node)
+        } else {
+            match &report.reference_node {
+                Some(reference) => format!("V({},{reference})", report.output_node),
+                None => format!("V({})", report.output_node),
+            }
+        };
+        let variation = match self.variation {
+            FreqVariation::Dec => "DEC",
+            FreqVariation::Oct => "OCT",
+            FreqVariation::Lin => "LIN",
+        };
+        let yes_no = |value: bool| if value { "yes" } else { "no" };
+        format!(
+            ".ACMATCH {variation} {} {:e} {:e} OUT={output} MISMATCH={} PROCESS={} \
+             CONTRIBUTORS={} THRESHOLD={:e} SIGMA={:e} MOMENT_RELTOL={:e} MOMENT_MAX_POINTS={}",
+            self.points,
+            self.start_freq,
+            self.stop_freq,
+            yes_no(report.mismatch),
+            yes_no(report.process),
+            report.contributor_limit,
+            report.threshold,
+            report.sigma_multiplier,
+            report.moments.relative_tolerance,
+            report.moments.max_points,
+        )
     }
 }
 
@@ -3619,6 +3681,7 @@ pub enum AnalysisCard {
     Pstb,
     Envelope,
     DcMatch,
+    AcMatch,
     Sp,
     Stb,
     Four,
@@ -3640,6 +3703,7 @@ impl AnalysisCard {
             Self::Pstb => ".PSTB",
             Self::Envelope => ".ENVELOPE",
             Self::DcMatch => ".DCMATCH",
+            Self::AcMatch => ".ACMATCH",
             Self::Sp => ".SP",
             Self::Stb => ".STB",
             Self::Four => ".FOUR",

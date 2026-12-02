@@ -197,6 +197,13 @@ fn family(kind: AnalysisResultKind) -> Rule {
             ],
         ),
         AnalysisResultKind::DcMatch => Object(8, &[("contributors", Items(4))]),
+        AnalysisResultKind::AcMatch => Object(
+            4,
+            &[(
+                "contributors",
+                Array(&Object(1, &[("contributions", Items(2)), ("shares", Items(1))])),
+            )],
+        ),
         AnalysisResultKind::Qpss
         | AnalysisResultKind::Qpac
         | AnalysisResultKind::Qpxf

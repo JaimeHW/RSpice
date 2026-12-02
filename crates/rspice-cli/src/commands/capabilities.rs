@@ -117,7 +117,8 @@ fn execution_support(kind: AnalysisKind) -> Support {
         | AnalysisKind::Qpac
         | AnalysisKind::Qpxf
         | AnalysisKind::Qpnoise
-        | AnalysisKind::DcMatch => Support::supported(),
+        | AnalysisKind::DcMatch
+        | AnalysisKind::AcMatch => Support::supported(),
         AnalysisKind::Optimize | AnalysisKind::Psp | AnalysisKind::Hbsp | AnalysisKind::HbNoise => {
             Support::partial(
                 "Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.",

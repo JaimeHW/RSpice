@@ -1505,6 +1505,136 @@ fn report_dc_match(
     Ok(())
 }
 
+pub(super) fn run_ac_match_from_command(
+    ctx: &RunContext<'_>,
+    card: &rspice_core::netlist::AcMatchCard,
+) -> Result<(), CliError> {
+    if !ctx.quiet {
+        crate::console::line(format_args!("Running AC mismatch analysis..."))?;
+    }
+    let result = ctx
+        .engine
+        .run_ac_match_with_abort(ctx.netlist, card, &crate::abort::ProcessAbort)
+        .map_err(|error| map_advanced_simulation_error(ctx, "AC Mismatch", error))?;
+    ensure_not_cancelled(ctx)?;
+    report_ac_match(ctx, &result)?;
+    export_ac_match(ctx, &result)
+}
+
+/// Print one AC mismatch result: the spreads at every frequency, then the
+/// ranked contributors with the share each peaks at.
+///
+/// Every column heading names the signal the typed document publishes, so the
+/// terminal and the artifact read the same way.
+fn report_ac_match(
+    ctx: &RunContext<'_>,
+    result: &rspice_core::analysis::AcMatchResult,
+) -> Result<(), CliError> {
+    if ctx.quiet {
+        return Ok(());
+    }
+    let unit = if result.output.starts_with('I') {
+        "A"
+    } else {
+        "V"
+    };
+    crate::console::line(format_args!("AC mismatch information:"))?;
+    crate::console::line(format_args!(
+        "output = {} ({unit}), quoted at {:.6e} sigma",
+        result.output, result.sigma_multiplier
+    ))?;
+    if result.applied_correlations_mismatch + result.applied_correlations_process > 0 {
+        crate::console::line(format_args!(
+            "correlations applied: process {}, mismatch {}",
+            result.applied_correlations_process, result.applied_correlations_mismatch
+        ))?;
+    }
+    crate::console::line(format_args!(
+        "  {:>13} {:>13} {:>15} {:>15} {:>15}",
+        "FREQUENCY", "MAGNITUDE", "SIGMA_DEVIATION", "SIGMA_MAGNITUDE", "SIGMA_PHASE"
+    ))?;
+    // A spread the analysis does not state at a frequency is printed as a
+    // dash, never as a zero.
+    let optional =
+        |value: Option<f64>| value.map_or_else(|| "-".to_owned(), |value| format!("{value:.6e}"));
+    for point in &result.points {
+        crate::console::line(format_args!(
+            "  {:>13.6e} {:>13.6e} {:>15.6e} {:>15} {:>15}",
+            point.frequency,
+            point.nominal.norm(),
+            point.sigma_deviation,
+            optional(point.sigma_magnitude),
+            optional(point.sigma_phase_degrees)
+        ))?;
+    }
+    if result.contributors.is_empty() {
+        crate::console::line(format_args!(
+            "contributors: none of the {} evaluated pass the card's limits",
+            result.evaluated_contributors
+        ))?;
+        return Ok(());
+    }
+    crate::console::line(format_args!(
+        "contributors ({} listed of {} evaluated, largest peak variance share first):",
+        result.contributors.len(),
+        result.evaluated_contributors
+    ))?;
+    crate::console::line(format_args!(
+        "  {:<24} {:<10} {:<10} {:>13} {:>13}",
+        "INSTANCE", "PARAMETER", "SCOPE", "PEAK SHARE", "AT FREQUENCY"
+    ))?;
+    for contributor in &result.contributors {
+        // A contributor that never moves the response has no frequency it
+        // peaks at.
+        let (peak, frequency) = contributor.shares.iter().zip(&result.points).fold(
+            (0.0_f64, None),
+            |best, (share, point)| {
+                if share.abs() > best.0.abs() {
+                    (*share, Some(point.frequency))
+                } else {
+                    best
+                }
+            },
+        );
+        crate::console::line(format_args!(
+            "  {:<24} {:<10} {:<10} {:>13.6e} {:>13}",
+            truncate(&contributor.instance, 24),
+            truncate(&contributor.parameter, 10),
+            contributor.scope.tag(),
+            peak,
+            optional(frequency)
+        ))?;
+    }
+    Ok(())
+}
+
+/// Write a complete AC mismatch report using the same projection as
+/// conversion.
+fn export_ac_match(
+    ctx: &RunContext<'_>,
+    result: &rspice_core::analysis::AcMatchResult,
+) -> Result<(), CliError> {
+    let Some(resolved) = ctx.resolve_output("acmatch") else {
+        return Ok(());
+    };
+    let analysis_id = resolved.analysis("acmatch")?;
+    super::payload_report::publish(
+        ctx,
+        &resolved.path,
+        analysis_id,
+        "acmatch",
+        "AC Mismatch",
+        || rspice_core::execution::AnalysisResultDocument::from_ac_match(analysis_id, result),
+    )?;
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "  AC mismatch exported to: {}",
+            resolved.path.display()
+        ))?;
+    }
+    Ok(())
+}
+
 /// Write a complete mismatch report using the same projection as conversion.
 fn export_dc_match(
     ctx: &RunContext<'_>,

@@ -137,7 +137,7 @@ const fn adapter_typed_axes() -> SurfaceCapability {
 ///
 /// Every constructor is deliberately visible in source: unsupported cells are
 /// declarations, never a wildcard/default inferred by the renderer.
-pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 27] = [
+pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 28] = [
     AnalysisResultCapability {
         result: AnalysisResultKind::OperatingPoint,
         cli: cli_mapped_axes(),
@@ -274,6 +274,14 @@ pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 27] = [
         result: AnalysisResultKind::DcMatch,
         cli: cli_mapped_axes(),
         wasm: wasm_mapped_axes(),
+        engine_adapter: adapter_typed_axes(),
+    },
+    AnalysisResultCapability {
+        result: AnalysisResultKind::AcMatch,
+        cli: cli_mapped_axes(),
+        wasm: SurfaceCapability::unsupported(
+            "the WASM frontend runs the app's analysis plans, which have no AC mismatch kind",
+        ),
         engine_adapter: adapter_typed_axes(),
     },
     quasiperiodic_capability(AnalysisResultKind::Qpss),
@@ -463,6 +471,7 @@ mod tests {
             AnalysisKind::Fourier,
             AnalysisKind::Fft,
             AnalysisKind::DcMatch,
+            AnalysisKind::AcMatch,
         ];
         for kind in kinds {
             let result = analysis_result_kind(kind)
@@ -488,14 +497,15 @@ mod tests {
                     ("stepped", declaration.stepped),
                     ("temperature", declaration.temperature),
                 ] {
-                    if matches!(
-                        row.result,
+                    let declared_unsupported = match row.result {
                         AnalysisResultKind::Qpss
-                            | AnalysisResultKind::Qpac
-                            | AnalysisResultKind::Qpxf
-                            | AnalysisResultKind::Qpnoise
-                    ) && surface != NonUiSurface::Cli
-                    {
+                        | AnalysisResultKind::Qpac
+                        | AnalysisResultKind::Qpxf
+                        | AnalysisResultKind::Qpnoise => surface != NonUiSurface::Cli,
+                        AnalysisResultKind::AcMatch => surface == NonUiSurface::Wasm,
+                        _ => false,
+                    };
+                    if declared_unsupported {
                         assert!(
                             matches!(status, MappingStatus::Unsupported(note) if !note.is_empty())
                         );

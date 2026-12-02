@@ -20,8 +20,8 @@ use super::remove_unused::{
 };
 use super::xspice_parser;
 use super::{
-    AnalysisCard, AnalysisCardError, AnalysisCardIssue, AnalysisCommand, BjtType, DataTable,
-    DcMatchCard, DeviceInitialConditionDirective, DeviceInitialConditionEntry,
+    AcMatchCard, AnalysisCard, AnalysisCardError, AnalysisCardIssue, AnalysisCommand, BjtType,
+    DataTable, DcMatchCard, DeviceInitialConditionDirective, DeviceInitialConditionEntry,
     DeviceInitialConditionError, DeviceInitialConditionSource, DuplicateModelParameterError,
     Element, ElementKind, EnvelopeCard, FftAnalysis, FftFormat, FftOutput, FftWindow,
     FreqVariation, HbCard, InitialCondition, JfetType, LinAnalysis, MesfetType,
@@ -165,6 +165,7 @@ fn options_overlay(
     Ok(candidate)
 }
 
+mod acmatch_card;
 mod conditionals;
 mod dcmatch_card;
 mod dialect_instances;
