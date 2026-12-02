@@ -1112,9 +1112,19 @@ fn block_row(
         ui.allocate_exact_size(vec2(ui.available_width(), TABLE_ROW_HEIGHT), Sense::hover());
     ui.painter()
         .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.border));
+    // A skipped block, and a rule whose block is gone, read faint across
+    // the row. A block an enclosing block's rule covers reads as passed
+    // down: its name muted, its cell and count fainter, as its tick is.
     let skipped = row.own.or(row.inherited) == Some(SaveBlockKeep::Skip);
     let dim = skipped || row.gone;
-    let ink = if dim { c.text_faint } else { c.text };
+    let covered = row.own.is_none() && row.inherited.is_some();
+    let ink = if dim {
+        c.text_faint
+    } else if covered {
+        c.text_dim
+    } else {
+        c.text
+    };
     let indent = LABEL_X + TREE_INDENT * row.depth as f32;
     if let Some(open) = row.folds {
         let fold = Rect::from_center_size(
@@ -1171,7 +1181,7 @@ fn block_row(
         cell_align,
         &row.cell,
         cell_font,
-        if dim || row.inherited.is_some() {
+        if dim || covered {
             c.text_faint
         } else {
             c.text_dim
@@ -1183,7 +1193,11 @@ fn block_row(
             Align2::RIGHT_CENTER,
             grouped(signals),
             theme::mono(tokens::FS_1, FontWeight::Regular),
-            if dim { c.text_faint } else { c.text_dim },
+            if dim || covered {
+                c.text_faint
+            } else {
+                c.text_dim
+            },
         );
     }
     for (keep, x, live) in [
