@@ -325,9 +325,9 @@ mod tests {
     /// and an end value that would cross the plot's edge is dropped.
     #[test]
     fn a_value_stands_on_its_tick_and_the_values_named_keep_even_steps() {
-        // A threshold's draws, about ±10 mV, as an inspector's scatter
-        // reads them: at the narrowest the row names every 2nd tick.
-        let axis = Axis::linear(-0.011_61, 0.010_51, "V");
+        // A threshold's draws, about ±10 mV, ticked every 2 mV as an
+        // inspector's scatter ticks them: a narrow row names fewer ticks.
+        let axis = Axis::linear_with(-0.011_61, 0.010_51, "V", 11);
         let step = axis.tick_step;
         let mut strides = Vec::new();
         for width in [150.0, 200.0, 260.0, 400.0, 900.0] {
