@@ -70,16 +70,13 @@ pub fn run_dc_mismatch_analysis_with_context(
         .run_dc_match_with_abort(&parsed, &card, abort)
         .map_err(|error| {
             let failure = ServiceRunError::from_core("DC mismatch analysis error", error);
-            // Cancellation and resource limits stay typed; only a plain
+            // Cancellation and resource limits stay typed; only an ordinary
             // failure can carry the remedy, and only when the design is the
             // thing that is missing.
-            match failure {
-                ServiceRunError::Failure(message)
-                    if parsed.spectre_statistics.variations.is_empty() =>
-                {
-                    ServiceRunError::Failure(with_statistics_remedy(&message))
-                }
-                other => other,
+            if parsed.spectre_statistics.variations.is_empty() {
+                failure.reworded(with_statistics_remedy)
+            } else {
+                failure
             }
         })?;
     ensure_not_aborted(abort)?;
@@ -103,12 +100,13 @@ fn studio_card(
         source_path: None,
         ..context
     };
-    let parsed = context.parse(&carrier).map_err(|error| match error {
-        ServiceRunError::Failure(message) => ServiceRunError::Failure(format!(
-            "the DC mismatch card the Studio wrote did not read back as one .DCMATCH card: \
-                 {message}"
-        )),
-        typed => typed,
+    let parsed = context.parse(&carrier).map_err(|error| {
+        error.reworded(|message| {
+            format!(
+                "the DC mismatch card the Studio wrote did not read back as one .DCMATCH \
+                 card: {message}"
+            )
+        })
     })?;
     match parsed.analyses.as_slice() {
         [AnalysisCommand::DcMatch(card)] => Ok((**card).clone()),

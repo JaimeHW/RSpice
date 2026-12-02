@@ -39,7 +39,9 @@ pub(super) fn execution(error: SimulationError, task: &str, timeout: Option<f64>
                 _ => ("convergence_failed", Category::Convergence),
             }
         }
-        E::InvalidConfig(_) => ("invalid_configuration", Category::Configuration),
+        E::InvalidConfig(_) | E::Staged { .. } => {
+            ("invalid_configuration", Category::Configuration)
+        }
         E::UnsupportedOutcome(_) => ("unsupported_outcome", Category::Capability),
         E::ResourceLimit { .. } => ("resource_limit", Category::ResourceLimit),
         E::ResourceFailure(failure) => (failure.code(), Category::ResourceLimit),

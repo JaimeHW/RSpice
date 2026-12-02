@@ -57,6 +57,13 @@ pub enum WorkerSimulationError {
     AlreadyRunning,
     ThreadPanic,
     InvalidConfig(String),
+    /// A failure with the stages it passed through, both halves kept across
+    /// the worker boundary: the account a log keeps and the sentence a
+    /// person reads.
+    Staged {
+        account: String,
+        sentence: String,
+    },
     UnsupportedOutcome(String),
     ResourceLimit {
         resource: String,

@@ -37,16 +37,14 @@ pub fn run_ac_mismatch_analysis_with_context(
     })?;
     let result = engine
         .run_ac_match_with_abort(&parsed, &card, abort)
-        .map_err(
-            |error| match ServiceRunError::from_core("AC mismatch analysis error", error) {
-                ServiceRunError::Failure(message)
-                    if parsed.spectre_statistics.variations.is_empty() =>
-                {
-                    ServiceRunError::Failure(super::dcmatch::with_statistics_remedy(&message))
-                }
-                other => other,
-            },
-        )?;
+        .map_err(|error| {
+            let failure = ServiceRunError::from_core("AC mismatch analysis error", error);
+            if parsed.spectre_statistics.variations.is_empty() {
+                failure.reworded(super::dcmatch::with_statistics_remedy)
+            } else {
+                failure
+            }
+        })?;
     ensure_not_aborted(abort)?;
     Ok(AcMismatchData { result, card })
 }
@@ -62,18 +60,19 @@ fn studio_card(
         source_path: None,
         ..context
     };
-    let refused = |detail: String| {
-        ServiceRunError::Failure(format!(
+    let refused = |detail: &str| {
+        format!(
             "the AC mismatch card the Studio wrote did not read back as one .ACMATCH card: \
              {detail}"
-        ))
+        )
     };
-    let parsed = context.parse(&carrier).map_err(|error| match error {
-        ServiceRunError::Failure(message) => refused(message),
-        typed => typed,
-    })?;
+    let parsed = context
+        .parse(&carrier)
+        .map_err(|error| error.reworded(refused))?;
     match parsed.analyses.as_slice() {
         [AnalysisCommand::AcMatch(card)] => Ok((**card).clone()),
-        other => Err(refused(format!("`{card_line}` parsed as {other:?}"))),
+        other => Err(ServiceRunError::Failure(refused(&format!(
+            "`{card_line}` parsed as {other:?}"
+        )))),
     }
 }

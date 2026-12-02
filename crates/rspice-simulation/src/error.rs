@@ -132,6 +132,15 @@ pub enum SimulationError {
     /// Invalid configuration
     InvalidConfig(String),
 
+    /// A failure a service reported with the stages it passed through.
+    ///
+    /// Kept apart from [`Self::InvalidConfig`], where it used to land as one
+    /// string, because it has two readers. A log keeps `account`: each
+    /// stage's label and the engine's category in front of the engine's
+    /// words, which is what whoever diagnoses the run needs. A person reads
+    /// `sentence`: the engine's words alone, with any remedy after them.
+    Staged { account: String, sentence: String },
+
     /// An engine outcome the result-only runner cannot represent.
     UnsupportedOutcome(String),
 
@@ -208,6 +217,11 @@ impl std::fmt::Display for SimulationError {
                 write!(f, "The simulation engine stopped unexpectedly: {msg}")
             }
             SimulationError::InvalidConfig(msg) => write!(f, "Invalid configuration: {}", msg),
+            // Under the label the account was always logged with, so a run's
+            // log reads as it did before the sentence was kept apart.
+            SimulationError::Staged { account, .. } => {
+                write!(f, "Invalid configuration: {account}")
+            }
             SimulationError::UnsupportedOutcome(msg) => {
                 write!(f, "Unsupported simulation outcome: {msg}")
             }
@@ -260,6 +274,27 @@ impl SimulationError {
             .then(|| rspice_results::convergence_attribution::from_core(&diagnostic))
     }
 
+    /// What a person reads of this failure: the engine's sentence, starting
+    /// with a capital and ending with a full stop, without the labels of the
+    /// stages and categories it passed through. The display keeps those, for
+    /// a log.
+    ///
+    /// An attributed failure reads as the engine rendered it, labels and all:
+    /// the objects it names are matched against those words wherever the
+    /// failure is shown.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        let words = match self {
+            Self::Staged { sentence, .. } => sentence.as_str(),
+            Self::ParseError(message)
+            | Self::CircuitError(message)
+            | Self::SolverError(message)
+            | Self::InvalidConfig(message) => message.as_str(),
+            other => return as_sentence(&other.to_string()),
+        };
+        as_sentence(words)
+    }
+
     /// The design objects the engine named for this failure, if it named any.
     ///
     /// One reader of the [`Self::Attributed`] payload, so the console anchor
@@ -275,6 +310,20 @@ impl SimulationError {
 }
 
 impl std::error::Error for SimulationError {}
+
+/// `words` as a sentence: a capital first letter and a closing full stop.
+fn as_sentence(words: &str) -> String {
+    let words = words.trim();
+    let mut chars = words.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut sentence: String = first.to_uppercase().chain(chars).collect();
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
+}
 
 impl From<rspice_core::SimulationError> for SimulationError {
     fn from(err: rspice_core::SimulationError) -> Self {
@@ -492,6 +541,7 @@ impl From<SimulationError> for WorkerSimulationError {
             SimulationError::ThreadPanic => Self::ThreadPanic,
             SimulationError::EngineStopped(message) => Self::EngineStopped(message),
             SimulationError::InvalidConfig(message) => Self::InvalidConfig(message),
+            SimulationError::Staged { account, sentence } => Self::Staged { account, sentence },
             SimulationError::UnsupportedOutcome(message) => Self::UnsupportedOutcome(message),
             SimulationError::ResourceLimit {
                 resource,
@@ -584,6 +634,9 @@ impl From<WorkerSimulationError> for SimulationError {
             WorkerSimulationError::ThreadPanic => Self::ThreadPanic,
             WorkerSimulationError::EngineStopped(message) => Self::EngineStopped(message),
             WorkerSimulationError::InvalidConfig(message) => Self::InvalidConfig(message),
+            WorkerSimulationError::Staged { account, sentence } => {
+                Self::Staged { account, sentence }
+            }
             WorkerSimulationError::UnsupportedOutcome(message) => Self::UnsupportedOutcome(message),
             WorkerSimulationError::ResourceLimit {
                 resource,
@@ -627,6 +680,11 @@ pub enum ServiceRunError {
     /// Validation, parsing, circuit, or solver failure.
     #[error("{0}")]
     Failure(String),
+    /// A failure with the stages it passed through: `account` holds each
+    /// stage's label and the engine's category in front of its words, which
+    /// a log keeps, and `sentence` the words alone, which a person reads.
+    #[error("{account}")]
+    Staged { account: String, sentence: String },
 }
 
 /// A capability refusal's identity as every runner error carries it: the
@@ -708,7 +766,30 @@ impl ServiceRunError {
     /// structured resource-limit errors.
     fn with_context(self, context: &str) -> Self {
         match self {
-            Self::Failure(message) => Self::Failure(format!("{context}: {message}")),
+            Self::Failure(message) => Self::Staged {
+                account: format!("{context}: {message}"),
+                sentence: message,
+            },
+            Self::Staged { account, sentence } => Self::Staged {
+                account: format!("{context}: {account}"),
+                sentence,
+            },
+            other => other,
+        }
+    }
+
+    /// An ordinary failure with its words rewritten by `words`, in the
+    /// account a log keeps and the sentence a person reads alike: a remedy
+    /// said after the engine's sentence, say. Cancellation, limits and the
+    /// engine's typed refusals are returned as they are.
+    #[must_use]
+    pub fn reworded(self, words: impl Fn(&str) -> String) -> Self {
+        match self {
+            Self::Failure(message) => Self::Failure(words(&message)),
+            Self::Staged { account, sentence } => Self::Staged {
+                account: words(&account),
+                sentence: words(&sentence),
+            },
             other => other,
         }
     }
@@ -748,7 +829,10 @@ impl From<rspice_core::SimulationError> for ServiceRunError {
                 Self::UnsupportedCapability(Box::new(CapabilityRefusal::from(*refusal)))
             }
             rspice_core::SimulationError::Elaboration(refusal) => Self::Elaboration(refusal),
-            other => Self::Failure(other.to_string()),
+            other => Self::Staged {
+                account: other.to_string(),
+                sentence: other.sentence(),
+            },
         }
     }
 }
@@ -812,6 +896,9 @@ impl From<ServiceRunError> for SimulationError {
                 rspice_core::SimulationError::Elaboration(refusal).into()
             }
             ServiceRunError::Failure(message) => SimulationError::InvalidConfig(message),
+            ServiceRunError::Staged { account, sentence } => {
+                SimulationError::Staged { account, sentence }
+            }
         }
     }
 }
@@ -900,6 +987,8 @@ mod tests {
         );
     }
 
+    /// The stage and the engine's category stay in the account a log keeps,
+    /// and the sentence a person reads is the engine's words alone.
     #[test]
     fn non_abort_core_error_keeps_context() {
         let error = ServiceRunError::from_core(
@@ -907,9 +996,41 @@ mod tests {
             rspice_core::SimulationError::Circuit("invalid circuit".to_string()),
         );
 
-        assert!(matches!(error, ServiceRunError::Failure(_)));
-        assert!(error.to_string().contains("AC analysis error"));
-        assert!(error.to_string().contains("invalid circuit"));
+        assert_eq!(
+            error,
+            ServiceRunError::Staged {
+                account: "AC analysis error: Circuit error: invalid circuit".to_owned(),
+                sentence: "invalid circuit".to_owned(),
+            }
+        );
+        let error = SimulationError::from(error);
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: AC analysis error: Circuit error: invalid circuit"
+        );
+        assert_eq!(error.sentence(), "Invalid circuit.");
+    }
+
+    /// A remedy said after a staged failure reaches the log and the person
+    /// alike; a sentence that closes itself is not closed twice.
+    #[test]
+    fn a_reworded_failure_rewrites_its_account_and_its_sentence() {
+        let error = ServiceRunError::from_core(
+            "PSS error",
+            rspice_core::SimulationError::Netlist("no tone source.".to_string()),
+        )
+        .reworded(|words| format!("{words} Add one."));
+        let error = SimulationError::from(error);
+        assert_eq!(
+            error.to_string(),
+            "Invalid configuration: PSS error: Netlist error: no tone source. Add one."
+        );
+        assert_eq!(error.sentence(), "No tone source. Add one.");
+        assert_eq!(
+            SimulationError::from(ServiceRunError::Aborted.reworded(|_| String::new())),
+            SimulationError::Aborted,
+            "a cancellation is not reworded"
+        );
     }
 
     #[test]

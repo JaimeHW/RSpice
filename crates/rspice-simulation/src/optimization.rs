@@ -540,6 +540,7 @@ where
             }
             Err(
                 error @ (ServiceRunError::Failure(_)
+                | ServiceRunError::Staged { .. }
                 | ServiceRunError::UnsupportedCapability(_)
                 | ServiceRunError::Elaboration(_)),
             ) => {

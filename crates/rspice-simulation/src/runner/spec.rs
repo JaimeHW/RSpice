@@ -2707,5 +2707,18 @@ R2 out 0 {r2v}\n";
             ),
             "{message}"
         );
+        // A person reads the engine's sentence and the remedy alone; the
+        // labels of the stage and the category stay in the account a log
+        // keeps.
+        assert!(
+            message.contains("AC mismatch analysis error: Circuit error: .ACMATCH needs"),
+            "{message}"
+        );
+        assert_eq!(
+            error.sentence(),
+            ".ACMATCH needs a `statistics { mismatch { vary ... } }` block; none is bound to this \
+             design. Attach a Spectre model library whose bound section declares one, or include \
+             a Spectre file that does."
+        );
     }
 }

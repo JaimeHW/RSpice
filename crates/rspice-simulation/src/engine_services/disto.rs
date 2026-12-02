@@ -121,6 +121,7 @@ impl DistoRunError {
             ServiceRunError::UnsupportedCapability(refusal) => Self::Refused(refusal),
             ServiceRunError::Elaboration(refusal) => Self::Elaboration(refusal),
             ServiceRunError::Failure(message) => classify(message),
+            ServiceRunError::Staged { account, .. } => classify(account),
         }
     }
 
@@ -132,6 +133,7 @@ impl DistoRunError {
             ServiceRunError::UnsupportedCapability(refusal) => Self::Refused(refusal),
             ServiceRunError::Elaboration(refusal) => Self::Elaboration(refusal),
             ServiceRunError::Failure(message) => Self::Execution(message),
+            ServiceRunError::Staged { account, .. } => Self::Execution(account),
         }
     }
 

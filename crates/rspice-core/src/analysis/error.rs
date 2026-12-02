@@ -1257,6 +1257,25 @@ impl SimulationError {
         }
     }
 
+    /// The engine's own words for this failure, without the label of the
+    /// category it falls in.
+    ///
+    /// The display leads with that label ("Circuit error: ", "Solver error: ")
+    /// so a log keeps the classification for whoever diagnoses the run. A
+    /// person told what is wrong has no use for it, and a frontend that adds
+    /// its own stage in front would bury the words under several labels.
+    pub fn sentence(&self) -> String {
+        match self {
+            Self::Configuration(error) => error.to_string(),
+            Self::Circuit(message) | Self::ParameterDomain(message) | Self::Netlist(message) => {
+                message.clone()
+            }
+            Self::Solver(error) => error.to_string(),
+            Self::RfPort(error) => error.to_string(),
+            other => other.to_string(),
+        }
+    }
+
     /// Return stable metadata without requiring consumers to parse the display
     /// message or duplicate knowledge of nested error variants.
     pub fn descriptor(&self) -> SimulationErrorDescriptor {
