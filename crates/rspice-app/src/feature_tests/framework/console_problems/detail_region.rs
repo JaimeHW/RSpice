@@ -273,7 +273,7 @@ fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_act
         );
         let counts = listed.counts();
         assert_eq!(
-            (counts.errors, counts.warnings, counts.advisories),
+            (counts.errors, counts.warnings, counts.notes()),
             (0, 1, 0),
             "and one warning in the counts",
         );
