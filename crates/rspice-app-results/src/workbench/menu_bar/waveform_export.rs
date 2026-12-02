@@ -46,6 +46,10 @@ const RESULTS_SHEET_TOUCHSTONE_REFUSAL: &str =
     "Touchstone export is not compatible with this Results sheet; select CSV export.";
 const TYPED_RESULT_TOUCHSTONE_REFUSAL: &str =
     "Touchstone export is not compatible with the active typed result; select CSV export.";
+/// A quasi-periodic run's conversion terms join two sidebands at two frequencies, so only the
+/// terms between the zero sidebands, at the offset itself, are a Touchstone network.
+const QPSP_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one frequency per point, and this run \
+     has no term between the zero sidebands; select CSV export.";
 const ANALYSIS_STACK_TOUCHSTONE_REFUSAL: &str = "Touchstone export requires one analysis; choose it in Export result dataset\u{2026} or select CSV export.";
 
 /// Why a format that holds one analysis refuses a view of several.
@@ -1112,6 +1116,7 @@ fn export_touchstone(
             None => vec![waveform.name.clone()],
         })
         .collect::<Vec<_>>();
+    let quasi_periodic = member.0.analysis_type == crate::state::AnalysisType::Qpsp;
     let chosen = [member];
     let samples = members::read_samples(&chosen);
     let owned = members::OwnedMembers::of(&chosen);
@@ -1119,6 +1124,10 @@ fn export_touchstone(
     let Some(ports) =
         crate::io::WaveformWriter::touchstone_ports_named(names.iter().map(String::as_str))
     else {
+        if quasi_periodic {
+            state.prompt(QPSP_TOUCHSTONE_REFUSAL);
+            return None;
+        }
         state.prompt(
             "Touchstone export is not compatible with the active result: it holds no \
              S-parameter matrix; select CSV export.",

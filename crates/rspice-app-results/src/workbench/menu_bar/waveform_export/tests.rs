@@ -1655,6 +1655,84 @@ fn incompatible_touchstone_result_is_rejected_before_save_picker() {
 }
 
 #[test]
+fn a_quasi_periodic_network_exports_its_zero_sideband_block_to_touchstone_alone() {
+    // Every port and listed sideband to every other, named as a run names them.
+    let export = |sidebands: &[&str]| {
+        let offsets = vec![1.0e5, 2.1e5];
+        let mut names = Vec::new();
+        for (output, input) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+            for k in sidebands {
+                for m in sidebands {
+                    names.push(if (*k, *m) == ("(0,0)", "(0,0)") {
+                        format!("S{output}{input}")
+                    } else {
+                        format!("S{output}{input}[k={k},m={m}]")
+                    });
+                }
+            }
+        }
+        let waveforms = names
+            .iter()
+            .map(|name| {
+                complex_waveform(
+                    &format!("|{name}|"),
+                    name,
+                    offsets.clone(),
+                    vec![0.1, 0.2],
+                    vec![0.1, 0.2],
+                    vec![0.0, 0.0],
+                )
+            })
+            .collect::<Vec<_>>();
+        let qpsp = AnalysisResult::new(1, AnalysisType::Qpsp, "QPSP")
+            .with_family_metadata(AnalysisResultFamilyMetadata::SParameter {
+                noise_reference_temperature_kelvin: None,
+                reference_impedances_ohm: vec![50.0, 50.0],
+            })
+            .with_waveforms(waveforms);
+        let mut run = SimulationRun::new(7);
+        run.add_analysis(qpsp);
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.view.active_analysis_idx = Some(0);
+        activate_result_document(&mut state, crate::workbench::ResultViewer::Smith);
+        state
+            .model
+            .preferences
+            .set_choice(crate::workbench::ChoicePreference::EngineeringExport, 1)
+            .unwrap();
+        let io = MockExportWorkflowIo::default();
+        action_export_dataset_with_io(
+            &mut state.results_parts(),
+            &io,
+            &DatasetExportChoice::default(),
+        );
+        (state, io)
+    };
+    // Conversion terms join two frequencies, so a run without the zero pair
+    // is refused before any destination is asked for.
+    let (state, io) = export(&["(1,1)"]);
+    assert!(io.dialog_titles.borrow().is_empty());
+    assert_eq!(
+        refusal(&state),
+        "Touchstone holds one frequency per point, and this run has no term between the zero \
+         sidebands; select CSV export."
+    );
+    // With the zero pair, the file holds that two-port network alone.
+    let (_, io) = export(&["(0,0)", "(1,1)"]);
+    assert_eq!(io.dialog_titles.borrow().as_slice(), &["Export Touchstone"]);
+    let text_files = io.text_files.borrow();
+    assert_eq!(text_files[0].0, PathBuf::from("waveforms.s2p"));
+    let rows = text_files[0]
+        .1
+        .lines()
+        .filter(|line| !line.starts_with(['!', '#', '[']) && !line.trim().is_empty())
+        .count();
+    assert_eq!(rows, 2, "{}", text_files[0].1);
+}
+
+#[test]
 fn displayed_digits_never_reduce_csv_source_precision() {
     let exact = 1.234_567_890_123_456_f64;
     let transient = AnalysisResult::new(1, AnalysisType::Transient, "Transient")
