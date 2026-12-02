@@ -197,10 +197,12 @@ fn held_id(id: Id) -> Id {
 /// The pair is `width` wide: the menu as wide as its longest unit, the well
 /// the rest. On first showing a size reads in [`SizeUnit::fitting`]; a unit
 /// picked or typed holds for as long as the size it was chosen for. Picking
-/// another unit keeps the number and moves it to that unit. Text that is not
-/// a size the field takes stays in the well, marked in the error tone, with
-/// its reason in [`SizeFieldOutput::refusal`], until it is mended or Escape
-/// returns the field to its size.
+/// another unit keeps the number and moves it to that unit; in an empty
+/// field it restates what the field follows in that unit, and the field
+/// still follows it: only a typed number gives it a size of its own. Text
+/// that is not a size the field takes stays in the well, marked in the
+/// error tone, with its reason in [`SizeFieldOutput::refusal`], until it is
+/// mended or Escape returns the field to its size.
 #[must_use = "a size field does nothing until it is shown"]
 pub struct SizeField<'a> {
     id: Id,
@@ -440,30 +442,18 @@ impl<'a> SizeField<'a> {
             } else {
                 &resting
             };
-            // Empty, the figure standing in it is the number a pick keeps,
-            // so the field then holds its own size; with none standing in
-            // it, the pick only sets the unit a number typed next is in.
-            let typed = if typed.trim().is_empty() {
-                self.stand_in
-                    .and_then(|(inherited, _)| inherited)
-                    .map(|bytes| size_number(bytes, unit))
-                    .unwrap_or_default()
-            } else {
-                typed.clone()
-            };
-            if picked != unit && parse_size(&typed).is_some() {
-                edit = self.commit(&mut held, &typed, picked, true).or(edit);
-            } else if picked != unit {
-                held.unit = Some((self.value, picked));
-            }
+            edit = self.pick(&mut held, typed, unit, picked).or(edit);
         }
         if held.refused.is_some() != was_refused {
             ui.ctx().request_repaint();
         }
 
-        let stand_in = self.stand_in.map(|(inherited, none)| {
-            inherited.map_or_else(|| none.to_owned(), |bytes| size_number(bytes, unit))
-        });
+        // In the unit just picked, if one was.
+        let unit = match held.unit {
+            Some((value, picked)) if value == self.value => picked,
+            _ => unit,
+        };
+        let stand_in = self.stand_in_text(unit);
         if text.is_empty()
             && !response.has_focus()
             && let Some(stand_in) = &stand_in
@@ -511,6 +501,36 @@ impl<'a> SizeField<'a> {
             refusal,
             response,
         }
+    }
+
+    /// What stands faint in the empty field, in `unit`: the size it
+    /// follows to four significant digits, or the words for none.
+    fn stand_in_text(&self, unit: SizeUnit) -> Option<String> {
+        self.stand_in.map(|(inherited, none)| {
+            inherited.map_or_else(|| none.to_owned(), |bytes| size_number(bytes, unit))
+        })
+    }
+
+    /// What picking `picked` in place of `unit` does to a field showing
+    /// `typed`. A number keeps its figure in the unit picked, as the field's
+    /// own size. An empty field keeps following what it follows, restated
+    /// in the unit picked, which a number typed next is in. Over text that
+    /// is not a size, the pick sets that unit alone.
+    fn pick(
+        &self,
+        held: &mut Held,
+        typed: &str,
+        unit: SizeUnit,
+        picked: SizeUnit,
+    ) -> Option<SizeEdit> {
+        if picked == unit {
+            return None;
+        }
+        if parse_size(typed).is_some() {
+            return self.commit(held, typed, picked, true);
+        }
+        held.unit = Some((self.value, picked));
+        None
     }
 
     /// Read `typed` as the field's new size, keep the unit it is in, and
@@ -614,6 +634,49 @@ mod tests {
             field.reading("10G", SizeUnit::MiB, true),
             Reading::Size(10 * MIB, SizeUnit::MiB),
             "the unit picked wins over a suffix still in the text"
+        );
+    }
+
+    /// While the field follows another setting, picking a unit restates
+    /// what it follows in that unit and leaves it following: only a typed
+    /// number gives it a size of its own, in the unit picked.
+    #[test]
+    fn picking_a_unit_while_following_restates_the_size_it_follows() {
+        let following = SizeField::new(Id::new("cap"), "Disk per run", None)
+            .may_be_empty(Some(1536 * MIB), "No cap");
+        let mut held = Held::default();
+        assert_eq!(
+            following.pick(&mut held, "", SizeUnit::MiB, SizeUnit::GiB),
+            None,
+            "the field still follows"
+        );
+        assert_eq!(held.unit, Some((None, SizeUnit::GiB)));
+        assert_eq!(
+            following.stand_in_text(SizeUnit::GiB).as_deref(),
+            Some("1.5")
+        );
+        assert_eq!(
+            following.reading("2", SizeUnit::GiB, false),
+            Reading::Size(2 * GIB, SizeUnit::GiB),
+            "a number typed next is in the unit picked"
+        );
+
+        let uncapped =
+            SizeField::new(Id::new("cap"), "Disk per run", None).may_be_empty(None, "No cap");
+        assert_eq!(
+            uncapped.pick(&mut held, "", SizeUnit::GiB, SizeUnit::MiB),
+            None
+        );
+        assert_eq!(
+            uncapped.stand_in_text(SizeUnit::MiB).as_deref(),
+            Some("No cap")
+        );
+
+        let own = SizeField::new(Id::new("own"), "Disk per run", Some(10 * GIB));
+        assert_eq!(
+            own.pick(&mut Held::default(), "10", SizeUnit::GiB, SizeUnit::MiB),
+            Some(SizeEdit::Set(10 * MIB)),
+            "a size of its own keeps its figure in the unit picked"
         );
     }
 
