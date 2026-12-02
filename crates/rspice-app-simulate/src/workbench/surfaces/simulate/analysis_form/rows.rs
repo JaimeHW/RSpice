@@ -95,8 +95,73 @@ pub(in crate::workbench::surfaces::simulate) fn field_cell<R>(
     if let Some(helper) = helper {
         row.on_hover_text(helper);
     }
+    // What the form refuses in this field, on the line right under it.
+    if let Some(reason) =
+        crate::workbench::surfaces::simulate::drafts::take_field_refusal(ui, label)
+    {
+        refusal_line(
+            ui,
+            &crate::workbench::surfaces::simulate::drafts::under_field(label, &reason),
+        );
+    }
     inner.expect("the row drew its control")
 }
+
+/// Why the field above cannot run, on the line under it: the error mark,
+/// then the sentence, in the field's column. One line, wrapped only where
+/// the column is too narrow for the sentence, so nothing of it is cut.
+pub(in crate::workbench::surfaces::simulate) fn refusal_line(ui: &mut Ui, reason: &str) {
+    let t = Tokens::get(ui.ctx());
+    let width = ui.available_width();
+    let (label_left, value_left) = control_columns(ui, width);
+    let side = rspice_ui_kit::widgets::PROBLEM_MARK_SIDE;
+    let advance = rspice_ui_kit::widgets::PROBLEM_MARK_ADVANCE;
+    let ink = if ui.data(|data| data.get_temp::<bool>(egui::Id::new(REFUSAL_INK))) == Some(true) {
+        t.color.err
+    } else {
+        t.color.text_dim
+    };
+    let room = (width - value_left - advance - label_left).max(1.0);
+    let galley = ui.painter().layout(
+        reason.to_owned(),
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        ink,
+        room,
+    );
+    let line = rspice_ui_kit::panels::property_row_height(ui);
+    let first = galley
+        .rows
+        .first()
+        .map_or(galley.size().y, |row| row.rect().height());
+    let pad = ((line - first) * 0.5).max(0.0);
+    let height = line.max(galley.size().y + 2.0 * pad);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
+    let announced = rspice_ui_kit::widgets::Problem::Failure.announce(reason);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &announced)
+    });
+    rspice_ui_kit::widgets::paint_problem_mark(
+        ui.painter(),
+        Rect::from_center_size(
+            egui::pos2(
+                rect.left() + value_left + side * 0.5,
+                rect.top() + line * 0.5,
+            ),
+            vec2(side, side),
+        ),
+        rspice_ui_kit::widgets::Problem::Failure,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + value_left + advance, rect.top() + pad),
+        galley,
+        ink,
+    );
+}
+
+/// Prototype only: where a picture asks the refusal's sentence to be set in
+/// the problem colour rather than the mark alone carrying it.
+pub(in crate::workbench::surfaces::simulate) const REFUSAL_INK: &str =
+    "workbench.simulate.form.refusal-ink";
 
 /// [`field_cell`] whose row states a live fact about its value at the end of
 /// its label column, faint: how many of the design's names it offers, where

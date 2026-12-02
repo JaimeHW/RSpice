@@ -41,6 +41,124 @@ struct FieldCue {
     refusal: Option<String>,
 }
 
+/// Where a form keeps, for the frame it draws in, the refusals it states
+/// under its fields.
+fn refusals_slot() -> Id {
+    Id::new("rspice.simulate.field-refusals")
+}
+
+/// The refusals a form states under its fields, by the label each field is
+/// drawn under; which of them a field stated this frame; and the field a
+/// followed finding is about, to be put in view with the keyboard in it.
+#[derive(Clone, Default)]
+struct FieldRefusals {
+    reasons: Vec<(String, String)>,
+    stated: Vec<String>,
+    focus: Option<String>,
+}
+
+/// Before a form draws, after [`begin_form`]: the refusals to state under
+/// its fields, by label, and the field to put in view and give the
+/// keyboard.
+pub(super) fn refuse_fields(ui: &Ui, reasons: Vec<(String, String)>, focus: Option<String>) {
+    ui.data_mut(|data| {
+        data.insert_temp(
+            refusals_slot(),
+            FieldRefusals {
+                reasons,
+                stated: Vec::new(),
+                focus,
+            },
+        );
+    });
+}
+
+/// After a form drew: the labels whose field stated its refusal.
+pub(super) fn end_refusals(ui: &Ui) -> Vec<String> {
+    ui.data_mut(|data| data.remove_temp::<FieldRefusals>(refusals_slot()))
+        .map(|refusals| refusals.stated)
+        .unwrap_or_default()
+}
+
+/// The refusal of the field labelled `label`, while a form that states
+/// them under its fields draws.
+fn field_refusal(ui: &Ui, label: &str) -> Option<String> {
+    ui.data(|data| data.get_temp::<FieldRefusals>(refusals_slot()))
+        .and_then(|refusals| {
+            refusals
+                .reasons
+                .iter()
+                .find(|(field, _)| field == label)
+                .map(|(_, reason)| reason.clone())
+        })
+}
+
+/// The refusal the row labelled `label` states under itself: once a frame,
+/// however many times a row of that label draws.
+pub(crate) fn take_field_refusal(ui: &Ui, label: &str) -> Option<String> {
+    let reason = field_refusal(ui, label)?;
+    ui.data_mut(|data| {
+        let mut refusals = data.get_temp::<FieldRefusals>(refusals_slot())?;
+        if refusals.stated.iter().any(|stated| stated == label) {
+            return None;
+        }
+        refusals.stated.push(label.to_owned());
+        data.insert_temp(refusals_slot(), refusals);
+        Some(reason)
+    })
+}
+
+/// Whether the field labelled `label` is the one a followed finding is
+/// about: true once, for the field that takes it.
+fn take_focus(ui: &Ui, label: &str) -> bool {
+    ui.data_mut(|data| {
+        let Some(mut refusals) = data.get_temp::<FieldRefusals>(refusals_slot()) else {
+            return false;
+        };
+        if refusals.focus.as_deref() != Some(label) {
+            return false;
+        }
+        refusals.focus = None;
+        data.insert_temp(refusals_slot(), refusals);
+        true
+    })
+}
+
+/// `reason` as the line under the field labelled `label` says it: the
+/// field's name dropped where the sentence opens with it, since the field
+/// stands right above, as "Must be a whole number…" under From harmonic.
+pub(crate) fn under_field(label: &str, reason: &str) -> String {
+    const VERBS: [&str; 6] = ["must ", "is ", "needs ", "cannot ", "has ", "does "];
+    let mut rest = reason.trim();
+    loop {
+        let Some(after) = rest
+            .get(..label.len())
+            .filter(|head| head.eq_ignore_ascii_case(label))
+            .map(|_| &rest[label.len()..])
+        else {
+            break;
+        };
+        let next = if let Some(detail) = after.strip_prefix(':') {
+            detail.trim_start()
+        } else if let Some(spaced) = after.strip_prefix(' ')
+            && VERBS.iter().any(|verb| spaced.starts_with(verb))
+        {
+            spaced
+        } else {
+            break;
+        };
+        if next.is_empty() {
+            break;
+        }
+        rest = next;
+    }
+    let mut characters = rest.chars();
+    match characters.next() {
+        Some(first) => first.to_uppercase().chain(characters).collect(),
+        None => String::new(),
+    }
+}
+
 /// A text field drawn by `draw`, under the commit rule. `label` is what its
 /// row states, and what a refusal names it by.
 pub(crate) fn text_field(
@@ -75,6 +193,27 @@ pub(crate) fn text_field(
             });
             response = response.on_hover_text(reason);
         }
+    }
+    // A refusal the form states under this field outlines it too, and says
+    // the reason to a screen reader on the field itself.
+    if let Some(reason) = field_refusal(ui, label) {
+        let t = Tokens::get(ui.ctx());
+        ui.painter().rect_stroke(
+            response.rect,
+            t.radius,
+            Stroke::new(1.0, t.color.err),
+            egui::StrokeKind::Inside,
+        );
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(reason);
+            node.set_invalid(egui::accesskit::Invalid::True);
+        });
+    }
+    // The field a followed finding is about comes into view with the
+    // keyboard in it.
+    if take_focus(ui, label) {
+        response.request_focus();
+        response.scroll_to_me(Some(egui::Align::Center));
     }
     if response.has_focus() {
         let open = OpenField {
@@ -332,7 +471,7 @@ fn commit_option_edit(
 
 #[cfg(test)]
 mod tests {
-    use super::field_reason;
+    use super::{field_reason, under_field};
 
     #[test]
     fn a_refusal_names_its_field_once() {
@@ -343,6 +482,38 @@ mod tests {
         assert_eq!(
             field_reason("Reltol", "value is empty"),
             "Reltol: value is empty"
+        );
+    }
+
+    /// The line under a field does not name the field it stands under, and
+    /// leaves a sentence that opens with another field's name alone.
+    #[test]
+    fn a_refusal_under_its_field_drops_the_fields_name() {
+        assert_eq!(
+            under_field(
+                "From harmonic",
+                "From harmonic must be a whole number of fundamentals, 0 or more, not '1.5'"
+            ),
+            "Must be a whole number of fundamentals, 0 or more, not '1.5'"
+        );
+        assert_eq!(
+            under_field(
+                "From harmonic",
+                "From harmonic: From harmonic must be 0 or more"
+            ),
+            "Must be 0 or more"
+        );
+        assert_eq!(
+            under_field("Stop time", "Stop time: value is empty"),
+            "Value is empty"
+        );
+        assert_eq!(
+            under_field("Start", "start frequency: value is empty"),
+            "Start frequency: value is empty"
+        );
+        assert_eq!(
+            under_field("Stop", "Stop must not be below Start"),
+            "Must not be below Start"
         );
     }
 }

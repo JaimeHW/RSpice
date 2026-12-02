@@ -242,37 +242,7 @@ pub(super) fn name_row_control(
 /// What the design does not hold, under the field that names it: the error
 /// mark, then the sentence, in the field's column.
 pub(super) fn stale_line(ui: &mut Ui, reason: &str) {
-    property_row_control(ui, "", |ui| {
-        let t = Tokens::get(ui.ctx());
-        let side = rspice_ui_kit::widgets::PROBLEM_MARK_SIDE;
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(ui.available_width(), ui.available_height()),
-            egui::Sense::hover(),
-        );
-        let announced = rspice_ui_kit::widgets::Problem::Failure.announce(reason);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &announced)
-        });
-        rspice_ui_kit::widgets::paint_problem_mark(
-            ui.painter(),
-            Rect::from_center_size(
-                egui::pos2(rect.left() + side * 0.5, rect.center().y),
-                vec2(side, side),
-            ),
-            rspice_ui_kit::widgets::Problem::Failure,
-        );
-        let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-        let left = rect.left() + rspice_ui_kit::widgets::PROBLEM_MARK_ADVANCE;
-        let shown =
-            rspice_ui_kit::panels::elide_text(ui, reason, &font, (rect.right() - left).max(0.0));
-        ui.painter().text(
-            egui::pos2(left, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            shown,
-            font,
-            t.color.text_dim,
-        );
-    });
+    super::refusal_line(ui, reason);
 }
 
 /// A row that names a set of the design's names of `kind`, separated by

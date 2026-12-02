@@ -38,12 +38,8 @@ pub(in crate::workbench::surfaces::simulate) const SWEEP_POINT_NEUTRAL_LABEL: &s
 pub(in crate::workbench::surfaces::simulate) const fn sweep_point_field_label(
     sweep_kind: usize,
 ) -> &'static str {
-    match sweep_kind {
-        0 => "Points per decade",
-        1 => "Points per octave",
-        2 => "Total points",
-        _ => SWEEP_POINT_NEUTRAL_LABEL,
-    }
+    // The spelling a refusal of the field is keyed by, so the two agree.
+    rspice_simulation_contract::field_refusal::sweep_point_label(sweep_kind)
 }
 
 /// The same resolution for the noise form, whose sweep is a typed enum rather

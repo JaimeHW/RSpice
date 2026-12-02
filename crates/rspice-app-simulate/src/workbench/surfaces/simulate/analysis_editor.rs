@@ -359,7 +359,46 @@ pub(super) fn analysis_editor(
     let mut name_commit = None;
     let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
         .then_some(&*dependency_sources);
-    let validation_error = analysis_validation_error(cx.model, &draft, envelope_sources);
+    // Each refusal about one field is stated under that field; the open
+    // field's own is keyed to it already. One no field of this form can fix
+    // stands at the top, and so does a field's that no row drew last frame,
+    // so no refusal goes unstated.
+    let unstated_slot = egui::Id::new("analysis-editor-unstated-refusals").with(selected.id);
+    let unstated = ui
+        .data(|data| data.get_temp::<Vec<String>>(unstated_slot))
+        .unwrap_or_default();
+    let mut keyed: Vec<(String, String)> = Vec::new();
+    let mut top_refusal = None;
+    let mut refused_fields = Vec::new();
+    for refusal in analysis_refusals(cx.model, &draft, envelope_sources) {
+        refused_fields.extend(refusal.field);
+        match refusal.field {
+            Some(field) if !unstated.iter().any(|label| label == field) => {
+                if !keyed.iter().any(|(label, _)| label == field) {
+                    keyed.push((field.to_owned(), refusal.reason));
+                }
+            }
+            _ => {
+                top_refusal.get_or_insert(refusal.reason);
+            }
+        }
+    }
+    if let Some((label, reason)) = cx
+        .state
+        .open_draft
+        .as_ref()
+        .filter(|open| open.edit.instance() == selected.id)
+        .and_then(|open| Some((open.field.label.clone(), open.refusal.clone()?)))
+        && !keyed.iter().any(|(field, _)| *field == label)
+    {
+        keyed.push((label, reason));
+    }
+    let focus = cx
+        .state
+        .focus_field
+        .take_if(|(analysis, _)| *analysis == selected.id)
+        .map(|(_, field)| field);
+    drafts::refuse_fields(ui, keyed.clone(), focus);
     // Distinct fields, borrowed separately, so the projection can be written
     // into the state while the controller that reads it stays shared. The
     // Netlist band states what the plan holds, as the analysis's row does:
@@ -369,7 +408,12 @@ pub(super) fn analysis_editor(
     let mut option_fields = analysis_form::options::OptionFields::default();
     let mut checkpoint_action = None;
 
-    let blocked = blocking_reason(cx.model, &selected, validation_error.as_deref());
+    let blocked = blocking_reason(cx.model, &selected, top_refusal.as_deref());
+    let stated = blocked
+        .iter()
+        .map(String::as_str)
+        .chain(keyed.iter().map(|(_, reason)| reason.as_str()))
+        .collect::<Vec<_>>();
     let t = Tokens::get(ui.ctx());
     let editor_response = egui::Frame::new().fill(t.color.bg_app).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -409,11 +453,27 @@ pub(super) fn analysis_editor(
             ) {
                 participation_action = Some(asked);
             }
-            netlist_block(ui, &plan_statement, blocked.as_deref());
+            netlist_block(ui, &plan_statement, &stated);
             form_top
         })
     });
     let open_field = drafts::end_form(ui);
+    let drawn = drafts::end_refusals(ui);
+    let unstated_now = keyed
+        .iter()
+        .map(|(label, _)| label)
+        .filter(|label| !drawn.contains(*label))
+        .chain(
+            unstated
+                .iter()
+                .filter(|label| refused_fields.contains(&label.as_str())),
+        )
+        .cloned()
+        .collect::<Vec<_>>();
+    if unstated_now != unstated {
+        ui.data_mut(|data| data.insert_temp(unstated_slot, unstated_now));
+        ui.ctx().request_repaint();
+    }
     if let Some(ask) = name_field::end_form(ui) {
         name_field::pick_on_schematic(
             cx.wb,
@@ -664,8 +724,9 @@ fn editor_band(ui: &mut Ui, selected: &SelectedAnalysis) {
     );
 }
 
-/// Why the analysis cannot run, when it cannot: what it uses that is wrong,
-/// what its own settings refuse on, or the plan's first finding about it.
+/// Why the analysis cannot run, where no field of its form can say it: what
+/// it uses that is wrong, what its own settings refuse on together, or the
+/// plan's first finding about it.
 fn blocking_reason(
     model: &Model,
     selected: &SelectedAnalysis,
@@ -754,19 +815,17 @@ fn run_at_block(
 }
 
 /// The Netlist band: the line this analysis adds to the deck, in the deck's
-/// notation, or why it adds none. When the form's own mark above already
-/// says why, the band is not drawn at all, so no heading stands over
-/// nothing: it returns with the line once the form is whole.
-fn netlist_block(ui: &mut Ui, statement: &Result<String, String>, mark: Option<&str>) {
-    let refusal = statement.as_ref().err().and_then(|error| {
-        let reason = netlist_reason(error);
-        let marked = mark.is_some_and(|mark| {
-            mark.trim()
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(reason)
-        });
-        (!marked).then(|| netlist_refusal(reason))
-    });
+/// notation, or why it adds none. While the form states a refusal above, at
+/// the top or under a field, that refusal is why no line can be written, in
+/// the form's words rather than the deck's: the band is not drawn at all, so
+/// no heading stands over nothing, and it returns with the line once the
+/// form is whole.
+fn netlist_block(ui: &mut Ui, statement: &Result<String, String>, stated: &[&str]) {
+    let refusal = statement
+        .as_ref()
+        .err()
+        .filter(|_| stated.is_empty())
+        .map(|error| netlist_refusal(netlist_reason(error)));
     if statement.is_err() && refusal.is_none() {
         return;
     }
@@ -1191,18 +1250,36 @@ pub(super) fn analysis_validation_error(
     draft: &AnalysisDraft,
     envelope_sources: Option<&EnvelopeSourceCatalog>,
 ) -> Option<String> {
-    model
-        .sim_setup
-        .analysis_draft_validation_error(draft)
-        .or_else(|| match (draft, envelope_sources) {
-            (AnalysisDraft::Envelope(setup), Some(catalog)) => setup
-                .to_config()
-                .ok()
-                .and_then(|config| catalog.selection_error(&config.modulation_sources)),
-            (AnalysisDraft::Pss(setup), Some(catalog)) => catalog
-                .dependency_repair_context()
-                .validate_pss_sources(setup)
-                .err(),
-            _ => None,
-        })
+    analysis_refusals(model, draft, envelope_sources)
+        .into_iter()
+        .next()
+        .map(|refusal| refusal.reason)
+}
+
+/// Every refusal of `draft`, each keyed to its form's field where one field
+/// holds what is wrong; then what the circuit's sources refuse, about the
+/// settings together.
+pub(super) fn analysis_refusals(
+    model: &Model,
+    draft: &AnalysisDraft,
+    envelope_sources: Option<&EnvelopeSourceCatalog>,
+) -> Vec<rspice_simulation_contract::field_refusal::FieldRefusal> {
+    let refusals = model.sim_setup.analysis_draft_refusals(draft);
+    if !refusals.is_empty() {
+        return refusals;
+    }
+    match (draft, envelope_sources) {
+        (AnalysisDraft::Envelope(setup), Some(catalog)) => setup
+            .to_config()
+            .ok()
+            .and_then(|config| catalog.selection_error(&config.modulation_sources)),
+        (AnalysisDraft::Pss(setup), Some(catalog)) => catalog
+            .dependency_repair_context()
+            .validate_pss_sources(setup)
+            .err(),
+        _ => None,
+    }
+    .map(rspice_simulation_contract::field_refusal::FieldRefusal::whole)
+    .into_iter()
+    .collect()
 }
