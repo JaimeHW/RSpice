@@ -41,6 +41,9 @@ mod points;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use axes::add_trial_corner;
+#[cfg(test)]
+pub(crate) use axes::selected_corner;
 pub(super) use bar::{BarPresses, bar, hold_presses, mode_note};
 
 /// What the page keeps between frames. Runtime-only: a half-typed cell, a
@@ -74,7 +77,9 @@ impl RunSetPage {
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     show_page(ui, cx, |ui, cx| {
         let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
-        axes::show(ui, cx, &frame.validation);
+        let design = trial_design_of(cx.model);
+        axes::show(ui, cx, &frame.validation, design);
+        axes::trial_facts(ui, cx, design);
         points::show(ui, cx, &frame);
     });
 }
@@ -245,6 +250,26 @@ pub(crate) fn swept(state: &RunSetState) -> std::borrow::Cow<'_, RunSetState> {
         swept.mode = RunMode::SweepsAndCorners;
         std::borrow::Cow::Owned(swept)
     }
+}
+
+/// The design's digest as it stands, where a corner holds a trial whose run
+/// kept the digest of the design it ran: what says whether the circuit has
+/// changed since. Read only where there is such a corner to judge.
+fn trial_design_of(model: &Model) -> Option<crate::product::ContentDigest> {
+    model
+        .sim_setup
+        .run_set
+        .corners
+        .iter()
+        .any(|corner| {
+            corner
+                .sample
+                .as_ref()
+                .is_some_and(|sample| sample.design.is_some())
+        })
+        .then(|| model.plan_inspect_design_projection().ok())
+        .flatten()
+        .and_then(|projection| projection.design_digest())
 }
 
 /// Everything one frame of the page derives, derived once.

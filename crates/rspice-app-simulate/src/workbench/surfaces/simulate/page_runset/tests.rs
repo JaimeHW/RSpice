@@ -622,3 +622,85 @@ fn ten_thousand_points_are_every_one_listed_and_the_41st_can_be_cleared() {
             .contains(&forty_first)
     );
 }
+
+/// Every word a frame of the page painted.
+fn painted_words(harness: &mut FeatureHarness<SimulateFeature>) -> Vec<String> {
+    fn walk(shape: &egui::Shape, words: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => words.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, words)),
+            _ => {}
+        }
+    }
+    use crate::workbench::surfaces::verify::raster::{page_input, page_pass};
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    let mut output = None;
+    for _ in 0..2 {
+        output = Some(
+            page_pass(&ctx, page_input(Vec::new()), |ui| {
+                show(ui, &mut harness.cx())
+            })
+            .0,
+        );
+    }
+    let mut words = Vec::new();
+    for clipped in &output.expect("two frames").shapes {
+        walk(&clipped.shape, &mut words);
+    }
+    words
+}
+
+/// A corner holding a Monte Carlo trial is judged against the design its
+/// run ran. Added on that design, it is chosen and states its trial with no
+/// warning; once the circuit differs from the run's, the corner is still
+/// kept, and its facts say it may not reproduce the trial.
+#[test]
+fn a_trial_corner_warns_once_the_circuit_differs_from_its_runs() {
+    use rspice_simulation_contract::run_set::{MonteCarloSample, MonteCarloSetup};
+
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    values(&mut harness, "Temperature", "27, 125");
+    let now = trial_design_of(&harness.model);
+    let design = harness
+        .model
+        .plan_inspect_design_projection()
+        .ok()
+        .and_then(|projection| projection.design_digest())
+        .expect("the divider is digested");
+    assert_eq!(now, None, "no corner holds a trial yet");
+    let sample = MonteCarloSample::of(
+        &MonteCarloSetup::default(),
+        8,
+        crate::product::RunId::new(),
+        "Run 3",
+        Some(design),
+    );
+    add_trial_corner(&mut harness.cx(), sample).expect("the corner is added");
+    assert_eq!(trial_design_of(&harness.model), Some(design));
+
+    let warning = "The circuit has changed since Run 3, so this corner may not reproduce trial 8.";
+    let words = painted_words(&mut harness);
+    let of = format!("8 of {}", MonteCarloSetup::default().last_trial());
+    for said in [
+        "Monte Carlo trial",
+        "Monte Carlo trial 8 of Run 3",
+        of.as_str(),
+    ] {
+        assert!(words.iter().any(|word| word == said), "{said}: {words:?}");
+    }
+    assert!(!words.iter().any(|word| word == warning));
+
+    let held = harness
+        .model
+        .sim_setup
+        .run_set
+        .corners
+        .last_mut()
+        .and_then(|corner| corner.sample.as_mut())
+        .expect("the corner holds the trial");
+    held.design = Some(crate::product::ContentDigest::from_bytes([7; 32]));
+    let words = painted_words(&mut harness);
+    assert!(words.iter().any(|word| word == warning), "{words:?}");
+}

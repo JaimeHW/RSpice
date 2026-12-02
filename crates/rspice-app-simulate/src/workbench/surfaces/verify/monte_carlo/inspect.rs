@@ -3,13 +3,14 @@
 //!
 //! A specification: its trials drawn as a histogram or against a normal's
 //! quantiles, the statistics its row leaves out, the trials that fail it and
-//! the campaign that ran them. A trial: Open in Results, then every
-//! specification it was judged by, the failing ones first, each with its
-//! margin, and the seed that reproduces it. With nothing chosen, the
-//! campaign.
+//! the campaign that ran them. A trial: Open in Results and Add as corner,
+//! then every specification it was judged by, the failing ones first, each
+//! with its margin, and the seed that reproduces it. With nothing chosen,
+//! the campaign.
 
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
 use rspice_results::verification::{Row, Sheet, Trial};
+use rspice_simulation_contract::run_set::MonteCarloSample;
 
 use rspice_results::population_statistics::ppcc_normality;
 
@@ -167,6 +168,8 @@ struct Asked {
     pick: Option<(MonteCarloPick, usize)>,
     /// Open this trial in Results.
     open: Option<Evidence>,
+    /// Keep this trial as a corner of the test, or say why it cannot be.
+    keep: Option<Result<MonteCarloSample, String>>,
 }
 
 /// Draw the Monte Carlo inspector.
@@ -242,6 +245,81 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if let Some(evidence) = asked.open {
         open_in_results(cx, evidence);
     }
+    match asked.keep {
+        Some(Ok(sample)) => {
+            let _ = crate::workbench::surfaces::simulate::page_runset::add_trial_corner(cx, sample);
+        }
+        Some(Err(why)) => cx.wb.prompt(why),
+        None => {}
+    }
+}
+
+/// What Add as corner offers for a trial.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Keeping {
+    /// Trial `trial` of the run, which the test can keep as a corner.
+    Offered { trial: u64 },
+    /// A corner of the test, named so, holds the trial already.
+    Kept(String),
+    /// The trial cannot be kept as a corner, for this reason.
+    Refused(String),
+}
+
+/// Whether the trial `trial` of the run Verify shows can be kept as a corner
+/// of the open test: only a trial of the test's own Monte Carlo run can,
+/// whose run kept the setup that drew it, and only once.
+pub(crate) fn keeping(model: &Model, trial: &Trial) -> Keeping {
+    let Some(run) = model.simulation.active_run() else {
+        return Keeping::Refused("The run is no longer kept.".to_owned());
+    };
+    let Some(number) = run
+        .analyses
+        .get(trial.analysis)
+        .and_then(|analysis| analysis.provenance()?.pvt_point()?.trial())
+        .map(|drawn| drawn.number)
+    else {
+        return Keeping::Refused(
+            "A trial of the deck's own .MC analysis cannot be kept as a corner.".to_owned(),
+        );
+    };
+    if let Some(corner) = model.sim_setup.run_set.trial_corner(run.run_id, number) {
+        return Keeping::Kept(corner.name.clone());
+    }
+    let name = format!("Run {}", run.id);
+    match run.setup.as_ref() {
+        None => Keeping::Refused(format!(
+            "{name} kept no setup, so its trials cannot be drawn again."
+        )),
+        Some(kept)
+            if model
+                .sim_setup
+                .stable_analysis_plan()
+                .is_ok_and(|open| open.id() != kept.test) =>
+        {
+            Keeping::Refused(format!(
+                "{name} was run by another test; open that test to keep this trial as a corner."
+            ))
+        }
+        Some(_) => Keeping::Offered { trial: number },
+    }
+}
+
+/// Trial `trial` of the run Verify shows, drawn as that run's setup drew
+/// it, over the design the run kept the digest of.
+pub(crate) fn kept_trial(model: &Model, trial: u64) -> Result<MonteCarloSample, String> {
+    let run = model
+        .simulation
+        .active_run()
+        .ok_or("The run is no longer kept.")?;
+    let (_, setup) = model.run_setup(run.run_id)?;
+    Ok(MonteCarloSample::of(
+        &setup.document.run_set.monte_carlo,
+        trial,
+        run.run_id,
+        // By its number alone: "Trial 8 of Run 3".
+        &format!("Run {}", run.id),
+        run.setup.as_ref().and_then(|kept| kept.design),
+    ))
 }
 
 /// Each section's title and its label and value rows.
@@ -918,7 +996,7 @@ fn chosen_trial(
         .active_run()
         .and_then(|run| trial_evidence(run, first));
 
-    // Its one button, half the row, so a second stands beside it.
+    // Its two buttons, half the row each.
     let (row, _) = ui.allocate_exact_size(
         vec2(
             ui.available_width(),
@@ -945,6 +1023,36 @@ fn chosen_trial(
     };
     if open.clicked() {
         asked.open = evidence;
+    }
+    let mut beside = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                pos2(inner.min.x + half + BUTTON_GAP, inner.min.y),
+                vec2(half, inner.height()),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    let keeping = keeping(model, first);
+    let label = match keeping {
+        Keeping::Kept(_) => "Corner added",
+        _ => "Add as corner",
+    };
+    let keep = Button::new(label)
+        .enabled(matches!(keeping, Keeping::Offered { .. }))
+        .min_width(half)
+        .max_width(half)
+        .show(&mut beside);
+    let keep = match &keeping {
+        Keeping::Offered { .. } => keep,
+        Keeping::Kept(corner) => {
+            keep.on_disabled_hover_text(format!("The corner {corner} holds this trial."))
+        }
+        Keeping::Refused(why) => keep.on_disabled_hover_text(why.as_str()),
+    };
+    if keep.clicked()
+        && let Keeping::Offered { trial } = keeping
+    {
+        asked.keep = Some(kept_trial(model, trial));
     }
 
     // Each specification it was judged by, failing first.

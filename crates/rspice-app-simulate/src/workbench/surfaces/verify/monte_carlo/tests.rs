@@ -1516,3 +1516,116 @@ fn a_wide_page_leaves_its_spare_width_past_the_last_column() {
     assert_eq!(wide.last().map(Column::head), Some(""));
     assert_eq!(least_width(&narrow), least_width(&wide), "no column grew");
 }
+
+/// Add as corner offers a trial of the test's own Monte Carlo run until a
+/// corner holds it. Added, the corner is the trial as its run drew it,
+/// whatever the plan's Monte Carlo setup has become since, switched on and
+/// selected on Corners & sweeps, and the status line says so; the button
+/// then reads Corner added. A trial of the deck's own .MC analysis is never
+/// offered.
+#[test]
+fn add_as_corner_keeps_a_test_trial_once_and_never_a_deck_trial() {
+    use crate::product::ContentDigest;
+    use crate::workbench::surfaces::simulate::page_runset;
+    use rspice_simulation_contract::run_setup::TestSetup;
+
+    let ctx = context();
+    let mut harness = monte_carlo_app();
+    let test = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the fixture's plan")
+        .id();
+    harness.model.sim_setup.run_set.monte_carlo.seed = 4242;
+    let kept = TestSetup::of(
+        &harness.model.sim_setup,
+        &harness.model.workspace.content.simulation_plan_payloads,
+        test,
+    )
+    .and_then(|setup| setup.kept(Some(ContentDigest::from_bytes([7; 32])), Vec::new()))
+    .expect("the test keeps its setup");
+    let run = harness
+        .model
+        .simulation
+        .active_run()
+        .expect("the run")
+        .run_id;
+    harness
+        .model
+        .simulation
+        .retained
+        .run_by_stable_id_mut(run)
+        .expect("the run is kept")
+        .setup = Some(kept);
+    // The plan's Monte Carlo setup has moved on since the run.
+    harness.model.sim_setup.run_set.monte_carlo.seed = 1;
+
+    let trial = sheet(&harness).rows[0]
+        .statistics
+        .as_ref()
+        .expect("trials")
+        .trials[7]
+        .clone();
+    assert_eq!(
+        inspect::keeping(&harness.model, &trial),
+        inspect::Keeping::Offered { trial: 8 }
+    );
+    // The page settles on its first specification before the trial is chosen.
+    let _ = inspected(&ctx, &mut harness);
+    harness.state.verification.monte_carlo_chosen = Some(MonteCarloChoice::Trial {
+        analysis: trial.analysis,
+        number: trial.index(),
+    });
+    let output = inspected(&ctx, &mut harness);
+    assert!(says(&output, "Add as corner"), "{:?}", painted(&output));
+
+    let sample = inspect::kept_trial(&harness.model, 8).expect("the run kept its setup");
+    page_runset::add_trial_corner(&mut harness.cx(), sample).expect("the corner is added");
+    let corner = harness
+        .model
+        .sim_setup
+        .run_set
+        .corners
+        .last()
+        .expect("the corner")
+        .clone();
+    assert_eq!(corner.name, "Trial 8 of Run 3");
+    assert!(corner.enabled);
+    let held = corner.sample.as_ref().expect("the corner holds the trial");
+    assert_eq!((held.trial, held.seed, held.run), (8, 4242, run));
+    assert_eq!(held.design, Some(ContentDigest::from_bytes([7; 32])));
+    assert_eq!(
+        page_runset::selected_corner(&harness.cx()),
+        Some(corner.id.clone())
+    );
+    assert_eq!(
+        harness
+            .wb
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.text.as_str()),
+        Some("Added the corner Trial 8 of Run 3.")
+    );
+    assert_eq!(
+        inspect::keeping(&harness.model, &trial),
+        inspect::Keeping::Kept("Trial 8 of Run 3".to_owned())
+    );
+    let output = inspected(&ctx, &mut harness);
+    assert!(says(&output, "Corner added") && !says(&output, "Add as corner"));
+
+    let mut deck = SimulateTestHost::harness();
+    seed_monte_carlo_at_two_points(&mut deck.model);
+    let trial = sheet(&deck).rows[0]
+        .statistics
+        .as_ref()
+        .expect("trials")
+        .trials[0]
+        .clone();
+    assert_eq!(
+        inspect::keeping(&deck.model, &trial),
+        inspect::Keeping::Refused(
+            "A trial of the deck's own .MC analysis cannot be kept as a corner.".to_owned()
+        )
+    );
+}

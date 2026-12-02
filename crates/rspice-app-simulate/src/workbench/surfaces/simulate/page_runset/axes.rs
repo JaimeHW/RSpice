@@ -2,22 +2,26 @@
 //! switches it, its mark, its name, its kind and its values as written, then
 //! one column per named corner. A corner's head is its name; its box stands
 //! in the first row, "Enabled", and its value on each axis under it. A
-//! corner that gives an axis no value sweeps that axis's values.
+//! corner that gives an axis no value sweeps that axis's values. A corner
+//! that holds a Monte Carlo trial says so, once, in the first axis it
+//! sweeps, and its box is marked where the circuit has changed since the
+//! trial's run.
 
 use std::collections::HashMap;
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
-    RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind, RunSetError, RunSetState,
-    RunSetValidation, WrittenValues,
+    MonteCarloSample, RangeSpacing, RunSetAction, RunSetCorner, RunSetDimension,
+    RunSetDimensionKind, RunSetError, RunSetState, RunSetValidation, WrittenValues,
 };
 
+use crate::product::ContentDigest;
 use crate::ui::tokens::Tokens;
-use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, HeadEditor, RowKey, TableState, TextRun,
-    fitted_standard_width,
+    CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, HeadEditor, RowKey, Selection,
+    TABLE_EDGE_INSET, TableState, TextRun, fitted_standard_width,
 };
+use crate::ui::widgets::{Problem, problem_line};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
@@ -133,12 +137,14 @@ fn axis_at(state: &RunSetState, row: usize) -> Option<&RunSetDimension> {
 
 /// The run set's refusals, by what they are about: an axis's first, a
 /// corner's first, and a paired row's that does not match the rows it is
-/// paired with, which reads in its row after its values.
+/// paired with, which reads in its row after its values; and the design's
+/// digest as it stands, which a corner holding a trial is judged against.
 #[derive(Default)]
 struct Problems<'v> {
     axes: HashMap<&'v str, &'v RunSetError>,
     corners: HashMap<&'v str, &'v str>,
     unpaired: Vec<(&'v str, &'v str)>,
+    design: Option<ContentDigest>,
 }
 
 impl<'v> Problems<'v> {
@@ -383,11 +389,19 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
                         .value_for(&dimension.id)
                         .is_some_and(|value| value.canonical.is_none())
                 });
-                // A refusal no value of the corner's carries is the box's.
-                match problems.corners.get(corner.id.as_str()) {
-                    Some(why) if !unread => Cell::problem("", Problem::Failure)
+                // A refusal no value of the corner's carries is the box's,
+                // and so is a trial the circuit may no longer reproduce.
+                let changed = corner
+                    .sample
+                    .as_ref()
+                    .filter(|sample| sample.circuit_changed(problems.design));
+                match (problems.corners.get(corner.id.as_str()), changed) {
+                    (Some(why), _) if !unread => Cell::problem("", Problem::Failure)
                         .check(corner.enabled)
                         .hint(*why),
+                    (_, Some(sample)) => Cell::problem("", Problem::Warning)
+                        .check(corner.enabled)
+                        .hint(circuit_changed(sample)),
                     _ => Cell::empty().check(corner.enabled),
                 }
             }));
@@ -435,7 +449,15 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
                         Cell::problem(value.lexical.clone(), Problem::Failure).hint(why)
                     }
                     Some(value) => Cell::number(value.lexical.clone()),
-                    None => Cell::empty(),
+                    None => match corner.sample.as_ref() {
+                        Some(sample) if trial_axis(state, corner) == Some(index) => {
+                            Cell::runs(vec![TextRun::Muted(format!(
+                                "Monte Carlo trial {} of {}",
+                                sample.trial, sample.run_name
+                            ))])
+                        }
+                        _ => Cell::empty(),
+                    },
                 };
                 let cell = cell.editable();
                 if corner.enabled && dimension.enabled {
@@ -447,6 +469,25 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
             cells
         }
     }
+}
+
+/// The axis whose cell a corner holding a trial names the trial in: the
+/// first switched-on axis it gives no value, one of those it sweeps.
+fn trial_axis(state: &RunSetState, corner: &RunSetCorner) -> Option<usize> {
+    corner.sample.as_ref()?;
+    state
+        .dimensions
+        .iter()
+        .position(|dimension| dimension.enabled && corner.value_for(&dimension.id).is_none())
+}
+
+/// What a corner holding `sample` says where the circuit has changed since
+/// the run that drew it.
+fn circuit_changed(sample: &MonteCarloSample) -> String {
+    format!(
+        "The circuit has changed since {}, so this corner may not reproduce trial {}.",
+        sample.run_name, sample.trial
+    )
 }
 
 /// The cell `place` stands at, as (row, column), where the table shows it.
@@ -524,10 +565,18 @@ enum Act {
     Paste(String),
 }
 
-pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &RunSetValidation) {
+pub(super) fn show(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    validation: &RunSetValidation,
+    design: Option<ContentDigest>,
+) {
     forget_what_is_gone(cx);
     let state = &cx.model.sim_setup.run_set;
-    let problems = Problems::of(validation);
+    let problems = Problems {
+        design,
+        ..Problems::of(validation)
+    };
     let rows = rows(state);
     let page = &mut cx.state.run_set.axes;
 
@@ -803,8 +852,16 @@ fn columns(
         Column::words("Kind", width(KIND, "Kind")).unsortable(),
         Column::name("Values", width(VALUES, "Values")).unsortable(),
     ];
+    let last = state.corners.len().checked_sub(1);
     for (index, corner) in state.corners.iter().enumerate() {
         let column = CORNERS + index;
+        // The last column's words keep the table's edge inset, which is
+        // wider than a cell's padding.
+        let edge = if Some(index) == last {
+            TABLE_EDGE_INSET - CELL_PAD
+        } else {
+            0.0
+        };
         let head = match open {
             Some(OpenCell {
                 place: Place::Head { corner: open },
@@ -814,7 +871,7 @@ fn columns(
             _ => corner.name.as_str(),
         };
         columns.push(
-            Column::number(corner.name.clone(), width(column, head))
+            Column::number(corner.name.clone(), width(column, head) + edge)
                 .unsortable()
                 .menu(),
         );
@@ -1082,7 +1139,7 @@ pub(super) fn duplicate_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
 }
 
 /// The corner whose column holds the table's selected cell.
-pub(super) fn selected_corner(cx: &Cx<'_, SimulateFeature>) -> Option<String> {
+pub(crate) fn selected_corner(cx: &Cx<'_, SimulateFeature>) -> Option<String> {
     let column = cx.state.run_set.axes.table.selected_column()?;
     corner_of_column(&cx.model.sim_setup.run_set, column).map(str::to_owned)
 }
@@ -1091,6 +1148,96 @@ pub(super) fn selected_corner(cx: &Cx<'_, SimulateFeature>) -> Option<String> {
 fn corner_of_column(state: &RunSetState, column: usize) -> Option<&str> {
     let corner = state.corners.get(column.checked_sub(CORNERS)?)?;
     Some(corner.id.as_str())
+}
+
+/// Select the box of the corner `id`, so the table and the Corner menu stand
+/// on it.
+fn select_corner(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
+    let Some(index) = cx
+        .model
+        .sim_setup
+        .run_set
+        .corners
+        .iter()
+        .position(|corner| corner.id == id)
+    else {
+        return;
+    };
+    cx.state.selected_run_set_dimension = None;
+    let page = &mut cx.state.run_set.axes;
+    let selection = Selection {
+        row: 0,
+        key: Some(RowKey::Text("enabled".to_owned())),
+        column: Some(CORNERS + index),
+    };
+    page.table.select(0, selection.key.clone());
+    page.table.selection = Some(selection);
+    page.reveal = true;
+}
+
+/// Add a corner holding `sample`, switched on, as one step of Undo, and
+/// select it, saying so on the status line: "Added the corner Trial 8 of
+/// Run 3." Refused, on the status line too, where the run set refuses it.
+pub(crate) fn add_trial_corner(
+    cx: &mut Cx<'_, SimulateFeature>,
+    sample: MonteCarloSample,
+) -> Result<(), String> {
+    let mut added = None;
+    commit_edit(cx, |edit| {
+        let before = edit.state().clone();
+        let action = RunSetAction::AddTrialCorner {
+            sample: Box::new(sample),
+        };
+        edit.apply(action.clone())?;
+        let corner = edit
+            .state()
+            .corners
+            .last()
+            .ok_or_else(|| "The trial was not added as a corner.".to_owned())?;
+        added = Some((corner.id.clone(), corner.name.clone()));
+        Ok(action.describe(&before, edit.state()))
+    })?;
+    if let Some((id, name)) = added {
+        select_corner(cx, &id);
+        cx.wb.prompt(format!("Added the corner {name}."));
+    }
+    Ok(())
+}
+
+/// The facts of the selected corner where it holds a trial: its run, the
+/// trial, the seed and the variation it was drawn with, and, where the
+/// circuit has changed since the run, the warning its box carries.
+pub(super) fn trial_facts(
+    ui: &mut Ui,
+    cx: &Cx<'_, SimulateFeature>,
+    design: Option<ContentDigest>,
+) {
+    let Some(sample) = selected_corner(cx)
+        .and_then(|id| cx.model.sim_setup.run_set.corner(&id))
+        .and_then(|corner| corner.sample.as_ref())
+    else {
+        return;
+    };
+    rspice_ui_kit::panels::panel_body(ui, |ui| {
+        rspice_ui_kit::panels::section_header(ui, "Monte Carlo trial", None);
+        // The facts stand in the page's left half, as Monte Carlo's form does.
+        let half = ui.available_width() * 0.5;
+        ui.scope(|ui| {
+            ui.set_max_width(half);
+            let property_row = rspice_ui_kit::panels::property_row;
+            let _ = property_row(ui, "Run", &sample.run_name);
+            let _ = property_row(
+                ui,
+                "Trial",
+                &format!("{} of {}", sample.trial, sample.last_trial()),
+            );
+            let _ = property_row(ui, "Seed", &sample.seed.to_string());
+            let _ = property_row(ui, "Variation", sample.variation.label());
+        });
+        if sample.circuit_changed(design) {
+            problem_line(ui, Problem::Warning, &circuit_changed(sample));
+        }
+    });
 }
 
 /// Select the axis `id` on every surface and show its row.
