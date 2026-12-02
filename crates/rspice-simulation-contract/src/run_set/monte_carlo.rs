@@ -15,6 +15,7 @@
 //! every point it makes draws exactly that trial, whatever the plan's own
 //! setup draws.
 
+use rspice_vocabulary::product::{ContentDigest, RunId};
 use serde::{Deserialize, Serialize};
 
 /// Which variation a trial draws.
@@ -368,14 +369,15 @@ impl MonteCarloSetup {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MonteCarloSample {
-    /// The run that drew it, by its number in the run history.
-    pub run: u64,
+    /// The run that drew it.
+    pub run: RunId,
     /// The run's name when the trial was kept: "Run 3".
     pub run_name: String,
-    /// The digest of the deck the run drew it over, where the run states
-    /// one: a deck that has changed since may not draw the trial again.
+    /// The design the run drew it over, by the digest of its content, where
+    /// the run kept one: a circuit that has changed since may not reproduce
+    /// the trial.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub deck: Option<String>,
+    pub design: Option<ContentDigest>,
     /// The trial, numbered from 1.
     pub trial: u64,
     pub seed: u64,
@@ -392,19 +394,19 @@ pub struct MonteCarloSample {
 
 impl MonteCarloSample {
     /// Trial `trial` of a run of `setup`: the run `run`, named `run_name`,
-    /// over the deck `deck`.
+    /// over the design whose digest is `design`.
     #[must_use]
     pub fn of(
         setup: &MonteCarloSetup,
         trial: u64,
-        run: u64,
+        run: RunId,
         run_name: &str,
-        deck: Option<String>,
+        design: Option<ContentDigest>,
     ) -> Self {
         Self {
             run,
             run_name: run_name.trim().to_owned(),
-            deck,
+            design,
             trial,
             seed: setup.seed,
             variation: setup.variation,
@@ -434,6 +436,25 @@ impl MonteCarloSample {
     #[must_use]
     pub fn name(&self) -> String {
         format!("Trial {} of {}", self.trial, self.run_name)
+    }
+
+    /// Whether it is trial `trial` of the run `run`.
+    #[must_use]
+    pub fn is(&self, run: RunId, trial: u64) -> bool {
+        self.run == run && self.trial == trial
+    }
+
+    /// The number of the last trial its run drew: what "8 of 40" counts to.
+    #[must_use]
+    pub fn last_trial(&self) -> u64 {
+        u64::from(self.first_trial.max(1)) + u64::from(self.trials).saturating_sub(1)
+    }
+
+    /// Whether the circuit differs from the one its run drew it over, where
+    /// both are known: `now` is the design's digest as it stands.
+    #[must_use]
+    pub fn circuit_changed(&self, now: Option<ContentDigest>) -> bool {
+        self.design.zip(now).is_some_and(|(ran, now)| ran != now)
     }
 }
 

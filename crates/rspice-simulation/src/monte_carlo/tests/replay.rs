@@ -85,7 +85,13 @@ fn replay(
         seed: setup.seed + 1,
         ..setup.clone()
     };
-    let sample = MonteCarloSample::of(setup, trial, 1, "Run 1", None);
+    let sample = MonteCarloSample::of(
+        setup,
+        trial,
+        rspice_vocabulary::product::RunId::new(),
+        "Run 1",
+        None,
+    );
     let added = dispatch(
         &mut state,
         RunSetAction::AddTrialCorner {

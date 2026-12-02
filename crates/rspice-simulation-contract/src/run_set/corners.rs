@@ -280,6 +280,21 @@ impl RunSetState {
         self.corners.iter().find(|corner| corner.id == id)
     }
 
+    /// The corner holding trial `trial` of the run `run`, where one does.
+    #[must_use]
+    pub fn trial_corner(
+        &self,
+        run: rspice_vocabulary::product::RunId,
+        trial: u64,
+    ) -> Option<&RunSetCorner> {
+        self.corners.iter().find(|corner| {
+            corner
+                .sample
+                .as_ref()
+                .is_some_and(|sample| sample.is(run, trial))
+        })
+    }
+
     /// Corners that make points.
     pub fn enabled_corners(&self) -> impl Iterator<Item = &RunSetCorner> {
         self.corners.iter().filter(|corner| corner.enabled)

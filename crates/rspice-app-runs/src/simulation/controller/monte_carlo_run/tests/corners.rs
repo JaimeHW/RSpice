@@ -159,6 +159,7 @@ fn a_trial_kept_as_a_corner_measures_exactly_what_the_trial_measured() {
     run_set.monte_carlo.stop_when_known = false;
     let setup = run_set.monte_carlo.clone();
     run(&mut state);
+    let ran = state.model.simulation.retained.runs[0].run_id;
     let campaign = members(&state.model.simulation.retained.runs[0]);
     let measured = campaign
         .iter()
@@ -171,7 +172,7 @@ fn a_trial_kept_as_a_corner_measures_exactly_what_the_trial_measured() {
     let added = dispatch(
         run_set,
         RunSetAction::AddTrialCorner {
-            sample: Box::new(MonteCarloSample::of(&setup, 3, 1, "Run 1", None)),
+            sample: Box::new(MonteCarloSample::of(&setup, 3, ran, "Run 1", None)),
         },
     );
     assert!(added.was_adopted(), "{:?}", added.refusal);

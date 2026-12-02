@@ -847,7 +847,15 @@ fn trial_eight() -> MonteCarloSample {
         }],
         ..MonteCarloSetup::default()
     };
-    MonteCarloSample::of(&setup, 8, 3, "Run 3", Some("deck-digest".to_owned()))
+    MonteCarloSample::of(
+        &setup,
+        8,
+        rspice_vocabulary::product::RunId::from_namespace(uuid::Uuid::nil(), b"run-3"),
+        "Run 3",
+        Some(rspice_vocabulary::product::ContentDigest::from_bytes(
+            [3; 32],
+        )),
+    )
 }
 
 /// Add a corner holding `sample`, which must be adopted, and return its id.
