@@ -10,9 +10,7 @@
 use egui::Ui;
 use rspice_results::verification::LimitsSinceRun;
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
-use rspice_ui_kit::panels::{
-    property_row, property_row_combo, property_row_wrapped, section_header,
-};
+use rspice_ui_kit::panels::{property_row_combo, property_row_wrapped, section_header};
 
 use crate::state::{
     MissingMeasurementPolicy, MonteCarloSpecificationGate, NominalFailurePolicy,
@@ -159,7 +157,9 @@ fn evidence(ui: &mut Ui, model: &Model) {
         muted_inspector_copy(ui, "No run is selected.");
         return;
     };
-    property_row(ui, "Run", &run.label);
+    // The run's label carries its date and time, which wraps rather than
+    // shortening.
+    property_row_wrapped(ui, "Run", &run.label);
     let finished = match run.lifecycle {
         SimulationRunLifecycle::Completed => {
             format!("Completed in {}", compact_readout(run.elapsed_time, "s"))

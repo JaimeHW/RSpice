@@ -28,7 +28,7 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, LineHeights, RowKey, TABLE_EDGE_INSET, TableState,
-    fitted_width,
+    fitted_width, scroll_room,
 };
 use crate::ui::widgets::{
     Button, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, compact_height, name_control,
@@ -141,6 +141,11 @@ struct RunConfigChipCopy {
     /// The end of the second line that stays whole when the line is
     /// shortened: where a failed run's error is told.
     kept_tail: Option<&'static str>,
+    /// The title takes the second line too where one line is too short
+    /// for it: a finding, whose sentence is the chip's whole point. What
+    /// to change stands under it only whole; otherwise it is read in the
+    /// hover.
+    wraps: bool,
 }
 
 /// Where a failed run's chip sends the reader for the whole error.
@@ -156,7 +161,9 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
     };
     let (lead, title, summary) = match state {
         ChipState::Idle => (ChipLead::Icon(WorkbenchIcon::Sliders), test.clone(), runs()),
-        ChipState::Checking => (ChipLead::Busy, format!("Checking {test}\u{2026}"), runs()),
+        // The busy mark says it goes on; an ellipsis after the name would
+        // read as a name cut short.
+        ChipState::Checking => (ChipLead::Busy, format!("Checking {test}"), runs()),
         ChipState::Finding(issue) => (
             ChipLead::Problem(Problem::Failure),
             sentence_words(issue.headline.as_deref().unwrap_or(&issue.observed)),
@@ -164,10 +171,13 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         ),
         ChipState::Running(progress) => (
             ChipLead::Busy,
-            progress.map_or_else(|| format!("Running {test}\u{2026}"), TaskProgress::line),
-            match progress.and_then(TaskProgress::time_left) {
-                Some(left) => format!("{test} \u{00b7} {left}"),
-                None => test.clone(),
+            progress.map_or_else(|| format!("Running {test}"), TaskProgress::line),
+            match (progress, progress.and_then(TaskProgress::time_left)) {
+                (_, Some(left)) => format!("{test} \u{00b7} {left}"),
+                // Before its first task the title names the test; under it,
+                // what the run runs.
+                (None, None) => runs(),
+                (Some(_), None) => test.clone(),
             },
         ),
         ChipState::Finished {
@@ -227,6 +237,7 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         accessibility,
         opens_popover,
         kept_tail,
+        wraps: matches!(state, ChipState::Finding(_)),
     }
 }
 
@@ -273,6 +284,68 @@ fn elide_words(ui: &egui::Ui, text: &str, font: &egui::FontId, room: f32) -> Str
         }
     }
     elide_text(ui, text, font, room)
+}
+
+/// The chip's second line, shortened at a word to `room`, keeping whole the
+/// tail that says where a failed run's error is read.
+fn paint_summary(
+    ui: &egui::Ui,
+    copy: &RunConfigChipCopy,
+    font: egui::FontId,
+    room: f32,
+    rect: egui::Rect,
+) {
+    let faint = Tokens::get(ui.ctx()).color.text_faint;
+    let line = match copy
+        .kept_tail
+        .and_then(|tail| Some((copy.summary.strip_suffix(tail)?, tail)))
+    {
+        // The error shortens; where to read all of it stays.
+        Some((head, tail)) => {
+            let tail_width = ui
+                .painter()
+                .layout_no_wrap(tail.to_owned(), font.clone(), faint)
+                .size()
+                .x;
+            format!("{}{tail}", elide_words(ui, head, &font, room - tail_width))
+        }
+        None => elide_words(ui, &copy.summary, &font, room),
+    };
+    ui.painter().text(
+        egui::Pos2::new(rect.left() + 31.0, rect.center().y + 7.0),
+        egui::Align2::LEFT_CENTER,
+        line,
+        font,
+        faint,
+    );
+}
+
+/// `text` over two lines of `room`, broken between words, the second
+/// shortened at a word where even two are too few; `None` where it fits
+/// on one, or where its first word alone is wider than the room.
+fn two_lines(
+    ui: &egui::Ui,
+    text: &str,
+    font: &egui::FontId,
+    room: f32,
+) -> Option<(String, String)> {
+    let width = |words: &str| {
+        ui.painter()
+            .layout_no_wrap(words.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    if width(text) <= room {
+        return None;
+    }
+    let words = text.split(' ').collect::<Vec<_>>();
+    let first = (1..words.len())
+        .take_while(|count| width(&words[..*count].join(" ")) <= room)
+        .last()?;
+    Some((
+        words[..first].join(" "),
+        elide_words(ui, &words[first..].join(" "), font, room),
+    ))
 }
 
 /// A sentence as a chip line says it: without its closing full stop.
@@ -487,41 +560,52 @@ pub(in crate::workbench) fn run_config_selector(
     let room = rect.width() - 31.0 - if copy.opens_popover { 22.0 } else { 12.0 };
     let title_font = theme::sans(tokens::FS_0, FontWeight::Medium);
     let summary_font = theme::mono(tokens::FS_0, FontWeight::Regular);
+    let title_color = if enabled {
+        t.color.text
+    } else {
+        t.color.text_faint
+    };
+    let wrapped = copy
+        .wraps
+        .then(|| two_lines(ui, &copy.title, &title_font, room))
+        .flatten();
+    let (title, summary) = match wrapped {
+        Some((first, second)) => (first, Some(second)),
+        None => (elide_words(ui, &copy.title, &title_font, room), None),
+    };
+    // What to change stands under a finding only whole; where it does not
+    // fit, the finding stands alone and the hover says what to change.
+    let alone = copy.wraps
+        && summary.is_none()
+        && ui
+            .painter()
+            .layout_no_wrap(copy.summary.clone(), summary_font.clone(), title_color)
+            .size()
+            .x
+            > room;
+    let title_y = if alone {
+        rect.center().y
+    } else {
+        rect.center().y - 6.5
+    };
     ui.painter().text(
-        egui::Pos2::new(rect.left() + 31.0, rect.center().y - 6.5),
+        egui::Pos2::new(rect.left() + 31.0, title_y),
         egui::Align2::LEFT_CENTER,
-        elide_words(ui, &copy.title, &title_font, room),
-        title_font,
-        if enabled {
-            t.color.text
-        } else {
-            t.color.text_faint
-        },
+        title,
+        title_font.clone(),
+        title_color,
     );
-    ui.painter().text(
-        egui::Pos2::new(rect.left() + 31.0, rect.center().y + 7.0),
-        egui::Align2::LEFT_CENTER,
-        match copy
-            .kept_tail
-            .and_then(|tail| Some((copy.summary.strip_suffix(tail)?, tail)))
-        {
-            // The error shortens; where to read all of it stays.
-            Some((head, tail)) => {
-                let tail_width = ui
-                    .painter()
-                    .layout_no_wrap(tail.to_owned(), summary_font.clone(), t.color.text_faint)
-                    .size()
-                    .x;
-                format!(
-                    "{}{tail}",
-                    elide_words(ui, head, &summary_font, room - tail_width)
-                )
-            }
-            None => elide_words(ui, &copy.summary, &summary_font, room),
-        },
-        summary_font,
-        t.color.text_faint,
-    );
+    if let Some(second) = summary {
+        ui.painter().text(
+            egui::Pos2::new(rect.left() + 31.0, rect.center().y + 7.0),
+            egui::Align2::LEFT_CENTER,
+            second,
+            title_font,
+            title_color,
+        );
+    } else if !alone {
+        paint_summary(ui, &copy, summary_font, room, rect);
+    }
     if copy.opens_popover {
         WorkbenchIcon::ChevronDown.paint(
             ui.painter(),
@@ -712,9 +796,12 @@ impl PopoverRows {
         let analyses: Vec<Cell> = (0..self.analyses.len())
             .map(|row| self.analysis_cell(row))
             .collect();
+        // The tables keep their words clear of the scroll bar's room, which
+        // the popover adds rather than take it from the words.
         let rows =
             fitted_width(ui, PLAN_HEAD, &plans).max(fitted_width(ui, ANALYSIS_HEAD, &analyses))
-                + edges;
+                + edges
+                + scroll_room(ui);
         let empty = ui
             .painter()
             .layout_no_wrap(
@@ -1317,7 +1404,7 @@ mod tests {
         let test = model.sim_setup.active_plan_name().as_str().to_owned();
 
         let checking = run_config_chip_copy(&model, &ChipState::Checking);
-        assert_eq!(checking.title, format!("Checking {test}\u{2026}"));
+        assert_eq!(checking.title, format!("Checking {test}"));
         assert!(matches!(checking.lead, ChipLead::Busy));
 
         let issue = PreflightIssue {
