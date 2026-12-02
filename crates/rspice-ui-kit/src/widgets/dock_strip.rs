@@ -128,6 +128,7 @@ pub struct DockStrip<'a> {
     current: usize,
     open: bool,
     actions: &'a [DockAction<'a>],
+    height: Option<f32>,
 }
 
 impl<'a> DockStrip<'a> {
@@ -146,7 +147,17 @@ impl<'a> DockStrip<'a> {
             current: 0,
             open: true,
             actions: &[],
+            height: None,
         }
+    }
+
+    /// The strip spans `height` instead of a dock strip's own: a strip that
+    /// stands beside a bar and shares its rule spans the bar's rows, so the
+    /// tabs of both run from the same top to the same rule.
+    #[must_use]
+    pub const fn height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
     }
 
     /// The dock's current page, and whether the dock shows it: a collapsed
@@ -168,7 +179,7 @@ impl<'a> DockStrip<'a> {
     /// Lay the strip across the available width.
     pub fn show(self, ui: &mut Ui) -> DockStripResponse {
         let t = Tokens::get(ui.ctx());
-        let height = dock_strip_height(ui);
+        let height = self.height.unwrap_or_else(|| dock_strip_height(ui));
         let (strip, strip_response) =
             ui.allocate_exact_size(vec2(ui.available_width().max(1.0), height), Sense::hover());
         let name = self.name;

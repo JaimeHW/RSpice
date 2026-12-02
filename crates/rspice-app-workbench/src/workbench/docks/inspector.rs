@@ -4,7 +4,7 @@ pub mod shared;
 pub mod soa;
 
 use rspice_ui_kit::panels::{PANEL_INSET, panel_body};
-use rspice_ui_kit::widgets::{DockStrip, StripTab, dock_strip_height};
+use rspice_ui_kit::widgets::{DockStrip, StripTab};
 
 use egui::{ScrollArea, Ui};
 
@@ -239,36 +239,20 @@ pub fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
 }
 
 /// Design's dock header: its two pages as strip tabs, the selection's
-/// inspector and the active test's setup, standing on the rule the document
-/// bar beside it draws, so the two rules are one line.
+/// inspector and the active test's setup. The strip spans the document bar's
+/// rows beside it, so both strips' tabs reach the same top and their two
+/// rules are one line.
 fn design_pages(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
-    let t = Tokens::get(ui.ctx());
-    let (band, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), height),
-        egui::Sense::hover(),
-    );
-    ui.painter().hline(
-        band.x_range(),
-        band.bottom() - 0.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    let strip = egui::Rect::from_min_max(
-        egui::pos2(
-            band.left(),
-            band.bottom() - dock_strip_height(ui).min(height),
-        ),
-        band.max,
-    );
     let pages = [DesignDockPage::Inspector, DesignDockPage::Setup];
     let tabs = [StripTab::new("Inspector"), StripTab::new("Setup")];
     let current = pages
         .iter()
         .position(|page| *page == app.workbench().design_dock_page)
         .unwrap_or(0);
-    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(strip));
     let asked = DockStrip::new("workbench.design-dock", "Design dock pages", &tabs)
+        .height(height)
         .current(current, true)
-        .show(&mut row)
+        .show(ui)
         .tab;
     if let Some(page) = asked.and_then(|index| pages.get(index)) {
         app.workbench_mut().design_dock_page = *page;
