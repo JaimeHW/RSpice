@@ -305,7 +305,7 @@ fn band_switch(
 
 /// A plot's room under its band: as tall as its share of the width, within
 /// the least and most a picture reads at, a child to draw it in.
-fn plot_room(ui: &mut Ui) -> Ui {
+pub(super) fn plot_room(ui: &mut Ui) -> Ui {
     let height = (ui.available_width() * 0.62).clamp(PICTURE_LEAST_H, PICTURE_MOST_H);
     let (room, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());

@@ -314,7 +314,7 @@ fn show(
 
 /// A figure to four significant digits with no prefix, its minus sign the
 /// typeset one: `0.01240`, `−3.150`, `1240`.
-fn significant(value: f64) -> String {
+pub(super) fn significant(value: f64) -> String {
     let places = if value == 0.0 || !value.is_finite() {
         3
     } else {
@@ -569,6 +569,39 @@ pub(super) fn slope_words(per_unit: f64, y_unit: &str, unit: &str) -> String {
     }
 }
 
+/// One axis of a scatter: what it is named and measured in, whether it is
+/// drawn on its logarithm, and the limits standing on it, each at its place
+/// on the axis with its failing side.
+#[derive(Debug, Clone)]
+pub(super) struct ScatterSide<'a> {
+    pub(super) name: &'a str,
+    pub(super) unit: &'a str,
+    pub(super) log: bool,
+    pub(super) bounds: Vec<(f64, Side)>,
+}
+
+impl<'a> ScatterSide<'a> {
+    /// The axis of a specification's values, its limits on it.
+    pub(super) fn of_row(row: &'a Row, log: bool) -> Self {
+        Self {
+            name: &row.name,
+            unit: &row.unit,
+            log,
+            bounds: super::spark::bounds_of(&row.comparison)
+                .into_iter()
+                .filter_map(|bound| {
+                    let at = if log {
+                        (bound.value > 0.0).then(|| bound.value.log10())?
+                    } else {
+                        bound.value
+                    };
+                    Some((at, bound.side))
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Draw `pairs` (Y, X, failing) of two specifications: each limit's failing
 /// side washed and its rule drawn, X's standing and Y's lying, every trial a
 /// dot in the failing tone where it fails either, and the least-squares
@@ -580,45 +613,56 @@ pub(super) fn paint_scatter(
     fit: Option<(f64, f64)>,
     ground: Color32,
 ) {
+    let ((y_row, y_log), (x_row, x_log)) = (spec.y, spec.x);
+    paint_scatter_sides(
+        ui,
+        (
+            ScatterSide::of_row(y_row, y_log),
+            ScatterSide::of_row(x_row, x_log),
+        ),
+        pairs,
+        fit,
+        ground,
+    );
+}
+
+/// Draw `pairs` (Y, X, failing) on the axes `y` and `x`: each limit's
+/// failing side washed and its rule drawn, X's standing and Y's lying, every
+/// pair a dot in the failing tone where it fails, and the least-squares line
+/// `fit` (slope, value at zero, at the axes' places) over them.
+pub(super) fn paint_scatter_sides(
+    ui: &mut Ui,
+    (y, x): (ScatterSide<'_>, ScatterSide<'_>),
+    pairs: &[(f64, f64, bool)],
+    fit: Option<(f64, f64)>,
+    ground: Color32,
+) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
     let inks = Inks::of(&t);
-    let ((y_row, y_log), (x_row, x_log)) = (spec.y, spec.x);
-    let place = |value: f64, log: bool| {
-        if log {
-            (value > 0.0).then(|| value.log10())
-        } else {
-            Some(value)
-        }
-    };
-    let bounds = |row: &Row, log: bool| {
-        super::spark::bounds_of(&row.comparison)
-            .into_iter()
-            .filter_map(|bound| Some((place(bound.value, log)?, bound.side)))
-            .collect::<Vec<_>>()
-    };
-    let (y_bounds, x_bounds) = (bounds(y_row, y_log), bounds(x_row, x_log));
+    let (y_log, x_log) = (y.log, x.log);
+    let (y_bounds, x_bounds) = (y.bounds, x.bounds);
     let x_axis = scatter_axis(
         pairs
             .iter()
             .map(|(_, x, _)| *x)
             .chain(x_bounds.iter().map(|(at, _)| *at)),
-        &x_row.unit,
+        x.unit,
         x_log,
         false,
     )
-    .with_label(&x_row.name);
+    .with_label(x.name);
     let y_axis = scatter_axis(
         pairs
             .iter()
             .map(|(y, _, _)| *y)
             .chain(y_bounds.iter().map(|(at, _)| *at)),
-        &y_row.unit,
+        y.unit,
         y_log,
         true,
     );
     let x_value = move |at: f64| if x_log { 10f64.powf(at) } else { at };
-    let name = format!("{} against {}", y_row.name, x_row.name);
+    let name = format!("{} against {}", y.name, x.name);
     let failing = pairs.iter().filter(|(_, _, failing)| *failing).count();
     let detail = format!("{} trials, {failing} failing", pairs.len());
     let scale = if x_log { XScale::Log10 } else { XScale::Linear };
@@ -675,7 +719,7 @@ pub(super) fn paint_scatter(
         }
     }));
     let readout = |at: f64| {
-        let mut rows = vec![(x_row.name.clone(), format_value(at, &x_row.unit))];
+        let mut rows = vec![(x.name.to_owned(), format_value(at, x.unit))];
         if let Some((slope, zero)) = fit {
             let along = if x_log {
                 at.max(f64::MIN_POSITIVE).log10()
@@ -684,10 +728,7 @@ pub(super) fn paint_scatter(
             };
             let on = zero + slope * along;
             let on = if y_log { 10f64.powf(on) } else { on };
-            rows.push((
-                format!("{} on the fit", y_row.name),
-                format_value(on, &y_row.unit),
-            ));
+            rows.push((format!("{} on the fit", y.name), format_value(on, y.unit)));
         }
         rows
     };
