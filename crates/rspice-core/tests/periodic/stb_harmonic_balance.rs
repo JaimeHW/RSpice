@@ -476,29 +476,42 @@ fn at_rest_a_probe_pair_reads_the_operating_point_pair() {
     }
 }
 
-/// A probe in a branch that closes no loop measures no gain, and no unity
-/// crossover, as at the operating point.
+/// A probe in a branch that closes no loop measures a loop gain of zero, and
+/// no margin read off the rounding its solves leave, as at the operating
+/// point. The second branch hangs off the multiplier's output, which the
+/// pump drives, so its probe is solved with the pumped sidebands coupled.
 #[test]
 fn a_probe_that_closes_no_loop_reads_none_as_the_operating_point_loop_does() {
-    let netlist = deck(
-        "* a probe in an open branch\nvin in 0 sin(0 0 1meg)\n\
-         r1 in a 1k\nvprobe a b 0\nr2 b 0 1k\nc2 b 0 1n\n",
-    );
-    let config = sweep(10.0, 1.0e9, 5, "vprobe");
-    let (result, _) = around(&netlist, &steady_state(&netlist, 8), config.clone());
-    let reference = at_bias(&netlist, config);
-    for result in [&result, &reference] {
-        assert!(
-            result.loop_gains.iter().all(|gain| gain.norm() <= 1e-12),
-            "{:?}",
-            result.loop_gains
-        );
-        assert!(result.result.margins.phase_margin.is_none());
+    for (body, harmonics) in [
+        (
+            "* a probe in an open branch\nvin in 0 sin(0 0 1meg)\n\
+             r1 in a 1k\nvprobe a b 0\nr2 b 0 1k\nc2 b 0 1n\n"
+                .to_string(),
+            8,
+        ),
+        (
+            format!("{MULTIPLIER_LOOP}rx m a 1k\nvopen a b 0\nr2 b 0 1k\nc2 b 0 1n\n")
+                .replace("vprobe eo x 0", "vloop eo x 0")
+                .replace("vopen", "vprobe"),
+            32,
+        ),
+    ] {
+        let netlist = deck(&body);
+        let config = sweep(10.0, 1.0e9, 5, "vprobe");
+        let (result, _) = around(&netlist, &steady_state(&netlist, harmonics), config.clone());
+        for result in [&result, &at_bias(&netlist, config)] {
+            let margins = &result.result.margins;
+            assert!(
+                result.loop_gains.iter().all(|gain| gain.norm() == 0.0),
+                "{body}{:?}",
+                result.loop_gains
+            );
+            assert_eq!(margins.dc_loop_gain, Some(Complex64::new(0.0, 0.0)));
+            assert_eq!(margins.gain_margin, None, "{body}");
+            assert_eq!(margins.phase_margin, None, "{body}");
+            assert_eq!(margins.num_crossovers, 0, "{body}");
+        }
     }
-    assert_eq!(
-        result.result.margins.num_crossovers,
-        reference.result.margins.num_crossovers
-    );
 }
 
 /// A hard switch's pumped conductance stays above RELTOL at every harmonic

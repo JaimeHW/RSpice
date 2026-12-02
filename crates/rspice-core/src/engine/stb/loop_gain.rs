@@ -200,17 +200,56 @@ fn probe_terms(
     Ok([a, x, b, c, d, e])
 }
 
-/// The return ratio from Tian's six quantities.
+/// How small Tian's numerator may be, against the sum of its terms'
+/// magnitudes, before it is only what rounding left of their cancellation.
+///
+/// The numerator `p + q - 2pq + 2bc` is summed exactly from the six solved
+/// quantities, so all its error is their rounding: a unit or so of each,
+/// times however much the circuit's conditioning amplified it in the solve,
+/// which the six quantities cannot show. A probe that closes no loop has a
+/// numerator of exactly zero, which the solves return as that rounding: up
+/// to 210 units of it in the open probes measured, while every measured
+/// loop gain, however small, kept its numerator within two decimal digits
+/// of its terms. The floor sits 300 times above that rounding; a numerator
+/// below it has lost eleven of its sixteen digits to cancellation before
+/// any amplification, so the loop gain there is zero to working precision,
+/// and no margin or crossover is read from its phase.
+const CANCELLATION_FLOOR: Value = 65536.0 * f64::EPSILON;
+
+/// Whether `numerator`, Tian's `p + q - 2pq + 2bc`, is within
+/// [`CANCELLATION_FLOOR`] of the sum of its terms' magnitudes.
+fn is_rounding_residue(numerator: WideComplex, [p, q, b, c]: [WideComplex; 4]) -> bool {
+    let size = |value: WideComplex| {
+        value[0]
+            .multiply(value[0])
+            .plus(value[1].multiply(value[1]))
+            .sqrt()
+    };
+    let two = ScaledValue::new(2.0);
+    let (p, q, b, c) = (size(p), size(q), size(b), size(c));
+    let terms = p
+        .plus(q)
+        .plus(two.multiply(p.multiply(q)))
+        .plus(two.multiply(b.multiply(c)));
+    !terms.is_zero() && size(numerator).divide(terms).binary64() <= CANCELLATION_FLOOR
+}
+
+/// The return ratio from Tian's six quantities, or zero where its numerator
+/// is rounding left of a cancellation ([`CANCELLATION_FLOOR`]).
 fn return_ratio(terms: [WideComplex; 6]) -> Result<Complex64, SimulationError> {
     let [a, x, b, c, d, e] = terms;
     let one = ScaledValue::new(1.0);
     // The two forms are algebraically identical using a+x=d+e=1.
     // Select the smaller pair to avoid cancellation against rounded unity.
-    let numerator = if magnitude(a) + magnitude(d) <= magnitude(x) + magnitude(e) {
-        combination(a, d, b, c, 1.0)?
+    let (p, q) = if magnitude(a) + magnitude(d) <= magnitude(x) + magnitude(e) {
+        (a, d)
     } else {
-        combination(x, e, b, c, 1.0)?
+        (x, e)
     };
+    let numerator = combination(p, q, b, c, 1.0)?;
+    if is_rounding_residue(numerator, [p, q, b, c]) {
+        return Ok(Complex64::new(0.0, 0.0));
+    }
     let denominator = if magnitude(a) + magnitude(e) <= magnitude(x) + magnitude(d) {
         combination(a, e, b, c, -1.0)?
     } else {

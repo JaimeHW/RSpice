@@ -210,3 +210,93 @@ fn retained_validation_preserves_subnormal_gain_and_tiny_crossover_scales() {
             .is_err()
     );
 }
+
+/// Probes in branches that close no loop: each sees two one-ports, so its
+/// loop gain is exactly zero and the solves return only their rounding. The
+/// transistor amplifier's dangling branch rounds the worst of those measured.
+const OPEN_PROBES: [(&str, &str); 2] = [
+    (
+        "* a probe in an RC branch\nvin in 0 0\nr1 in a 1k\nvprobe a b 0\nr2 b 0 1k\nc2 b 0 1n\n",
+        "vprobe",
+    ),
+    (
+        "* a probe in a branch off a two-stage CMOS amplifier's output\n\
+         vdd vdd 0 dc 3\nvin in 0 dc 1.5\nitail tail 0 dc 20u\n\
+         m1 d1 fb tail 0 nm w=10u l=1u\nm2 n1 in tail 0 nm w=10u l=1u\n\
+         m3 d1 d1 vdd vdd pm w=20u l=1u\nm4 n1 d1 vdd vdd pm w=20u l=1u\n\
+         m5 out n1 vdd vdd pm w=40u l=1u\nrl out 0 20k\ncc n1 out 2p\ncl out 0 1p\n\
+         vfb out fb 0\nrx out q 1k\nvprobe q z 0\nrz z 0 1meg\ncz z 0 1p\n\
+         .model nm nmos level=1 vto=0.6 kp=100u lambda=0.05 cgso=1e-10 cgdo=1e-10 \
+         cbd=10f cbs=10f\n\
+         .model pm pmos level=1 vto=-0.6 kp=40u lambda=0.05 cgso=1e-10 cgdo=1e-10 \
+         cbd=10f cbs=10f\n",
+        "vprobe",
+    ),
+];
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_probe_that_closes_no_loop_reads_no_margin_off_rounding() {
+    for (body, probe) in OPEN_PROBES {
+        let netlist = Netlist::parse(&format!("{body}.end\n")).unwrap();
+        let result = Engine::default()
+            .run_stb(
+                &netlist,
+                StbConfig::new()
+                    .with_probe(probe)
+                    .with_sweep_type(StbSweepType::Decade)
+                    .with_sweep(10.0, 1e9, 5),
+            )
+            .unwrap();
+        let margins = &result.result.margins;
+        assert!(
+            result.loop_gains.iter().all(|gain| gain.norm() == 0.0),
+            "{body}{:?}",
+            result.loop_gains
+        );
+        assert_eq!(
+            margins.dc_loop_gain,
+            Some(Complex64::new(0.0, 0.0)),
+            "{body}"
+        );
+        assert_eq!(margins.gain_margin, None, "{body}");
+        assert_eq!(margins.phase_margin, None, "{body}");
+        assert_eq!(margins.num_crossovers, 0, "{body}");
+        roundtrip(&result.result);
+    }
+}
+
+/// Buffered three-pole loop, `T = 1000/((1 + jf/1k)(1 + jf/1M)^2)`, swept
+/// until its gain is fourteen decades below its peak. Every one of those
+/// gains is summed without cancellation, so none is taken for rounding.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_loop_gain_far_below_its_peak_is_measured_not_floored() {
+    let netlist = Netlist::parse(
+        "* three-pole loop\ne1 eo 0 c3 0 -1000\nvprobe eo x 0\n\
+         r1 x c1 1k\nc1 c1 0 159.154943091895n\n\
+         e2 b1 0 c1 0 1\nr2 b1 c2 1k\nc2 c2 0 159.154943091895p\n\
+         e3 b2 0 c2 0 1\nr3 b2 c3 1k\nc3 c3 0 159.154943091895p\n.end\n",
+    )
+    .unwrap();
+    let result = Engine::default()
+        .run_stb(
+            &netlist,
+            StbConfig::new()
+                .with_probe("vprobe")
+                .with_sweep_type(StbSweepType::Decade)
+                .with_sweep(10.0, 1e12, 5),
+        )
+        .unwrap();
+    let pole = |frequency: f64, corner: f64| Complex64::new(1.0, frequency / corner);
+    let mut smallest = f64::INFINITY;
+    for (&frequency, &gain) in result.frequencies.iter().zip(&result.loop_gains) {
+        let expected =
+            1000.0 / (pole(frequency, 1e3) * pole(frequency, 1e6) * pole(frequency, 1e6));
+        let error = (gain - expected).norm() / expected.norm();
+        assert!(error < 1e-9, "{frequency} Hz: {gain} against {expected}");
+        smallest = smallest.min(gain.norm());
+    }
+    assert!(smallest < 1e-13, "the sweep reaches {smallest:e}");
+    assert!(result.result.margins.gain_margin.is_some());
+}
