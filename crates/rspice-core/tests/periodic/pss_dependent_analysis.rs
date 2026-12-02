@@ -844,9 +844,11 @@ fn dependent_basis_includes_the_carrier_outside_the_conversion_window() {
 /// not only those of its folding window: a diode driven hard into conduction
 /// carries its current's harmonics far above the window's two, and its
 /// conductance and shot noise follow the whole waveform. Its noise on a
-/// 512-point shooting orbit must be its noise on a 64-harmonic
-/// harmonic-balance carrier: 2.1e-6 apart, where an orbit cut at the window
-/// gave noise 11.5% high.
+/// 512-point shooting orbit must be its noise on a 192-harmonic
+/// harmonic-balance carrier, where an orbit cut at the window, solved on the
+/// window alone, gave noise 11.5% high. Both solve sidebands -87 to 87, as
+/// periodic AC does below; 64 harmonics hold only -32 to 32, and that cut
+/// alone parts the two by 6.7e-4.
 #[test]
 fn a_shooting_carriers_noise_reads_the_orbits_harmonics_beyond_the_folding_window() {
     use rspice_core::analysis::harmonic_balance::HbConfig;
@@ -869,7 +871,7 @@ fn a_shooting_carriers_noise_reads_the_orbits_harmonics_beyond_the_folding_windo
     let hb = engine
         .run_hb(
             &netlist,
-            HbConfig::new(F0).with_harmonics(64).with_tolerance(1e-9),
+            HbConfig::new(F0).with_harmonics(192).with_tolerance(1e-9),
         )
         .expect("harmonic balance solves");
     let balanced = engine

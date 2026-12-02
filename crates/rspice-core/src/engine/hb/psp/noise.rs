@@ -98,6 +98,7 @@ pub(super) fn solve_noise_waves(
                 sideband_min: config.sideband_min,
                 sideband_max: config.sideband_max,
             },
+            (config.sideband_min, config.sideband_max),
             &observations,
             sources,
             None,

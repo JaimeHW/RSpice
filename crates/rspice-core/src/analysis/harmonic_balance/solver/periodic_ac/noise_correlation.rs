@@ -69,6 +69,42 @@ fn voltage_observations(
     Ok(observations)
 }
 
+/// The adjoints of a solve over a wider window, kept on the `bands`
+/// sidebands from solved band `first` on and laid out as a solve of that
+/// window alone lays them out.
+fn folded_adjoints(
+    solved: PeriodicAdjoints,
+    first: usize,
+    bands: usize,
+) -> Result<PeriodicAdjoints, HbError> {
+    if (first == 0 && bands == solved.sidebands) || solved.size == 0 {
+        return Ok(solved);
+    }
+    let unknowns = solved.size / solved.sidebands;
+    let size = unknowns.checked_mul(bands).ok_or_else(|| {
+        HbError::InvalidCircuit("the folded noise window overflows this platform".into())
+    })?;
+    let channels = solved.values.len() / solved.size;
+    let mut values = try_zeroed_complex_values(
+        channels.checked_mul(size).ok_or_else(|| {
+            HbError::InvalidCircuit("the folded noise adjoints overflow this platform".into())
+        })?,
+        "folded noise adjoints",
+    )?;
+    for channel in 0..channels {
+        for unknown in 0..unknowns {
+            let from = channel * solved.size + unknown * solved.sidebands + first;
+            let to = channel * size + unknown * bands;
+            values[to..to + bands].copy_from_slice(&solved.values[from..from + bands]);
+        }
+    }
+    Ok(PeriodicAdjoints {
+        values,
+        size,
+        sidebands: bands,
+    })
+}
+
 /// The same two-pass, compensated accumulation is used for PSD and complex
 /// covariance; only diagonal entries must be real and nonnegative.
 fn source_covariance(
@@ -204,6 +240,7 @@ impl HbSolver {
         self.solve_periodic_noise_projected_correlations_with_adjoints_each(
             state,
             window,
+            (window.sideband_min, window.sideband_max),
             outputs,
             sources,
             None,
@@ -216,8 +253,13 @@ impl HbSolver {
 
     /// Return the certified plain-transpose adjoints used for these covariances.
     /// The buffer is projection-major, then MNA-unknown-major and sideband-min
-    /// to sideband-max. Its dot product with an excitation RHS gives the exact
-    /// projected input gain without a second, independently solved operator.
+    /// to sideband-max of `window`. Its dot product with an excitation RHS
+    /// gives the exact projected input gain without a second, independently
+    /// solved operator.
+    ///
+    /// `window` holds the sidebands whose noise is folded. The transposed
+    /// solve spans `solved`, which holds it, so that a pump reaching past the
+    /// window still converts between the sidebands folded.
     #[expect(
         clippy::too_many_arguments,
         reason = "numerical API keeps independent circuit, spectral, and resource inputs explicit"
@@ -226,6 +268,7 @@ impl HbSolver {
         &mut self,
         state: &HbSolverState,
         window: PeriodicSidebandWindow,
+        solved: (i32, i32),
         outputs: &[PeriodicNoiseProjection],
         sources: &[PeriodicNoiseSource],
         autonomous_tolerance: Option<Value>,
@@ -343,17 +386,39 @@ impl HbSolver {
             HbError::InvalidCircuit("pnoise covariance dimensions overflow this platform".into())
         })?;
         let observations = voltage_observations(outputs, n)?;
-        let PeriodicAdjoints {
-            values: adjoints,
-            size,
-            sidebands: s,
-        } = self.solve_periodic_adjoints(
+        let (solved_min, solved_max) = solved;
+        if solved_min > window.sideband_min || solved_max < window.sideband_max {
+            return Err(HbError::InvalidCircuit(
+                "the solved sidebands must hold every folded sideband".into(),
+            ));
+        }
+        let solved_adjoints = self.solve_periodic_adjoints(
             state,
-            window,
+            PeriodicSidebandWindow {
+                sideband_min: solved_min,
+                sideband_max: solved_max,
+                ..window
+            },
             &observations,
             autonomous_tolerance,
             abort,
         )?;
+        // The solve has refused a window that runs backwards, so the folded
+        // one, which it holds, runs forwards.
+        let first = usize::try_from(i64::from(window.sideband_min) - i64::from(solved_min))
+            .map_err(|_| {
+                HbError::InvalidCircuit("the folded noise window exceeds this platform".into())
+            })?;
+        let bands =
+            usize::try_from(i64::from(window.sideband_max) - i64::from(window.sideband_min) + 1)
+                .map_err(|_| {
+                    HbError::InvalidCircuit("the folded noise window exceeds this platform".into())
+                })?;
+        let PeriodicAdjoints {
+            values: adjoints,
+            size,
+            sidebands: s,
+        } = folded_adjoints(solved_adjoints, first, bands)?;
         let PeriodicSidebandWindow { sideband_min, .. } = window;
         let mut covariance = try_zeroed_complex_values(covariance_len, "pnoise covariance")?;
         let gain_len = channels.checked_mul(s).ok_or_else(|| {

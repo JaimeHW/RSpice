@@ -1004,6 +1004,51 @@ impl Engine {
             })
             .transpose()?;
 
+        // The transposed solve spans the sidebands periodic AC spans for the
+        // same window: the folding window grown by the pump's reach at the
+        // run's RELTOL, within the harmonics the steady state holds. A hard
+        // switch converts through sidebands past the window on its way
+        // between the folded ones; solving them keeps that path, and only
+        // the folding window's sidebands are summed.
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let reach = solver
+            .conversion_reach(&state, self.voltage_reltol())
+            .map_err(|error| {
+                SimulationError::Circuit(format!(
+                    "pnoise could not read the steady state's conversion spectra: {error}"
+                ))
+            })?;
+        let solved =
+            super::periodic_ac::conversion_window(-max_sideband, max_sideband, reach, op_harmonics);
+        if solved != (-max_sideband, max_sideband) {
+            let solved_sidebands = usize::try_from(i64::from(solved.1) - i64::from(solved.0) + 1)
+                .map_err(|_| {
+                SimulationError::Circuit(
+                    "pnoise solved sideband count exceeds this platform".into(),
+                )
+            })?;
+            self.ensure_matrix_unknowns(
+                periodic_unknowns
+                    .checked_mul(solved_sidebands)
+                    .and_then(|size| size.checked_add(usize::from(autonomous_tolerance.is_some())))
+                    .ok_or_else(|| {
+                        SimulationError::Circuit(format!(
+                            "pnoise lifted dimension {periodic_unknowns} MNA unknowns x {solved_sidebands} sidebands overflows this platform"
+                        ))
+                    })?,
+            )?;
+            log::info!(
+                "pnoise solved sidebands {} to {} to fold {} to {}: the steady state converts \
+                 across {reach} harmonics",
+                solved.0,
+                solved.1,
+                -max_sideband,
+                max_sideband
+            );
+        }
+
         let mut result_frequencies = Vec::new();
         result_frequencies
             .try_reserve_exact(offsets.len())
@@ -1083,6 +1128,7 @@ impl Engine {
                         sideband_min: -max_sideband,
                         sideband_max: max_sideband,
                     },
+                    solved,
                     std::slice::from_ref(&projection),
                     &sources,
                     autonomous_tolerance,

@@ -115,7 +115,7 @@ const DIODE_MIXER: &str = "* diode mixer\nvlo lo 0 sin(0.6 0.1 1meg)\nvrf in lo 
 
 /// A hard-switching MOS mixer, whose pump stays above tolerance at every
 /// harmonic the steady state holds, with the same additions.
-const MOS_SWITCHING_MIXER: &str = "* MOS switching mixer\nvlo lo 0 sin(0.6 0.6 1meg)\n\
+pub(crate) const MOS_SWITCHING_MIXER: &str = "* MOS switching mixer\nvlo lo 0 sin(0.6 0.6 1meg)\n\
      vrf rf 0 dc 0\nrs rf s 50\nib 0 s dc 1u\nm1 out lo s 0 nm w=10u l=1u\nvp out x dc 0\n\
      rl x 0 1k\ncl out ref 10p\nrr ref 0 50\n\
      .model nm nmos level=1 vto=0.5 kp=100u lambda=0.02 cgso=1e-10 cgdo=1e-10\n";

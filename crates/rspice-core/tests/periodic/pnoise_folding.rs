@@ -10,6 +10,7 @@
 
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::analysis::harmonic_balance::HbConfig;
+use rspice_core::analysis::pac::{PacConfig, PacSweepType};
 use rspice_core::engine::{Engine, SimulationConfig, SpiceDialect};
 use rspice_core::netlist::Netlist;
 
@@ -1315,4 +1316,108 @@ fn noise_contributions_below_the_binary64_range_round_and_the_total_is_their_sum
             ".noise total at {frequency:e} Hz matches ngspice-46: {total:.12e} vs {expected:.12e} V^2/Hz"
         );
     }
+}
+
+/// The sidebands a run's log says it solved, from its "solved sidebands"
+/// line.
+fn solved_span(lines: &[String], analysis: &str) -> String {
+    lines
+        .iter()
+        .find_map(|line| {
+            line.strip_prefix(analysis)?
+                .strip_prefix(" solved sidebands ")?
+                .split(" to ")
+                .take(2)
+                .map(|bound| bound.split_whitespace().next())
+                .collect::<Option<Vec<_>>>()
+                .map(|bounds| bounds.join(" to "))
+        })
+        .unwrap_or_else(|| panic!("{analysis} states the sidebands it solved: {lines:?}"))
+}
+
+/// A hard switch converts past any folding window. Its periodic noise must
+/// still fold the transfer periodic AC reads for the same sidebands: the
+/// transposed solve spans the sidebands periodic AC spans at the same RELTOL,
+/// and only the folded ones are summed. A resistor's contribution is then its
+/// intensity times periodic AC's squared transfer from a current source
+/// across it, summed over the folded input sidebands.
+#[test]
+fn pnoise_folds_the_truncation_periodic_ac_solves_on_a_hard_switching_mixer() {
+    const MAX_SIDEBAND: i32 = 3;
+    let netlist = Netlist::parse(&format!(
+        "{}irs rf s dc 0 ac 1\n.options reltol=1e-10 vntol=1e-12 abstol=1e-15\n.end\n",
+        crate::pxf_every_source::MOS_SWITCHING_MIXER
+    ))
+    .unwrap();
+    let engine = Engine::default();
+    let carrier = engine
+        .run_hb(
+            &netlist,
+            HbConfig::new(1e6).with_harmonics(16).with_tolerance(1e-10),
+        )
+        .unwrap();
+    let offsets = [1.3e5, 2.5e5, 3.7e5];
+    let (noise, noise_log) = crate::log_capture::lines_logged(log::LevelFilter::Info, || {
+        engine
+            .run_pnoise_from_hb_with_abort(
+                &netlist,
+                &offsets,
+                "out",
+                None,
+                None,
+                MAX_SIDEBAND,
+                &carrier.operating_point,
+                &NoAbort,
+            )
+            .unwrap()
+    });
+    let (pac, pac_log) = crate::log_capture::lines_logged(log::LevelFilter::Info, || {
+        engine
+            .run_pac_from_hb_with_abort(
+                &netlist,
+                PacConfig::new()
+                    .with_fundamental(1e6)
+                    .with_sweep(1.3e5, 3.7e5, 3)
+                    .with_sweep_type(PacSweepType::Linear)
+                    .with_sidebands(-MAX_SIDEBAND, MAX_SIDEBAND)
+                    .with_input_source("irs")
+                    .with_output_node("out")
+                    .with_tolerances(1e-10, 1e-15),
+                &carrier.operating_point,
+                &NoAbort,
+            )
+            .unwrap()
+            .result
+    });
+    let (_, resistor) = noise
+        .contributors
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("rs thermal"))
+        .unwrap_or_else(|| panic!("rs contributes: {:?}", noise.contributors));
+    let intensity = 4.0 * K_B * T_REF / 50.0;
+    for (point, &offset) in offsets.iter().enumerate() {
+        assert!((pac.frequencies[point] - offset).abs() <= 1e-9 * offset);
+        let folded: f64 = (-MAX_SIDEBAND..=MAX_SIDEBAND)
+            .map(|sideband| {
+                pac.conversion_matrix
+                    .get(point, 0, sideband)
+                    .unwrap()
+                    .norm_sqr()
+            })
+            .sum();
+        let expected = intensity * folded;
+        let error = (resistor[point] / expected - 1.0).abs();
+        assert!(
+            error <= 1e-9,
+            "rs at {offset:e} Hz: pnoise {:.12e}, periodic AC {expected:.12e} V^2/Hz, relative \
+             error {error:e}",
+            resistor[point]
+        );
+    }
+    let solved = solved_span(&pac_log, "PAC");
+    assert_ne!(
+        solved, "-3 to 3",
+        "the pump converts past the folded sidebands"
+    );
+    assert_eq!(solved_span(&noise_log, "pnoise"), solved);
 }
