@@ -38,6 +38,7 @@ mod hb_transmission_lines;
 mod hb_varactor;
 mod oscillator_phase_document;
 mod pac_conversion;
+mod pac_harmonic_balance;
 mod periodic_capability_contract;
 mod periodic_capacitor_ic;
 mod pnoise_folding;
