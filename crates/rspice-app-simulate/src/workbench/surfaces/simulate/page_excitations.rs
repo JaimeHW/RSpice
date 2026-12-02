@@ -3,8 +3,9 @@
 //! The design side of the plan: what this circuit is driven by. The plan's
 //! other registry pages own something the plan itself holds, so they can edit
 //! it in place. This one does not — a source is a placed instance, and the
-//! sheet that owns it is the schematic. So the page reads, and a row hops to
-//! the instance rather than pretending to edit it here.
+//! sheet that owns it is the schematic. So the page reads: a press selects a
+//! row where it stands, and the row's menu and a double-click show the
+//! instance on the schematic rather than pretending to edit it here.
 //!
 //! Both this page and the Design navigator's rail render
 //! [`crate::simulation::placed_sources::design_sources`] and
@@ -173,6 +174,19 @@ pub(super) fn show(
     let mut state = ui
         .data(|data| data.get_temp::<TableState>(state_id))
         .unwrap_or_default();
+    // The table selects the row the page has selected, which the row's menu
+    // and a double-click set too.
+    let wanted = cx
+        .state
+        .selected_stimulus
+        .as_ref()
+        .map(|(occurrence, id)| row_key(occurrence.as_ref(), *id))
+        .and_then(|key| keys.iter().position(|held| *held == key));
+    if let Some(row) = wanted
+        && state.selected_row() != Some(row)
+    {
+        state.select(row, keys.get(row).cloned());
+    }
     let response = DataTable::new(TABLE_ID, &columns, cells.len())
         .state(&mut state)
         .keys(&keys)
@@ -180,29 +194,60 @@ pub(super) fn show(
         .standard_rows()
         .max_height(ui.available_height())
         .show(ui, |index| cells.get(index).cloned().unwrap_or_default());
+    // A right-click selects the row whose menu it opens.
+    if let Some(request) = &response.context_menu
+        && state.selected_row() != Some(request.cell.row)
+    {
+        state.select(request.cell.row, keys.get(request.cell.row).cloned());
+    }
+    let selected = state.selected_row();
     ui.data_mut(|data| data.insert_temp(state_id, state));
+    if response.selection_changed || response.context_menu.is_some() {
+        cx.state.selected_stimulus = selected.and_then(|row| {
+            instance_at(sources, ports, row).map(|(occurrence, id)| (occurrence.cloned(), id))
+        });
+    }
 
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
-    match response.edit {
-        Some((row, ACTIONS)) if row < sources.len() => {
-            let at = response.edit_rect.map_or_else(
-                || ui.ctx().pointer_latest_pos().unwrap_or_default(),
-                |cell| cell.left_bottom(),
-            );
-            ui.data_mut(|data| data.insert_temp(menu_id, (row, at)));
-            ui.ctx().request_repaint();
-        }
-        _ => {
-            if let Some(row) = response.clicked {
-                if let Some(source) = sources.get(row) {
-                    reveal(cx, source.occurrence.as_ref(), source.component_id);
-                } else if let Some(port) = ports.get(row - sources.len()) {
-                    reveal(cx, port.occurrence.as_ref(), port.component_id);
-                }
-            }
+    if let Some((row, ACTIONS)) = response.edit
+        && row < sources.len()
+    {
+        let at = response.edit_rect.map_or_else(
+            || ui.ctx().pointer_latest_pos().unwrap_or_default(),
+            |cell| cell.left_bottom(),
+        );
+        ui.data_mut(|data| data.insert_temp(menu_id, (row, at)));
+        ui.ctx().request_repaint();
+    } else if let Some(request) = &response.context_menu {
+        ui.data_mut(|data| data.insert_temp(menu_id, (request.cell.row, request.position)));
+        ui.ctx().request_repaint();
+    } else if let Some(row) = response.activate
+        && let Some((occurrence, component_id)) = instance_at(sources, ports, row)
+    {
+        // A double-click shows the instance; one on a row this page cannot
+        // reach says why on the status line.
+        let occurrence = occurrence.cloned();
+        match unreachable(cx.model, occurrence.as_ref()) {
+            Some(reason) => cx.wb.prompt(reason.to_owned()),
+            None => show_in_schematic(cx, occurrence.as_ref(), component_id),
         }
     }
-    verbs_menu(ui, cx, sources);
+    verbs_menu(ui, cx, sources, ports);
+}
+
+/// The instance the row at `row` names, sources first and the ports after
+/// them: the occurrence it is reached through and its id there.
+fn instance_at<'a>(
+    sources: &'a [PlacedSource],
+    ports: &'a [PlacedRfPort],
+    row: usize,
+) -> Option<(Option<&'a InstancePath>, u64)> {
+    match sources.get(row) {
+        Some(source) => Some((source.occurrence.as_ref(), source.component_id)),
+        None => ports
+            .get(row - sources.len())
+            .map(|port| (port.occurrence.as_ref(), port.component_id)),
+    }
 }
 
 /// A row's key: the component, under the occurrence it is reached through,
@@ -463,6 +508,9 @@ fn definition_tone(provenance: ProvenanceState) -> Tone {
 /// One verb a source row offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SourceVerb {
+    /// Show the drawing with the instance selected and centred, as a
+    /// double-click on the row does.
+    Show,
     /// Select the instance and open Component Properties on it.
     Properties,
     /// Show the named definition in the Stimulus Library workspace.
@@ -481,6 +529,7 @@ impl SourceVerb {
     /// one, and the guard is worth more than the shorter name.
     fn row_label(&self, provenance: ProvenanceState) -> String {
         match self {
+            Self::Show => "Show in schematic".to_owned(),
             Self::Properties => "Properties".to_owned(),
             Self::OpenDefinition(_) => "Open in Stimulus Library".to_owned(),
             Self::Readopt(_) => match provenance {
@@ -497,12 +546,13 @@ impl SourceVerb {
 
 /// The verbs this row offers, in the order they are listed.
 ///
-/// Every source row offers Properties, because every source has an editor. The
-/// other two are the provenance's own answers — a definition the library still
-/// holds can be opened, and an instance that has drifted can be re-adopted —
-/// so nothing here re-derives a lifecycle word.
+/// Every source row offers to show its instance on the schematic and
+/// Properties, because every source is drawn and has an editor. The other two
+/// are the provenance's own answers — a definition the library still holds
+/// can be opened, and an instance that has drifted can be re-adopted — so
+/// nothing here re-derives a lifecycle word.
 fn source_verbs(source: &PlacedSource) -> Vec<SourceVerb> {
-    let mut verbs = vec![SourceVerb::Properties];
+    let mut verbs = vec![SourceVerb::Show, SourceVerb::Properties];
     let held = source.definition.as_ref().filter(|_| {
         !matches!(source.provenance, ProvenanceState::Removed { .. })
             && source.provenance != ProvenanceState::FromSchematic
@@ -516,28 +566,34 @@ fn source_verbs(source: &PlacedSource) -> Vec<SourceVerb> {
     verbs
 }
 
-/// The menu a row's Actions cell opened, under the cell, and the verb taken
-/// from it acted on.
+/// The menu a row's Actions cell opened under the cell, or a right-click
+/// opened where it pressed, and the verb taken from it acted on. A port's
+/// row offers only to show the port.
 ///
 /// The verbs that act on the instance need it on the sheet in front of the
 /// reader, so they are greyed, with why, on a row drawn inside another sheet;
 /// the library's definition opens from anywhere.
-fn verbs_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, sources: &[PlacedSource]) {
+fn verbs_menu(
+    ui: &Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    sources: &[PlacedSource],
+    ports: &[PlacedRfPort],
+) {
     let menu_id = egui::Id::new((TABLE_ID, "menu"));
     let Some((row, at)) = ui.data(|data| data.get_temp::<(usize, egui::Pos2)>(menu_id)) else {
         return;
     };
-    let Some(source) = sources.get(row) else {
+    let Some((occurrence, component_id)) = instance_at(sources, ports, row) else {
         ui.data_mut(|data| data.remove::<(usize, egui::Pos2)>(menu_id));
         return;
     };
-    let verbs = source_verbs(source);
-    let unreachable = elsewhere(cx.model, source.occurrence.as_ref())
-        .is_some()
-        .then_some(
-            "This source is drawn inside another sheet; open that sheet from the design \
-             navigator's Excitations rail first",
-        );
+    let occurrence = occurrence.cloned();
+    let source = sources.get(row);
+    let (verbs, provenance) = source.map_or_else(
+        || (vec![SourceVerb::Show], ProvenanceState::FromSchematic),
+        |source| (source_verbs(source), source.provenance),
+    );
+    let unreachable = unreachable(cx.model, occurrence.as_ref());
     let mut open = true;
     let mut taken = None;
     crate::ui::widgets::menu_popup_at(
@@ -550,13 +606,10 @@ fn verbs_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, sources: &[PlacedSource
     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
     .show(|ui| {
         for verb in &verbs {
-            let unavailable = match verb {
-                SourceVerb::Properties | SourceVerb::Readopt(_) => unreachable,
-                SourceVerb::OpenDefinition(_) => None,
-            };
+            let unavailable = verb_unavailable(verb, unreachable);
             let response = ui.add_enabled(
                 unavailable.is_none(),
-                egui::Button::new(verb.row_label(source.provenance)),
+                egui::Button::new(verb.row_label(provenance)),
             );
             let response = match unavailable {
                 Some(reason) => response.on_disabled_hover_text(reason),
@@ -571,21 +624,39 @@ fn verbs_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, sources: &[PlacedSource
         ui.data_mut(|data| data.remove::<(usize, egui::Pos2)>(menu_id));
     }
     match taken {
+        Some(SourceVerb::Show) => show_in_schematic(cx, occurrence.as_ref(), component_id),
         Some(SourceVerb::Properties) => cx.wb.outbox.push(OpenPropertyEditor {
-            component_id: source.component_id,
-            occurrence: source.occurrence.clone(),
+            component_id,
+            occurrence,
         }),
         Some(SourceVerb::OpenDefinition(definition)) => {
             cx.wb.outbox.push(OpenStimulusDefinition(definition));
         }
-        Some(SourceVerb::Readopt(definition)) => readopt(
-            cx,
-            source.occurrence.as_ref(),
-            source.component_id,
-            &definition,
-        ),
+        Some(SourceVerb::Readopt(definition)) => {
+            readopt(cx, occurrence.as_ref(), component_id, &definition);
+        }
         None => {}
     }
+}
+
+/// Why `verb` cannot act on a row whose instance is drawn inside another
+/// sheet, which `unreachable` says: the verbs that act on the instance need
+/// it on the sheet in front of the reader, and the library's definition does
+/// not.
+fn verb_unavailable(verb: &SourceVerb, unreachable: Option<&'static str>) -> Option<&'static str> {
+    match verb {
+        SourceVerb::Show | SourceVerb::Properties | SourceVerb::Readopt(_) => unreachable,
+        SourceVerb::OpenDefinition(_) => None,
+    }
+}
+
+/// Why the instance of a row reached through `occurrence` cannot be selected
+/// from here: it is drawn inside a sheet other than the one on screen.
+fn unreachable(model: &Model, occurrence: Option<&InstancePath>) -> Option<&'static str> {
+    elsewhere(model, occurrence).is_some().then_some(
+        "It is drawn inside another sheet. Open that sheet from the design navigator's \
+         Excitations rail first.",
+    )
 }
 
 /// The occurrence a row is drawn in when that is not the one on screen.
@@ -667,17 +738,17 @@ fn reader_lines(consumers: &[SourceConsumer], nothing_reads: &str) -> String {
         .join("\n")
 }
 
-/// The Reference cell's hover: the row's whole identity, and what the click
-/// does.
+/// The Reference cell's hover: the row's whole identity, and what a
+/// double-click does.
 ///
 /// The closing line follows the occurrence. A row on the sheet in front of the
-/// reader is selected by clicking it; a row inside a child master is reached by
-/// descending to that occurrence first, which the Design navigator's excitation
-/// rail does — so the line names the occurrence rather than promising a
-/// selection this page cannot make.
+/// reader is shown on the schematic by a double-click; a row inside a child
+/// master is reached by descending to that occurrence first, which the Design
+/// navigator's excitation rail does — so the line names the occurrence rather
+/// than promising a selection this page cannot make.
 fn row_tooltip(identity: &str, elsewhere: Option<&InstancePath>) -> String {
     let click = elsewhere.map_or_else(
-        || "Click to select it on the schematic.".to_owned(),
+        || "Double-click to show it on the schematic.".to_owned(),
         |occurrence| {
             format!(
                 "It is drawn inside {occurrence}. Open that occurrence from the design \
@@ -688,14 +759,20 @@ fn row_tooltip(identity: &str, elsewhere: Option<&InstancePath>) -> String {
     format!("{identity}\n{click}")
 }
 
-/// Select the instance and centre the drawing on it, then show the drawing.
+/// Select the row, select the instance and centre the drawing on it, then
+/// show the drawing.
 ///
 /// The transaction itself is
 /// [`rspice_app_workbench::workbench::app::reveal::placed_instance_in`], which every
 /// list that names an instance elsewhere comes through; the hover on this
 /// page is what says which occurrence to descend to when the row's instance is
 /// not in the buffer on screen.
-fn reveal(cx: &mut Cx<'_, SimulateFeature>, occurrence: Option<&InstancePath>, component_id: u64) {
+fn show_in_schematic(
+    cx: &mut Cx<'_, SimulateFeature>,
+    occurrence: Option<&InstancePath>,
+    component_id: u64,
+) {
+    cx.state.selected_stimulus = Some((occurrence.cloned(), component_id));
     rspice_app_workbench::workbench::app::reveal::placed_instance_in(
         cx.model,
         cx.wb,
@@ -714,7 +791,7 @@ fn readopt(
     component_id: u64,
     definition: &str,
 ) {
-    reveal(cx, occurrence, component_id);
+    show_in_schematic(cx, occurrence, component_id);
     match cx.model.readopt_stimulus(component_id, definition) {
         Ok(line) | Err(line) => cx.wb.prompt(line),
     }
@@ -916,9 +993,10 @@ mod tests {
     }
 
     /// An instance drawn on the sheet adopted nothing, so its cell says so and
-    /// its only verb is the editor every source has.
+    /// its verbs are the ones every source has: its place on the schematic
+    /// and its editor.
     #[test]
-    fn a_source_that_adopted_nothing_offers_only_its_editor() {
+    fn a_source_that_adopted_nothing_offers_only_its_place_and_its_editor() {
         let schematic = schematic_with(vec![
             Component::new(1, ComponentType::VoltageSourcePulse, Point::origin())
                 .with_name_value("V1", "0"),
@@ -927,7 +1005,14 @@ mod tests {
         let source = sources.first().expect("the fixture places one source");
         assert_eq!(source.provenance, ProvenanceState::FromSchematic);
         assert_eq!(source.definition_cell, "— · from schematic");
-        assert_eq!(source_verbs(source), vec![SourceVerb::Properties]);
+        assert_eq!(
+            source_verbs(source),
+            vec![SourceVerb::Show, SourceVerb::Properties]
+        );
+        assert_eq!(
+            SourceVerb::Show.row_label(source.provenance),
+            "Show in schematic"
+        );
     }
 
     /// Re-adoption is offered exactly when the model says it would change
@@ -940,6 +1025,7 @@ mod tests {
         assert_eq!(
             source_verbs(current),
             vec![
+                SourceVerb::Show,
                 SourceVerb::Properties,
                 SourceVerb::OpenDefinition("sensor_drive".to_owned())
             ],
@@ -952,6 +1038,7 @@ mod tests {
         assert_eq!(
             source_verbs(behind),
             vec![
+                SourceVerb::Show,
                 SourceVerb::Properties,
                 SourceVerb::OpenDefinition("sensor_drive".to_owned()),
                 SourceVerb::Readopt("sensor_drive".to_owned())

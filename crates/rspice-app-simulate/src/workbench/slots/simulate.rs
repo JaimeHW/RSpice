@@ -67,6 +67,10 @@ pub struct SimulateState {
     pub selected_design_variable: Option<String>,
     /// Selected saved-output row on the outputs page, by exact name.
     pub selected_saved_output: Option<String>,
+    /// Selected row on the Stimuli page, by the instance it names: the
+    /// occurrence it is reached through and its id there, which repeats
+    /// across masters.
+    pub selected_stimulus: Option<(Option<crate::state::InstancePath>, u64)>,
     /// Selected run-set dimension on the PVT, sweeps & variation page, by its
     /// stable identity. Identities survive reordering, which is a command the
     /// page offers, where a position would not.
@@ -116,6 +120,7 @@ impl Default for SimulateState {
             selected_specification: None,
             selected_design_variable: None,
             selected_saved_output: None,
+            selected_stimulus: None,
             selected_run_set_dimension: None,
             run_set: Default::default(),
             variables: Default::default(),

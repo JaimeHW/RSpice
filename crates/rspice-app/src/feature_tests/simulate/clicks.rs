@@ -942,6 +942,118 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
     );
 }
 
+/// A press on a source row selects it where it stands, and Simulate stays in
+/// front. The row's menu shows the source on the schematic, selected, and so
+/// does a double-click on the row.
+#[test]
+fn a_pressed_source_row_is_selected_in_place_and_its_menu_and_a_double_click_show_it() {
+    use rspice_app_state::state::{ComponentType, Point};
+
+    let mut app = RSpiceApp::test_instance();
+    let id = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::VoltageSourceSin, Point::new(400, 400));
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == id)
+        .expect("the source just placed")
+        .name = "VSENSE".to_owned();
+    app.state.model.schematic.session.editor.selection.clear();
+    let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio.pass(Vec::new());
+    // The row and its Actions button both announce the reference; the row
+    // is the wider of the two.
+    let at = studio
+        .controls
+        .iter()
+        .filter(|(label, _)| label == "VSENSE")
+        .map(|(_, rect)| *rect)
+        .max_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the source's row")
+        .left_center()
+        + vec2(24.0, 0.0);
+    let selected_here = |studio: &Studio| {
+        studio
+            .app
+            .state
+            .simulate
+            .selected_stimulus
+            .as_ref()
+            .map(|(_, selected)| *selected)
+            == Some(id)
+    };
+    let selected_on_sheet = |studio: &Studio| {
+        studio
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .has_component(id)
+    };
+
+    studio.send(click_events(at));
+    assert_eq!(studio.app.state.workbench.workspace, Workspace::Simulate);
+    assert!(selected_here(&studio), "the press selected the row");
+    assert!(
+        !selected_on_sheet(&studio),
+        "a press selects nothing on the drawing"
+    );
+
+    let right = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    studio.send(vec![
+        egui::Event::PointerMoved(at),
+        right(true),
+        right(false),
+    ]);
+    assert_eq!(studio.app.state.workbench.workspace, Workspace::Simulate);
+    assert!(
+        studio.announces(|label| label == "Properties"),
+        "the right-click opened the row's menu"
+    );
+    studio.click(|label| label == "Show in schematic");
+    assert_eq!(studio.app.state.workbench.workspace, Workspace::Design);
+    assert!(selected_on_sheet(&studio), "the menu selected the source");
+
+    studio.app.state.workbench.activate(Workspace::Simulate);
+    studio
+        .app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .clear();
+    // Long enough after the menu's press that the two below are a double
+    // click of their own, not the end of a triple click: each pass is a
+    // sixtieth of a second.
+    for _ in 0..60 {
+        studio.pass(Vec::new());
+    }
+    studio.pass(click_events(at));
+    studio.send(click_events(at));
+    assert_eq!(studio.app.state.workbench.workspace, Workspace::Design);
+    assert!(
+        selected_on_sheet(&studio),
+        "the double-click selected the source"
+    );
+}
+
 /// Three analyses selected in the list are edited together: the editor
 /// shows the fields they share, a value typed in one is written to all
 /// three, and one Undo takes it back from all three.
