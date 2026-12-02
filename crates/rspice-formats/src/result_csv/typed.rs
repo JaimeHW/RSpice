@@ -1,6 +1,7 @@
 //! CSV tables over validated retained analysis evidence.
 
 use crate::table::escape_csv_field as csv_text;
+mod ac_mismatch;
 mod hbxf;
 mod qpac;
 mod qpnoise;
@@ -25,6 +26,11 @@ pub enum TypedCsvSummary {
         tuple_count: usize,
     },
     DcMismatch {
+        retained_contributors: u64,
+        evaluated_contributors: u64,
+    },
+    AcMismatch {
+        frequency_count: usize,
         retained_contributors: u64,
         evaluated_contributors: u64,
     },
@@ -765,9 +771,7 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
         AnalysisResultPayload::FftSpectrum { .. } => None,
         // Its samples export as waveforms, against the swept values.
         AnalysisResultPayload::SweptVariable { .. } => None,
-        // The per-frequency spreads and contributions have no table encoder
-        // yet, so this export offers nothing rather than a partial table.
-        AnalysisResultPayload::AcMismatch { .. } => None,
+        AnalysisResultPayload::AcMismatch { evidence } => Some(ac_mismatch::prepare(evidence)),
         AnalysisResultPayload::TransientEvents {
             digital_traces,
             real_traces,

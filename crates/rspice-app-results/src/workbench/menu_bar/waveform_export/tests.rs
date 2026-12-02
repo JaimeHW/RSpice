@@ -2179,3 +2179,54 @@ fn a_dc_mismatch_result_exports_one_exact_row_per_contributor() {
     let csv = prepare_typed_result_csv(&analysis).expect("a differential probe exports too");
     assert!(csv.contents.contains("\"V(OUT,IN)\""), "{}", csv.contents);
 }
+
+/// An AC mismatch study exports a row for every contributor at every
+/// frequency, each with that frequency's response and spreads beside it, at
+/// full precision; a spread the analysis did not state is an empty field.
+#[test]
+fn an_ac_mismatch_result_exports_every_contributor_at_every_frequency() {
+    let mut evidence = rspice_results_ui::sensitivity::ac_mismatch::evidence_fixture();
+    evidence.sigma_magnitude[2] = None;
+    evidence.sigma_phase_degrees[2] = None;
+    evidence.contributors[1].contribution_imaginary[1] = -3.0e-3;
+    let analysis = AnalysisResult::new(1, AnalysisType::AcMismatch, "ACMATCH").with_result_payload(
+        AnalysisResultPayload::AcMismatch {
+            evidence: std::sync::Arc::new(evidence),
+        },
+    );
+    let export =
+        prepare_typed_result_csv(&analysis).expect("an AC mismatch result exports a table");
+    assert_eq!(export.default_name, "ac-mismatch.csv");
+    assert_eq!(
+        export.detail,
+        "2 of 2 AC mismatch contributors at 3 frequencies"
+    );
+
+    let mut reader = csv::Reader::from_reader(export.contents.as_bytes());
+    let headers = reader.headers().unwrap().clone();
+    let rows = reader.records().collect::<Result<Vec<_>, _>>().unwrap();
+    let field = |name| headers.iter().position(|head| head == name).unwrap();
+    let number = |row: &csv::StringRecord, name| row[field(name)].parse::<f64>().unwrap();
+    assert_eq!(rows.len(), 3 * 2, "a row per contributor per frequency");
+
+    // The second frequency, R2's row: its displacement is complex, and the
+    // running share reaches the whole there.
+    let row = &rows[3];
+    assert_eq!(number(row, "frequency_hz"), 1.0e4);
+    assert_eq!(&row[field("rank")], "2");
+    assert_eq!(&row[field("instance")], "R2");
+    assert_eq!(number(row, "contribution_real"), 4.0e-3);
+    assert_eq!(number(row, "contribution_imaginary"), -3.0e-3);
+    assert!((number(row, "contribution_magnitude") - 5.0e-3).abs() < 1.0e-18);
+    assert_eq!(number(row, "share"), 0.64);
+    assert!((number(row, "cumulative_share") - 1.0).abs() < 1.0e-12);
+    assert_eq!(number(row, "sigma_deviation"), 5.0e-3);
+    assert!((number(row, "quoted_sigma") - 15.0e-3).abs() < 1.0e-15);
+
+    // At the third frequency the magnitude and phase spreads are unstated.
+    let row = &rows[4];
+    assert_eq!(number(row, "frequency_hz"), 1.0e5);
+    assert_eq!(&row[field("sigma_magnitude")], "");
+    assert_eq!(&row[field("sigma_phase_degrees")], "");
+    assert_eq!(number(row, "sigma_deviation"), 4.0e-3);
+}

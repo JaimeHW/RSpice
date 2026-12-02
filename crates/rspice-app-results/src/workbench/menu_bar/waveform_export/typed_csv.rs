@@ -32,6 +32,17 @@ pub(super) fn prepare_typed_result_csv(
                 retained_contributors, evaluated_contributors
             ),
         ),
+        TypedCsvSummary::AcMismatch {
+            frequency_count,
+            retained_contributors,
+            evaluated_contributors,
+        } => (
+            "ac-mismatch.csv",
+            format!(
+                "{retained_contributors} of {evaluated_contributors} AC mismatch contributors at \
+                 {frequency_count} frequencies"
+            ),
+        ),
         TypedCsvSummary::OperatingPoint => (
             "operating-point-contract.csv",
             "operating-point solve settings and saved quantities".to_owned(),
