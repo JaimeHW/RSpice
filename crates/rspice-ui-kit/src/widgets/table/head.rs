@@ -148,7 +148,14 @@ impl DataTable<'_> {
                     focus: std::mem::take(&mut open.focus),
                 };
                 edited = self
-                    .edit_cell(ui, usize::MAX, column, cell, clip, &mut field)
+                    .edit_cell(
+                        ui,
+                        (usize::MAX, column.head()),
+                        column,
+                        cell,
+                        clip,
+                        &mut field,
+                    )
                     .0;
                 if index > 0 && self.head_rules {
                     ui.painter().with_clip_rect(clip).vline(

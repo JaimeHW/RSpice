@@ -337,8 +337,8 @@ pub fn spare_width(ui: &Ui, columns: &[Column]) -> f32 {
 
 /// The room a table whose rows scroll keeps its last column's words clear of
 /// the bar that floats over its right edge: the bar at its widest and its
-/// margin.
-fn scroll_room(ui: &Ui) -> f32 {
+/// margin. A table sized to its rows adds it, so no column gives it back.
+pub fn scroll_room(ui: &Ui) -> f32 {
     let bar = ui.spacing().scroll;
     (theme::scroll_thumb_room(ui) + bar.bar_inner_margin - TABLE_EDGE_INSET).max(0.0)
 }
@@ -997,6 +997,11 @@ pub struct TableResponse {
     pub edit_rect: Option<Rect>,
     /// How the open cell was closed this frame, if it was.
     pub edited: Option<EditOutcome>,
+    /// Tab (1) or Shift+Tab (-1) closed the open cell, and its row has no
+    /// editable cell after it (before it): the row, and the way the reader
+    /// moved. A page whose rows are edited as one grid opens the next row's
+    /// first (the last row's last) editable cell.
+    pub tabbed_past: Option<(usize, isize)>,
     /// The row, and the cell, the reader double-clicked.
     pub double_clicked: Option<CellRef>,
     /// The reader asked for a row's context menu.
@@ -1070,6 +1075,8 @@ pub struct DataTable<'a> {
     /// How a table in a panel body is as tall as it is.
     panel: PanelFit,
     editor: Option<CellEditor<'a>>,
+    /// What the open cell's field shows faint while it is empty.
+    editing_hint: Option<&'a str>,
     state: Option<&'a mut TableState>,
     keys: Option<&'a [RowKey]>,
     frozen: usize,
@@ -1509,6 +1516,7 @@ impl<'a> DataTable<'a> {
             max_height: f32::INFINITY,
             panel: PanelFit::Free,
             editor: None,
+            editing_hint: None,
             state: None,
             keys: None,
             frozen: 0,
@@ -1605,6 +1613,13 @@ impl<'a> DataTable<'a> {
     /// The cell open for entry, painted as a field in its place.
     pub fn editing(mut self, editor: Option<CellEditor<'a>>) -> Self {
         self.editor = editor;
+        self
+    }
+
+    /// What the open cell's field shows faint while it is empty: the value
+    /// the cell takes when nothing is typed, such as an inherited one.
+    pub fn editing_hint(mut self, hint: &'a str) -> Self {
+        self.editing_hint = Some(hint).filter(|hint| !hint.is_empty());
         self
     }
 
@@ -2753,6 +2768,9 @@ impl<'a> DataTable<'a> {
             response.edit = Some((index, column));
         }
         response.edited = response.edited.or(row.edited);
+        if let Some(onward) = row.tabbed_past {
+            response.tabbed_past = Some((index, onward));
+        }
         if let Some(open) = row.twist {
             response.expand = Some((index, open));
         }

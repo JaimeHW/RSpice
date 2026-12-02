@@ -265,6 +265,14 @@ pub fn compact_select_mono_width(ui: &Ui, options: &[String]) -> f32 {
     widest_option(ui, options, &theme::chip_mono()) + VALUE_INSET + CHEVRON_ROOM
 }
 
+/// The width an [`editable_select_mono`] needs to say each of `options`
+/// whole: the widest in the mono field face, with the room before it and
+/// the chevron's after.
+#[must_use]
+pub fn editable_select_mono_width(ui: &Ui, options: &[String]) -> f32 {
+    widest_option(ui, options, &theme::field_mono()) + VALUE_INSET + CHEVRON_ROOM
+}
+
 /// The widest of `options` in `font`, rounded up to a whole point.
 fn widest_option(ui: &Ui, options: &[String], font: &egui::FontId) -> f32 {
     let widest = options

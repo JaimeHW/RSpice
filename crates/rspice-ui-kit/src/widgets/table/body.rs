@@ -306,6 +306,9 @@ pub(super) struct RowResponse {
     /// The editable column the reader opened.
     pub(super) edit: Option<usize>,
     pub(super) edited: Option<EditOutcome>,
+    /// Tab (1) or Shift+Tab (-1) closed the open cell with no editable cell
+    /// after it (before it) in the row.
+    pub(super) tabbed_past: Option<isize>,
     pub(super) double_clicked: bool,
     /// Where the reader asked for the row's context menu.
     pub(super) context: Option<egui::Pos2>,
@@ -485,6 +488,7 @@ impl DataTable<'_> {
             clicked: self.clickable && response.clicked(),
             edit: None,
             edited: None,
+            tabbed_past: None,
             double_clicked: self.clickable && response.double_clicked(),
             context: if self.clickable && response.secondary_clicked() {
                 response.interact_pointer_pos()
@@ -648,13 +652,25 @@ impl DataTable<'_> {
                 .as_deref_mut()
                 .filter(|editor| editor.column == column_index)
             {
-                let (outcome, onward) = self.edit_cell(ui, index, column, after_lead, clip, open);
+                // The field is named for the cell it stands in: the row's
+                // first words, then the column's head.
+                let lead = cells
+                    .first()
+                    .filter(|_| column_index > 0)
+                    .map(|lead| lead.text.trim())
+                    .filter(|lead| !lead.is_empty());
+                let name = match lead {
+                    Some(lead) => format!("{lead} {}", column.head),
+                    None => column.head.clone(),
+                };
+                let (outcome, onward) =
+                    self.edit_cell(ui, (index, &name), column, after_lead, clip, open);
                 open_field = Some(after_lead.intersect(clip));
                 answered.edited = outcome;
-                if let Some(next) =
-                    onward.and_then(|onward| next_editable(cells, column_index, onward))
-                {
-                    answered.edit = Some(next);
+                match onward.map(|onward| (onward, next_editable(cells, column_index, onward))) {
+                    Some((_, Some(next))) => answered.edit = Some(next),
+                    Some((onward, None)) => answered.tabbed_past = Some(onward),
+                    None => {}
                 }
                 continue;
             }
@@ -670,11 +686,17 @@ impl DataTable<'_> {
                     },
                 );
                 if cell.editable {
+                    // A column with no head holds a control that names
+                    // itself, as a row's Actions menu does.
                     cell_response.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Button,
                             ui.is_enabled(),
-                            format!("Edit {}: {}", column.head, cell.text),
+                            if column.head.is_empty() {
+                                cell.text.clone()
+                            } else {
+                                format!("Edit {}: {}", column.head, cell.text)
+                            },
                         )
                     });
                     if cell_response.hovered() {
@@ -1120,15 +1142,16 @@ impl DataTable<'_> {
         mark.clicked()
     }
 
-    /// Paint the open cell as a field in its place and report how it closed,
-    /// and, when Tab or Shift+Tab closed it, which way the reader moved on.
+    /// Paint the open cell as a field in its place, announced as `name`, and
+    /// report how it closed, and, when Tab or Shift+Tab closed it, which way
+    /// the reader moved on.
     ///
     /// The field's words sit where the cell's did: the same mono face, the same
     /// edge, the same padding, so opening a cell moves nothing but the caret.
     pub(super) fn edit_cell(
         &self,
         ui: &mut Ui,
-        index: usize,
+        (index, name): (usize, &str),
         column: &Column,
         cell: Rect,
         clip: Rect,
@@ -1165,10 +1188,14 @@ impl DataTable<'_> {
         crate::probe::probe(ui, "table.edit", field);
         let mut place = ui.new_child(egui::UiBuilder::new().max_rect(field));
         place.set_clip_rect(clip);
+        let hint = egui::RichText::new(self.editing_hint.unwrap_or_default())
+            .font(theme::mono(tokens::FS_0, FontWeight::Regular))
+            .color(Tokens::get(ui.ctx()).color.text_faint);
         let response = place.put(
             field,
             egui::TextEdit::singleline(editor.text)
                 .id(id)
+                .hint_text(hint)
                 .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                 .horizontal_align(match column.align {
                     Align::Left => egui::Align::LEFT,
@@ -1183,6 +1210,9 @@ impl DataTable<'_> {
                 .margin(egui::Margin::symmetric(7, 2))
                 .desired_width(field.width()),
         );
+        if !name.trim().is_empty() {
+            crate::widgets::name_control(ui, &response, name);
+        }
         if onward.is_some() {
             ui.memory_mut(|memory| memory.surrender_focus(id));
             return (Some(EditOutcome::Commit), onward);
