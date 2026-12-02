@@ -956,12 +956,11 @@ pub const MOST_RUNS_KEPT: u32 = 10_000;
 
 const MIB: u64 = 1024 * 1024;
 
-/// A size held as a count of MiB, stated as the surfaces state a size, with
-/// no zero decimals to widen its field: "10 GiB", "1.50 GiB".
+/// A size held as a count of MiB, stated as the surfaces state a size:
+/// "10 GiB", "1.5 GiB".
 #[must_use]
 pub fn mib_text(mib: f64) -> String {
     rspice_simulation_contract::run_set::format_bytes((mib.max(0.0).round() as u64) * MIB)
-        .replace(".00 ", " ")
 }
 
 /// A size typed into a field that holds MiB: "512 MiB", "2 GiB", "1.5 GB".

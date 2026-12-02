@@ -59,8 +59,8 @@ pub enum SizeBasis {
 }
 
 impl SizeBasis {
-    /// The words before the size in the strip's sentence: "about 7 MB" or
-    /// "up to 7 MB".
+    /// The words before the size in the strip's sentence: "about 7 MiB" or
+    /// "up to 7 MiB".
     #[must_use]
     pub const fn qualifier(self) -> &'static str {
         match self {
@@ -207,7 +207,7 @@ impl CapPlace {
             Self::Project => {
                 "This project sets its own cap in the storage under the Results run list."
             }
-            Self::Browser => "A browser keeps at most 4 GB of one run.",
+            Self::Browser => "A browser keeps at most 4 GiB of one run.",
         }
     }
 }

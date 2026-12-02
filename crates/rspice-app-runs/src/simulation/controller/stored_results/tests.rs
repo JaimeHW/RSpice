@@ -111,7 +111,7 @@ fn a_transient_its_results_storage_stopped_keeps_its_rows_and_says_where_it_stop
         (Some(2.31e-3), 3, 4096, "/tmp/rspice-results/7-1-0")
     );
     let message = "Stopped at t = 2.31ms: the volume holding /tmp/rspice-results/7-1-0 filled; \
-                   3 points kept (4.00 KiB), 84.00 MiB free";
+                   3 points kept (4 KiB), 84 MiB free";
     let logged: Vec<_> = run
         .log
         .lines()
@@ -159,8 +159,8 @@ fn a_transient_its_plans_storage_budget_stopped_says_the_budget() {
         .run_by_sequence(run_sequence)
         .expect("the run is kept");
     assert!(run.analyses[0].success && run.analyses[0].has_data());
-    let message = "Stopped at t = 2.31ms: results reached the run's 1.00 MiB storage limit; \
-                   1000.00 KiB written";
+    let message = "Stopped at t = 2.31ms: results reached the run's 1 MiB storage limit; \
+                   1000 KiB written";
     let logged: Vec<_> = run
         .log
         .lines()

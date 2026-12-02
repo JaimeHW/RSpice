@@ -1,22 +1,42 @@
 //! Byte counts in the binary units the surfaces state them in.
 
-/// Storage sizes in binary units.
+/// A storage size in the largest binary unit that keeps its number at least
+/// 1, to four significant digits with no zero decimals, as every readout
+/// states a size: "17 B", "1.5 KiB", "31.25 MiB", "1.639 GiB", "412 GiB".
 #[must_use]
 pub fn format_bytes(bytes: u64) -> String {
-    const TIB: u64 = 1024 * 1024 * 1024 * 1024;
-    const GIB: u64 = 1024 * 1024 * 1024;
-    const MIB: u64 = 1024 * 1024;
-    const KIB: u64 = 1024;
-    if bytes >= TIB {
-        format!("{:.2} TiB", bytes as f64 / TIB as f64)
-    } else if bytes >= GIB {
-        format!("{:.2} GiB", bytes as f64 / GIB as f64)
-    } else if bytes >= MIB {
-        format!("{:.2} MiB", bytes as f64 / MIB as f64)
-    } else if bytes >= KIB {
-        format!("{:.2} KiB", bytes as f64 / KIB as f64)
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut unit = 0;
+    let mut value = bytes as f64 / 1024.0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let mut text = four_digits(value);
+    // Rounding can carry a number to 1024, which the next unit states as 1.
+    if text == "1024" && unit + 1 < UNITS.len() {
+        text = "1".to_owned();
+        unit += 1;
+    }
+    format!("{text} {}", UNITS[unit])
+}
+
+/// `value`, from 1 up, to four significant digits with no zero decimals.
+fn four_digits(value: f64) -> String {
+    let decimals = match value {
+        v if v < 10.0 => 3,
+        v if v < 100.0 => 2,
+        v if v < 1000.0 => 1,
+        _ => 0,
+    };
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
     } else {
-        format!("{bytes} B")
+        text
     }
 }
 

@@ -443,7 +443,7 @@ fn a_results_store_failure_is_not_a_circuit_error_on_either_side_of_the_worker()
     );
     assert_eq!(
         expected.to_string(),
-        "Results storage full: the results storage filled before the run kept a row (4.00 KiB free)"
+        "Results storage full: the results storage filled before the run kept a row (4 KiB free)"
     );
     let unwritable = SimulationError::from(rspice_core::SimulationError::ResultSink(
         rspice_core::result_sink::SinkStop::Io("disk I/O error".to_owned()),

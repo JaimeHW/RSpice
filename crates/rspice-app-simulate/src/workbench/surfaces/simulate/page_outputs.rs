@@ -56,7 +56,7 @@ pub use check::{OutputCheck, materialized_traces, open_materialized_traces, outp
 pub use check::{forget_output_check, take_output_checks_built};
 pub use edit::SaveChoice;
 pub use save_estimate::{CapPlace, OverLimit, Room, SaveEstimate, SizeBasis, room, save_estimate};
-pub use save_panel::{save_label, size_text};
+pub use save_panel::save_label;
 
 const TABLE_ID: &str = "workbench.simulate.outputs";
 /// Who the bar's pick on the schematic answers.

@@ -1965,7 +1965,7 @@ mod tests {
         assert_eq!(
             activity[0].message(),
             "Stopped at t = 2.31ms: the volume holding /Volumes/X/rspice-results/7-1-0 \
-             filled; 2310004 points kept (1.00 GiB), 84.00 MiB free"
+             filled; 2310004 points kept (1 GiB), 84 MiB free"
         );
     }
 
@@ -1999,7 +1999,7 @@ mod tests {
         assert_eq!(
             activity[0].message(),
             "Not kept: the volume holding /Volumes/X/rspice-results/7-1-0 filled; \
-             0 points kept, 84.00 MiB free"
+             0 points kept, 84 MiB free"
         );
     }
 

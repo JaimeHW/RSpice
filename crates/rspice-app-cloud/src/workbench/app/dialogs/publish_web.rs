@@ -1058,8 +1058,8 @@ mod tests {
     #[test]
     fn byte_formatting_is_binary_scaled() {
         assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(14 * 1024 + 205), "14.20 KiB");
-        assert_eq!(format_bytes(64 * 1024 * 1024), "64.00 MiB");
+        assert_eq!(format_bytes(14 * 1024 + 205), "14.2 KiB");
+        assert_eq!(format_bytes(64 * 1024 * 1024), "64 MiB");
     }
 
     #[test]

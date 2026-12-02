@@ -863,10 +863,10 @@ fn aid_name(aid: ContinuationAid) -> &'static str {
 }
 
 /// `Stopped at t = 2.31ms: the volume holding /tmp/rspice-results/… filled;
-/// 2310004 points kept (1.10 GiB), 84.0 MiB free`; `Not kept: …; 0 points kept` when the store
+/// 2310004 points kept (1.1 GiB), 84 MiB free`; `Not kept: …; 0 points kept` when the store
 /// kept none of the run; or, when the plan's
 /// storage limit stopped it, `Stopped at t = 2.31ms: results reached the
-/// run's 1.00 GiB storage limit; 1.00 GiB written, Run Set point TT · 27 °C`.
+/// run's 1 GiB storage limit; 1 GiB written, Run Set point TT · 27 °C`.
 pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
     use rspice_simulation_contract::run_set::format_bytes;
     let at = stop

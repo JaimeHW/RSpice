@@ -657,7 +657,7 @@ fn held_for_memory(app: &RSpiceApp) -> bool {
 }
 
 /// What the running run paused for disk space says of its drive: "Paused ·
-/// 1.9 GB free on C:".
+/// 1.9 GiB free on C:".
 fn paused_words(app: &RSpiceApp) -> Option<String> {
     app.state
         .model

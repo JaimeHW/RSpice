@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use rspice_results_store::{DiskGuard, FreeSpace};
+use rspice_simulation_contract::run_set::format_bytes;
 
 /// The free space a run leaves on its drive where nothing sets one: the
 /// command line's, and Preferences' until a person changes it.
@@ -160,10 +161,10 @@ impl DiskWarning {
     pub fn numbers(&self) -> String {
         format!(
             "This run may write up to {}, and {} has {} free above its {} reserve.",
-            size_words(self.bytes),
+            format_bytes(self.bytes),
             self.drive,
-            size_words(self.free_bytes.saturating_sub(self.reserve_bytes)),
-            size_words(self.reserve_bytes)
+            format_bytes(self.free_bytes.saturating_sub(self.reserve_bytes)),
+            format_bytes(self.reserve_bytes)
         )
     }
 
@@ -176,13 +177,13 @@ impl DiskWarning {
         )
     }
 
-    /// The status line's words: "Writes up to 26 GB · 20 GB free on C:".
+    /// The status line's words: "Writes up to 26 GiB · 20 GiB free on C:".
     #[must_use]
     pub fn status(&self) -> String {
         format!(
             "Writes up to {} \u{b7} {} free on {}",
-            size_words(self.bytes),
-            size_words(self.free_bytes.saturating_sub(self.reserve_bytes)),
+            format_bytes(self.bytes),
+            format_bytes(self.free_bytes.saturating_sub(self.reserve_bytes)),
             self.drive
         )
     }
@@ -198,24 +199,24 @@ pub struct DiskPause {
 }
 
 impl DiskPause {
-    /// "Paused: C: has 1.9 GB free, and runs pause at 2 GB. Free some space,
-    /// then resume."
+    /// "Paused: C: has 1.9 GiB free, and runs pause at 2 GiB. Free some
+    /// space, then resume."
     #[must_use]
     pub fn message(&self) -> String {
         format!(
             "Paused: {} has {} free, and runs pause at {}. Free some space, then resume.",
             self.drive,
-            size_words(self.free_bytes),
-            size_words(self.reserve_bytes)
+            format_bytes(self.free_bytes),
+            format_bytes(self.reserve_bytes)
         )
     }
 
-    /// The run's state in a few words: "Paused · 1.9 GB free on C:".
+    /// The run's state in a few words: "Paused · 1.9 GiB free on C:".
     #[must_use]
     pub fn status(&self) -> String {
         format!(
             "Paused \u{b7} {} free on {}",
-            size_words(self.free_bytes),
+            format_bytes(self.free_bytes),
             self.drive
         )
     }
@@ -227,46 +228,19 @@ impl DiskPause {
             "Paused: {} has {} free, and runs pause at {}. Free some space and the run resumes; \
              Ctrl+C stops it.",
             self.drive,
-            size_words(self.free_bytes),
-            size_words(self.reserve_bytes)
+            format_bytes(self.free_bytes),
+            format_bytes(self.reserve_bytes)
         )
     }
 }
 
-/// `bytes` as a reader sizes a disk: "0.6 GB", "40 MB", "412 GB". The Save
-/// panel's meter and every word said of a run's drive use it, so they agree.
-#[must_use]
-pub fn size_words(bytes: u64) -> String {
-    const MIB: f64 = 1024.0 * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let trimmed = |text: String| {
-        if text.contains('.') {
-            text.trim_end_matches('0').trim_end_matches('.').to_owned()
-        } else {
-            text
-        }
-    };
-    let gb = bytes as f64 / GIB;
-    if gb >= 10.0 {
-        format!("{gb:.0} GB")
-    } else if gb >= 0.1 {
-        format!("{} GB", trimmed(format!("{gb:.1}")))
-    } else if gb >= 0.01 {
-        format!("{} GB", trimmed(format!("{gb:.2}")))
-    } else if bytes as f64 >= MIB {
-        format!("{:.0} MB", bytes as f64 / MIB)
-    } else {
-        format!("{} kB", (bytes as f64 / 1024.0).ceil())
-    }
-}
-
 /// What a run says as it writes on after a pause: "Resumed: C: has room
-/// above its 2 GB reserve again."
+/// above its 2 GiB reserve again."
 #[must_use]
 pub fn resumed_message(drive: &str, reserve_bytes: u64) -> String {
     format!(
         "Resumed: {drive} has room above its {} reserve again.",
-        size_words(reserve_bytes)
+        format_bytes(reserve_bytes)
     )
 }
 
@@ -304,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pause_says_its_sizes_as_the_save_panel_does() {
+    fn a_pause_states_its_sizes_as_every_readout_does() {
         let pause = DiskPause {
             drive: "C:".to_owned(),
             free_bytes: 19 * GIB / 10,
@@ -312,10 +286,9 @@ mod tests {
         };
         assert_eq!(
             pause.message(),
-            "Paused: C: has 1.9 GB free, and runs pause at 2 GB. Free some space, then resume."
+            "Paused: C: has 1.9 GiB free, and runs pause at 2 GiB. Free some space, then resume."
         );
-        assert_eq!(size_words(412 * GIB), "412 GB");
-        assert_eq!(size_words(7 << 20), "7 MB");
+        assert_eq!(pause.status(), "Paused \u{b7} 1.9 GiB free on C:");
     }
 
     #[test]

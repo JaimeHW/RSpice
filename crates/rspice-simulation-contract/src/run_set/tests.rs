@@ -759,17 +759,26 @@ fn byte_counts_round_trip_through_the_form_they_are_shown_in() {
 fn byte_formatter_selects_the_largest_exact_binary_unit() {
     assert_eq!(format_bytes(0), "0 B");
     assert_eq!(format_bytes(17), "17 B");
-    assert_eq!(format_bytes(1024), "1.00 KiB");
-    assert_eq!(format_bytes(256 * 1024 * 1024), "256.00 MiB");
-    assert_eq!(format_bytes(10 * 1024 * 1024 * 1024), "10.00 GiB");
-    assert_eq!(format_bytes(3 * 1024 * 1024 * 1024 * 1024), "3.00 TiB");
+    assert_eq!(format_bytes(1024), "1 KiB");
+    assert_eq!(format_bytes(256 * 1024 * 1024), "256 MiB");
+    assert_eq!(format_bytes(10 * 1024 * 1024 * 1024), "10 GiB");
+    assert_eq!(format_bytes(3 * 1024 * 1024 * 1024 * 1024), "3 TiB");
 }
 
 #[test]
 fn byte_formatter_preserves_fractional_engineering_scale() {
-    assert_eq!(format_bytes(1536), "1.50 KiB");
-    assert_eq!(format_bytes(3 * 1024 * 1024 / 2), "1.50 MiB");
-    assert_eq!(format_bytes(5 * 1024 * 1024 * 1024 / 2), "2.50 GiB");
+    assert_eq!(format_bytes(1536), "1.5 KiB");
+    assert_eq!(format_bytes(3 * 1024 * 1024 / 2), "1.5 MiB");
+    assert_eq!(format_bytes(5 * 1024 * 1024 * 1024 / 2), "2.5 GiB");
+}
+
+#[test]
+fn byte_formatter_states_four_significant_digits() {
+    assert_eq!(format_bytes(1_760_000_176), "1.639 GiB");
+    assert_eq!(format_bytes(14 * 1024 + 205), "14.2 KiB");
+    assert_eq!(format_bytes(32_768_000), "31.25 MiB");
+    assert_eq!(format_bytes(1000 * 1024), "1000 KiB");
+    assert_eq!(format_bytes(1024 * 1024 - 1), "1 MiB");
 }
 
 /// The identity of the `index`-th point of the composed space.

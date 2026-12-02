@@ -14,6 +14,7 @@ use rspice_simulation::output_contract::selection::{OccurrenceNets, occurrences_
 use rspice_simulation_contract::output_policy::{
     KeptPoints, OutputSelectionMode, SavedCurrents, SavedPrecision, SimulationSavePolicy,
 };
+use rspice_simulation_contract::run_set::format_bytes;
 use rspice_simulation_contract::save_blocks::{
     BlockAt, SaveBlockKeep, SaveBlockRule, SaveBlockTarget, rule_for, rule_in_force,
 };
@@ -161,13 +162,6 @@ fn grouped(count: u64) -> String {
     text
 }
 
-/// `bytes` as a reader sizes a disk: `0.6 GB`, `40 MB`, `10 GB`, as every
-/// word said of a run's drive sizes it.
-#[must_use]
-pub fn size_text(bytes: u64) -> String {
-    rspice_simulation::execution::run_disk::size_words(bytes)
-}
-
 /// Text laid out in `font`, to measure and paint.
 fn galley(ui: &Ui, text: &str, font: FontId, color: Color32) -> Arc<egui::Galley> {
     ui.painter().layout_no_wrap(text.to_owned(), font, color)
@@ -220,7 +214,7 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
     let (sentence, sentence_end) = match estimate {
         Some(estimate) => {
             let signals = grouped(estimate.signals);
-            let size = size_text(estimate.bytes);
+            let size = format_bytes(estimate.bytes);
             // "about" once a run has measured what a value comes to; "up
             // to" while only the full-width count, an upper bound, stands.
             let qualifier = estimate.basis.qualifier();
@@ -252,13 +246,13 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
     // The meter and what it measures against, right-aligned: the cap, or
     // the drive's free space. A host that cannot say what its drive has
     // draws no meter.
-    let size = estimate.map_or_else(String::new, |estimate| size_text(estimate.bytes));
+    let size = estimate.map_or_else(String::new, |estimate| format_bytes(estimate.bytes));
     let measured = match room {
         Room::Cap { bytes, place } => Some((
             *bytes,
             match estimate {
-                Some(_) => format!("{size} of a {} cap", size_text(*bytes)),
-                None => format!("A {} cap", size_text(*bytes)),
+                Some(_) => format!("{size} of a {} cap", format_bytes(*bytes)),
+                None => format!("A {} cap", format_bytes(*bytes)),
             },
             Some(place.sentence()),
         )),
@@ -267,8 +261,8 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
         } => Some((
             *free_bytes,
             match estimate {
-                Some(_) => format!("{size} of {} free on {drive}", size_text(*free_bytes)),
-                None => format!("{} free on {drive}", size_text(*free_bytes)),
+                Some(_) => format!("{size} of {} free on {drive}", format_bytes(*free_bytes)),
+                None => format!("{} free on {drive}", format_bytes(*free_bytes)),
             },
             None,
         )),

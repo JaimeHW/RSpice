@@ -553,7 +553,7 @@ fn a_run_whose_rows_cannot_fit_is_refused_before_it_solves_and_leaves_no_segment
     let message = error.to_string();
     assert!(message.starts_with("Results storage full: "), "{message}");
     assert!(message.contains("refused before solving"), "{message}");
-    assert!(message.contains("has 4.00 KiB free"), "{message}");
+    assert!(message.contains("has 4 KiB free"), "{message}");
 }
 
 #[test]
