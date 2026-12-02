@@ -302,6 +302,96 @@ pub(super) fn design_name_set_row(
     )
 }
 
+/// The row that picks which RF ports placed on the schematic a run reports:
+/// their numbers, in the order the run reports them, offered with each
+/// port's reference and impedance. The empty well reports every placed port.
+pub(super) fn placed_port_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    placed: &[crate::simulation::placed_sources::PlacedRfPort],
+) -> Response {
+    let mut ports = placed.iter().collect::<Vec<_>>();
+    ports.sort_by_key(|port| port.port_number);
+    ports.dedup_by_key(|port| port.port_number);
+    let offered = ports
+        .iter()
+        .map(|port| port.port_number.to_string())
+        .collect::<Vec<_>>();
+    let notes = ports
+        .iter()
+        .map(|port| format!("{} \u{b7} {}", port.reference, port.summary()))
+        .collect::<Vec<_>>();
+    let stale = unplaced_ports(value, &offered);
+    let response = field_cell(
+        ui,
+        label,
+        Some("Port numbers, in the order the run reports them"),
+        |ui| {
+            let width = ui.available_width();
+            name_field(
+                ui,
+                label,
+                value,
+                &NameFieldSpec {
+                    offered: &offered,
+                    list: true,
+                    stale: stale.as_deref(),
+                    pick: None,
+                    repeat: false,
+                    empty: "The schematic places no RF ports",
+                    notes: &notes,
+                    placeholder: Some("Every placed port"),
+                },
+                width,
+            )
+        },
+    );
+    if let Some(reason) = &stale {
+        stale_line(ui, reason);
+    }
+    response
+}
+
+/// What a list of port numbers names that the schematic does not place, as
+/// the run would refuse it: no port at all, a word that is not a number, a
+/// number no placed port carries, or a port listed twice.
+fn unplaced_ports(value: &str, placed: &[String]) -> Option<String> {
+    if placed.is_empty() {
+        return Some("The schematic places no RF ports".to_owned());
+    }
+    let listed = value
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
+    if let Some(word) = listed
+        .iter()
+        .find(|token| token.parse::<u32>().map_or(true, |number| number == 0))
+    {
+        return Some(format!("{word} is not a port number"));
+    }
+    let missing = listed
+        .iter()
+        .filter(|token| !placed.iter().any(|number| number == *token))
+        .copied()
+        .collect::<Vec<_>>();
+    match missing.as_slice() {
+        [] => {}
+        [one] => return Some(format!("The schematic places no port {one}")),
+        [rest @ .., last] => {
+            return Some(format!(
+                "The schematic places no ports {} and {last}",
+                rest.join(", ")
+            ));
+        }
+    }
+    listed
+        .iter()
+        .enumerate()
+        .find(|(at, token)| listed[..*at].contains(token))
+        .map(|(_, token)| format!("Port {token} is listed twice"))
+}
+
 /// The row that names the periodic sources a form modulates or tones on: a
 /// list of names from the design's periodic sources.
 pub(super) fn named_periodic_source_row(

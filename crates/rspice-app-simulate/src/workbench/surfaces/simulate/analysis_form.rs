@@ -206,7 +206,9 @@ pub(super) fn form(
         AnalysisDraft::Qpxf(setup) => {
             quasi_periodic::transfer_fields(ui, setup, names, policy, locale)
         }
-        AnalysisDraft::Qpsp(setup) => quasi_periodic::sparameter_fields(ui, setup, policy, locale),
+        AnalysisDraft::Qpsp(setup) => {
+            quasi_periodic::sparameter_fields(ui, setup, placed_rf_ports, policy, locale)
+        }
         AnalysisDraft::DcMismatch(setup) => dc_mismatch::fields(ui, setup, names),
         AnalysisDraft::AcMismatch(setup) => ac_mismatch::fields(ui, setup, names, policy, locale),
         AnalysisDraft::AcData(setup) => ac_data::fields(ui, setup),

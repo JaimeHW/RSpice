@@ -8,6 +8,7 @@ use egui::Ui;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
 
+use crate::simulation::placed_sources::PlacedRfPort;
 use crate::simulation::plan::{
     QpspSidebandSelection, QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft,
     QuasiPeriodicSParameterDraft, QuasiPeriodicTransferDraft,
@@ -18,7 +19,7 @@ use super::{
     design_name_row, design_name_row_enabled, design_name_set_row, frequency_sweep_fields,
     full_width_field, hinted_choice_row, hinted_design_name_row, hinted_input_row,
     hinted_input_row_enabled, hinted_name_input_row, hinted_switch_row, input_row,
-    input_row_enabled, name_input_row, sub_header, switch_row,
+    input_row_enabled, name_input_row, placed_port_row, sub_header, switch_row,
 };
 
 /// Render the QPSS fields.
@@ -273,10 +274,11 @@ pub(super) fn ac_fields(
 
 /// Render the QPSP offsets, ports, sidebands and numerical controls. The
 /// ports are the ones placed on the schematic, so the QPSS orbit carries
-/// their terminations; the form names them by number.
+/// their terminations; the form picks among them by number.
 pub(super) fn sparameter_fields(
     ui: &mut Ui,
     setup: &mut QuasiPeriodicSParameterDraft,
+    placed_rf_ports: &[PlacedRfPort],
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -289,8 +291,7 @@ pub(super) fn sparameter_fields(
         frequency_sweep_fields(ui, &mut setup.sweep, policy, locale);
     });
     ui.small("Offsets are in Hz. Enter an increasing list, or leave it blank to generate a sweep. A wave at sideband k has the frequency offset + k·tones.");
-    name_input_row(ui, "Ports", &mut setup.ports);
-    ui.small("Port numbers of the ports placed on the schematic, in report order. Leave it blank to report every placed port.");
+    placed_port_row(ui, "Ports", &mut setup.ports, placed_rf_ports);
     let mut sidebands = match setup.sideband_selection {
         QpspSidebandSelection::Zero => 0,
         QpspSidebandSelection::Listed => 1,

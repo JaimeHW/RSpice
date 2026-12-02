@@ -868,12 +868,13 @@ impl FormContext {
         } else {
             Vec::new()
         };
-        // Only the S-parameter form reads the design's RF ports, and the
+        // Only the S-parameter forms read the design's RF ports, and the
         // derivation walks the design's nets. Every other analysis leaves it
         // unmeasured.
-        let placed_rf_ports = matches!(draft, AnalysisDraft::SParameter(_))
-            .then(|| crate::simulation::placed_sources::placed_rf_ports(&model.schematic, None))
-            .unwrap_or_default();
+        let placed_rf_ports =
+            matches!(draft, AnalysisDraft::SParameter(_) | AnalysisDraft::Qpsp(_))
+                .then(|| crate::simulation::placed_sources::placed_rf_ports(&model.schematic, None))
+                .unwrap_or_default();
         // Only the transfer-function form offers to fill itself from the deck, and
         // reading one costs a netlist build. Every other analysis leaves it
         // unmeasured.

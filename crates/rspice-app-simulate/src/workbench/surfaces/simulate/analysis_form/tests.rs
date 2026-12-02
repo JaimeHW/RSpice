@@ -1074,3 +1074,42 @@ fn envelope_initializer_form_paints_each_active_solver_control() {
         }
     }
 }
+
+/// The QPSP form picks its ports from the RF ports the schematic places, and
+/// names a port it lists that the schematic does not place before a run.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_qpsp_ports_are_picked_from_the_placed_rf_ports() {
+    let bench = placed_ports(&[("PIN", "port=1 z0=50"), ("POUT", "port=2 z0=50")]);
+    let qpsp = |ports: &str| {
+        let mut draft = AnalysisDraft::for_kind(AnalysisKind::Qpsp);
+        if let AnalysisDraft::Qpsp(setup) = &mut draft {
+            setup.ports = ports.to_owned();
+        }
+        draft
+    };
+    let (_, painted) = render_analysis_form_against(qpsp(""), FormNames::default(), &bench);
+    assert!(
+        painted.iter().any(|line| line == "Every placed port"),
+        "the empty well reports every placed port: {painted:?}"
+    );
+    let (_, painted) = render_analysis_form_against(qpsp("2, 3"), FormNames::default(), &bench);
+    assert!(
+        painted
+            .iter()
+            .any(|line| line == "The schematic places no port 3"),
+        "{painted:?}"
+    );
+    let (_, painted) = render_analysis_form_against(qpsp("2, 2"), FormNames::default(), &bench);
+    assert!(
+        painted.iter().any(|line| line == "Port 2 is listed twice"),
+        "{painted:?}"
+    );
+    let (_, painted) = render_analysis_form_against(qpsp(""), FormNames::default(), &[]);
+    assert!(
+        painted
+            .iter()
+            .any(|line| line == "The schematic places no RF ports"),
+        "{painted:?}"
+    );
+}
