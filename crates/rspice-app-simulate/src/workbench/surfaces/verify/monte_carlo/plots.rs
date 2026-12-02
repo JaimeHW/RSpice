@@ -389,11 +389,13 @@ pub(super) fn paint_trend(
         low -= half;
         high += half;
     }
+    // A yield never reads past 0 or 100 %: its scale stops there, so a
+    // value on either bound stands on the frame and is named flush to it.
     let pad = (high - low) * 0.06;
-    let top = if spec.unit == "%" {
-        (high + pad).min(100.0)
+    let (bottom, top) = if spec.unit == "%" {
+        ((low - pad).max(0.0), (high + pad).min(100.0))
     } else {
-        high + pad
+        (low - pad, high + pad)
     };
     let first = trend[0].trials as f64;
     let end = (last.trials as f64).max(first + 1.0);
@@ -408,7 +410,7 @@ pub(super) fn paint_trend(
     let mut plot = PlotSpec::new(
         x_axis,
         XScale::Linear,
-        Axis::linear_with(low - pad, top, spec.unit, 4),
+        Axis::linear_with(bottom, top, spec.unit, 4),
     )
     .accessible_name(&name)
     .accessible_detail(&detail);
