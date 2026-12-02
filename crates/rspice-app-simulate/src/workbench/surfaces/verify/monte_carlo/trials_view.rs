@@ -155,7 +155,6 @@ impl<'s> TrialSheet<'s> {
         campaign: &'s Campaign,
         point: Option<usize>,
         session: &VerificationSessionState,
-        gate: &MonteCarloSpecificationGate,
     ) -> Self {
         Self {
             sheet,
@@ -166,7 +165,6 @@ impl<'s> TrialSheet<'s> {
                 (sheet, digest),
                 campaign,
                 point,
-                gate,
                 &session.monte_carlo_hidden,
             ),
             trials: sheet_trials(campaign, point, session.monte_carlo_failing_only),

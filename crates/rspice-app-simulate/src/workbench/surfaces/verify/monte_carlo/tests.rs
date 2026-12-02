@@ -381,16 +381,21 @@ fn a_trial_with_no_value_fails_and_is_counted_apart() {
     assert!(!says(&output, "No value"));
 }
 
-/// The Trials view's columns put the specifications that fail first, then
-/// the sheet's order; a hidden one leaves the view and its file.
+/// The Trials view's columns put the specification the most trials fail
+/// first, and those as many fail in the sheet's order; a hidden one leaves
+/// the view and its file.
 #[test]
-fn the_columns_put_failing_specifications_first_and_hide_on_request() {
+fn the_columns_put_the_most_failing_specifications_first_and_hide_on_request() {
     let trials = (0..10)
         .map(|trial| {
             vec![
-                ("offset", "V", Some(1.0e-3)),
-                ("gain", "dB", Some(if trial == 4 { 39.0 } else { 41.0 })),
-                ("idd", "A", Some(1.0e-3)),
+                (
+                    "offset",
+                    "V",
+                    Some(if trial == 2 { 3.0e-3 } else { 1.0e-3 }),
+                ),
+                ("gain", "dB", Some(if trial > 6 { 39.0 } else { 41.0 })),
+                ("idd", "A", Some(if trial == 5 { 2.0e-3 } else { 1.0e-3 })),
             ]
         })
         .collect();
@@ -410,17 +415,16 @@ fn the_columns_put_failing_specifications_first_and_hide_on_request() {
             .map(|row| sheet.rows[row].measurement.as_str())
             .collect::<Vec<_>>()
     };
-    let gate = MonteCarloSpecificationGate::NotGated;
     assert_eq!(
-        named(sheet_columns((sheet, &digest), campaign, None, &gate, &[])),
-        ["gain", "offset", "idd"]
+        named(sheet_columns((sheet, &digest), campaign, None, &[])),
+        ["gain", "offset", "idd"],
+        "three trials fail gain; one each offset and idd, in the sheet's order"
     );
     assert_eq!(
         named(sheet_columns(
             (sheet, &digest),
             campaign,
             None,
-            &gate,
             &["offset".to_owned()]
         )),
         ["gain", "idd"]
@@ -430,7 +434,7 @@ fn the_columns_put_failing_specifications_first_and_hide_on_request() {
         monte_carlo_hidden: vec!["idd".to_owned()],
         ..VerificationSessionState::default()
     };
-    let shown = TrialSheet::new((sheet, &digest), campaign, None, &session, &gate);
+    let shown = TrialSheet::new((sheet, &digest), campaign, None, &session);
     let csv = trials_csv(&shown);
     let lines = csv.split("\r\n").collect::<Vec<_>>();
     assert_eq!(lines[0], "Trial,gain (dB),offset (V)");
@@ -443,11 +447,11 @@ fn the_columns_put_failing_specifications_first_and_hide_on_request() {
     );
 
     session.monte_carlo_failing_only = true;
-    let failing = TrialSheet::new((sheet, &digest), campaign, None, &session, &gate);
-    assert_eq!(failing.trials, [4]);
+    let failing = TrialSheet::new((sheet, &digest), campaign, None, &session);
+    assert_eq!(failing.trials, [2, 5, 7, 8, 9]);
     assert_eq!(
         trials_csv(&failing).split("\r\n").nth(2),
-        Some("5,39,0.001")
+        Some("3,41,0.003")
     );
 }
 

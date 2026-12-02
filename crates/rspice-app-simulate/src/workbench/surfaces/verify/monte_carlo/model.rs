@@ -627,33 +627,30 @@ pub(super) fn no_value(shown: &Population<'_>) -> usize {
 }
 
 /// The specifications the Trials view shows as columns, by their place in
-/// the sheet: those of `campaign` the reader has not hidden, the ones whose
-/// yield at `point` does not hold first, then in sheet order.
+/// the sheet: those of `campaign` the reader has not hidden, the one the
+/// most trials at `point` fail first, and those as many fail in the sheet's
+/// order. The order follows the results alone, so it holds while the reader
+/// points, chooses and sorts.
 pub(crate) fn sheet_columns(
     (sheet, digest): (&Sheet, &Digest),
     campaign: &Campaign,
     point: Option<usize>,
-    gate: &MonteCarloSpecificationGate,
     hidden: &[String],
 ) -> Vec<usize> {
-    let failing = |row: &usize| {
+    let failing = |row: usize| {
         digest
-            .facts(*row, point)
-            .and_then(|facts| facts.yield_count)
-            .is_some_and(|count| !yield_holds(&count, gate))
+            .facts(row, point)
+            .map_or(0, |facts| facts.failing.len())
     };
-    let shown = campaign
+    let mut shown = campaign
         .rows
         .iter()
         .copied()
         .filter(|row| !hidden.contains(&sheet.rows[*row].measurement))
         .collect::<Vec<_>>();
+    // A stable sort: those as many trials fail keep the sheet's order.
+    shown.sort_by_key(|row| std::cmp::Reverse(failing(*row)));
     shown
-        .iter()
-        .copied()
-        .filter(&failing)
-        .chain(shown.iter().copied().filter(|row| !failing(row)))
-        .collect()
 }
 
 /// The trials the Trials view lists, by their place in the campaign: every

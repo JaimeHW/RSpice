@@ -679,7 +679,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     // the order the view sets them, ticked while shown.
     let columns = match (sheet.zip(digest.as_deref()), sets.get(set)) {
         (Some((sheet, digest)), Some((campaign, point, _))) => {
-            model::sheet_columns((sheet, digest), &campaigns[*campaign], *point, &gate, &[])
+            model::sheet_columns((sheet, digest), &campaigns[*campaign], *point, &[])
                 .into_iter()
                 .map(|row| {
                     (
@@ -853,7 +853,6 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 campaign,
                 *point,
                 &cx.state.verification,
-                &gate,
             );
             let asked =
                 trials_view::trials_view(ui, &shown, &mut cx.state.verification, (&gate, revision));
