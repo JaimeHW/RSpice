@@ -872,25 +872,30 @@ fn map_build_parse_error(context: &str, error: ParseWithAbortError) -> Simulatio
 }
 
 /// The statistical coordinate a build draws at: the one the caller set, or
-/// the trial the deck names, at the deck's temperature or the engine's.
+/// the trial the deck names.
+///
+/// A trial the deck names is drawn by its seed and number alone, never by the
+/// temperature its deck is solved at: a Monte Carlo run draws trial 7 at every
+/// corner it runs, and the corners compare sample for sample only when trial
+/// 7 is the same draw at each of them.
 fn spectre_statistical_coordinate_for_build(
     netlist: &Netlist,
-    temperature_kelvin: Value,
 ) -> Option<crate::netlist::SpectreStatisticalCoordinate> {
     netlist.spectre_statistical_coordinate.clone().or_else(|| {
         let trial = netlist.spectre_statistics.trial?;
         Some(crate::netlist::SpectreStatisticalCoordinate {
             seed: trial.seed,
             monte_carlo_run: trial.run,
-            temperature_celsius: netlist
-                .options
-                .temp
-                .unwrap_or_else(|| crate::constants::kelvin_to_celsius(temperature_kelvin)),
+            temperature_celsius: TRIAL_COORDINATE_TEMPERATURE_CELSIUS,
             axes: Vec::new(),
             sampling: trial.sampling,
         })
     })
 }
+
+/// The temperature every trial a deck names is drawn at, whatever the
+/// temperature its deck is solved at.
+const TRIAL_COORDINATE_TEMPERATURE_CELSIUS: Value = 27.0;
 
 fn statistical_expression_context(
     netlist: &Netlist,
@@ -6922,8 +6927,7 @@ impl Engine {
         let mut statistical_base;
         let mut statistical_process = BTreeMap::new();
         let mut statistical_coordinate = None;
-        let requested_coordinate =
-            spectre_statistical_coordinate_for_build(netlist, self.config.temperature);
+        let requested_coordinate = spectre_statistical_coordinate_for_build(netlist);
         // A trial the deck names draws only the variations it asks for.
         let scoped_trial;
         let netlist = match netlist.spectre_statistics.trial {

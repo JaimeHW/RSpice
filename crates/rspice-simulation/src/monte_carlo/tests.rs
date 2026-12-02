@@ -236,3 +236,24 @@ fn monte_carlo_a_row_naming_no_card_is_refused_with_its_name() {
     let refusal = rspice_core::Netlist::parse(&deck).expect_err("no such card");
     assert!(refusal.to_string().contains("is of nomodel"), "{refusal}");
 }
+
+/// A trial is drawn by its number alone, so it draws the same values at
+/// every temperature its deck is solved at: the resistor it varies, which
+/// has no temperature coefficient, reads the same at 27 and 125 degrees, in
+/// every variation the run draws.
+#[test]
+fn monte_carlo_a_trial_draws_the_same_values_at_every_temperature() {
+    let nominal = solve(None)[2];
+    for variation in Variation::ALL {
+        let mut drawn = setup(variation);
+        drawn.parameters[1].varies_in = VariesIn::ProcessAndMismatch;
+        let lines = trial_lines(&drawn, 4).expect("the trial's lines");
+        let typical = solve(Some(lines.clone()))[2];
+        let hot = solve(Some(format!(".temp 125\n{lines}")))[2];
+        assert_ne!(typical, nominal, "{variation:?} draws the resistor");
+        assert_eq!(
+            typical, hot,
+            "{variation:?} draws alike at both temperatures"
+        );
+    }
+}
