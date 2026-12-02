@@ -1114,6 +1114,18 @@ pub fn label_margin(ui: &Ui, spec: &PlotSpec<'_>) -> f32 {
     widest + Y_LABEL_GAP + GUTTER_EDGE
 }
 
+/// A Y value as its column would set it.
+struct YValue<'a> {
+    /// Where its tick stands.
+    tick: f32,
+    /// Where its ink's top stands.
+    top: f32,
+    /// Whether its tick lies on the frame's edge, so it is set flush to it.
+    flush: bool,
+    label: &'a str,
+    galley: std::sync::Arc<egui::Galley>,
+}
+
 fn inner_rect(rect: Rect, spec: &PlotSpec<'_>, left: f32) -> Rect {
     Rect::from_min_max(
         pos2(rect.left() + left, rect.top() + top_margin(spec)),
@@ -1391,14 +1403,32 @@ pub fn show(
     for (xv, _) in &spec.x.ticks {
         painter.vline(mx(*xv), plot_rect.y_range(), grid);
     }
-    // Every Y value centred on its tick; which of them stand is settled once
-    // the X row under the plot has set its ink.
+    // Every Y value and where it would stand: in a framed plot, one whose
+    // tick lies on the frame's top or bottom edge is set flush to that edge,
+    // inside the frame, as a value on the frame reads; any other is centred
+    // on its tick. Which of them stand is settled once the X row under the
+    // plot has set its ink.
+    let half_pixel = 0.5 / painter.pixels_per_point();
     let mut y_labels = Vec::new();
     for (yv, label) in &y_axis.ticks {
         let py = my(*yv);
         painter.hline(plot_rect.x_range(), py, grid);
         let galley = painter.layout_no_wrap(label.clone(), tick_font.clone(), y_ink);
-        y_labels.push((py - galley.size().y * 0.5, label, galley));
+        let height = galley.size().y;
+        let (top, flush) = if spec.frame && (py - plot_rect.top()).abs() <= half_pixel {
+            (plot_rect.top(), true)
+        } else if spec.frame && (py - plot_rect.bottom()).abs() <= half_pixel {
+            (plot_rect.bottom() - height, true)
+        } else {
+            (py - height * 0.5, false)
+        };
+        y_labels.push(YValue {
+            tick: py,
+            top,
+            flush,
+            label,
+            galley,
+        });
     }
     // After the grid: a grid line on the plot's bottom edge (a range that
     // starts at zero) falls on the row's rule, and the row stands over it.
@@ -1431,13 +1461,11 @@ pub fn show(
         }
         out.x_label_rect = Some(caption_rect);
     }
-    // A Y value stands on its tick and says that tick's value, or is not
-    // drawn. One on the plot's top or bottom edge hangs into the margin
-    // there where the plot keeps one and nothing stands in it, and is
-    // dropped where it would leave the plot's rect, reach the column's
-    // caption or meet the X row's caption or values: never moved. A framed
-    // plot keeps no margin above its frame, so a value on its top edge is
-    // dropped.
+    // A Y value stands on its tick, or flush to the frame's edge its tick
+    // lies on, and says that tick's value, or is not drawn: one that would
+    // leave the plot's rect, reach the column's caption or meet the X row's
+    // caption or values is dropped, never moved. A flush value stands
+    // inside the frame, so it never reaches the row.
     let room = egui::Rangef::new(
         rect.top().max(y_chrome_bottom + Y_TICK_LABEL_GAP),
         rect.bottom(),
@@ -1448,48 +1476,72 @@ pub fn show(
             galley.size(),
         )
     };
-    y_labels.retain(|(top, _, galley)| {
-        let at = label_at(*top, galley);
+    y_labels.retain(|value| {
+        let at = label_at(value.top, &value.galley);
         room.contains(at.top())
             && room.contains(at.bottom())
-            && !row_ink
-                .iter()
-                .any(|ink| ink.expand(Y_TICK_LABEL_GAP).intersects(at))
+            && (value.flush
+                || !row_ink
+                    .iter()
+                    .any(|ink| ink.expand(Y_TICK_LABEL_GAP).intersects(at)))
     });
-    // The unit rides on the topmost value that stands. One too wide for the
-    // gutter with the unit on it (the gutter is measured for the top tick's)
-    // gives way to the next one down, so the unit is never clipped.
-    if unit_on_tick {
-        while let Some((top, label, _)) = y_labels.last() {
-            let carrier =
-                painter.layout_no_wrap(top_label_with_unit(spec, label), tick_font.clone(), y_ink);
-            if label_at(*top, &carrier).left() >= rect.left() || y_labels.len() == 1 {
-                break;
-            }
-            y_labels.pop();
-        }
-    }
     // Labels that still crowd are named at even strides from the top, the
     // one with the unit always among them: stacked labels are less readable
     // than none, and a hole in the middle of a scale reads as a missing
     // value.
     let centres: Vec<f64> = y_labels
         .iter()
-        .map(|(top, _, galley)| f64::from(plot_rect.bottom() - top - galley.size().y * 0.5))
+        .map(|value| f64::from(plot_rect.bottom() - value.tick))
         .collect();
     let pitch = y_labels
         .first()
-        .map_or(0.0, |(_, _, galley)| galley.size().y + Y_TICK_LABEL_GAP);
+        .map_or(0.0, |value| value.galley.size().y + Y_TICK_LABEL_GAP);
     let mut named = even_labels(&centres, f64::from(pitch)).into_iter();
     y_labels.retain(|_| named.next().unwrap_or(false));
-    let topmost = y_labels.len().checked_sub(1);
-    for (index, (top, label, galley)) in y_labels.into_iter().enumerate() {
-        let galley = if unit_on_tick && Some(index) == topmost {
-            painter.layout_no_wrap(top_label_with_unit(spec, label), tick_font.clone(), y_ink)
+    // A flush end value that would touch its named neighbour gives way to
+    // it, so the steps between those left stay even.
+    let gives_way = |end: &YValue<'_>, neighbour: &YValue<'_>| {
+        let (upper, lower) = if end.tick < neighbour.tick {
+            (end, neighbour)
         } else {
-            galley
+            (neighbour, end)
         };
-        let at = label_at(top, &galley).min;
+        end.flush && upper.top + upper.galley.size().y + Y_TICK_LABEL_GAP > lower.top
+    };
+    if matches!(&y_labels[..], [bottom, above, ..] if gives_way(bottom, above)) {
+        y_labels.remove(0);
+    }
+    if matches!(&y_labels[..], [.., below, top] if gives_way(top, below)) {
+        y_labels.pop();
+    }
+    // The unit rides on the topmost value that stands. One too wide for the
+    // gutter with the unit on it (the gutter is measured for the top tick's)
+    // gives way to the next one down, so the unit is never clipped.
+    if unit_on_tick {
+        while let Some(value) = y_labels.last() {
+            let carrier = painter.layout_no_wrap(
+                top_label_with_unit(spec, value.label),
+                tick_font.clone(),
+                y_ink,
+            );
+            if label_at(value.top, &carrier).left() >= rect.left() || y_labels.len() == 1 {
+                break;
+            }
+            y_labels.pop();
+        }
+    }
+    let topmost = y_labels.len().checked_sub(1);
+    for (index, value) in y_labels.into_iter().enumerate() {
+        let galley = if unit_on_tick && Some(index) == topmost {
+            painter.layout_no_wrap(
+                top_label_with_unit(spec, value.label),
+                tick_font.clone(),
+                y_ink,
+            )
+        } else {
+            value.galley
+        };
+        let at = label_at(value.top, &galley).min;
         if unit_on_tick && Some(index) == topmost {
             out.y_caption = Some(Rect::from_min_size(at, galley.size()));
         }
@@ -3084,20 +3136,19 @@ mod tests {
         (shapes, view)
     }
 
-    /// A Y value stands on its tick and says that tick's value, or is not
-    /// drawn. A framed plot keeps no margin above its frame, so the value on
-    /// its top edge is dropped and the unit rides on the next one down; the
-    /// value on its bottom edge hangs into the X row where the gutter is
-    /// empty there, and gives way to the row's caption where one stands.
+    /// A Y value stands on its tick, or flush to the frame's edge its tick
+    /// lies on, inside the frame, or is not drawn: one whose tick lies just
+    /// inside an edge would cross it, centred on its tick, and is dropped.
+    /// The unit rides on the topmost value drawn.
     #[test]
-    fn a_y_value_stands_on_its_tick_or_is_dropped_never_moved() {
+    fn a_y_value_on_the_frame_stands_flush_and_one_near_it_is_dropped() {
         let size = vec2(320.0, 200.0);
-        // An X caption of "A" stands in the gutter; none leaves it empty.
-        for (x_unit, bottom_stands) in [("A", false), ("", true)] {
+        // The X caption "A" stands in the gutter beside the bottom value.
+        for (low, high, edges_stand) in [(0.0, 1.0, true), (-0.01, 1.01, false)] {
             let spec = PlotSpec::new(
-                Axis::linear(12.0, 50.0, x_unit),
+                Axis::linear(12.0, 50.0, "A"),
                 XScale::Linear,
-                Axis::linear(0.0, 1.0, "V"),
+                Axis::linear(low, high, "V"),
             );
             let (shapes, _) = plot_frames(&spec, size, &[Vec::new()]);
             let plot = inner_rect(
@@ -3117,30 +3168,37 @@ mod tests {
                 .collect();
             let mut drawn = Vec::new();
             for (value, label) in &spec.y.ticks {
-                let tick = plot.bottom() - plot.height() * *value as f32;
+                let tick = plot.bottom() - plot.height() * ((value - low) / (high - low)) as f32;
                 let with_unit = top_label_with_unit(&spec, label);
-                if let Some((text, at)) = texts.iter().find(|(text, at)| {
+                let Some((text, at)) = texts.iter().find(|(text, at)| {
                     (text == label || *text == with_unit) && at.right() < plot.left()
-                }) {
-                    assert!(
-                        (at.center().y - tick).abs() <= 1.0,
-                        "{x_unit:?}: {text} at {}, its tick at {tick}",
-                        at.center().y
-                    );
-                    drawn.push((*value, text.clone(), with_unit));
-                }
+                }) else {
+                    continue;
+                };
+                let (stands, edge) = if (tick - plot.top()).abs() <= 0.5 {
+                    (at.top(), plot.top())
+                } else if (tick - plot.bottom()).abs() <= 0.5 {
+                    (at.bottom(), plot.bottom())
+                } else {
+                    (at.center().y, tick)
+                };
+                assert!(
+                    (stands - edge).abs() <= 1.0,
+                    "{low}..{high}: {text} at {at:?}, its tick at {tick}"
+                );
+                drawn.push((*value, text.clone(), with_unit));
             }
-            assert!(drawn.len() >= 3, "{x_unit:?}: {drawn:?}");
-            assert!(drawn.iter().all(|(value, ..)| *value < 1.0), "{drawn:?}");
+            assert!(drawn.len() >= 4, "{low}..{high}: {drawn:?}");
+            let has = |wanted: f64| drawn.iter().any(|(value, ..)| *value == wanted);
+            assert_eq!(
+                (has(0.0), has(1.0)),
+                (edges_stand, edges_stand),
+                "{low}..{high}: {drawn:?}"
+            );
             let (_, top, with_unit) = drawn.last().expect("values are drawn");
             assert_eq!(
                 top, with_unit,
-                "{x_unit:?}: the unit rides on the top value"
-            );
-            assert_eq!(
-                drawn.iter().any(|(value, ..)| *value == 0.0),
-                bottom_stands,
-                "{x_unit:?}: {drawn:?}"
+                "{low}..{high}: the unit rides on the top value"
             );
         }
     }
