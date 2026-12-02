@@ -33,6 +33,7 @@ mod checks;
 mod cli;
 mod commands;
 mod console;
+mod disk_pause;
 mod hdf5;
 mod input_file;
 mod observability;

@@ -63,7 +63,7 @@ pub use verify::{check_segment, segment_verified, verify_segment};
 #[cfg(any(unix, windows))]
 pub use watch::volume_free_space;
 pub use watch::{
-    CLOSING_RESERVE, FreeSpace, SpaceWarning, StorageBudget, WatchedIo, WatchedSink,
-    available_bytes,
+    CLOSING_RESERVE, DiskGuard, FreeSpace, SpaceWarning, Stopped, StorageBudget, WatchedIo,
+    WatchedSink, available_bytes,
 };
 pub use writer::{RunStatus, SegmentWriter, StopReason, StoreReceipt};

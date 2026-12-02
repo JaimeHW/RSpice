@@ -139,6 +139,11 @@ pub struct SimulationRunner {
     #[cfg(not(target_arch = "wasm32"))]
     storage_budget: Option<Arc<crate::results_store::StorageBudget>>,
 
+    /// The guard on the results drive of the run whose tasks this runner solves, which pauses
+    /// their writes at the drive's reserve; kept across its tasks until the next run's replaces it.
+    #[cfg(not(target_arch = "wasm32"))]
+    disk_guard: Option<Arc<rspice_results_store::DiskGuard>>,
+
     /// The segment the running transient writes, while it writes it, so the controller draws the
     /// rows written so far from it.
     #[cfg(not(target_arch = "wasm32"))]
@@ -196,6 +201,8 @@ impl SimulationRunner {
             transient_states: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             storage_budget: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_guard: None,
             #[cfg(not(target_arch = "wasm32"))]
             live_segment: Arc::default(),
             hdl_run_files: Default::default(),
@@ -288,6 +295,18 @@ impl SimulationRunner {
         let _ = limit;
     }
 
+    /// Pause the tasks started from here on, a run's, at `guard`'s reserve on the drive their
+    /// results go to, one guard across all of them; `None` writes them on until the drive fills.
+    /// A browser run keeps its results in memory, and writes to no drive.
+    pub fn begin_disk_guard(&mut self, guard: Option<Arc<rspice_results_store::DiskGuard>>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.disk_guard = guard;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = guard;
+    }
+
     /// Start a new run's record of the files its analyses write: the tasks
     /// started from here on share it, and none appends to what an earlier
     /// run wrote.
@@ -297,14 +316,15 @@ impl SimulationRunner {
 
     /// Solve the tasks started from here on as one of the tasks of `run`'s
     /// run: one count of what they write against its storage budget, one
-    /// record of the files its designs write, and one store of the states a
-    /// transient captured for the cards bound to it, whichever runner solves
-    /// each task.
+    /// guard on its results drive, one record of the files its designs
+    /// write, and one store of the states a transient captured for the cards
+    /// bound to it, whichever runner solves each task.
     pub fn share_run_with(&mut self, run: &SimulationRunner) {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.transient_states = Arc::clone(&run.transient_states);
             self.storage_budget.clone_from(&run.storage_budget);
+            self.disk_guard.clone_from(&run.disk_guard);
         }
         #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
         self.test_pool.clone_from(&run.test_pool);
@@ -647,6 +667,7 @@ impl SimulationRunner {
                 )),
                 backends: Some(self.backends.clone()),
                 storage_budget: self.storage_budget.clone(),
+                disk_guard: self.disk_guard.clone(),
                 live_segment,
                 hdl_run_files: Some(self.hdl_run_files.clone()),
                 ..RunStreams::default()
@@ -848,6 +869,9 @@ pub(in crate::runner) struct RunStreams {
     /// The storage budget the run's transients write their results stores against.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::runner) storage_budget: Option<Arc<crate::results_store::StorageBudget>>,
+    /// The guard that pauses the run's transients at the reserve of the drive they write to.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::runner) disk_guard: Option<Arc<rspice_results_store::DiskGuard>>,
     /// Where the run's transients name the segment they write while they write it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::runner) live_segment: Option<crate::results_store::LiveSegmentSlot>,
@@ -1246,6 +1270,8 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
         #[cfg(not(target_arch = "wasm32"))]
         storage_budget,
         #[cfg(not(target_arch = "wasm32"))]
+        disk_guard,
+        #[cfg(not(target_arch = "wasm32"))]
         live_segment,
         hdl_run_files,
     } = streams;
@@ -1265,6 +1291,16 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
     // Every results store the run writes counts against its plan's storage budget.
     #[cfg(not(target_arch = "wasm32"))]
     let _storage_budget = storage_budget.map(crate::results_store::install_storage_budget);
+    // Every results store the run writes pauses at its drive's reserve, until it resumes or the
+    // run is stopped.
+    #[cfg(not(target_arch = "wasm32"))]
+    let _disk_guard = disk_guard.map(|guard| {
+        let stopped = Arc::clone(&abort_flag);
+        crate::results_store::install_disk_guard((
+            guard,
+            Arc::new(move || stopped.load(Ordering::SeqCst)),
+        ))
+    });
     // The run's transients name the segment they write, for the host to draw from while they run.
     #[cfg(not(target_arch = "wasm32"))]
     let _live_segment = live_segment.map(crate::results_store::install_live_segment);

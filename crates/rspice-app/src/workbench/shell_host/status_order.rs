@@ -384,8 +384,10 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
     let text = engine_words(app, availability);
     let outcome = run_outcome(app, availability);
     let (text, mark) = match (text, &outcome) {
-        // A run held for memory is a warning to answer, not a run going.
-        (Some(text), _) if held_for_memory(app) => (text, StatusMark::Problem(Problem::Warning)),
+        // A run held for memory or paused for disk space is a warning to answer, not a run going.
+        (Some(text), _) if held_for_memory(app) || paused_for_disk(app) => {
+            (text, StatusMark::Problem(Problem::Warning))
+        }
         (Some(text), _) => (
             text,
             engine_status_mark(
@@ -412,6 +414,11 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
                 ))
             },
         )
+    } else if let Some(pause) = &app.state.model.simulation.execution.disk_paused {
+        Cow::Owned(format!(
+            "{} Resume, above Simulate's bar, looks at the drive again; Stop ends the run.",
+            pause.message()
+        ))
     } else if let Some(warning) = app.state.runs.memory_warning() {
         Cow::Owned(format!(
             "{} Run anyway above the deck runs it; Stop drops it.",
@@ -596,7 +603,8 @@ fn preflight_checking(app: &RSpiceApp) -> Option<PreflightStage> {
 fn engine_words(app: &RSpiceApp, availability: &EngineAvailability) -> Option<String> {
     match preflight_checking(app) {
         Some(stage) => Some(preflight_status(stage)),
-        None => memory_words(app)
+        None => paused_words(app)
+            .or_else(|| memory_words(app))
             .or_else(|| deck_preparing_words(app))
             .or_else(|| waiting_words(app))
             .or_else(|| simulation_engine_status(&app.state.model.simulation, availability)),
@@ -643,6 +651,25 @@ fn held_warning(
 /// check speaks over it.
 fn held_for_memory(app: &RSpiceApp) -> bool {
     (held_warning(app).is_some() || app.state.runs.preflight.held_for_disk.is_some())
+        && preflight_checking(app).is_none()
+}
+
+/// What the running run paused for disk space says of its drive: "Paused ·
+/// 1.9 GB free on C:".
+fn paused_words(app: &RSpiceApp) -> Option<String> {
+    app.state
+        .model
+        .simulation
+        .execution
+        .disk_paused
+        .as_ref()
+        .map(rspice_simulation::execution::run_disk::DiskPause::status)
+}
+
+/// Whether the running run waits for room on its results drive, and no
+/// check speaks over it.
+fn paused_for_disk(app: &RSpiceApp) -> bool {
+    app.state.model.simulation.execution.disk_paused.is_some()
         && preflight_checking(app).is_none()
 }
 

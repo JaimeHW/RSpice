@@ -402,10 +402,11 @@ fn create_store(ctx: &RunContext<'_>) -> Result<OpenStore, CliError> {
         }
     };
     let free = free_space(&store.dir);
+    let guard = disk_guard(&free, &store.dir);
     Ok(OpenStore {
         store,
         segment,
-        sink: StoreSink::new(WatchedIo::new(io, free.clone())),
+        sink: StoreSink::new(WatchedIo::new(io, free.clone()).with_guard(guard)),
         free,
     })
 }
@@ -486,7 +487,12 @@ fn reopen_beside_output(
     let free = free_space(&dir);
     let reopened = FileIo::open_writable(&segment)
         .map_err(StoreError::from)
-        .and_then(|io| StoreSink::appending(WatchedIo::new(io, free.clone()), checkpoint.time));
+        .and_then(|io| {
+            StoreSink::appending(
+                WatchedIo::new(io, free.clone()).with_guard(disk_guard(&free, &dir)),
+                checkpoint.time,
+            )
+        });
     match reopened {
         Ok(sink) => Ok(Some(OpenStore {
             store: RunStore {
@@ -3176,6 +3182,28 @@ fn storage_full(
         message,
         store: kept_at,
     }
+}
+
+/// The guard that pauses a run where the drive of its store at `dir`, whose free space `free`
+/// reads, comes down to the reserve, until there is room again or the run is stopped.
+fn disk_guard(
+    free: &FreeSpace,
+    dir: &Path,
+) -> Option<(
+    std::sync::Arc<rspice_results_store::DiskGuard>,
+    rspice_results_store::Stopped,
+)> {
+    // A test's quota is a volume that fills: its run stops there, as a run does whose drive fills
+    // before the guard sees it.
+    #[cfg(test)]
+    if tests::QUOTA.with(std::cell::Cell::get).is_some() {
+        return None;
+    }
+    let drive = rspice_simulation::execution::run_disk::drive_of(dir);
+    Some((
+        crate::disk_pause::guard(std::sync::Arc::clone(free), drive),
+        crate::disk_pause::stopped(),
+    ))
 }
 
 fn free_space(dir: &Path) -> FreeSpace {

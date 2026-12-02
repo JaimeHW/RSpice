@@ -8,7 +8,12 @@ use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub use rspice_results_store::FreeSpace;
+pub use rspice_results_store::{DiskGuard, FreeSpace};
+
+/// The free space a run leaves on its drive where nothing sets one: the
+/// command line's, and Preferences' until a person changes it.
+pub const DEFAULT_RESERVE_BYTES: u64 =
+    rspice_simulation_contract::output_policy::RunRetention::DEFAULT_RESERVE_BYTES;
 use rspice_simulation_contract::run_set::format_bytes;
 
 /// The drive a run's results go to, and what it has free.
@@ -206,6 +211,16 @@ impl DiskPause {
         )
     }
 
+    /// The run's state in a few words: "Paused · 1.9 GB free on C:".
+    #[must_use]
+    pub fn status(&self) -> String {
+        format!(
+            "Paused \u{b7} {} free on {}",
+            format_bytes(self.free_bytes),
+            self.drive
+        )
+    }
+
     /// The command line's words: it resumes by itself once there is room.
     #[must_use]
     pub fn command_line_message(&self) -> String {
@@ -217,6 +232,23 @@ impl DiskPause {
             format_bytes(self.reserve_bytes)
         )
     }
+}
+
+/// What a run says as it writes on after a pause: "Resumed: C: has room
+/// above its 2 GB reserve again."
+#[must_use]
+pub fn resumed_message(drive: &str, reserve_bytes: u64) -> String {
+    format!(
+        "Resumed: {drive} has room above its {} reserve again.",
+        format_bytes(reserve_bytes)
+    )
+}
+
+/// How a reader knows the drive `path` is on: "C:" on Windows, the path
+/// itself elsewhere.
+#[must_use]
+pub fn drive_of(path: &std::path::Path) -> String {
+    drive_name(path)
 }
 
 #[cfg(test)]

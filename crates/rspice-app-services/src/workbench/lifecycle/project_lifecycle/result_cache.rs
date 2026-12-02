@@ -137,6 +137,8 @@ impl ResultKey {
                     phase: _,
                     live_window: _,
                     live_preview_note: _,
+                    disk_paused: _,
+                    resume_disk_pause: _,
                     task_progress: _,
                     planned_tasks: _,
                     ended: _,

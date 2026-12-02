@@ -18,4 +18,5 @@ mod support;
 mod tile_tests;
 #[cfg(any(unix, windows))]
 mod watch_tests;
+mod disk_guard_tests;
 mod writer_tests;

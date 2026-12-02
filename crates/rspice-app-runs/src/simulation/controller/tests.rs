@@ -1096,6 +1096,8 @@ mod periodic_port_noise;
 mod run_checks;
 mod run_log;
 mod simultaneous_tasks;
+#[cfg(not(target_arch = "wasm32"))]
+mod disk_pause;
 mod small_signal_bias;
 mod task_progress;
 

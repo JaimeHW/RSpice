@@ -105,6 +105,12 @@ fn execute_inner(args: &StudyRunArgs, config: &Config, quiet: bool) -> Result<Va
     let mut executed_netlists = BTreeMap::new();
     let mut retained_bytes = 0u64;
     let mut runner = SimulationRunner::new();
+    // The run pauses where its results drive comes down to the reserve, and writes on once there
+    // is room; Ctrl+C stops the runner, and with it the wait.
+    runner.begin_disk_guard(Some(crate::disk_pause::guard(
+        rspice_simulation::execution::run_disk::results_free_space(),
+        rspice_simulation::execution::run_disk::results_drive_name(),
+    )));
     for task_receipt in receipt.tasks() {
         check_abort(args.study.timeout)?;
         let task = pending

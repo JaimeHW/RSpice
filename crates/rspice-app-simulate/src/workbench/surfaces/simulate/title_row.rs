@@ -1,6 +1,7 @@
 //! Simulate's one bar, over every page: the test and the design it runs,
 //! the page's own action, and the hop to the test's last run. Over the bar,
-//! the band of a run held for memory.
+//! the band of a run held for memory or for disk space, and of a run paused
+//! for disk space.
 
 use super::*;
 use egui::RichText;
@@ -26,6 +27,7 @@ pub(super) fn memory_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         None => {}
     }
     disk_band(ui, cx);
+    pause_band(ui, cx);
 }
 
 /// The band of the plan's run held because it may write more than its
@@ -52,6 +54,39 @@ fn disk_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .wb
             .outbox
             .push(crate::workbench::framework::requests::RunPlanAnyway),
+        Some(crate::ui::widgets::HeldRunAnswer::Stop) => cx.execute(ids::STOP_SIMULATION),
+        None => {}
+    }
+}
+
+/// The band of the running run paused because its results drive came down
+/// to the reserve, with Resume, which looks at the drive again, and Stop.
+/// Nothing while the run writes.
+fn pause_band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let Some(pause) = cx.model.simulation.execution.disk_paused.clone() else {
+        return;
+    };
+    let numbers = pause.message();
+    let message = format!(
+        "{numbers} Resume looks at the drive again; Stop ends the run, keeping what Keep partial \
+         results keeps."
+    );
+    let answer = crate::ui::widgets::held_run_band(
+        ui,
+        &crate::ui::widgets::HeldRunBand {
+            numbers: &numbers,
+            message: &message,
+            caution: None,
+            run_anyway: "Resume",
+            run_anyway_hint: "Look at the drive again, and write on if it has room above the reserve",
+            stop: "Stop",
+            stop_hint: "Stop the run",
+        },
+    );
+    match answer {
+        Some(crate::ui::widgets::HeldRunAnswer::RunAnyway) => {
+            cx.model.simulation.execution.resume_disk_pause = true;
+        }
         Some(crate::ui::widgets::HeldRunAnswer::Stop) => cx.execute(ids::STOP_SIMULATION),
         None => {}
     }

@@ -1,10 +1,12 @@
 //! The disk watch around a run's segment: a preflight that refuses a run whose rows cannot fit
-//! before it solves, and a watch that stops it cleanly, keeping every whole chunk, when the
-//! volume fills while it runs.
+//! before it solves, a guard that pauses a run whose drive comes down to its reserve until there
+//! is room again, and a watch that stops it cleanly, keeping every whole chunk, when the volume
+//! fills while it runs.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rspice_core_base::result_sink::{
     EventChange, ResultSchema, ResultSink, RunMeta, RunStatus, SinkReceipt, SinkStop,
@@ -77,6 +79,139 @@ pub fn available_bytes(path: &Path) -> Option<u64> {
 #[cfg(not(any(unix, windows)))]
 pub fn available_bytes(_path: &Path) -> Option<u64> {
     None
+}
+
+/// Whether the run a writer writes for was stopped: a paused writer asks it as it waits.
+pub type Stopped = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// How often a paused writer asks whether its run was stopped: well under what a person notices.
+const PAUSE_POLL: Duration = Duration::from_millis(50);
+
+/// A run's guard on the drive its results go to, shared by every writer of the run. When a write
+/// would take the drive below the reserve, the run pauses: that writer waits, holding its rows,
+/// and so does every other writer of the run at its next write, while the solvers wait on them.
+/// Nothing is lost. [`DiskGuard::resume`] looks at the drive again; with
+/// [`DiskGuard::rechecking_every`] a paused writer also looks by itself. A run stopped while it is
+/// paused writes on, its writers no longer waiting, and stops as a run stops.
+pub struct DiskGuard {
+    free: FreeSpace,
+    reserve: u64,
+    recheck: Option<Duration>,
+    said: Option<Box<dyn Fn(Option<u64>) + Send + Sync>>,
+    /// The bytes free when the drive was last looked at, while the run is paused.
+    paused: Mutex<Option<u64>>,
+    changed: Condvar,
+}
+
+impl DiskGuard {
+    /// A guard keeping `reserve` bytes free on the drive `free` reads.
+    pub fn new(free: FreeSpace, reserve: u64) -> Self {
+        Self {
+            free,
+            reserve,
+            recheck: None,
+            said: None,
+            paused: Mutex::new(None),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Have a paused writer look at the drive again every `interval`, and write on once there is
+    /// room: how a run with no one to press Resume waits, on the command line.
+    #[must_use]
+    pub fn rechecking_every(mut self, interval: Duration) -> Self {
+        self.recheck = Some(interval);
+        self
+    }
+
+    /// Tell `said` when the run pauses, with the bytes free, and when it writes on, with `None`.
+    #[must_use]
+    pub fn saying(mut self, said: impl Fn(Option<u64>) + Send + Sync + 'static) -> Self {
+        self.said = Some(Box::new(said));
+        self
+    }
+
+    /// The free space the run leaves on its drive.
+    pub fn reserve(&self) -> u64 {
+        self.reserve
+    }
+
+    /// The drive's free space, as the guard reads it.
+    pub fn free_space(&self) -> FreeSpace {
+        Arc::clone(&self.free)
+    }
+
+    /// The bytes the drive had free when it was last looked at, while the run is paused.
+    pub fn paused(&self) -> Option<u64> {
+        *self.lock()
+    }
+
+    /// Look at the drive again: the run writes on if it has room above the reserve, and stays
+    /// paused, at what the drive has now, if not. Whether it writes on.
+    pub fn resume(&self) -> bool {
+        let mut paused = self.lock();
+        paused.is_none() || self.look(&mut paused)
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
+        self.paused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Look at the drive while the run is paused; see [`Self::resume`].
+    fn look(&self, paused: &mut Option<u64>) -> bool {
+        match (self.free)() {
+            Some(free) if free < self.reserve.saturating_add(CLOSING_RESERVE) => {
+                *paused = Some(free);
+                false
+            }
+            _ => {
+                *paused = None;
+                self.changed.notify_all();
+                if let Some(said) = &self.said {
+                    said(None);
+                }
+                true
+            }
+        }
+    }
+
+    /// Before a write that grows a segment by `grows` bytes, keeping `closing` bytes to close it:
+    /// return at once while the drive has room for it above the reserve; else pause the run, and
+    /// wait until it resumes with room for the write, or until `stopped` says it was stopped.
+    pub(crate) fn wait_for_room(&self, grows: u64, closing: u64, stopped: &dyn Fn() -> bool) {
+        let mut paused = self.lock();
+        loop {
+            if stopped() {
+                return;
+            }
+            if paused.is_none() {
+                match (self.free)() {
+                    Some(free) if free < grows.saturating_add(closing.max(self.reserve)) => {
+                        *paused = Some(free);
+                        if let Some(said) = &self.said {
+                            said(Some(free));
+                        }
+                    }
+                    _ => return,
+                }
+            }
+            let mut looked = Instant::now();
+            while paused.is_some() && !stopped() {
+                paused = self
+                    .changed
+                    .wait_timeout(paused, PAUSE_POLL)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+                if let Some(every) = self.recheck
+                    && paused.is_some()
+                    && looked.elapsed() >= every
+                {
+                    looked = Instant::now();
+                    self.look(&mut paused);
+                }
+            }
+        }
+    }
 }
 
 /// The bytes one run may keep in its results store, its plan's storage budget, and the bytes the
@@ -162,6 +297,8 @@ pub struct WatchedIo<I> {
     io: I,
     free: FreeSpace,
     budget: Option<Arc<StorageBudget>>,
+    /// The run's guard on its drive, and whether the run was stopped.
+    guard: Option<(Arc<DiskGuard>, Stopped)>,
     /// The bytes this segment has counted against the budget.
     counted: u64,
     /// A write was refused or the writer is closing the segment: nothing is refused any more.
@@ -179,6 +316,7 @@ impl<I> WatchedIo<I> {
             io,
             free,
             budget: None,
+            guard: None,
             counted: 0,
             closing: false,
             reserve: CLOSING_RESERVE,
@@ -190,6 +328,14 @@ impl<I> WatchedIo<I> {
     #[must_use]
     pub fn with_budget(mut self, budget: Option<Arc<StorageBudget>>) -> Self {
         self.budget = budget;
+        self
+    }
+
+    /// Pause the run at `guard`'s reserve rather than write past it, until it resumes or
+    /// `stopped` says the run was stopped.
+    #[must_use]
+    pub fn with_guard(mut self, guard: Option<(Arc<DiskGuard>, Stopped)>) -> Self {
+        self.guard = guard;
         self
     }
 
@@ -211,6 +357,9 @@ impl<I: SegmentIo> SegmentIo for WatchedIo<I> {
         let grows = end.saturating_sub(size);
         if grows > 0 && watched {
             if !self.closing {
+                if let Some((guard, stopped)) = &self.guard {
+                    guard.wait_for_room(grows, self.reserve, &**stopped);
+                }
                 match (self.free)() {
                     Some(free) if free < grows.saturating_add(self.reserve) => {
                         self.closing = true;

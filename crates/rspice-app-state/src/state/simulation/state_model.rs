@@ -57,6 +57,14 @@ pub struct SimulationExecutionState {
     /// What the running transient's live plot leaves out, when it leaves something out.
     pub live_preview_note: Option<String>,
 
+    /// The running run waits for room on the drive its results go to, which came down to the
+    /// reserve: what the drive has free and the reserve. `None` while it writes.
+    pub disk_paused: Option<rspice_simulation::execution::run_disk::DiskPause>,
+
+    /// The reader asked the run paused for disk space to look at its drive again and write on,
+    /// for the controller to do.
+    pub resume_disk_pause: bool,
+
     /// Where a run of several tasks stands, while one of them runs.
     pub task_progress: Option<TaskProgress>,
 

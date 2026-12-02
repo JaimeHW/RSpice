@@ -64,6 +64,7 @@ mod analysis_spec_build;
 mod completion;
 use analysis_spec_build::analysis_inputs;
 mod deck_preparation;
+mod disk_pause;
 pub use deck_preparation::{
     BeforePreparing, DeckAction, DeckRunVerdict, prepare_deck_runs_away_from_frame,
 };
@@ -243,6 +244,12 @@ pub struct SimulationController {
     current_saved_output_contracts: Vec<PreparedSavedOutput>,
     /// Save/streaming policy authenticated by the active prepared snapshot.
     current_save_policy: crate::simulation::execution::SavePolicy,
+    /// The guard on the drive the latest run's results go to, which pauses its writes at the
+    /// reserve, and the drive's name; `None` before the first run, and in a browser.
+    disk_guard: Option<(
+        std::sync::Arc<rspice_simulation::execution::run_disk::DiskGuard>,
+        String,
+    )>,
     /// Source domain authenticated by the active run dispatch. Manual-deck
     /// task IDs are deterministic source projections, not plan-owned IDs.
     current_source_domain: AnalysisResultSourceDomain,
@@ -403,6 +410,7 @@ impl SimulationController {
             current_saved_output_contracts: Vec::new(),
             current_save_policy:
                 crate::simulation::execution::SavePolicy::RetainEngineProducedResults,
+            disk_guard: None,
             current_source_domain: AnalysisResultSourceDomain::SimulationPlan,
             current_deck_outputs: Default::default(),
             current_run_id: None,
@@ -528,6 +536,7 @@ impl SimulationController {
 
         self.cancel_queued_run_asked(state);
         self.run_again_asked(state);
+        self.resume_asked(state.model_mut());
 
         // Poll for completion
         self.note_finished_tasks();
@@ -557,6 +566,7 @@ impl SimulationController {
             .filter(|_| is_running && self.streams_live());
         // A run asked to stop is stopping, whatever stage the engine last named.
         let stopping = state.model().simulation.cancellation_is_pending();
+        self.publish_disk_pause(state.model_mut(), is_running && !stopping);
         let execution = &mut state.model_mut().simulation.execution;
         execution.progress =
             Self::ui_progress_fraction(self.runner.progress_fraction(), is_running);
@@ -572,7 +582,12 @@ impl SimulationController {
         execution.phase = match (is_running, stopping) {
             (false, _) => None,
             (true, true) => Some("stopping".to_owned()),
-            (true, false) => run_lines::phase_words(&self.runner.status()),
+            // A run paused for disk space says so over whatever stage it paused in.
+            (true, false) => execution
+                .disk_paused
+                .as_ref()
+                .map(rspice_simulation::execution::run_disk::DiskPause::status)
+                .or_else(|| run_lines::phase_words(&self.runner.status())),
         };
         execution.live_window = live_window;
         if !is_running {
@@ -802,6 +817,9 @@ impl SimulationController {
         // storage budget as they write it.
         self.runner
             .begin_storage_budget(dispatched_save_policy.maximum_storage_bytes());
+        // One guard on the drive the run's results go to: every task pauses where the drive
+        // comes down to the reserve Preferences keep, until it is resumed or stopped.
+        self.begin_disk_guard(model.preferences.disk_reserve_bytes());
         // One record of the files the run's analyses write, shared by all its
         // tasks, so a later analysis appends to what an earlier one wrote and
         // nothing appends to an earlier run's.

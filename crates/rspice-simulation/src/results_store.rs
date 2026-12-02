@@ -211,6 +211,41 @@ pub(crate) fn storage_budget() -> Option<Arc<StorageBudget>> {
     STORAGE_BUDGET.with(|slot| slot.borrow().clone())
 }
 
+pub use rspice_results_store::{DiskGuard, Stopped};
+
+thread_local! {
+    /// The guard on the results drive of the run solving on this thread, and whether that run was
+    /// stopped: every segment it writes pauses at the drive's reserve.
+    static DISK_GUARD: std::cell::RefCell<Option<(Arc<DiskGuard>, Stopped)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Pause every segment the run on this thread writes at `guard`'s reserve, until the guard drops.
+#[must_use]
+pub(crate) fn install_disk_guard(guard: (Arc<DiskGuard>, Stopped)) -> DiskGuardSlot {
+    let previous = DISK_GUARD.with(|slot| slot.replace(Some(guard)));
+    DiskGuardSlot { previous }
+}
+
+/// What removes a run's disk guard from its thread, on every exit path.
+pub(crate) struct DiskGuardSlot {
+    previous: Option<(Arc<DiskGuard>, Stopped)>,
+}
+
+impl Drop for DiskGuardSlot {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        DISK_GUARD.with(|slot| {
+            slot.replace(previous);
+        });
+    }
+}
+
+/// The guard on the results drive of the run on this thread, when its host set one.
+pub(crate) fn disk_guard() -> Option<(Arc<DiskGuard>, Stopped)> {
+    DISK_GUARD.with(|slot| slot.borrow().clone())
+}
+
 /// Where the segment a running transient writes is, while it writes it: the host draws the rows
 /// written so far from there, so they reach it without a copy of each accepted point.
 pub type LiveSegmentSlot = Arc<std::sync::Mutex<Option<PathBuf>>>;
