@@ -128,7 +128,14 @@ fn the_verify_inspector_states_the_monte_carlo_run_without_its_dataset_identity(
 
     assert_states(
         &painted,
-        &["Monte Carlo", "Trials", "40", "Seed", "6699", "12.4 s"],
+        &[
+            "Monte Carlo",
+            "Trials",
+            "40 of 40",
+            "Seed",
+            "6699",
+            "12.4 s",
+        ],
         &[
             "Run definition",
             "Wilson",
