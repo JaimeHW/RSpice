@@ -1372,3 +1372,67 @@ fn rows_take_the_height_asked_and_bands_keep_theirs() {
         "a band keeps a line's height: {band}"
     );
 }
+
+/// Where `words` were painted, the first time.
+fn painted_at(output: &egui::FullOutput, words: &str) -> Option<Rect> {
+    fn find(shape: &egui::Shape, words: &str) -> Option<Rect> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.text() == words => {
+                Some(Rect::from_min_size(text.pos, text.galley.size()))
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, words)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, words))
+}
+
+/// A table whose rows scroll keeps its last column's words clear of the
+/// scroll bar floating over its right edge, at the bar's widest and its
+/// margin, and they stand there whether the rows scroll or not; the head
+/// lines up with them.
+#[test]
+fn the_last_columns_words_clear_the_scroll_bar_and_stay_put() {
+    let ctx = context();
+    let columns = vec![Column::name("Output", 160.0), Column::number("Value", 96.0)];
+    let row = |row: usize| {
+        vec![
+            Cell::text(format!("Row {row}")),
+            Cell::number(format!("{row}.0")),
+        ]
+    };
+    let right_of = |rows: usize| {
+        let mut drawn = None;
+        for _ in 0..2 {
+            drawn = Some(frame(&ctx, 600.0, Vec::new(), |ui| {
+                DataTable::new("clears", &columns, rows)
+                    .max_height(240.0)
+                    .show(ui, row)
+            }));
+        }
+        let (_, geometry, output) = drawn.expect("two frames");
+        let value = painted_at(&output, "1.0").expect("row 1's value is painted");
+        let head = painted_at(&output, "Value").expect("the head is painted");
+        (cell(&geometry, 1).right(), value.right(), head.right())
+    };
+    let bar = ctx.global_style().spacing.scroll;
+    let reach = bar.bar_width + bar.bar_outer_margin + bar.bar_inner_margin;
+    let (edge, scrolled, head) = right_of(200);
+    assert!(
+        edge - scrolled >= reach - 0.5,
+        "the value ends {} short of the edge, inside the bar's {reach}",
+        edge - scrolled
+    );
+    assert!(
+        (head - scrolled).abs() < 1.0,
+        "head {head}, value {scrolled}"
+    );
+    let (_, fits, _) = right_of(3);
+    assert!(
+        (fits - scrolled).abs() < 0.5,
+        "a table that fits puts its value at {fits}, one that scrolls at {scrolled}"
+    );
+}

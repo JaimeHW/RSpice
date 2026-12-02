@@ -1019,6 +1019,9 @@ pub struct DataTable<'a> {
     /// The room before the first column's words that the selection marks
     /// take under a coarse pointer; none elsewhere.
     lead_gutter: f32,
+    /// The room after the last column's words: the edge inset, or the
+    /// scroll bar's reach and its margin for a table whose rows scroll.
+    trailing: f32,
     kind: Kind,
     /// Drawn as a panel's rows of facts are: no rule between its rows or
     /// its columns, its words at a fact row's size and its rows at their
@@ -1449,6 +1452,7 @@ impl<'a> DataTable<'a> {
             cell_selection: false,
             multi: false,
             lead_gutter: 0.0,
+            trailing: TABLE_EDGE_INSET,
             kind: Kind::Grid,
             plain_rows: false,
             standard: false,
@@ -1793,6 +1797,42 @@ impl<'a> DataTable<'a> {
             self.lead_gutter = t.metrics.touch_target();
             self.columns.to_mut()[0].width += self.lead_gutter - TABLE_EDGE_INSET;
         }
+        // A table whose rows scroll keeps its last column's words clear of
+        // the bar that floats over its right edge, at the bar's widest and
+        // its margin, whether or not it shows: a value never moves as rows
+        // come and go, and the bar never covers one. The last column grows
+        // by that room, so its words keep theirs, and a table that fitted its
+        // width still does: the widest flexible column gives the room back,
+        // or, with none, the spare the last column was to take. A table in a
+        // pane that scrolls shows every row and its words keep the pane's
+        // inset.
+        if self.panel != PanelFit::EveryRow && !self.columns.is_empty() {
+            let bar = ui.spacing().scroll;
+            let wanted =
+                (theme::scroll_thumb_room(ui) + bar.bar_inner_margin - TABLE_EDGE_INSET).max(0.0);
+            let columns = self.columns.to_mut();
+            let least = columns.iter().map(|column| column.width).sum::<f32>();
+            let fitted = least <= available + 0.5;
+            let flexible = columns.iter().any(|column| column.flex > 0.0);
+            let grant = if fitted && !flexible {
+                wanted.min((available - least).max(0.0))
+            } else {
+                wanted
+            };
+            self.trailing = TABLE_EDGE_INSET + grant;
+            if let Some(last) = columns.last_mut() {
+                last.width += grant;
+            }
+            if fitted
+                && least + grant > available + 0.5
+                && let Some(widest) = columns
+                    .iter_mut()
+                    .filter(|column| column.flex > 0.0)
+                    .max_by(|left, right| left.width.total_cmp(&right.width))
+            {
+                widest.width = (widest.width - grant).max(MIN_COLUMN_W);
+            }
+        }
         // A column the reader sized keeps that width, whatever share of the
         // spare it was given: the flexible columns left share what is over.
         if let Some(state) = state.as_deref()
@@ -1968,7 +2008,7 @@ impl<'a> DataTable<'a> {
                 }
             }
         };
-        // The bar floats over the last column's edge inset, which holds no
+        // The bar floats over the last column's trailing room, which holds no
         // words, so the columns keep their width whether it shows or not.
         let viewport_w = available.max(1.0);
         let least: f32 = self.columns.iter().map(|column| column.width).sum();
@@ -2776,7 +2816,7 @@ impl<'a> DataTable<'a> {
             CELL_PAD
         };
         let right = if column + 1 == self.columns.len() {
-            TABLE_EDGE_INSET
+            self.trailing
         } else {
             CELL_PAD
         };

@@ -1305,10 +1305,10 @@ impl DataTable<'_> {
                 .as_ref()
                 .map_or(0.0, |facts| facts.size().x + 2.0 * CELL_PAD);
             let room =
-                (shown.right() - TABLE_EDGE_INSET - count_room - facts_room - words_left).max(0.0);
+                (shown.right() - self.trailing - count_room - facts_room - words_left).max(0.0);
             if let Some(facts) = facts {
                 let at = pos2(
-                    shown.right() - TABLE_EDGE_INSET - facts.size().x,
+                    shown.right() - self.trailing - facts.size().x,
                     shown.center().y - facts.size().y * 0.5,
                 );
                 painter.galley(at, facts, t.color.text_dim);
