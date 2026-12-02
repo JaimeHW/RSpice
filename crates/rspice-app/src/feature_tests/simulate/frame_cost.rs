@@ -61,10 +61,15 @@ fn the_analyses_route_expands_the_declared_space_once_a_frame() {
         "the frame drew the Analyses route"
     );
 
+    // A frame that lays a control out for the first time may ask egui for a
+    // second pass, as the transient's empty WAV files section does to centre
+    // its recovery button, and egui then draws the whole route again inside
+    // this one frame. What must not grow is the cost of one pass.
+    let passes = output.platform_output.num_completed_passes.max(1);
     assert_eq!(
         count(Derivation::SpaceExpansion),
-        1,
-        "the route resolves the space once and lends it to both columns"
+        passes,
+        "the route resolves the space once a pass ({passes} this frame) and lends it to both columns"
     );
 }
 
