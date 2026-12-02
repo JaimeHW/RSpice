@@ -7,7 +7,7 @@
 //! command is one undo step, and the cell view's other sheets are out of
 //! reach while the wiring is carried and tidied.
 
-use super::sheet_visibility::with_active_wire_topology_in;
+use super::sheet_visibility::{follow_net_labels_on_active_sheet, with_active_wire_topology_in};
 use super::{Model, SchematicSymbolContext, WorkbenchSession, sync_active_schematic};
 use crate::state::{MoveSelectionMode, Point, Selection};
 use crate::workbench::app::on_grid;
@@ -105,6 +105,8 @@ pub(crate) fn snap_selection_to_grid(
     model.schematic.session.editor.selection = selection;
     match moved {
         Ok(moved) => {
+            // A pin snapped onto a label turns its name in the same step.
+            follow_net_labels_on_active_sheet(model, symbols);
             model.schematic.session.is_dirty = true;
             if model.schematic.end_operation() {
                 sync_active_schematic(model, wb);

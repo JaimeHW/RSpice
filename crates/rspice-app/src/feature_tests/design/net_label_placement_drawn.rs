@@ -969,3 +969,42 @@ fn a_pasted_or_duplicated_part_turned_while_it_floats_lands_its_labels_turned() 
     bench.undo();
     assert!(new_labels(&bench.app, &[input, output]).is_empty());
 }
+
+/// Snap to Grid lands an off-grid part's pin on a label standing on open
+/// sheet: the label reads away from the part in the snap's one step, and
+/// an undo puts back the part and the side together.
+#[test]
+fn a_part_snapped_onto_a_label_turns_the_label_in_the_snaps_step() {
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+
+    let mut bench = Bench::new(&[(
+        "r1",
+        ComponentType::Resistor,
+        Point::new(200, 100),
+        Rotation::R0,
+    )]);
+    let resistor = bench.state().model.schematic.document().components[0].id;
+    let [left, _] = ends_of(&bench.app, resistor);
+    let state = bench.state_mut();
+    state.model.schematic.document_mut_for_test().components[0].pos = Point::new(201, 100);
+    state.sync_active_schematic_to_workspace();
+    let label = bench.place_label(left, "in");
+    bench.forget_history();
+    assert_eq!(reading(&bench.app, label), (left, NetLabelSide::Right));
+
+    bench.select(|selection| selection.select_component(resistor));
+    bench
+        .app
+        .execute_command_key(DesignCommand::SnapSelectionToGrid.key());
+    bench.state_mut().sync_active_schematic_to_workspace();
+    assert_eq!(ends_of(&bench.app, resistor)[0], left, "the pin landed");
+    assert_eq!(reading(&bench.app, label), (left, NetLabelSide::Left));
+
+    bench.undo();
+    assert_ne!(ends_of(&bench.app, resistor)[0], left);
+    assert_eq!(reading(&bench.app, label), (left, NetLabelSide::Right));
+    assert!(
+        !bench.state().model.schematic.can_undo(),
+        "the snap and the turn are one step"
+    );
+}

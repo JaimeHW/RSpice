@@ -1,8 +1,11 @@
 //! Validate stretch canvas requests before the app-owned atomic commit.
 
 use super::{
-    SchematicSymbolContext, parts::CanvasParts, requests::editor_request_source,
-    sheet_visibility::with_active_wire_topology, viewport::Viewport,
+    SchematicSymbolContext,
+    parts::CanvasParts,
+    requests::editor_request_source,
+    sheet_visibility::{follow_net_labels_on_active_sheet, with_active_wire_topology},
+    viewport::Viewport,
 };
 use crate::state::{Point, Tool};
 use crate::workbench::app::{armed_stretch_selection_authority, cancel_armed_stretch_selection_in};
@@ -142,6 +145,7 @@ pub(super) fn commit_armed_stretch_selection(
     });
     match stretched {
         Ok(true) => {
+            follow_net_labels_on_active_sheet(state.model, symbol_context);
             let recorded = state.model.schematic.end_operation();
             state.sync_active_schematic_to_workspace();
             state.prompt(if recorded {

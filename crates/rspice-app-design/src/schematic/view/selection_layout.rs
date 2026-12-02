@@ -1,6 +1,6 @@
 //! Validate editor layout requests and apply one connected-movement undo unit.
 
-use super::sheet_visibility::with_active_wire_topology_in;
+use super::sheet_visibility::{follow_net_labels_on_active_sheet, with_active_wire_topology_in};
 use super::{
     Model, SchematicSymbolContext, WorkbenchSession, model_design_view,
     requests::editor_request_source, sync_active_schematic,
@@ -115,6 +115,9 @@ fn apply_request(
             }
         },
     );
+    // A pin carried onto a label, or a wire laid again to reach one from
+    // another side, turns its name in the same step.
+    follow_net_labels_on_active_sheet(model, symbol_context);
     model.schematic.session.is_dirty = true;
     let recorded = model.schematic.end_operation();
     if recorded {

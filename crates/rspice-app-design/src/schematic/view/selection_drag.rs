@@ -449,6 +449,7 @@ fn land_wire_segment(
     });
     match landed {
         Ok(_) => {
+            follow_net_labels_on_active_sheet(state.model, symbols);
             if state.model.schematic.end_operation() {
                 state.sync_active_schematic_to_workspace();
             }
