@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use egui::Ui;
 use num_complex::Complex64;
-use rspice_results::network_matrix::trace_identity;
 use rspice_results::network_matrix::two_port::TwoPortSweep;
+use rspice_results::network_matrix::{joins_one_sideband, trace_identity};
 use rspice_results::waveform::{HeldColumn, SharedWaveformValues};
 
 use super::{ResultsParts, ResultsReads};
@@ -79,7 +79,7 @@ pub(super) fn availability(state: ResultsReads<'_>) -> super::ViewerAvailability
         )
     } else {
         super::ViewerAvailability::unavailable(
-            "Requires a complex trace: SP, PSP or HBSP coefficients, or an AC or HB response",
+            "Requires a complex trace: SP, PSP, HBSP or QPSP coefficients, or an AC or HB response",
         )
     }
 }
@@ -126,7 +126,11 @@ pub fn synchronize_active_analysis(state: &mut ResultsParts<'_>) -> bool {
     }
     let provenance = SpecializedViewerCacheProvenance::for_analysis(run.dataset_id, analysis);
     let mut waveforms = analysis.waveforms.clone();
-    waveforms.sort_by(|left, right| left.name.cmp(&right.name));
+    // A network's own coefficients lead, before the terms between its
+    // sidebands, so the chart opens on S11 rather than on a conversion.
+    waveforms.sort_by(|left, right| {
+        (left.name.contains('['), &left.name).cmp(&(right.name.contains('['), &right.name))
+    });
     state.analysis.smith_chart_state.clear_traces();
     if let Some(crate::state::AnalysisResultFamilyMetadata::SParameter {
         reference_impedances_ohm,
@@ -178,8 +182,11 @@ pub fn synchronize_active_analysis(state: &mut ResultsParts<'_>) -> bool {
             {
                 return clear(state);
             }
+            // A reflection between two sidebands is a conversion gain, not an
+            // impedance, so the chart opens on each port's own sideband.
             if let Some(trace) = chart.traces.last_mut() {
-                trace.visible = identity.output_port == identity.input_port;
+                trace.visible =
+                    identity.output_port == identity.input_port && joins_one_sideband(name);
             }
         }
     } else {

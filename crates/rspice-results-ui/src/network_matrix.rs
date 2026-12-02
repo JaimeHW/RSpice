@@ -342,9 +342,6 @@ const GROUP_GAP: f32 = 8.0;
 const STEP_WIDTH: f32 = 22.0;
 /// The room a select takes beyond its value: the inset and the chevron.
 const SELECT_CHROME: f32 = 36.0;
-/// The widest the representation select grows; a longer name is shortened
-/// from the middle and named whole on hover.
-const REPRESENTATION_MOST_WIDTH: f32 = 220.0;
 /// The table's footer line: the heat-map key and the passivity verdict.
 const FOOTER_HEIGHT: f32 = 22.0;
 /// The heat-map key's gradient.
@@ -472,13 +469,14 @@ pub fn domain_bar(
     controls.block = controls.block.min(blocks.len() - 1);
     let names = blocks.iter().map(|block| block.label()).collect::<Vec<_>>();
     let chooses = names.len() > 1;
-    let sans = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let representation_width = (names
+    // Measured in the font a select draws its value in, so the widest name
+    // is shown whole rather than cut from the middle.
+    let sans = theme::field_sans();
+    let representation_width = names
         .iter()
         .map(|name| text_width(ui, name, &sans))
         .fold(0.0, f32::max)
-        + SELECT_CHROME)
-        .min(REPRESENTATION_MOST_WIDTH);
+        + SELECT_CHROME;
     let forms = offered_forms(&blocks[controls.block], matrix.references().len()).len();
     let spacing = ui.spacing().item_spacing.x;
     let form_select_width = NetworkForm::ALL

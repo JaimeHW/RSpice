@@ -103,7 +103,7 @@ pub(super) fn availability(state: ResultsReads<'_>) -> super::ViewerAvailability
         )
     } else {
         super::ViewerAvailability::unavailable(
-            "Requires complete SP, PSP, or HBSP complex matrices on a shared frequency grid with port references",
+            "Requires complete SP, PSP, HBSP or QPSP complex matrices on a shared frequency grid with port references",
         )
     }
 }

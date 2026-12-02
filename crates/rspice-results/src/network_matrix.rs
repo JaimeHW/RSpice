@@ -67,6 +67,26 @@ pub fn trace_identity(name: &str) -> Option<SParameterTraceIdentity> {
     })
 }
 
+/// Whether a coefficient joins a sideband to itself: every plain `S21`,
+/// and `S11[k=(1,-1),m=(1,-1)]`, but not `S11[k=(1,-1),m=(0,0)]`, which
+/// carries a wave from one frequency to another and so names no impedance.
+pub fn joins_one_sideband(name: &str) -> bool {
+    let name = name.trim().trim_matches('|');
+    let Some((_, tail)) = name.split_once('[') else {
+        return true;
+    };
+    let Some((output, rest)) = tail
+        .strip_suffix(']')
+        .and_then(|tail| tail.strip_prefix("k="))
+        .and_then(Sideband::read)
+    else {
+        return false;
+    };
+    rest.strip_prefix(",m=")
+        .and_then(Sideband::read)
+        .is_some_and(|(input, rest)| rest.is_empty() && input == output)
+}
+
 /// One wave's sideband: a harmonic of a single carrier (`k=+1`), or a
 /// vector with one index per tone of a quasi-periodic lattice (`k=(1,-1)`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,12 +132,16 @@ struct BlockKey {
 }
 
 impl BlockKey {
-    fn label(&self) -> String {
-        let basis = if self.mixed {
+    fn basis(&self) -> &'static str {
+        if self.mixed {
             "Differential / common"
         } else {
             "Single-ended"
-        };
+        }
+    }
+
+    fn label(&self) -> String {
+        let basis = self.basis();
         match &self.sidebands {
             Some((output, input)) => {
                 format!("{basis} · k={}, m={}", output.label(), input.label())
@@ -132,11 +156,21 @@ pub struct MatrixBlock {
     key: BlockKey,
     /// Row-major indexes into the immutable analysis waveform inventory.
     cells: Vec<usize>,
+    /// A quasi-periodic run's tone count, on the block its plain `S21` names
+    /// hold: the terms between the zero sidebands, which its picker names as
+    /// it names every other sideband pair.
+    zero_sidebands: Option<usize>,
 }
 
 impl MatrixBlock {
     pub fn label(&self) -> String {
-        self.key.label()
+        match (&self.key.sidebands, self.zero_sidebands) {
+            (None, Some(tones)) => {
+                let zero = Sideband::Lattice(vec![0; tones]).label();
+                format!("{} · k={zero}, m={zero}", self.key.basis())
+            }
+            _ => self.key.label(),
+        }
     }
     pub fn is_mixed(&self) -> bool {
         self.key.mixed
@@ -278,9 +312,18 @@ pub fn resolve<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>) -> Opti
     if blocks.is_empty() || blocks.values().any(|block| block.len() != cells) {
         return None;
     }
+    let tones = (analysis.analysis_type == AnalysisType::Qpsp)
+        .then(|| {
+            blocks.keys().find_map(|key| match &key.sidebands {
+                Some((Sideband::Lattice(tuple), _)) => Some(tuple.len()),
+                _ => None,
+            })
+        })
+        .flatten();
     let blocks = blocks
         .into_iter()
         .map(|(key, cells)| MatrixBlock {
+            zero_sidebands: tones.filter(|_| key.sidebands.is_none()),
             key,
             cells: cells.into_values().collect(),
         })
@@ -559,6 +602,70 @@ mod tests {
         assert!(term("S12[k=0]", 2).is_none());
         assert!(term("S00", 2).is_none());
     }
+    #[test]
+    fn only_a_term_between_one_sideband_and_itself_joins_one_sideband() {
+        for name in ["S11", "|S21|", "S11[k=(1,-1),m=(1,-1)]", "S22[k=+1,m=+1]"] {
+            assert!(joins_one_sideband(name), "{name}");
+        }
+        for name in ["S11[k=(1,-1),m=(0,0)]", "|S11[k=+1,m=0]|", "S11[k=(1,-1)]"] {
+            assert!(!joins_one_sideband(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_quasi_periodic_run_names_its_zero_sideband_block_as_it_names_the_others() {
+        let coefficient = |name: &str| {
+            RetainedWaveform::new(format!("|{name}|"), vec![1.0], vec![0.5])
+                .with_complex_components(name, vec![0.5], vec![0.0])
+        };
+        let mut waveforms = Vec::new();
+        for (output, input) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+            waveforms.push(coefficient(&format!("S{output}{input}")));
+            for (k, m) in [
+                ("(1,-1)", "(0,0)"),
+                ("(0,0)", "(1,-1)"),
+                ("(1,-1)", "(1,-1)"),
+            ] {
+                waveforms.push(coefficient(&format!("S{output}{input}[k={k},m={m}]")));
+            }
+        }
+        let analysis = |analysis_type: AnalysisType| -> AnalysisResult {
+            AnalysisResult::new(1, analysis_type, "network", 0.0)
+                .with_family_metadata(AnalysisResultFamilyMetadata::SParameter {
+                    reference_impedances_ohm: vec![50.0, 50.0],
+                    noise_reference_temperature_kelvin: None,
+                })
+                .with_waveforms(waveforms.clone())
+        };
+        let layout = resolve(&analysis(AnalysisType::Qpsp)).unwrap();
+        let labels = layout
+            .blocks()
+            .iter()
+            .map(MatrixBlock::label)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "Single-ended · k=(0,0), m=(0,0)",
+                "Single-ended · k=(0,0), m=(1,-1)",
+                "Single-ended · k=(1,-1), m=(0,0)",
+                "Single-ended · k=(1,-1), m=(1,-1)",
+            ]
+        );
+        // The zero block is an ordinary network at the offset, read in every form.
+        assert!(!layout.blocks()[0].is_conversion());
+        assert!(layout.blocks()[1..].iter().all(MatrixBlock::is_conversion));
+        // A single-carrier run keeps its plain block's name.
+        let mut harmonic = analysis(AnalysisType::Hbsp);
+        harmonic
+            .waveforms
+            .retain(|waveform| !waveform.name.contains('('));
+        assert_eq!(
+            resolve(&harmonic).unwrap().blocks()[0].label(),
+            "Single-ended"
+        );
+    }
+
     #[test]
     fn resolved_layout_refuses_incompatible_rebinding_and_out_of_range_samples() {
         let mut analysis: AnalysisResult =
