@@ -134,7 +134,7 @@ pub use pane::{
     pane_footer_inset, pane_header, pane_header_height, pane_header_inset, two_pane,
 };
 pub use searchable_select::{SelectGroup, searchable_select};
-pub use segmented::{SegmentedWidth, segmented, segmented_natural_width};
+pub use segmented::{SegmentedWidth, segmented, segmented_natural_width, segmented_where};
 pub use select::{
     EditableSelectOutput, SelectSwitch, compact_select_mono_width,
     compact_select_mono_with_details, compact_select_mono_with_response,

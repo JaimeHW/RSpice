@@ -77,6 +77,22 @@ pub fn segmented(
     selected: &mut usize,
     sizing: SegmentedWidth,
 ) -> bool {
+    segmented_where(ui, id_salt, options, &[], selected, sizing)
+}
+
+/// A [`segmented`] group whose options stand greyed where `enabled` says
+/// `false`: drawn in the faint tone, never hovered or chosen. An option
+/// past the end of `enabled` is enabled.
+///
+/// Returns whether the selection changed.
+pub fn segmented_where(
+    ui: &mut Ui,
+    id_salt: &'static str,
+    options: &[&str],
+    enabled: &[bool],
+    selected: &mut usize,
+    sizing: SegmentedWidth,
+) -> bool {
     let t = Tokens::get(ui.ctx());
     let height = super::control_height(ui);
     let natural_widths = natural_widths(ui, options);
@@ -130,18 +146,19 @@ pub fn segmented(
             ),
         );
         cell_left = cell.right();
+        let open = enabled.get(index).copied().unwrap_or(true);
         let response = ui.interact(
             cell,
             ui.make_persistent_id((id_salt, index)),
-            Sense::click(),
+            if open { Sense::click() } else { Sense::hover() },
         );
         response.widget_info(|| {
-            WidgetInfo::selected(WidgetType::RadioButton, true, *selected == index, *label)
+            WidgetInfo::selected(WidgetType::RadioButton, open, *selected == index, *label)
         });
         let active = *selected == index;
         let fill = if active {
             t.color.bg_active
-        } else if response.hovered() {
+        } else if open && response.hovered() {
             t.color.bg_hover
         } else {
             egui::Color32::TRANSPARENT
@@ -187,8 +204,10 @@ pub fn segmented(
             theme::sans(tokens::FS_0, FontWeight::Regular),
             if active {
                 t.color.text
-            } else {
+            } else if open {
                 t.color.text_dim
+            } else {
+                t.color.text_faint
             },
         );
         theme::paint_focus_ring(ui, &response, cell);
@@ -196,10 +215,11 @@ pub fn segmented(
             response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::ArrowLeft));
         let keyboard_next =
             response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::ArrowRight));
+        let open_at = |at: usize| enabled.get(at).copied().unwrap_or(true);
         let next = if keyboard_previous {
-            index.checked_sub(1)
+            (0..index).rev().find(|at| open_at(*at))
         } else if keyboard_next {
-            (index + 1 < options.len()).then_some(index + 1)
+            (index + 1..options.len()).find(|at| open_at(*at))
         } else {
             None
         };
@@ -208,7 +228,7 @@ pub fn segmented(
             let next_id = ui.make_persistent_id((id_salt, next));
             ui.memory_mut(|memory| memory.request_focus(next_id));
             changed = true;
-        } else if response.clicked() && !active {
+        } else if open && response.clicked() && !active {
             *selected = index;
             changed = true;
         }
