@@ -39,6 +39,8 @@ pub struct MonteCarloData {
     /// Includes failed trials as explicit missing observations. Independent
     /// deck draws and shared parameter streams retain distinct replay identities.
     pub trial_measurements: Vec<rspice_results::family_measurements::FamilyMemberMeasurements>,
+    /// What each trial drew, failed trials among them.
+    pub draws: Option<rspice_results::monte_carlo_draws::MonteCarloDraws>,
 }
 
 pub(crate) fn finish_monte_carlo_result(
@@ -52,6 +54,13 @@ pub(crate) fn finish_monte_carlo_result(
     let sampling = result.sampling.ok_or_else(|| {
         ServiceRunError::Failure("Monte Carlo engine omitted sampling provenance".into())
     })?;
+    let draws = result
+        .draws
+        .as_ref()
+        .map(rspice_results::monte_carlo_draws::MonteCarloDraws::of_run)
+        .transpose()
+        .map_err(ServiceRunError::Failure)?
+        .flatten();
     let trial_measurements = trial_evidence::parameter_population(
         &result,
         trial_indices,
@@ -86,6 +95,7 @@ pub(crate) fn finish_monte_carlo_result(
         all_converged: result.all_converged,
         variables,
         trial_measurements,
+        draws,
     };
     validate_monte_carlo_data(&data)?;
     Ok(data)

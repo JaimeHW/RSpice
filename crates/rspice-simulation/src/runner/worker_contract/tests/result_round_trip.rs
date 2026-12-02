@@ -461,6 +461,7 @@ fn worker_result_round_trip() {
 
     let monte_carlo = SimulationResult::MonteCarlo {
         member_measurements: Vec::new(),
+        draws: None,
         seed: 0x1234_5678_9abc_def0,
         runs_requested: 20,
         runs_completed: 18,
@@ -1080,6 +1081,7 @@ fn monte_carlo_mean_confidence_survives_worker_transport_and_rejects_wrong_popul
         num_failures: 1,
         all_converged: false,
         member_measurements: members.clone(),
+        draws: None,
         variables: vec![crate::results::MonteCarloVariableResult {
             mean_confidence: Some(confidence),
             name: "V(out)".into(),
@@ -1113,6 +1115,7 @@ fn monte_carlo_mean_confidence_survives_worker_transport_and_rejects_wrong_popul
             num_failures: 1,
             all_converged: false,
             member_measurements: misattributed,
+            draws: None,
             variables: vec![WorkerMonteCarloVariable::from(variables[0].clone())],
         })),
         hdl_run_files: None,
@@ -1133,6 +1136,7 @@ fn monte_carlo_mean_confidence_survives_worker_transport_and_rejects_wrong_popul
             num_failures: 1,
             all_converged: false,
             member_measurements: Vec::new(),
+            draws: None,
             variables: vec![worker],
         })),
         hdl_run_files: None,

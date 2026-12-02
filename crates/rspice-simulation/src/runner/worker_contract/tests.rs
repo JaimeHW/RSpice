@@ -2032,6 +2032,7 @@ fn a_sensitivity_study_survives_the_worker_wire() {
 fn monte_carlo_worker_result_round_trips_seed_and_exact_samples_through_json() {
     let result = WorkerSimulationResult::MonteCarlo {
         member_measurements: Vec::new(),
+        draws: None,
         seed: 0xfedc_ba98_7654_3210,
         runs_requested: 4,
         runs_completed: 4,
@@ -2152,6 +2153,7 @@ fn worker_transport_retains_monte_carlo_seed_and_samples() {
         id: 91,
         outcome: WorkerOutcome::Success(Box::new(WorkerSimulationResult::MonteCarlo {
             member_measurements: Vec::new(),
+            draws: None,
             seed: 77,
             runs_requested: 3,
             runs_completed: 3,

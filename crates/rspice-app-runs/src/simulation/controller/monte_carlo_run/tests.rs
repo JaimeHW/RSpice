@@ -262,6 +262,51 @@ fn monte_carlo_keeps_each_trial_s_parameters_where_asked() {
     }
 }
 
+/// Each trial's analysis keeps what the trial drew, the value its circuit
+/// solved with, and the run's trials share one table of what they vary; the
+/// nominal point draws nothing.
+#[test]
+fn monte_carlo_keeps_what_each_trial_drew_with_its_analysis() {
+    let mut state = divider_trials();
+    let setup = &mut state.model.sim_setup.run_set.monte_carlo;
+    setup.trials = 4;
+    setup.stop_when_known = false;
+    run(&mut state);
+    let run = &state.model.simulation.retained.runs[0];
+    let kept = members(run);
+    assert_eq!(kept.len(), 5);
+    assert!(run.analyses[0].monte_carlo_draws.is_none());
+    let first = run.analyses[1]
+        .monte_carlo_draws
+        .as_ref()
+        .expect("trial 1 keeps what it drew");
+    let quantity = &first.quantities()[0];
+    assert!(
+        quantity.parameter.eq_ignore_ascii_case("RB"),
+        "{quantity:?}"
+    );
+    assert_eq!(
+        (quantity.kind, quantity.distribution),
+        (
+            rspice_results::monte_carlo_draws::VariationKind::Process,
+            rspice_results::monte_carlo_draws::DrawDistribution::Gaussian
+        )
+    );
+    for (analysis, (trial, _, out)) in run.analyses.iter().zip(&kept).skip(1) {
+        let draws = analysis.monte_carlo_draws.as_ref().unwrap();
+        assert!(draws.shares_quantities(first));
+        let trial = trial.expect("a trial") as usize;
+        assert_eq!(draws.trials(), [trial - 1]);
+        let rb = draws.value(0, 0).expect("RB drawn");
+        let expected = rb / (1.0e3 + rb);
+        // The record keeps the draw to f32's seven digits.
+        assert!(
+            (out - expected).abs() < 1e-6,
+            "trial {trial}: {out} from RB {rb}"
+        );
+    }
+}
+
 /// The divider's campaign keeping its trials for resume, its engine work
 /// on `slots` solver workers, writing each trial's draw into the run's log
 /// so the log shows which trials the engine solved.

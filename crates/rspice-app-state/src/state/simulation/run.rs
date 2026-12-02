@@ -267,6 +267,7 @@ impl SimulationRun {
             })
         });
         if let Some(index) = matching_live {
+            self.share_draws_with_earlier(&mut analysis.data);
             analysis.id = self.analyses[index].id;
             if !analysis.success {
                 self.success = false;

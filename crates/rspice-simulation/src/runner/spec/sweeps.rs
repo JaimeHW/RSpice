@@ -73,6 +73,7 @@ fn run_monte_carlo(
         all_converged: data.all_converged,
         variables,
         member_measurements: data.trial_measurements,
+        draws: data.draws,
     })
 }
 

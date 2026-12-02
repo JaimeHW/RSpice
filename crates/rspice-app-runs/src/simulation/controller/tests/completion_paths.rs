@@ -301,6 +301,7 @@ fn advanced_result_conversion_retains_exact_family_metadata() {
     let monte_carlo = controller.convert_to_analysis_result_with_metadata_owned(
         crate::simulation::SimulationResult::MonteCarlo {
             member_measurements: Vec::new(),
+            draws: None,
             seed: 0x5eed,
             runs_requested: 4,
             runs_completed: 3,

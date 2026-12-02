@@ -658,19 +658,23 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                 all_converged,
                 variables,
                 member_measurements,
+                draws,
             } => {
                 let (waveforms, variables) = self.build_monte_carlo_payload_owned(variables);
-                AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
-                    .with_waveforms(waveforms)
-                    .with_family_metadata(AnalysisResultFamilyMetadata::MonteCarlo {
-                        seed,
-                        runs_requested,
-                        runs_completed,
-                        failures: num_failures,
-                        all_converged,
-                        variables,
-                        member_measurements,
-                    })
+                let mut analysis =
+                    AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
+                        .with_waveforms(waveforms)
+                        .with_family_metadata(AnalysisResultFamilyMetadata::MonteCarlo {
+                            seed,
+                            runs_requested,
+                            runs_completed,
+                            failures: num_failures,
+                            all_converged,
+                            variables,
+                            member_measurements,
+                        });
+                analysis.monte_carlo_draws = draws;
+                analysis
             }
 
             SimulationResult::Parametric {
@@ -903,6 +907,7 @@ mod waveform_unit_conversion_tests {
                     num_failures: 0,
                     all_converged: true,
                     member_measurements: Vec::new(),
+                    draws: None,
                     variables: vec![crate::results::MonteCarloVariableResult {
                         name: statistics.name,
                         samples: statistics.samples,

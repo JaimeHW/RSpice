@@ -109,6 +109,7 @@ impl SimulationController {
             None => (analysis_type, label.to_owned()),
         };
         let contracts = std::mem::take(&mut self.current_saved_output_contracts);
+        let monte_carlo_draws = self.trial_draws();
         Conversion {
             result,
             analysis_type,
@@ -134,7 +135,27 @@ impl SimulationController {
                 .previews_every_column()
                 .then(|| self.current_deck_outputs.clone()),
             provenance: self.current_provenance.clone(),
+            monte_carlo_draws,
         }
+    }
+
+    /// What the task drew, as the record of its trial, where it solved a
+    /// Monte Carlo trial and drew anything it could name. Taken from the
+    /// runner whatever the task was, so the next task starts with none.
+    fn trial_draws(&self) -> Option<rspice_results::monte_carlo_draws::MonteCarloDraws> {
+        let drawn = self.runner.take_trial_draws();
+        let trial = self
+            .current_provenance
+            .as_ref()?
+            .pvt_point()?
+            .trial()?
+            .number;
+        // The record numbers its trials from zero, as the engine draws them.
+        let row = usize::try_from(trial.checked_sub(1)?).ok()?;
+        rspice_results::monte_carlo_draws::MonteCarloDraws::of_trial(row, &drawn)
+            .inspect_err(|error| log::warn!("Trial {trial} keeps no record of its draws: {error}"))
+            .ok()
+            .flatten()
     }
 
     /// Everything a completed task says up to converting its result: what
@@ -816,6 +837,8 @@ pub(super) struct Conversion {
     deck_outputs: Option<crate::simulation::execution::DeckOutputs>,
     /// The task the result is of, which the run keeps it as.
     provenance: Option<AnalysisResultProvenance>,
+    /// What the task's trial drew, where it solved one.
+    monte_carlo_draws: Option<rspice_results::monte_carlo_draws::MonteCarloDraws>,
 }
 
 /// A converted result, the view's copy of its waveforms when that copy is
@@ -918,6 +941,10 @@ impl Conversion {
     fn convert(self, capture: impl FnOnce(&AnalysisResult)) -> Converted {
         let mut analysis =
             super::results_convert::analysis_of(self.result, self.analysis_type, &self.label);
+        // A Monte Carlo analysis the trial ran keeps its own trials' draws.
+        if analysis.monte_carlo_draws.is_none() {
+            analysis.monte_carlo_draws = self.monte_carlo_draws;
+        }
         rspice_simulation::result_conversion::retain_periodic_noise_metadata(
             &mut analysis.data,
             self.pnoise.as_ref(),

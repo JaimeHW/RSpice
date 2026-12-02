@@ -779,6 +779,10 @@ pub(crate) enum WorkerSimulationResult {
         /// answers it with a distribution, and the two disagree about one run.
         #[serde(default)]
         member_measurements: Vec<rspice_results::family_measurements::FamilyMemberMeasurements>,
+        /// What each trial drew, so a worker's run says what moved each
+        /// specification as the same run in-process does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        draws: Option<rspice_results::monte_carlo_draws::MonteCarloDraws>,
     },
     Optimization {
         iterations: Vec<f64>,
@@ -1437,6 +1441,7 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                 all_converged,
                 variables,
                 member_measurements,
+                draws,
             } => Ok(Self::MonteCarlo {
                 seed,
                 runs_requested,
@@ -1448,6 +1453,7 @@ impl TryFrom<SimulationResult> for WorkerSimulationResult {
                     .map(WorkerMonteCarloVariable::from)
                     .collect(),
                 member_measurements,
+                draws,
             }),
             SimulationResult::Optimization {
                 iterations,
@@ -1779,6 +1785,7 @@ impl From<WorkerSimulationResult> for SimulationResult {
                 all_converged,
                 variables,
                 member_measurements,
+                draws,
             } => Self::MonteCarlo {
                 seed,
                 runs_requested,
@@ -1790,6 +1797,7 @@ impl From<WorkerSimulationResult> for SimulationResult {
                     .map(MonteCarloVariableResult::from)
                     .collect(),
                 member_measurements,
+                draws,
             },
             WorkerSimulationResult::Optimization {
                 iterations,

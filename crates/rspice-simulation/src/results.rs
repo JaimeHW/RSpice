@@ -336,6 +336,8 @@ pub enum SimulationResult {
         /// bound. A specification judging a distribution needs both, so the
         /// trials keep their measurements rather than only their moments.
         member_measurements: Vec<rspice_results::family_measurements::FamilyMemberMeasurements>,
+        /// What each trial drew, quantity by quantity.
+        draws: Option<rspice_results::monte_carlo_draws::MonteCarloDraws>,
     },
 
     /// Parametric sweep result (including .STEP TEMP).

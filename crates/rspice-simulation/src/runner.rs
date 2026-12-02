@@ -127,6 +127,8 @@ pub struct SimulationRunner {
     transient_checkpoint_log: crate::transient_checkpoint::CheckpointLog,
     /// Which code the current task ran, recorded by every circuit it built.
     backends: rspice_core::backends::BackendRecorder,
+    /// What the current task drew, recorded where each draw is made.
+    draws: rspice_core::statistical_draws::DrawRecorder,
 
     /// States a transient task captured for the state cards bound to it,
     /// which their tasks take when this runner starts them. Kept across
@@ -197,6 +199,7 @@ impl SimulationRunner {
             transient_checkpoint: Arc::new(Mutex::new(None)),
             transient_checkpoint_log: Arc::new(Mutex::new(Vec::new())),
             backends: Default::default(),
+            draws: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             transient_states: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -436,6 +439,14 @@ impl SimulationRunner {
         self.backends.snapshot()
     }
 
+    /// What the last task drew, quantity by quantity, from the statistics
+    /// its circuit states, leaving none for the next: what a Monte Carlo
+    /// trial varied. Read it with the task's result; a task run in the
+    /// browser worker records none.
+    pub fn take_trial_draws(&self) -> rspice_core::statistical_draws::TrialDraws {
+        self.draws.take()
+    }
+
     /// Most recent complete transient state, retained even when a run is cancelled.
     pub fn take_transient_checkpoint(&self) -> Option<Arc<[u8]>> {
         self.transient_checkpoint
@@ -463,6 +474,7 @@ impl SimulationRunner {
         self.engine_log = Arc::new(Mutex::new(EngineLogQueue::default()));
         self.transient_checkpoint = Arc::new(Mutex::new(None));
         self.backends = rspice_core::backends::BackendRecorder::new();
+        self.draws = rspice_core::statistical_draws::DrawRecorder::new();
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -625,6 +637,7 @@ impl SimulationRunner {
         self.take_transient_checkpoint();
         self.take_task_transient_checkpoints();
         self.backends = rspice_core::backends::BackendRecorder::new();
+        self.draws = rspice_core::statistical_draws::DrawRecorder::new();
         self.abort_flag.store(false, Ordering::SeqCst);
         match self.transient_samples.lock() {
             Ok(mut samples) => samples.clear(),
@@ -668,6 +681,7 @@ impl SimulationRunner {
                     transient_states,
                 )),
                 backends: Some(self.backends.clone()),
+                draws: Some(self.draws.clone()),
                 storage_budget: self.storage_budget.clone(),
                 disk_guard: self.disk_guard.clone(),
                 live_segment,
@@ -903,6 +917,8 @@ pub(in crate::runner) struct RunStreams {
     pub(in crate::runner) transient_states: Option<crate::engine_services::TransientStateHandoff>,
     /// Where the run records which code ran it.
     pub(in crate::runner) backends: Option<rspice_core::backends::BackendRecorder>,
+    /// Where the run records what it drew.
+    pub(in crate::runner) draws: Option<rspice_core::statistical_draws::DrawRecorder>,
     /// The storage budget the run's transients write their results stores against.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::runner) storage_budget: Option<Arc<crate::results_store::StorageBudget>>,
@@ -1304,6 +1320,7 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
         transient_checkpoint_observer,
         transient_states,
         backends,
+        draws,
         #[cfg(not(target_arch = "wasm32"))]
         storage_budget,
         #[cfg(not(target_arch = "wasm32"))]
@@ -1325,6 +1342,10 @@ pub(in crate::runner) fn run_simulation_thread_with_progress_observer(
     let _backends = backends
         .as_ref()
         .map(rspice_core::backends::BackendRecorder::install);
+    // And what it draws, where it draws it.
+    let _draws = draws
+        .as_ref()
+        .map(rspice_core::statistical_draws::DrawRecorder::install);
     // Every results store the run writes counts against its plan's storage budget.
     #[cfg(not(target_arch = "wasm32"))]
     let _storage_budget = storage_budget.map(crate::results_store::install_storage_budget);
