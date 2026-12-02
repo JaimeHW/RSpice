@@ -1,11 +1,15 @@
 //! What a Monte Carlo run samples and how.
 //!
 //! A Monte Carlo run is one of the run modes chosen on Corners & sweeps. It
-//! runs the test's enabled analyses once at the nominal point, when asked,
+//! runs the test's enabled analyses at every point of the run set's space,
+//! each enabled corner and swept point (the nominal point alone where the
+//! run set declares none): once at the point's own conditions, when asked,
 //! and then once per trial, each trial drawing every statistical parameter
-//! afresh: per die for process variation, per device for mismatch. The
-//! test's outputs are read at every trial, and Verify judges them against
-//! the specifications' limits.
+//! afresh: per die for process variation, per device for mismatch. A trial
+//! draws by its number, not by its point, so trial 7 draws the same values
+//! at every corner and the corners compare sample for sample. The test's
+//! outputs are read at every trial, and Verify judges them against the
+//! specifications' limits.
 
 use serde::{Deserialize, Serialize};
 

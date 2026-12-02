@@ -116,3 +116,84 @@ C1 out 0 {CLOAD}\n\
         "{message}"
     );
 }
+
+/// The lines a Monte Carlo trial's deck carries before its `.end`: from its
+/// statistics option to the end card.
+fn trial_block(deck: &str) -> &str {
+    let start = deck
+        .find(".options rspice_statistics")
+        .expect("the deck names its trial or its nominal");
+    let end = deck.rfind(".end").expect("the deck ends");
+    &deck[start..end]
+}
+
+/// A Monte Carlo run at the corner `big_load` and the two swept CLOAD
+/// points: each point once at its own conditions, then trial 1 at every
+/// point, then trial 2, and trial k's deck draws the same lines at each.
+#[test]
+fn monte_carlo_draws_each_trial_alike_at_every_corner() {
+    let mut run = parts();
+    run.executable_netlist = "parameter axis\n\
+.param CLOAD=1p\n\
+.param RT={agauss(1k, 100, 1)}\n\
+V1 in 0 1\n\
+R1 in out {RT}\n\
+C1 out 0 {CLOAD}\n\
+.op\n\
+.end\n"
+        .to_owned();
+    let mut run_set = big_load_corner();
+    run_set.state.mode = rspice_simulation_contract::run_set::RunMode::MonteCarlo;
+    run_set.state.monte_carlo.trials = 2;
+    run.run_set = Some(run_set);
+
+    let snapshot = PreparedRunSnapshot::new(run).expect("the run set prepares");
+    let points = snapshot
+        .tasks
+        .iter()
+        .map(|task| {
+            let point = task.pvt_point().expect("each task is attributed");
+            (point.corner(), point.trial().map(|trial| trial.number))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        points,
+        [
+            (Some("big_load"), None),
+            (None, None),
+            (None, None),
+            (Some("big_load \u{b7} Trial 1"), Some(1)),
+            (Some("2p \u{b7} Trial 1"), Some(1)),
+            (Some("20p \u{b7} Trial 1"), Some(1)),
+            (Some("big_load \u{b7} Trial 2"), Some(2)),
+            (Some("2p \u{b7} Trial 2"), Some(2)),
+            (Some("20p \u{b7} Trial 2"), Some(2)),
+        ]
+    );
+
+    let decks = snapshot
+        .tasks
+        .iter()
+        .map(|task| {
+            task.executable_netlist_override
+                .as_deref()
+                .expect("every point's deck is its own")
+        })
+        .collect::<Vec<_>>();
+    assert!(decks[3].contains(".param CLOAD=200p"), "{}", decks[3]);
+    assert!(decks[4].contains(".param CLOAD=2p"), "{}", decks[4]);
+    for trial in [&decks[3..6], &decks[6..9]] {
+        for deck in &trial[1..] {
+            assert_eq!(trial_block(deck), trial_block(trial[0]));
+        }
+    }
+    assert_ne!(trial_block(decks[3]), trial_block(decks[6]));
+    // The points at their own conditions read the deck's draws at nominal.
+    for deck in &decks[..3] {
+        assert_eq!(
+            trial_block(deck).trim(),
+            crate::monte_carlo::NOMINAL_LINES,
+            "{deck}"
+        );
+    }
+}

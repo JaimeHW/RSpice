@@ -708,3 +708,121 @@ fn a_corner_name_held_twice_or_missing_is_an_error_naming_the_corner() {
         )]
     );
 }
+
+/// The corners SS and FF across two temperatures, and the swept TT points:
+/// six points, run in Monte Carlo of three trials.
+fn monte_carlo_at_corners() -> RunSetState {
+    let mut state = two_temperatures();
+    process_corner(&mut state, "SS", "ss");
+    process_corner(&mut state, "FF", "ff");
+    let mode = dispatch(&mut state, RunSetAction::SetMode(RunMode::MonteCarlo));
+    assert!(mode.was_adopted(), "{:?}", mode.refusal);
+    state.monte_carlo.trials = 3;
+    state
+}
+
+#[test]
+fn monte_carlo_draws_every_trial_at_every_point_of_the_space() {
+    let mut state = monte_carlo_at_corners();
+    let space = [
+        "SS · -40 °C",
+        "SS · 125 °C",
+        "FF · -40 °C",
+        "FF · 125 °C",
+        "TT · -40 °C",
+        "TT · 125 °C",
+    ];
+
+    let points = resolve(&state).expect("the run resolves");
+    let named: Vec<(String, Option<u64>)> = points
+        .iter()
+        .map(|point| (point.label(), point.trial))
+        .collect();
+    let mut expected: Vec<(String, Option<u64>)> = space
+        .iter()
+        .map(|point| ((*point).to_owned(), None))
+        .collect();
+    for trial in 1..=3 {
+        expected.extend(
+            space
+                .iter()
+                .map(|point| (format!("{point} · Trial {trial}"), Some(trial))),
+        );
+    }
+    assert_eq!(
+        named, expected,
+        "each point at its own conditions first, then each trial at every point"
+    );
+    let keys: std::collections::HashSet<String> =
+        points.iter().map(RunSetPoint::point_key).collect();
+    assert_eq!(keys.len(), 24, "every point has its own key");
+    for point in &points {
+        assert_eq!(point_key_label(&state, &point.point_key()), point.label());
+    }
+    let validation = validate(&state, 2);
+    assert!(validation.errors.is_empty(), "{:?}", validation.errors);
+    assert_eq!(validation.forecast.point_count, 24);
+    assert_eq!(validation.forecast.task_count, 48);
+    assert_eq!(state.point_count(), 24);
+
+    // A point switched off takes every trial drawn there with it.
+    let off = resolve_space(&state).expect("the space resolves")[1].space_key();
+    let excluded = dispatch(&mut state, RunSetAction::ExcludePoint { key: off.clone() });
+    assert!(excluded.was_adopted(), "{:?}", excluded.refusal);
+    let points = resolve(&state).expect("the run resolves");
+    assert_eq!(points.len(), 20);
+    assert!(points.iter().all(|point| point.space_key() != off));
+    assert_eq!(state.point_count(), 20);
+    assert!(validate(&state, 1).warnings.is_empty());
+
+    state.monte_carlo.nominal_first = false;
+    assert_eq!(resolve(&state).expect("the run resolves").len(), 15);
+    assert_eq!(state.point_count(), 15);
+}
+
+#[test]
+fn monte_carlo_with_nothing_declared_draws_its_trials_at_the_nominal_point() {
+    let mut state = RunSetState::pvt_fixture_off();
+    state.mode = RunMode::MonteCarlo;
+    state.monte_carlo.trials = 2;
+    let points = resolve(&state).expect("the run resolves");
+    let named: Vec<(String, String)> = points
+        .iter()
+        .map(|point| (point.label(), point.point_key()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (String::new(), String::new()),
+            ("Trial 1".to_owned(), "trial-1".to_owned()),
+            ("Trial 2".to_owned(), "trial-2".to_owned()),
+        ]
+    );
+    assert_eq!(state.point_count(), 3);
+}
+
+#[test]
+fn monte_carlo_an_analysis_scoped_to_a_point_runs_every_trial_drawn_there() {
+    let state = monte_carlo_at_corners();
+    let chosen = resolve_space(&state).expect("the space resolves")[2].space_key();
+    let points = resolve(&state).expect("the run resolves");
+    let keys = participating_point_keys(
+        &crate::analysis_run_at::AnalysisRunAt::SelectedPoints(vec![chosen]),
+        &points,
+        ReferencePoint::default(),
+    )
+    .expect("the selection resolves");
+    let labels: Vec<String> = keys
+        .iter()
+        .map(|key| point_key_label(&state, key))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "FF · -40 °C",
+            "FF · -40 °C · Trial 1",
+            "FF · -40 °C · Trial 2",
+            "FF · -40 °C · Trial 3",
+        ]
+    );
+}

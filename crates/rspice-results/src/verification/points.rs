@@ -259,7 +259,7 @@ enum PointKey {
 impl PointKey {
     /// Exactly the record's own equality, bit for bit, save that a Monte
     /// Carlo run's trials, drawn at one point's conditions, are that one
-    /// point.
+    /// point: the trials a run drew at each of its corners are that corner.
     fn attributed(record: &AnalysisResultPvtPoint) -> Self {
         if record.trial().is_some() {
             return Self::Attributed {
@@ -269,7 +269,7 @@ impl PointKey {
                 corner_contract: record.corner_contract(),
                 nominal: false,
                 swept_values: record.swept_values().to_vec(),
-                corner: None,
+                corner: record.drawn_at().map(str::to_owned),
             };
         }
         Self::Attributed {
@@ -343,7 +343,7 @@ fn deck_point() -> Point {
 
 fn attributed_point(record: &AnalysisResultPvtPoint) -> Point {
     let mut point = Point {
-        corner: record.corner().map(str::to_owned),
+        corner: record.drawn_at().map(str::to_owned),
         process: Some(record.process().to_owned()),
         supply_voltage: record.supply_voltage(),
         temperature_celsius: Some(record.temperature_celsius()),

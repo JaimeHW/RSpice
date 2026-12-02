@@ -274,13 +274,18 @@ impl SimulationController {
     /// `analysis`, kept by an earlier run, as the result of `task` of the
     /// run now starting: the task's identity, plan revision and snapshot,
     /// at the task's point, its saved outputs the task's own. `None` where
-    /// the task cannot be identified, or asks for an output the kept
-    /// analysis does not answer, which leaves it to be solved.
+    /// the kept analysis was solved at another point (a trial the run drew
+    /// at a corner this run does not have), the task cannot be identified,
+    /// or it asks for an output the kept analysis does not answer, which
+    /// leaves it to be solved.
     fn as_result_of(
         &self,
         analysis: &crate::state::AnalysisResult,
         task: &AuthorizedTaskDispatch,
     ) -> Option<crate::state::AnalysisResult> {
+        if analysis.provenance()?.pvt_point() != task.pvt_point() {
+            return None;
+        }
         let provenance = AnalysisResultProvenance::new_with_authored_source_domain(
             self.current_source_domain,
             task.instance_id(),

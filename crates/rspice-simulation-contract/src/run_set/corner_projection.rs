@@ -1,7 +1,8 @@
 //! Project a declared run space into executable corner configuration.
 
 use super::{
-    ReferencePoint, RunSetCompositionMode, RunSetDimensionKind, RunSetState, resolve, validate,
+    ReferencePoint, RunSetCompositionMode, RunSetDimensionKind, RunSetState, resolve_space,
+    validate,
 };
 use crate::corner_config::{CornerBaseAnalysis, CornerConfig, CornerPointSpec};
 use rspice_vocabulary::product::ProcessCorner;
@@ -101,7 +102,8 @@ impl RunSetState {
     }
 }
 
-/// The resolved points of a filtered space, each stated in full.
+/// The resolved points of a filtered space, each stated in full: the
+/// points of the declared space, which a Monte Carlo run draws its trials at.
 ///
 /// An axis the run set does not declare has no coordinate on the point, so
 /// it is filled from the plan's reference here — the executor takes points,
@@ -111,7 +113,7 @@ fn explicit_points(
     state: &RunSetState,
     reference: ReferencePoint,
 ) -> Result<Vec<CornerPointSpec>, String> {
-    let resolved = resolve(state).ok_or_else(|| {
+    let resolved = resolve_space(state).ok_or_else(|| {
         "The declared space does not expand exactly, so its points cannot be executed".to_owned()
     })?;
     resolved

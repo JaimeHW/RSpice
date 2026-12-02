@@ -9,6 +9,15 @@
 //! The points are the named corners' first, corner by corner in the order
 //! they are shown, then the swept combinations. How a corner combines with
 //! the swept axes is stated in [`super::corners`].
+//!
+//! A Monte Carlo run draws its trials at every point of that space, as ADE
+//! runs a Monte Carlo over the enabled corners: first each point at its own
+//! conditions, where the run runs the nominal first, then trial 1 at every
+//! point, trial 2 at every point, and so on. Each trial is drawn by its
+//! number alone, so it draws the same values at every point, and the run can
+//! stop between trials with every point holding the same trials. A space
+//! that declares nothing is the one nominal point, so a run set with no
+//! corner and no axis draws its trials there.
 
 use super::{RunSetCompositionMode, RunSetCorner, RunSetDimension, RunSetState, RunSetValue};
 
@@ -20,7 +29,8 @@ pub struct RunSetPoint<'a> {
     /// The named corner that made the point; `None` for a swept combination.
     pub corner: Option<&'a RunSetCorner>,
     /// The Monte Carlo trial the point draws, numbered from 1; `None` for a
-    /// point of the declared space and for a Monte Carlo run's nominal point.
+    /// point of a sweep, and for a point a Monte Carlo run solves at its own
+    /// conditions.
     pub trial: Option<u64>,
 }
 
@@ -69,9 +79,9 @@ pub fn point_key_label(state: &RunSetState, key: &str) -> String {
         return String::new();
     }
     if state.mode == super::RunMode::MonteCarlo
-        && let Some(trial) = key.strip_prefix("trial-").and_then(|n| n.parse().ok())
+        && let Some((space, trial)) = trial_of_key(key)
     {
-        return trial_label(trial);
+        return rspice_results::provenance::trial_point_name(&point_key_label(state, space), trial);
     }
     let parts: Vec<&str> = key.split(POINT_KEY_SEPARATOR).collect();
     let corner = state
@@ -115,19 +125,38 @@ pub fn point_key_label(state: &RunSetState, key: &str) -> String {
         .join(COORDINATE_SEPARATOR)
 }
 
+/// The point of the declared space a Monte Carlo trial's key names, and the
+/// trial: `trial-7` is trial 7 at the nominal point, `<point>+trial-7` trial 7
+/// at that point.
+fn trial_of_key(key: &str) -> Option<(&str, u64)> {
+    let (space, last) = key.rsplit_once(POINT_KEY_SEPARATOR).unwrap_or(("", key));
+    let trial = last.strip_prefix(TRIAL_KEY_PREFIX)?.parse().ok()?;
+    Some((space, trial))
+}
+
+/// What a trial's part of a point key starts with: `trial-7`.
+const TRIAL_KEY_PREFIX: &str = "trial-";
+
 impl RunSetPoint<'_> {
     /// The point's name: each coordinate's authored value, joined. A
     /// corner's point is named by the corner, followed by the coordinates
-    /// that tell it from the corner's other points.
+    /// that tell it from the corner's other points. A Monte Carlo trial is
+    /// named by its point and then the trial, `SS_hot · Trial 7`, or by the
+    /// trial alone at the nominal point.
     ///
     /// The lexical form is used rather than the canonical number because that
     /// is what the user declared and what the point table shows; a name built
     /// from the parsed value would drift from the row it labels.
     #[must_use]
     pub fn label(&self) -> String {
-        if let Some(trial) = self.trial {
-            return trial_label(trial);
+        match self.trial {
+            Some(trial) => rspice_results::provenance::trial_point_name(&self.space_label(), trial),
+            None => self.space_label(),
         }
+    }
+
+    /// The name of the point of the declared space this point is.
+    fn space_label(&self) -> String {
         let coordinates = self
             .coordinates
             .iter()
@@ -146,7 +175,8 @@ impl RunSetPoint<'_> {
 
     /// The point's stable identity: its coordinates' value identities, sorted
     /// and joined. A corner's point is identified by the corner and the
-    /// values of the axes it leaves to the sweep.
+    /// values of the axes it leaves to the sweep. A Monte Carlo trial's is
+    /// its point's and then the trial, `<point>+trial-7`.
     ///
     /// Identities rather than authored text, because a value that is retyped
     /// keeps its identity and an exclusion has to stay attached to the point it
@@ -156,9 +186,20 @@ impl RunSetPoint<'_> {
     /// every exclusion.
     #[must_use]
     pub fn point_key(&self) -> String {
-        if let Some(trial) = self.trial {
-            return format!("trial-{trial}");
+        let space = self.space_key();
+        match self.trial {
+            Some(trial) if space.is_empty() => format!("{TRIAL_KEY_PREFIX}{trial}"),
+            Some(trial) => format!("{space}{POINT_KEY_SEPARATOR}{TRIAL_KEY_PREFIX}{trial}"),
+            None => space,
         }
+    }
+
+    /// The identity of the point of the declared space this point is: its
+    /// own, or a Monte Carlo trial's point's. A point switched off, and a
+    /// point an analysis is scoped to, are named by it, so in a Monte Carlo
+    /// run they take every trial drawn there with them.
+    #[must_use]
+    pub fn space_key(&self) -> String {
         let mut ids: Vec<&str> = self
             .coordinates
             .iter()
@@ -283,12 +324,12 @@ pub fn retained<'a>(
     composed: &[RunSetPoint<'a>],
 ) -> Option<Vec<RunSetPoint<'a>>> {
     let mut points = composed.to_vec();
-    if state.composition.filters() && state.mode != super::RunMode::MonteCarlo {
+    if state.composition.filters() {
         points.retain(|point| {
             !state
                 .composition
                 .excluded_points
-                .contains(&point.point_key())
+                .contains(&point.space_key())
         });
     }
     Some(points)
@@ -303,9 +344,24 @@ pub fn retained<'a>(
 pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     #[cfg(any(test, feature = "derivation-test-observation"))]
     crate::cost_probe::record(crate::cost_probe::Derivation::SpaceExpansion);
+    let space = compose_space(state)?;
     if state.mode == super::RunMode::MonteCarlo {
-        return monte_carlo_points(state);
+        return monte_carlo_points(state, &space);
     }
+    Some(space)
+}
+
+/// The points of the declared space the run reaches, whatever it does at
+/// them: a sweep solves exactly these, and a Monte Carlo run draws its
+/// trials at each of them.
+#[must_use]
+pub fn resolve_space(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
+    retained(state, &compose_space(state)?)
+}
+
+/// The declared space before any exclusion: the named corners' points, then
+/// the swept combinations.
+fn compose_space(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     let dimensions: Vec<&RunSetDimension> = expandable_dimensions(state);
     let corners: Vec<&RunSetCorner> = state.enabled_corners().collect();
     let unread = |value: &RunSetValue| value.canonical.is_none();
@@ -353,34 +409,35 @@ pub fn compose(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
     Some(points)
 }
 
-/// A Monte Carlo run's points: the nominal point first where the setup runs
-/// it, then one point per trial, in trial order. The declared axes and
-/// corners do not take part.
-fn monte_carlo_points(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
+/// A Monte Carlo run's points over the declared space `space`: each point
+/// at its own conditions first, where the setup runs the nominal first, then
+/// every trial in trial order, each at every point in the space's order.
+fn monte_carlo_points<'a>(
+    state: &RunSetState,
+    space: &[RunSetPoint<'a>],
+) -> Option<Vec<RunSetPoint<'a>>> {
     let setup = &state.monte_carlo;
+    let per_point = (setup.trials as usize).checked_add(usize::from(setup.nominal_first))?;
     let mut points = Vec::new();
     points
-        .try_reserve_exact(setup.trials as usize + usize::from(setup.nominal_first))
+        .try_reserve_exact(space.len().checked_mul(per_point)?)
         .ok()?;
     if setup.nominal_first {
-        points.push(RunSetPoint {
-            coordinates: Vec::new(),
-            corner: None,
-            trial: None,
-        });
+        points.extend(space.iter().cloned());
     }
-    points.extend(setup.trial_numbers().map(|trial| RunSetPoint {
-        coordinates: Vec::new(),
-        corner: None,
-        trial: Some(trial),
-    }));
+    for trial in setup.trial_numbers() {
+        points.extend(space.iter().map(|point| RunSetPoint {
+            trial: Some(trial),
+            ..point.clone()
+        }));
+    }
     Some(points)
 }
 
 /// How a trial is named wherever its point is: "Trial 7".
 #[must_use]
 pub fn trial_label(trial: u64) -> String {
-    format!("Trial {trial}")
+    rspice_results::provenance::trial_point_name("", trial)
 }
 
 /// One coordinate of each of `dimensions`.

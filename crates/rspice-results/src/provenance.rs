@@ -77,6 +77,21 @@ impl AnalysisResultTrial {
     }
 }
 
+/// Between the name of the point a Monte Carlo trial was drawn at and the
+/// trial's own.
+const TRIAL_SEPARATOR: &str = " \u{b7} ";
+
+/// How a Monte Carlo trial's point is named: `Trial 7`, or, drawn at a point
+/// named `point`, that name and then the trial's, `SS_hot · Trial 7`.
+#[must_use]
+pub fn trial_point_name(point: &str, trial: u64) -> String {
+    if point.is_empty() {
+        format!("Trial {trial}")
+    } else {
+        format!("{point}{TRIAL_SEPARATOR}Trial {trial}")
+    }
+}
+
 /// The kind of run-set axis a swept value was set by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -220,6 +235,24 @@ impl AnalysisResultPvtPoint {
     #[must_use]
     pub fn corner(&self) -> Option<&str> {
         self.corner.as_deref()
+    }
+
+    /// The name of the point this point's Monte Carlo trial was drawn at,
+    /// without the trial's own: `SS_hot` for `SS_hot · Trial 7`, and none for
+    /// a trial drawn at a point with no name. A point that drew no trial is
+    /// named by its corner.
+    #[must_use]
+    pub fn drawn_at(&self) -> Option<&str> {
+        let corner = self.corner.as_deref()?;
+        let Some(trial) = self.trial else {
+            return Some(corner);
+        };
+        let own = trial_point_name("", trial.number);
+        match corner.strip_suffix(own.as_str()) {
+            Some("") => None,
+            Some(rest) => Some(rest.strip_suffix(TRIAL_SEPARATOR).unwrap_or(corner)),
+            None => Some(corner),
+        }
     }
 
     /// Record the design-variable and source values this point was solved at,

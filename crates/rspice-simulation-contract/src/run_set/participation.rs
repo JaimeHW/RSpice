@@ -175,7 +175,9 @@ pub fn participating_point_keys(
                         .to_owned(),
                 });
             }
-            let declared: HashSet<String> = points.iter().map(RunSetPoint::point_key).collect();
+            // A selection names points of the declared space, so in a Monte
+            // Carlo run it takes every trial drawn at them.
+            let declared: HashSet<String> = points.iter().map(RunSetPoint::space_key).collect();
             let orphaned_keys: Vec<String> = selected
                 .iter()
                 .filter(|key| !declared.contains(*key))
@@ -188,8 +190,8 @@ pub fn participating_point_keys(
             let chosen: HashSet<&String> = selected.iter().collect();
             Ok(points
                 .iter()
+                .filter(|point| chosen.contains(&point.space_key()))
                 .map(RunSetPoint::point_key)
-                .filter(|key| chosen.contains(key))
                 .collect())
         }
     }

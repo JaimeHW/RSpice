@@ -18,6 +18,8 @@ use rspice_simulation_contract::run_set::{
 };
 use rspice_simulation_contract::saved_output::SavedOutput;
 
+mod corners;
+
 /// The divider from 1 V with R2 at `{RB}` (1 kohm), one short transient,
 /// an output reading the peak of V(out) as one number, limited to at least
 /// 0.3 V, a 90 % yield gate, and a

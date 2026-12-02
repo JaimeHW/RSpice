@@ -232,3 +232,45 @@ fn monte_carlo_at_two_points_gives_statistics_per_point() {
     assert_eq!(row.cells[1].evidence_count, 2);
     assert_eq!(row.cells[1].value, Some(38.0));
 }
+
+/// A plan's Monte Carlo run at two corners: the trials it drew at each
+/// corner are that corner's point, even where both corners solve at the same
+/// conditions, and each point is named by its corner alone.
+#[test]
+fn monte_carlo_trials_at_each_corner_are_that_corner() {
+    let specifications = vec![limit("gain", Some(40.0), None, "dB")];
+    let policy = SpecificationPolicy::default();
+    let trial = |corner: &str, number: u64, gain: f64| {
+        let point = at("TT", 1.8, 27.0, false)
+            .with_corner(Some(crate::provenance::trial_point_name(corner, number)))
+            .expect("a named point")
+            .with_trial(Some(crate::provenance::AnalysisResultTrial {
+                number,
+                seed: 5,
+            }));
+        measured(AnalysisType::Ac, Some(point), &[("gain", gain)])
+    };
+    let run = history(vec![
+        trial("typical", 1, 41.0),
+        trial("hot", 1, 39.0),
+        trial("typical", 2, 42.0),
+        trial("hot", 2, 41.5),
+    ]);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+
+    let statistics = sheet.rows[0]
+        .statistics
+        .as_ref()
+        .expect("the row has trials");
+    let per_point = statistics
+        .per_point
+        .iter()
+        .map(|point| {
+            let at = &sheet.points[point.point.expect("a point")];
+            let count = point.yield_count.expect("a limited row has a yield");
+            (at.corner.as_deref(), point.trials, count.passing)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(per_point, [(Some("typical"), 2, 2), (Some("hot"), 2, 1)]);
+}
