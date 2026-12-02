@@ -367,6 +367,7 @@ fn every_graded_sweep_form_names_what_a_point_is() {
             AnalysisKind::Qpac,
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
+            AnalysisKind::Hbac,
         ],
         "a new graded sweep form has to be added to `select_graded_sweep_mode` \
              before this test can see it"
