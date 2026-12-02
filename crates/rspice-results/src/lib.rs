@@ -46,6 +46,7 @@ pub mod measurements;
 pub mod monte_carlo;
 #[cfg(feature = "engine-evidence")]
 pub mod monte_carlo_checkpoint;
+pub mod monte_carlo_draws;
 #[cfg(feature = "engine-evidence")]
 pub mod network_matrix;
 #[cfg(feature = "engine-evidence")]
