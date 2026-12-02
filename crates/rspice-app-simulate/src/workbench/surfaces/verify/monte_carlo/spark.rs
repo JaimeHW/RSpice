@@ -145,7 +145,10 @@ pub(in super::super) fn paint_spark(
 ) {
     let bins = &model.bins;
     let (low, high) = bins.axis;
-    if !(high > low) || room.width() < 4.0 || room.height() < 4.0 {
+    if high.partial_cmp(&low) != Some(std::cmp::Ordering::Greater)
+        || room.width() < 4.0
+        || room.height() < 4.0
+    {
         return;
     }
     let x = |at: f64| room.left() + ((at - low) / (high - low)) as f32 * room.width();

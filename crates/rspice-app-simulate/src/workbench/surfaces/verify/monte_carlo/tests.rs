@@ -836,8 +836,6 @@ fn a_limit_and_a_tick_are_spelled_like_the_values_beside_them() {
     assert_eq!(format_value(38.9, "dB"), "38.9 dB");
 }
 
-/// The bins put the limit on an edge and keep every sample; a bar's failing
-
 /// Open `harness`'s gain limit cell on `text` and press Enter in it.
 fn type_limit(
     ctx: &egui::Context,
@@ -1035,9 +1033,9 @@ fn a_large_campaign_draws_inside_a_frame() {
             let _ = frame(&ctx, &mut harness, Vec::new());
         }
         let each = start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames);
-        eprintln!(
-            "Monte Carlo {view:?}: {each:.2} ms a frame over 10000 trials of 20 specifications"
+        assert!(
+            each < 40.0,
+            "{view:?} took {each:.2} ms a frame over 10000 trials of 20 specifications"
         );
-        assert!(each < 40.0, "{view:?} took {each:.2} ms a frame");
     }
 }
