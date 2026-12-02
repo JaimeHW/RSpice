@@ -183,16 +183,16 @@ fn the_summary_states_the_joint_yield_its_count_and_its_interval() {
     );
     assert_eq!(
         words(&gated),
-        format!("{line} \u{00b7} clears yield \u{2265} 90 %")
+        format!("{line} \u{00b7} every yield reaches 90 %")
     );
     assert_eq!(gated.problem, None);
     let failing = monte_carlo_summary((sheet, &Digest::of(sheet)), &GATE_95);
     assert_eq!(
         words(&failing),
-        format!("{line} \u{00b7} gain below yield \u{2265} 95 %")
+        format!("{line} \u{00b7} gain falls short of 95 % yield")
     );
     assert!(failing.runs.contains(&(
-        "gain below yield \u{2265} 95 %".to_owned(),
+        "gain falls short of 95 % yield".to_owned(),
         SummaryInk::Failing
     )));
 }

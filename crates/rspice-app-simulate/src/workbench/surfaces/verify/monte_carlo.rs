@@ -181,13 +181,12 @@ pub(super) fn interval_text((low, high): (f64, f64)) -> String {
     )
 }
 
-/// The gate as the summary names it: `yield ≥ 95 %`.
+/// The yield the gate asks of every specification, as the summary names
+/// it: `95 %`.
 fn gate_text(gate: &MonteCarloSpecificationGate) -> Option<String> {
     match gate {
         MonteCarloSpecificationGate::NotGated => None,
-        MonteCarloSpecificationGate::YieldAtLeast { percent } => {
-            Some(format!("yield \u{2265} {percent} %"))
-        }
+        MonteCarloSpecificationGate::YieldAtLeast { percent } => Some(format!("{percent} %")),
     }
 }
 
@@ -298,18 +297,23 @@ pub(super) fn monte_carlo_summary(
             )
         }
     };
+    // Said in a short sentence, so the count of passing trials keeps its
+    // place beside it in a narrow bar.
     let verdict = gate_text(gate)
         .filter(|_| judged)
-        .map_or_else(Vec::new, |gate_words| match failing.as_slice() {
-            [] => vec![words(&format!(" \u{00b7} clears {gate_words}"))],
+        .map_or_else(Vec::new, |asked| match failing.as_slice() {
+            [] => vec![words(&format!(" \u{00b7} every yield reaches {asked}"))],
             [name] => vec![
                 words(" \u{00b7} "),
-                (format!("{name} below {gate_words}"), SummaryInk::Failing),
+                (
+                    format!("{name} falls short of {asked} yield"),
+                    SummaryInk::Failing,
+                ),
             ],
             several => vec![
                 words(" \u{00b7} "),
                 (
-                    format!("{} below {gate_words}", several.len()),
+                    format!("{} yields fall short of {asked}", several.len()),
                     SummaryInk::Failing,
                 ),
             ],
