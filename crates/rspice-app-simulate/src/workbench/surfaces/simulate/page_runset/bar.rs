@@ -10,8 +10,8 @@ use rspice_simulation_contract::run_set::{
 };
 
 use crate::ui::widgets::{
-    Button, SegmentedWidth, menu_button, menu_radio_rows, pressed_while_disabled, refuse_press,
-    segmented,
+    Button, MenuRowReason, SegmentedWidth, menu_button, menu_radio_rows, pressed_while_disabled,
+    refuse_press, segmented,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -163,7 +163,7 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
             addable.contains(&RunSetDimensionKind::Temperature),
             egui::Button::new("Temperature"),
         )
-        .on_disabled_hover_text("The run set has a temperature row.")
+        .menu_row_reason("The run set has a temperature row.")
         .clicked()
     {
         picked = Some(AddRow::Temperature);
@@ -182,7 +182,7 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
             for (name, _) in &variables {
                 if ui
                     .add_enabled(!swept(name), egui::Button::new(name))
-                    .on_disabled_hover_text(format!("{name} has a row."))
+                    .menu_row_reason(format!("{name} has a row."))
                     .clicked()
                 {
                     picked = Some(AddRow::Variable(name.clone()));
@@ -190,7 +190,7 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
             }
         })
         .response
-        .on_disabled_hover_text("Add a variable on the Variables page first.");
+        .menu_row_reason("Add a variable on the Variables page first.");
     });
     let sources = sources(cx);
     ui.add_enabled_ui(!sources.is_empty(), |ui| {
@@ -205,7 +205,7 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
                     }
                 })
                 .response
-                .on_disabled_hover_text("The run set has a supply row.");
+                .menu_row_reason("The run set has a supply row.");
             });
             ui.separator();
             for (name, _) in &sources {
@@ -215,14 +215,14 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
             }
         })
         .response
-        .on_disabled_hover_text("The design places no independent source.");
+        .menu_row_reason("The design places no independent source.");
     });
     if ui
         .add_enabled(
             addable.contains(&RunSetDimensionKind::ProcessSection),
             egui::Button::new("Model section"),
         )
-        .on_disabled_hover_text("The run set has a model section row.")
+        .menu_row_reason("The run set has a model section row.")
         .clicked()
     {
         picked = Some(AddRow::ModelSection);
@@ -270,7 +270,7 @@ fn menu_command(ui: &mut Ui, label: &str, unavailable: Option<&str>) -> bool {
     if pressed_while_disabled(ui, &response) {
         refuse_press(ui.ctx(), reason);
     }
-    response.on_disabled_hover_text(reason);
+    response.menu_row_reason(reason);
     false
 }
 

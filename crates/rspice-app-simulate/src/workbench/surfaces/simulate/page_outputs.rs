@@ -43,7 +43,7 @@ use crate::ui::widgets::table::{
     TableState, fitted_standard_width,
 };
 use crate::ui::widgets::{
-    Button, MenuRow, PROBLEM_MARK_SIDE, PageBarFilter, compact_height, name_control,
+    Button, MenuRow, MenuRowReason, PROBLEM_MARK_SIDE, PageBarFilter, compact_height, name_control,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -1107,7 +1107,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         let reason = traces.as_ref().err().map(String::as_str);
         let plot = ui.add_enabled(reason.is_none(), egui::Button::new("Plot"));
         let plot = match reason {
-            Some(reason) => plot.on_disabled_hover_text(reason),
+            Some(reason) => plot.menu_row_reason(reason),
             None => plot.on_hover_text("Plot it from the last run, in the dock under this page"),
         };
         if plot.clicked() {
@@ -1115,7 +1115,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanId
         }
         let results = ui.add_enabled(reason.is_none(), egui::Button::new("Open in Results"));
         let results = match reason {
-            Some(reason) => results.on_disabled_hover_text(reason),
+            Some(reason) => results.menu_row_reason(reason),
             None => results,
         };
         if results.clicked() {

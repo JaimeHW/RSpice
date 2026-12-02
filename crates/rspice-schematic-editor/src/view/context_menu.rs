@@ -15,6 +15,7 @@ use rspice_ui_kit::{
     panels::WorkbenchIcon,
     theme::{self, FontWeight},
     tokens::{self, Tokens},
+    widgets::MenuRowReason,
 };
 
 const DESKTOP_WIDTH: f32 = 286.0;
@@ -762,11 +763,7 @@ fn menu_item(
     let lead = checked.map_or(icon, |on| on.then_some(ContextIcon::Check));
     paint_row(ui, rect, &response, enabled, lead, label, shortcut);
 
-    if enabled {
-        response
-    } else {
-        response.on_hover_text(disabled_reason)
-    }
+    response.menu_row_reason(disabled_reason)
 }
 
 /// One object under a long press: its name, its kind at the right end,

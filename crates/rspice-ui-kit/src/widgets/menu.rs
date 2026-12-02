@@ -16,14 +16,17 @@ pub(crate) use keyboard::walk_rows;
 
 use egui::{
     Align, Context, Frame, Id, InnerResponse, LayerId, Layout, Popup, PopupAnchor,
-    PopupCloseBehavior, PopupKind, Pos2, RectAlign, Response, ScrollArea, Sense, SetOpenCommand,
-    Stroke, Style, Ui, WidgetInfo, WidgetType, vec2,
+    PopupCloseBehavior, PopupKind, Pos2, Rect, RectAlign, Response, ScrollArea, Sense,
+    SetOpenCommand, Stroke, Style, Tooltip, Ui, WidgetInfo, WidgetText, WidgetType, vec2,
 };
 
 use crate::tokens::{MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, TOUCH_TARGET, Tokens};
 
 /// From a painted separator's ends to the row's edges.
 const SEPARATOR_INSET: f32 = 5.0;
+
+/// From the menu's edge to the reason a row beside it gives.
+const REASON_GAP: f32 = 4.0;
 
 /// egui's menu style, with the rows at [`MENU_ROW_HEIGHT`] and no gap
 /// between them under a fine pointer. Under a coarse pointer every size
@@ -185,6 +188,43 @@ pub fn menu_scroll_area(rows_height: f32, max_height: f32) -> ScrollArea {
     ScrollArea::vertical()
         .max_height(max_height)
         .min_scrolled_height(rows_height.clamp(1.0, max_height))
+}
+
+/// Why a menu's greyed row is greyed, said where it covers no other row.
+pub trait MenuRowReason: Sized {
+    /// Say `reason` while the pointer rests on this row, if it is greyed (it
+    /// takes no press): beside the menu, level with the row, so the rows
+    /// under it stay readable and pressable. Where the window leaves no room
+    /// on the menu's right, the reason stands on its left.
+    fn menu_row_reason(self, reason: impl Into<WidgetText>) -> Self;
+}
+
+impl MenuRowReason for Response {
+    fn menu_row_reason(self, reason: impl Into<WidgetText>) -> Self {
+        let greyed = !self.enabled() || !self.sense.senses_click();
+        if !greyed {
+            return self;
+        }
+        let menu = self
+            .ctx
+            .memory(|memory| memory.area_rect(self.layer_id.id))
+            .unwrap_or(self.rect);
+        let beside = Rect::from_x_y_ranges(menu.x_range(), self.rect.y_range());
+        let mut tooltip = Tooltip::for_widget(&self);
+        tooltip.popup = tooltip
+            .popup
+            .open(Tooltip::should_show_tooltip(&self, true))
+            .anchor(beside)
+            .align(RectAlign::RIGHT_START)
+            .align_alternatives(&[RectAlign::LEFT_START])
+            .gap(REASON_GAP);
+        let reason = reason.into();
+        tooltip.show(|ui| {
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.label(reason);
+        });
+        self
+    }
 }
 
 /// A separator between the rows of a menu whose rows the caller paints: a
