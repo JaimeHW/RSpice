@@ -199,7 +199,7 @@ pub use crate::result_scalar::{
     ComplexSample, ResultScalar, ResultScalarError, ScalarUnavailability, ScalarValue,
 };
 pub use frequency_table::{FrequencyTableColumn, FrequencyTableMetadata};
-pub use quasi_periodic::{QpacPayload, QpnoisePayload, QpssPayload, QpxfPayload};
+pub use quasi_periodic::{QpacPayload, QpnoisePayload, QpspPayload, QpssPayload, QpxfPayload};
 use serde::{Deserialize, Serialize};
 
 pub use payload::{
@@ -714,9 +714,10 @@ impl AnalysisResultDocument {
             // spectrum can name no other parent.
             AnalysisResultKind::Pstb => Some((false, &[AnalysisKind::Pss])),
             AnalysisResultKind::Envelope => Some((false, &[AnalysisKind::HarmonicBalance])),
-            AnalysisResultKind::Qpac | AnalysisResultKind::Qpxf | AnalysisResultKind::Qpnoise => {
-                Some((true, &[AnalysisKind::Qpss]))
-            }
+            AnalysisResultKind::Qpac
+            | AnalysisResultKind::Qpxf
+            | AnalysisResultKind::Qpnoise
+            | AnalysisResultKind::Qpsp => Some((true, &[AnalysisKind::Qpss])),
             // A small-signal card linearizes around the operating point, or,
             // with `ACTIMES=`/`CHECKPOINT=`, around a state of a transient,
             // which is then its parent.

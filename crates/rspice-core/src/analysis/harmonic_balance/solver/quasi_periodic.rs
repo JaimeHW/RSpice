@@ -251,6 +251,96 @@ impl HbSolver {
             .collect()
     }
 
+    /// Linearize a real driven QP orbit once, then solve every drive at every
+    /// offset, offset by offset in drive order. A drive lists its nonzero
+    /// `(MNA row, lattice index, amplitude)` entries on the full signed
+    /// lattice. Each solution is handed to `visit(offset, drive, solution)`
+    /// and dropped, so only what the caller keeps is retained.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "independent orbit, probe, drive, resource and streaming inputs"
+    )]
+    pub(crate) fn visit_quasi_periodic_ac_drives_from_orbit_with_abort(
+        &mut self,
+        grid: Arc<QuasiPeriodicGrid>,
+        config: &QuasiPeriodicAcConfig,
+        orbit: &[Vec<Complex64>],
+        offsets_hz: &[Value],
+        drives: &[Vec<(usize, usize, Complex64)>],
+        limits: &ResourceLimits,
+        abort: &dyn AbortSignal,
+        mut visit: impl FnMut(usize, usize, &QuasiPeriodicAcSolution) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        if abort.is_aborted() {
+            return Err(Error::Aborted);
+        }
+        if offsets_hz.is_empty() || offsets_hz.iter().any(|v| !v.is_finite()) {
+            return Err(Error::InvalidConfig(
+                "QPAC needs at least one finite probe offset".into(),
+            ));
+        }
+        if drives.is_empty() {
+            return Err(Error::InvalidConfig("QPAC needs at least one drive".into()));
+        }
+        let unknowns = self.unknowns();
+        for drive in drives {
+            if drive.iter().any(|&(row, index, value)| {
+                row >= unknowns
+                    || index >= grid.len()
+                    || !value.re.is_finite()
+                    || !value.im.is_finite()
+            }) {
+                return Err(Error::InvalidConfig(
+                    "QPAC drive entries must address the circuit's MNA rows and the retained lattice with finite amplitudes"
+                        .into(),
+                ));
+            }
+        }
+        // One dense drive and one solution are alive at a time.
+        let values = unknowns
+            .saturating_mul(grid.len())
+            .saturating_mul(4)
+            .saturating_add(offsets_hz.len().saturating_mul(2));
+        crate::ResourceLimitError::ensure(
+            crate::ResourceKind::ResultValues,
+            values,
+            limits.max_result_values,
+        )?;
+        let mut working_limits = *limits;
+        working_limits.max_result_values = limits.max_result_values.saturating_sub(values);
+        self.validate_quasi_periodic_response()?;
+        let working_limits = self.prepare_quasi_periodic_integrals(
+            grid.clone(),
+            &working_limits,
+            true,
+            None,
+            None,
+            abort,
+        )?;
+        let mut work = crate::analysis::quasi_periodic::small_signal::Linearization::prepare(
+            self,
+            grid.clone(),
+            orbit,
+            config,
+            &working_limits,
+            abort,
+        )?;
+        let mut sources = vec![vec![Complex64::ZERO; grid.len()]; unknowns];
+        for (offset_index, &offset) in offsets_hz.iter().enumerate() {
+            for (drive_index, drive) in drives.iter().enumerate() {
+                for &(row, index, value) in drive {
+                    sources[row][index] += value;
+                }
+                let solution = work.solve(self, offset, &sources, abort)?;
+                for &(row, index, _) in drive {
+                    sources[row][index] = Complex64::ZERO;
+                }
+                visit(offset_index, drive_index, &solution)?;
+            }
+        }
+        Ok(())
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "independent orbit, observation and resource inputs"

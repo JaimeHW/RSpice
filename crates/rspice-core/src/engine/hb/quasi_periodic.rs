@@ -18,6 +18,7 @@ mod noise_sources;
 mod prescribed_tests;
 mod qpac;
 mod qpnoise;
+mod qpsp;
 mod qpxf;
 mod sources;
 mod state;
@@ -37,6 +38,7 @@ pub use qpnoise::{
     QpnoiseReference, QpnoiseRequest, QpnoiseResultMetadata, QpnoiseSourceLayout, QpnoiseSources,
     QpnoiseSpectrumLayout, QpnoiseTransferMetadata, QpnoiseUnavailable, QpnoiseValue,
 };
+pub use qpsp::{QpspAnalysisResult, QpspLattices, QpspPort, QpspRequest};
 pub use qpxf::{
     QpxfAnalysisResult, QpxfFrequencyAxis, QpxfGroupDelay, QpxfInputLattices, QpxfInputSource,
     QpxfOutput, QpxfQuantity, QpxfRequest, QpxfResultMetadata, QpxfSources, QpxfTransfer,

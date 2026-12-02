@@ -183,6 +183,7 @@ mod periodic_cards;
 mod pspice_stim;
 mod qpac_card;
 mod qpnoise_card;
+mod qpsp_card;
 mod qpss_card;
 mod qpxf_card;
 mod scoping;

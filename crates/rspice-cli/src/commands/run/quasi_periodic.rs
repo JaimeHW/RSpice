@@ -6,7 +6,7 @@ use rspice_core::engine::{QpssConfig, QpssOperatingPoint};
 use rspice_core::execution::{
     AnalysisInstanceId, AnalysisResultDocument, AnalysisResultDocumentBuilder, ResultDocumentError,
 };
-use rspice_core::netlist::{QpacCard, QpnoiseCard, QpssCard, QpxfCard};
+use rspice_core::netlist::{QpacCard, QpnoiseCard, QpspCard, QpssCard, QpxfCard};
 
 mod projection;
 
@@ -117,6 +117,29 @@ pub(super) fn run_qpac(ctx: &RunContext<'_>, card: &QpacCard) -> Result<(), CliE
         },
         |analysis, parent, result| {
             AnalysisResultDocument::from_qpac(
+                analysis,
+                parent,
+                result,
+                &ctx.engine.config().resource_limits,
+                &crate::abort::ProcessAbort,
+            )
+        },
+    )
+}
+pub(super) fn run_qpsp(ctx: &RunContext<'_>, card: &QpspCard) -> Result<(), CliError> {
+    dependent(
+        ctx,
+        "qpsp",
+        |point| {
+            ctx.engine.run_qpsp_card_from_qpss_with_abort(
+                ctx.netlist,
+                card,
+                point,
+                &crate::abort::ProcessAbort,
+            )
+        },
+        |analysis, parent, result| {
+            AnalysisResultDocument::from_qpsp(
                 analysis,
                 parent,
                 result,

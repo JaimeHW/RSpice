@@ -1425,6 +1425,14 @@ spectre_constructs! {
         SpectreSupport::OwnedElsewhere("the separate periodic/RF analysis-card work package"),
         ["pnoise"],
     ),
+    MasterQpsp => (
+        SpectreNamespace::Master,
+        SpectreSupport::Unsupported(
+            "Spectre's periodic analyses are not lowered yet; write the circuit's quasi-periodic \
+             analyses as RSpice .QPSS and .QPSP cards",
+        ),
+        ["qpsp"],
+    ),
     MasterOptions => (
         SpectreNamespace::Master,
         SpectreSupport::Unsupported(

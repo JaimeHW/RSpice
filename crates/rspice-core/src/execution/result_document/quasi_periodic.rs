@@ -5,7 +5,8 @@
 //! measurements and provenance in the engine's existing versioned types.
 use super::*;
 use crate::engine::{
-    QpacAnalysisResult, QpnoiseAnalysisResult, QpssOperatingPoint, QpxfAnalysisResult,
+    QpacAnalysisResult, QpnoiseAnalysisResult, QpspAnalysisResult, QpssOperatingPoint,
+    QpxfAnalysisResult,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +31,12 @@ pub struct QpxfPayload {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct QpnoisePayload {
     pub result: QpnoiseAnalysisResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct QpspPayload {
+    pub result: QpspAnalysisResult,
 }
 
 pub(super) fn evidence_error(error: crate::SimulationError) -> ResultDocumentError {
@@ -66,6 +73,7 @@ payload!(QpssPayload, operating_point);
 payload!(QpacPayload, result);
 payload!(QpxfPayload, result);
 payload!(QpnoisePayload, result);
+payload!(QpspPayload, result);
 
 pub(super) fn validate_primary(
     document: &AnalysisResultDocument,
@@ -73,7 +81,7 @@ pub(super) fn validate_primary(
     abort: &dyn AbortSignal,
 ) -> Result<(), ResultDocumentError> {
     use super::builders::quasi_periodic::{
-        qpac_projection, qpnoise_projection, qpss_projection, qpxf_projection,
+        qpac_projection, qpnoise_projection, qpsp_projection, qpss_projection, qpxf_projection,
     };
     let projection = match document.payload() {
         ResultPayload::Qpss(payload) => {
@@ -102,6 +110,7 @@ pub(super) fn validate_primary(
         ResultPayload::Qpac(payload) => qpac_projection(&payload.result)?,
         ResultPayload::Qpxf(payload) => qpxf_projection(&payload.result)?,
         ResultPayload::Qpnoise(payload) => qpnoise_projection(&payload.result)?,
+        ResultPayload::Qpsp(payload) => qpsp_projection(&payload.result)?,
         _ => return Ok(()),
     };
     projection.validate(document)

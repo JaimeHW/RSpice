@@ -108,6 +108,7 @@ enum AnalysisHead {
     Qpnoise,
     Qpxf,
     Qpac,
+    Qpsp,
     Qpss,
     Hb,
     Pss,
@@ -327,6 +328,12 @@ pub static ANALYSIS_KEYWORDS: &[AnalysisKeyword] = &[
         "Quasi-periodic noise.",
     ),
     card(
+        AnalysisHead::Qpsp,
+        &[".qpsp"],
+        "lin|dec|oct <points> <start> <stop> | list=(<offset>,…) [ports=(…)] [lattices=(…)|all]",
+        "Quasi-periodic S-parameters.",
+    ),
+    card(
         AnalysisHead::Lin,
         &[".lin"],
         "[sparcalc=<0|1>] [<key>=<value> …]",
@@ -537,6 +544,9 @@ impl ParsedAnalysisCard {
             }
             AnalysisHead::Qpac => {
                 analysis = Some(qpac_card::parse(stream, line_num, params)?);
+            }
+            AnalysisHead::Qpsp => {
+                analysis = Some(qpsp_card::parse(stream, line_num, params)?);
             }
             AnalysisHead::Qpss => {
                 analysis = Some(qpss_card::parse(stream, line_num, params)?);

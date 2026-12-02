@@ -911,6 +911,7 @@ fn command_name(command: &AnalysisCommand) -> &'static str {
         AnalysisCommand::Qpac(_) => ".qpac",
         AnalysisCommand::Qpxf(_) => ".qpxf",
         AnalysisCommand::Qpnoise(_) => ".qpnoise",
+        AnalysisCommand::Qpsp(_) => ".qpsp",
         AnalysisCommand::Sp { .. } => ".sp",
         AnalysisCommand::Stb { .. } => ".stb",
         AnalysisCommand::Disto { .. } => ".disto",
@@ -1751,10 +1752,12 @@ pub(crate) fn command_to_queue_item(
         // `.ENVELOPE` and `.ACMATCH` stay refused: the queue carries an
         // `AnalysisSpec`, and neither an envelope run's modulation sources
         // nor an AC mismatch study has one yet.
-        AnalysisCommand::AcMatch(_) | AnalysisCommand::Envelope(_) => Err(format!(
-            "{} has no manual-deck queue route in this build",
-            command_name(command)
-        )),
+        AnalysisCommand::AcMatch(_) | AnalysisCommand::Envelope(_) | AnalysisCommand::Qpsp(_) => {
+            Err(format!(
+                "{} has no manual-deck queue route in this build",
+                command_name(command)
+            ))
+        }
     }
 }
 

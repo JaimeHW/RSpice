@@ -118,6 +118,7 @@ tagged_enum_adapter!(
         Qpac => "qpac",
         Qpxf => "qpxf",
         Qpnoise => "qpnoise",
+        Qpsp => "qpsp",
     }
 );
 

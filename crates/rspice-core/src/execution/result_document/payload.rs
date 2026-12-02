@@ -13,7 +13,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::{ComplexSample, ResultDocumentError, finite, finite_optional, finite_slice};
-use super::{QpacPayload, QpnoisePayload, QpssPayload, QpxfPayload};
+use super::{QpacPayload, QpnoisePayload, QpspPayload, QpssPayload, QpxfPayload};
 use crate::analysis::dcmatch::DcMatchScope;
 use crate::analysis::distortion::DistortionProduct;
 use crate::analysis::floquet::{FloquetOrbitKind, FloquetSpectrumEvidence};
@@ -83,6 +83,7 @@ pub enum ResultPayload {
     Qpac(Box<QpacPayload>),
     Qpxf(Box<QpxfPayload>),
     Qpnoise(Box<QpnoisePayload>),
+    Qpsp(Box<QpspPayload>),
 }
 
 impl ResultPayload {
@@ -117,6 +118,7 @@ impl ResultPayload {
             Self::Qpac(_) => AnalysisResultKind::Qpac,
             Self::Qpxf(_) => AnalysisResultKind::Qpxf,
             Self::Qpnoise(_) => AnalysisResultKind::Qpnoise,
+            Self::Qpsp(_) => AnalysisResultKind::Qpsp,
         }
     }
 
@@ -127,6 +129,7 @@ impl ResultPayload {
             Self::Qpac(payload) => payload.value_count(),
             Self::Qpxf(payload) => payload.value_count(),
             Self::Qpnoise(payload) => payload.value_count(),
+            Self::Qpsp(payload) => payload.value_count(),
             Self::Op(payload) => payload.observables.len(),
             Self::Dc(payload) => payload
                 .observables
@@ -248,6 +251,7 @@ impl ResultPayload {
             Self::Qpac(payload) => payload.validate(limits, abort),
             Self::Qpxf(payload) => payload.validate(limits, abort),
             Self::Qpnoise(payload) => payload.validate(limits, abort),
+            Self::Qpsp(payload) => payload.validate(limits, abort),
             Self::Op(payload) => payload.validate(),
             Self::Dc(payload) => payload.validate(),
             Self::Ac(_) => Ok(()),

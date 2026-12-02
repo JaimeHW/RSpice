@@ -137,7 +137,7 @@ const fn adapter_typed_axes() -> SurfaceCapability {
 ///
 /// Every constructor is deliberately visible in source: unsupported cells are
 /// declarations, never a wildcard/default inferred by the renderer.
-pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 28] = [
+pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 29] = [
     AnalysisResultCapability {
         result: AnalysisResultKind::OperatingPoint,
         cli: cli_mapped_axes(),
@@ -288,6 +288,7 @@ pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 28] = [
     quasiperiodic_capability(AnalysisResultKind::Qpac),
     quasiperiodic_capability(AnalysisResultKind::Qpxf),
     quasiperiodic_capability(AnalysisResultKind::Qpnoise),
+    quasiperiodic_capability(AnalysisResultKind::Qpsp),
 ];
 
 const fn quasiperiodic_capability(result: AnalysisResultKind) -> AnalysisResultCapability {
@@ -501,7 +502,8 @@ mod tests {
                         AnalysisResultKind::Qpss
                         | AnalysisResultKind::Qpac
                         | AnalysisResultKind::Qpxf
-                        | AnalysisResultKind::Qpnoise => surface != NonUiSurface::Cli,
+                        | AnalysisResultKind::Qpnoise
+                        | AnalysisResultKind::Qpsp => surface != NonUiSurface::Cli,
                         AnalysisResultKind::AcMatch => surface == NonUiSurface::Wasm,
                         _ => false,
                     };

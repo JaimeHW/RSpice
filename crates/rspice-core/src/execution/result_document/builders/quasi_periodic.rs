@@ -2,11 +2,13 @@
 use super::*;
 use crate::abort_signal::AbortSignal;
 use crate::engine::{
-    QpacAnalysisResult, QpacInputQuantity, QpnoiseAnalysisResult, QpnoiseValue, QpssOperatingPoint,
-    QpxfAnalysisResult, QpxfGroupDelay,
+    QpacAnalysisResult, QpacInputQuantity, QpnoiseAnalysisResult, QpnoiseValue, QpspAnalysisResult,
+    QpssOperatingPoint, QpxfAnalysisResult, QpxfGroupDelay,
 };
 use crate::execution::result_document::quasi_periodic::evidence_error;
-use crate::execution::result_document::{QpacPayload, QpnoisePayload, QpssPayload, QpxfPayload};
+use crate::execution::result_document::{
+    QpacPayload, QpnoisePayload, QpspPayload, QpssPayload, QpxfPayload,
+};
 use crate::{ResourceKind, ResourceLimitError, ResourceLimits};
 
 const LOCATION: &str = "quasiperiodic result";
@@ -216,6 +218,35 @@ impl AnalysisResultDocument {
             Some(parent),
         ))
     }
+    /// Project every reported scattering coefficient against the offset,
+    /// while retaining the complete matrices and their port references.
+    pub fn from_qpsp(
+        analysis: AnalysisInstanceId,
+        parent: AnalysisInstanceId,
+        result: &QpspAnalysisResult,
+        limits: &ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
+        result
+            .validate_retained_payload_with_abort(limits, abort)
+            .map_err(evidence_error)?;
+        let points = result.request.offsets_hz.len();
+        let channels = result.channels();
+        admit(
+            result,
+            points.saturating_mul(
+                1usize.saturating_add(channels.saturating_mul(channels).saturating_mul(2)),
+            ),
+            limits,
+        )?;
+        Ok(qpsp_projection(result)?.finish(
+            analysis,
+            ResultPayload::Qpsp(Box::new(QpspPayload {
+                result: result.clone(),
+            })),
+            Some(parent),
+        ))
+    }
     /// Keep every selected source/tuple transfer with its physical input frequency.
     pub fn from_qpxf(
         analysis: AnalysisInstanceId,
@@ -333,6 +364,37 @@ pub(in crate::execution::result_document) fn qpss_projection(
         )?);
     }
     Ok(builder)
+}
+
+pub(in crate::execution::result_document) fn qpsp_projection(
+    result: &QpspAnalysisResult,
+) -> Result<PrimaryProjection, ResultDocumentError> {
+    let points = result.request.offsets_hz.len();
+    let mut projection = PrimaryProjection::new(points).axis(axis(
+        "offset_frequency",
+        ResultAxisKind::OffsetFrequency,
+        &result.request.offsets_hz,
+    )?);
+    let (ports, bands) = (result.ports.len(), result.lattices.len());
+    for output in 0..ports {
+        for output_band in 0..bands {
+            for input in 0..ports {
+                for input_band in 0..bands {
+                    let values = (0..points)
+                        .map(|offset| {
+                            result.coefficient(offset, output, output_band, input, input_band)
+                        })
+                        .collect::<Vec<_>>();
+                    projection = projection.signal(complex(
+                        &result.trace_name(output, output_band, input, input_band),
+                        SignalUnit::Dimensionless,
+                        &values,
+                    )?);
+                }
+            }
+        }
+    }
+    Ok(projection)
 }
 
 pub(in crate::execution::result_document) fn qpac_projection(

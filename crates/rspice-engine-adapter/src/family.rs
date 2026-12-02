@@ -77,6 +77,7 @@ pub const REFUSED_REQUEST_KINDS: &[(&str, &str)] = &[
     ("qpac", QUASIPERIODIC_ADAPTER_UNAVAILABLE),
     ("qpxf", QUASIPERIODIC_ADAPTER_UNAVAILABLE),
     ("qpnoise", QUASIPERIODIC_ADAPTER_UNAVAILABLE),
+    ("qpsp", QUASIPERIODIC_ADAPTER_UNAVAILABLE),
     ("port_noise", PORT_NOISE_IS_AN_SP_RESULT),
     ("fourier", POST_PROCESS_IS_A_TRANSIENT_RESULT),
     ("fft", POST_PROCESS_IS_A_TRANSIENT_RESULT),
@@ -160,6 +161,7 @@ pub fn unmapped_deck_card(command: &AnalysisCommand) -> Option<(&'static str, &'
         AnalysisCommand::Qpac(_) => ".QPAC",
         AnalysisCommand::Qpxf(_) => ".QPXF",
         AnalysisCommand::Qpnoise(_) => ".QPNOISE",
+        AnalysisCommand::Qpsp(_) => ".QPSP",
         _ => return None,
     };
     Some((name, QUASIPERIODIC_ADAPTER_UNAVAILABLE))
@@ -959,6 +961,7 @@ mod tests {
                 AnalysisResultKind::Qpac => refusal_for_request("qpac").is_some(),
                 AnalysisResultKind::Qpxf => refusal_for_request("qpxf").is_some(),
                 AnalysisResultKind::Qpnoise => refusal_for_request("qpnoise").is_some(),
+                AnalysisResultKind::Qpsp => refusal_for_request("qpsp").is_some(),
 
                 AnalysisResultKind::SParameters => refusal_for_request("s_parameters").is_some(),
                 AnalysisResultKind::PortNoise => refusal_for_request("port_noise").is_some(),

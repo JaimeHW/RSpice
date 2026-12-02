@@ -117,6 +117,7 @@ fn execution_support(kind: AnalysisKind) -> Support {
         | AnalysisKind::Qpac
         | AnalysisKind::Qpxf
         | AnalysisKind::Qpnoise
+        | AnalysisKind::Qpsp
         | AnalysisKind::DcMatch
         | AnalysisKind::AcMatch => Support::supported(),
         AnalysisKind::Optimize | AnalysisKind::Psp | AnalysisKind::Hbsp | AnalysisKind::HbNoise => {

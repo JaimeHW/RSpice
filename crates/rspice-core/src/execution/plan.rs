@@ -740,10 +740,12 @@ impl DeckPlan {
                     let request = match command {
                         AnalysisCommand::Qpac(_)
                         | AnalysisCommand::Qpxf(_)
-                        | AnalysisCommand::Qpnoise(_) => {
+                        | AnalysisCommand::Qpnoise(_)
+                        | AnalysisCommand::Qpsp(_) => {
                             let card = match command {
                                 AnalysisCommand::Qpac(_) => ".QPAC",
                                 AnalysisCommand::Qpxf(_) => ".QPXF",
+                                AnalysisCommand::Qpsp(_) => ".QPSP",
                                 _ => ".QPNOISE",
                             };
                             AnalysisRequest::new(kind).with_upstream(last_qpss.ok_or(DeckPlanError::MissingUpstreamAnalysis {
@@ -1525,6 +1527,7 @@ pub(super) fn analysis_kind(command: &crate::netlist::AnalysisCommand) -> Analys
         AnalysisCommand::Qpac(_) => AnalysisKind::Qpac,
         AnalysisCommand::Qpxf(_) => AnalysisKind::Qpxf,
         AnalysisCommand::Qpnoise(_) => AnalysisKind::Qpnoise,
+        AnalysisCommand::Qpsp(_) => AnalysisKind::Qpsp,
         AnalysisCommand::Disto { .. } => AnalysisKind::Distortion,
         AnalysisCommand::Sp { .. } => AnalysisKind::Sp,
         AnalysisCommand::Noise { .. } | AnalysisCommand::NoiseData { .. } => AnalysisKind::Noise,
@@ -2627,7 +2630,7 @@ mod tests {
     #[test]
     fn quasiperiodic_cards_bind_the_exact_preceding_qpss_instance() {
         let plan = periodic_plan(
-            ".QPSS 1k 1.4142135623730951k HARMS=1\n.HB 1k\n.QPAC LIN 2 10 100 SOURCE=V1 OUT=V(out) INLATTICE=(0,0) OUTLATTICE=(0,0)\n.QPSS 2k 2.8284271247461903k HARMS=1\n.QPXF LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)\n.QPNOISE LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)\n",
+            ".QPSS 1k 1.4142135623730951k HARMS=1\n.HB 1k\n.QPAC LIN 2 10 100 SOURCE=V1 OUT=V(out) INLATTICE=(0,0) OUTLATTICE=(0,0)\n.QPSS 2k 2.8284271247461903k HARMS=1\n.QPXF LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)\n.QPNOISE LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)\n.QPSP LIN 2 10 100\n",
         );
         let parents = plan
             .analyses()
@@ -2644,13 +2647,15 @@ mod tests {
             [
                 ("qpac-001".into(), "qpss-001".into()),
                 ("qpxf-001".into(), "qpss-002".into()),
-                ("qpnoise-001".into(), "qpss-002".into())
+                ("qpnoise-001".into(), "qpss-002".into()),
+                ("qpsp-001".into(), "qpss-002".into())
             ]
         );
         for card in [
             ".QPAC LIN 2 10 100 SOURCE=V1 OUT=V(out) INLATTICE=(0,0) OUTLATTICE=(0,0)",
             ".QPXF LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)",
             ".QPNOISE LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0)",
+            ".QPSP LIN 2 10 100",
         ] {
             let netlist = crate::Netlist::parse(&format!("Missing QPSS\nV1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n.HB 1k\n{card}\n.QPSS 1k 1.4142135623730951k HARMS=1\n.end\n")).unwrap();
             assert!(matches!(

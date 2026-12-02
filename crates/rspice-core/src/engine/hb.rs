@@ -68,12 +68,12 @@ pub use quasi_periodic::{
     QpnoiseIntegration, QpnoiseIntegrationMethod, QpnoiseLattices, QpnoiseNoiseFigure,
     QpnoiseObservation, QpnoiseOutput, QpnoiseOutputSpectrum, QpnoiseQuantity, QpnoiseReference,
     QpnoiseRequest, QpnoiseResultMetadata, QpnoiseSourceLayout, QpnoiseSources,
-    QpnoiseSpectrumLayout, QpnoiseTransferMetadata, QpnoiseUnavailable, QpnoiseValue, QpssConfig,
-    QpssInitialState, QpssOperatingPoint, QpssOperatingPointMetadata, QpssOscillator,
-    QpssOscillatorSeed, QpssSourceTone, QpxfAnalysisResult, QpxfFrequencyAxis, QpxfGroupDelay,
-    QpxfInputLattices, QpxfInputSource, QpxfOutput, QpxfQuantity, QpxfRequest, QpxfResultMetadata,
-    QpxfSources, QpxfTransfer, SpectralEnvelopeConfig, SpectralEnvelopeMissionConfig,
-    SpectralEnvelopeStepping,
+    QpnoiseSpectrumLayout, QpnoiseTransferMetadata, QpnoiseUnavailable, QpnoiseValue,
+    QpspAnalysisResult, QpspLattices, QpspPort, QpspRequest, QpssConfig, QpssInitialState,
+    QpssOperatingPoint, QpssOperatingPointMetadata, QpssOscillator, QpssOscillatorSeed,
+    QpssSourceTone, QpxfAnalysisResult, QpxfFrequencyAxis, QpxfGroupDelay, QpxfInputLattices,
+    QpxfInputSource, QpxfOutput, QpxfQuantity, QpxfRequest, QpxfResultMetadata, QpxfSources,
+    QpxfTransfer, SpectralEnvelopeConfig, SpectralEnvelopeMissionConfig, SpectralEnvelopeStepping,
 };
 pub use state::{HbEnvelopeContinuationState, HbEnvelopeStateGuarantee};
 

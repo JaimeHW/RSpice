@@ -210,6 +210,7 @@ fn family(kind: AnalysisResultKind) -> Rule {
         AnalysisResultKind::Qpss
         | AnalysisResultKind::Qpac
         | AnalysisResultKind::Qpxf
-        | AnalysisResultKind::Qpnoise => Numbers,
+        | AnalysisResultKind::Qpnoise
+        | AnalysisResultKind::Qpsp => Numbers,
     }
 }

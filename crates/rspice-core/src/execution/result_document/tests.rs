@@ -757,7 +757,8 @@ fn document_for(kind: AnalysisResultKind) -> AnalysisResultDocument {
         AnalysisResultKind::Qpss
         | AnalysisResultKind::Qpac
         | AnalysisResultKind::Qpxf
-        | AnalysisResultKind::Qpnoise => quasiperiodic_builder(kind),
+        | AnalysisResultKind::Qpnoise
+        | AnalysisResultKind::Qpsp => quasiperiodic_builder(kind),
         AnalysisResultKind::OperatingPoint => AnalysisResultDocument::from_operating_point(
             instance(AnalysisKind::Op),
             &operating_point_result(),
@@ -889,6 +890,9 @@ fn document_for(kind: AnalysisResultKind) -> AnalysisResultDocument {
 fn quasiperiodic_builder(
     kind: AnalysisResultKind,
 ) -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
+    if kind == AnalysisResultKind::Qpsp {
+        return qpsp_builder();
+    }
     let netlist = Netlist::parse("QP documents\nV1 in 0 SIN(1 .1 1k)\nR1 in out 1k\nR2 out 0 1k\nC1 out 0 100n\n.QPSS 1k 1.4142135623730951k HARMS=1\n.QPAC LIN 2 10 100 SOURCE=V1 OUT=V(out) INLATTICE=(0,0) OUTLATTICE=(0,0)\n.QPXF LIN 2 10 100 SOURCES=(V1) OUT=V(out) INLATTICES=((0,0)) OUTLATTICE=(0,0) GROUPDELAY=YES\n.QPNOISE LIN 2 10 100 OUT=V(out) OUTLATTICE=(0,0) SOURCE=V1 INLATTICE=(0,0)\n.end\n").unwrap();
     let engine = Engine::new(SimulationConfig::default());
     let limits = crate::ResourceLimits::default();
@@ -950,6 +954,35 @@ fn quasiperiodic_builder(
     panic!("missing quasiperiodic fixture for {kind:?}")
 }
 
+fn qpsp_builder() -> Result<AnalysisResultDocumentBuilder, ResultDocumentError> {
+    let netlist = Netlist::parse("QPSP document\nP1 a 0 portnum=1 z0=50\nRA a 0 50\nV1 l1 0 SIN(0 1 1k)\nV2 l2 0 SIN(0 1 1.4142135623730951k)\nB1 0 b I=0.01*V(a)*V(l1)*V(l2)\nRB b 0 50\nP2 b 0 portnum=2 z0=50\n.QPSS 1k 1.4142135623730951k HARMS=1\n.QPSP LIN 2 10 100 LATTICES=((0,0),(1,1))\n.end\n").unwrap();
+    let engine = Engine::new(SimulationConfig::default());
+    let limits = crate::ResourceLimits::default();
+    let [
+        crate::netlist::AnalysisCommand::Qpss(qpss),
+        crate::netlist::AnalysisCommand::Qpsp(qpsp),
+    ] = netlist.analyses.as_slice()
+    else {
+        panic!("QPSP fixture")
+    };
+    let point = engine
+        .run_qpss(
+            &netlist,
+            crate::engine::QpssConfig::from_qpss_card(qpss).unwrap(),
+        )
+        .unwrap();
+    let result = engine
+        .run_qpsp_card_from_qpss_with_abort(&netlist, qpsp, &point, &NoAbort)
+        .unwrap();
+    AnalysisResultDocument::from_qpsp(
+        instance(AnalysisKind::Qpsp),
+        instance(AnalysisKind::Qpss),
+        &result,
+        &limits,
+        &NoAbort,
+    )
+}
+
 #[test]
 fn quasiperiodic_documents_validate_evidence_primary_series_and_budgets() {
     for kind in [
@@ -957,6 +990,7 @@ fn quasiperiodic_documents_validate_evidence_primary_series_and_budgets() {
         AnalysisResultKind::Qpac,
         AnalysisResultKind::Qpxf,
         AnalysisResultKind::Qpnoise,
+        AnalysisResultKind::Qpsp,
     ] {
         let document = document_for(kind);
         let json = document.to_json().unwrap();
@@ -965,12 +999,18 @@ fn quasiperiodic_documents_validate_evidence_primary_series_and_budgets() {
         changed["axes"][0]["values"]["values"][0] = serde_json::json!(987654);
         assert!(AnalysisResultDocument::from_json(&changed.to_string()).is_err());
         let mut changed = serde_json::from_str::<serde_json::Value>(&json).unwrap();
-        let identity = if kind == AnalysisResultKind::Qpss {
-            &mut changed["payload"]["operatingPoint"]["retained_identity"]
+        // A QPSP result keeps no digest of its own; its primary series must
+        // still agree with the offsets it retains.
+        if kind == AnalysisResultKind::Qpsp {
+            changed["payload"]["result"]["request"]["offsets_hz"][0] = serde_json::json!(11.0);
         } else {
-            &mut changed["payload"]["result"]["metadata"]["retained_identity"]
-        };
-        *identity = serde_json::json!("0".repeat(64));
+            let identity = if kind == AnalysisResultKind::Qpss {
+                &mut changed["payload"]["operatingPoint"]["retained_identity"]
+            } else {
+                &mut changed["payload"]["result"]["metadata"]["retained_identity"]
+            };
+            *identity = serde_json::json!("0".repeat(64));
+        }
         assert!(AnalysisResultDocument::from_json(&changed.to_string()).is_err());
         let limits = crate::ResourceLimits::default()
             .with(|limits| limits.max_result_values = document.total_value_count() - 1);
