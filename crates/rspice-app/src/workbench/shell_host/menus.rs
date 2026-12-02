@@ -664,6 +664,8 @@ const SETUP_MENU: &[MenuEntry] = &[
     simulate(SimulateCommand::Page(SimulationPage::Variables)).access('V'),
     simulate(SimulateCommand::Page(SimulationPage::Outputs)).access('O'),
     simulate(SimulateCommand::Page(SimulationPage::RunSet)).access('R'),
+    simulate(SimulateCommand::Page(SimulationPage::MonteCarlo)).access('E'),
+    simulate(SimulateCommand::Page(SimulationPage::Optimization)).access('I'),
     simulate(SimulateCommand::Page(SimulationPage::Models)).access('M'),
     simulate(SimulateCommand::Page(SimulationPage::ConnectRules)).access('N'),
     simulate(SimulateCommand::Page(SimulationPage::Solver)).access('P'),

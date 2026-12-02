@@ -111,7 +111,9 @@ fn page_action(page: SimulationPage) -> Option<(&'static str, PageAction)> {
 
 /// The bar every Simulate page opens with: the test's name, the design it
 /// runs and the configuration it runs it in; the page's own action; then, at
-/// the right end, the plot under the Analyses page and the test's newest run.
+/// the right end, the plot under the Analyses page and the test's newest run,
+/// and on a run set page whose mode Run does not use, the mode Run uses and
+/// the control that makes it this page's.
 pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: SimulationPage) {
     let test = cx.model.sim_setup.active_plan_name().as_str().to_owned();
     let root = cx.model.workspace.content.simulation_root_reference();
@@ -149,7 +151,13 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let mut models = None;
     let mut connect_rules = None;
     let mut excitations = None;
-    PageBar::new().show_with_end(
+    let note = page_runset::mode_note(page, cx.model.sim_setup.run_set.mode);
+    let mut use_mode = false;
+    let mut bar = PageBar::new();
+    if let Some((report, _)) = &note {
+        bar = bar.report(report.clone(), None);
+    }
+    bar.show_with_end(
         ui,
         |ui| {
             let t = Tokens::get(ui.ctx());
@@ -196,8 +204,8 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             if page == SimulationPage::Outputs {
                 outputs = Some(page_outputs::bar(ui, cx));
             }
-            if page == SimulationPage::RunSet {
-                run_set = Some(page_runset::bar(ui, cx));
+            if page_runset::page_mode(page).is_some() {
+                run_set = Some(page_runset::bar(ui, cx, page));
             }
             if page == SimulationPage::Models {
                 models = Some(page_models::bar(ui, cx));
@@ -226,8 +234,17 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             if let Some((label, availability)) = &plot {
                 toggle_split = split_button(ui, label, availability);
             }
+            if let Some((_, switch)) = &note {
+                use_mode = Button::new(switch)
+                    .show(ui)
+                    .on_hover_text("Make Run use this page's setup.")
+                    .clicked();
+            }
         },
     );
+    if use_mode && let Some(mode) = page_runset::page_mode(page) {
+        cx.execute(SimulateCommand::RunMode(mode).key());
+    }
     if let Some(design) = picked
         && let Err(error) = plan_configuration::commit_design_configuration(cx, design)
     {

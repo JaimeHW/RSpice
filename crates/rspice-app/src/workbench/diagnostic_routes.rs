@@ -367,10 +367,15 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
         }
         // The dimension's row, the same way.
         PreflightRemediation::RunSet { dimension } => {
-            if dimension.is_some() {
+            let page = if dimension.is_some() {
                 app.state.simulate.selected_run_set_dimension = dimension;
-            }
-            app.execute_command_key(SimulateCommand::Page(SimulationPage::RunSet).key());
+                SimulationPage::RunSet
+            } else {
+                rspice_app_simulate::workbench::surfaces::simulate::page_runset::mode_page(
+                    app.state.model.sim_setup.run_set.mode,
+                )
+            };
+            app.execute_command_key(SimulateCommand::Page(page).key());
         }
         // The test's model libraries, the named one's row selected before
         // the page opens so its first frame shows it.

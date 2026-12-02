@@ -185,6 +185,16 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             ui.push_id(page.label(), |ui| page_runset::show(ui, cx));
             return;
         }
+        if page == SimulationPage::MonteCarlo {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.push_id(page.label(), |ui| page_runset::show_monte_carlo(ui, cx));
+            return;
+        }
+        if page == SimulationPage::Optimization {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.push_id(page.label(), |ui| page_runset::show_optimization(ui, cx));
+            return;
+        }
         if page == SimulationPage::Models {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.push_id(page.label(), |ui| page_models::show(ui, cx));

@@ -57,6 +57,10 @@ pub enum SimulationPage {
     Variables,
     Outputs,
     RunSet,
+    /// How the trials of a Monte Carlo run are drawn, and what they vary.
+    MonteCarlo,
+    /// What an optimization tunes, and the goals it tunes toward.
+    Optimization,
     Models,
     ConnectRules,
     Solver,
@@ -65,15 +69,18 @@ pub enum SimulationPage {
 impl SimulationPage {
     /// Navigation order, matching the order a plan is authored in: the
     /// analyses first, then what they are parameterized by, what they produce
-    /// and keep, what they are swept over, what they are bound against, what
-    /// converts at their analog/digital boundaries and how they are solved.
-    /// What judges them is Verify's.
-    pub const NAVIGATION: [Self; 8] = [
+    /// and keep, what they are swept over, drawn over or tuned by (one page
+    /// for each run mode), what they are bound against, what converts at
+    /// their analog/digital boundaries and how they are solved. What judges
+    /// them is Verify's.
+    pub const NAVIGATION: [Self; 10] = [
         Self::Analyses,
         Self::Excitations,
         Self::Variables,
         Self::Outputs,
         Self::RunSet,
+        Self::MonteCarlo,
+        Self::Optimization,
         Self::Models,
         Self::ConnectRules,
         Self::Solver,
@@ -88,6 +95,8 @@ impl SimulationPage {
             Self::Variables => "Variables",
             Self::Outputs => "Outputs",
             Self::RunSet => "Corners & sweeps",
+            Self::MonteCarlo => "Monte Carlo",
+            Self::Optimization => "Optimization",
             Self::Models => "Models",
             Self::ConnectRules => "Connect rules",
             Self::Solver => "Options",

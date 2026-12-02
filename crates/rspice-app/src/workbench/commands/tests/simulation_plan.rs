@@ -23,6 +23,8 @@ fn every_simulation_setup_route_has_one_discoverable_command_with_a_stable_ident
         (SimulationPage::Variables, "simulation-variables"),
         (SimulationPage::Outputs, "simulation-outputs"),
         (SimulationPage::RunSet, "simulation-run-set"),
+        (SimulationPage::MonteCarlo, "simulation-monte-carlo"),
+        (SimulationPage::Optimization, "simulation-optimization"),
         (SimulationPage::Models, "simulation-models"),
         (SimulationPage::ConnectRules, "simulation-connect-rules"),
         (SimulationPage::Solver, "simulation-solver"),

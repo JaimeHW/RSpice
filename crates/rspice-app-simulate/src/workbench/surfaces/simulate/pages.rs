@@ -41,6 +41,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
         | SimulationPage::Variables
         | SimulationPage::Outputs
         | SimulationPage::RunSet
+        | SimulationPage::MonteCarlo
+        | SimulationPage::Optimization
         | SimulationPage::Models => {}
         SimulationPage::Solver => super::page_solver::show(ui, cx),
         SimulationPage::Excitations => {

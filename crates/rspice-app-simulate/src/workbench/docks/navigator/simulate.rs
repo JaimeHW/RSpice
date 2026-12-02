@@ -30,14 +30,16 @@ pub(in crate::workbench) struct SimulateNavigatorAsked {
 }
 
 /// The pages in the order a test is set up: what it runs, what it varies
-/// and reads, where it runs, then what drives it and how the engine solves
-/// it. Connect rules follows where the design has a discrete side; Save
-/// stands last.
-const PAGES: [SimulationPage; 8] = [
+/// and reads, where it runs (one page for each run mode), then what drives
+/// it and how the engine solves it. Connect rules follows where the design
+/// has a discrete side; Save stands last.
+const PAGES: [SimulationPage; 10] = [
     SimulationPage::Analyses,
     SimulationPage::Variables,
     SimulationPage::Outputs,
     SimulationPage::RunSet,
+    SimulationPage::MonteCarlo,
+    SimulationPage::Optimization,
     SimulationPage::Models,
     SimulationPage::Excitations,
     SimulationPage::Solver,
@@ -102,6 +104,8 @@ const fn simulate_nav_icon(page: SimulationPage) -> WorkbenchIcon {
         SimulationPage::Variables => WorkbenchIcon::Sliders,
         SimulationPage::Outputs => WorkbenchIcon::Probe,
         SimulationPage::RunSet => WorkbenchIcon::Grid,
+        SimulationPage::MonteCarlo => WorkbenchIcon::Distribution,
+        SimulationPage::Optimization => WorkbenchIcon::Optimum,
         SimulationPage::Models => WorkbenchIcon::Models,
         SimulationPage::ConnectRules => WorkbenchIcon::Compare,
         SimulationPage::Solver => WorkbenchIcon::Settings,

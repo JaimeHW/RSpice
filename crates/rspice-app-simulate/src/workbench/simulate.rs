@@ -111,6 +111,7 @@ impl CommandSet for SimulateCommand {
             Self::AddAnalysis
             | Self::RunEnabledTests
             | Self::Page(_)
+            | Self::RunMode(_)
             | Self::NewTest
             | Self::CompareTest
             | Self::ExportSetup
@@ -165,7 +166,7 @@ impl CommandSet for SimulateCommand {
                 reads.runs.preflight.checking.is_none(),
                 "the engine is still building the decks of the last check",
             ),
-            Self::AddAnalysis | Self::ExportSetup => (
+            Self::AddAnalysis | Self::ExportSetup | Self::RunMode(_) => (
                 reads.model.sim_setup.stable_analysis_plan().is_ok(),
                 "no test is open",
             ),
@@ -279,6 +280,19 @@ impl CommandSet for SimulateCommand {
                 cx.wb.activate(Workspace::Verify);
                 cx.state.verification_page = page;
             }
+            Self::RunMode(mode) => {
+                if drafts::commit_open_drafts(cx).is_ok() {
+                    crate::workbench::surfaces::simulate::page_runset::set_run_mode(cx, mode);
+                }
+            }
+        }
+    }
+
+    /// The run mode Run uses is the one of the three that is on.
+    fn checked(self, reads: &Reads<'_, SimulateFeature>) -> Option<bool> {
+        match self {
+            Self::RunMode(mode) => Some(reads.model.sim_setup.run_set.mode == mode),
+            _ => None,
         }
     }
 }

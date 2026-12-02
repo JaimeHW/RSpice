@@ -1,5 +1,6 @@
 //! The Verify toolbar, and the run controls at the toolbar's trailing edge:
-//! Run with its menu, and Stop beside it while there is something to stop.
+//! Run with its menu, Stop beside it while there is something to stop, and
+//! the run mode, which says what Run does with the test.
 
 use egui::containers::menu::MenuButton;
 use egui::{Align, Layout, Vec2};
@@ -8,12 +9,13 @@ use crate::state::command_catalog::CommandKey;
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Button, pressed_while_disabled};
+use crate::ui::widgets::{Button, MenuRow, menu_popup, menu_radio_rows, pressed_while_disabled};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::framework::workbench_host::WorkbenchHost;
 use crate::workbench::layout::LayoutSpec;
 use crate::workbench::simulate::commands::SimulateCommand;
+use rspice_simulation_contract::run_set::RunMode;
 
 use super::{reference_pvt_label, run_control_label_for, toolbar_icon_command};
 
@@ -343,6 +345,49 @@ pub(in crate::workbench) fn run_controls(
             ));
         }
     }
+    pressed
+}
+
+/// The run mode beside Run: the kit's bordered menu button, a control tall,
+/// named for what Run does with the test, `mode`. Its menu picks one of the
+/// three. It is as wide as its widest name, so Run and the chip stand still
+/// while the mode changes. Returns the mode the reader picked.
+pub(in crate::workbench) fn run_mode_control(
+    ui: &mut egui::Ui,
+    mode: RunMode,
+    layout: LayoutSpec,
+) -> Option<RunMode> {
+    let width = RunMode::ALL
+        .iter()
+        .map(|each| Button::new(each.label()).menu().measured_width(ui))
+        .fold(0.0, f32::max);
+    let accessible = format!("Run mode: {}", mode.label());
+    let button = Button::new(mode.label())
+        .menu()
+        .min_width(width)
+        .min_height(layout.run_control_height)
+        .accessible_label(&accessible)
+        .show(ui)
+        .on_hover_text(
+            "Choose what Run does with the test: run its corners and sweeps, draw Monte Carlo \
+             trials, or optimize.",
+        );
+    let names = RunMode::ALL.map(RunMode::label);
+    // As wide as the button, or as its widest row where that is wider.
+    let menu_width = names
+        .iter()
+        .map(|name| MenuRow::radio(name, false).width(ui))
+        .fold(button.rect.width(), f32::max);
+    let mut pressed = None;
+    menu_popup(&button).width(menu_width).show(|ui| {
+        let chosen = RunMode::ALL
+            .iter()
+            .position(|held| *held == mode)
+            .unwrap_or(0);
+        if let Some(index) = menu_radio_rows(ui, &names, chosen, false) {
+            pressed = Some(RunMode::ALL[index]).filter(|picked| *picked != mode);
+        }
+    });
     pressed
 }
 

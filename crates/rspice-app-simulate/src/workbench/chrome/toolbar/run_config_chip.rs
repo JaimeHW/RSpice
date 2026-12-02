@@ -383,19 +383,20 @@ fn resumes_at(model: &Model) -> Option<u64> {
 }
 
 /// What Run runs at, as the chip's second line says it: an optimization
-/// by its steps; the reference, as every control names it, where a plain
-/// Run runs at that one point; how many points otherwise.
+/// by its steps and Monte Carlo by its trials, since the run mode beside the
+/// chip names the mode; the reference, as every control names it, where a
+/// plain Run runs at that one point; how many points otherwise.
 fn pvt_summary(model: &Model) -> String {
     let run_set = &model.sim_setup.run_set;
     match run_set.mode {
         rspice_simulation_contract::run_set::RunMode::Optimization => {
-            return run_set.optimization.run_label();
+            return counted(run_set.optimization.steps as usize, "step", "steps");
         }
         rspice_simulation_contract::run_set::RunMode::MonteCarlo => {
             let setup = &run_set.monte_carlo;
             return match resumes_at(model) {
-                Some(at) => format!("Monte Carlo, resuming at trial {at} of {}", setup.trials),
-                None => setup.run_label(),
+                Some(at) => format!("Resuming at trial {at} of {}", setup.trials),
+                None => counted(setup.trials as usize, "trial", "trials"),
             };
         }
         rspice_simulation_contract::run_set::RunMode::SweepsAndCorners => {}

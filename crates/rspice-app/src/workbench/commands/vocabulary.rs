@@ -33,6 +33,7 @@ use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
 use rspice_app_workbench::workbench::framework::command_registry::{self, CommandFlags, Registry};
+use rspice_simulation_contract::run_set::RunMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 // `CommandPalette` is the feature's name, the same one the shortcut
@@ -423,6 +424,8 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SimulateCommand::Page(SimulationPage::Variables).key(),
     SimulateCommand::Page(SimulationPage::Outputs).key(),
     SimulateCommand::Page(SimulationPage::RunSet).key(),
+    SimulateCommand::Page(SimulationPage::MonteCarlo).key(),
+    SimulateCommand::Page(SimulationPage::Optimization).key(),
     SimulateCommand::Page(SimulationPage::Models).key(),
     SimulateCommand::Page(SimulationPage::ConnectRules).key(),
     SimulateCommand::Page(SimulationPage::Solver).key(),
@@ -585,6 +588,9 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SimulateCommand::RunEnabledTests.key(),
     SimulateCommand::Stop.key(),
     SimulateCommand::Check.key(),
+    SimulateCommand::RunMode(RunMode::SweepsAndCorners).key(),
+    SimulateCommand::RunMode(RunMode::MonteCarlo).key(),
+    SimulateCommand::RunMode(RunMode::Optimization).key(),
     SimulateCommand::AddAnalysis.key(),
     SimulateCommand::NewTest.key(),
     SimulateCommand::CompareTest.key(),

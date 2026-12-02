@@ -14,6 +14,7 @@ use crate::state::command_catalog::{
 };
 use crate::state::{SimulationPage, VerificationPage};
 use crate::workbench::framework::command_registry::{CommandFlags, CommandOwner, CommandSpec, ids};
+use rspice_simulation_contract::run_set::RunMode;
 
 /// One command of the simulate feature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub enum SimulateCommand {
     ExportSetup,
     /// Add a test from a setup file.
     ImportSetup,
+    /// Make this mode what Run does with the open test.
+    RunMode(RunMode),
     /// Open the Simulate workspace on one of its pages.
     Page(SimulationPage),
     /// Open the Verify workspace on one of its pages.
@@ -106,11 +109,14 @@ const STOP: &[ShortcutBinding] = &[
 
 impl SimulateCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 27] = [
         Self::Run,
         Self::RunEnabledTests,
         Self::Stop,
         Self::Check,
+        Self::RunMode(RunMode::SweepsAndCorners),
+        Self::RunMode(RunMode::MonteCarlo),
+        Self::RunMode(RunMode::Optimization),
         Self::AddAnalysis,
         Self::NewTest,
         Self::CompareTest,
@@ -121,6 +127,8 @@ impl SimulateCommand {
         Self::Page(SimulationPage::Variables),
         Self::Page(SimulationPage::Outputs),
         Self::Page(SimulationPage::RunSet),
+        Self::Page(SimulationPage::MonteCarlo),
+        Self::Page(SimulationPage::Optimization),
         Self::Page(SimulationPage::Models),
         Self::Page(SimulationPage::ConnectRules),
         Self::Page(SimulationPage::Solver),
@@ -146,11 +154,18 @@ impl SimulateCommand {
             Self::CompareTest => CommandKey::new("compare-tests"),
             Self::ExportSetup => CommandKey::new("export-test-setup"),
             Self::ImportSetup => CommandKey::new("import-test-setup"),
+            Self::RunMode(RunMode::SweepsAndCorners) => {
+                CommandKey::new("run-mode-corners-and-sweeps")
+            }
+            Self::RunMode(RunMode::MonteCarlo) => CommandKey::new("run-mode-monte-carlo"),
+            Self::RunMode(RunMode::Optimization) => CommandKey::new("run-mode-optimization"),
             Self::Page(SimulationPage::Analyses) => ids::SIMULATION_ANALYSES,
             Self::Page(SimulationPage::Excitations) => ids::SIMULATION_EXCITATIONS,
             Self::Page(SimulationPage::Variables) => CommandKey::new("simulation-variables"),
             Self::Page(SimulationPage::Outputs) => ids::SIMULATION_OUTPUTS,
             Self::Page(SimulationPage::RunSet) => CommandKey::new("simulation-run-set"),
+            Self::Page(SimulationPage::MonteCarlo) => CommandKey::new("simulation-monte-carlo"),
+            Self::Page(SimulationPage::Optimization) => CommandKey::new("simulation-optimization"),
             Self::Page(SimulationPage::Models) => CommandKey::new("simulation-models"),
             Self::Page(SimulationPage::ConnectRules) => CommandKey::new("simulation-connect-rules"),
             Self::Page(SimulationPage::Solver) => CommandKey::new("simulation-solver"),
@@ -247,6 +262,20 @@ impl SimulateCommand {
             ),
             Self::ImportSetup => (
                 "Import setup\u{2026}",
+                "Simulate",
+                navigates,
+                ShortcutContext::Global,
+                NONE,
+            ),
+            // The run mode is a choice of three, each a command of its own
+            // so the palette and a shortcut profile reach it; the toolbar's
+            // run mode control and its menu run these.
+            Self::RunMode(mode) => (
+                match mode {
+                    RunMode::SweepsAndCorners => "Run mode: Corners & sweeps",
+                    RunMode::MonteCarlo => "Run mode: Monte Carlo",
+                    RunMode::Optimization => "Run mode: Optimization",
+                },
                 "Simulate",
                 navigates,
                 ShortcutContext::Global,

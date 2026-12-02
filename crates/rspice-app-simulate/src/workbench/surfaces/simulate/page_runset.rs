@@ -7,6 +7,10 @@
 //! tick that runs it. Every edit is a transaction against the plan's run set
 //! and one step of Undo, so what the page shows and what a run executes are
 //! the same declaration read twice.
+//!
+//! The run set also holds what the Monte Carlo and Optimization pages set up
+//! and which of the three Run uses; those pages draw from here, and each
+//! page edits its part whichever mode Run uses.
 
 use std::sync::Arc;
 
@@ -37,7 +41,8 @@ mod points;
 #[cfg(test)]
 mod tests;
 
-pub(super) use bar::{BarPresses, bar, hold_presses};
+pub(super) use bar::{BarPresses, bar, hold_presses, mode_note};
+pub use bar::{mode_page, page_mode};
 
 /// What the page keeps between frames. Runtime-only: a half-typed cell, a
 /// filter or a menu is never plan data.
@@ -65,22 +70,59 @@ impl RunSetPage {
     }
 }
 
+/// Corners & sweeps: the axes and corners, and the points they make,
+/// whichever mode Run uses.
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    show_page(ui, cx, |ui, cx| {
+        let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
+        axes::show(ui, cx, &frame.validation);
+        points::show(ui, cx, &frame);
+    });
+}
+
+/// The Monte Carlo page: how the trials are drawn, and what they vary.
+pub(super) fn show_monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    show_page(ui, cx, monte_carlo::show);
+}
+
+/// The Optimization page: what is tuned, and toward which goals.
+pub(super) fn show_optimization(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    show_page(ui, cx, optimization::show);
+}
+
+/// One of the run set's pages drawn by `body`, then what was pressed in its
+/// bar applied.
+fn show_page(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, SimulateFeature>,
+    body: impl FnOnce(&mut Ui, &mut Cx<'_, SimulateFeature>),
+) {
     exchange::poll(ui.ctx(), cx);
     kept_trials::poll(ui.ctx(), cx);
     let pressed = std::mem::take(&mut cx.state.run_set.pressed);
-    match cx.model.sim_setup.run_set.mode {
-        RunMode::Optimization => optimization::show(ui, cx),
-        RunMode::MonteCarlo => monte_carlo::show(ui, cx),
-        RunMode::SweepsAndCorners => {
-            let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
-            axes::show(ui, cx, &frame.validation);
-            points::show(ui, cx, &frame);
-        }
-    }
+    body(ui, cx);
     // After the tables, so a cell the press took the keyboard from has been
     // committed first.
     bar::apply(ui.ctx(), cx, pressed);
+}
+
+/// Make `mode` what Run does with the open test, as one step of Undo.
+pub fn set_run_mode(cx: &mut Cx<'_, SimulateFeature>, mode: RunMode) {
+    if cx.model.sim_setup.run_set.mode != mode {
+        let _ = commit_one(cx, RunSetAction::SetMode(mode));
+    }
+}
+
+/// The run set as Corners & sweeps draws it: its axes and corners as a sweep
+/// would run them, whichever mode Run uses.
+fn swept(state: &RunSetState) -> std::borrow::Cow<'_, RunSetState> {
+    if state.mode == RunMode::SweepsAndCorners {
+        std::borrow::Cow::Borrowed(state)
+    } else {
+        let mut swept = state.clone();
+        swept.mode = RunMode::SweepsAndCorners;
+        std::borrow::Cow::Owned(swept)
+    }
 }
 
 /// Everything one frame of the page derives, derived once.
@@ -116,6 +158,7 @@ struct RunSetExpansion {
 /// decides.
 #[derive(Clone, PartialEq)]
 struct ExpansionSource {
+    mode: RunMode,
     dimensions: Vec<RunSetDimension>,
     corners: Vec<RunSetCorner>,
     composition: run_set::RunSetComposition,
@@ -152,6 +195,7 @@ impl ExpansionSource {
     fn of(model: &Model) -> Self {
         let state = &model.sim_setup.run_set;
         Self {
+            mode: state.mode,
             dimensions: state.dimensions.clone(),
             corners: state.corners.clone(),
             composition: state.composition.clone(),
@@ -164,7 +208,8 @@ impl ExpansionSource {
     /// Whether `model` holds what this source holds, compared where it lies.
     fn is_in(&self, model: &Model) -> bool {
         let state = &model.sim_setup.run_set;
-        self.dimensions == state.dimensions
+        self.mode == state.mode
+            && self.dimensions == state.dimensions
             && self.corners == state.corners
             && self.composition == state.composition
             && self.reference == model.sim_setup.reference_pvt
@@ -242,7 +287,8 @@ impl RunSetFrame {
 
 impl RunSetExpansion {
     fn of(model: &Model, generation: u64) -> Self {
-        let state = &model.sim_setup.run_set;
+        let state = swept(&model.sim_setup.run_set);
+        let state = state.as_ref();
         // The one expansion, made only where the machine holds the space it
         // makes; where it does not, the check says so with the numbers and
         // the table has no rows. `run_set::retained` subtracts the
@@ -632,17 +678,17 @@ fn plan_run_set_validation_from(
 ) -> RunSetValidation {
     let kinds = enabled_analysis_kinds(model);
     let targets = run_set_targets(model);
+    let state = swept(&model.sim_setup.run_set);
     let exact = workload
         .as_ref()
         .map_err(Clone::clone)
         .and_then(|workload| workload.total_tasks().map(Some));
     match exact {
         Ok(exact_task_count) => {
-            run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, exact_task_count, &targets)
+            run_set::validate_for_plan(&state, &kinds, exact_task_count, &targets)
         }
         Err(error) => {
-            let mut validation =
-                run_set::validate_for_plan(&model.sim_setup.run_set, &kinds, None, &targets);
+            let mut validation = run_set::validate_for_plan(&state, &kinds, None, &targets);
             validation.push_global_error("RUNSET-PLAN-WORKLOAD", error);
             validation
         }

@@ -335,6 +335,8 @@ impl LinkedPage {
             Self::Simulate(SimulationPage::Variables) => "variables",
             Self::Simulate(SimulationPage::Outputs) => "outputs",
             Self::Simulate(SimulationPage::RunSet) => "corners-and-sweeps",
+            Self::Simulate(SimulationPage::MonteCarlo) => "monte-carlo",
+            Self::Simulate(SimulationPage::Optimization) => "optimization",
             Self::Simulate(SimulationPage::Models) => "models",
             Self::Simulate(SimulationPage::ConnectRules) => "connect-rules",
             Self::Simulate(SimulationPage::Solver) => "options",

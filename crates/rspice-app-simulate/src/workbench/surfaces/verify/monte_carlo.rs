@@ -890,7 +890,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             "This run has no Monte Carlo trials.",
             Some("Set up Monte Carlo"),
         ) {
-            cx.execute(SimulateCommand::Page(crate::state::SimulationPage::RunSet).key());
+            cx.execute(SimulateCommand::Page(crate::state::SimulationPage::MonteCarlo).key());
         }
         return;
     };

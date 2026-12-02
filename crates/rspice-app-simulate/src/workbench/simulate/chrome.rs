@@ -1,8 +1,8 @@
 //! The run controls at the toolbar's trailing edge, drawn in the simulate
 //! feature's context: Run with its menu, Stop beside it while there is
-//! something to stop, and the run chip that says what Run runs or how the
-//! run in hand stands, and picks the test, its analyses and the reference
-//! PVT.
+//! something to stop, the run mode that says what Run does with the test,
+//! and the run chip that says what Run runs or how the run in hand stands,
+//! and picks the test, its analyses and the reference PVT.
 //!
 //! The chrome draws from the parts read here and hands back what the reader
 //! pressed. A pressed command is raised, and the shell answers it once the
@@ -17,7 +17,9 @@ use crate::workbench::chrome::toolbar::reference_pvt_label;
 use crate::workbench::chrome::toolbar::run_config_chip::{
     ChipState, RunChipRequest, deck_chip, run_config_selector,
 };
-use crate::workbench::chrome::toolbar::simulate::{RunControls, RunEntry, RunPress, run_controls};
+use crate::workbench::chrome::toolbar::simulate::{
+    RunControls, RunEntry, RunPress, run_controls, run_mode_control,
+};
 use crate::workbench::docks::setup_panel;
 use crate::workbench::framework::command_registry::{CommandAvailability, ids};
 use crate::workbench::framework::feature::{CodePort, Cx};
@@ -27,8 +29,8 @@ use crate::workbench::state::Workspace;
 use super::commands::SimulateCommand;
 use super::{SimulateFeature, invalidate_preflight};
 
-/// Draw the trailing group: the run controls, then the run chip where
-/// `layout` has room for it. Where Run runs a deck, the deck's
+/// Draw the trailing group: the run controls, then the run mode and the run
+/// chip where `layout` has room for them. Where Run runs a deck, the deck's
 /// chip stands in the plan chip's place, and pressing it brings the deck's
 /// tab to the front of the Netlist workspace.
 pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {
@@ -57,6 +59,11 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
             cx.execute(ids::SHOW_RUN_DECK);
         }
         return;
+    }
+    if names_target
+        && let Some(mode) = run_mode_control(ui, cx.model.sim_setup.run_set.mode, layout)
+    {
+        cx.execute(SimulateCommand::RunMode(mode).key());
     }
     if names_target
         && let Some(request) = run_config_selector(

@@ -1,18 +1,22 @@
-//! The page's buttons in Simulate's bar: the run mode, then for sweeps and
-//! corners Add row, Add corner, the Row and Corner menus on the selected row
-//! and the selected corner, how the axes combine, Import… and Export…, which
-//! fold into the bar's More menu where it has no room for them, for Monte
-//! Carlo Add parameter, and for an optimization Add goal and Use best
-//! values.
+//! The run set's pages' buttons in Simulate's bar: on Corners & sweeps
+//! Add row, Add corner, the Row and Corner menus on the selected row and the
+//! selected corner, how the axes combine, Import… and Export…, which fold
+//! into the bar's More menu where it has no room for them; on Monte Carlo
+//! Add parameter; on Optimization Add goal and Use best values. At the bar's
+//! end, a page whose mode Run does not use says which it uses, beside the
+//! one control that makes it this page's.
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
     RunMode, RunSetAction, RunSetCompositionMode, RunSetDimensionKind, read_value,
 };
 
+use crate::state::SimulationPage;
+use crate::ui::theme::{self, FontWeight};
+use crate::ui::tokens;
 use crate::ui::widgets::{
-    ActionPlace, Button, MenuRowReason, SegmentedWidth, bar_actions, bar_button, bar_menu,
-    menu_button, menu_radio_rows, pressed_while_disabled, refuse_press, segmented,
+    ActionPlace, Button, MenuRowReason, PAGE_BAR_GAP, bar_actions, bar_button, bar_menu,
+    menu_button, menu_radio_rows, pressed_while_disabled, refuse_press,
 };
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
@@ -23,7 +27,6 @@ use super::{commit_edit, commit_one, exchange, monte_carlo, optimization};
 /// What was pressed in Simulate's bar for this page.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct BarPresses {
-    mode: Option<RunMode>,
     add: Option<AddRow>,
     /// The selected row, and whether it moves down rather than up.
     move_axis: Option<(String, bool)>,
@@ -86,27 +89,44 @@ const COMBINATIONS: [(&str, RunSetCompositionMode); 2] = [
     ("Paired", RunSetCompositionMode::Zipped),
 ];
 
+/// The mode whose setup `page` is.
+pub const fn page_mode(page: SimulationPage) -> Option<RunMode> {
+    match page {
+        SimulationPage::RunSet => Some(RunMode::SweepsAndCorners),
+        SimulationPage::MonteCarlo => Some(RunMode::MonteCarlo),
+        SimulationPage::Optimization => Some(RunMode::Optimization),
+        _ => None,
+    }
+}
+
+/// The page that sets `mode` up.
+pub const fn mode_page(mode: RunMode) -> SimulationPage {
+    match mode {
+        RunMode::SweepsAndCorners => SimulationPage::RunSet,
+        RunMode::MonteCarlo => SimulationPage::MonteCarlo,
+        RunMode::Optimization => SimulationPage::Optimization,
+    }
+}
+
+/// What a page of the run set reports at its bar's end while Run uses
+/// another mode, and the control that makes Run use this page's: "Run uses
+/// Corners & sweeps" beside Use Monte Carlo. Nothing while Run uses it.
+pub(crate) fn mode_note(page: SimulationPage, held: RunMode) -> Option<(String, String)> {
+    let mode = page_mode(page)?;
+    (mode != held).then(|| {
+        (
+            format!("Run uses {}", held.label()),
+            format!("Use {}", mode.label()),
+        )
+    })
+}
+
 /// The page's buttons in Simulate's bar. Returns what was pressed, which
 /// [`hold_presses`] keeps for the page to apply after its tables.
-pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
+pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, page: SimulationPage) -> BarPresses {
     let mut presses = BarPresses::default();
     ui.push_id("run-set-bar", |ui| {
-        let mode = cx.model.sim_setup.run_set.mode;
-        let mut chosen = RunMode::ALL
-            .iter()
-            .position(|held| *held == mode)
-            .unwrap_or(0);
-        let names = RunMode::ALL.map(RunMode::label);
-        if segmented(
-            ui,
-            "simulate.run_set.mode",
-            &names,
-            &mut chosen,
-            SegmentedWidth::Natural,
-        ) {
-            presses.mode = Some(RunMode::ALL[chosen]).filter(|picked| *picked != mode);
-        }
-        if mode == RunMode::Optimization {
+        if page == SimulationPage::Optimization {
             let add = Button::new("Add goal")
                 .show(ui)
                 .on_hover_text("Add a goal on one of the test's outputs.");
@@ -125,7 +145,7 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
                 .clicked();
             return;
         }
-        if mode == RunMode::MonteCarlo {
+        if page == SimulationPage::MonteCarlo {
             let add = Button::new("Add parameter").show(ui).on_hover_text(
                 "Add a statistical parameter, picked from the bound model files or the test's \
                  variables.",
@@ -135,14 +155,28 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
             }
             return;
         }
-        bar_actions(
-            ui,
-            "run-set-actions",
-            &SWEEP_ACTIONS,
-            |ui, action, place| {
-                sweep_action(ui, place, action, cx, &mut presses);
-            },
-        );
+        // The words saying Run uses another mode keep their room: the
+        // actions that would reach under them fold into More first.
+        let note = mode_note(page, cx.model.sim_setup.run_set.mode).map_or(0.0, |(note, _)| {
+            let font = theme::mono(tokens::FS_0, FontWeight::Regular);
+            let words = ui
+                .painter()
+                .layout_no_wrap(note, font, egui::Color32::PLACEHOLDER)
+                .size()
+                .x;
+            words + PAGE_BAR_GAP
+        });
+        ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - note).max(0.0));
+            bar_actions(
+                ui,
+                "run-set-actions",
+                &SWEEP_ACTIONS,
+                |ui, action, place| {
+                    sweep_action(ui, place, action, cx, &mut presses);
+                },
+            );
+        });
     });
     presses
 }
@@ -415,9 +449,6 @@ fn corner_menu(
 
 /// Apply what was pressed in the bar.
 pub(super) fn apply(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
-    if let Some(mode) = presses.mode {
-        let _ = commit_one(cx, RunSetAction::SetMode(mode));
-    }
     if let Some(at) = presses.add_goal {
         optimization::add_goal(cx, at);
     }

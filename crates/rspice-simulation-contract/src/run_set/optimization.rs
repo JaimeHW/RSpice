@@ -1,10 +1,10 @@
 //! The run mode, and what an Optimization run searches and aims for.
 //!
-//! A run either sweeps the declared space (axes and named corners) or
-//! optimizes: it tunes the test's variables ticked Tunable, each within its
-//! Min and Max, toward goals set on the test's outputs. Both live on the run
-//! set because both are chosen on Corners & sweeps and both are one step of
-//! Undo there.
+//! A run sweeps the declared space (axes and named corners), draws Monte
+//! Carlo trials, or optimizes: it tunes the test's variables ticked Tunable,
+//! each within its Min and Max, toward goals set on the test's outputs. The
+//! mode is chosen beside Run; it lives on the run set, so choosing it is one
+//! step of Undo as every other edit of what a run runs is.
 
 use rspice_vocabulary::product::SavedOutputId;
 use serde::{Deserialize, Serialize};
@@ -24,14 +24,15 @@ pub enum RunMode {
 }
 
 impl RunMode {
-    /// Every mode, in the order the mode strip shows them.
+    /// Every mode, in the order the run mode menu lists them.
     pub const ALL: [Self; 3] = [Self::SweepsAndCorners, Self::MonteCarlo, Self::Optimization];
 
-    /// The mode as the strip and the Run control name it.
+    /// The mode as the run mode control names it: by the Setup page that
+    /// sets it up.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::SweepsAndCorners => "Sweeps and corners",
+            Self::SweepsAndCorners => "Corners & sweeps",
             Self::MonteCarlo => "Monte Carlo",
             Self::Optimization => "Optimization",
         }
