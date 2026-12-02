@@ -1,6 +1,7 @@
 //! The Trials view: the sheet of every trial's values. The Trial column
-//! stands on the left, a column per specification scrolls sideways, and the
-//! Statistics rows stay under the heads while the trials scroll under them:
+//! stands on the left, a column per specification scrolls sideways, each as
+//! wide as its values with its name wrapping over them, and the Statistics
+//! rows stay under the heads while the trials scroll under them:
 //! each specification's limit, its trials drawn small, its yield, mean,
 //! spread and failures. A trial's value is washed where it fails, over a
 //! meter of how much of its limit it uses; a trial that fails any
@@ -16,10 +17,11 @@ use super::spark::Inks;
 use super::yield_view::{count_cell, distribution_cell, reading_of, yield_meter};
 use super::*;
 use crate::ui::widgets::Outcome;
-use crate::ui::widgets::table::{Group, Tone, fitted_standard_width};
+use crate::ui::widgets::table::{Group, Tone, fitted_standard_width, fitted_wrapping_width};
 
-/// A specification column's least width: room for its small plot.
-const SPECIFICATION_LEAST_W: f32 = 116.0;
+/// A specification column's least width: room for its small plot, and for
+/// its yield's meter beside its figures.
+const SPECIFICATION_LEAST_W: f32 = 96.0;
 /// The Distribution row's height: a small plot a little taller than a row.
 const DISTRIBUTION_ROW_H: f32 = 56.0;
 /// The columns before the specifications': the mark and the trial's number.
@@ -178,11 +180,18 @@ impl<'s> TrialSheet<'s> {
     }
 }
 
-/// The widths of the specification columns, each as wide as its head, its
-/// Statistics and its widest value need, and never under a small plot's
-/// room; kept while the run, the columns and the trials stay the same, so a
-/// sheet of many thousand trials is measured once.
-fn widths(ui: &Ui, view: &TrialSheet<'_>, statistics_cells: &[Vec<Cell>], key: u64) -> Vec<f32> {
+/// The widths of the specification columns, each as wide as its Statistics
+/// and its widest value need, its name wrapping over them at its spaces,
+/// and never under a small plot's room. The plot and the yield's meter take
+/// what room their column has. Kept while the run, the columns and the
+/// trials stay the same, so a sheet of many thousand trials is measured
+/// once.
+fn widths(
+    ui: &Ui,
+    view: &TrialSheet<'_>,
+    (shown, statistics_cells): (&[Statistic], &[Vec<Cell>]),
+    key: u64,
+) -> Vec<f32> {
     let id = egui::Id::new(("verify.monte_carlo.trials.widths", key));
     if let Some(kept) = ui
         .ctx()
@@ -217,12 +226,16 @@ fn widths(ui: &Ui, view: &TrialSheet<'_>, statistics_cells: &[Vec<Cell>], key: u
                     .collect()
             });
             let column = LEADING + index;
-            fitted_standard_width(
+            fitted_wrapping_width(
                 ui,
                 &row.name,
-                statistics_cells
+                shown
                     .iter()
-                    .filter_map(|cells| cells.get(column))
+                    .zip(statistics_cells)
+                    .filter(|(statistic, _)| {
+                        !matches!(statistic, Statistic::Distribution | Statistic::Yield)
+                    })
+                    .filter_map(|(_, cells)| cells.get(column))
                     .chain(longest.iter()),
             )
             .max(SPECIFICATION_LEAST_W)
@@ -286,7 +299,7 @@ pub(in super::super) fn trials_view(
             .hash(&mut hasher);
         hasher.finish()
     };
-    let widths = widths(ui, view, &statistics_cells, key);
+    let widths = widths(ui, view, (&shown, &statistics_cells), key);
     // The Trial column holds the Statistics rows' names over the trials'
     // numbers.
     let trial_w = fitted_standard_width(
@@ -341,6 +354,7 @@ pub(in super::super) fn trials_view(
         .tall_rows(&tall)
         .freeze(LEADING)
         .standard_rows()
+        .wrap_heads()
         .revision(key)
         .show(ui, |index| {
             if let Some(cells) = statistics_cells.get(index) {
