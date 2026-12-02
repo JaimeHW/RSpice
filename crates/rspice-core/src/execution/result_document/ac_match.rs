@@ -26,12 +26,35 @@ fn spread<'a>(
         .find(|signal| signal.descriptor.canonical_name() == name)
         .ok_or_else(|| invalid(format!("AC mismatch report has no '{name}' signal")))?;
     let SeriesValues::Real { samples } = &signal.values else {
-        return Err(invalid(format!("AC mismatch '{name}' is not a real series")));
+        return Err(invalid(format!(
+            "AC mismatch '{name}' is not a real series"
+        )));
     };
     if samples.iter().flatten().any(|sample| *sample < 0.0) {
-        return Err(invalid(format!("AC mismatch '{name}' has a negative spread")));
+        return Err(invalid(format!(
+            "AC mismatch '{name}' has a negative spread"
+        )));
     }
     Ok(samples)
+}
+
+/// One contributor's contribution, as real and imaginary parts, and share at
+/// a frequency. Its series were checked against the axis first, so a missing
+/// value is a contradiction, not a short series.
+fn at(
+    contributor: &AcMatchContributorDocument,
+    index: usize,
+) -> Result<(f64, f64, f64), ResultDocumentError> {
+    match (
+        contributor.contributions.get(index),
+        contributor.shares.get(index),
+    ) {
+        (Some(sample), Some(&share)) => Ok((sample.real, sample.imaginary, share)),
+        _ => Err(invalid(format!(
+            "{} {} has no value at frequency {index}",
+            contributor.instance, contributor.parameter
+        ))),
+    }
 }
 
 pub(super) fn validate(
@@ -44,8 +67,10 @@ pub(super) fn validate(
     check_abort(abort)?;
     let points = document.point_count;
     if points == 0
-        || document.axes.len() != 1
-        || document.axes[0].kind != ResultAxisKind::Frequency
+        || !matches!(
+            document.axes.as_slice(),
+            [axis] if axis.kind == ResultAxisKind::Frequency
+        )
     {
         return Err(invalid(
             "AC mismatch is reported on exactly one non-empty frequency axis",
@@ -112,14 +137,11 @@ pub(super) fn validate(
     }
     for (index, sigma) in deviation.iter().flatten().enumerate() {
         check_abort(abort)?;
-        let variance: f64 = payload
-            .contributors
-            .iter()
-            .map(|contributor| {
-                let sample = contributor.contributions[index];
-                sample.real * sample.real + sample.imaginary * sample.imaginary
-            })
-            .sum();
+        let mut variance = 0.0;
+        for contributor in &payload.contributors {
+            let (real, imaginary, _) = at(contributor, index)?;
+            variance += real * real + imaginary * imaginary;
+        }
         let expected = sigma * sigma;
         if (variance - expected).abs() > RECONCILE_TOLERANCE * variance.max(expected) {
             return Err(invalid(format!(
@@ -132,7 +154,7 @@ pub(super) fn validate(
         }
         let mut sum = 0.0;
         for contributor in &payload.contributors {
-            let share = contributor.shares[index];
+            let (_, _, share) = at(contributor, index)?;
             if !(-RECONCILE_TOLERANCE..=1.0 + RECONCILE_TOLERANCE).contains(&share) {
                 return Err(invalid(format!(
                     "independent share {share} of {} {} at frequency {index} is not a fraction",

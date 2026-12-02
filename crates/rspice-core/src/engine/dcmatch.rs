@@ -417,6 +417,7 @@ impl Engine {
     }
 
     /// One displaced operating point, warm started from the nominal solution.
+    #[allow(clippy::too_many_arguments)]
     fn displaced_output(
         &self,
         displaced: &Netlist,

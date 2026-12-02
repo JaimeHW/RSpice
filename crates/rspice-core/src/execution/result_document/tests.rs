@@ -1191,16 +1191,15 @@ fn dc_match_result() -> DcMatchResult {
 /// between magnitude and phase; at the second the response is zero, so only
 /// the deviation is stated, and the two share it equally.
 fn ac_match_result() -> AcMatchResult {
-    let contributor = |instance: &str, contributions: [Complex64; 2], shares: [f64; 2]| {
-        AcMatchContributor {
+    let contributor =
+        |instance: &str, contributions: [Complex64; 2], shares: [f64; 2]| AcMatchContributor {
             instance: instance.to_owned(),
             parameter: "DVTH".to_owned(),
             scope: DcMatchScope::Mismatch,
             sigma_parameter: 5.0e-3,
             contributions: contributions.to_vec(),
             shares: shares.to_vec(),
-        }
-    };
+        };
     AcMatchResult {
         output: "V(out)".to_owned(),
         sigma_multiplier: 3.0,

@@ -399,9 +399,12 @@ mod tests {
         assert!(text.contains("\"sigma_magnitude\":[0.003,null]"), "{text}");
     }
 
+    /// One way to break a report, applied to an otherwise valid one.
+    type Corruption = fn(&mut AcMismatchEvidence);
+
     #[test]
     fn ac_mismatch_evidence_refuses_a_report_the_engine_could_not_produce() {
-        let cases: [(&str, fn(&mut AcMismatchEvidence)); 12] = [
+        let cases: [(&str, Corruption); 12] = [
             ("unit", |e| e.output_unit = "A".to_owned()),
             ("empty sweep", |e| {
                 e.frequencies.clear();

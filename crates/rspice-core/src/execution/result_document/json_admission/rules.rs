@@ -201,7 +201,10 @@ fn family(kind: AnalysisResultKind) -> Rule {
             4,
             &[(
                 "contributors",
-                Array(&Object(1, &[("contributions", Items(2)), ("shares", Items(1))])),
+                Array(&Object(
+                    1,
+                    &[("contributions", Items(2)), ("shares", Items(1))],
+                )),
             )],
         ),
         AnalysisResultKind::Qpss
