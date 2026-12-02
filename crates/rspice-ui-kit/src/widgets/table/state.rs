@@ -320,6 +320,9 @@ pub struct Group {
     pub first_row: usize,
     /// The band states how many rows it holds after its label.
     pub counted: bool,
+    /// What the band counts in place of its rows, when they are not one
+    /// each of what it holds: a tree's band, whose rows open and close.
+    pub count: Option<usize>,
     /// Facts about the group at the band's right end, and the tone its
     /// values take.
     pub facts: Vec<super::TextRun>,
@@ -332,6 +335,7 @@ impl Group {
             label: label.into(),
             first_row,
             counted: true,
+            count: None,
             facts: Vec::new(),
             facts_tone: super::Tone::Neutral,
         }
@@ -353,6 +357,15 @@ impl Group {
     #[must_use]
     pub fn uncounted(mut self) -> Self {
         self.counted = false;
+        self
+    }
+
+    /// The same group stating `count` after its label rather than how many
+    /// rows it holds: the things a tree's top rows name, however many of
+    /// their children show.
+    #[must_use]
+    pub fn counting(mut self, count: usize) -> Self {
+        self.count = Some(count);
         self
     }
 }

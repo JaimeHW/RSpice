@@ -288,3 +288,30 @@ fn rows_announce_as_selectable_grid_rows_list_options_or_tree_items() {
         }
     }
 }
+
+/// A column fitted to tree rows holds each row's level and twist as well as
+/// its words, so the deepest name is not cut short.
+#[test]
+fn a_fitted_column_holds_a_tree_rows_level_and_twist() {
+    for (metric, ctx) in metrics() {
+        let mut widths = (0.0, 0.0, 0.0);
+        let _ = pass(&ctx, egui::RawInput::default(), |ui| {
+            let words = Cell::text("Amplifier");
+            widths = (
+                fitted_width(ui, "", [&words]),
+                fitted_width(ui, "", [&words.clone().indent(2)]),
+                fitted_width(ui, "", [&words.clone().indent(2).twist(false)]),
+            );
+        });
+        let (plain, nested, twisted) = widths;
+        let metrics = Tokens::get(&ctx).metrics;
+        let twist = if metrics.is_touch() {
+            metrics.touch_target()
+        } else {
+            crate::widgets::tree::TWIST_ROOM
+        };
+        let indent = 2.0 * crate::widgets::tree::TREE_INDENT;
+        assert!((nested - plain - indent).abs() < 0.01, "{metric}");
+        assert!((twisted - nested - twist).abs() < 0.01, "{metric}");
+    }
+}

@@ -414,8 +414,24 @@ fn fitted_width_at<'c>(
     let head = head_width(ui, head).ceil() + SORT_MARK_ROOM + 2.0 * CELL_PAD;
     cells
         .into_iter()
-        .map(|cell| body::whole_width(ui, cell, size))
+        .map(|cell| body::whole_width(ui, cell, size) + tree_room(ui, cell))
         .fold(head, f32::max)
+}
+
+/// The room a tree row's level and its twist take before its words.
+fn tree_room(ui: &Ui, cell: &Cell) -> f32 {
+    let twist = match cell.twist {
+        Twist::None => 0.0,
+        Twist::Leaf | Twist::Branch(_) => {
+            let metrics = Tokens::get(ui.ctx()).metrics;
+            if metrics.is_touch() {
+                metrics.touch_target()
+            } else {
+                crate::widgets::tree::TWIST_ROOM
+            }
+        }
+    };
+    f32::from(cell.indent) * crate::widgets::tree::TREE_INDENT + twist
 }
 
 /// The widths `columns` take across `available` points: fixed columns at their
@@ -2420,7 +2436,9 @@ impl<'a> DataTable<'a> {
                             let label = &self.groups[group].label;
                             let head = body::GroupHead {
                                 label,
-                                rows: self.groups[group].counted.then_some(count),
+                                rows: self.groups[group]
+                                    .counted
+                                    .then(|| self.groups[group].count.unwrap_or(count)),
                                 folded: state
                                     .as_deref()
                                     .is_some_and(|state| state.is_folded(label)),
@@ -2526,7 +2544,9 @@ impl<'a> DataTable<'a> {
                         let label = &self.groups[group].label;
                         let head = body::GroupHead {
                             label,
-                            rows: self.groups[group].counted.then_some(count),
+                            rows: self.groups[group]
+                                .counted
+                                .then(|| self.groups[group].count.unwrap_or(count)),
                             folded: state.as_deref().is_some_and(|state| state.is_folded(label)),
                             foldable: state.is_some(),
                             fold_room,

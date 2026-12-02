@@ -1436,3 +1436,25 @@ fn the_last_columns_words_clear_the_scroll_bar_and_stay_put() {
         "a table that fits puts its value at {fits}, one that scrolls at {scrolled}"
     );
 }
+
+/// A band states the count its page gives in place of its rows, the things
+/// a tree's top rows name however many of their children show; a band given
+/// none counts its rows.
+#[test]
+fn a_band_states_the_count_its_page_gives_or_its_rows() {
+    let ctx = context();
+    let columns = named_columns();
+    let groups = [Group::new("Typical", 0).counting(12), Group::new("Slow", 3)];
+    let (_, geometry, output) = frame(&ctx, WIDTH, Vec::new(), |ui| {
+        DataTable::new("counting", &columns, 5)
+            .groups(&groups)
+            .show(ui, named_row)
+    });
+    let typical = geometry.one("table.group.Typical").expect("group head");
+    let slow = geometry.one("table.group.Slow").expect("group head");
+    let twelve = painted_at(&output, "12").expect("the given count is painted");
+    let two = painted_at(&output, "2").expect("the rows are counted");
+    assert!(typical.y_range().contains(twelve.center().y));
+    assert!(slow.y_range().contains(two.center().y));
+    assert!(painted_at(&output, "3").is_none());
+}
