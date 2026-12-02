@@ -19,6 +19,7 @@ use rspice_design::schematic::{
     bus::{Bus, BusTap},
     design_note::{DesignNote, DesignNoteRenderContext},
     documentation_shape::geometry_from_points,
+    label_side::net_label_side_at,
     net_label::NetLabel,
 };
 use rspice_design_model::{
@@ -203,7 +204,7 @@ pub fn draw_net_label_preview(
     let name = sequence
         .and_then(|sequence| sequence.next_name())
         .unwrap_or_else(|| "click to name".to_owned());
-    let ghost = match sequence.map(|sequence| sequence.kind) {
+    let mut ghost = match sequence.map(|sequence| sequence.kind) {
         Some(kind) => NetLabel {
             kind,
             ..NetLabel::new(0, position, name)
@@ -213,6 +214,13 @@ pub fn draw_net_label_preview(
         }
         None => NetLabel::new(0, position, name),
     };
+    // The ghost reads the way the label will: away from the pin or wire end
+    // under the pointer.
+    if let Some(side) = net_label_side_at(view.design.document, position, |part| {
+        symbol_context.resolved_symbol(part)
+    }) {
+        ghost.side = side;
+    }
     draw_net_label(
         painter,
         viewport,

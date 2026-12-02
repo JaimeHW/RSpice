@@ -9,11 +9,13 @@ use rspice_app_design::workbench::app::dialogs::placement::net_label::tests::{
     self as entry, key_event,
 };
 use rspice_app_design::workbench::app::dialogs::placement::net_label::*;
+use rspice_app_state::state::ComponentType;
 use rspice_app_state::state::CrossSheetPortDirection;
 use rspice_app_state::state::NetLabel;
 use rspice_app_state::state::NetLabelKind;
 use rspice_app_state::state::Point;
 use rspice_app_state::state::Tool;
+use rspice_design::schematic::net_label::NetLabelSide;
 
 /// Draw the entry as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -490,4 +492,73 @@ fn the_armed_tool_decides_the_kind_and_publishes_it_with_the_name() {
         app.state.design.net_label_placement.kind,
         NetLabelKind::Local
     );
+}
+
+fn side_of(app: &RSpiceApp, name: &str) -> NetLabelSide {
+    app.state
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .find(|label| label.name == name)
+        .map(|label| label.side)
+        .expect("the label")
+}
+
+/// The ends of the resistor `id`, lying down, left first.
+fn ends_of(app: &RSpiceApp, id: u64) -> [Point; 2] {
+    let part = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|part| part.id == id)
+        .expect("the resistor");
+    let mut ends: Vec<Point> = part
+        .terminal_positions()
+        .into_iter()
+        .map(|(_, end)| end)
+        .collect();
+    ends.sort_by_key(|end| end.x);
+    [ends[0], ends[1]]
+}
+
+/// A label put down on a pin end names its net away from the part, in the
+/// step that places it, from the entry and from an armed sequence alike; one
+/// on the middle of a wire reads to the right of its point as before.
+#[test]
+fn a_label_put_down_on_a_pin_end_reads_away_from_the_part() {
+    let mut app = RSpiceApp::test_instance();
+    let resistor = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(200, 100));
+    let [left, right] = ends_of(&app, resistor);
+    app.state
+        .model
+        .schematic
+        .add_wire(vec![Point::new(400, 100), Point::new(500, 100)]);
+    app.state.model.schematic.recalculate_runtime_state();
+
+    commit_entry(&mut app.state, left, "N0");
+    assert_eq!(side_of(&app, "N0"), NetLabelSide::Left);
+    let dialog_modal_open = app.state.dialog_modal_open();
+    assert!(place_sequenced_net_label_in(
+        &mut app.state.model,
+        &mut app.state.workbench,
+        dialog_modal_open,
+        right
+    ));
+    assert_eq!(side_of(&app, "N1"), NetLabelSide::Right);
+    app.state.model.schematic.cancel_interaction_step();
+    commit_entry(&mut app.state, Point::new(440, 100), "mid");
+    assert_eq!(side_of(&app, "mid"), NetLabelSide::Right);
+
+    assert!(app.state.model.schematic.undo());
+    assert!(app.state.model.schematic.undo());
+    assert_eq!(label_names(&app), ["N0"], "each placement is one step");
 }

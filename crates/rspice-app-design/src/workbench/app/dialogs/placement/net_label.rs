@@ -312,8 +312,10 @@ pub fn place_sequenced_net_label_in(
     } else {
         "place net label"
     };
+    let symbols = model.frame_symbol_context();
     let placed = model.schematic.with_undo(undo_label, |schematic| {
-        schematic.add_net_label_with_kind(anchor, name.clone(), kind);
+        let id = schematic.add_net_label_with_kind(anchor, name.clone(), kind);
+        schematic.turn_net_labels_to_attachment(&[id], |part| symbols.resolved_symbol(part));
     });
     if !placed {
         wb.prompt(format!("{name} was not placed."));
@@ -349,8 +351,12 @@ fn apply_commit(
     } else {
         "place net label"
     };
+    // A label put down on a pin or a wire end names the net away from it,
+    // clear of the body and the wire it connects to.
+    let symbols = model.frame_symbol_context();
     let changed = model.schematic.with_undo(undo_label, |schematic| {
         let id = schematic.add_net_label_with_kind(commit.anchor, commit.name, kind);
+        schematic.turn_net_labels_to_attachment(&[id], |part| symbols.resolved_symbol(part));
         placed_id = Some(id);
     });
     match (changed, placed_id) {
