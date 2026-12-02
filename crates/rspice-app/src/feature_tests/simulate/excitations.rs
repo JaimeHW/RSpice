@@ -141,10 +141,11 @@ fn the_excitations_page_states_every_occurrence_the_run_drives_a_source_at() {
     );
 }
 
-/// The design's own root is stated as `/` rather than left blank.
+/// An instance the top cell places names that cell, rather than a lone
+/// `/` or an empty cell.
 ///
-/// An empty cell in a ledger reads as a value the page failed to find, and `/`
-/// is the spelling every other surface renders the design root in.
+/// An empty cell in a ledger reads as a value the page failed to find, and a
+/// lone `/` read as a glitch; the name says which cell the row stands in.
 #[test]
 fn a_root_placed_excitation_states_the_root_rather_than_an_empty_cell() {
     let rendered = render_with(
@@ -158,9 +159,21 @@ fn a_root_placed_excitation_states_the_root_rather_than_an_empty_cell() {
         .position(|line| line.trim() == "VDD")
         .expect("the root supply is listed");
 
+    let top = rendered_top_cell();
     assert_eq!(
         rows[reference + 2].trim(),
-        "/",
-        "reference, quantity, then the occurrence:\n{rendered}"
+        top,
+        "reference, kind, then the occurrence:\n{rendered}"
     );
+}
+
+/// The name of the cell the fixture design's top is.
+fn rendered_top_cell() -> String {
+    RSpiceApp::test_instance()
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference()
+        .cell
 }

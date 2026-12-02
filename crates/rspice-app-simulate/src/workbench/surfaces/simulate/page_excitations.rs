@@ -74,7 +74,8 @@ const LAST: usize = 6;
 const HEAD_HOVERS: [&str; 7] = [
     "Its reference on the schematic, such as V1 or P1.",
     "V for a voltage source, I for a current source, P for an RF port.",
-    "The sheet path the run reaches it through; / is the design's top level.",
+    "The sheet the run reaches it through: the top cell, by name, or the path down \
+     from it.",
     "A source's waveform and its key figure; a port's termination and its reference \
      impedance.",
     "The nets it connects, in pin order.",
@@ -373,12 +374,28 @@ fn duplicate_port_note(collisions: &[u32]) -> String {
     )
 }
 
+/// What the Occurrence column states for a row reached through `occurrence`:
+/// the top cell's name for an instance the top cell places, and the path
+/// down from it for one placed below.
+///
+/// The root's own spelling, a lone `/`, read as a glitch in a column of
+/// words; the name says which cell the row stands in, as the bar above names
+/// the design.
+fn occurrence_words(model: &Model, occurrence: Option<&InstancePath>) -> String {
+    match occurrence {
+        Some(path) if !path.is_root() => path.to_string(),
+        Some(_) => model.workspace.content.simulation_root_reference().cell,
+        // Read from the open sheet alone, which is then its own top.
+        None => model.workspace.content.active_schematic_reference().cell,
+    }
+}
+
 /// One source's cells. The reader column carries the finding, so it is the
 /// only cell besides the definition that takes a mark.
 fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
     let (readers, tone) = readers_cell(&source.consumers, ("no reader", Tone::Warn));
     let summary = source.summary();
-    let occurrence = source.occurrence_label();
+    let occurrence = occurrence_words(model, source.occurrence.as_ref());
     let identity = row_tooltip(
         &format!(
             "{occurrence} \u{00b7} {} \u{00b7} {summary} \u{00b7} {}",
@@ -423,7 +440,7 @@ fn port_cells(
 ) -> Vec<Cell> {
     let (readers, tone) = readers_cell(&port.consumers, ("no S-parameter run", Tone::Neutral));
     let summary = port.summary();
-    let occurrence = port.occurrence_label();
+    let occurrence = occurrence_words(model, port.occurrence.as_ref());
     let mut identity = row_tooltip(
         &format!(
             "{occurrence} \u{00b7} {} \u{00b7} port {} \u{00b7} {summary}",
