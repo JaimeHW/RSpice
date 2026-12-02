@@ -61,3 +61,4 @@ mod pss_shooting;
 mod pss_transmission_line;
 mod qpss_capacitor_clocks;
 mod sampled_pnoise_document;
+mod stb_harmonic_balance;

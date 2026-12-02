@@ -17,6 +17,10 @@ pub(super) enum PacOperatingPoint<'a> {
 pub(super) enum PeriodicAcOutput {
     NodeSpectra,
     PortScattering,
+    /// A loop gain read at sideband zero. Its caller widens the solve from
+    /// the returned window until the loop gain settles, and accounts for its
+    /// own result.
+    LoopGain,
 }
 
 pub(super) struct PreparedPeriodicAc {
@@ -30,6 +34,11 @@ pub(super) struct PreparedPeriodicAc {
     /// The sidebands solved, which hold the asked ones.
     pub solve_sideband_min: i32,
     pub solve_sideband_max: i32,
+    /// The farthest harmonic one conversion step of the steady state
+    /// reaches; zero for port scattering, which does not read it.
+    pub conversion_reach: usize,
+    /// Harmonics the steady state holds, which bound every solve window.
+    pub harmonics: usize,
 }
 
 impl Engine {
@@ -44,6 +53,7 @@ impl Engine {
         let reuse_kind = match output {
             PeriodicAcOutput::NodeSpectra => crate::identity::AnalysisKind::Pac,
             PeriodicAcOutput::PortScattering => crate::identity::AnalysisKind::Psp,
+            PeriodicAcOutput::LoopGain => crate::identity::AnalysisKind::Stb,
         };
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
@@ -218,6 +228,7 @@ impl Engine {
                     .and_then(|n| n.checked_mul(n))
                     .and_then(|n| n.checked_mul(frequency_count))
             }
+            PeriodicAcOutput::LoopGain => Some(0),
         }
         .ok_or_else(|| {
             SimulationError::Circuit("periodic AC result dimensions overflow this platform".into())
@@ -350,8 +361,8 @@ impl Engine {
         // spectra: a smooth pump's die out within a few harmonics, a hard
         // switch's do not, and its answer needs the wider window. Port
         // scattering solves its asked window.
-        let (solve_sideband_min, solve_sideband_max) = match output {
-            PeriodicAcOutput::NodeSpectra => {
+        let (solve_sideband_min, solve_sideband_max, conversion_reach) = match output {
+            PeriodicAcOutput::NodeSpectra | PeriodicAcOutput::LoopGain => {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
@@ -362,21 +373,23 @@ impl Engine {
                             "PAC could not read the steady state's conversion spectra: {error}"
                         ))
                     })?;
-                let window = conversion_window(
+                let (low, high) = conversion_window(
                     config.sideband_min,
                     config.sideband_max,
                     reach,
                     op_harmonics,
                 );
-                if window != (config.sideband_min, config.sideband_max) {
+                if matches!(output, PeriodicAcOutput::NodeSpectra)
+                    && (low, high) != (config.sideband_min, config.sideband_max)
+                {
                     log::info!(
                         "{}",
-                        solved_window_line(config, window, reach, op_harmonics)
+                        solved_window_line(config, (low, high), reach, op_harmonics)
                     );
                 }
-                window
+                (low, high, reach)
             }
-            PeriodicAcOutput::PortScattering => (config.sideband_min, config.sideband_max),
+            PeriodicAcOutput::PortScattering => (config.sideband_min, config.sideband_max, 0),
         };
         let solve_sideband_count =
             usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1)
@@ -397,6 +410,8 @@ impl Engine {
             lifted_unknowns,
             solve_sideband_min,
             solve_sideband_max,
+            conversion_reach,
+            harmonics: op_harmonics,
         })
     }
 }
@@ -408,7 +423,7 @@ impl Engine {
 /// Where that bound cuts, it cuts both sides alike, never into the asked
 /// window. An asked window the harmonics cannot hold is returned as asked;
 /// the caller has already refused it.
-fn conversion_window(min: i32, max: i32, reach: usize, harmonics: usize) -> (i32, i32) {
+pub(super) fn conversion_window(min: i32, max: i32, reach: usize, harmonics: usize) -> (i32, i32) {
     let asked = (min, max);
     let (min, max) = (i64::from(min), i64::from(max));
     let (Ok(reach), Ok(harmonics)) = (i64::try_from(reach), i64::try_from(harmonics)) else {
@@ -433,7 +448,10 @@ fn conversion_window(min: i32, max: i32, reach: usize, harmonics: usize) -> (i32
 }
 
 /// `unknowns` MNA unknowns on each of `sidebands` sidebands.
-fn lifted_dimension(unknowns: usize, sidebands: usize) -> Result<usize, SimulationError> {
+pub(super) fn lifted_dimension(
+    unknowns: usize,
+    sidebands: usize,
+) -> Result<usize, SimulationError> {
     unknowns.checked_mul(sidebands).ok_or_else(|| {
         SimulationError::Circuit(format!(
             "PAC lifted dimension {unknowns} MNA unknowns x {sidebands} sidebands overflows this platform"

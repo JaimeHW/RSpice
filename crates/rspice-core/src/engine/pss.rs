@@ -1601,6 +1601,7 @@ impl PssOperatingPoint {
                 AnalysisKind::PNoise => "oscillator PNOISE",
                 AnalysisKind::Pxf => "PXF",
                 AnalysisKind::Psp => "PSP",
+                AnalysisKind::Stb => "a periodic STB",
                 _ => "PAC",
             };
             let refusal = UnsupportedCapabilityError::new(

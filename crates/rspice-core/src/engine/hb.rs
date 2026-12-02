@@ -47,6 +47,7 @@ mod retained_auth_tests;
 mod stamping;
 use stamping::BehavioralBasis;
 mod state;
+mod stb;
 
 pub use envelope_result::EnvelopeResult;
 pub use noise_figure::{

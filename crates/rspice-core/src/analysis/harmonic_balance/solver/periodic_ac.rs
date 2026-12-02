@@ -1905,6 +1905,72 @@ impl HbSolver {
         Ok(operator.to_dense())
     }
 
+    /// One row of the sideband-coupled admittance system the forward solve
+    /// at `window` solves, as `(column, coefficient)` pairs in column order
+    /// with every stamp on a column summed. Coordinates are the lifted ones
+    /// the solve's solutions use: unknown `u` at sideband index `k` is
+    /// `u * sidebands + k`.
+    ///
+    /// A loop gain reads the row its unit current is injected into, so its
+    /// return difference is recovered from the row's other terms rather than
+    /// by subtracting a rounded response from one.
+    pub(crate) fn periodic_ac_row(
+        &mut self,
+        state: &HbSolverState,
+        window: PeriodicSidebandWindow,
+        row: usize,
+    ) -> Result<Vec<(usize, Complex64)>, HbError> {
+        let n = self.num_nodes;
+        let num_unknowns = n
+            .checked_add(self.periodic_mna_branches.len())
+            .ok_or_else(|| {
+                HbError::InvalidCircuit("PAC row node and branch count overflows usize".to_string())
+            })?;
+        let (s, size, span) = periodic_sideband_geometry(
+            "PAC row",
+            num_unknowns,
+            window.sideband_min,
+            window.sideband_max,
+        )?;
+        if row >= size {
+            return Err(HbError::InvalidCircuit(format!(
+                "PAC row {row} is outside the {size}-value lifted system"
+            )));
+        }
+        let (spectra, cap_spectra) = if self.has_nonlinear_devices() {
+            (
+                self.conductance_spectra(state, span.max(self.num_harmonics), true)?,
+                self.capacitance_spectra(state, span.max(self.num_harmonics), true)?,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let operator = PeriodicConversionOperator {
+            num_nodes: n,
+            num_sidebands: s,
+            sideband_min: window.sideband_min,
+            offset_hz: window.offset_hz,
+            fundamental_hz: self.config.fundamental_freq,
+            g_matrix: &self.periodic_g_matrix,
+            c_matrix: &self.c_matrix,
+            l_matrix: &self.l_matrix,
+            mna_branches: &self.periodic_mna_branches,
+            mna_static_entries: &self.exact_mna_static_entries,
+            mna_inductance_entries: &self.exact_mna_inductance_entries,
+            periodic_networks: &self.exact_periodic_networks,
+            g_spectra: &spectra,
+            c_spectra: &cap_spectra,
+        };
+        operator.validate("PAC row")?;
+        let mut entries = std::collections::BTreeMap::<usize, Complex64>::new();
+        operator.visit_entries(|entry_row, column, value| {
+            if entry_row == row {
+                *entries.entry(column).or_default() += value;
+            }
+        });
+        Ok(entries.into_iter().collect())
+    }
+
     /// Periodically modulated white-noise PSDs of the registered nonlinear
     /// devices around the converged operating point.
     ///
