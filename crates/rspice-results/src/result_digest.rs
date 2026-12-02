@@ -1139,6 +1139,52 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                 writer.f64(row.share);
             }
         }
+        AnalysisResultPayload::AcMismatch { evidence } => {
+            writer.u8(21);
+            writer.string(&evidence.output);
+            writer.string(&evidence.output_unit);
+            for series in [
+                &evidence.frequencies,
+                &evidence.nominal_real,
+                &evidence.nominal_imaginary,
+                &evidence.sigma_deviation,
+            ] {
+                writer.sequence(series.len());
+                for value in series {
+                    writer.f64(*value);
+                }
+            }
+            for series in [&evidence.sigma_magnitude, &evidence.sigma_phase_degrees] {
+                writer.sequence(series.len());
+                for value in series {
+                    writer.option(value.as_ref(), |writer, value| writer.f64(*value));
+                }
+            }
+            writer.f64(evidence.sigma_multiplier);
+            writer.bool(evidence.include_mismatch);
+            writer.bool(evidence.include_process);
+            writer.u64(evidence.contributor_limit);
+            writer.f64(evidence.threshold);
+            writer.u64(evidence.applied_correlations_mismatch);
+            writer.u64(evidence.applied_correlations_process);
+            writer.u64(evidence.evaluated_contributors);
+            writer.sequence(evidence.contributors.len());
+            for row in &evidence.contributors {
+                writer.string(&row.instance);
+                writer.string(&row.parameter);
+                writer.u8(match row.scope {
+                    DcMismatchScopeEvidence::Mismatch => 0,
+                    DcMismatchScopeEvidence::Process => 1,
+                });
+                writer.f64(row.sigma_parameter);
+                for series in [&row.contribution_real, &row.contribution_imaginary, &row.shares] {
+                    writer.sequence(series.len());
+                    for value in series {
+                        writer.f64(*value);
+                    }
+                }
+            }
+        }
         AnalysisResultPayload::ScalarMeasurements { values } => {
             writer.u8(2);
             writer.sequence(values.len());
@@ -2251,6 +2297,7 @@ const fn analysis_type_tag(analysis_type: AnalysisType) -> u8 {
         AnalysisType::Qpxf => 31,
         AnalysisType::TransientNoise => 32,
         AnalysisType::DcMismatch => 33,
+        AnalysisType::AcMismatch => 34,
     }
 }
 

@@ -858,7 +858,9 @@ fn periodic_result_tables(payload: &AnalysisResultPayload) -> Option<Vec<Semanti
             | AnalysisResultPayload::Qpss { .. } | AnalysisResultPayload::Stb { .. }
         // A sweep over a variable exports through its waveforms; its payload
         // states their axis, not a table of its own.
-        | AnalysisResultPayload::SweptVariable { .. } => None,
+        | AnalysisResultPayload::SweptVariable { .. }
+        // An AC mismatch study is not a periodic analysis.
+        | AnalysisResultPayload::AcMismatch { .. } => None,
     }
 }
 

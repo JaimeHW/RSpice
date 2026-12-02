@@ -1,5 +1,6 @@
 //! Exact retained analysis payloads, scalar queries, and evidence validation.
 
+use crate::ac_mismatch::AcMismatchEvidence;
 use crate::analysis_type::AnalysisType;
 use crate::current_impulses::CurrentImpulseHistoryEvidence;
 use crate::dc_mismatch::DcMismatchEvidence;
@@ -265,6 +266,11 @@ pub enum AnalysisResultPayload {
     DcMismatch {
         evidence: std::sync::Arc<DcMismatchEvidence>,
     },
+    /// Linearized AC mismatch spreads over a frequency sweep and their ranked
+    /// contributors.
+    AcMismatch {
+        evidence: std::sync::Arc<AcMismatchEvidence>,
+    },
     ScalarMeasurements {
         values: BTreeMap<String, f64>,
     },
@@ -433,6 +439,8 @@ impl AnalysisResultPayload {
                 .into_iter()
                 .find(|(native, dotted, _)| native_scalar_name_matches(name, native, dotted))
                 .map(|(_, _, value)| value),
+            // Every spread is a curve against frequency; none is one number.
+            Self::AcMismatch { .. } => None,
             Self::ScalarMeasurements { values } => values
                 .iter()
                 .find(|(key, _)| key.eq_ignore_ascii_case(name))
@@ -502,6 +510,7 @@ impl AnalysisResultPayload {
                 .into_iter()
                 .map(|(native, _, _)| native.to_owned())
                 .collect(),
+            Self::AcMismatch { .. } => Vec::new(),
             Self::ScalarMeasurements { values } => values.keys().cloned().collect(),
             Self::FftSpectrum { spectrum } => {
                 spectrum.metrics.as_ref().map_or_else(Vec::new, |_| {
@@ -823,6 +832,14 @@ impl AnalysisResultPayload {
                 }
                 evidence.validate()?;
             }
+            Self::AcMismatch { evidence } => {
+                if analysis_type != AnalysisType::AcMismatch {
+                    return Err(format!(
+                        "AC mismatch results do not match analysis type {analysis_type:?}"
+                    ));
+                }
+                evidence.validate()?;
+            }
             Self::ScalarMeasurements { values } => {
                 if matches!(
                     analysis_type,
@@ -830,6 +847,7 @@ impl AnalysisResultPayload {
                         | AnalysisType::Sensitivity
                         | AnalysisType::Tf
                         | AnalysisType::DcMismatch
+                        | AnalysisType::AcMismatch
                 ) {
                     return Err(format!(
                         "scalar results do not match analysis type {analysis_type:?}"
@@ -944,6 +962,7 @@ impl AnalysisResultPayload {
             // A spread is an answer even when no contributor cleared the
             // card's own threshold.
             | Self::DcMismatch { .. }
+            | Self::AcMismatch { .. }
             // Always: an FFT payload states the transform the engine
             // performed, which is a fact even when the record ran short and
             // the spectrum has no coefficients.

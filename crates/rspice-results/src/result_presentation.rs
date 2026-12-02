@@ -274,6 +274,7 @@ impl ResultViewer {
             // At DC the scalar sheet; swept, one curve per source on Bode.
             A::Tf => &[V::TransferFunction, V::Bode, V::Table],
             A::Sensitivity | A::DcMismatch => &[V::Contribution, V::Table],
+            A::AcMismatch => &[V::Table],
             A::MonteCarlo => &[
                 V::Hist,
                 V::BoxViolin,
@@ -869,7 +870,10 @@ mod tests {
     /// leaves the sheet it was drawing on for one it was never offered.
     #[test]
     fn every_analysis_kind_states_its_sheets_and_streams_into_one_of_them() {
-        for kind in EVERY_KIND.into_iter().chain([AnalysisType::DcMismatch]) {
+        for kind in EVERY_KIND
+            .into_iter()
+            .chain([AnalysisType::DcMismatch, AnalysisType::AcMismatch])
+        {
             let sheets = ResultViewer::default_sheets(kind);
             assert!(!sheets.is_empty(), "{kind:?}");
             for (index, sheet) in sheets.iter().enumerate() {

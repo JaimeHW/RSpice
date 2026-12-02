@@ -1551,7 +1551,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 58;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 59;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {
@@ -1587,6 +1587,7 @@ fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
         AnalysisType::Qpxf => "Qpxf",
         AnalysisType::TransientNoise => "TransientNoise",
         AnalysisType::DcMismatch => "DcMismatch",
+        AnalysisType::AcMismatch => "AcMismatch",
     }
 }
 
@@ -1624,6 +1625,7 @@ fn analysis_type_from_key(key: &str) -> Option<AnalysisType> {
         "Qpxf" | ".qpxf" => Some(AnalysisType::Qpxf),
         "TransientNoise" | ".tnoise" => Some(AnalysisType::TransientNoise),
         "DcMismatch" | ".dcmatch" => Some(AnalysisType::DcMismatch),
+        "AcMismatch" | ".acmatch" => Some(AnalysisType::AcMismatch),
         _ => None,
     }
 }

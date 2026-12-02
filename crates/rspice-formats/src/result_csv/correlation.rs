@@ -151,7 +151,8 @@ fn waveform_axis(
         | Kind::Psp
         | Kind::Qpac
         | Kind::Qpnoise
-        | Kind::Qpxf => Ok(("frequency", "Hz")),
+        | Kind::Qpxf
+        | Kind::AcMismatch => Ok(("frequency", "Hz")),
         Kind::DcSweep
         | Kind::Sensitivity
         | Kind::MonteCarlo

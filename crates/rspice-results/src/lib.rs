@@ -4,6 +4,7 @@
 //! The `engine-evidence` feature retains core-backed observations and their
 //! canonical validation; document and calculation consumers can omit it.
 
+pub mod ac_mismatch;
 #[cfg(feature = "engine-evidence")]
 pub mod analysis_payload;
 #[cfg(feature = "engine-evidence")]

@@ -67,6 +67,7 @@ pub enum AnalysisType {
     Qpxf,
     TransientNoise,
     DcMismatch,
+    AcMismatch,
 }
 
 impl AnalysisType {
@@ -166,6 +167,7 @@ impl AnalysisType {
             AnalysisType::Qpxf => ".qpxf",
             AnalysisType::TransientNoise => ".tnoise",
             AnalysisType::DcMismatch => ".dcmatch",
+            AnalysisType::AcMismatch => ".acmatch",
         }
     }
 
@@ -204,6 +206,7 @@ impl AnalysisType {
             AnalysisType::Qpxf => "Quasi-Periodic Transfer",
             AnalysisType::TransientNoise => "Transient Noise",
             AnalysisType::DcMismatch => "DC Mismatch Contribution",
+            AnalysisType::AcMismatch => "AC Mismatch Contribution",
         }
     }
 
@@ -242,6 +245,7 @@ impl AnalysisType {
             AnalysisType::Qpxf => "QPXF",
             AnalysisType::TransientNoise => "TN",
             AnalysisType::DcMismatch => "DM",
+            AnalysisType::AcMismatch => "AM",
         }
     }
 
@@ -300,6 +304,8 @@ impl AnalysisType {
             AnalysisType::Corner => ("Temperature", "C", "Voltage", "V"),
             AnalysisType::Optimization => ("Iteration", "iter", "Cost", "cost"),
             AnalysisType::DcMismatch => ("Parameter", "", "Contribution", "%"),
+            // The spreads are curves against the AC sweep's frequency.
+            AnalysisType::AcMismatch => ("Frequency", "Hz", "Sigma", "V"),
         }
     }
 }

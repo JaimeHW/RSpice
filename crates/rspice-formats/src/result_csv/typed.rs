@@ -758,6 +758,9 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
         AnalysisResultPayload::FftSpectrum { .. } => None,
         // Its samples export as waveforms, against the swept values.
         AnalysisResultPayload::SweptVariable { .. } => None,
+        // The per-frequency spreads and contributions have no table encoder
+        // yet, so this export offers nothing rather than a partial table.
+        AnalysisResultPayload::AcMismatch { .. } => None,
         AnalysisResultPayload::TransientEvents {
             digital_traces,
             real_traces,

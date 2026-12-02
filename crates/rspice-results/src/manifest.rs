@@ -286,6 +286,12 @@ const fn domain_meta(analysis: AnalysisType) -> DomainMeta {
             axis: "parameter vector",
             precision: "f64",
         },
+        // `.ACMATCH` sweeps `.AC`'s frequencies, and each contribution is a
+        // complex displacement of the response.
+        A::AcMismatch => DomainMeta {
+            axis: "log frequency",
+            precision: "complex128",
+        },
         // The abscissa is the offset from the carrier, which is what core
         // calls it and what the periodic noise members below already say.
         // Naming it after the translation instead named a different number --
@@ -599,6 +605,12 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             "{} of {} mismatch contributors",
             evidence.retained_contributors(),
             evidence.evaluated_contributors
+        ),
+        AnalysisResultPayload::AcMismatch { evidence } => format!(
+            "{} of {} mismatch contributors at {} frequencies",
+            evidence.retained_contributors(),
+            evidence.evaluated_contributors,
+            evidence.frequencies.len()
         ),
         AnalysisResultPayload::ScalarMeasurements { values } => {
             format!("{} scalar values", values.len())
@@ -1058,6 +1070,7 @@ mod tests {
             AnalysisType::Qpxf,
             AnalysisType::TransientNoise,
             AnalysisType::DcMismatch,
+            AnalysisType::AcMismatch,
         ];
         for kind in kinds {
             let meta = row_for_analysis(AnalysisResult::new(1, kind, "domain", 0.0));

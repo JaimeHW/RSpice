@@ -398,6 +398,14 @@ pub fn retained_result_artifacts(
                 None,
                 ResultViewer::Contribution,
             ),
+            AnalysisResultPayload::AcMismatch { evidence } => (
+                "payload/ac-mismatch",
+                "AC mismatch contributors",
+                ResultArtifactKind::Contribution,
+                evidence.contributors.len(),
+                None,
+                ResultViewer::Table,
+            ),
             AnalysisResultPayload::ScalarMeasurements { values } => (
                 "payload/scalar-measurements",
                 "Scalar result values",
