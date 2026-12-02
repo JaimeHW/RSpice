@@ -1391,29 +1391,88 @@ pub fn show(
     for (xv, _) in &spec.x.ticks {
         painter.vline(mx(*xv), plot_rect.y_range(), grid);
     }
-    // Labels that still crowd are named at even strides from the top, the
-    // one with the unit always among them: stacked labels are less readable
-    // than none, and a hole in the middle of a scale reads as a missing
-    // value.
+    // Every Y value centred on its tick; which of them stand is settled once
+    // the X row under the plot has set its ink.
     let mut y_labels = Vec::new();
     for (yv, label) in &y_axis.ticks {
         let py = my(*yv);
         painter.hline(plot_rect.x_range(), py, grid);
         let galley = painter.layout_no_wrap(label.clone(), tick_font.clone(), y_ink);
-        let (height, mut top) = (galley.size().y, py - galley.size().y * 0.5);
-        // A framed plot keeps no margin above or below its frame: the label
-        // of a tick on its very edge is nudged inside it, so a short plot
-        // keeps its scale and no label is clipped by what stands beside it.
-        if spec.frame {
-            top = top.clamp(
-                plot_rect.top(),
-                (plot_rect.bottom() - height).max(plot_rect.top()),
-            );
+        y_labels.push((py - galley.size().y * 0.5, label, galley));
+    }
+    // After the grid: a grid line on the plot's bottom edge (a range that
+    // starts at zero) falls on the row's rule, and the row stands over it.
+    // What the row inks, a Y value hanging into it keeps off.
+    let mut row_ink = Vec::new();
+    if spec.x_axis_chrome {
+        let row = Rect::from_min_max(pos2(rect.left(), plot_rect.bottom()), rect.right_bottom());
+        super::paint_x_axis_band(&painter, row, &t);
+        let caption = x_caption(spec);
+        let x_row = super::XAxisRow {
+            axis: &spec.x,
+            scale: spec.x_scale,
+            plot: plot_rect.x_range(),
+            caption: if caption_below { "" } else { &caption },
+            keep_clear: &[],
+        };
+        row_ink.extend(
+            super::x_axis_value_spans(&painter, row.x_range(), x_row, &t)
+                .into_iter()
+                .map(|span| Rect::from_x_y_ranges(span, row.y_range())),
+        );
+        let in_gutter = super::paint_x_axis_row(&painter, row, x_row, &t);
+        let caption_rect = if caption_below {
+            super::paint_x_caption_below(&painter, row, plot_rect.x_range(), &caption, &t)
+        } else {
+            in_gutter
+        };
+        if !caption.is_empty() {
+            row_ink.push(caption_rect);
         }
-        if top >= y_chrome_bottom + Y_TICK_LABEL_GAP {
-            y_labels.push((top, label, galley));
+        out.x_label_rect = Some(caption_rect);
+    }
+    // A Y value stands on its tick and says that tick's value, or is not
+    // drawn. One on the plot's top or bottom edge hangs into the margin
+    // there where the plot keeps one and nothing stands in it, and is
+    // dropped where it would leave the plot's rect, reach the column's
+    // caption or meet the X row's caption or values: never moved. A framed
+    // plot keeps no margin above its frame, so a value on its top edge is
+    // dropped.
+    let room = egui::Rangef::new(
+        rect.top().max(y_chrome_bottom + Y_TICK_LABEL_GAP),
+        rect.bottom(),
+    );
+    let label_at = |top: f32, galley: &egui::Galley| {
+        Rect::from_min_size(
+            pos2(plot_rect.left() - Y_LABEL_GAP - galley.size().x, top),
+            galley.size(),
+        )
+    };
+    y_labels.retain(|(top, _, galley)| {
+        let at = label_at(*top, galley);
+        room.contains(at.top())
+            && room.contains(at.bottom())
+            && !row_ink
+                .iter()
+                .any(|ink| ink.expand(Y_TICK_LABEL_GAP).intersects(at))
+    });
+    // The unit rides on the topmost value that stands. One too wide for the
+    // gutter with the unit on it (the gutter is measured for the top tick's)
+    // gives way to the next one down, so the unit is never clipped.
+    if unit_on_tick {
+        while let Some((top, label, _)) = y_labels.last() {
+            let carrier =
+                painter.layout_no_wrap(top_label_with_unit(spec, label), tick_font.clone(), y_ink);
+            if label_at(*top, &carrier).left() >= rect.left() || y_labels.len() == 1 {
+                break;
+            }
+            y_labels.pop();
         }
     }
+    // Labels that still crowd are named at even strides from the top, the
+    // one with the unit always among them: stacked labels are less readable
+    // than none, and a hole in the middle of a scale reads as a missing
+    // value.
     let centres: Vec<f64> = y_labels
         .iter()
         .map(|(top, _, galley)| f64::from(plot_rect.bottom() - top - galley.size().y * 0.5))
@@ -1430,35 +1489,11 @@ pub fn show(
         } else {
             galley
         };
-        let at = pos2(plot_rect.left() - Y_LABEL_GAP - galley.size().x, top);
+        let at = label_at(top, &galley).min;
         if unit_on_tick && Some(index) == topmost {
             out.y_caption = Some(Rect::from_min_size(at, galley.size()));
         }
         painter.galley(at, galley, y_ink);
-    }
-    // After the grid: a grid line on the plot's bottom edge (a range that
-    // starts at zero) falls on the row's rule, and the row stands over it.
-    if spec.x_axis_chrome {
-        let row = Rect::from_min_max(pos2(rect.left(), plot_rect.bottom()), rect.right_bottom());
-        super::paint_x_axis_band(&painter, row, &t);
-        let caption = x_caption(spec);
-        let in_gutter = super::paint_x_axis_row(
-            &painter,
-            row,
-            super::XAxisRow {
-                axis: &spec.x,
-                scale: spec.x_scale,
-                plot: plot_rect.x_range(),
-                caption: if caption_below { "" } else { &caption },
-                keep_clear: &[],
-            },
-            &t,
-        );
-        out.x_label_rect = Some(if caption_below {
-            super::paint_x_caption_below(&painter, row, plot_rect.x_range(), &caption, &t)
-        } else {
-            in_gutter
-        });
     }
     // ---- reference lines
     let ref_stroke = Stroke::new(hair, c.canvas_text_faint);
@@ -3047,6 +3082,67 @@ mod tests {
             shapes = output.shapes;
         }
         (shapes, view)
+    }
+
+    /// A Y value stands on its tick and says that tick's value, or is not
+    /// drawn. A framed plot keeps no margin above its frame, so the value on
+    /// its top edge is dropped and the unit rides on the next one down; the
+    /// value on its bottom edge hangs into the X row where the gutter is
+    /// empty there, and gives way to the row's caption where one stands.
+    #[test]
+    fn a_y_value_stands_on_its_tick_or_is_dropped_never_moved() {
+        let size = vec2(320.0, 200.0);
+        // An X caption of "A" stands in the gutter; none leaves it empty.
+        for (x_unit, bottom_stands) in [("A", false), ("", true)] {
+            let spec = PlotSpec::new(
+                Axis::linear(12.0, 50.0, x_unit),
+                XScale::Linear,
+                Axis::linear(0.0, 1.0, "V"),
+            );
+            let (shapes, _) = plot_frames(&spec, size, &[Vec::new()]);
+            let plot = inner_rect(
+                Rect::from_min_size(pos2(0.0, 0.0), size),
+                &spec,
+                spec.left_margin,
+            );
+            let texts: Vec<(String, Rect)> = shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    Shape::Text(text) => Some((
+                        text.galley.text().to_owned(),
+                        text.galley.rect.translate(text.pos.to_vec2()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            let mut drawn = Vec::new();
+            for (value, label) in &spec.y.ticks {
+                let tick = plot.bottom() - plot.height() * *value as f32;
+                let with_unit = top_label_with_unit(&spec, label);
+                if let Some((text, at)) = texts.iter().find(|(text, at)| {
+                    (text == label || *text == with_unit) && at.right() < plot.left()
+                }) {
+                    assert!(
+                        (at.center().y - tick).abs() <= 1.0,
+                        "{x_unit:?}: {text} at {}, its tick at {tick}",
+                        at.center().y
+                    );
+                    drawn.push((*value, text.clone(), with_unit));
+                }
+            }
+            assert!(drawn.len() >= 3, "{x_unit:?}: {drawn:?}");
+            assert!(drawn.iter().all(|(value, ..)| *value < 1.0), "{drawn:?}");
+            let (_, top, with_unit) = drawn.last().expect("values are drawn");
+            assert_eq!(
+                top, with_unit,
+                "{x_unit:?}: the unit rides on the top value"
+            );
+            assert_eq!(
+                drawn.iter().any(|(value, ..)| *value == 0.0),
+                bottom_stands,
+                "{x_unit:?}: {drawn:?}"
+            );
+        }
     }
 
     fn press(at: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
