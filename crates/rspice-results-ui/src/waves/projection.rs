@@ -660,6 +660,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
         let (mut x_scale, mut x_dimension_key, mut x_label, mut x_unit) =
             match analysis.analysis_type {
                 AnalysisType::Qpac => (XScale::Linear, "qpac-probe-offset", "Probe offset", "Hz"),
+                AnalysisType::Qpsp => (frequency_scale, "qpsp-offset", "Offset", "Hz"),
                 AnalysisType::Qpnoise => (
                     XScale::Linear,
                     "qpnoise-output-frequency",

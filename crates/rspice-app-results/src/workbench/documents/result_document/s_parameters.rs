@@ -65,7 +65,7 @@ pub(super) fn availability(state: ResultsReads<'_>) -> ViewerAvailability {
     if drawable {
         ViewerAvailability::available("S-parameters are available to plot against frequency")
     } else {
-        ViewerAvailability::unavailable("Requires an SP, PSP or HBSP analysis")
+        ViewerAvailability::unavailable("Requires an SP, PSP, HBSP or QPSP analysis")
     }
 }
 

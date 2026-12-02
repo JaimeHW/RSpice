@@ -454,6 +454,7 @@ fn fourier_coefficients_feed_spectrum_and_periodic_sparameters_feed_smith() {
         AnalysisType::SParameter,
         AnalysisType::Psp,
         AnalysisType::Hbsp,
+        AnalysisType::Qpsp,
     ] {
         let state = state_with_analysis(
             AnalysisResult::new(1, analysis_type, analysis_type.short_label())
