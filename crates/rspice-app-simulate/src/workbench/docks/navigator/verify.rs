@@ -1,18 +1,21 @@
-//! The Verify workspace's navigator: one row per view, each with the one line
-//! its model has to say, and the plan's runs under them.
+//! The Verify workspace's navigator: one row per view, each its name and
+//! what the view found, short, and the plan's runs under them.
 //!
-//! Every second line is counted from what its view draws — the specification
+//! Every result is counted from what its view draws — the specification
 //! sheet, its points and trials, the run's checks, the regression receipt —
-//! so the navigator cannot state a count its view does not. A view with
-//! nothing to say has no second line, and one that fails leads with the
-//! problem's mark.
+//! so the navigator cannot state a count its view does not. A row leads with
+//! what its view found: the problem's mark when something fails or warns, a
+//! muted tick when something was judged and nothing fails, and a faint dash
+//! when there is nothing to judge. Hovering a row shows its result in full.
 
 use egui::Ui;
 
 use crate::product::RunId;
-use rspice_results::verification::{CellStatus, CheckCounts, Checks, JointYield};
+use rspice_results::specification_verdict::SpecificationVerdictStatus;
+use rspice_results::verification::{CellStatus, CheckCounts, Checks, JointYield, Sheet};
 
-use crate::state::SimulationRunLifecycle;
+use crate::state::{SimulationRun, SimulationRunLifecycle};
+use crate::ui::panels::PANEL_SECTION_H;
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::workbench::app_state::Model;
@@ -23,17 +26,18 @@ use crate::workbench::surfaces::verify::{
 };
 
 use super::super::super::design_system::section_header;
+use super::FLOW_ROW_HEIGHT;
 use super::flow_row::flow_row;
 use crate::state::VerificationPage;
 
 /// Room the Runs section needs under the views before the navigator scrolls:
 /// its header and two runs.
-const RUNS_HEIGHT: f32 = 126.0;
+const RUNS_HEIGHT: f32 = PANEL_SECTION_H + 2.0 * FLOW_ROW_HEIGHT;
 
 /// Whether a navigator `available_height` tall keeps its scroll bar showing:
 /// the views and the runs under them need more.
 pub fn verification_navigator_requires_scroll(available_height: f32) -> bool {
-    let flow_height = VerificationPage::NAVIGATION.len() as f32 * super::FLOW_ROW_HEIGHT;
+    let flow_height = VerificationPage::NAVIGATION.len() as f32 * FLOW_ROW_HEIGHT;
     available_height < flow_height + RUNS_HEIGHT
 }
 
@@ -80,12 +84,9 @@ pub(in crate::workbench) fn verify(
     ask
 }
 
-/// The plan's retained runs, newest first, each with the word for how it
-/// ended whether or not Verify is judging it (the views above state that
-/// judgement), and the reference marked on the same line. A run's menu makes
-/// it the reference or opens it in Results.
-fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorAsk) {
-    let model = navigator.model;
+/// The retained runs that answer the active plan's limits, by their index,
+/// newest first.
+fn plan_runs(model: &Model) -> Vec<(usize, &SimulationRun)> {
     let plan_id = model
         .sim_setup
         .stable_analysis_plan()
@@ -99,24 +100,30 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
         .enumerate()
         .filter(|(_, run)| run.evidence_domain(plan_id).answers_a_plan_limit())
         .collect::<Vec<_>>();
+    runs.sort_by(|(_, left), (_, right)| right.id.cmp(&left.id));
+    runs
+}
+
+/// The plan's retained runs, newest first, each with its verdict and when it
+/// started whether or not Verify is judging it, and the reference marked on
+/// the same line. The run Verify judges takes the views' verdict, which the
+/// limits as they stand give it; another its own. A run's menu makes it the
+/// reference or opens it in Results.
+fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorAsk) {
+    let model = navigator.model;
+    let runs = plan_runs(model);
     if runs.is_empty() {
         return;
     }
-    runs.sort_by(|(_, left), (_, right)| right.id.cmp(&left.id));
     section_header(ui, "Runs", None);
     let active = model.simulation.view.active_run_idx;
     let reference = reference_run(model, navigator.simulate);
     for (index, run) in runs {
         let selected = active == Some(index);
-        let (mut detail, problem) = run_outcome(run);
-        if reference == Some(run.run_id) {
-            detail.push_str(" \u{b7} reference");
-        }
-        let flow = VerificationFlowPresentation {
-            label: run.label.clone(),
-            detail,
-            problem,
-        };
+        let judged = selected
+            .then(|| model.simulation.verification_sheet())
+            .flatten();
+        let flow = run_flow(run, reference == Some(run.run_id), judged);
         let response = ui
             .push_id(("verify.runs", run.run_id), |ui| {
                 flow_row(ui, &flow, selected)
@@ -148,36 +155,192 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
     }
 }
 
-/// How a run that Verify is not judging ended, in a word, and the problem it
-/// leads with when it failed or its acceptance is blocked.
-fn run_outcome(run: &crate::state::SimulationRun) -> (String, Option<Problem>) {
-    let (word, problem) = match run.lifecycle {
-        SimulationRunLifecycle::Completed | SimulationRunLifecycle::Imported => {
-            match run.specification_verdicts() {
-                None => ("completed", None),
-                Some(_) if run.specification_acceptance_is_blocked() => {
-                    ("blocked", Some(Problem::Failure))
-                }
-                Some(_) => ("accepted", None),
-            }
+/// A run's row: its name; its verdict in the mark, `judged` giving it for
+/// the run Verify judges; when it started, after "Reference" for the plan's
+/// reference and "Failed" or "Stopped" for a run that did not finish; and,
+/// on hover, its full label and how it ended.
+pub(in crate::workbench) fn run_flow(
+    run: &SimulationRun,
+    reference: bool,
+    judged: Option<&Sheet>,
+) -> VerificationFlowPresentation {
+    let (word, mark) = run_verdict(run, judged);
+    let mut result = Vec::new();
+    if reference {
+        result.push("Reference".to_owned());
+    }
+    match run.lifecycle {
+        SimulationRunLifecycle::Failed => result.push("Failed".to_owned()),
+        SimulationRunLifecycle::Aborted | SimulationRunLifecycle::Interrupted => {
+            result.push("Stopped".to_owned());
         }
-        SimulationRunLifecycle::Failed => ("failed", Some(Problem::Failure)),
-        SimulationRunLifecycle::Aborted => ("cancelled", None),
-        SimulationRunLifecycle::Interrupted => ("interrupted", Some(Problem::Warning)),
-        SimulationRunLifecycle::Preparing
-        | SimulationRunLifecycle::Running
-        | SimulationRunLifecycle::Cancelling => ("running", None),
-    };
-    (word.to_owned(), problem)
+        _ => {}
+    }
+    result.extend(run_time(run));
+    let mut sentence = format!("{} \u{b7} {word}", run.label);
+    if reference {
+        sentence.push_str(" \u{b7} reference");
+    }
+    VerificationFlowPresentation {
+        label: run.name().to_owned(),
+        result: result.join(" \u{b7} "),
+        nothing: false,
+        sentence,
+        mark,
+    }
 }
 
-/// One view's or run's row: its name, the one line its model has to say,
-/// and the problem it leads with.
-#[derive(Clone)]
+/// How `run` ended, in the word its line used to say, and the mark that
+/// leads its row: the problem when a specification fails or the run failed,
+/// a tick when it completed and nothing fails, the running indicator while
+/// it runs, and a dash when it stopped before it was judged. A completed run
+/// that `judged` judges takes its verdict.
+fn run_verdict(run: &SimulationRun, judged: Option<&Sheet>) -> (&'static str, FlowMark) {
+    match run.lifecycle {
+        SimulationRunLifecycle::Completed | SimulationRunLifecycle::Imported => {
+            let (word, sealed) = sealed_verdict(run);
+            let mark = judged
+                .filter(|sheet| sheet.is_judged())
+                .map_or(sealed, |sheet| {
+                    counts_problem(sheet).map_or(FlowMark::Passed, FlowMark::Problem)
+                });
+            (word, mark)
+        }
+        SimulationRunLifecycle::Failed => ("failed", FlowMark::Problem(Problem::Failure)),
+        SimulationRunLifecycle::Aborted => ("cancelled", FlowMark::Nothing),
+        SimulationRunLifecycle::Interrupted => ("interrupted", FlowMark::Nothing),
+        SimulationRunLifecycle::Preparing
+        | SimulationRunLifecycle::Running
+        | SimulationRunLifecycle::Cancelling => ("running", FlowMark::Busy),
+    }
+}
+
+/// The verdict a completed `run` sealed when it ended, and its word.
+fn sealed_verdict(run: &SimulationRun) -> (&'static str, FlowMark) {
+    match run.specification_verdicts() {
+        None => ("completed", FlowMark::Passed),
+        Some(_) if run.specification_acceptance_is_blocked() => {
+            ("blocked", FlowMark::Problem(Problem::Failure))
+        }
+        Some(verdicts) => {
+            let status = |wanted: &[SpecificationVerdictStatus]| {
+                verdicts
+                    .iter()
+                    .any(|verdict| wanted.contains(&verdict.status()))
+            };
+            let mark = if status(&[
+                SpecificationVerdictStatus::BoundFailure,
+                SpecificationVerdictStatus::MeasurementFailure,
+            ]) {
+                FlowMark::Problem(Problem::Failure)
+            } else if status(&[SpecificationVerdictStatus::MissingEvidence]) {
+                FlowMark::Problem(Problem::Warning)
+            } else {
+                FlowMark::Passed
+            };
+            ("accepted", mark)
+        }
+    }
+}
+
+/// When `run` started on the reader's clock, `1 Dec, 2:37 PM`; `None` for a
+/// start the clock cannot place.
+pub(in crate::workbench) fn run_time(run: &SimulationRun) -> Option<String> {
+    use rspice_app_state::time_compat::{checked_unix_time_ms, local_date_time};
+    if !(run.timestamp.is_finite() && run.timestamp >= 0.0) {
+        return None;
+    }
+    let at = local_date_time((run.timestamp * 1_000.0) as u64)?;
+    let this_year = checked_unix_time_ms()
+        .ok()
+        .and_then(local_date_time)
+        .map(|now| now.year());
+    Some(short_stamp(
+        (at.year(), u8::from(at.month()), at.day()),
+        (at.hour(), at.minute()),
+        this_year,
+    ))
+}
+
+/// `1 Dec, 2:37 PM`, and `1 Dec 2025, 2:37 PM` when the date is not in
+/// `this_year`.
+pub(in crate::workbench) fn short_stamp(
+    (year, month, day): (i32, u8, u8),
+    (hour, minute): (u8, u8),
+    this_year: Option<i32>,
+) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS[usize::from(month.clamp(1, 12) - 1)];
+    let date = if this_year == Some(year) {
+        format!("{day} {month}")
+    } else {
+        format!("{day} {month} {year}")
+    };
+    let hour_12 = match hour % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    let meridiem = if hour < 12 { "AM" } else { "PM" };
+    format!("{date}, {hour_12}:{minute:02} {meridiem}")
+}
+
+/// What leads a navigator row: what its view or run found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::workbench) enum FlowMark {
+    /// Something fails or warns: the problem's own mark.
+    Problem(Problem),
+    /// Something was judged and nothing fails: a muted tick.
+    Passed,
+    /// Nothing to judge: a faint dash.
+    Nothing,
+    /// The run is under way: the running indicator.
+    Busy,
+}
+
+/// One view's or run's row: its name, what it found, short, the sentence
+/// that says it in full, and the mark it leads with.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::workbench) struct VerificationFlowPresentation {
     pub(in crate::workbench) label: String,
-    pub(in crate::workbench) detail: String,
-    pub(in crate::workbench) problem: Option<Problem>,
+    /// What the view or run found, at the row's right end.
+    pub(in crate::workbench) result: String,
+    /// The result says there is nothing to judge, so it stands faint.
+    pub(in crate::workbench) nothing: bool,
+    /// The result in full, shown on hover; empty when the result says it
+    /// all.
+    pub(in crate::workbench) sentence: String,
+    pub(in crate::workbench) mark: FlowMark,
+}
+
+impl VerificationFlowPresentation {
+    /// A row whose view found `result`, said in full by `sentence`.
+    fn found(label: &str, result: String, sentence: String, mark: FlowMark) -> Self {
+        let sentence = if sentence == result {
+            String::new()
+        } else {
+            sentence
+        };
+        Self {
+            label: label.to_owned(),
+            result,
+            nothing: false,
+            sentence,
+            mark,
+        }
+    }
+
+    /// A row whose view has nothing to judge, and says so in `words`.
+    fn nothing(label: &str, words: &str) -> Self {
+        Self {
+            label: label.to_owned(),
+            result: words.to_owned(),
+            nothing: true,
+            sentence: String::new(),
+            mark: FlowMark::Nothing,
+        }
+    }
 }
 
 pub(in crate::workbench) fn verification_flow_presentation(
@@ -185,35 +348,52 @@ pub(in crate::workbench) fn verification_flow_presentation(
     simulate: &SimulateState,
     page: VerificationPage,
 ) -> VerificationFlowPresentation {
-    let (detail, problem) = match page {
-        VerificationPage::Specifications => model
-            .simulation
-            .verification_sheet()
-            .map_or((String::new(), None), |sheet| {
-                (counts_line(sheet), counts_problem(sheet))
-            }),
-        VerificationPage::Corners => corners_line(model),
-        VerificationPage::MonteCarlo => monte_carlo_line(model),
-        VerificationPage::Checks => checks_line(model.simulation.verification_checks()),
-        VerificationPage::Reference => reference_line(model, simulate),
-    };
-    VerificationFlowPresentation {
-        label: page.label().to_owned(),
-        detail,
-        problem,
+    let label = page.label();
+    if model.simulation.retained.runs.is_empty() {
+        return VerificationFlowPresentation::nothing(label, "No run yet");
+    }
+    let sheet = model.simulation.verification_sheet();
+    match page {
+        VerificationPage::Specifications => specifications_flow(label, sheet),
+        VerificationPage::Corners => corners_flow(label, sheet),
+        VerificationPage::MonteCarlo => monte_carlo_flow(label, model, sheet),
+        VerificationPage::Checks => checks_flow(label, model.simulation.verification_checks()),
+        VerificationPage::Reference => reference_flow(label, model, simulate),
     }
 }
 
-/// "7 points · 1 fails": the points the run ran at, and how many of them some
-/// specification fails or errs at. A run of one point has none to compare.
-fn corners_line(model: &Model) -> (String, Option<Problem>) {
-    let Some(sheet) = model.simulation.verification_sheet() else {
-        return (String::new(), None);
+/// "2 of 5 fail", "1 of 5 not measured" or "5 pass", said in full as the
+/// sheet's counts are.
+fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentation {
+    let Some(sheet) = sheet.filter(|sheet| !sheet.rows.is_empty()) else {
+        return VerificationFlowPresentation::nothing(label, "No specifications");
+    };
+    if !sheet.is_judged() {
+        let mut flow = VerificationFlowPresentation::nothing(label, "Not judged");
+        flow.sentence = counts_line(sheet);
+        return flow;
+    }
+    let total = sheet.rows.len();
+    let counts = sheet.summary.counts;
+    let result = if counts.fail + counts.error > 0 {
+        format!("{} of {total} fail", counts.fail + counts.error)
+    } else if counts.not_measured > 0 {
+        format!("{} of {total} not measured", counts.not_measured)
+    } else {
+        format!("{total} pass")
+    };
+    let mark = counts_problem(sheet).map_or(FlowMark::Passed, FlowMark::Problem);
+    VerificationFlowPresentation::found(label, result, counts_line(sheet), mark)
+}
+
+/// "1 of 7 fail" or "7 points": the points the run ran at, and how many of
+/// them some specification fails or errs at. A run of one point has none to
+/// compare.
+fn corners_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentation {
+    let Some(sheet) = sheet.filter(|sheet| sheet.points.len() > 1) else {
+        return VerificationFlowPresentation::nothing(label, "No corners");
     };
     let points = sheet.points.len();
-    if points < 2 {
-        return (String::new(), None);
-    }
     let failing = (0..points)
         .filter(|point| {
             sheet.rows.iter().any(|row| {
@@ -223,37 +403,51 @@ fn corners_line(model: &Model) -> (String, Option<Problem>) {
             })
         })
         .count();
-    if failing == 0 {
-        (format!("{points} points"), None)
-    } else {
-        (
+    let all = format!("{points} points");
+    if failing > 0 {
+        VerificationFlowPresentation::found(
+            label,
+            format!("{failing} of {points} fail"),
             format!(
-                "{points} points \u{b7} {failing} {}",
+                "{all} \u{b7} {failing} {}",
                 if failing == 1 { "fails" } else { "fail" }
             ),
-            Some(Problem::Failure),
+            FlowMark::Problem(Problem::Failure),
         )
+    } else {
+        let mark = if sheet.is_judged() {
+            FlowMark::Passed
+        } else {
+            FlowMark::Nothing
+        };
+        VerificationFlowPresentation::found(label, all.clone(), all, mark)
     }
 }
 
-/// "92.5 % joint yield · 40 trials": the share of trials that pass every
-/// specification with a limit, or how many trials ran when no one share can
-/// be stated. It fails exactly when the view's toolbar does: a yield that does
-/// not hold under the plan's Monte Carlo gate.
-fn monte_carlo_line(model: &Model) -> (String, Option<Problem>) {
-    let Some(sheet) = model.simulation.verification_sheet() else {
-        return (String::new(), None);
+/// "92.5 % · 40 trials": the share of trials that pass every specification
+/// with a limit, or how many trials ran when no one share can be stated. It
+/// fails exactly when the view's toolbar does: a yield that does not hold
+/// under the plan's Monte Carlo gate.
+fn monte_carlo_flow(
+    label: &str,
+    model: &Model,
+    sheet: Option<&Sheet>,
+) -> VerificationFlowPresentation {
+    let Some(sheet) = sheet else {
+        return VerificationFlowPresentation::nothing(label, "No trials");
     };
     let failing = !yields_below_gate(sheet, &monte_carlo_gate(model)).is_empty();
-    let problem = failing.then_some(Problem::Failure);
+    let problem = failing.then_some(FlowMark::Problem(Problem::Failure));
     match sheet.joint_yield {
-        Some(JointYield::Counted { passing, total, .. }) if total > 0 => (
-            format!(
-                "{:.1} % joint yield \u{b7} {total} trials",
-                passing as f64 / total as f64 * 100.0
-            ),
-            problem,
-        ),
+        Some(JointYield::Counted { passing, total, .. }) if total > 0 => {
+            let share = passing as f64 / total as f64 * 100.0;
+            VerificationFlowPresentation::found(
+                label,
+                format!("{share:.1} % \u{b7} {total} trials"),
+                format!("{share:.1} % joint yield \u{b7} {total} trials"),
+                problem.unwrap_or(FlowMark::Passed),
+            )
+        }
         _ => sheet
             .rows
             .iter()
@@ -261,10 +455,54 @@ fn monte_carlo_line(model: &Model) -> (String, Option<Problem>) {
             .map(|statistics| statistics.trials.len())
             .max()
             .filter(|trials| *trials > 0)
-            .map_or((String::new(), None), |trials| {
-                (format!("{trials} trials"), problem)
-            }),
+            .map_or_else(
+                || VerificationFlowPresentation::nothing(label, "No trials"),
+                |trials| {
+                    let trials = format!("{trials} trials");
+                    VerificationFlowPresentation::found(
+                        label,
+                        trials.clone(),
+                        trials,
+                        problem.unwrap_or(FlowMark::Nothing),
+                    )
+                },
+            ),
     }
+}
+
+/// "4 violations", else "2 warnings", else "9 checks", said in full by
+/// [`checks_line`].
+pub(in crate::workbench) fn checks_flow(
+    label: &str,
+    checks: &Checks,
+) -> VerificationFlowPresentation {
+    let CheckCounts {
+        violations,
+        warnings,
+        total,
+    } = checks.counts();
+    if total == 0 {
+        return VerificationFlowPresentation::nothing(label, "None in this run");
+    }
+    let (sentence, problem) = checks_line(checks);
+    let result = if violations > 0 {
+        counted(violations, "violation")
+    } else if warnings > 0 {
+        counted(warnings, "warning")
+    } else {
+        counted(total, "check")
+    };
+    VerificationFlowPresentation::found(
+        label,
+        result,
+        sentence,
+        problem.map_or(FlowMark::Passed, FlowMark::Problem),
+    )
+}
+
+/// `count` of `noun`, the noun plural unless there is one.
+fn counted(count: usize, noun: &str) -> String {
+    format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
 /// "4 violations · 2 warnings · 9 checks": the run's checks counted as the
@@ -279,8 +517,6 @@ pub(in crate::workbench) fn checks_line(checks: &Checks) -> (String, Option<Prob
     if total == 0 {
         return (String::new(), None);
     }
-    let counted =
-        |count: usize, noun: &str| format!("{count} {noun}{}", if count == 1 { "" } else { "s" });
     let mut parts = Vec::new();
     if violations > 0 {
         parts.push(counted(violations, "violation"));
@@ -302,24 +538,32 @@ pub(in crate::workbench) fn checks_line(checks: &Checks) -> (String, Option<Prob
 /// "1 changed · Run 9": how many checks moved against the reference run, as
 /// the Reference view's comparison counts them, or the reference run alone
 /// while the run Verify judges and its reference make no pair.
-fn reference_line(model: &Model, simulate: &SimulateState) -> (String, Option<Problem>) {
-    let Some(reference) = reference_run(model, simulate) else {
-        return (String::new(), None);
+fn reference_flow(
+    label: &str,
+    model: &Model,
+    simulate: &SimulateState,
+) -> VerificationFlowPresentation {
+    let Some(run) = reference_run(model, simulate).and_then(|reference| {
+        model
+            .simulation
+            .retained
+            .runs
+            .iter()
+            .find(|run| run.run_id == reference)
+    }) else {
+        return VerificationFlowPresentation::nothing(label, "None chosen");
     };
-    let Some(run) = model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .find(|run| run.run_id == reference)
-    else {
-        return (String::new(), None);
-    };
+    let named = format!("Run {}", run.id);
     match simulate.verification.reference.tally() {
-        Some((changed, outside, _)) => (
-            format!("{changed} changed \u{b7} Run {}", run.id),
-            (outside > 0).then_some(Problem::Failure),
-        ),
-        None => (format!("Run {}", run.id), None),
+        Some((changed, outside, _)) => {
+            let result = format!("{changed} changed \u{b7} {named}");
+            let mark = if outside > 0 {
+                FlowMark::Problem(Problem::Failure)
+            } else {
+                FlowMark::Passed
+            };
+            VerificationFlowPresentation::found(label, result.clone(), result, mark)
+        }
+        None => VerificationFlowPresentation::found(label, named.clone(), named, FlowMark::Nothing),
     }
 }

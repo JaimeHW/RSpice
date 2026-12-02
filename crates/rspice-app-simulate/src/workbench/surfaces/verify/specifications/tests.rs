@@ -233,8 +233,20 @@ fn the_table_the_toolbar_and_the_navigator_state_the_sheet() {
         &harness.state,
         VerificationPage::Specifications,
     );
-    assert_eq!(navigator.detail, counts_line(&sheet));
-    assert_eq!(navigator.problem, Some(Problem::Failure));
+    let counts = sheet.summary.counts;
+    assert_eq!(
+        navigator.result,
+        format!(
+            "{} of {} fail",
+            counts.fail + counts.error,
+            sheet.rows.len()
+        )
+    );
+    assert_eq!(navigator.sentence, counts_line(&sheet));
+    assert_eq!(
+        navigator.mark,
+        crate::workbench::docks::navigator::verify::FlowMark::Problem(Problem::Failure)
+    );
 
     let (output, geometry) = draw(&mut harness);
     assert_eq!(geometry.all("table.row").len(), 4);

@@ -1,23 +1,20 @@
-//! The Verify navigator's flow rows: one view or run a row, its name and
-//! what it holds, led by its problem mark when it has one.
+//! The Verify navigator's flow rows: one view or run a row, on one line —
+//! the mark of what it found, its name, and the result right-aligned.
 
-use super::verify::VerificationFlowPresentation;
+use super::verify::{FlowMark, VerificationFlowPresentation};
 use super::*;
 use egui::Ui;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::paint_problem_mark;
+use crate::ui::widgets::{
+    Outcome, PROBLEM_MARK_SIDE, paint_busy_mark, paint_outcome_mark, paint_problem_mark,
+};
 
-/// A flow row's height for `detail_lines` wrapped lines of detail.
-///
-/// The label, then the detail, each on the row's own pitch. A row with no
-/// detail keeps the height of one with a line, so siblings stay even.
-pub(super) fn flow_row_geometry(detail_lines: usize) -> f32 {
-    let last_top =
-        FLOW_DETAIL_TOP + detail_lines.saturating_sub(1) as f32 * FLOW_DETAIL_LINE_HEIGHT;
-    last_top + (FLOW_ROW_HEIGHT - FLOW_STATUS_TOP)
-}
+/// The centre of the lead mark, in from the row's left edge.
+const MARK_CENTRE: f32 = 17.5;
+/// The least room between the name and the result.
+const RESULT_GAP: f32 = 12.0;
 
 pub(super) fn flow_row(
     ui: &mut Ui,
@@ -26,38 +23,31 @@ pub(super) fn flow_row(
 ) -> egui::Response {
     let VerificationFlowPresentation {
         label,
-        detail,
-        problem,
+        result,
+        nothing,
+        sentence,
+        mark,
     } = flow;
     let t = Tokens::get(ui.ctx());
-    let text_width = (ui.available_width() - FLOW_TEXT_LEFT - 9.0).max(1.0);
-    let detail_galley = ui.painter().layout(
-        detail.to_owned(),
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_faint,
-        text_width,
-    );
-    let detail_lines = if detail.is_empty() {
-        0
+    let height = if t.metrics.is_touch() {
+        t.metrics.touch_target()
     } else {
-        detail_galley.rows.len().max(1)
+        t.metrics.row_h
     };
-    let row_height = flow_row_geometry(detail_lines);
     let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_height),
+        egui::vec2(ui.available_width(), height),
         egui::Sense::click(),
     );
     response.widget_info(|| {
-        let spoken = [label.as_str(), detail.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(". ");
+        let spoken = format!("{label}. {result}");
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
             true,
             selected,
-            problem.map_or_else(|| spoken.clone(), |problem| problem.announce(&spoken)),
+            match mark {
+                FlowMark::Problem(problem) => problem.announce(&spoken),
+                _ => spoken,
+            },
         )
     });
     if selected || response.hovered() {
@@ -83,46 +73,80 @@ pub(super) fn flow_row(
         rect.bottom(),
         egui::Stroke::new(1.0, t.color.border),
     );
-    // A row with nothing to say under its name keeps its siblings' height and
-    // centres the name in it, rather than leaving the space under it blank.
-    let label_galley = ui.painter().layout_no_wrap(
+    // The lead mark says what the view or run found; there is no tinted disc
+    // behind it.
+    let lead = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + MARK_CENTRE, rect.center().y),
+        egui::Vec2::splat(PROBLEM_MARK_SIDE),
+    );
+    match *mark {
+        FlowMark::Problem(problem) => paint_problem_mark(ui.painter(), lead, problem),
+        FlowMark::Passed => paint_outcome_mark(ui.painter(), lead, Outcome::Passed),
+        FlowMark::Nothing => paint_outcome_mark(ui.painter(), lead, Outcome::NotRun),
+        FlowMark::Busy => paint_busy_mark(ui.painter(), lead),
+    }
+    // The name never gives way; the result gives up its left end first.
+    let name = ui.painter().layout_no_wrap(
         label.to_owned(),
         theme::sans(tokens::FS_0, FontWeight::Medium),
         t.color.text,
     );
-    let label_top = if detail_lines == 0 {
-        ((row_height - label_galley.size().y) / 2.0).round()
-    } else {
-        FLOW_LABEL_TOP
-    };
-    // The leading slot holds the view's problem, in its own mark and colour,
-    // and nothing when it has none. There is no tinted disc behind it.
-    let lead = egui::pos2(rect.left() + 17.5, rect.top() + label_top + 6.5);
-    if let Some(problem) = problem {
-        paint_problem_mark(
-            ui.painter(),
-            egui::Rect::from_center_size(lead, egui::Vec2::splat(11.0)),
-            *problem,
-        );
-    }
     let text_left = rect.left() + FLOW_TEXT_LEFT;
-    let text_right = rect.right() - 9.0;
+    let text_right = rect.right() - crate::ui::panels::panel_inset(ui);
     let clip = egui::Rect::from_x_y_ranges(text_left..=text_right, rect.y_range());
     let painter = ui.painter().with_clip_rect(clip);
+    let name_right = text_left + name.size().x;
     painter.galley(
-        egui::pos2(text_left, rect.top() + label_top),
-        label_galley,
+        egui::pos2(text_left, rect.center().y - name.size().y * 0.5),
+        name,
         t.color.text,
     );
-    if detail_lines > 0 {
+    let ink = if *nothing {
+        t.color.text_faint
+    } else {
+        t.color.text_dim
+    };
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let room = text_right - (name_right + RESULT_GAP);
+    let shown = elide_front(ui, result, &font, room);
+    if !shown.is_empty() {
+        let galley = ui.painter().layout_no_wrap(shown, font, ink);
         painter.galley(
-            egui::pos2(text_left, rect.top() + FLOW_DETAIL_TOP),
-            detail_galley,
-            t.color.text_faint,
+            egui::pos2(
+                text_right - galley.size().x,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            ink,
         );
     }
     theme::paint_focus_ring(ui, &response, rect);
-    response
+    if sentence.is_empty() {
+        response
+    } else {
+        response.on_hover_text(sentence)
+    }
+}
+
+/// `text`, or as much of its end as fits `room` after an ellipsis.
+fn elide_front(ui: &Ui, text: &str, font: &egui::FontId, room: f32) -> String {
+    let width = |words: &str| {
+        ui.painter()
+            .layout_no_wrap(words.to_owned(), font.clone(), egui::Color32::WHITE)
+            .size()
+            .x
+    };
+    if room <= 0.0 {
+        return String::new();
+    }
+    if width(text) <= room {
+        return text.to_owned();
+    }
+    let starts = text.char_indices().map(|(at, _)| at).skip(1);
+    starts
+        .map(|at| format!("\u{2026}{}", text[at..].trim_start()))
+        .find(|tail| width(tail) <= room)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

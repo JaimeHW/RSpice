@@ -20,14 +20,10 @@ pub const SCHEMATIC_NAV_LABEL_SIZE: f32 = tokens::FS_1;
 pub const SCHEMATIC_NAV_META_SIZE: f32 = 10.0;
 pub const EMPTY_HINT_PADDING_X: i8 = 12;
 pub const EMPTY_HINT_PADDING_Y: i8 = 20;
-// The mock's 49 px is a minimum. Its three grid rows resolve to 63 px at the
-// reviewed 11 px type scale (title/detail row, 4 px gap, status row).
-pub const FLOW_ROW_HEIGHT: f32 = 63.0;
+/// A Verify navigator row's height on a desktop: one line, as tall as the
+/// Simulate navigator's rows.
+pub const FLOW_ROW_HEIGHT: f32 = 28.0;
 pub const FLOW_TEXT_LEFT: f32 = 35.0;
-pub const FLOW_LABEL_TOP: f32 = 7.0;
-pub const FLOW_DETAIL_TOP: f32 = 23.0;
-pub const FLOW_STATUS_TOP: f32 = 43.0;
-pub const FLOW_DETAIL_LINE_HEIGHT: f32 = 15.0;
 pub const NETLIST_OUTLINE_ROW_HEIGHT: f32 = 22.0;
 pub const NETLIST_OUTLINE_TOUCH_ROW_HEIGHT: f32 = 44.0;
 pub const NETLIST_OUTLINE_ICON_SIZE: f32 = 14.0;

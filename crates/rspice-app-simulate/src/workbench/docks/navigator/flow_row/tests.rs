@@ -1,14 +1,19 @@
 //! What the navigator is allowed to claim about a run.
 //!
-//! Each view's second line is counted from what that view draws; the runs
-//! list puts the newest first and marks the reference.
+//! Each view's result is counted from what that view draws, and its mark
+//! says what the view found; the runs list puts the newest first, marks each
+//! run's verdict and the reference.
 
-use super::super::verify::{VerifyNavigator, verification_flow_presentation, verify};
-use super::flow_row_geometry;
+use super::super::verify::{
+    FlowMark, VerificationFlowPresentation, VerifyNavigator, checks_flow, run_flow, run_time,
+    short_stamp, verification_flow_presentation, verify,
+};
+use super::FLOW_ROW_HEIGHT;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
 use crate::state::VerificationPage;
 use crate::state::pdk_config::PdkConfig;
 use crate::state::{AnalysisResult, AnalysisType, SimulationRun, SimulationState};
+use crate::ui::widgets::Problem;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::SimulateFeature;
@@ -77,8 +82,29 @@ fn the_checks_flow_counts_the_checks_the_run_holds() {
 
     let flow =
         verification_flow_presentation(&model, &SimulateState::default(), VerificationPage::Checks);
-    assert_eq!(flow.detail, "1 warning \u{b7} 1 check");
-    assert_eq!(flow.problem, Some(crate::ui::widgets::Problem::Warning));
+    assert_eq!(flow.result, "1 warning");
+    assert_eq!(flow.sentence, "1 warning \u{b7} 1 check");
+    assert_eq!(flow.mark, FlowMark::Problem(Problem::Warning));
+    assert!(!flow.nothing);
+}
+
+/// Before any run every view says so, faint, behind a dash.
+#[test]
+fn every_view_says_there_is_no_run_yet_before_one() {
+    let model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
+    for page in VerificationPage::NAVIGATION {
+        let flow = verification_flow_presentation(&model, &SimulateState::default(), page);
+        assert_eq!(
+            flow,
+            VerificationFlowPresentation {
+                label: page.label().to_owned(),
+                result: "No run yet".to_owned(),
+                nothing: true,
+                sentence: String::new(),
+                mark: FlowMark::Nothing,
+            }
+        );
+    }
 }
 
 /// The Checks line counts a failed check and one that could not be evaluated
@@ -86,7 +112,6 @@ fn the_checks_flow_counts_the_checks_the_run_holds() {
 /// nothing to count, and says nothing for a run that evaluated no check.
 #[test]
 fn the_checks_line_counts_violations_and_warnings_apart() {
-    use crate::ui::widgets::Problem;
     use crate::workbench::docks::navigator::verify::checks_line;
     use rspice_results::verification::{CheckStatus, Checks};
 
@@ -141,6 +166,103 @@ fn the_checks_line_counts_violations_and_warnings_apart() {
         ("3 checks".to_owned(), None)
     );
     assert_eq!(checks_line(&Checks::default()), (String::new(), None));
+
+    // The row says the worst part short and leads with what it found: a
+    // failure, a warning, a pass, or nothing to judge.
+    let flow = |statuses: &[CheckStatus]| {
+        let flow = checks_flow("Checks", &checks(statuses));
+        (flow.result, flow.mark, flow.nothing)
+    };
+    assert_eq!(
+        flow(&[Fail, Error, Warning, Pass]),
+        (
+            "2 violations".to_owned(),
+            FlowMark::Problem(Problem::Failure),
+            false
+        )
+    );
+    assert_eq!(
+        flow(&[Warning, Pass]),
+        (
+            "1 warning".to_owned(),
+            FlowMark::Problem(Problem::Warning),
+            false
+        )
+    );
+    assert_eq!(
+        flow(&[Pass, Info, Pass]),
+        ("3 checks".to_owned(), FlowMark::Passed, false)
+    );
+    assert_eq!(
+        flow(&[]),
+        ("None in this run".to_owned(), FlowMark::Nothing, true)
+    );
+    assert_eq!(
+        checks_flow("Checks", &checks(&[Fail, Pass])).sentence,
+        "1 violation \u{b7} 2 checks"
+    );
+}
+
+/// A run's start, short: the day and month, the year only when it is not
+/// this one, and the time to the minute.
+#[test]
+fn a_run_says_when_it_started_short() {
+    assert_eq!(
+        short_stamp((2026, 12, 1), (14, 37), Some(2026)),
+        "1 Dec, 2:37 PM"
+    );
+    assert_eq!(
+        short_stamp((2025, 3, 9), (0, 5), Some(2026)),
+        "9 Mar 2025, 12:05 AM"
+    );
+    assert_eq!(
+        short_stamp((2026, 7, 21), (12, 0), None),
+        "21 Jul 2026, 12:00 PM"
+    );
+}
+
+/// A run's row leads with its verdict: a failure's mark when it failed, the
+/// running indicator while it runs, a dash once it stopped before it was
+/// judged, and a tick when it completed with nothing failing. Its result is
+/// when it started, after "Failed" or "Stopped" for a run that did not
+/// finish and "Reference" for the plan's reference; hovering it says its full
+/// label and how it ended.
+#[test]
+fn a_run_row_leads_with_its_verdict_and_says_when_it_started() {
+    use crate::state::SimulationRunLifecycle::{Aborted, Completed, Failed, Interrupted};
+    let ended = |lifecycle: crate::state::SimulationRunLifecycle| {
+        let mut run = SimulationRun::new(3);
+        run.restore_lifecycle(lifecycle, 1.0)
+            .expect("a finite elapsed time");
+        run
+    };
+    let completed = ended(Completed);
+    let time = run_time(&completed).expect("the clock places a run started now");
+    let flow = run_flow(&completed, false, None);
+    assert_eq!(flow.label, "Run 3");
+    assert_eq!(flow.result, time);
+    assert_eq!(flow.mark, FlowMark::Passed);
+    assert_eq!(
+        flow.sentence,
+        format!("{} \u{b7} completed", completed.label)
+    );
+    let reference = run_flow(&completed, true, None);
+    assert_eq!(reference.result, format!("Reference \u{b7} {time}"));
+    assert_eq!(
+        reference.sentence,
+        format!("{} \u{b7} completed \u{b7} reference", completed.label)
+    );
+
+    let failed = run_flow(&ended(Failed), false, None);
+    assert_eq!(failed.result, format!("Failed \u{b7} {time}"));
+    assert_eq!(failed.mark, FlowMark::Problem(Problem::Failure));
+    for stopped in [Aborted, Interrupted] {
+        let flow = run_flow(&ended(stopped), false, None);
+        assert_eq!(flow.result, format!("Stopped \u{b7} {time}"));
+        assert_eq!(flow.mark, FlowMark::Nothing);
+    }
+    let running = SimulationRun::new(4);
+    assert_eq!(run_flow(&running, false, None).mark, FlowMark::Busy);
 }
 
 /// The longest Monte Carlo sample trail the active dataset's yield evidence
@@ -239,7 +361,13 @@ fn run_rows(output: egui::FullOutput) -> Vec<(String, egui::Rect)> {
         .filter_map(|(_, node)| {
             let label = node.label()?.to_string();
             let bounds = node.bounds()?;
-            label.starts_with("Run ").then(|| {
+            // A run's row, behind its problem's announcement when it has one;
+            // not the Reference view's row, which names a run after its own.
+            let named = ["Error: ", "Warning: "]
+                .iter()
+                .find_map(|said| label.strip_prefix(said))
+                .unwrap_or(&label);
+            named.starts_with("Run ").then(|| {
                 (
                     label,
                     egui::Rect::from_min_max(
@@ -254,10 +382,10 @@ fn run_rows(output: egui::FullOutput) -> Vec<(String, egui::Rect)> {
     rows
 }
 
-/// The runs list holds the plan's runs newest first, each row two lines that
-/// state how its run ended whether or not Verify judges it, the reference
-/// marked on that line, and picking one asks for it to be the run Verify
-/// judges.
+/// The runs list holds the plan's runs newest first, each row one line that
+/// states when its run started whether or not Verify judges it, the
+/// reference marked on that line, and picking one asks for it to be the run
+/// Verify judges.
 #[test]
 fn the_runs_list_is_newest_first_marks_the_reference_and_picks_a_run() {
     let mut harness = SimulateTestHost::harness();
@@ -291,21 +419,24 @@ fn the_runs_list_is_newest_first_marks_the_reference_and_picks_a_run() {
     assert_eq!(ask, Default::default());
     let rows = run_rows(output);
     assert_eq!(rows.len(), 2, "{rows:?}");
-    let label = |run: &SimulationRun| run.label.clone();
-    let [newer, older] = [1, 0].map(|index| label(&harness.model.simulation.retained.runs[index]));
+    let said = |index: usize, reference: bool| {
+        let simulation = &harness.model.simulation;
+        let judged = (simulation.view.active_run_idx == Some(index))
+            .then(|| simulation.verification_sheet())
+            .flatten();
+        let flow = run_flow(&simulation.retained.runs[index], reference, judged);
+        let words = format!("{}. {}", flow.label, flow.result);
+        match flow.mark {
+            FlowMark::Problem(problem) => problem.announce(&words),
+            _ => words,
+        }
+    };
     // Both runs ended alike, so the selected one reads as the other does,
     // and the reference mark joins the same line.
-    assert_eq!(rows[0].0, format!("{newer}. completed"), "{rows:?}");
-    assert_eq!(
-        rows[1].0,
-        format!("{older}. completed \u{b7} reference"),
-        "{rows:?}"
-    );
-    assert_eq!(
-        rows[0].1.height(),
-        flow_row_geometry(1),
-        "a run row is its name and one line"
-    );
+    assert_eq!(rows[0].0, said(1, false), "{rows:?}");
+    assert_eq!(rows[1].0, said(0, true), "{rows:?}");
+    assert!(rows[1].0.contains("Run 1. Reference \u{b7} "), "{rows:?}");
+    assert_eq!(rows[0].1.height(), FLOW_ROW_HEIGHT, "a run row is one line");
     assert_eq!(rows[1].1.height(), rows[0].1.height(), "{rows:?}");
 
     // Selecting the other run changes neither row's words.
