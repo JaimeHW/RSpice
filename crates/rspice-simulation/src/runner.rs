@@ -347,8 +347,10 @@ impl SimulationRunner {
     }
 
     /// Solve the tasks of this runner's run, and of every runner that shares
-    /// its run, in `pool` rather than in the pool every runner of the process
-    /// shares: how a test gives a run fewer threads than the machine has.
+    /// its run, in `pool`, however many of them solve at once, rather than in
+    /// the pool every runner of the process shares or on threads of their
+    /// own: how a test gives a run fewer threads than the machine has, or
+    /// holds its tasks mid-run ([`TestTaskPool::hold`]).
     #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
     pub fn solve_in(&mut self, pool: &TestTaskPool) {
         self.test_pool = Some(pool.clone());
@@ -672,8 +674,8 @@ impl SimulationRunner {
                 hdl_run_files: Some(self.hdl_run_files.clone()),
                 ..RunStreams::default()
             };
-            let shared_pool = self.shared_pool.then(|| self.task_pool()).transpose()?;
-            let handle = std::thread::spawn(move || match shared_pool {
+            let pool = self.task_pool()?;
+            let handle = std::thread::spawn(move || match pool {
                 Some(pool) => pool.install(|| {
                     run_simulation_thread(request, input, progress, abort_flag, streams)
                 }),
@@ -709,14 +711,16 @@ impl SimulationRunner {
         Ok(())
     }
 
-    /// The pool this runner's tasks solve in when they share one.
+    /// The pool this runner's task solves in: the one a test gave its run,
+    /// however many of its tasks solve at once, else the pool every task of a
+    /// run shares when they share one; `None` solves it on its own thread.
     #[cfg(not(target_arch = "wasm32"))]
-    fn task_pool(&self) -> Result<Arc<rayon::ThreadPool>, SimulationError> {
+    fn task_pool(&self) -> Result<Option<Arc<rayon::ThreadPool>>, SimulationError> {
         #[cfg(any(test, feature = "test-support"))]
         if let Some(pool) = &self.test_pool {
-            return Ok(Arc::clone(&pool.0));
+            return Ok(Some(Arc::clone(&pool.0)));
         }
-        shared_task_pool()
+        self.shared_pool.then(shared_task_pool).transpose()
     }
 }
 
@@ -773,6 +777,39 @@ impl TestTaskPool {
                 .build()
                 .unwrap_or_else(|error| panic!("the test's task threads could not start: {error}")),
         ))
+    }
+
+    /// Hold every thread of the pool until the hold is let go. A task given
+    /// the pool waits to solve until then, its runner running, so a test can
+    /// act on a run whose tasks are mid-run however fast the machine is.
+    /// Taking it waits until every thread of the pool is free to hold.
+    #[must_use = "the pool is held only until the hold is let go"]
+    pub fn hold(&self) -> TaskPoolHold {
+        let threads = self.0.current_num_threads();
+        let taken = Arc::new(std::sync::Barrier::new(threads + 1));
+        let released = Arc::new(std::sync::Barrier::new(threads + 1));
+        for _ in 0..threads {
+            let taken = Arc::clone(&taken);
+            let released = Arc::clone(&released);
+            self.0.spawn(move || {
+                taken.wait();
+                released.wait();
+            });
+        }
+        // Each thread holds before any task can be given the pool.
+        taken.wait();
+        TaskPoolHold(released)
+    }
+}
+
+/// Every thread of a [`TestTaskPool`] held, until this is let go.
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+pub struct TaskPoolHold(Arc<std::sync::Barrier>);
+
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
+impl Drop for TaskPoolHold {
+    fn drop(&mut self) {
+        self.0.wait();
     }
 }
 
