@@ -1,5 +1,6 @@
 //! Placing a net label, drawn through a whole application.
 
+use super::wiring_acceptance::Bench;
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use egui::Context;
@@ -14,8 +15,10 @@ use rspice_app_state::state::CrossSheetPortDirection;
 use rspice_app_state::state::NetLabel;
 use rspice_app_state::state::NetLabelKind;
 use rspice_app_state::state::Point;
+use rspice_app_state::state::Rotation;
 use rspice_app_state::state::Tool;
 use rspice_design::schematic::net_label::NetLabelSide;
+use rspice_schematic_editor::view::pointer_target::PointerTarget;
 
 /// Draw the entry as its dialog step does.
 fn render(app: &mut RSpiceApp, ctx: &Context) {
@@ -561,4 +564,40 @@ fn a_label_put_down_on_a_pin_end_reads_away_from_the_part() {
     assert!(app.state.model.schematic.undo());
     assert!(app.state.model.schematic.undo());
     assert_eq!(label_names(&app), ["N0"], "each placement is one step");
+}
+
+/// A label dragged by itself onto a pin end turns to read away from the
+/// part, in the drag's one step; dragged off it again onto open sheet, it
+/// keeps the side it has.
+#[test]
+fn a_label_dragged_onto_a_pin_end_turns_away_from_the_part() {
+    let mut bench = Bench::new(&[(
+        "r1",
+        ComponentType::Resistor,
+        Point::new(200, 100),
+        Rotation::R0,
+    )]);
+    let resistor = bench.state().model.schematic.document().components[0].id;
+    let [left, _] = ends_of(&bench.app, resistor);
+    let from = Point::new(100, 500);
+    let id = bench.place_label(from, "in");
+    bench.forget_history();
+    assert_eq!(side_of(&bench.app, "in"), NetLabelSide::Right);
+
+    bench.select(|selection| selection.select_only_net_label(id));
+    bench.drag(
+        PointerTarget::NetLabel(id),
+        from,
+        &[Point::new(left.x - from.x, left.y - from.y)],
+    );
+    let label = &bench.state().model.schematic.document().net_labels[0];
+    assert_eq!((label.pos, label.side), (left, NetLabelSide::Left));
+
+    bench.drag(PointerTarget::NetLabel(id), left, &[Point::new(0, 200)]);
+    assert_eq!(side_of(&bench.app, "in"), NetLabelSide::Left);
+
+    bench.undo();
+    bench.undo();
+    let label = &bench.state().model.schematic.document().net_labels[0];
+    assert_eq!((label.pos, label.side), (from, NetLabelSide::Right));
 }

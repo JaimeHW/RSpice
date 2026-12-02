@@ -362,6 +362,7 @@ pub fn apply(
                     );
                     schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope)
                 });
+                turn_dragged_labels(state, symbols);
             }
             // One undo entry for the whole gesture (no-ops deduplicate).
             if state.model.schematic.end_operation() {
@@ -454,6 +455,32 @@ fn land_wire_segment(
             state.prompt(format!("Wire not moved: {reason}"));
         }
     }
+}
+
+/// Stand the name of each label a drag carried away from the pin or wire end
+/// it was dropped on, inside the drag's operation. Only labels dragged
+/// without the parts and wires they name are turned: carried along with
+/// what they stand on, a label keeps the side it was given.
+fn turn_dragged_labels(state: &mut CanvasParts<'_>, symbols: &SchematicSymbolContext) {
+    if state.design.interaction.drag.drag_type != DragType::MoveSelection {
+        return;
+    }
+    let selection = &state.model.schematic.session.editor.selection;
+    let carries_geometry = !selection.components.is_empty()
+        || !selection.wires.is_empty()
+        || !selection.wire_segments.is_empty()
+        || !selection.wire_vertices.is_empty()
+        || !selection.junctions.is_empty()
+        || !selection.buses.is_empty()
+        || !selection.bus_taps.is_empty();
+    if carries_geometry || selection.net_labels.is_empty() {
+        return;
+    }
+    let labels: Vec<u64> = selection.net_labels.iter().copied().collect();
+    state
+        .model
+        .schematic
+        .turn_net_labels_to_attachment(&labels, |part| symbols.resolved_symbol(part));
 }
 
 /// Move one part's name or value by `delta` inside the drag's operation: the
