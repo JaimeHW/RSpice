@@ -30,8 +30,9 @@ enum OverflowReviewAction {
     Hardcopy,
 }
 
-/// Open the live, itemized outside-sheet review from the inspector: `open`
-/// says whether it is open, over the drawing `model` has open.
+/// Open the live, itemized outside-sheet review from the sheet's finding on
+/// the Problems page: `open` says whether it is open, over the drawing
+/// `model` has open.
 pub fn open_drawing_sheet_overflow_review(open: &mut bool, model: &Model) -> bool {
     if *open
         || !matches!(

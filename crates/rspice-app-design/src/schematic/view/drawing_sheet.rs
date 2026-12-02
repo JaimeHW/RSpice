@@ -189,7 +189,7 @@ mod tests {
     }
 
     /// The advisories are found once while the drawing and sheet stand still,
-    /// the inspector reads the same answer, and each input changed on its own
+    /// the Problems page reads the same answer, and each input changed on its own
     /// finds them afresh.
     #[test]
     fn the_overflow_summary_is_held_until_the_drawing_or_sheet_changes() {

@@ -46,7 +46,6 @@ use crate::workbench::design_system::{
 };
 use crate::workbench::framework::requests::FollowSchematicGrid;
 use crate::workbench::state::WorkbenchSession;
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_schematic_editor::view::drawing_sheet::{ActiveDrawingSheet, decode_owner_logo};
 use rspice_ui_kit::panels::{
     PropertyRowAction, WorkbenchIcon, property_row_input_action_with_default,
@@ -55,16 +54,12 @@ use rspice_ui_kit::panels::{
 };
 
 /// The sheet's inspector section over the parts it reads and writes: the
-/// model it inspects and edits, the session it reports to, and two of the
-/// sheets slot's own: the one-shot request to bring the Sheet section into
-/// view, and whether the overflow review is open. `review_markers` are the
-/// ones the drawing shows, which the overflow advisories are found through.
+/// model it inspects and edits, the session it reports to, and the sheets
+/// slot's one-shot request to bring the Sheet section into view.
 pub struct SheetInspector<'a> {
     pub model: &'a mut Model,
     pub workbench: &'a mut WorkbenchSession,
     pub reveal_sheet_section: &'a mut bool,
-    pub overflow_review_open: &'a mut bool,
-    pub review_markers: SchematicReviewMarkerVisibility,
 }
 
 /// An edit the panel asks for this frame, or why what was typed is refused.

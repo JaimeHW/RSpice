@@ -60,15 +60,12 @@ impl Feature for SheetsFeature {
                         focus_title_field(ui.ctx(), field);
                     }
                 }
-                let review_markers = cx.peers.design().review_markers();
                 sheet_panel(
                     ui,
                     SheetInspector {
                         model: cx.model,
                         workbench: cx.wb,
                         reveal_sheet_section: &mut cx.state.reveal_sheet_section,
-                        overflow_review_open: &mut cx.state.drawing_sheet_overflow_open,
-                        review_markers,
                     },
                 );
             },

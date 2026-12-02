@@ -862,7 +862,7 @@ impl DrawingSheetOverflowSummary {
 }
 
 /// Resolve the non-blocking authored-content advisories used by both the
-/// canvas and inspector. Keeping one report authority prevents their counts
+/// canvas and the Problems page. Keeping one report authority prevents their counts
 /// and navigation targets from drifting.
 pub fn drawing_sheet_overflow_summary(
     view: &DesignView<'_>,

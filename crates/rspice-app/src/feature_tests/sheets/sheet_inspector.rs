@@ -18,15 +18,12 @@ use rspice_app_state::state::{
 /// The sheet's section over `state`'s parts, as the sheets feature hands
 /// them to it.
 fn sheet_panel(ui: &mut egui::Ui, state: &mut AppState) {
-    let review_markers = state.design.schematic_visibility.review_markers;
     rspice_app_sheets::workbench::docks::inspector::design::sheet::sheet_panel(
         ui,
         SheetInspector {
             model: &mut state.model,
             workbench: &mut state.workbench,
             reveal_sheet_section: &mut state.sheets.reveal_sheet_section,
-            overflow_review_open: &mut state.sheets.drawing_sheet_overflow_open,
-            review_markers,
         },
     );
 }
@@ -1220,11 +1217,13 @@ fn the_change_reference_is_typed_with_the_documents_values() {
     assert!(panel.app.state.undo_project_design().unwrap().is_some());
 }
 
-/// What a size leaves outside the drawing area is counted under the size,
-/// with the way to the first object and to the review of them all.
+/// What a size leaves outside the drawing area is one finding on the
+/// Problems page, with the way to the first object and to the review of them
+/// all, and nothing under the size: Size reads as a plain row.
 #[test]
-fn content_outside_the_drawing_area_is_counted_under_the_size() {
+fn content_outside_the_drawing_area_is_a_problem_not_a_line_under_the_size() {
     let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
     // 12 mm from the left edge: on the paper, outside ISO 5457's 20 mm
     // filing border.
     app.state
@@ -1239,15 +1238,38 @@ fn content_outside_the_drawing_area_is_counted_under_the_size() {
                 rspice_app_state::state::Point::new(-88, 100),
             ],
         ));
+    let facts = app.state.slot_facts();
+    app.state.model.refresh_sheet_overflow(facts);
+
+    {
+        let listed = rspice_app_state::workbench::app_state::diagnostic_store::listing::listing(
+            &app.state,
+        );
+        assert_eq!(listed.len(), 1, "the sheet's overflow is listed once");
+        let row = listed.row(0).expect("the one finding");
+        assert_eq!(
+            row.message,
+            "1 object lies outside the drawing area of ISO A4."
+        );
+        assert_eq!(row.details, "1 lies outside the border.");
+        assert_eq!(
+            row.verbs
+                .iter()
+                .map(|verb| verb.label.as_str())
+                .collect::<Vec<_>>(),
+            ["Show first", "Review all\u{2026}"]
+        );
+    }
+
     let painted = painted_panel(|ui| sheet_panel(ui, &mut app.state));
     assert!(
-        painted.contains(
-            "Size\nISO A4\n\
-             1 object outside the drawing area: 1 outside the border\n"
-        ),
+        painted.contains("Size\nISO A4\nOrientation\n"),
+        "nothing stands between Size and Orientation: {painted}"
+    );
+    assert!(
+        !painted.contains("outside the drawing area") && !painted.contains("Review all"),
         "{painted}"
     );
-    assert!(painted.contains("Review all…\nOrientation\n"), "{painted}");
 }
 
 /// Lettering never shrinks to fit, so a value longer than its cell prints cut

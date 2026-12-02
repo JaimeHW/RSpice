@@ -1,17 +1,16 @@
 //! The Sheet section: the paper, where the sheet's format comes from, the
-//! frame its standard draws, and the unit its sizes are stated in, with what
-//! does not fit on the sheet they make said under the size.
+//! frame its standard draws, and the unit its sizes are stated in. What does
+//! not fit on the sheet they make is the Problems page's, as one finding for
+//! the sheet.
 
 use egui::Ui;
 
-use super::super::super::shared::{action_stack, count_label};
+use super::super::super::shared::action_stack;
 use super::{
     Empty, PanelEdit, SheetIdentity, SheetInspector, SheetText, choice_row, choice_row_showing,
     text_row,
 };
-use rspice_schematic_editor::view::drawing_sheet::{
-    ActiveDrawingSheet, DrawingSheetOverflowSummary,
-};
+use rspice_schematic_editor::view::drawing_sheet::ActiveDrawingSheet;
 
 use crate::state::{
     AuthoredDrawingSheetSize, DrawingSheetBorderTemplate, DrawingSheetDisplayUnit,
@@ -19,13 +18,11 @@ use crate::state::{
     DrawingSheetPresetScope, DrawingSheetStandard, SchematicPageOrientation, SchematicSheetFormat,
     drawing_sheet_automatic_zone_counts,
 };
-use crate::ui::icons::Icon;
 use crate::ui::widgets::Button;
 use crate::workbench::app::drawing_sheet_edit::{
     DrawingSheetEdit, current_size_choice_label, mixed_size_advisory, sheet_unit_suffix,
     standard_orientation_advisory, standard_size_choice_label,
 };
-use crate::workbench::app::open_drawing_sheet_overflow_review;
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{Problem, problem_line};
 use rspice_ui_kit::panels::section_header;
@@ -41,7 +38,7 @@ enum SizeChoice {
 }
 
 /// Paper size and orientation, where the format comes from, the frame and
-/// the unit, and what does not fit on the sheet they make.
+/// the unit.
 pub(super) fn sheet_section(
     ui: &mut Ui,
     panel: &mut SheetInspector<'_>,
@@ -61,7 +58,6 @@ pub(super) fn sheet_section(
     }
     let format = &sheet.format;
     size_rows(ui, panel.model, format, identity, editable, edit);
-    overflow_rows(ui, panel, sheet);
     if let Some(advisory) = mixed_size_advisory(panel.model, format) {
         problem_line(ui, Problem::Warning, advisory);
     }
@@ -310,39 +306,6 @@ fn saved_sizes(ui: &Ui, model: &Model) -> Vec<DrawingSheetPreset> {
     saved
 }
 
-/// How much stands outside the drawing area of the sheet as it is, said
-/// under the size that decides it, with the way to the first object and to
-/// the review of them all.
-fn overflow_rows(ui: &mut Ui, panel: &mut SheetInspector<'_>, sheet: &ActiveDrawingSheet) {
-    // The canvas's own cached context: the inspector resolves nothing.
-    let symbol_context = panel.model.frame_symbol_context();
-    let overflow = panel
-        .model
-        .overflow_summary(panel.review_markers, &symbol_context, sheet);
-    if overflow.is_clear() {
-        return;
-    }
-    problem_line(
-        ui,
-        Problem::Warning,
-        &drawing_sheet_overflow_text(&overflow),
-    );
-    action_stack(ui, |ui| {
-        if Button::new("Show first")
-            .icon(Icon::ZoomFit)
-            .show(ui)
-            .clicked()
-        {
-            panel
-                .model
-                .show_first_drawing_sheet_overflow(panel.review_markers);
-        }
-        if Button::new("Review all\u{2026}").show(ui).clicked() {
-            open_drawing_sheet_overflow_review(panel.overflow_review_open, panel.model);
-        }
-    });
-}
-
 /// The frame of the sheet's standard, and on it the standard's zones, its
 /// centring marks or microfilm arrows, and ASME Y14.1's binding margin.
 fn frame_rows(
@@ -424,32 +387,5 @@ fn frame_rows(
         ) {
             *edit = Some(Ok(DrawingSheetEdit::BindingMargin(on)));
         }
-    }
-}
-
-/// How many objects stand outside the drawing area, and where.
-fn drawing_sheet_overflow_text(summary: &DrawingSheetOverflowSummary) -> String {
-    let mut details = Vec::with_capacity(2);
-    if summary.outside_border > 0 {
-        let mut outside = format!("{} outside the border", summary.outside_border);
-        if summary.off_paper > 0 {
-            outside.push_str(&format!(" · {} beyond the paper edge", summary.off_paper));
-        }
-        details.push(outside);
-    }
-    if summary.title_block_collisions > 0 {
-        details.push(format!(
-            "{} overlapping the title block",
-            summary.title_block_collisions
-        ));
-    }
-    let headline = format!(
-        "{} outside the drawing area",
-        count_label(summary.finding_count(), "object")
-    );
-    if details.is_empty() {
-        headline
-    } else {
-        format!("{headline}: {}", details.join(" · "))
     }
 }
