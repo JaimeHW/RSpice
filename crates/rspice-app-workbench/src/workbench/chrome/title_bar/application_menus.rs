@@ -167,7 +167,7 @@ pub fn context_menu_below(
 /// builds, and the row the reader chose from it.
 fn show_context_menu(
     response: &Response,
-    popup: Popup<'_>,
+    popup: crate::ui::widgets::MenuPopup<'_>,
     label: &str,
     rows: impl FnOnce(&Context) -> Vec<MenuRow>,
 ) -> Option<MenuChoice> {

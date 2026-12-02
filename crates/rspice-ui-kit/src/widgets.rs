@@ -112,8 +112,8 @@ pub use form::{
 pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse};
 pub use measurement_table::measurement_table;
 pub use menu::{
-    context_menu_popup, menu_popup, menu_popup_at, menu_scroll_area, menu_separator, menu_style,
-    raise_context_menu,
+    MenuPopup, context_menu_popup, menu_popup, menu_popup_at, menu_scroll_area, menu_separator,
+    menu_style, raise_context_menu,
 };
 pub use menu_button::menu_button;
 pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};

@@ -286,7 +286,7 @@ pub fn grouped_count(value: usize) -> String {
 /// position it does not have draws nothing at all — so anchor that one to
 /// the row instead, on every frame it stays open rather than only on the
 /// frame that opened it.
-pub fn row_context_menu(response: &egui::Response) -> (egui::Popup<'_>, bool) {
+pub fn row_context_menu(response: &egui::Response) -> (crate::ui::widgets::MenuPopup<'_>, bool) {
     let keyboard_open = response.has_focus()
         && (response
             .ctx

@@ -1222,6 +1222,20 @@ impl Keys {
     }
 }
 
+/// Whether a popup was open in the last pass, a menu or a drop-down list,
+/// other than the one `ui` is drawn in: one opened over the table, from it
+/// or from anything else.
+fn popup_open_over(ui: &Ui) -> bool {
+    let own = ui.layer_id().id;
+    ui.ctx().viewport(|viewport| {
+        viewport
+            .prev_pass
+            .layers
+            .values()
+            .any(|layer| layer.open_popups.iter().any(|popup| *popup != own))
+    })
+}
+
 /// The rows of a table with every row's cells read: a sort and a filter look
 /// at all of them. Rows are read on first use otherwise, so a table that only
 /// shows its rows reads only the rows in view.
@@ -1822,7 +1836,13 @@ impl<'a> DataTable<'a> {
                     },
                 );
             });
-            let mut keys = Keys::read(ui, self.multi);
+            // A menu or a list open over the table owns the keyboard: the
+            // table reads none of its keys until it closes.
+            let mut keys = if popup_open_over(ui) {
+                Keys::default()
+            } else {
+                Keys::read(ui, self.multi)
+            };
             // Space flips the selected row's check box, unless the reader is
             // part-way through typing a name, where it is one more letter.
             let typing = !memory.typed.trim().is_empty()

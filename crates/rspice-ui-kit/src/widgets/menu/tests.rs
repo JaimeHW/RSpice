@@ -1,6 +1,8 @@
-//! A menu's height against its rows.
+//! A menu's height against its rows, and its keyboard.
 
-use egui::{Context, Id, LayerId, Pos2, RawInput, Rect, pos2, vec2};
+use egui::{
+    CentralPanel, Context, Event, Id, Key, LayerId, Modifiers, Pos2, RawInput, Rect, Ui, pos2, vec2,
+};
 
 use super::*;
 
@@ -11,6 +13,16 @@ fn context() -> Context {
     let ctx = Context::default();
     crate::Theme::default().apply(&ctx);
     ctx
+}
+
+fn key(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
 }
 
 /// One frame of an open menu of `rows` rows, each the kit's menu row
@@ -85,5 +97,78 @@ fn a_menu_is_as_tall_as_its_rows_and_scrolls_only_past_the_room_it_has() {
         (menu_height(&ctx) - (300.0 + frame)).abs() < 1.0,
         "fifty rows in 300 pt of room stand in {}",
         menu_height(&ctx)
+    );
+}
+
+/// A frame of a field that holds the keyboard and, while `open`, a menu of
+/// three buttons over it; returns the button pressed and the field.
+fn keyed_frame(ctx: &Context, events: Vec<Event>, open: &mut bool) -> (Option<usize>, Response) {
+    let mut pressed = None;
+    let mut field = None;
+    let input = RawInput {
+        screen_rect: Some(SCREEN),
+        events,
+        ..Default::default()
+    };
+    let _ = ctx.run_ui(input, |ui| {
+        CentralPanel::default().show(ui, |ui| {
+            let response = ui.add(egui::Button::new("Field"));
+            if *open {
+                menu_popup_at(
+                    Id::new(POPUP),
+                    ui.ctx().clone(),
+                    response.rect.right_bottom(),
+                    ui.layer_id(),
+                )
+                .open_bool(open)
+                .show(|ui: &mut Ui| {
+                    for (index, label) in ["Plot", "Copy", "Delete"].into_iter().enumerate() {
+                        if ui.button(label).clicked() {
+                            pressed = Some(index);
+                        }
+                    }
+                });
+            }
+            field = Some(response);
+        });
+    });
+    (pressed, field.expect("the field is drawn"))
+}
+
+#[test]
+fn the_arrows_walk_an_open_menu_and_its_close_gives_the_keyboard_back() {
+    let ctx = context();
+    let mut open = false;
+    let (_, field) = keyed_frame(&ctx, Vec::new(), &mut open);
+    ctx.memory_mut(|memory| memory.request_focus(field.id));
+    let _ = keyed_frame(&ctx, Vec::new(), &mut open);
+
+    open = true;
+    let _ = keyed_frame(&ctx, Vec::new(), &mut open);
+    let _ = keyed_frame(&ctx, vec![key(Key::ArrowDown)], &mut open);
+    let _ = keyed_frame(&ctx, vec![key(Key::ArrowDown)], &mut open);
+    let focused = ctx.memory(|memory| memory.focused());
+    assert_ne!(focused, Some(field.id), "the menu took the keyboard");
+    let (pressed, _) = keyed_frame(&ctx, vec![key(Key::Enter)], &mut open);
+    assert_eq!(pressed, Some(1), "Enter presses the second row, Copy");
+
+    let _ = keyed_frame(&ctx, vec![key(Key::End)], &mut open);
+    let _ = keyed_frame(&ctx, vec![key(Key::ArrowDown)], &mut open);
+    let (pressed, _) = keyed_frame(&ctx, vec![key(Key::Space)], &mut open);
+    assert_eq!(
+        pressed,
+        Some(0),
+        "Down from the last row wraps to the first"
+    );
+
+    let _ = keyed_frame(&ctx, vec![key(Key::Escape)], &mut open);
+    assert!(!open, "Escape closes the menu");
+    for _ in 0..3 {
+        let _ = keyed_frame(&ctx, Vec::new(), &mut open);
+    }
+    assert_eq!(
+        ctx.memory(|memory| memory.focused()),
+        Some(field.id),
+        "the field the menu took the keyboard from has it back"
     );
 }

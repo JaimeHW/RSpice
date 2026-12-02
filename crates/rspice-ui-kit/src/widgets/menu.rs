@@ -6,10 +6,18 @@
 //! [`MENU_SEPARATOR_HEIGHT`], whichever kind of row the menu holds: an egui
 //! button, a [`super::MenuRow`], a [`super::menu_button`] submenu row, or a
 //! row the caller paints at [`crate::tokens::Metrics::menu_row_height`].
+//!
+//! An open menu owns the keyboard (see [`keyboard`]): the arrows walk its
+//! rows, Space and Enter press the row they reach, and Escape closes it.
+
+mod keyboard;
+
+pub(crate) use keyboard::walk_rows;
 
 use egui::{
-    Align, Context, Id, LayerId, Layout, Popup, PopupAnchor, PopupKind, Pos2, Response, ScrollArea,
-    Sense, Stroke, Style, Ui, WidgetInfo, WidgetType, vec2,
+    Align, Context, Frame, Id, InnerResponse, LayerId, Layout, Popup, PopupAnchor,
+    PopupCloseBehavior, PopupKind, Pos2, RectAlign, Response, ScrollArea, Sense, SetOpenCommand,
+    Stroke, Style, Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use crate::tokens::{MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, TOUCH_TARGET, Tokens};
@@ -29,9 +37,93 @@ pub fn menu_style(style: &mut Style) {
     style.spacing.item_spacing.y = 0.0;
 }
 
+/// A menu about to open: an egui [`Popup`] whose rows the keyboard walks
+/// while it is open. The builder methods are the popup's own.
+#[must_use = "a menu shows only when `show` is called"]
+pub struct MenuPopup<'a> {
+    popup: Popup<'a>,
+}
+
+impl<'a> MenuPopup<'a> {
+    const fn new(popup: Popup<'a>) -> Self {
+        Self { popup }
+    }
+
+    fn map(self, change: impl FnOnce(Popup<'a>) -> Popup<'a>) -> Self {
+        Self::new(change(self.popup))
+    }
+
+    pub fn id(self, id: Id) -> Self {
+        self.map(|popup| popup.id(id))
+    }
+
+    pub fn width(self, width: f32) -> Self {
+        self.map(|popup| popup.width(width))
+    }
+
+    pub fn frame(self, frame: Frame) -> Self {
+        self.map(|popup| popup.frame(frame))
+    }
+
+    pub fn layout(self, layout: Layout) -> Self {
+        self.map(|popup| popup.layout(layout))
+    }
+
+    pub fn gap(self, gap: f32) -> Self {
+        self.map(|popup| popup.gap(gap))
+    }
+
+    pub fn align(self, align: RectAlign) -> Self {
+        self.map(|popup| popup.align(align))
+    }
+
+    pub fn align_alternatives(self, alternatives: &'a [RectAlign]) -> Self {
+        self.map(|popup| popup.align_alternatives(alternatives))
+    }
+
+    pub fn anchor(self, anchor: impl Into<PopupAnchor>) -> Self {
+        self.map(|popup| popup.anchor(anchor))
+    }
+
+    pub fn at_position(self, position: Pos2) -> Self {
+        self.map(|popup| popup.at_position(position))
+    }
+
+    pub fn close_behavior(self, close_behavior: PopupCloseBehavior) -> Self {
+        self.map(|popup| popup.close_behavior(close_behavior))
+    }
+
+    pub fn open(self, open: bool) -> Self {
+        self.map(|popup| popup.open(open))
+    }
+
+    pub fn open_bool(self, open: &'a mut bool) -> Self {
+        self.map(|popup| popup.open_bool(open))
+    }
+
+    pub fn open_memory(self, set_state: impl Into<Option<SetOpenCommand>>) -> Self {
+        self.map(|popup| popup.open_memory(set_state))
+    }
+
+    /// The popup's id, under which egui keeps whether it is open.
+    pub fn get_id(&self) -> Id {
+        self.popup.get_id()
+    }
+
+    /// Show the menu's rows if it is open, then answer the keys none of
+    /// them took.
+    pub fn show<R>(self, content: impl FnOnce(&mut Ui) -> R) -> Option<InnerResponse<R>> {
+        self.popup.show(|ui| {
+            let inner = content(ui);
+            walk_rows(ui);
+            inner
+        })
+    }
+}
+
 /// The menu a press on `response` opens below it, and closes again.
-pub fn menu_popup<'a>(response: &Response) -> Popup<'a> {
-    Popup::menu(response).style(menu_style)
+pub fn menu_popup<'a>(response: &Response) -> MenuPopup<'a> {
+    MenuPopup::new(Popup::menu(response).style(menu_style))
 }
 
 /// A menu the caller opens and places: at `anchor`, on `layer_id`, under
@@ -41,11 +133,13 @@ pub fn menu_popup_at<'a>(
     ctx: Context,
     anchor: impl Into<PopupAnchor>,
     layer_id: LayerId,
-) -> Popup<'a> {
-    Popup::new(id, ctx, anchor, layer_id)
-        .kind(PopupKind::Menu)
-        .layout(Layout::top_down_justified(Align::Min))
-        .style(menu_style)
+) -> MenuPopup<'a> {
+    MenuPopup::new(
+        Popup::new(id, ctx, anchor, layer_id)
+            .kind(PopupKind::Menu)
+            .layout(Layout::top_down_justified(Align::Min))
+            .style(menu_style),
+    )
 }
 
 fn raised_at_id(popup_id: Id) -> Id {
@@ -64,16 +158,16 @@ pub fn raise_context_menu(response: &Response, position: Pos2) {
 
 /// `response`'s context menu: where the keyboard raised it if a key did, and
 /// at the pointer after a right-click.
-pub fn context_menu_popup<'a>(response: &Response) -> Popup<'a> {
+pub fn context_menu_popup<'a>(response: &Response) -> MenuPopup<'a> {
     let id = raised_at_id(Popup::default_response_id(response));
     if response.secondary_clicked() {
         response.ctx.data_mut(|data| data.remove_temp::<Pos2>(id));
     }
     let popup = Popup::context_menu(response).style(menu_style);
-    match response.ctx.data(|data| data.get_temp::<Pos2>(id)) {
+    MenuPopup::new(match response.ctx.data(|data| data.get_temp::<Pos2>(id)) {
         Some(position) => popup.at_position(position),
         None => popup,
-    }
+    })
 }
 
 /// The scroll area a menu's rows stand in: as tall as the rows,

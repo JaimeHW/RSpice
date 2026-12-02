@@ -1212,3 +1212,69 @@ fn a_readings_unit_is_muted_with_its_prefix() {
     assert_eq!(split("24.27\u{b0}", "\u{b0}"), "[24.27](\u{b0})");
     assert_eq!(split("1.650", ""), "[1.650]");
 }
+
+#[test]
+fn a_menu_open_over_the_table_takes_the_keys_and_gives_them_back_when_it_closes() {
+    let mut table = Keyed::new(6);
+    let _ = table.click_row(1);
+    let Keyed {
+        ctx,
+        columns,
+        keys,
+        rows,
+        state,
+        ..
+    } = &mut table;
+    // The table and, while `open`, a row's menu over it.
+    let mut frame_with_menu = |events: Vec<Event>, open: bool| {
+        frame(ctx, WIDTH, events, |ui| {
+            let response = DataTable::new("keyed", columns, *rows)
+                .state(state)
+                .keys(keys)
+                .show(ui, named_row);
+            if open {
+                crate::widgets::menu_popup_at(
+                    egui::Id::new("row menu"),
+                    ui.ctx().clone(),
+                    Pos2::new(400.0, 200.0),
+                    ui.layer_id(),
+                )
+                .open(true)
+                .show(|ui| {
+                    let _ = ui.button("Plot");
+                    let _ = ui.button("Copy");
+                });
+            }
+            response
+        })
+        .0
+    };
+    for _ in 0..2 {
+        let _ = frame_with_menu(Vec::new(), true);
+    }
+    for pressed in [
+        Key::ArrowDown,
+        Key::ArrowDown,
+        Key::Enter,
+        Key::Delete,
+        Key::End,
+    ] {
+        let response = frame_with_menu(vec![key(pressed)], true);
+        assert!(
+            !response.selection_changed
+                && response.activate.is_none()
+                && response.edit.is_none()
+                && !response.delete,
+            "{pressed:?} reached the table under the menu"
+        );
+    }
+    for _ in 0..3 {
+        let _ = frame_with_menu(Vec::new(), false);
+    }
+    let response = frame_with_menu(vec![key(Key::ArrowDown)], false);
+    assert!(
+        response.selection_changed,
+        "the table has the keyboard back"
+    );
+    assert_eq!(state.selected_row(), Some(2));
+}

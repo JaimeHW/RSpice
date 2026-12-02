@@ -17,7 +17,7 @@ const CHEVRON_SIDE: f32 = 12.0;
 
 /// A button that opens a menu of `add_contents`: inside a menu, a submenu row
 /// ending in a chevron that opens it beside the row; anywhere else, a button
-/// that opens it below.
+/// that opens it below, whose rows the keyboard walks while it is open.
 pub fn menu_button<'a, R>(
     ui: &mut Ui,
     atoms: impl IntoAtoms<'a>,
@@ -26,7 +26,11 @@ pub fn menu_button<'a, R>(
     if !is_in_menu(ui) {
         let (response, inner) = MenuButton::new(atoms)
             .config(MenuConfig::new().style(super::menu_style))
-            .ui(ui, add_contents);
+            .ui(ui, |ui| {
+                let inner = add_contents(ui);
+                super::menu::walk_rows(ui);
+                inner
+            });
         return InnerResponse::new(inner.map(|shown| shown.inner), response);
     }
     let row_id = ui.next_auto_id();
