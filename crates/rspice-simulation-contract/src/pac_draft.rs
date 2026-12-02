@@ -516,7 +516,7 @@ fn relative_harmonic(text: &str) -> Result<u32, String> {
         return Ok(1);
     }
     trimmed.parse().map_err(|_| {
-        format!("The relative harmonic must be a whole number of fundamentals, 0 or more; got '{trimmed}'")
+        format!("From harmonic must be a whole number of fundamentals, 0 or more, not '{trimmed}'")
     })
 }
 
@@ -670,7 +670,7 @@ mod tests {
         absolute.relative_harmonic = "-1".to_owned();
         assert_eq!(
             absolute.to_config().unwrap_err(),
-            "The relative harmonic must be a whole number of fundamentals, 0 or more; got '-1'"
+            "From harmonic must be a whole number of fundamentals, 0 or more, not '-1'"
         );
     }
 
