@@ -1,7 +1,10 @@
 //! The one bar a page opens with.
 //!
-//! Controls stand left to right from the bar's inset: the page's filter, its
-//! kind select, its actions, each one control tall. What the page reports (a
+//! Controls stand left to right from the bar's inset: the bar's title and
+//! its count where it has them, the page's filter right beside them, then
+//! its kind select and its actions, each one control tall. The bar lays the
+//! title, the count and the filter itself, so a filter is never off at the
+//! far end, where a reader misses it. What the page reports (a
 //! count, a state) stands at the right end in neutral dim words, behind a
 //! problem's mark when it is one. The report gives way first: it drops its
 //! leading facts, then elides, into whatever the controls leave, its whole
@@ -24,7 +27,7 @@ pub use actions::{ActionPlace, bar_actions, bar_button, bar_menu};
 
 use std::hash::Hash;
 
-use egui::{Align, Id, Layout, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align, Id, Layout, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::panels::{PANEL_INSET, elide_text};
 use crate::theme::{self, FontWeight};
@@ -54,16 +57,49 @@ pub fn page_bar_height(ui: &Ui) -> f32 {
     t.metrics.ctl_h + 2.0 * t.metrics.bar_pad + RULE
 }
 
-/// A page's bar: its controls, and what it reports at the right end.
-#[derive(Debug, Clone, Default)]
-pub struct PageBar {
+/// A page's bar: its title, its filter and its controls, and what it
+/// reports at the right end.
+#[derive(Debug, Default)]
+pub struct PageBar<'a> {
+    title: Option<String>,
+    count: Option<String>,
+    filter: Option<(PageBarFilter<'a>, &'a mut String)>,
     report: Option<(String, Option<Problem>)>,
 }
 
-impl PageBar {
+impl<'a> PageBar<'a> {
     #[must_use]
     pub const fn new() -> Self {
-        Self { report: None }
+        Self {
+            title: None,
+            count: None,
+            filter: None,
+            report: None,
+        }
+    }
+
+    /// The bar's title, first at its left: what the band over a table
+    /// names, as "Points" does.
+    #[must_use]
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// How many rows the title names, in dim words right after it: "4 of 4
+    /// on".
+    #[must_use]
+    pub fn count(mut self, count: impl Into<String>) -> Self {
+        self.count = Some(count.into());
+        self
+    }
+
+    /// The page's filter, keeping `query`: it stands right after the title
+    /// and its count, before every other control.
+    #[must_use]
+    pub fn filter(mut self, filter: PageBarFilter<'a>, query: &'a mut String) -> Self {
+        self.filter = Some((filter, query));
+        self
     }
 
     /// What the page reports at the bar's right end: neutral words, behind
@@ -74,9 +110,9 @@ impl PageBar {
         self
     }
 
-    /// Lay the bar across the visible width and `controls` into it, left to
-    /// right, then the report into what they leave. Returns what `controls`
-    /// returned.
+    /// Lay the bar across the visible width, its title, count and filter
+    /// first and `controls` after them, left to right, then the report into
+    /// what they leave. Returns what `controls` returned.
     pub fn show<R>(self, ui: &mut Ui, controls: impl FnOnce(&mut Ui) -> R) -> R {
         self.lay(ui, controls, None::<fn(&mut Ui)>)
     }
@@ -152,6 +188,29 @@ impl PageBar {
         );
         row.set_clip_rect(inner.intersect(ui.clip_rect()));
         row.spacing_mut().item_spacing.x = PAGE_BAR_GAP;
+        let Self {
+            title,
+            count,
+            filter,
+            report,
+        } = self;
+        if let Some(title) = title {
+            row.label(
+                RichText::new(title)
+                    .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
+                    .color(t.color.text),
+            );
+        }
+        if let Some(count) = count {
+            row.label(
+                RichText::new(count)
+                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
+                    .color(t.color.text_dim),
+            );
+        }
+        if let Some((filter, query)) = filter {
+            filter.show(&mut row, query);
+        }
         let shown = controls(&mut row);
         if let Some(end) = end {
             let drawn = lay_end(ui, bar, inner, end);
@@ -167,7 +226,7 @@ impl PageBar {
                 }
             }
         }
-        if let Some((text, problem)) = &self.report {
+        if let Some((text, problem)) = &report {
             let used = row.min_rect();
             let left = if used.width() > 0.0 {
                 used.right() + PAGE_BAR_GAP
