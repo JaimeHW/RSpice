@@ -545,9 +545,8 @@ pub fn reconcile_selections(
         let named = dropped_point_names(before, &dropped);
         if kept.is_empty() {
             return Err(format!(
-                "This edit removes every run-set point \"{}\" is scoped to ({named}). It would \
-                 leave that analysis running nowhere. Widen its participation first, or disable \
-                 it.",
+                "This edit removes every point \"{}\" runs at ({named}). It would leave that \
+                 analysis running nowhere. Let it run at more points first, or switch it off.",
                 instance.display_name(),
             ));
         }

@@ -912,7 +912,7 @@ fn temperature_validity_findings(
             ui.spacing_mut().item_spacing.y = 2.0;
             for row in findings.iter().take(TEMPERATURE_FINDING_ROWS) {
                 let line = format!(
-                    "{} is qualified {}; this run set requests {}",
+                    "{} is qualified {}; this run asks for {}",
                     row.corner.name.to_uppercase(),
                     qualified_range(&row.corner, policy),
                     stated_temperatures(&row.unqualified_temperatures, policy)
@@ -929,7 +929,7 @@ fn temperature_validity_findings(
             }
             if findings.len() > TEMPERATURE_FINDING_ROWS {
                 let more = format!(
-                    "{} more corner{} are qualified outside this run set",
+                    "{} more corner{} are qualified outside what this run asks for",
                     findings.len() - TEMPERATURE_FINDING_ROWS,
                     if findings.len() - TEMPERATURE_FINDING_ROWS == 1 {
                         ""
@@ -1399,7 +1399,7 @@ fn corner_detail(ui: &mut Ui, app: &mut ManagerRenderContext<'_>, row: &CornerRo
                     "temperature validity".to_owned()
                 } else {
                     format!(
-                        "excludes {}, which this run set requests",
+                        "excludes {}, which this run asks for",
                         stated_temperatures(&row.unqualified_temperatures, policy)
                     )
                 },

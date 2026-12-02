@@ -2511,7 +2511,7 @@ fn derive_pvt_points(
                 let canonical = value.canonical.ok_or_else(|| {
                     PreparationError::new(
                         PreparationStage::AnalysisPlan,
-                        format!("Run Set value {:?} is not executable", value.lexical),
+                        format!("The value {:?} cannot be run", value.lexical),
                     )
                 })?;
                 match dimension.kind() {
@@ -2526,7 +2526,7 @@ fn derive_pvt_points(
                                 return Err(PreparationError::new(
                                     PreparationStage::AnalysisPlan,
                                     format!(
-                                        "Run Set process section {:?} is not supported",
+                                        "The process section {:?} is not supported",
                                         value.lexical
                                     ),
                                 ));
@@ -2564,7 +2564,7 @@ fn derive_pvt_points(
         if prepared.is_empty() {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                "Run Set did not produce any execution points",
+                "There is no point to run",
             ));
         }
         return Ok(prepared);

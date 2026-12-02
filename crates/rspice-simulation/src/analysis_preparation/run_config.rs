@@ -324,7 +324,7 @@ pub fn corner_run_config_from_dialog(
     // A run set's points carry no analysis of their own: every analysis of
     // the plan runs at each point, so the contract's base is the bias solve.
     if corner_cfg.base_analysis != CornerBaseAnalysis::Op {
-        return Err("a run set's points run the plan's analyses, not a base analysis".to_owned());
+        return Err("each point runs the test's analyses, not a base analysis".to_owned());
     }
     let base_mode = CornerBaseMode::Op;
 

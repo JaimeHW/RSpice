@@ -88,7 +88,7 @@ pub(super) fn expand_global_run_set_tasks(
     if pvt_points.is_empty() {
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
-            "Global Run Set did not produce any execution points",
+            "There is no point to run",
         ));
     }
     let mut requested = 0usize;
@@ -97,7 +97,7 @@ pub(super) fn expand_global_run_set_tasks(
         requested = requested.checked_add(visited.len()).ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                "Global Run Set task count overflowed the platform task capacity",
+                "The run has more tasks than this computer can count",
             )
         })?;
     }
@@ -125,9 +125,9 @@ pub(super) fn expand_global_run_set_tasks(
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
-                "{} ({}) expands its own points, and the plan's global multi-point Run Set \
-                 declares {}. Both would expand the same run: disable the global axes to let \
-                 this analysis own the space, or disable this analysis to let the Run Set own it.",
+                "{} ({}) sweeps its own points, and Corners & sweeps gives {}. Both would sweep \
+                 the same run: switch the rows on Corners & sweeps off to let this analysis \
+                 sweep, or switch this analysis off.",
                 task.label,
                 task.instance_id,
                 point_count(pvt_points.len()),
@@ -245,7 +245,7 @@ pub(super) fn expand_global_run_set_tasks(
                     PreparationError::new(
                         PreparationStage::AnalysisPlan,
                         format!(
-                            "Run Set point {}/{} cannot be attributed: {error}",
+                            "Point {}/{} cannot be attributed: {error}",
                             point_index + 1,
                             pvt_points.len()
                         ),
@@ -332,7 +332,7 @@ pub(super) fn expand_global_run_set_tasks(
                             PreparationError::new(
                                 PreparationStage::AnalysisPlan,
                                 format!(
-                                    "Failed to bind saved output to Run Set point {}/{}: {error}",
+                                    "A saved output cannot be bound to point {}/{}: {error}",
                                     point_index + 1,
                                     pvt_points.len()
                                 ),
@@ -396,7 +396,7 @@ fn participating_positions(
         PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
-                "Run Set task {} reached expansion without a resolved participation",
+                "{} was expanded before the points it runs at were resolved",
                 task.label
             ),
         )
@@ -430,9 +430,9 @@ fn missing_producer(
     PreparationError::new(
         PreparationStage::AnalysisPlan,
         format!(
-            "{consumer_label} runs at Run Set point {}, but its prerequisite {named} does not. \
-             Widen the prerequisite's run-set participation to cover every point its dependents \
-             run at, or narrow the dependent to the points the prerequisite visits.",
+            "{consumer_label} runs at point {}, but its prerequisite {named} does not. Let the \
+             prerequisite run at every point its dependents run at, or narrow the dependent to \
+             the points the prerequisite runs at.",
             point_index + 1
         ),
     )
@@ -464,13 +464,13 @@ pub(super) fn resolve_run_set_participation(
     let run_set = run_set.ok_or_else(|| {
         PreparationError::new(
             PreparationStage::AnalysisPlan,
-            "Global Run Set expansion was requested without a prepared Run Set",
+            "Points were asked for before the rows and corners were prepared",
         )
     })?;
     let points = rspice_simulation_contract::run_set::resolve(&run_set.state).ok_or_else(|| {
         PreparationError::new(
             PreparationStage::AnalysisPlan,
-            "Run Set could not be expanded into exact execution points",
+            "The rows and corners could not be expanded into exact points",
         )
     })?;
     let positions: HashMap<&str, usize> = pvt_points
@@ -509,8 +509,7 @@ pub(super) fn resolve_run_set_participation(
                 PreparationError::new(
                     PreparationStage::AnalysisPlan,
                     format!(
-                        "{} is scoped to Run Set point {key}, which the prepared point list does \
-                         not contain",
+                        "{} runs at point {key}, which the prepared points do not contain",
                         task.label
                     ),
                 )

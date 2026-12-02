@@ -877,7 +877,7 @@ pub fn storage_stop_message(stop: &ResultsStorageStop) -> String {
         let point = budget
             .point
             .as_deref()
-            .map(|point| format!(", Run Set point {point}"))
+            .map(|point| format!(", point {point}"))
             .unwrap_or_default();
         return format!(
             "Stopped{at}: results reached the run's {} storage limit; {} written{point}",

@@ -238,7 +238,7 @@ fn read_sheet(text: &str) -> Result<Sheet, String> {
         }
         let kind = kind_named(at(1)).ok_or_else(|| {
             format!(
-                "Line {line}, {name}: the kind \"{}\" is not one the run set has; write \
+                "Line {line}, {name}: the kind \"{}\" is not a kind of row; write \
                  Temperature, Supply, Variable, Source or Model section.",
                 at(1)
             )

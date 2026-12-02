@@ -99,7 +99,7 @@ pub fn validate_for_plan(
     if enabled_analysis_kinds.is_empty() {
         validation.push_global_error(
             "RUNSET-PLAN-EMPTY",
-            "Enable at least one analysis for the run set to run.",
+            "No analysis is switched on; switch one on to run.",
         );
     }
     validation
@@ -274,7 +274,7 @@ pub fn validate_with_task_count(
             errors.push(RunSetError::about(
                 "RUNSET-VALUE-SOURCE",
                 &dimension.id,
-                format!("{message} Correct it for the run set to run."),
+                format!("{message} Correct it before running."),
             ));
         }
     }
@@ -330,8 +330,8 @@ pub fn validate_with_task_count(
             errors.push(RunSetError::global(
                 "RUNSET-ZIP-LENGTH",
                 format!(
-                    "Zipped dimensions require equal non-scalar lengths; this run set declares {}. \
-                     Implicit cycling is prohibited.",
+                    "Paired rows need the same number of values; these rows have {}. A shorter \
+                     row is not repeated to fill the gap.",
                     non_scalar
                         .iter()
                         .map(usize::to_string)
@@ -367,8 +367,8 @@ pub fn validate_with_task_count(
         errors.push(RunSetError::global(
             "RUNSET-ALL-POINTS-EXCLUDED",
             format!(
-                "Every one of the {composed_count} composed points is excluded, so the run set \
-                 resolves to nothing executable. Restore at least one point or widen an axis."
+                "Every one of the {composed_count} points is excluded, so nothing would run. \
+                 Restore at least one point or widen a row."
             ),
         ));
     }
@@ -389,13 +389,14 @@ pub fn validate_with_task_count(
         || reckoned_point_count(state) * analyses as f64,
         |count| count as f64,
     );
-    if let Some(refusal) = targets
-        .machine
-        .refusal("This run set makes", tasks_made, "tasks")
+    if let Some(refusal) =
+        targets
+            .machine
+            .refusal("These rows and corners make", tasks_made, "tasks")
     {
         errors.push(RunSetError::global(
             "RUNSET-MACHINE",
-            format!("{refusal} Narrow the run set, or switch analyses off."),
+            format!("{refusal} Take out rows or corners, or switch analyses off."),
         ));
     }
 
@@ -418,7 +419,7 @@ pub fn validate_with_task_count(
     if lengths.is_empty() && state.enabled_corners().next().is_none() {
         warnings.push(RunSetWarning {
             id: "RUNSET-NO-DIMENSIONS",
-            message: "The run set resolves to one nominal point because no dimensions are enabled."
+            message: "Every row is switched off, so the test runs at its one nominal point."
                 .to_owned(),
         });
     }
@@ -455,7 +456,7 @@ fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<
             errors.push(refuse(
                 "RUNSET-CORNER-ID",
                 format!(
-                    "{} is held twice in the run set; remove it and add it again.",
+                    "{} is listed twice; remove it and add it again.",
                     if name.is_empty() { "A corner" } else { name }
                 ),
             ));
@@ -490,7 +491,7 @@ fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<
                 errors.push(refuse(
                     "RUNSET-CORNER-AXIS",
                     format!(
-                        "{name} gives {} to an axis the run set no longer has; clear that value.",
+                        "{name} gives {} to a row that is gone; clear that value.",
                         value.lexical
                     ),
                 ));
@@ -597,7 +598,11 @@ fn composed_point_count(state: &RunSetState) -> usize {
 /// expands the space asks first.
 #[must_use]
 pub fn space_refusal(state: &RunSetState, machine: &super::RunSetMachine) -> Option<String> {
-    machine.refusal("This run set makes", reckoned_point_count(state), "points")
+    machine.refusal(
+        "These rows and corners make",
+        reckoned_point_count(state),
+        "points",
+    )
 }
 
 /// A Monte Carlo run's points: its trials, and the nominal point where the

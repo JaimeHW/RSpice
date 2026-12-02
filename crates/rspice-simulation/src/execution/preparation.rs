@@ -413,18 +413,13 @@ where
             rspice_simulation_contract::corner_config::CornerBaseAnalysis::Op,
             inputs.analysis.sim_setup.reference_pvt,
         )
-        .map_err(|error| {
-            PreparationError::new(
-                PreparationStage::AnalysisPlan,
-                format!("Run Set is invalid: {error}"),
-            )
-        })?;
+        .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?;
     let run_set_contract =
         crate::analysis_preparation::corner_run_config_from_dialog(&run_set_config, &sealed_models)
             .map_err(|error| {
                 PreparationError::new(
                     PreparationStage::ModelBindings,
-                    format!("Run Set model binding failed: {error}"),
+                    format!("The process sections cannot be matched to models: {error}"),
                 )
             })?;
     // Every process a deck of this run may be materialized for.

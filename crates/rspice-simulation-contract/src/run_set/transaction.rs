@@ -323,8 +323,8 @@ pub fn dispatch_for_plan(
                 refusal = Some(missing(
                     "RUNSET-DIMENSION-KIND",
                     format!(
-                        "The run set already declares a {} dimension.",
-                        kind.as_str()
+                        "There is a {} row already.",
+                        kind.default_name().to_lowercase()
                     ),
                 ));
             } else {
@@ -580,11 +580,7 @@ fn missing(id: &'static str, message: impl Into<String>) -> RunSetError {
 
 /// The refusal an edit of a corner the run set no longer has earns.
 fn corner_missing(id: &str) -> RunSetError {
-    RunSetError::on_corner(
-        "RUNSET-CORNER-MISSING",
-        id,
-        "That corner is no longer in the run set.",
-    )
+    RunSetError::on_corner("RUNSET-CORNER-MISSING", id, "That corner no longer exists.")
 }
 
 /// Apply `edit` to the corner `id`, or refuse because it is gone.

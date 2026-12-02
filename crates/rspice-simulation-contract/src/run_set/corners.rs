@@ -239,9 +239,7 @@ pub(super) fn name_refusal(
         .iter()
         .filter(|corner| Some(corner.id.as_str()) != renaming)
         .any(|corner| corner.is_named(name))
-        .then(|| {
-            format!("The run set already has a corner named {name}; give this one its own name.")
-        })
+        .then(|| format!("There is already a corner named {name}; give this one its own name."))
 }
 
 impl RunSetState {

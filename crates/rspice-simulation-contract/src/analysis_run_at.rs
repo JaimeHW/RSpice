@@ -35,7 +35,7 @@ impl AnalysisRunAt {
     #[must_use]
     pub const fn label(&self) -> &'static str {
         match self {
-            Self::AllPoints => "All run-set points",
+            Self::AllPoints => "Every point",
             Self::NominalPoint => "Nominal point only",
             Self::SelectedPoints(_) => "Selected points",
         }

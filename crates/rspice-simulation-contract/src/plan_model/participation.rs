@@ -54,13 +54,13 @@ impl SimulationPlan {
             .map_err(|reason| AnalysisPlanError::RunSetParticipationInvalid { id, kind, reason })?;
         let detail = match &run_at {
             AnalysisRunAt::AllPoints => {
-                format!("{shown_as}: runs at every run-set point")
+                format!("{shown_as}: runs at every point")
             }
             AnalysisRunAt::NominalPoint => {
                 format!("{shown_as}: runs at the nominal point only")
             }
             AnalysisRunAt::SelectedPoints(keys) => format!(
-                "{shown_as}: runs at {} selected run-set point{}",
+                "{shown_as}: runs at {} selected point{}",
                 keys.len(),
                 if keys.len() == 1 { "" } else { "s" }
             ),

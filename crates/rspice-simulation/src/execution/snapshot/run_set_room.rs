@@ -73,7 +73,7 @@ impl RunSetRoom {
                 PreparationStage::AnalysisPlan,
                 format!(
                     "This run's results need at least {} of disk, more than the {} free where \
-                     results are kept. Free some space, or narrow the run set.",
+                     results are kept. Free some space, or take out rows or corners.",
                     memory_words(self.results_bytes),
                     memory_words(free)
                 ),
@@ -98,8 +98,8 @@ impl RunSetRoom {
         Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
-                "This run set's {} tasks hold about {} of decks in memory, more than the {} this \
-                 computer has. Narrow the run set, or switch analyses off.",
+                "This run's {} tasks hold about {} of decks in memory, more than the {} this \
+                 computer has. Take out rows or corners, or switch analyses off.",
                 grouped(tasks),
                 memory_words(needed),
                 memory_words(self.installed_memory)

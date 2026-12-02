@@ -423,7 +423,7 @@ fn a_run_set_stops_at_its_plans_storage_budget_keeping_what_it_wrote() {
     assert!(
         message.starts_with("Stopped at t = ")
             && message.contains(": results reached the run's 1 MiB storage limit; ")
-            && message.ends_with(&format!(" written, Run Set point {point}")),
+            && message.ends_with(&format!(" written, point {point}")),
         "{message}"
     );
     let unstarted = run

@@ -308,7 +308,7 @@ pub(super) fn commit_edit(
         Ok(prunes) => prunes,
         Err(reason) => {
             cx.model.sim_setup.run_set = before;
-            let reason = format!("{reason} The run set is unchanged.");
+            let reason = format!("{reason} Nothing on Corners & sweeps changed.");
             record_plan_refusal(cx, reason.clone());
             return Err(reason);
         }

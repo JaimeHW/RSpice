@@ -560,7 +560,7 @@ fn a_corner_qualified_narrower_than_the_run_set_says_so_on_its_own_page() {
         labels
             .iter()
             .any(|label| label
-                == "HOT is qualified \u{2212}40 to 125 °C; this run set requests 150 °C"),
+                == "HOT is qualified \u{2212}40 to 125 °C; this run asks for 150 °C"),
         "{labels:?}"
     );
 

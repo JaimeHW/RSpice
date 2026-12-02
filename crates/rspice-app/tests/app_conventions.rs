@@ -2346,6 +2346,7 @@ fn the_simulate_workspace_writes_no_record_keeping_word() {
         "rspice-app-workbench/src/workbench/docks/console",
         "rspice-simulation/src/execution.rs",
         "rspice-simulation/src/execution",
+        "rspice-simulation/src/preparation/technology.rs",
     ];
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -2518,6 +2519,29 @@ fn record_keeping_words(words: &str) -> Vec<String> {
                 pair[0] == "simulation" && matches!(pair[1], "plan" | "plans" | "root" | "roots")
             })
             .map(|pair| format!("{} {}", pair[0], pair[1])),
+    );
+    // "Run set" is the code's name for what the Corners & sweeps page holds;
+    // "run-set" and "Run Set's" are the same phrase. Read word by word, so an
+    // id that runs it into other words ("run-set-bar") is no prose.
+    let spoken = lower
+        .split_whitespace()
+        .map(|word| {
+            let word = word.trim_matches(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-'));
+            word.split('\'').next().unwrap_or(word)
+        })
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    found.extend(
+        spoken
+            .windows(2)
+            .filter(|pair| pair[0] == "run" && matches!(pair[1], "set" | "sets"))
+            .map(|_| "run set".to_owned()),
+    );
+    found.extend(
+        spoken
+            .iter()
+            .filter(|word| matches!(**word, "run-set" | "run-sets"))
+            .map(|word| (*word).to_owned()),
     );
     found.sort();
     found.dedup();

@@ -2184,7 +2184,7 @@ fn add_axis(
         .dimensions
         .last()
         .map(|dimension| dimension.id.clone())
-        .ok_or_else(|| "the run set added no axis".to_owned())?;
+        .ok_or_else(|| "no row was added to Corners & sweeps".to_owned())?;
     for action in [
         RunSetAction::SetTarget {
             id: axis.clone(),

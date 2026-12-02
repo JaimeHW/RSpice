@@ -51,7 +51,7 @@ impl TechnologyDemandReason {
                 format!("reference process is {}", process.short_name())
             }
             Self::GlobalRunSetSections { sections } => format!(
-                "global Run Set requests {} process {}",
+                "Corners & sweeps asks for {} process {}",
                 section_list(sections),
                 section_noun(sections.len())
             ),

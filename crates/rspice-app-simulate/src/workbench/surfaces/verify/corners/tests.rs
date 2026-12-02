@@ -716,9 +716,13 @@ fn one_point_is_one_line_and_the_run_set() {
     assert!(geometry.all("toolbar.action").is_empty());
     let words = painted(&output);
     assert!(words.iter().any(|(words, _)| words
-        == "This run solved one point. Add process, supply or temperature axes to the run set to \
-            verify across corners."));
-    assert!(words.iter().any(|(words, _)| words == "Open run set"));
+        == "This run solved one point. Add process, supply or temperature rows on Corners & \
+            sweeps to verify across corners."));
+    assert!(
+        words
+            .iter()
+            .any(|(words, _)| words == "Open Corners & sweeps")
+    );
 
     let mut empty = SimulateTestHost::harness();
     empty.open(VerificationPage::Corners);

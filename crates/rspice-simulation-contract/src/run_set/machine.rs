@@ -56,8 +56,8 @@ impl RunSetMachine {
                 let limit = rspice_core::ResourceLimits::default().max_batch_runs;
                 (count > limit as f64).then(|| {
                     format!(
-                        "{subject} {counted} {noun}, more than the {} runs a run set holds \
-                         where the machine it runs on cannot be asked.",
+                        "{subject} {counted} {noun}, more than the {} runs a test holds where \
+                         the computer's memory cannot be read.",
                         grouped(limit as f64)
                     )
                 })

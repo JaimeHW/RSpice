@@ -1298,7 +1298,7 @@ pub fn temperature_validity_advisories(model: &Model) -> Vec<PreflightAdvisory> 
             let outside = corner.temperatures_outside_qualified_range(&requested);
             (!outside.is_empty()).then(|| PreflightAdvisory {
                 message: format!(
-                    "'{}' is active in '{}' and qualified {}; this run set requests {}",
+                    "'{}' is active in '{}' and qualified {}; this run asks for {}",
                     corner.name,
                     library.name,
                     corner.qualified_range_label(),
@@ -1421,7 +1421,7 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
                 });
             advisories.push(PreflightAdvisory {
                 message: format!(
-                    "'{}' is measured by {analysis}, which this run set does not run; it will \
+                    "'{}' is measured by {analysis}, which this run does not run; it will \
                      be reported not measured",
                     definition.measurement
                 ),

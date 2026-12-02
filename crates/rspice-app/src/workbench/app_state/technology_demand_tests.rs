@@ -72,7 +72,7 @@ fn the_default_global_pvt_run_set_demands_its_non_typical_sections() {
     );
     assert_eq!(
         sole_reason(&demand).observed(),
-        "Global Run Set requests SS, FF process sections"
+        "Corners & sweeps asks for SS, FF process sections"
     );
 }
 

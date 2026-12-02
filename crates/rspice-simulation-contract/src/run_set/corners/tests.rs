@@ -83,7 +83,7 @@ fn a_corner_name_already_in_the_run_set_is_refused_with_the_reason() {
             assert_eq!(refusal.message, "A corner needs a name.");
         } else {
             assert!(
-                refusal.message.contains("already has a corner named"),
+                refusal.message.contains("already a corner named"),
                 "{}",
                 refusal.message
             );
@@ -649,7 +649,7 @@ fn a_corner_value_on_an_axis_that_is_gone_is_an_error_naming_the_corner() {
         errors_on(&state, &unchecked, &hot),
         [(
             "RUNSET-CORNER-AXIS",
-            "hot gives 125 to an axis the run set no longer has; clear that value.".to_owned()
+            "hot gives 125 to a row that is gone; clear that value.".to_owned()
         )]
     );
 

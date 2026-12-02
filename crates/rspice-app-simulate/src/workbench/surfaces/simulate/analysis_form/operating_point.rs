@@ -27,11 +27,10 @@ pub(super) const OP_FIELD_LABELS: [&str; 8] = [
     "Accuracy preset",
 ];
 
-/// Where the point's temperature comes from: the run set's temperature axis
-/// (27 °C when it has none), the nominal 27 °C whatever the run set says, or
-/// the value the next field states.
-pub(super) const OP_TEMPERATURE_CHOICES: [&str; 3] =
-    ["Follow run set", "Nominal 27 \u{00b0}C", "Fixed"];
+/// Where the point's temperature comes from: each point's own, from the
+/// temperature row on Corners & sweeps (27 °C when there is none), the
+/// nominal 27 °C whatever that row says, or the value the next field states.
+pub(super) const OP_TEMPERATURE_CHOICES: [&str; 3] = ["Per point", "Nominal 27 \u{00b0}C", "Fixed"];
 
 /// The caption over the value the "Fixed" choice states.
 const OP_FIXED_TEMPERATURE: &str = "Fixed temperature";

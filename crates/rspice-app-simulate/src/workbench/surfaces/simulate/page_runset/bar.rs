@@ -229,7 +229,7 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
             addable.contains(&RunSetDimensionKind::Temperature),
             egui::Button::new("Temperature"),
         )
-        .menu_row_reason("The run set has a temperature row.")
+        .menu_row_reason("There is a temperature row already.")
         .clicked()
     {
         picked = Some(AddRow::Temperature);
@@ -271,7 +271,7 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
                     }
                 })
                 .response
-                .menu_row_reason("The run set has a supply row.");
+                .menu_row_reason("There is a supply row already.");
             });
             ui.separator();
             for (name, _) in &sources {
@@ -288,7 +288,7 @@ fn add_menu(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<AddRow> {
             addable.contains(&RunSetDimensionKind::ProcessSection),
             egui::Button::new("Model section"),
         )
-        .menu_row_reason("The run set has a model section row.")
+        .menu_row_reason("There is a model section row already.")
         .clicked()
     {
         picked = Some(AddRow::ModelSection);
@@ -496,7 +496,7 @@ pub(super) fn add_row(cx: &mut Cx<'_, SimulateFeature>, row: AddRow) {
             .dimensions
             .last()
             .map(|dimension| dimension.id.clone())
-            .ok_or_else(|| "The run set added no row.".to_owned())?;
+            .ok_or_else(|| "No row was added.".to_owned())?;
         if let AddRow::Variable(target) | AddRow::Source(target) | AddRow::Supply(target) = &row {
             edit.apply(RunSetAction::SetTarget {
                 id: id.clone(),

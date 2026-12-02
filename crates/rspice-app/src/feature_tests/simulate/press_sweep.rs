@@ -747,7 +747,7 @@ const DEAD_CONTROLS: &[&str] = &[];
 /// changes nothing.
 ///
 /// Four since the operating point's temperature became three side-by-side
-/// choices: its selected "Follow run set" holds its selection like the
+/// choices: its selected "Per point" holds its selection like the
 /// Options page's preset does.
 ///
 /// Five since Corners & sweeps chooses its run mode: its selected "Sweeps and

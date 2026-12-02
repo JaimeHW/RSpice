@@ -891,7 +891,7 @@ pub(super) fn duplicate_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
             .dimensions
             .last()
             .map(|dimension| dimension.id.clone())
-            .ok_or_else(|| "The run set added no row.".to_owned())?;
+            .ok_or_else(|| "No row was added.".to_owned())?;
         let names = source.target.names_text();
         if source.target.takes_names() && !names.is_empty() {
             edit.apply(RunSetAction::SetTarget {
@@ -985,7 +985,7 @@ pub(super) fn duplicate_corner(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
             .corners
             .last()
             .map(|corner| corner.id.clone())
-            .ok_or_else(|| "The run set added no corner.".to_owned())?;
+            .ok_or_else(|| "No corner was added.".to_owned())?;
         for (axis, value) in source.values() {
             edit.apply(RunSetAction::SetCornerValue {
                 id: copy.clone(),
@@ -1032,7 +1032,7 @@ pub(super) fn add_corner(cx: &mut Cx<'_, SimulateFeature>) {
             .corners
             .last()
             .map(|corner| corner.id.clone())
-            .ok_or_else(|| "The run set added no corner.".to_owned())?;
+            .ok_or_else(|| "No corner was added.".to_owned())?;
         for (axis, text) in &firsts {
             edit.apply(RunSetAction::SetCornerValue {
                 id: corner.clone(),

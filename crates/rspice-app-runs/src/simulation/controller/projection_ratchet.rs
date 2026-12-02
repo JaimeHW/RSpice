@@ -1041,7 +1041,7 @@ fn every_run_set_participation_moves_the_dispatched_task_set() {
     assert_eq!(
         counts,
         vec![
-            ("All run-set points", points.len()),
+            ("Every point", points.len()),
             ("Nominal point only", 1),
             ("Selected points", 2),
         ],

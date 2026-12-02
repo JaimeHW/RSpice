@@ -313,7 +313,7 @@ pub(super) fn route_resumes(
     }
     if !required.is_subset(&used) {
         return Err(invalid(
-            "A selected transient checkpoint matches no requested Run Set point; include its compatible point or clear the unused selection",
+            "A selected transient checkpoint matches no point this run asks for; include its compatible point or clear the unused selection",
         ));
     }
     // Point routing changes the producer payload before the snapshot is sealed.

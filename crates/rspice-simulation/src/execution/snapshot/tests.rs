@@ -424,7 +424,7 @@ fn a_run_set_whose_results_need_more_disk_than_is_free_is_refused_with_the_numbe
     assert_eq!(
         refused.message(),
         "This run's results need at least 3.0 GB of disk, more than the 2.0 GB free where \
-         results are kept. Free some space, or narrow the run set."
+         results are kept. Free some space, or take out rows or corners."
     );
 }
 
@@ -450,8 +450,8 @@ fn a_run_set_whose_decks_need_more_memory_than_the_machine_has_is_refused_with_t
 
     assert_eq!(
         refused.message(),
-        "This run set's 2 tasks hold about 4 MB of decks in memory, more than the 3 MB this \
-         computer has. Narrow the run set, or switch analyses off."
+        "This run's 2 tasks hold about 4 MB of decks in memory, more than the 3 MB this \
+         computer has. Take out rows or corners, or switch analyses off."
     );
 }
 
@@ -784,10 +784,7 @@ fn global_run_set_refuses_an_analysis_with_a_nested_point_declaration() {
         PreparedRunSnapshot::new(run).expect_err("nested spec-driven sweep must fail closed");
     // Both sides of the collision, named: the analysis that expands its own
     // points, and the size of the declared space it would be crossed with.
-    assert!(
-        error.message().contains("expands its own points"),
-        "{error}"
-    );
+    assert!(error.message().contains("sweeps its own points"), "{error}");
     assert!(error.message().contains("Temperature"), "{error}");
     assert!(
         error.message().contains("2 points"),

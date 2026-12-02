@@ -1571,7 +1571,7 @@ fn a_run_set_naming_non_typical_sections_without_a_technology_blocks_preparation
     );
     // The sections are named by the declaration that asks for them.
     assert!(
-        error.message().contains("global Run Set requests SS, FF"),
+        error.message().contains("Corners & sweeps asks for SS, FF"),
         "{error}"
     );
 }

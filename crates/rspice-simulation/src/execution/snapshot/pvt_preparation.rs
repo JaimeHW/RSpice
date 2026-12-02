@@ -478,7 +478,7 @@ pub(super) fn materialize_spec_run_environment_source(
         return Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
-                "Run Set point {}/{} has an invalid temperature",
+                "Point {}/{} has an invalid temperature",
                 point_index + 1,
                 point_count
             ),
@@ -496,7 +496,7 @@ pub(super) fn materialize_spec_run_environment_source(
                 return Err(PreparationError::new(
                     PreparationStage::AnalysisPlan,
                     format!(
-                        "Run Set point {}/{} has an invalid supply or nominal voltage",
+                        "Point {}/{} has an invalid supply or nominal voltage",
                         point_index + 1,
                         point_count
                     ),
@@ -506,7 +506,7 @@ pub(super) fn materialize_spec_run_environment_source(
                 return Err(PreparationError::new(
                     PreparationStage::AnalysisPlan,
                     format!(
-                        "Run Set point {}/{} has a supply value without an explicitly bound source",
+                        "Point {}/{} has a supply value without an explicitly bound source",
                         point_index + 1,
                         point_count
                     ),
@@ -514,18 +514,19 @@ pub(super) fn materialize_spec_run_environment_source(
             }
             let scale = supply / nominal;
             for source_name in &environment.supply_source_names {
-                let parsed = crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {
-                    let line = super::super::parse_error_line(&error);
-                    PreparationError::new(
-                        PreparationStage::Netlist,
-                        format!(
-                            "Cannot materialize Run Set supply {source_name:?} at point {}/{}: {error}",
-                            point_index + 1,
-                            point_count
-                        ),
-                    )
-                    .at_line(line)
-                })?;
+                let parsed =
+                    crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {
+                        let line = super::super::parse_error_line(&error);
+                        PreparationError::new(
+                            PreparationStage::Netlist,
+                            format!(
+                                "Cannot set supply {source_name:?} at point {}/{}: {error}",
+                                point_index + 1,
+                                point_count
+                            ),
+                        )
+                        .at_line(line)
+                    })?;
                 let element = parsed
                     .elements
                     .iter()
@@ -534,7 +535,7 @@ pub(super) fn materialize_spec_run_environment_source(
                         PreparationError::new(
                             PreparationStage::AnalysisPlan,
                             format!(
-                                "Run Set supply source {source_name:?} is absent at point {}/{}",
+                                "Supply source {source_name:?} is absent at point {}/{}",
                                 point_index + 1,
                                 point_count
                             ),
@@ -543,15 +544,13 @@ pub(super) fn materialize_spec_run_environment_source(
                 let rspice_core::netlist::ElementKind::VoltageSource(spec) = &element.kind else {
                     return Err(PreparationError::new(
                         PreparationStage::AnalysisPlan,
-                        format!(
-                            "Run Set supply binding {source_name:?} is not an independent voltage source"
-                        ),
+                        format!("Supply {source_name:?} is not an independent voltage source"),
                     ));
                 };
                 let dc = scalable_supply_dc_value(spec).ok_or_else(|| {
                     PreparationError::new(
                         PreparationStage::AnalysisPlan,
-                        format!("Run Set supply source {source_name:?} has no scalable DC value"),
+                        format!("Supply source {source_name:?} has no scalable DC value"),
                     )
                 })?;
                 let scaled = dc * scale;
@@ -559,7 +558,7 @@ pub(super) fn materialize_spec_run_environment_source(
                     return Err(PreparationError::new(
                         PreparationStage::AnalysisPlan,
                         format!(
-                            "Run Set supply source {source_name:?} overflowed at point {}/{}",
+                            "Supply source {source_name:?} overflowed at point {}/{}",
                             point_index + 1,
                             point_count
                         ),
@@ -569,9 +568,7 @@ pub(super) fn materialize_spec_run_environment_source(
                     .ok_or_else(|| {
                         PreparationError::new(
                             PreparationStage::Netlist,
-                            format!(
-                                "Run Set could not locate the authored card for supply source {source_name:?}"
-                            ),
+                            format!("The card for supply source {source_name:?} cannot be found"),
                         )
                     })?;
             }
@@ -580,7 +577,7 @@ pub(super) fn materialize_spec_run_environment_source(
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
                 format!(
-                    "Run Set point {}/{} must provide supply and nominal voltage together",
+                    "Point {}/{} must give supply and nominal voltage together",
                     point_index + 1,
                     point_count
                 ),
@@ -664,7 +661,7 @@ fn materialize_source_overrides(
         let parsed = crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {
             PreparationError::new(
                 PreparationStage::Netlist,
-                format!("Cannot validate Run Set source binding {name:?}: {error}"),
+                format!("Cannot check source {name:?}: {error}"),
             )
             .at_line(super::super::parse_error_line(&error))
         })?;
@@ -675,7 +672,7 @@ fn materialize_source_overrides(
             .ok_or_else(|| {
                 PreparationError::new(
                     PreparationStage::AnalysisPlan,
-                    format!("Run Set source binding {name:?} is absent from the executable deck"),
+                    format!("Source {name:?} is not in the deck"),
                 )
             })?;
         let spec = match &element.kind {
@@ -684,22 +681,20 @@ fn materialize_source_overrides(
             _ => {
                 return Err(PreparationError::new(
                     PreparationStage::AnalysisPlan,
-                    format!("Run Set source binding {name:?} is not an independent source"),
+                    format!("Source {name:?} is not an independent source"),
                 ));
             }
         };
         if !source_spec_has_explicit_dc(spec) {
             return Err(PreparationError::new(
                 PreparationStage::AnalysisPlan,
-                format!(
-                    "Run Set source binding {name:?} has no explicit DC value that can be replaced"
-                ),
+                format!("Source {name:?} has no explicit DC value to replace"),
             ));
         }
         source = replace_source_dc_card(&source, name, value).ok_or_else(|| {
             PreparationError::new(
                 PreparationStage::Netlist,
-                format!("Run Set could not locate the authored card for source {name:?}"),
+                format!("The card for source {name:?} cannot be found"),
             )
         })?;
     }
