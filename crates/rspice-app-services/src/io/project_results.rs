@@ -45,6 +45,7 @@ fn with_runs(state: &SimulationState, runs: Vec<ProjectSimulationRun>) -> Projec
         imported_transient_checkpoints: state.retained.imported_transient_checkpoints.clone(),
         next_run_id: next_run_id(state),
         retained_dataset_limit: state.retained.retained_dataset_limit,
+        disk_cap: state.retained.disk_cap,
         disk_per_run_bytes: state.retained.disk_per_run_bytes,
         active_run_stable_id: state.active_run().map(|run| run.run_id),
         active_dataset_id: state.active_run().map(|run| run.dataset_id),
@@ -104,6 +105,7 @@ pub fn capture_simulation_results_without_runs(
         imported_transient_checkpoints: state.retained.imported_transient_checkpoints.clone(),
         next_run_id: next_run_id(state),
         retained_dataset_limit: state.retained.retained_dataset_limit,
+        disk_cap: state.retained.disk_cap,
         disk_per_run_bytes: state.retained.disk_per_run_bytes,
         ..ProjectSimulationResultsData::default()
     }
@@ -139,6 +141,7 @@ pub fn restore_simulation_results(
         .map(SimulationRun::from_restored)
         .collect();
     state.retained.retained_dataset_limit = data.retained_dataset_limit;
+    state.retained.disk_cap = data.disk_cap;
     state.retained.disk_per_run_bytes = data.disk_per_run_bytes;
     state.restore_run_history(
         runs,

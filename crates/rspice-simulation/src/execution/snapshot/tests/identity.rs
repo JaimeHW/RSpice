@@ -7,7 +7,7 @@ fn output_selection_mode_is_authenticated_by_the_snapshot_digest() {
     let policy = |output_selection_mode| SavePolicy::PlanOwned {
         output_selection_mode,
         retained_dataset_limit: 20,
-        maximum_storage_bytes: 1024 * 1024,
+        maximum_storage_bytes: Some(1024 * 1024),
         live_streaming_enabled: true,
         retain_failure_diagnostics: true,
     };

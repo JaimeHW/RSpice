@@ -46,7 +46,7 @@ pub fn run(
         rspice_simulation::execution::SavePolicy::PlanOwned {
             output_selection_mode,
             retained_dataset_limit: 20,
-            maximum_storage_bytes: u64::MAX,
+            maximum_storage_bytes: None,
             live_streaming_enabled: true,
             retain_failure_diagnostics: true,
         },

@@ -161,7 +161,6 @@ pub fn run(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
     let (id, _) = plan.insert(draft.kind()).unwrap();
     plan.edit(id, |target| *target = draft).unwrap();
     state.model.sim_setup.save_policy.output_selection_mode = OutputSelectionMode::SaveAll;
-    state.model.simulation.retained.disk_per_run_bytes = Some(u64::MAX);
     let mut run = super::super::run_generated_batch(
         state,
         rspice_results::run::SimulationRunLifecycle::Completed,

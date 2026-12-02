@@ -70,19 +70,26 @@ impl SizeBasis {
     }
 }
 
-/// Where a run of this size stands against the limit.
+/// Where a run of this size stands against a cap set on a run's disk, or,
+/// with none, against the room its results drive has above the reserve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverLimit {
     /// Within it.
     No,
-    /// The outputs alone are known to pass it: preparation refuses the run.
+    /// The outputs alone are known to pass the cap: preparation refuses the
+    /// run.
     Refused,
-    /// Weighed by the last run, a run is likely to reach it as it writes,
-    /// where the store stops it.
+    /// Weighed by the last run, a run is likely to reach the cap as it
+    /// writes, where the store stops it.
     LikelyStopped,
-    /// Only the most a run could write passes it: a run may reach it, or
-    /// the store may pack it well under.
+    /// Only the most a run could write passes the cap: a run may reach it,
+    /// or the store may pack it well under.
     MayBeStopped,
+    /// Weighed by the last run, a run is likely to bring its drive down to
+    /// the reserve, where it pauses.
+    LikelyPaused,
+    /// Only the most a run could write passes the room above the reserve.
+    MayPause,
 }
 
 impl OverLimit {
@@ -98,12 +105,56 @@ impl OverLimit {
                 Some("A run this size is likely to reach the limit and be stopped there.")
             }
             Self::MayBeStopped => Some("A run this size may reach the limit and be stopped there."),
+            Self::LikelyPaused => Some(
+                "A run this size is likely to bring the drive down to its reserve and pause there.",
+            ),
+            Self::MayPause => {
+                Some("A run this size may bring the drive down to its reserve and pause there.")
+            }
         }
+    }
+
+    /// Whether this stands against a cap.
+    #[must_use]
+    pub const fn over_cap(self) -> bool {
+        matches!(
+            self,
+            Self::Refused | Self::LikelyStopped | Self::MayBeStopped
+        )
     }
 }
 
 impl SaveEstimate {
-    /// Where this stands against `limit` bytes.
+    /// Where this stands against the room a run has: a cap, the drive's
+    /// room above its reserve, or nothing where the host cannot say.
+    #[must_use]
+    pub fn against(&self, room: &Room) -> OverLimit {
+        match room {
+            Room::Cap { bytes, .. } => self.over(*bytes),
+            Room::Free {
+                free_bytes,
+                reserve_bytes,
+                ..
+            } => self.over_free(free_bytes.saturating_sub(*reserve_bytes)),
+            Room::Unknown => OverLimit::No,
+        }
+    }
+
+    /// Where this stands against `room` bytes free above the drive's
+    /// reserve. The run is never refused for it: it pauses at the reserve.
+    #[must_use]
+    pub const fn over_free(&self, room: u64) -> OverLimit {
+        if self.bytes <= room {
+            OverLimit::No
+        } else {
+            match self.basis {
+                SizeBasis::Measured => OverLimit::LikelyPaused,
+                SizeBasis::UpperBound => OverLimit::MayPause,
+            }
+        }
+    }
+
+    /// Where this stands against a cap of `limit` bytes.
     #[must_use]
     pub const fn over(&self, limit: u64) -> OverLimit {
         if self.proven_bytes > limit {
@@ -116,6 +167,71 @@ impl SaveEstimate {
                 SizeBasis::UpperBound => OverLimit::MayBeStopped,
             }
         }
+    }
+}
+
+/// What a run is measured against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Room {
+    /// A cap on one run's disk, and who set it.
+    Cap { bytes: u64, place: CapPlace },
+    /// No cap: what the results drive has free, and the reserve a run
+    /// leaves on it.
+    Free {
+        drive: String,
+        free_bytes: u64,
+        reserve_bytes: u64,
+    },
+    /// No cap, and a host that cannot say what its drive has.
+    Unknown,
+}
+
+/// Who set the cap a run is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapPlace {
+    /// Preferences, on the Simulation page, for every project that sets no
+    /// cap of its own.
+    Preferences,
+    /// The project, in the Results run list's storage.
+    Project,
+    /// The browser, which holds every run to what a page can address.
+    Browser,
+}
+
+impl CapPlace {
+    /// Where the cap is set, in a sentence.
+    #[must_use]
+    pub const fn sentence(self) -> &'static str {
+        match self {
+            Self::Preferences => "The cap is set in Preferences, on the Simulation page.",
+            Self::Project => "This project sets its own cap in the storage under the Results run list.",
+            Self::Browser => "A browser keeps at most 4 GB of one run.",
+        }
+    }
+}
+
+/// What a run of the open project is measured against: the cap it is held
+/// to, or, with none, the results drive's free space and reserve.
+#[must_use]
+pub fn room(model: &Model, drive: Option<rspice_simulation::execution::run_disk::ResultsDrive>) -> Room {
+    let retention = model.run_retention();
+    if let Some(bytes) = retention.cap(cfg!(target_arch = "wasm32")) {
+        let place = if retention.disk_per_run_bytes.is_none() {
+            CapPlace::Browser
+        } else if model.simulation.retained.disk_cap.is_some() {
+            CapPlace::Project
+        } else {
+            CapPlace::Preferences
+        };
+        return Room::Cap { bytes, place };
+    }
+    match drive {
+        Some(drive) => Room::Free {
+            drive: drive.name,
+            free_bytes: drive.free_bytes,
+            reserve_bytes: model.preferences.disk_reserve_bytes(),
+        },
+        None => Room::Unknown,
     }
 }
 

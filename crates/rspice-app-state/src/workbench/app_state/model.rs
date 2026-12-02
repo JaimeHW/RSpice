@@ -351,8 +351,13 @@ impl Model {
                 .retained_dataset_limit
                 .unwrap_or_else(|| self.preferences.runs_kept()),
             disk_per_run_bytes: retained
-                .disk_per_run_bytes
-                .unwrap_or_else(|| self.preferences.disk_per_run_bytes()),
+                .disk_cap
+                .unwrap_or_else(|| self.preferences.disk_per_run_capped())
+                .then(|| {
+                    retained
+                        .disk_per_run_bytes
+                        .unwrap_or_else(|| self.preferences.disk_per_run_bytes())
+                }),
         }
     }
 

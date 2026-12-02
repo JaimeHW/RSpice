@@ -84,7 +84,6 @@ fn divider_returned_through_gnd_labels() -> RunTestHost {
     })
     .unwrap();
     state.model.sim_setup.save_policy.output_selection_mode = OutputSelectionMode::ExplicitOnly;
-    state.model.simulation.retained.disk_per_run_bytes = Some(u64::MAX);
     state
 }
 

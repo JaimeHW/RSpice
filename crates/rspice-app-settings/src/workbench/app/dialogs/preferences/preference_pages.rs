@@ -1049,12 +1049,13 @@ pub fn restore_defaults(
         ),
         PreferenceCategory::Simulation => preferences.restore_defaults(
             &[ChoicePreference::DefaultSolverPreset],
-            &[],
+            &[TogglePreference::DiskPerRunCap],
             &[
                 ScalarPreference::LocalParallelSlots,
                 ScalarPreference::SimultaneousTasks,
                 ScalarPreference::RunsKept,
                 ScalarPreference::DiskPerRunMib,
+                ScalarPreference::DiskReserveMib,
             ],
         ),
         PreferenceCategory::Projects => {

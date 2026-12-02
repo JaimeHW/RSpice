@@ -87,7 +87,7 @@ fn save_all_keeps_dc_sweeps_and_native_noise_results() {
         crate::simulation::execution::SavePolicy::PlanOwned {
             output_selection_mode: OutputSelectionMode::ExplicitOnly,
             retained_dataset_limit: 10,
-            maximum_storage_bytes: u64::MAX,
+            maximum_storage_bytes: None,
             live_streaming_enabled: false,
             retain_failure_diagnostics: true,
         },
@@ -162,7 +162,7 @@ fn hb_device_current_saved_terminal_probes_preserve_hierarchy_phase_and_receipts
         crate::simulation::execution::SavePolicy::PlanOwned {
             output_selection_mode: OutputSelectionMode::ExplicitOnly,
             retained_dataset_limit: 10,
-            maximum_storage_bytes: u64::MAX,
+            maximum_storage_bytes: None,
             live_streaming_enabled: false,
             retain_failure_diagnostics: true,
         },

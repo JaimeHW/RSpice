@@ -265,19 +265,21 @@ impl SimulationSavePolicy {
 }
 
 /// What a project keeps of its runs: how many each plan keeps, and the disk
-/// one run's saved outputs may take. Preferences give the default and the
-/// Results run list sets the project's own, and every run is prepared under
-/// it. A study document states its own or takes the default.
+/// one run's saved outputs may take when a cap is set. Preferences give the
+/// default and the Results run list sets the project's own, and every run is
+/// prepared under it. A study document states its own or takes the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunRetention {
     /// Runs a plan keeps before the oldest is dropped. Baselines are always
     /// kept.
     pub runs_kept: usize,
-    /// The disk one run's saved outputs may take. A run whose outputs are
-    /// known to need more is refused before it starts; one that reaches it
-    /// as it writes is stopped there.
-    pub disk_per_run_bytes: u64,
+    /// The disk one run's saved outputs may take, when someone set a cap: a
+    /// run whose outputs are known to need more is refused before it starts,
+    /// and one that reaches it as it writes is stopped there. Unset, a run
+    /// takes what its results drive has above the drive's reserve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_per_run_bytes: Option<u64>,
 }
 
 impl RunRetention {
@@ -285,9 +287,74 @@ impl RunRetention {
     pub const MOST_RUNS_KEPT: usize = 10_000;
 
     /// What Preferences keep until someone says otherwise: 20 runs a plan,
-    /// and 10 GiB a run.
+    /// and no cap on a run's disk.
     pub const DEFAULT: Self = Self {
         runs_kept: 20,
-        disk_per_run_bytes: 10 * 1024 * 1024 * 1024,
+        disk_per_run_bytes: None,
     };
+
+    /// The cap a cap starts at when it is first turned on: 10 GiB.
+    pub const FIRST_CAP_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+
+    /// The most one run in a browser keeps, cap or none: a browser page
+    /// addresses 4 GiB, and cannot say what its storage has free.
+    pub const BROWSER_CAP_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+    /// The free space a run leaves on its results drive unless Preferences
+    /// say otherwise: 2 GiB, the room the system and a project's own save
+    /// need.
+    pub const DEFAULT_RESERVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+    /// The cap a run is held to: the one set, and in a browser never more
+    /// than [`Self::BROWSER_CAP_BYTES`].
+    #[must_use]
+    pub fn cap(self, in_browser: bool) -> Option<u64> {
+        if in_browser {
+            Some(
+                self.disk_per_run_bytes
+                    .map_or(Self::BROWSER_CAP_BYTES, |cap| cap.min(Self::BROWSER_CAP_BYTES)),
+            )
+        } else {
+            self.disk_per_run_bytes
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RunRetention;
+
+    const GIB: u64 = 1 << 30;
+
+    /// A run's disk has no cap on the desktop until one is set; a browser
+    /// holds every run to what a page addresses, under any cap set above it.
+    #[test]
+    fn a_cap_holds_only_where_it_is_set_and_the_browser_keeps_its_own() {
+        let unset = RunRetention::DEFAULT;
+        assert_eq!(unset.cap(false), None);
+        assert_eq!(unset.cap(true), Some(RunRetention::BROWSER_CAP_BYTES));
+        let set = RunRetention {
+            disk_per_run_bytes: Some(10 * GIB),
+            ..unset
+        };
+        assert_eq!(set.cap(false), Some(10 * GIB));
+        assert_eq!(set.cap(true), Some(4 * GIB));
+        let small = RunRetention {
+            disk_per_run_bytes: Some(GIB),
+            ..unset
+        };
+        assert_eq!(small.cap(true), Some(GIB), "a smaller cap holds in a browser too");
+    }
+
+    /// A study document that names no cap runs without one.
+    #[test]
+    fn a_retention_without_a_cap_reads_and_writes_without_one() {
+        let read: RunRetention =
+            serde_json::from_str(r#"{"runs_kept": 3}"#).expect("a retention without a cap");
+        assert_eq!(read.disk_per_run_bytes, None);
+        assert_eq!(
+            serde_json::to_string(&read).expect("written"),
+            r#"{"runs_kept":3}"#
+        );
+    }
 }

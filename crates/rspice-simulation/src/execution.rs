@@ -16,6 +16,7 @@ pub use snapshot::run_set_machine;
 pub mod preparation;
 #[cfg(test)]
 mod qpss_artifact_tests;
+pub mod run_disk;
 pub mod run_memory;
 mod snapshot;
 mod source_lines;

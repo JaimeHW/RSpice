@@ -161,7 +161,7 @@ impl StudyDocument {
             if !(1..=RunRetention::MOST_RUNS_KEPT).contains(&retention.runs_kept) {
                 return Err(invalid("retention.runs_kept must be from 1 through 10,000"));
             }
-            if retention.disk_per_run_bytes == 0 {
+            if retention.disk_per_run_bytes == Some(0) {
                 return Err(invalid(
                     "retention.disk_per_run_bytes must be greater than zero",
                 ));

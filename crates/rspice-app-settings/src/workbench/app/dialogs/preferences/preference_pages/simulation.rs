@@ -1,16 +1,17 @@
 //! The Simulation page: what a new plan starts from, how much of the machine
-//! one run may use, how many of a run's tasks solve at once, and what a
-//! project keeps of its runs unless it says otherwise.
+//! one run may use, how many of a run's tasks solve at once, what a project
+//! keeps of its runs unless it says otherwise, and the free space a run
+//! leaves on the drive its results go to.
 
 use egui::Ui;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::workbench::{ChoicePreference, ScalarPreference};
+use crate::workbench::{ChoicePreference, ScalarPreference, TogglePreference};
 use rspice_app_state::workbench::preferences::{MOST_RUNS_KEPT, mib_text, parse_mib};
 
 use super::super::preferences_shell::{
-    control_width, searchable_row, section_heading, value_column,
+    control_width, preference_switch, searchable_row, section_heading, value_column,
 };
 use super::{NUMERIC_FIELD_WIDTH, PreferencesDialogs, choice_row, solver_threads_row};
 
@@ -30,6 +31,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     simultaneous_tasks_row(ui, state);
     runs_kept_row(ui, state);
     disk_per_run_row(ui, state);
+    disk_reserve_row(ui, state);
 }
 
 /// The cores of the machine the app runs on; one in a browser, which asks
@@ -148,43 +150,90 @@ fn runs_kept_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     );
 }
 
-/// The disk one run's saved outputs may take, in a project that sets no
-/// figure of its own.
+/// Whether a run's disk is capped, and the cap, in a project that sets no
+/// cap of its own. Off, the reserve below is what protects the drive.
 fn disk_per_run_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     searchable_row(
         ui,
         "Disk per run",
-        "The disk one run's saved outputs may take, unless the project sets its own on the \
-         Results run list.",
-        &["storage", "budget", "space", "size"],
+        "Off, a run takes what its drive has above the reserve. On, a run stops where its \
+         saved outputs reach this size, unless the project sets its own on the Results run \
+         list.",
+        &["storage", "budget", "space", "size", "cap", "limit"],
         |ui| {
             value_column(ui, |ui| {
-                let mut mib = state
-                    .model
-                    .preferences
-                    .scalar(ScalarPreference::DiskPerRunMib);
-                let response = ui.add_sized(
-                    [
-                        NUMERIC_FIELD_WIDTH.min(control_width(ui)),
-                        Tokens::get(ui.ctx()).metrics.ctl_h,
-                    ],
-                    egui::DragValue::new(&mut mib)
-                        .range(1..=u32::MAX)
-                        .speed(16.0)
-                        .custom_formatter(|mib, _| mib_text(mib))
-                        .custom_parser(parse_mib),
-                );
-                response.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Disk per run")
+                ui.horizontal(|ui| {
+                    let mut capped = state.model.preferences.disk_per_run_capped();
+                    if preference_switch(
+                        ui,
+                        TogglePreference::DiskPerRunCap.stable_id(),
+                        "Cap the disk per run",
+                        &mut capped,
+                    ) {
+                        state
+                            .model
+                            .preferences
+                            .set_toggle(TogglePreference::DiskPerRunCap, capped);
+                    }
+                    ui.add_enabled_ui(capped, |ui| {
+                        size_field(
+                            ui,
+                            state,
+                            ScalarPreference::DiskPerRunMib,
+                            "Disk per run",
+                            1,
+                        );
+                    });
                 });
-                if response.changed() {
-                    state
-                        .model
-                        .preferences
-                        .set_scalar(ScalarPreference::DiskPerRunMib, mib)
-                        .expect("the field holds the size inside the preference domain");
-                }
             });
         },
     );
+}
+
+/// The free space a run leaves on the drive its results go to: a run that
+/// reaches it pauses until there is room again.
+fn disk_reserve_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
+    searchable_row(
+        ui,
+        "Disk reserve",
+        "The free space a run leaves on the drive its results go to. A run that reaches it \
+         pauses until you free some space.",
+        &["storage", "space", "free", "drive", "pause"],
+        |ui| {
+            value_column(ui, |ui| {
+                size_field(ui, state, ScalarPreference::DiskReserveMib, "Disk reserve", 0);
+            });
+        },
+    );
+}
+
+/// A size held in MiB, typed or dragged as the page's numeric fields are, from
+/// `least` MiB.
+fn size_field(
+    ui: &mut Ui,
+    state: &mut PreferencesDialogs<'_>,
+    key: ScalarPreference,
+    label: &'static str,
+    least: u32,
+) {
+    let mut mib = state.model.preferences.scalar(key);
+    let response = ui.add_sized(
+        [
+            NUMERIC_FIELD_WIDTH.min(control_width(ui)),
+            Tokens::get(ui.ctx()).metrics.ctl_h,
+        ],
+        egui::DragValue::new(&mut mib)
+            .range(least..=u32::MAX)
+            .speed(16.0)
+            .custom_formatter(|mib, _| mib_text(mib))
+            .custom_parser(parse_mib),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, label));
+    if response.changed() {
+        state
+            .model
+            .preferences
+            .set_scalar(key, mib)
+            .expect("the field holds the size inside the preference domain");
+    }
 }

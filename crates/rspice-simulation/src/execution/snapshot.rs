@@ -83,7 +83,8 @@ pub enum SavePolicy {
     PlanOwned {
         output_selection_mode: rspice_simulation_contract::output_policy::OutputSelectionMode,
         retained_dataset_limit: usize,
-        maximum_storage_bytes: u64,
+        /// The cap on what one run keeps, when one is set.
+        maximum_storage_bytes: Option<u64>,
         live_streaming_enabled: bool,
         retain_failure_diagnostics: bool,
     },
@@ -91,7 +92,8 @@ pub enum SavePolicy {
 
 impl SavePolicy {
     /// What a plan saves, under what its project keeps: the plan's choices,
-    /// with the runs kept and the disk one run may take from `retention`.
+    /// with the runs kept and the cap on one run's disk from `retention`,
+    /// which a browser always holds to its own.
     pub fn plan_owned(
         policy: rspice_simulation_contract::output_policy::SimulationSavePolicy,
         retention: rspice_simulation_contract::output_policy::RunRetention,
@@ -102,7 +104,9 @@ impl SavePolicy {
                 1,
                 rspice_simulation_contract::output_policy::RunRetention::MOST_RUNS_KEPT,
             ),
-            maximum_storage_bytes: retention.disk_per_run_bytes.max(1),
+            maximum_storage_bytes: retention
+                .cap(cfg!(target_arch = "wasm32"))
+                .map(|cap| cap.max(1)),
             live_streaming_enabled: policy.live_streaming_enabled,
             retain_failure_diagnostics: policy.retain_failure_diagnostics,
         }
@@ -146,7 +150,8 @@ impl SavePolicy {
         }
     }
 
-    /// Hard ceiling for the retained evidence owned by one prepared run.
+    /// Hard ceiling for the retained evidence owned by one prepared run,
+    /// when a cap is set.
     ///
     /// Manual-deck execution intentionally has no plan-owned ceiling. Studio
     /// runs authenticate this value in the prepared snapshot and enforce it a
@@ -157,7 +162,7 @@ impl SavePolicy {
             Self::PlanOwned {
                 maximum_storage_bytes,
                 ..
-            } => Some(maximum_storage_bytes),
+            } => maximum_storage_bytes,
         }
     }
 
@@ -196,7 +201,13 @@ impl SavePolicy {
                 rspice_simulation_contract::output_policy::OutputSelectionMode::SaveAll => 2,
             });
             writer.usize(retained_dataset_limit);
-            writer.u64(maximum_storage_bytes);
+            match maximum_storage_bytes {
+                Some(bytes) => {
+                    writer.u8(1);
+                    writer.u64(bytes);
+                }
+                None => writer.u8(0),
+            }
             writer.bool(live_streaming_enabled);
             writer.bool(retain_failure_diagnostics);
         }

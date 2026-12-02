@@ -391,7 +391,10 @@ where
             tasks.iter().map(|task| (task.instance_id(), task.run_at())),
         ),
         inputs.analysis.sim_setup.save_policy.output_selection_mode,
-        inputs.retention.disk_per_run_bytes.max(1),
+        inputs
+            .retention
+            .cap(cfg!(target_arch = "wasm32"))
+            .map(|cap| cap.max(1)),
     )?;
     let tasks = attach_saved_output_contracts(tasks, &effective_saved_outputs)?;
     if tasks.is_empty() {

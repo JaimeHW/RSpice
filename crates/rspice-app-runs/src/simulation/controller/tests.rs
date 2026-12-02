@@ -27,7 +27,7 @@ fn save_all_retains_engine_results_while_explicit_empty_retains_none() {
     let policy = |mode| crate::simulation::execution::SavePolicy::PlanOwned {
         output_selection_mode: mode,
         retained_dataset_limit: 10,
-        maximum_storage_bytes: u64::MAX,
+        maximum_storage_bytes: None,
         live_streaming_enabled: true,
         retain_failure_diagnostics: true,
     };
@@ -296,7 +296,7 @@ fn plan_owned_runtime_retention_enforces_authenticated_storage_ceiling() {
     controller.current_save_policy = crate::simulation::execution::SavePolicy::PlanOwned {
         output_selection_mode: crate::state::OutputSelectionMode::SaveAll,
         retained_dataset_limit: 10,
-        maximum_storage_bytes: required - 1,
+        maximum_storage_bytes: Some(required - 1),
         live_streaming_enabled: false,
         retain_failure_diagnostics: true,
     };
@@ -340,7 +340,7 @@ fn provisional_live_result_obeys_the_authenticated_storage_ceiling() {
     controller.current_save_policy = crate::simulation::execution::SavePolicy::PlanOwned {
         output_selection_mode: crate::state::OutputSelectionMode::SaveAll,
         retained_dataset_limit: 10,
-        maximum_storage_bytes: partial.retained_storage_bytes() - 1,
+        maximum_storage_bytes: Some(partial.retained_storage_bytes() - 1),
         live_streaming_enabled: true,
         retain_failure_diagnostics: true,
     };

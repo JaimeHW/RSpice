@@ -46,7 +46,7 @@ fn policy(mode: OutputSelectionMode) -> SavePolicy {
     SavePolicy::PlanOwned {
         output_selection_mode: mode,
         retained_dataset_limit: 10,
-        maximum_storage_bytes: u64::MAX,
+        maximum_storage_bytes: None,
         live_streaming_enabled: false,
         retain_failure_diagnostics: true,
     }

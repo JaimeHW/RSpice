@@ -197,8 +197,13 @@ pub struct RetainedSimulationState {
     /// the difference between a retention policy and data loss.
     pub retained_dataset_limit: Option<usize>,
 
-    /// The disk one run's saved outputs may take, as the project sets it on
-    /// the Results run list. `None` means "Disk per run" in Preferences.
+    /// Whether the project caps one run's disk, as it sets it on the Results
+    /// run list. `None` means the "Disk per run" switch in Preferences.
+    pub disk_cap: Option<bool>,
+
+    /// The cap on one run's disk, as the project sets it on the Results run
+    /// list, kept while the cap is off. `None` means "Disk per run" in
+    /// Preferences.
     pub disk_per_run_bytes: Option<u64>,
 
     /// What a project that names no limit keeps: "Runs kept" in Preferences.

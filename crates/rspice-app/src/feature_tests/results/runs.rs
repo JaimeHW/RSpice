@@ -1130,8 +1130,9 @@ fn a_runs_pin_on_its_row_pins_and_releases_it() {
 }
 
 /// The run list's bar says what the project keeps of its runs, Preferences'
-/// figures until it is changed there; the runs kept and disk per run set on
-/// it are the project's, and the next run is prepared under them.
+/// figures until it is changed there; the runs kept and the cap on a run's
+/// disk set on it are the project's, and the next run is prepared under
+/// them. A run's disk has no cap until a switch sets one.
 #[test]
 fn the_run_list_bar_sets_what_the_project_keeps_and_a_run_is_prepared_under_it() {
     use rspice_app_state::state::SimulationRunIntent;
@@ -1171,8 +1172,8 @@ fn the_run_list_bar_sets_what_the_project_keeps_and_a_run_is_prepared_under_it()
     };
     assert_eq!(
         prepared(&desk),
-        (Some(9), Some(64 << 20)),
-        "Preferences' figures, until the project sets its own"
+        (Some(9), None),
+        "Preferences' figures, until the project sets its own, and no cap"
     );
     let field = |desk: &mut Desk, label: &str| {
         desk.nodes()
@@ -1183,10 +1184,22 @@ fn the_run_list_bar_sets_what_the_project_keeps_and_a_run_is_prepared_under_it()
     };
     let runs = field(&mut desk, "Runs kept");
     desk.set_value(runs, 7.0);
+    let (switch, _) = desk
+        .nodes()
+        .into_iter()
+        .find(|(_, node)| node.label() == Some("Cap the disk per run"))
+        .expect("the run list's bar has the cap's switch");
+    desk.click(switch);
+    assert_eq!(
+        prepared(&desk),
+        (Some(7), Some(64 << 20)),
+        "the switch caps a run at Preferences' size"
+    );
     let disk = field(&mut desk, "Disk per run");
     desk.set_value(disk, 512.0);
     let retained = &desk.app.state.model.simulation.retained;
     assert_eq!(retained.retained_dataset_limit, Some(7));
+    assert_eq!(retained.disk_cap, Some(true));
     assert_eq!(retained.disk_per_run_bytes, Some(512 << 20));
     assert_eq!(prepared(&desk), (Some(7), Some(512 << 20)));
 }

@@ -30,7 +30,7 @@ struct ProcessStores {
 static PROCESS_STORES: OnceLock<Result<ProcessStores, String>> = OnceLock::new();
 static NEXT_SEGMENT: AtomicU64 = AtomicU64::new(0);
 
-fn stores_root() -> PathBuf {
+pub(crate) fn stores_root() -> PathBuf {
     std::env::temp_dir().join(STORES_FOLDER)
 }
 

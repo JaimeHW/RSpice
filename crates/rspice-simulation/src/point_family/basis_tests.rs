@@ -103,7 +103,7 @@ fn run_projected(deck: &str, base: CornerBaseMode) -> SimulationRun {
             output_selection_mode:
                 rspice_simulation_contract::output_policy::OutputSelectionMode::ExplicitOnly,
             retained_dataset_limit: 10,
-            maximum_storage_bytes: u64::MAX,
+            maximum_storage_bytes: None,
             live_streaming_enabled: false,
             retain_failure_diagnostics: true,
         },

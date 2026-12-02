@@ -31,7 +31,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
 use super::edit::SaveChoice;
-use super::save_estimate::{OverLimit, SaveEstimate, save_estimate};
+use super::save_estimate::{OverLimit, Room, SaveEstimate, room, save_estimate};
 use super::{TABLE_ID, save_hover};
 
 /// The panel's width, as the mockup draws it.
@@ -72,10 +72,10 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
         .map(|payload| payload.save_blocks.clone())
         .unwrap_or_default();
     let estimate = save_estimate(cx.model, cx.handles.run_controller);
-    let limit = cx.model.run_retention().disk_per_run_bytes;
+    let room = room(cx.model, results_drive(ui));
     let over = estimate
         .as_deref()
-        .map_or(OverLimit::No, |estimate| estimate.over(limit));
+        .map_or(OverLimit::No, |estimate| estimate.against(&room));
     let response = Button::new(save_label(&policy, &rules, over))
         .menu()
         .warn(over != OverLimit::No)
@@ -84,7 +84,7 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
     let shown = AnchoredPanel::new("simulate.outputs.save", PANEL_WIDTH).show(
         ui,
         &response,
-        |ui| size_strip(ui, estimate.as_deref(), limit),
+        |ui| size_strip(ui, estimate.as_deref(), &room),
         |ui| {
             let mut choice = None;
             signals(ui, &policy, &rules, estimate.as_deref(), &mut choice);
@@ -103,9 +103,32 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
     shown.and_then(|((), body, footer)| body.or(footer))
 }
 
+/// How long a reading of the results drive's free space stands: the panel
+/// and the button's label read it every frame the page shows.
+const DRIVE_READ_SECONDS: f32 = 1.0;
+
+/// The results drive's free space, read at most once a second.
+fn results_drive(ui: &Ui) -> Option<rspice_simulation::execution::run_disk::ResultsDrive> {
+    use rspice_app_state::time_compat::Instant;
+    use rspice_simulation::execution::run_disk::ResultsDrive;
+    let id = egui::Id::new("simulate.outputs.save.drive");
+    let held = ui
+        .ctx()
+        .data(|data| data.get_temp::<(Instant, Option<ResultsDrive>)>(id))
+        .filter(|(at, _)| at.elapsed().as_secs_f32() < DRIVE_READ_SECONDS);
+    if let Some((_, drive)) = held {
+        return drive;
+    }
+    let drive = rspice_simulation::execution::run_disk::results_drive();
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(id, (Instant::now(), drive.clone())));
+    drive
+}
+
 /// The Save button's label: the mode, and whether a choice beside it or a
 /// block rule differs from its default; "over the limit" when a run of
-/// this size would be refused or stopped.
+/// this size would be refused or stopped at its cap, and "over free space"
+/// when it may bring its drive down to the reserve.
 #[must_use]
 pub fn save_label(
     policy: &SimulationSavePolicy,
@@ -117,6 +140,7 @@ pub fn save_label(
         (OverLimit::Refused | OverLimit::LikelyStopped | OverLimit::MayBeStopped, ..) => {
             "Save: over the limit"
         }
+        (OverLimit::LikelyPaused | OverLimit::MayPause, ..) => "Save: over free space",
         (_, OutputSelectionMode::ExplicitOnly, true) => "Save: selected only, custom",
         (_, OutputSelectionMode::ExplicitOnly, false) => "Save: selected only",
         (_, OutputSelectionMode::SaveAll, true) => "Save: all signals, custom",
@@ -192,10 +216,10 @@ fn paint_runs(ui: &Ui, left: f32, y: f32, runs: &[(&str, FontId, Color32)]) -> f
 
 /// The size strip: what a run keeps against the per-run limit, and when it
 /// is over, a line that says what happens.
-fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, limit: u64) {
+fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
-    let over = estimate.map_or(OverLimit::No, |estimate| estimate.over(limit));
+    let over = estimate.map_or(OverLimit::No, |estimate| estimate.against(room));
     let height = if over == OverLimit::No {
         STRIP_HEIGHT
     } else {
@@ -241,29 +265,57 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, limit: u64) {
             words.to_owned()
         }
     };
-    // The meter and the limit, right-aligned.
-    let limit_text = format!("{} limit", size_text(limit));
-    let laid = galley(ui, &limit_text, body_font(), c.text_dim);
-    let limit_left = rect.right() - LABEL_X - laid.size().x;
-    ui.painter()
-        .galley(pos2(limit_left, y - laid.size().y * 0.5), laid, c.text_dim);
-    let meter = Rect::from_center_size(
-        pos2(limit_left - tokens::SP_5 - METER_WIDTH * 0.5, y),
-        vec2(METER_WIDTH, 4.0),
-    );
-    ui.painter().rect_filled(meter, 2.0, c.bg_inset);
-    if let Some(estimate) = estimate {
-        let share = (estimate.bytes as f64 / limit.max(1) as f64).clamp(0.0, 1.0) as f32;
-        let filled = Rect::from_min_size(
-            meter.min,
-            vec2((meter.width() * share).max(meter.height()), meter.height()),
+    // The meter and what it measures against, right-aligned: the cap, or
+    // the drive's free space. A host that cannot say what its drive has
+    // draws no meter.
+    let size = estimate.map_or_else(String::new, |estimate| size_text(estimate.bytes));
+    let measured = match room {
+        Room::Cap { bytes, place } => Some((
+            *bytes,
+            match estimate {
+                Some(_) => format!("{size} of a {} cap", size_text(*bytes)),
+                None => format!("A {} cap", size_text(*bytes)),
+            },
+            Some(place.sentence()),
+        )),
+        Room::Free {
+            drive, free_bytes, ..
+        } => Some((
+            *free_bytes,
+            match estimate {
+                Some(_) => format!("{size} of {} free on {drive}", size_text(*free_bytes)),
+                None => format!("{} free on {drive}", size_text(*free_bytes)),
+            },
+            None,
+        )),
+        Room::Unknown => None,
+    };
+    let limit_text = measured
+        .as_ref()
+        .map_or_else(String::new, |(_, text, _)| text.clone());
+    if let Some((against, text, _)) = &measured {
+        let laid = galley(ui, text, body_font(), c.text_dim);
+        let limit_left = rect.right() - LABEL_X - laid.size().x;
+        ui.painter()
+            .galley(pos2(limit_left, y - laid.size().y * 0.5), laid, c.text_dim);
+        let meter = Rect::from_center_size(
+            pos2(limit_left - tokens::SP_5 - METER_WIDTH * 0.5, y),
+            vec2(METER_WIDTH, 4.0),
         );
-        let fill = if over == OverLimit::No {
-            c.accent
-        } else {
-            c.warn
-        };
-        ui.painter().rect_filled(filled, 2.0, fill);
+        ui.painter().rect_filled(meter, 2.0, c.bg_inset);
+        if let Some(estimate) = estimate {
+            let share = (estimate.bytes as f64 / (*against).max(1) as f64).clamp(0.0, 1.0) as f32;
+            let filled = Rect::from_min_size(
+                meter.min,
+                vec2((meter.width() * share).max(meter.height()), meter.height()),
+            );
+            let fill = if over == OverLimit::No {
+                c.accent
+            } else {
+                c.warn
+            };
+            ui.painter().rect_filled(filled, 2.0, fill);
+        }
     }
     let line = over.line();
     if let Some(line) = line {
@@ -274,9 +326,24 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, limit: u64) {
             &[(line, body_font(), c.warn)],
         );
     }
-    let spoken = match line {
-        Some(line) => format!("{sentence} {limit_text}. {line}"),
-        None => format!("{sentence} {limit_text}."),
+    let place = measured.as_ref().and_then(|(_, _, place)| *place);
+    let spoken = [
+        Some(sentence.as_str()),
+        (!limit_text.is_empty()).then_some(limit_text.as_str()),
+        line,
+        place,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|part| part.trim_end_matches('.'))
+    .collect::<Vec<_>>()
+    .join(". ")
+        + ".";
+    // Where the cap is set is said on the strip's hover: the strip keeps
+    // the meter's one line.
+    let response = match place {
+        Some(place) => response.on_hover_text(place),
+        None => response,
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
 }

@@ -57,8 +57,9 @@ pub fn plan_capture_workload<'a>(
     CaptureWorkload::narrowed(points_by_analysis, matrix, engine_task_points)
 }
 
-/// Refuse a plan whose retained evidence provably would not fit the disk one
-/// run may take, `storage_limit`.
+/// Refuse a plan whose retained evidence provably would not fit the cap on
+/// one run's disk, `storage_limit`, when one is set; with none, nothing is
+/// refused here.
 ///
 /// Only a lower bound refuses: [`CaptureLedger::proven_bytes`], from the same
 /// fold over the same outputs the Save panel's size reads, priced over the
@@ -73,8 +74,11 @@ pub fn validate_plan_saved_output_budget<'a>(
     tasks: impl Iterator<Item = (AnalysisInstanceId, &'a AnalysisSpec)> + Clone,
     workload: &crate::capture_ledger::CaptureWorkload,
     output_selection_mode: OutputSelectionMode,
-    storage_limit: u64,
+    storage_limit: Option<u64>,
 ) -> Result<(), PreparationError> {
+    let Some(storage_limit) = storage_limit else {
+        return Ok(());
+    };
     let reports = outputs
         .iter()
         .map(|output| crate::output_contract::preflight_saved_output(output, tasks.clone()))

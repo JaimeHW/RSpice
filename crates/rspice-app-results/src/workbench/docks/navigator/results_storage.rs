@@ -8,6 +8,7 @@ use rspice_simulation_contract::output_policy::RunRetention;
 use rspice_simulation_contract::run_set::format_bytes;
 
 use crate::ui::tokens::Tokens;
+use crate::ui::widgets::{SWITCH_WIDTH, paint_switch};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{Fact, fact_label_width, fact_row_control_on, fact_rows_on};
 
@@ -124,14 +125,20 @@ const MIB: u64 = 1024 * 1024;
 /// The two figures' fields, one width, as Preferences' numeric fields are.
 const FIGURE_W: f32 = 88.0;
 
-/// The project's retention, as the bar's first two rows: the runs it keeps
-/// and the disk each may take. They read what Preferences set until they
-/// are changed here; from then on the figures are the project's, saved
-/// with its results.
+/// The project's retention, as the bar's first two rows: the runs it keeps,
+/// and whether a run's disk is capped and at what. They read what
+/// Preferences set until they are changed here; from then on the figures are
+/// the project's, saved with its results.
 fn retention_rows(ui: &mut Ui, model: &mut Model, label_width: f32) {
     let retention = model.run_retention();
     let mut runs = retention.runs_kept;
-    let mut mib = (retention.disk_per_run_bytes / MIB).max(1);
+    let capped = retention.disk_per_run_bytes.is_some();
+    let cap = model
+        .simulation
+        .retained
+        .disk_per_run_bytes
+        .unwrap_or_else(|| model.preferences.disk_per_run_bytes());
+    let mut mib = (cap / MIB).max(1);
     let changed = fact_row_control_on(ui, RUNS_KEPT, label_width, |ui| {
         let response = ui.add_sized(
             [FIGURE_W, ui.spacing().interact_size.y],
@@ -147,21 +154,48 @@ fn retention_rows(ui: &mut Ui, model: &mut Model, label_width: f32) {
     if changed {
         model.simulation.retained.retained_dataset_limit = Some(runs);
     }
-    let changed = fact_row_control_on(ui, DISK_PER_RUN, label_width, |ui| {
-        let response = ui.add_sized(
-            [FIGURE_W, ui.spacing().interact_size.y],
-            egui::DragValue::new(&mut mib)
-                .range(1..=u64::MAX / MIB)
-                .speed(16.0)
-                .custom_formatter(|mib, _| mib_text(mib))
-                .custom_parser(parse_mib),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, DISK_PER_RUN)
-        });
-        response.changed()
+    let (switched, sized) = fact_row_control_on(ui, DISK_PER_RUN, label_width, |ui| {
+        ui.horizontal(|ui| {
+            // Off, a run takes what its drive has above the reserve; on, it
+            // stops at the size beside the switch.
+            let (rect, switch) = ui.allocate_exact_size(
+                egui::vec2(SWITCH_WIDTH, ui.spacing().interact_size.y),
+                egui::Sense::click(),
+            );
+            paint_switch(ui, rect.center(), capped, switch.hovered(), ui.clip_rect());
+            crate::ui::theme::paint_focus_ring(ui, &switch, rect);
+            switch.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    true,
+                    capped,
+                    "Cap the disk per run",
+                )
+            });
+            let size = ui
+                .add_enabled_ui(capped, |ui| {
+                    let response = ui.add_sized(
+                        [FIGURE_W, ui.spacing().interact_size.y],
+                        egui::DragValue::new(&mut mib)
+                            .range(1..=u64::MAX / MIB)
+                            .speed(16.0)
+                            .custom_formatter(|mib, _| mib_text(mib))
+                            .custom_parser(parse_mib),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, DISK_PER_RUN)
+                    });
+                    response.changed()
+                })
+                .inner;
+            (switch.clicked(), size)
+        })
+        .inner
     });
-    if changed {
+    if switched {
+        model.simulation.retained.disk_cap = Some(!capped);
+    }
+    if sized {
         model.simulation.retained.disk_per_run_bytes = Some(mib * MIB);
     }
 }
