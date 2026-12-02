@@ -21,6 +21,14 @@
 //! quantities) and the residual has at least 30, past which Student's t is
 //! within 4 % of the normal; with fewer, the noise of the coefficients would
 //! outweigh what the joint fit adds.
+//!
+//! Most of a joint fit's work is the correlation matrix of its quantities, a
+//! sum over every trial of every pair: at 10,000 trials of 2,000 quantities,
+//! about 2·10¹⁰ multiplications over a standardised table of 160 MB. It is
+//! summed a block of trials at a time, the block's values staying in a core's
+//! cache while every pair is taken over it, on as many threads as the machine
+//! has where it has threads. [`contributions_observed`] states how far it has
+//! got and can be stopped, for a caller that runs it in the background.
 
 use std::collections::HashMap;
 
@@ -32,6 +40,24 @@ const MIN_RESIDUAL_DEGREES: usize = 30;
 /// The least part of a quantity's variance the others may leave unexplained
 /// before the joint fit cannot tell it from them.
 const COLLINEAR_PIVOT: f64 = 1e-10;
+
+/// The trials summed into the correlation matrix at a time: 64 values of
+/// each of 2,000 quantities are 1 MB, which stays in a core's own cache while
+/// every pair of quantities is multiplied over it.
+const GRAM_BLOCK: usize = 64;
+
+/// The share of a joint fit's work its correlation matrix takes; the rest is
+/// the matrix's factorisation.
+const GRAM_SHARE: f64 = 0.85;
+
+/// The work was stopped by its observer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stopped;
+
+/// An observer that never stops the work.
+fn unobserved(_: f64) -> bool {
+    true
+}
 
 /// How the shares were found.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -166,7 +192,10 @@ pub fn specification_contributions(
     columns: &[Vec<f32>],
     values: &[Option<f64>],
 ) -> SpecificationContributions {
-    contributions_with(columns, values, &mut None)
+    match contributions_with(columns, values, &mut None, &mut unobserved) {
+        Ok(found) => found,
+        Err(Stopped) => unreachable!("an observer that never stops stopped the fit"),
+    }
 }
 
 /// The contributions of `columns` to each specification, one result per
@@ -177,11 +206,59 @@ pub fn contributions(
     columns: &[Vec<f32>],
     specifications: &[Vec<Option<f64>>],
 ) -> Vec<SpecificationContributions> {
+    match contributions_observed(columns, specifications, &mut unobserved) {
+        Some(found) => found,
+        None => unreachable!("an observer that never stops stopped the fit"),
+    }
+}
+
+/// [`contributions`], telling `observe` how far it has got, as a fraction
+/// from 0 to 1, as it goes; `observe` returns `false` to stop it, and then it
+/// returns `None`.
+pub fn contributions_observed(
+    columns: &[Vec<f32>],
+    specifications: &[Vec<Option<f64>>],
+    observe: &mut dyn FnMut(f64) -> bool,
+) -> Option<Vec<SpecificationContributions>> {
     let mut design = None;
-    specifications
-        .iter()
-        .map(|values| contributions_with(columns, values, &mut design))
-        .collect()
+    let count = specifications.len().max(1) as f64;
+    let mut found = Vec::with_capacity(specifications.len());
+    for (index, values) in specifications.iter().enumerate() {
+        let mut part = |done: f64| observe((index as f64 + done) / count);
+        found.push(contributions_with(columns, values, &mut design, &mut part).ok()?);
+        if !observe((index + 1) as f64 / count) {
+            return None;
+        }
+    }
+    Some(found)
+}
+
+/// What a set of trials drew, and what each quantity of it does to each of
+/// the specifications measured over those trials.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrialContributions {
+    /// Every quantity some trial drew, in the order the table holds them.
+    pub quantities: Vec<DrawnQuantity>,
+    /// One per specification, in the order they were asked for.
+    pub specifications: Vec<SpecificationContributions>,
+}
+
+/// What the trials named by `rows` (a record and the trial's row in it,
+/// each) drew, against each specification of `specifications` (one value
+/// per trial, in the order of `rows`). `observe` hears how far the work has
+/// got, as a fraction from 0 to 1, and returns `false` to stop it; `None`
+/// when it was stopped.
+pub fn trial_contributions(
+    rows: &[(&MonteCarloDraws, usize)],
+    specifications: &[Vec<Option<f64>>],
+    observe: &mut dyn FnMut(f64) -> bool,
+) -> Option<TrialContributions> {
+    let table = DrawTable::gather(rows);
+    let specifications = contributions_observed(&table.columns, specifications, observe)?;
+    Some(TrialContributions {
+        quantities: table.quantities,
+        specifications,
+    })
 }
 
 /// One row of the table per owner: an instance's or a model card's
@@ -234,7 +311,8 @@ fn contributions_with(
     columns: &[Vec<f32>],
     values: &[Option<f64>],
     design: &mut Option<Design>,
-) -> SpecificationContributions {
+    observe: &mut dyn FnMut(f64) -> bool,
+) -> Result<SpecificationContributions, Stopped> {
     let measured: Vec<usize> = (0..values.len())
         .filter(|&trial| values[trial].is_some_and(f64::is_finite))
         .collect();
@@ -266,7 +344,7 @@ fn contributions_with(
             .as_ref()
             .is_some_and(|design| design.varied == jointly_varied && design.trials == complete)
         {
-            *design = Some(Design::new(columns, jointly_varied, complete));
+            *design = Some(Design::new(columns, jointly_varied, complete, observe)?);
         }
         if let Some(design) = design.as_ref() {
             match design.fit(values) {
@@ -280,7 +358,7 @@ fn contributions_with(
                     for (&column, contribution) in design.varied.iter().zip(fit.contributions) {
                         result.quantities[column] = contribution;
                     }
-                    return result;
+                    return Ok(result);
                 }
                 None => result.method = FitMethod::OneAtATime { collinear: true },
             }
@@ -289,7 +367,7 @@ fn contributions_with(
     for &column in &varied {
         result.quantities[column] = alone(&columns[column], values, &measured);
     }
-    result
+    Ok(result)
 }
 
 fn varies(column: &[f32], trials: &[usize]) -> bool {
@@ -311,11 +389,128 @@ fn moments(samples: impl Iterator<Item = f64> + Clone) -> (f64, f64, usize) {
     (mean, squares, count)
 }
 
+/// The dot product of `left` and `right`, summed in four running sums a
+/// core can keep going at once.
 fn dot(left: &[f64], right: &[f64]) -> f64 {
-    left.iter()
-        .zip(right)
+    let mut sums = [0.0; 4];
+    let (mut left_fours, mut right_fours) = (left.chunks_exact(4), right.chunks_exact(4));
+    for (left, right) in left_fours.by_ref().zip(right_fours.by_ref()) {
+        for ((sum, left), right) in sums.iter_mut().zip(left).zip(right) {
+            *sum += left * right;
+        }
+    }
+    let rest: f64 = left_fours
+        .remainder()
+        .iter()
+        .zip(right_fours.remainder())
         .map(|(left, right)| left * right)
-        .sum()
+        .sum();
+    (sums[0] + sums[1]) + (sums[2] + sums[3]) + rest
+}
+
+/// How many threads a correlation matrix is summed on: the machine's, where
+/// it has threads, for a matrix big enough to be worth them.
+fn workers(trials: usize, quantities: usize) -> usize {
+    const WORTH_A_THREAD: usize = 1 << 24;
+    if cfg!(target_arch = "wasm32") || trials * quantities * quantities < WORTH_A_THREAD {
+        return 1;
+    }
+    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+}
+
+/// The rows of a `size`-row lower triangle cut into `parts` runs of about
+/// equal area, as `(first, past)` row ranges.
+fn bands(size: usize, parts: usize) -> Vec<(usize, usize)> {
+    let parts = parts.clamp(1, size.max(1));
+    let edge = |part: usize| {
+        let edge = (size as f64 * (part as f64 / parts as f64).sqrt()).round() as usize;
+        edge.min(size)
+    };
+    (0..parts)
+        .map(|part| (edge(part), edge(part + 1)))
+        .filter(|(first, past)| past > first)
+        .collect()
+}
+
+/// Add block `block` of the trials into rows `first..` of the lower
+/// triangle `band` holds, of the Gram matrix of the `quantities` columns of
+/// `trials` values each that `table` holds.
+fn add_block(
+    band: &mut [f64],
+    first: usize,
+    (table, trials, quantities): (&[f64], usize, usize),
+    block: usize,
+) {
+    let start = block * GRAM_BLOCK;
+    let end = (start + GRAM_BLOCK).min(trials);
+    let column = |index: usize| &table[index * trials + start..index * trials + end];
+    for (offset, row) in band.chunks_exact_mut(quantities).enumerate() {
+        let i = first + offset;
+        let left = column(i);
+        for (j, cell) in row[..=i].iter_mut().enumerate() {
+            *cell += dot(left, column(j));
+        }
+    }
+}
+
+/// The lower triangle of the Gram matrix of the `quantities` columns of
+/// `trials` values each that `table` holds, row by row in a square matrix.
+/// `observe` hears the fraction of it summed.
+fn gram(
+    table: &[f64],
+    (trials, quantities): (usize, usize),
+    observe: &mut dyn FnMut(f64) -> bool,
+) -> Result<Vec<f64>, Stopped> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let mut matrix = vec![0.0; quantities * quantities];
+    let blocks = trials.div_ceil(GRAM_BLOCK);
+    let bands = bands(quantities, workers(trials, quantities));
+    if bands.len() <= 1 {
+        for block in 0..blocks {
+            add_block(&mut matrix, 0, (table, trials, quantities), block);
+            if !observe((block + 1) as f64 / blocks as f64) {
+                return Err(Stopped);
+            }
+        }
+        return Ok(matrix);
+    }
+    let stop = AtomicBool::new(false);
+    let done = AtomicUsize::new(0);
+    let total = blocks * bands.len();
+    std::thread::scope(|scope| {
+        let mut rest = matrix.as_mut_slice();
+        let mut workers = Vec::with_capacity(bands.len());
+        for &(first, past) in &bands {
+            let (band, tail) = std::mem::take(&mut rest).split_at_mut((past - first) * quantities);
+            rest = tail;
+            let (stop, done) = (&stop, &done);
+            workers.push(scope.spawn(move || {
+                for block in 0..blocks {
+                    if stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    add_block(band, first, (table, trials, quantities), block);
+                    done.fetch_add(1, Ordering::Relaxed);
+                }
+            }));
+        }
+        // The calling thread tells the observer how far the workers have
+        // got until they end, and stops them when it says so.
+        while !workers
+            .iter()
+            .all(std::thread::ScopedJoinHandle::is_finished)
+        {
+            if !observe(done.load(Ordering::Relaxed) as f64 / total as f64) {
+                stop.store(true, Ordering::Relaxed);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    });
+    if stop.load(Ordering::Relaxed) {
+        return Err(Stopped);
+    }
+    Ok(matrix)
 }
 
 /// The quantity read alone over the trials that measured and drew it.
@@ -349,7 +544,8 @@ fn alone(
 struct Design {
     varied: Vec<usize>,
     trials: Vec<usize>,
-    /// Each quantity centred and scaled to unit length, trial by trial.
+    /// Each quantity centred and scaled to unit length, quantity after
+    /// quantity, one value per trial.
     standardised: Vec<f64>,
     /// Each quantity's centred length.
     scales: Vec<f64>,
@@ -358,40 +554,39 @@ struct Design {
 }
 
 impl Design {
-    fn new(columns: &[Vec<f32>], varied: Vec<usize>, trials: Vec<usize>) -> Self {
-        let p = varied.len();
+    fn new(
+        columns: &[Vec<f32>],
+        varied: Vec<usize>,
+        trials: Vec<usize>,
+        observe: &mut dyn FnMut(f64) -> bool,
+    ) -> Result<Self, Stopped> {
+        let (n, p) = (trials.len(), varied.len());
         let mut scales = Vec::with_capacity(p);
-        let mut standardised = vec![0.0; trials.len() * p];
-        for (position, &column) in varied.iter().enumerate() {
+        let mut standardised = vec![0.0; n * p];
+        for (line, &column) in standardised.chunks_exact_mut(n.max(1)).zip(&varied) {
             let samples = trials
                 .iter()
                 .map(|&trial| f64::from(columns[column][trial]));
             let (mean, squares, _) = moments(samples.clone());
             let scale = squares.sqrt();
             scales.push(scale);
-            for (row, value) in samples.enumerate() {
-                standardised[row * p + position] = (value - mean) / scale;
+            for (cell, value) in line.iter_mut().zip(samples) {
+                *cell = (value - mean) / scale;
             }
         }
-        // The correlation matrix's lower triangle, accumulated trial by
-        // trial along contiguous memory.
-        let mut matrix = vec![0.0; p * p];
-        for line in standardised.chunks_exact(p) {
-            for (i, &left) in line.iter().enumerate() {
-                let target = &mut matrix[i * p..=i * p + i];
-                for (cell, &right) in target.iter_mut().zip(&line[..=i]) {
-                    *cell += left * right;
-                }
-            }
-        }
-        let factor = cholesky(matrix, p);
-        Self {
+        let matrix = gram(&standardised, (n, p), &mut |done| {
+            observe(done * GRAM_SHARE)
+        })?;
+        let factor = cholesky(matrix, p, &mut |done| {
+            observe(GRAM_SHARE + done * (1.0 - GRAM_SHARE))
+        })?;
+        Ok(Self {
             varied,
             trials,
             standardised,
             scales,
             factor,
-        }
+        })
     }
 
     /// The fit of the specification `values` over the design's trials.
@@ -412,13 +607,15 @@ impl Design {
             });
         }
         let y_scale = y_squares.sqrt();
-        let mut correlations = vec![0.0; p];
-        for (line, value) in self.standardised.chunks_exact(p).zip(y) {
-            let value = (value - y_mean) / y_scale;
-            for (correlation, &z) in correlations.iter_mut().zip(line) {
-                *correlation += z * value;
-            }
-        }
+        let y = y
+            .map(|value| (value - y_mean) / y_scale)
+            .collect::<Vec<_>>();
+        let correlations = self
+            .standardised
+            .chunks_exact(n.max(1))
+            .take(p)
+            .map(|line| dot(line, &y))
+            .collect::<Vec<_>>();
         let coefficients = solve(factor, p, &correlations);
         let r_squared = dot(&coefficients, &correlations).clamp(0.0, 1.0);
         let adjusted_r_squared =
@@ -451,8 +648,15 @@ struct JointFit {
 
 /// The Cholesky factor `L` of the symmetric matrix whose lower triangle
 /// `matrix` holds, row by row, in its place; `None` where the matrix is
-/// not positive definite to working precision.
-fn cholesky(mut matrix: Vec<f64>, size: usize) -> Option<Vec<f64>> {
+/// not positive definite to working precision. `observe` hears the
+/// fraction of its work done.
+fn cholesky(
+    mut matrix: Vec<f64>,
+    size: usize,
+    observe: &mut dyn FnMut(f64) -> bool,
+) -> Result<Option<Vec<f64>>, Stopped> {
+    // Row `i` takes work as `i²`: the fraction done after it is the cube's.
+    let total = (size as f64).powi(3).max(1.0);
     for i in 0..size {
         let (done, rest) = matrix.split_at_mut(i * size);
         let row = &mut rest[..size];
@@ -462,11 +666,14 @@ fn cholesky(mut matrix: Vec<f64>, size: usize) -> Option<Vec<f64>> {
         }
         let pivot = row[i] - dot(&row[..i], &row[..i]);
         if pivot.is_nan() || pivot <= COLLINEAR_PIVOT {
-            return None;
+            return Ok(None);
         }
         row[i] = pivot.sqrt();
+        if i % 16 == 15 && !observe(((i + 1) as f64).powi(3) / total) {
+            return Err(Stopped);
+        }
     }
-    Some(matrix)
+    Ok(Some(matrix))
 }
 
 /// Solve `L Lᵀ x = right` for the factor `lower` of size `size`.
