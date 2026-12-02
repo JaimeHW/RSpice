@@ -329,6 +329,113 @@ fn analyses_solving_together_are_each_running_and_one_not_started_is_queued() {
     }
 }
 
+/// A transient solving when Stop is pressed reads running until its run
+/// ends, then stopped with how long it ran, as the Runs tab says it, whether
+/// or not the run kept what it had plotted. No analysis of an ended run is
+/// running.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_analysis_solving_when_its_run_is_stopped_reads_stopped_with_its_time() {
+    use crate::simulation::controller::SimulationController;
+    use crate::simulation::controller::test_execution::{
+        MockExportWorkflowIo, pvt::run_set_divider,
+    };
+    use rspice_app_state::state::SimulationRunIntent;
+    use rspice_app_state::time_compat::Instant;
+    use rspice_simulation_contract::drafts::TranSetup;
+
+    let mut host = run_set_divider(
+        AnalysisDraft::Transient(TranSetup {
+            stop: "2".into(),
+            step: "1u".into(),
+            ..Default::default()
+        }),
+        &["27", "125"],
+    );
+    let plan = host.model.sim_setup.analysis_plan.as_mut().unwrap();
+    let tran = plan
+        .instances()
+        .iter()
+        .find(|instance| instance.kind() == AnalysisKind::Transient && instance.enabled())
+        .expect("the fixture's transient")
+        .id();
+    plan.set_run_at(tran, AnalysisRunAt::NominalPoint)
+        .expect("the transient runs at the nominal point");
+    host.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    host.sync_active_schematic_to_workspace();
+    let export_io = MockExportWorkflowIo::default();
+    let mut controller = SimulationController::new();
+    controller
+        .preflight_run_set(&host)
+        .expect("prepare the fixture plan");
+    host.model.simulation.execution.trigger_simulation = true;
+
+    // Until the transient's task has started.
+    let deadline = Instant::now() + std::time::Duration::from_secs(120);
+    while row(&rows(&host.model), tran).last_run != LastRun::Running {
+        assert!(Instant::now() < deadline, "the transient never started");
+        controller.update(&mut host, &export_io);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let solving = controller
+        .current_provenance
+        .clone()
+        .expect("the running task's identity");
+
+    host.model
+        .simulation
+        .request_abort_active_run()
+        .expect("the run is stoppable");
+    let ended = |model: &Model| {
+        model
+            .simulation
+            .retained
+            .runs
+            .first()
+            .is_some_and(|run| run.lifecycle.is_terminal())
+    };
+    while !ended(&host.model) || controller.is_running() {
+        assert!(Instant::now() < deadline, "the run never stopped");
+        controller.update(&mut host, &export_io);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    let stopped_for = |model: &Model| {
+        let shown = rows(model);
+        assert!(
+            shown.iter().all(|row| row.last_run != LastRun::Running),
+            "no analysis of an ended run is running: {:?}",
+            shown.iter().map(|row| &row.last_run).collect::<Vec<_>>()
+        );
+        let stopped = row(&shown, tran).last_run;
+        let LastRun::Stopped(Some(seconds)) = stopped else {
+            panic!("the transient reads stopped with its time: {stopped:?}");
+        };
+        assert!(seconds > 0.0, "{seconds}");
+        assert_eq!(
+            stopped.text(),
+            format!(
+                "stopped \u{b7} {}",
+                crate::quantity::format_elapsed(seconds)
+            )
+        );
+        seconds
+    };
+    let kept_nothing = stopped_for(&host.model);
+
+    // Where outputs are drawn while they solve, the run keeps what it plotted
+    // of the task Stop ended: the analysis is still stopped, for as long.
+    host.model.simulation.retained.runs[0].analyses.push(
+        crate::state::AnalysisResult::live_transient_partial(
+            1,
+            crate::state::AnalysisType::Transient,
+            "TRAN",
+        )
+        .with_provenance(solving),
+    );
+    assert_eq!(stopped_for(&host.model), kept_nothing);
+}
+
 /// The Settings cell of `id`'s row as the table holds it: its words, and the
 /// state at its right end with its mark.
 fn settings_cell(rows: &[ListRow], id: AnalysisInstanceId) -> String {

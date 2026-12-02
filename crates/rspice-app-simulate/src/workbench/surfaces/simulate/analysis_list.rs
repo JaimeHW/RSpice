@@ -81,6 +81,9 @@ pub(super) enum LastRun {
     Queued,
     /// It is running now.
     Running,
+    /// Its run ended before a task of it finished, by Stop or as the run
+    /// ended without it, after this long where its tasks say.
+    Stopped(Option<f64>),
     /// Every one of its tasks passed, taking this long between them.
     Passed(f64),
     /// A task of it failed, saying this.
@@ -94,6 +97,13 @@ impl LastRun {
             Self::NotRun => "not run".to_owned(),
             Self::Queued => "queued".to_owned(),
             Self::Running => "running".to_owned(),
+            Self::Stopped(None) => "stopped".to_owned(),
+            Self::Stopped(Some(seconds)) => {
+                format!(
+                    "stopped \u{b7} {}",
+                    crate::quantity::format_elapsed(*seconds)
+                )
+            }
             Self::Passed(seconds) => crate::quantity::format_elapsed(*seconds),
             Self::Failed(_) => "failed".to_owned(),
         }
@@ -266,6 +276,11 @@ fn last_runs(model: &Model) -> Vec<(AnalysisInstanceId, LastRun)> {
 /// position. Its time is the time between the result before it and itself,
 /// summed over its results: results enter the run one after another, in the
 /// order it declares them, so that is the time the run spent reaching it.
+///
+/// An analysis is running only while its run executes. A task its run ended
+/// before it finished is stopped, as the Runs tab says it: one whose partial
+/// result the run kept, and in a run stopped by Stop, one that failed or that
+/// started and kept nothing. Its time is the time the run kept for it.
 fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInstanceId, LastRun)> {
     let Some(run) = model.simulation.retained.runs.get(index) else {
         return Vec::new();
@@ -283,6 +298,18 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
     let mut seen = vec![0_usize; ids.len()];
     let mut running = vec![false; ids.len()];
     let mut failure: Vec<Option<String>> = vec![None; ids.len()];
+    // Whether a task of it stopped, and how long the stopped tasks ran where
+    // the run timed them.
+    let mut stopped = vec![false; ids.len()];
+    let mut stopped_for: Vec<Option<f64>> = vec![None; ids.len()];
+    let stopped_by_reader = run.lifecycle == crate::state::SimulationRunLifecycle::Aborted;
+    let mut stop = |at: usize, task: Option<AnalysisInstanceId>| {
+        stopped[at] = true;
+        if let Some(time) = task.and_then(|task| run.task_time(task)) {
+            let ran = (time.ended - time.started).max(0.0);
+            stopped_for[at] = Some(stopped_for[at].unwrap_or(0.0) + ran);
+        }
+    };
     let mut previous = run.timestamp;
     // A result kept as some of the run's tasks ran again in it took its time
     // from when they began, not from the result kept before it, so the
@@ -299,8 +326,20 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
         let Some(at) = source.and_then(|id| ids.iter().position(|other| *other == id)) else {
             continue;
         };
+        let task = result
+            .provenance
+            .as_ref()
+            .map(|provenance| provenance.source_instance_id());
         if result.is_live_partial() {
-            running[at] = true;
+            if executing {
+                running[at] = true;
+            } else {
+                stop(at, task);
+            }
+            continue;
+        }
+        if !result.success && stopped_by_reader {
+            stop(at, task);
             continue;
         }
         seen[at] += 1;
@@ -321,6 +360,26 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
                     .clone()
                     .unwrap_or_else(|| "The analysis did not finish.".to_owned()),
             );
+        }
+    }
+    // A task Stop ended after it started that kept no result at all.
+    if stopped_by_reader && !executing {
+        let kept_any = |task: AnalysisInstanceId| {
+            run.analyses.iter().any(|result| {
+                result
+                    .provenance
+                    .as_ref()
+                    .is_some_and(|provenance| provenance.source_instance_id() == task)
+            })
+        };
+        for task in receipt.tasks() {
+            let instance = task.instance_id();
+            if kept_any(instance) || run.task_time(instance).is_none() {
+                continue;
+            }
+            if let Some(at) = ids.iter().position(|id| *id == authored(task)) {
+                stop(at, Some(instance));
+            }
         }
     }
     // Several tasks solve at once, so while the run goes an analysis is
@@ -361,6 +420,14 @@ fn run_states(model: &Model, index: usize, executing: bool) -> Vec<(AnalysisInst
                 LastRun::Failed(message)
             } else if waiting[at] {
                 LastRun::Queued
+            } else if stopped[at] {
+                // What the tasks that finished took, and what the stopped
+                // ones ran for.
+                let finished = (seen[at] > 0).then_some(elapsed[at]);
+                LastRun::Stopped(match (finished, stopped_for[at]) {
+                    (Some(finished), Some(ran)) => Some(finished + ran),
+                    (finished, ran) => finished.or(ran),
+                })
             } else if seen[at] > 0 {
                 LastRun::Passed(elapsed[at])
             } else {
@@ -607,7 +674,10 @@ fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
         LastRun::Failed(message) => Cell::text(row.last_run.text())
             .outcome(Outcome::Failed)
             .hint(message),
-        LastRun::NotRun => Cell::text(row.last_run.text()).outcome(Outcome::NotRun),
+        // No outcome: it ended before it had one.
+        LastRun::NotRun | LastRun::Stopped(_) => {
+            Cell::text(row.last_run.text()).outcome(Outcome::NotRun)
+        }
         LastRun::Queued => Cell::faint(row.last_run.text()),
         LastRun::Running => Cell::text(row.last_run.text()).busy(),
     };
