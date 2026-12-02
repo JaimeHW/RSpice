@@ -19,8 +19,10 @@ use crate::numerics::scaled_noise::{
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
+mod adjoint;
 mod neutral_phase;
 mod noise_correlation;
+pub(crate) use adjoint::PeriodicAdjoints;
 use neutral_phase::{
     NeutralPhaseOperator, NoiseAdjointOperator, NoisePreconditioner, refine_krylov_candidate,
 };
@@ -2208,7 +2210,7 @@ impl HbSolver {
         }
     }
 
-    /// Accept a matrix-free PNoise adjoint only after an independent
+    /// Accept a matrix-free periodic adjoint only after an independent
     /// componentwise backward-error check.
     ///
     /// GMRES reports a normwise residual.  That criterion can hide a failed
@@ -2248,7 +2250,7 @@ impl HbSolver {
             Ok(()) => {
                 if self.config.verbose {
                     log::debug!(
-                        "PNoise matrix-free adjoint: {} iterations, componentwise certified \
+                        "Periodic matrix-free adjoint: {} iterations, componentwise certified \
                          (reported normwise relative residual {:.2e})",
                         outcome.iterations,
                         outcome.relative_residual
@@ -2261,7 +2263,7 @@ impl HbSolver {
                 | error @ rspice_matrix::SolverError::InaccurateSolution(_),
             ) => {
                 log::debug!(
-                    "PNoise matrix-free adjoint was not certified after {} iterations \
+                    "Periodic matrix-free adjoint was not certified after {} iterations \
                      (reported relative residual {:.2e}: {}); solving the adjoint directly",
                     outcome.iterations,
                     outcome.relative_residual,
@@ -2278,7 +2280,7 @@ impl HbSolver {
                 Self::solve_complex_entry_system(matrix, rhs)
             }
             Err(error) => Err(HbError::InvalidCircuit(format!(
-                "PNoise adjoint {size}x{size} iterative linear solve is uncertified after {} \
+                "Periodic adjoint {size}x{size} iterative linear solve is uncertified after {} \
                  iterations (reported normwise relative residual {:.3e}): {error}",
                 outcome.iterations, outcome.relative_residual
             ))),

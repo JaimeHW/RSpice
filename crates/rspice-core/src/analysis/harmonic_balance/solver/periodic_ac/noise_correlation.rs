@@ -192,47 +192,7 @@ impl HbSolver {
         if abort.is_aborted() {
             return Err(HbError::Aborted);
         }
-        let PeriodicSidebandWindow {
-            offset_hz,
-            sideband_min,
-            sideband_max,
-        } = window;
         let n = self.num_nodes;
-        if !offset_hz.is_finite() || offset_hz < 0.0 {
-            return Err(HbError::InvalidCircuit(format!(
-                "pnoise offset frequency must be finite and non-negative, got {offset_hz}"
-            )));
-        }
-        if outputs.is_empty() {
-            return Err(HbError::InvalidCircuit(
-                "pnoise requires at least one output".into(),
-            ));
-        }
-        validate_periodic_state(state, n, "pnoise")?;
-        for projection in outputs {
-            for (output, weight) in &projection.terms {
-                if !complex_is_finite(*weight) {
-                    return Err(HbError::InvalidCircuit(
-                        "pnoise projection has a non-finite weight".into(),
-                    ));
-                }
-                if output.node_pos.is_some_and(|node| node >= n) {
-                    return Err(HbError::InvalidCircuit(
-                        "pnoise output node out of range".into(),
-                    ));
-                }
-                if output.node_neg.is_some_and(|node| node >= n) {
-                    return Err(HbError::InvalidCircuit(
-                        "pnoise output reference node out of range".into(),
-                    ));
-                }
-                if output.sideband < sideband_min || output.sideband > sideband_max {
-                    return Err(HbError::InvalidCircuit(
-                        "pnoise sideband range must include the selected output sideband".into(),
-                    ));
-                }
-            }
-        }
         let num_unknowns = n
             .checked_add(self.periodic_mna_branches.len())
             .ok_or_else(|| {
@@ -334,136 +294,16 @@ impl HbSolver {
                 }
             }
         }
-        let (s, size, span) =
-            periodic_sideband_geometry("pnoise", num_unknowns, sideband_min, sideband_max)?;
-        if size == 0 {
-            return Err(HbError::InvalidCircuit(
-                "pnoise requires at least one circuit unknown".to_string(),
-            ));
-        }
-
-        let (spectra, cap_spectra) = if self.has_nonlinear_devices() {
-            (
-                self.conductance_spectra(state, span.max(self.num_harmonics), true)?,
-                self.capacitance_spectra(state, span.max(self.num_harmonics), true)?,
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let operator = PeriodicConversionOperator {
-            num_nodes: n,
-            num_sidebands: s,
-            sideband_min,
-            offset_hz,
-            fundamental_hz: self.config.fundamental_freq,
-            g_matrix: &self.periodic_g_matrix,
-            c_matrix: &self.c_matrix,
-            l_matrix: &self.l_matrix,
-            mna_branches: &self.periodic_mna_branches,
-            mna_static_entries: &self.exact_mna_static_entries,
-            mna_inductance_entries: &self.exact_mna_inductance_entries,
-            periodic_networks: &self.exact_periodic_networks,
-            g_spectra: &spectra,
-            c_spectra: &cap_spectra,
-        };
-        operator.validate("pnoise")?;
-        let neutral = autonomous_tolerance
-            .map(|tolerance| NeutralPhaseOperator::new(&operator, state, tolerance, abort))
-            .transpose()?;
-        let noise_operator: &dyn NoiseAdjointOperator = match &neutral {
-            Some(neutral) => neutral,
-            None => &operator,
-        };
-        let solve_size = noise_operator.dimension();
-        let try_krylov =
-            self.config.use_krylov || solve_size >= super::super::krylov::KRYLOV_AUTO_THRESHOLD;
-
         let channels = outputs.len();
         let covariance_len = channels.checked_mul(channels).ok_or_else(|| {
             HbError::InvalidCircuit("pnoise covariance dimensions overflow this platform".into())
         })?;
-        let adjoint_len = channels.checked_mul(size).ok_or_else(|| {
-            HbError::InvalidCircuit("pnoise adjoint dimensions overflow this platform".into())
-        })?;
-        let mut adjoints = try_zeroed_complex_values(adjoint_len, "pnoise adjoints")?;
-        let preconditioner = if try_krylov {
-            Some(NoisePreconditioner {
-                base: PeriodicPreconditioner::build(&operator, true)?,
-                base_size: size,
-                bordered: neutral.is_some(),
-            })
-        } else {
-            None
-        };
-        let transpose = if try_krylov {
-            None
-        } else {
-            Some(noise_operator.noise_dense_transpose())
-        };
-        let reach = try_krylov.then(|| {
-            SidebandReach::new(solve_size, s, true, |visitor| {
-                noise_operator.visit_noise_entries(visitor);
-            })
-        });
-        let mut direct = None;
-        for (channel, output) in outputs.iter().enumerate() {
-            if abort.is_aborted() {
-                return Err(HbError::Aborted);
-            }
-            let mut rhs = try_zeroed_complex_values(solve_size, "pnoise adjoint RHS")?;
-            for (output, weight) in &output.terms {
-                let band = usize::try_from(i64::from(output.sideband) - i64::from(sideband_min))
-                    .map_err(|_| {
-                        HbError::InvalidCircuit(
-                            "pnoise output-sideband index exceeds this platform".into(),
-                        )
-                    })?;
-                if let Some(node) = output.node_pos {
-                    rhs[node * s + band] += *weight;
-                }
-                if let Some(node) = output.node_neg {
-                    rhs[node * s + band] -= *weight;
-                }
-            }
-            noise_operator.prepare_noise_rhs(&mut rhs, output.phase_response)?;
-            if rhs.iter().any(|value| !complex_is_finite(*value)) {
-                return Err(HbError::InvalidCircuit(
-                    "pnoise projected adjoint RHS overflowed".into(),
-                ));
-            }
-            let solution = if let Some(preconditioner) = &preconditioner {
-                let restart = super::super::krylov::bounded_gmres_restart(
-                    self.config.gmres_restart,
-                    solve_size,
-                );
-                let outcome = super::super::krylov::gmres(
-                    &|input| noise_operator.apply_noise_transpose(input),
-                    preconditioner,
-                    &rhs,
-                    restart,
-                    6,
-                );
-                let outcome = refine_krylov_candidate(
-                    &|input| noise_operator.apply_noise_transpose(input),
-                    &|visitor| noise_operator.visit_noise_entries(visitor),
-                    preconditioner,
-                    &rhs,
-                    reach.as_ref(),
-                    outcome,
-                    restart,
-                    abort,
-                )?;
-                self.qualify_periodic_noise_adjoint(noise_operator, &rhs, outcome, &mut direct)?
-            } else {
-                self.solve_complex_linear_system(
-                    transpose.as_ref().ok_or_else(|| {
-                        HbError::InvalidCircuit("pnoise direct adjoint matrix is missing".into())
-                    })?,
-                    &rhs,
-                )?
-            };
-            adjoints[channel * size..(channel + 1) * size].copy_from_slice(&solution[..size]);
-        }
+        let PeriodicAdjoints {
+            values: adjoints,
+            size,
+            sidebands: s,
+        } = self.solve_periodic_adjoints(state, window, outputs, autonomous_tolerance, abort)?;
+        let PeriodicSidebandWindow { sideband_min, .. } = window;
         let mut covariance = try_zeroed_complex_values(covariance_len, "pnoise covariance")?;
         let gain_len = channels.checked_mul(s).ok_or_else(|| {
             HbError::InvalidCircuit("pnoise gain dimensions overflow this platform".into())

@@ -1,0 +1,229 @@
+//! The transposed periodic small-signal solve every adjoint readout shares.
+//!
+//! One solve `Y^T a = p` per observation `p` gives the transfer from a unit
+//! excitation at every (unknown, sideband) of the window to that observation:
+//! `p^T Y^-1 b = a^T b` for any excitation `b`. Periodic noise folds source
+//! spectra through these adjoints; a periodic transfer function reads every
+//! source's excitation off them. Both read the same certified solve.
+
+use super::*;
+
+/// Certified plain-transpose adjoints, one per observation.
+pub(crate) struct PeriodicAdjoints {
+    /// Observation-major, then MNA-unknown-major, then sideband-min to
+    /// sideband-max of the solved window.
+    pub values: Vec<Complex64>,
+    /// Lifted unknowns in one adjoint: MNA unknowns times sidebands.
+    pub size: usize,
+    /// Sidebands in the solved window.
+    pub sidebands: usize,
+}
+
+impl HbSolver {
+    /// Solve the transposed sideband-coupled system once per observation.
+    ///
+    /// `autonomous_tolerance` borders the operator with a retained
+    /// autonomous orbit's neutral phase mode; a driven orbit passes `None`.
+    /// A matrix-free candidate is published only after an independent
+    /// componentwise certificate, and a candidate it refuses is solved
+    /// directly on the sparse system assembled from the operator's entries.
+    pub(crate) fn solve_periodic_adjoints(
+        &mut self,
+        state: &HbSolverState,
+        window: PeriodicSidebandWindow,
+        outputs: &[PeriodicNoiseProjection],
+        autonomous_tolerance: Option<Value>,
+        abort: &dyn AbortSignal,
+    ) -> Result<PeriodicAdjoints, HbError> {
+        if abort.is_aborted() {
+            return Err(HbError::Aborted);
+        }
+        let PeriodicSidebandWindow {
+            offset_hz,
+            sideband_min,
+            sideband_max,
+        } = window;
+        let n = self.num_nodes;
+        if !offset_hz.is_finite() || offset_hz < 0.0 {
+            return Err(HbError::InvalidCircuit(format!(
+                "the periodic small-signal offset frequency must be finite and non-negative, \
+                 got {offset_hz}"
+            )));
+        }
+        if outputs.is_empty() {
+            return Err(HbError::InvalidCircuit(
+                "a periodic adjoint solve needs at least one observation".into(),
+            ));
+        }
+        validate_periodic_state(state, n, "periodic adjoint")?;
+        for projection in outputs {
+            for (output, weight) in &projection.terms {
+                if !complex_is_finite(*weight) {
+                    return Err(HbError::InvalidCircuit(
+                        "a periodic observation has a non-finite weight".into(),
+                    ));
+                }
+                if output.node_pos.is_some_and(|node| node >= n) {
+                    return Err(HbError::InvalidCircuit(
+                        "a periodic observation names a node outside the circuit".into(),
+                    ));
+                }
+                if output.node_neg.is_some_and(|node| node >= n) {
+                    return Err(HbError::InvalidCircuit(
+                        "a periodic observation names a reference node outside the circuit".into(),
+                    ));
+                }
+                if output.sideband < sideband_min || output.sideband > sideband_max {
+                    return Err(HbError::InvalidCircuit(
+                        "the sideband window must hold every observed sideband".into(),
+                    ));
+                }
+            }
+        }
+        let num_unknowns = n
+            .checked_add(self.periodic_mna_branches.len())
+            .ok_or_else(|| {
+                HbError::InvalidCircuit(
+                    "the periodic node and branch count overflows usize".to_string(),
+                )
+            })?;
+        let (s, size, span) = periodic_sideband_geometry(
+            "periodic adjoint",
+            num_unknowns,
+            sideband_min,
+            sideband_max,
+        )?;
+        if size == 0 {
+            return Err(HbError::InvalidCircuit(
+                "a periodic adjoint solve needs at least one circuit unknown".to_string(),
+            ));
+        }
+
+        let (spectra, cap_spectra) = if self.has_nonlinear_devices() {
+            (
+                self.conductance_spectra(state, span.max(self.num_harmonics), true)?,
+                self.capacitance_spectra(state, span.max(self.num_harmonics), true)?,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let operator = PeriodicConversionOperator {
+            num_nodes: n,
+            num_sidebands: s,
+            sideband_min,
+            offset_hz,
+            fundamental_hz: self.config.fundamental_freq,
+            g_matrix: &self.periodic_g_matrix,
+            c_matrix: &self.c_matrix,
+            l_matrix: &self.l_matrix,
+            mna_branches: &self.periodic_mna_branches,
+            mna_static_entries: &self.exact_mna_static_entries,
+            mna_inductance_entries: &self.exact_mna_inductance_entries,
+            periodic_networks: &self.exact_periodic_networks,
+            g_spectra: &spectra,
+            c_spectra: &cap_spectra,
+        };
+        operator.validate("periodic adjoint")?;
+        let neutral = autonomous_tolerance
+            .map(|tolerance| NeutralPhaseOperator::new(&operator, state, tolerance, abort))
+            .transpose()?;
+        let adjoint_operator: &dyn NoiseAdjointOperator = match &neutral {
+            Some(neutral) => neutral,
+            None => &operator,
+        };
+        let solve_size = adjoint_operator.dimension();
+        let try_krylov =
+            self.config.use_krylov || solve_size >= super::super::krylov::KRYLOV_AUTO_THRESHOLD;
+
+        let adjoint_len = outputs.len().checked_mul(size).ok_or_else(|| {
+            HbError::InvalidCircuit("the periodic adjoints overflow this platform".into())
+        })?;
+        let mut adjoints = try_zeroed_complex_values(adjoint_len, "periodic adjoints")?;
+        let preconditioner = if try_krylov {
+            Some(NoisePreconditioner {
+                base: PeriodicPreconditioner::build(&operator, true)?,
+                base_size: size,
+                bordered: neutral.is_some(),
+            })
+        } else {
+            None
+        };
+        let transpose = if try_krylov {
+            None
+        } else {
+            Some(adjoint_operator.noise_dense_transpose())
+        };
+        let reach = try_krylov.then(|| {
+            SidebandReach::new(solve_size, s, true, |visitor| {
+                adjoint_operator.visit_noise_entries(visitor);
+            })
+        });
+        let mut direct = None;
+        for (channel, output) in outputs.iter().enumerate() {
+            if abort.is_aborted() {
+                return Err(HbError::Aborted);
+            }
+            let mut rhs =
+                try_zeroed_complex_values(solve_size, "periodic adjoint right-hand side")?;
+            for (output, weight) in &output.terms {
+                let band = usize::try_from(i64::from(output.sideband) - i64::from(sideband_min))
+                    .map_err(|_| {
+                        HbError::InvalidCircuit(
+                            "an observed sideband index exceeds this platform".into(),
+                        )
+                    })?;
+                if let Some(node) = output.node_pos {
+                    rhs[node * s + band] += *weight;
+                }
+                if let Some(node) = output.node_neg {
+                    rhs[node * s + band] -= *weight;
+                }
+            }
+            adjoint_operator.prepare_noise_rhs(&mut rhs, output.phase_response)?;
+            if rhs.iter().any(|value| !complex_is_finite(*value)) {
+                return Err(HbError::InvalidCircuit(
+                    "a periodic adjoint right-hand side overflowed".into(),
+                ));
+            }
+            let solution = if let Some(preconditioner) = &preconditioner {
+                let restart = super::super::krylov::bounded_gmres_restart(
+                    self.config.gmres_restart,
+                    solve_size,
+                );
+                let outcome = super::super::krylov::gmres(
+                    &|input| adjoint_operator.apply_noise_transpose(input),
+                    preconditioner,
+                    &rhs,
+                    restart,
+                    6,
+                );
+                let outcome = refine_krylov_candidate(
+                    &|input| adjoint_operator.apply_noise_transpose(input),
+                    &|visitor| adjoint_operator.visit_noise_entries(visitor),
+                    preconditioner,
+                    &rhs,
+                    reach.as_ref(),
+                    outcome,
+                    restart,
+                    abort,
+                )?;
+                self.qualify_periodic_noise_adjoint(adjoint_operator, &rhs, outcome, &mut direct)?
+            } else {
+                self.solve_complex_linear_system(
+                    transpose.as_ref().ok_or_else(|| {
+                        HbError::InvalidCircuit(
+                            "the periodic adjoint's direct matrix is missing".into(),
+                        )
+                    })?,
+                    &rhs,
+                )?
+            };
+            adjoints[channel * size..(channel + 1) * size].copy_from_slice(&solution[..size]);
+        }
+        Ok(PeriodicAdjoints {
+            values: adjoints,
+            size,
+            sidebands: s,
+        })
+    }
+}
