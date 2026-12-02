@@ -861,7 +861,11 @@ pub(super) fn parse_line(
     let parameter_direction =
         parameter_direction.filter(|_| !defer_simple_param_refs || first_char == '.');
     // An element's own statistical value is drawn for that element alone.
-    let label = (first_char != '.')
+    // A subcircuit body is drawn again for each instance as the flattener
+    // expands it, so what a body line draws as it is read belongs to no
+    // instance: its label is never committed, which leaves those draws out.
+    let in_body = deferred_body_params.is_some();
+    let label = (first_char != '.' || in_body)
         .then(|| {
             rspice_core_base::statistical_draws::label(
                 rspice_core_base::statistical_draws::DrawOwner::Instance(first.clone()),
@@ -1127,6 +1131,7 @@ pub(super) fn parse_line(
         }),
     };
     if parsed.is_ok()
+        && !in_body
         && let Some(label) = label
     {
         label.commit();

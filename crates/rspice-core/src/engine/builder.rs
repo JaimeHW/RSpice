@@ -7563,6 +7563,13 @@ impl Engine {
             // A parameter the element's model replaces while it is bound is
             // reported against this element and its card.
             let _binding = crate::notice::binding(&element.name, element_model_name(&element.kind));
+            // A statistical function its value draws as it is built is the
+            // element's own.
+            let _draws = crate::statistical_draws::label_kept(
+                crate::statistical_draws::DrawOwner::Instance(element.name.clone()),
+                "value",
+                crate::statistical_draws::DrawKind::Mismatch,
+            );
             if let crate::netlist::ElementProvenance::GeneratedVariableDelay {
                 owner,
                 input,

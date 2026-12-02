@@ -272,9 +272,11 @@ thread_local! {
 ///
 /// Its draws are recorded by [`DrawLabel::commit`], once the definition's
 /// value stands; a guard dropped without it (an evaluation that failed and
-/// will be retried) records nothing.
+/// will be retried) records nothing, unless it was made by [`label_kept`].
 pub struct DrawLabel {
     depth: usize,
+    /// Record the draws when the guard drops, however it drops.
+    kept: bool,
     // The frame lives in thread-local state, so the guard stays on its thread.
     _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
 }
@@ -301,14 +303,29 @@ pub fn label(owner: DrawOwner, parameter: &str, kind: DrawKind) -> Option<DrawLa
         .ok()?;
     Some(DrawLabel {
         depth,
+        kept: false,
         _thread_bound: std::marker::PhantomData,
     })
+}
+
+/// [`label`], recording its draws whenever it drops: for a definition with
+/// many ways out, such as an element as the circuit is built, whose draws
+/// stand on every one of them.
+#[must_use]
+pub fn label_kept(owner: DrawOwner, parameter: &str, kind: DrawKind) -> Option<DrawLabel> {
+    let mut label = label(owner, parameter, kind)?;
+    label.kept = true;
+    Some(label)
 }
 
 impl DrawLabel {
     /// The definition's value stands: record what it drew. A parameter that
     /// drew more than once names its later draws `parameter 2`, `parameter 3`.
-    pub fn commit(self) {
+    pub fn commit(mut self) {
+        self.kept = true;
+    }
+
+    fn record_frame(&self) {
         let frame = self.pop();
         let Some(frame) = frame else {
             return;
@@ -360,7 +377,11 @@ impl DrawLabel {
 
 impl Drop for DrawLabel {
     fn drop(&mut self) {
-        let _ = self.pop();
+        if self.kept {
+            self.record_frame();
+        } else {
+            let _ = self.pop();
+        }
     }
 }
 
