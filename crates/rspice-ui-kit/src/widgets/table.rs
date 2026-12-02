@@ -97,10 +97,6 @@ pub const TABLE_EDGE_INSET: f32 = crate::panels::PANEL_INSET;
 /// Space between a cell's words and its column's edge on either side, which a
 /// page sizing a column to its words adds to them.
 pub const CELL_PAD: f32 = 8.0;
-/// How far a page's drawing in a painted cell stands in from the row's top
-/// and bottom edges, which a page sizing a picture to its row takes off the
-/// row's height.
-pub const PAINTING_INSET: f32 = 4.0;
 /// The narrowest the reader can drag a column: room for a letter and an
 /// ellipsis between its pads.
 const MIN_COLUMN_W: f32 = 2.0 * CELL_PAD + 16.0;

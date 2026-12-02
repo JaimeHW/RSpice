@@ -34,7 +34,7 @@ use super::toolbar::{
 use super::*;
 use crate::ui::widgets::MenuRow;
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, SortKey,
+    Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey,
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 

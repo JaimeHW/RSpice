@@ -6,8 +6,6 @@
 
 use std::sync::Arc;
 
-use egui::{Rect, Vec2, vec2};
-
 use rspice_results::specification::MonteCarloSpecificationGate;
 use rspice_results::verification::{Row, Sheet};
 
@@ -17,20 +15,19 @@ use super::spark::{Distribution, Inks, bounds_of, distribution, paint_spark};
 use super::*;
 use crate::ui::widgets::Outcome;
 use crate::ui::widgets::table::{
-    CELL_PAD, Group, PAINTING_INSET, TextRun, Tone, fitted_standard_width, spare_width,
+    CELL_PAD, Group, TextRun, Tone, fitted_standard_width, spare_width,
 };
 
 /// The column a limit is entered in.
 pub(in super::super) const LIMIT_COLUMN: usize = 2;
-/// A row's histogram: the size a 1600-point page gives it among twenty
-/// specifications, kept at every page width and row height.
-const HISTOGRAM_SIZE: Vec2 = vec2(148.0, ROW_LEAST_H - 2.0 * PAINTING_INSET);
+/// A row's histogram's width: the width a 1600-point page gives it among
+/// twenty specifications, kept at every page width.
+const HISTOGRAM_W: f32 = 148.0;
 /// The Distribution column: its histogram between the cell's pads.
-const DISTRIBUTION_W: f32 = HISTOGRAM_SIZE.x + 2.0 * CELL_PAD;
-/// The least and greatest height of a row, which carries a small plot: rows
-/// grow toward the greatest while every row fits the page.
-const ROW_LEAST_H: f32 = 32.0;
-const ROW_MOST_H: f32 = 40.0;
+const DISTRIBUTION_W: f32 = HISTOGRAM_W + 2.0 * CELL_PAD;
+/// A row's height at every count of specifications: a line of words and a
+/// small histogram. A short table leaves the page below it empty.
+const ROW_H: f32 = 32.0;
 
 /// The Distribution column, which draws its cells and sorts by none.
 const DISTRIBUTION_COLUMN: usize = 3;
@@ -45,25 +42,19 @@ pub(in super::super) fn row_distribution(
     distribution(&shown.samples(), &bounds_of(&row.comparison), log)
 }
 
-/// A Distribution cell: the trials drawn small, at `size` in the middle of
-/// the cell or across it, the chosen trial's value `mark` ticked on them, the
-/// words saying what the picture shows.
+/// A Distribution cell: the trials drawn small, the chosen trial's value
+/// `mark` ticked on them, the words saying what the picture shows.
 pub(in super::super) fn distribution_cell(
     model: Option<&Arc<Distribution>>,
     (inks, mark): (Inks, Option<f64>),
     trials: usize,
-    size: Option<Vec2>,
 ) -> Cell {
     let words = format!("Histogram of {trials} trials");
     match model {
         Some(model) => {
             let model = Arc::clone(model);
-            Cell::text(words).painted(move |painter, room| {
-                let room = size.map_or(room, |size| {
-                    Rect::from_center_size(room.center(), size.min(room.size()))
-                });
-                paint_spark(painter, room, &model, (inks, mark));
-            })
+            Cell::text(words)
+                .painted(move |painter, room| paint_spark(painter, room, &model, (inks, mark)))
         }
         None => Cell::empty(),
     }
@@ -210,7 +201,6 @@ fn row_cells(
                 marked_value((sheet, digest), at.row, at.point, marked),
             ),
             shown.trials,
-            Some(HISTOGRAM_SIZE),
         ),
         yield_meter(shown.yield_count, gate),
         interval_cell(shown.yield_count),
@@ -272,16 +262,6 @@ pub(super) fn columns(ui: &Ui, cells: &[Vec<Cell>], unfinished: bool) -> (Vec<Co
         columns.push(Column::name("", 0.0).unsortable());
     }
     (columns, spare)
-}
-
-/// How tall a row is: as tall as the page lets every row be, between the
-/// least a small plot reads at and the most a row should take.
-fn row_height(ui: &Ui, rows: usize, bands: usize) -> f32 {
-    let lines = LineHeights::standard(&Tokens::get(ui.ctx()));
-    let room = ui.available_height() - lines.head - lines.row * bands as f32;
-    (room / rows.max(1) as f32)
-        .floor()
-        .clamp(ROW_LEAST_H, ROW_MOST_H)
 }
 
 /// What the reader did in the Yield view.
@@ -378,14 +358,13 @@ pub(in super::super) fn yield_view(
             focus: std::mem::take(&mut draft.focus),
         })
     });
-    let height = row_height(ui, rows.len(), groups.len());
     let response = DataTable::new("verify.monte_carlo", &columns, rows.len())
         .state(&mut session.monte_carlo_table)
         .keys(&keys)
         .groups(&groups)
         .freeze(2)
         .standard_rows()
-        .row_height(height)
+        .row_height(ROW_H)
         .revision(model.simulation.verification_revision())
         .editing(editor)
         .show(ui, |index| {
