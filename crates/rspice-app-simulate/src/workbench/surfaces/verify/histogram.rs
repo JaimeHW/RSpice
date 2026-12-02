@@ -131,11 +131,21 @@ pub(super) fn histogram_model(samples: &[(f64, bool)], limits: &[Bound]) -> Opti
 
 /// [`histogram_model`] with about `per_root`·√n bins across the samples'
 /// spread: a small picture takes finer bars than a plot.
+///
+/// A limit so far from the samples that no axis out to it can be ruled in
+/// floating point, one near the largest number there is, is left off the
+/// axis; samples that far apart have no histogram.
 pub(super) fn histogram_model_binned(
     samples: &[(f64, bool)],
     limits: &[Bound],
     per_root: f64,
 ) -> Option<HistogramModel> {
+    binned(samples, limits, per_root).or_else(|| binned(samples, &[], per_root))
+}
+
+/// [`histogram_model_binned`] with every limit on the axis, or `None` when
+/// the axis cannot be ruled out to them all.
+fn binned(samples: &[(f64, bool)], limits: &[Bound], per_root: f64) -> Option<HistogramModel> {
     let judged = samples
         .iter()
         .copied()
@@ -183,7 +193,11 @@ pub(super) fn histogram_model_binned(
     // A limit sits on a bin edge; without one, zero does.
     let anchor = limits.first().map_or(0.0, |limit| limit.value);
     let first = anchor - ((anchor - axis_low) / width).ceil() * width;
-    let bins = (((axis_high - first) / width).ceil() as usize).max(1);
+    let bins = ((axis_high - first) / width).ceil().max(1.0);
+    if !(first.is_finite() && bins.is_finite() && (first + bins * width).is_finite()) {
+        return None;
+    }
+    let bins = bins as usize;
     let edges = (0..=bins)
         .map(|index| first + index as f64 * width)
         .collect::<Vec<_>>();

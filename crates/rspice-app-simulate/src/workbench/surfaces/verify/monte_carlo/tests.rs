@@ -1036,6 +1036,21 @@ fn the_histogram_counts_the_sheets_failing_trials() {
         .expect("three samples bin");
     assert_eq!(guarded.failing.iter().sum::<usize>(), 1);
     assert!(histogram_model(&[(f64::NAN, true)], &[FLOOR_40]).is_none());
+
+    // A limit at the edge of the numbers is left off an axis that could not
+    // reach it, rather than asked for more bins than there are.
+    let samples = [(40.5, true), (41.0, true), (41.5, true)];
+    for value in [f64::MAX, f64::MIN] {
+        let far = Bound {
+            value,
+            side: Side::Ceiling,
+        };
+        let model = histogram_model(&samples, &[far]).expect("three samples bin");
+        assert_eq!(model.counts.iter().sum::<usize>(), 3);
+        assert!(model.limits.is_empty(), "{:?}", model.limits);
+        assert!(model.edges.iter().all(|edge| edge.is_finite()));
+    }
+    assert!(histogram_model(&[(f64::MAX, true), (f64::MIN, true)], &[]).is_none());
 }
 
 const FLOOR_40: Bound = Bound {
