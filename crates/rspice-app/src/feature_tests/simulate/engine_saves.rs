@@ -437,6 +437,61 @@ fn estimated_and_kept(e: &mut Engineer) -> (u64, u64) {
     (estimated, kept)
 }
 
+/// The Save panel's size strip, as a reader of the screen hears it, the
+/// panel opened from the Outputs page and closed again.
+fn size_strip(e: &mut Engineer) -> String {
+    e.setup_page("Outputs");
+    e.open_save_menu();
+    // A label's text is its node's value.
+    let strip = e
+        .step(Vec::new())
+        .iter()
+        .find(|control| control.value.starts_with("Each run keeps"))
+        .map(|control| control.value.clone())
+        .expect("the Save panel opens on its size strip");
+    e.escape();
+    strip
+}
+
+/// Before the test has run, the Save panel's size is the most a run writes,
+/// and it says "up to" it; once the test has run on the design, the size is
+/// weighed by what that run's store holds and is about what the next run
+/// writes. On a divider whose values never change, which the store packs
+/// to a fraction of their full width.
+#[test]
+fn the_save_panels_size_is_an_upper_bound_until_a_run_measures_it() {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_outputs::{
+        SizeBasis, save_estimate,
+    };
+
+    let basis = |e: &Engineer| {
+        let app = &e.replay.app;
+        save_estimate(&app.state.model, &app.simulation_controller)
+            .expect("the test and its design resolve")
+            .basis
+    };
+    let mut e = Engineer::new_project("measured");
+    divider_from(&mut e, steady_source);
+    assert_eq!(basis(&e), SizeBasis::UpperBound, "no run has measured it");
+    let strip = size_strip(&mut e);
+    assert!(strip.contains(" signals, up to "), "{strip}");
+    let (bound, kept) = estimated_and_kept(&mut e);
+    assert!(
+        bound >= kept,
+        "up to {bound} bytes holds the {kept} a run wrote"
+    );
+
+    assert_eq!(basis(&e), SizeBasis::Measured, "the run measured it");
+    let strip = size_strip(&mut e);
+    assert!(strip.contains(" signals, about "), "{strip}");
+    let (measured, kept) = estimated_and_kept(&mut e);
+    let ratio = measured as f64 / kept as f64;
+    assert!(
+        (0.8..=1.25).contains(&ratio),
+        "about {measured} bytes against the {kept} the next run wrote"
+    );
+}
+
 /// What the Save panel says a run keeps against what a run keeps: within a
 /// factor of two, on a flat divider and on a ladder drawn as a block, each
 /// driven by a sine and each saving everything and saving its top level

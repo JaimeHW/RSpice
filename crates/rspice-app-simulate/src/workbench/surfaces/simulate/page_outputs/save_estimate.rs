@@ -4,16 +4,22 @@
 //! The signals are counted off the compiled design ([`SaveCensus`]) under
 //! the test's choices and block rules, beside the outputs ticked Save. Each
 //! analysis solves its own points (a sweep's, a transient's stop time over
-//! its step) at each Run Set point it runs at. The estimate is built when
-//! the test, the design or the choices change, and read every frame
-//! between.
+//! its step) at each Run Set point it runs at. Counted at full width, those
+//! values are the most a run writes: the results store packs a value that
+//! changes little into far less. Once the test has run on the design as it
+//! stands, its last run's store says what a kept value came to on disk, and
+//! the estimate weighs the values by that instead. The estimate is built
+//! when the test, the design, the choices or that run change, and read every
+//! frame between.
 
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use rspice_simulation::capture_ledger::CaptureLedger;
 use rspice_simulation::output_contract::save_census::{SaveCensus, kept_bytes};
 use rspice_simulation::output_contract::selection::OccurrenceNets;
 use rspice_simulation_contract::output_policy::{OutputSelectionMode, SimulationSavePolicy};
+use rspice_simulation_contract::run_setup::TestSetup;
 use rspice_simulation_contract::save_blocks::{SaveBlockKeep, SaveBlockRule};
 
 use crate::workbench::app_state::Model;
@@ -25,8 +31,11 @@ use super::check::{OutputCheck, output_check};
 pub struct SaveEstimate {
     /// The signals a run keeps, the outputs ticked Save among them.
     pub signals: u64,
-    /// About how many bytes a run writes.
+    /// How many bytes a run writes: about this, or at most this, as
+    /// [`Self::basis`] says.
     pub bytes: u64,
+    /// What [`Self::bytes`] was weighed by.
+    pub basis: SizeBasis,
     /// What the outputs alone are known to write before the run: past the
     /// limit, preparation refuses the run.
     pub proven_bytes: u64,
@@ -38,6 +47,29 @@ pub struct SaveEstimate {
     pub census: SaveCensus,
 }
 
+/// What a run's bytes were weighed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SizeBasis {
+    /// What a kept value came to in the store of the test's last run on the
+    /// design as it stands: the bytes are about what a run writes.
+    Measured,
+    /// Each value at full width, as if the store packed none: the most a
+    /// run writes, and often several times what it does.
+    UpperBound,
+}
+
+impl SizeBasis {
+    /// The words before the size in the strip's sentence: "about 7 MB" or
+    /// "up to 7 MB".
+    #[must_use]
+    pub const fn qualifier(self) -> &'static str {
+        match self {
+            Self::Measured => "about ",
+            Self::UpperBound => "up to ",
+        }
+    }
+}
+
 /// Where a run of this size stands against the limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverLimit {
@@ -45,9 +77,12 @@ pub enum OverLimit {
     No,
     /// The outputs alone are known to pass it: preparation refuses the run.
     Refused,
-    /// About this size, a run is likely to reach it as it writes, where the
-    /// store stops it.
+    /// Weighed by the last run, a run is likely to reach it as it writes,
+    /// where the store stops it.
     LikelyStopped,
+    /// Only the most a run could write passes it: a run may reach it, or
+    /// the store may pack it well under.
+    MayBeStopped,
 }
 
 impl OverLimit {
@@ -62,6 +97,7 @@ impl OverLimit {
             Self::LikelyStopped => {
                 Some("A run this size is likely to reach the limit and be stopped there.")
             }
+            Self::MayBeStopped => Some("A run this size may reach the limit and be stopped there."),
         }
     }
 }
@@ -72,10 +108,13 @@ impl SaveEstimate {
     pub const fn over(&self, limit: u64) -> OverLimit {
         if self.proven_bytes > limit {
             OverLimit::Refused
-        } else if self.bytes > limit {
-            OverLimit::LikelyStopped
-        } else {
+        } else if self.bytes <= limit {
             OverLimit::No
+        } else {
+            match self.basis {
+                SizeBasis::Measured => OverLimit::LikelyStopped,
+                SizeBasis::UpperBound => OverLimit::MayBeStopped,
+            }
         }
     }
 }
@@ -99,6 +138,69 @@ struct EstimateKey {
     occurrences: usize,
     policy: SimulationSavePolicy,
     run_set: u64,
+    /// The run the bytes are weighed by, by its number.
+    earlier: Option<u64>,
+}
+
+/// The test's last finished run on the design as it stands, by its number:
+/// the run whose store a kept value is weighed by.
+fn earlier_run(model: &Model) -> Option<u64> {
+    let (test, _) = model.active_plan_revision()?;
+    let design = model
+        .plan_inspect_design_projection()
+        .ok()?
+        .design_digest()?;
+    model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .filter(|run| run.lifecycle.is_terminal())
+        .filter(|run| {
+            run.setup
+                .as_ref()
+                .is_some_and(|setup| setup.test == test && setup.design == Some(design))
+        })
+        .map(|run| run.id)
+        .max()
+}
+
+/// The bytes a kept value came to in the store of the run numbered `run`,
+/// at `value_bytes` a value: what its store files hold over the values its
+/// columns hold, the time or frequency axis among them, scaled from the
+/// width the run kept its values at. `None` where the run kept nothing in a
+/// store this host can measure.
+fn bytes_per_value(model: &Model, run: u64, value_bytes: u64) -> Option<f64> {
+    let run = model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|kept| kept.id == run)?;
+    let ran = TestSetup::read(run.setup.as_ref()?).ok()?;
+    let ran_value_bytes = ran.document.save_policy.precision.value_bytes();
+    let mut columns = HashSet::new();
+    let mut stores = BTreeSet::new();
+    let mut values = 0u64;
+    for wave in run.analyses.iter().flat_map(|analysis| &analysis.waveforms) {
+        for samples in [&wave.x, &wave.y] {
+            let Some((source, _)) = samples.stored_window() else {
+                continue;
+            };
+            let store = source.store();
+            if columns.insert((store.clone(), source.name().to_owned())) {
+                values = values.saturating_add(source.rows());
+            }
+            stores.insert(store);
+        }
+    }
+    let bytes = stores
+        .iter()
+        .map(|store| std::fs::metadata(store).map(|file| file.len()))
+        .sum::<Result<u64, _>>()
+        .ok()?;
+    (values > 0 && bytes > 0 && ran_value_bytes > 0)
+        .then(|| bytes as f64 / values as f64 * value_bytes as f64 / ran_value_bytes as f64)
 }
 
 /// The estimate last built, what it was built from, and the output check it
@@ -122,6 +224,7 @@ pub fn save_estimate(
         occurrences: Arc::as_ptr(&occurrences) as usize,
         policy: model.sim_setup.save_policy,
         run_set: model.sim_setup.run_set.point_count() as u64,
+        earlier: earlier_run(model),
     };
     let held = HELD.with_borrow(|slot| {
         slot.as_ref()
@@ -151,9 +254,32 @@ pub fn save_estimate(
         &workload,
     )
     .proven_bytes();
+    let value_bytes = policy.precision.value_bytes();
+    // Weighed by the last run where there is one; else every value at full
+    // width, the most a run writes. Never under what the outputs alone are
+    // known to write, which preparation refuses a run on.
+    let measured = key
+        .earlier
+        .and_then(|run| bytes_per_value(model, run, value_bytes));
+    let (bytes, basis) = match measured {
+        Some(per_value) => {
+            let values = points.iter().fold(0u64, |total, points| {
+                total.saturating_add(points.saturating_mul(signals.saturating_add(1)))
+            });
+            (
+                (values as f64 * per_value).round() as u64,
+                SizeBasis::Measured,
+            )
+        }
+        None => (
+            kept_bytes(signals, value_bytes, points),
+            SizeBasis::UpperBound,
+        ),
+    };
     let estimate = Arc::new(SaveEstimate {
         signals,
-        bytes: kept_bytes(signals, policy.precision.value_bytes(), points).max(proven_bytes),
+        bytes: bytes.max(proven_bytes),
+        basis,
         proven_bytes,
         outputs_saved,
         occurrences,

@@ -109,7 +109,9 @@ pub fn save_label(
 ) -> &'static str {
     let custom = policy.is_custom() || !rules.is_empty();
     match (over, policy.output_selection_mode, custom) {
-        (OverLimit::Refused | OverLimit::LikelyStopped, ..) => "Save: over the limit",
+        (OverLimit::Refused | OverLimit::LikelyStopped | OverLimit::MayBeStopped, ..) => {
+            "Save: over the limit"
+        }
         (_, OutputSelectionMode::ExplicitOnly, true) => "Save: selected only, custom",
         (_, OutputSelectionMode::ExplicitOnly, false) => "Save: selected only",
         (_, OutputSelectionMode::SaveAll, true) => "Save: all signals, custom",
@@ -209,15 +211,19 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, limit: u64) {
         Some(estimate) => {
             let signals = grouped(estimate.signals);
             let size = size_text(estimate.bytes);
+            // "about" once a run has measured what a value comes to; "up
+            // to" while only the full-width count, an upper bound, stands.
+            let qualifier = estimate.basis.qualifier();
             let words = [
                 ("Each run keeps about ", body_font(), c.text_dim),
                 (signals.as_str(), strong_font(), figure),
                 (" signals, ", body_font(), c.text_dim),
+                (qualifier, body_font(), c.text_dim),
                 (size.as_str(), strong_font(), figure),
                 (".", body_font(), c.text_dim),
             ];
             paint_runs(ui, rect.left() + LABEL_X, y, &words);
-            format!("Each run keeps about {signals} signals, {size}.")
+            format!("Each run keeps about {signals} signals, {qualifier}{size}.")
         }
         None => {
             let words = "A run's size is known once the test and its design resolve.";
