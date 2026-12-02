@@ -39,6 +39,12 @@ const STRIP_FADE_WIDTH: f32 = 24.0;
 const CREATE_BUTTON_WIDTH: f32 = 40.0;
 /// Past this many hidden tabs, their menu offers a filter.
 const HIDDEN_MENU_FILTER_THRESHOLD: usize = 8;
+/// A hidden tab's menu row stands on the kit menu rows' columns: its icon
+/// on whole points in the slot their mark takes (7 to 24 pt), its name where
+/// their words start, and its unsaved dot where their shortcut ends.
+const MENU_ICON_LEFT: f32 = 8.0;
+const MENU_WORDS_LEFT: f32 = 31.0;
+const MENU_TRAILING_INSET: f32 = 7.0;
 
 /// The session the bar and its commands are handed: the workbench session's
 /// record of the open documents, and the shell's answers for the documents
@@ -743,7 +749,24 @@ fn hidden_documents_button(
         egui::Stroke::new(1.0, t.color.border),
     );
     crate::ui::widgets::menu_popup(&response).show(|ui| {
-        ui.set_min_width(240.0);
+        // The menu is as wide as its widest row, so every name shows whole.
+        let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+        let widest = hidden
+            .iter()
+            .map(|document| {
+                let words = ui
+                    .painter()
+                    .layout_no_wrap(
+                        document.label.clone(),
+                        font.clone(),
+                        egui::Color32::PLACEHOLDER,
+                    )
+                    .size()
+                    .x;
+                MENU_WORDS_LEFT + words + menu_row_mark_width(document.dirty)
+            })
+            .fold(240.0, f32::max);
+        ui.set_min_width(widest);
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut filter = String::new();
         if hidden.len() > HIDDEN_MENU_FILTER_THRESHOLD {
@@ -759,15 +782,11 @@ fn hidden_documents_button(
             ui.add_space(4.0);
         }
         let needle = filter.trim().to_lowercase();
-        let row_height = if rect.height() >= 44.0 { 44.0 } else { 29.0 };
         for document in hidden
             .iter()
             .filter(|document| document.label.to_lowercase().contains(&needle))
         {
-            let row = ui.add_sized(
-                [ui.available_width(), row_height],
-                egui::Button::selectable(active.as_ref() == Some(&document.id), &document.label),
-            );
+            let row = hidden_document_row(ui, document, active.as_ref() == Some(&document.id));
             if row.clicked() {
                 chosen = Some(document.id.clone());
                 ui.close();
@@ -779,6 +798,110 @@ fn hidden_documents_button(
         activate_document(state, &document);
     }
     response.on_hover_text(description);
+}
+
+/// The room a hidden tab's menu row keeps after its name: the dot's box and
+/// the gap before it when the document is unsaved, then the row's inset.
+fn menu_row_mark_width(dirty: bool) -> f32 {
+    if dirty {
+        TAB_MARK_GAP + TAB_MARK_SIZE + MENU_TRAILING_INSET
+    } else {
+        MENU_TRAILING_INSET
+    }
+}
+
+/// One hidden tab in the "+N" menu, laid out as the kit lays a menu row: at
+/// the menu row height, left-aligned, the tab's view icon dim as an inactive
+/// tab's is, the document's full name, and its unsaved dot at the right end.
+/// The pointer or the keyboard's focus lights the row; the open document's
+/// row wears the selection's fill.
+fn hidden_document_row(
+    ui: &mut Ui,
+    document: &WorkspaceDocument,
+    selected: bool,
+) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), t.metrics.menu_row_height()),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            &document.label,
+        )
+    });
+    if document.dirty {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description("Unsaved changes.");
+        });
+    }
+    let mut shortened = false;
+    if ui.is_rect_visible(rect) {
+        let highlighted = response.has_focus() || response.hovered();
+        if selected {
+            ui.painter().rect_filled(rect, t.radius, t.color.accent_dim);
+        } else if highlighted {
+            ui.painter().rect_filled(rect, t.radius, t.color.bg_hover);
+        }
+        document.icon.paint(
+            ui.painter(),
+            Rect::from_min_size(
+                egui::pos2(
+                    rect.left() + MENU_ICON_LEFT,
+                    (rect.center().y - TAB_ICON_SIZE * 0.5).round(),
+                ),
+                Vec2::splat(TAB_ICON_SIZE),
+            ),
+            t.color.text_dim,
+        );
+        let words_left = rect.left() + MENU_WORDS_LEFT;
+        let words_right = rect.right() - menu_row_mark_width(document.dirty);
+        let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+        let shown = elide_text(
+            ui,
+            &document.label,
+            &font,
+            (words_right - words_left).max(0.0),
+        );
+        shortened = shown != document.label;
+        ui.painter().text(
+            egui::pos2(words_left, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            shown,
+            font,
+            if selected || highlighted {
+                t.color.text
+            } else {
+                t.color.text_dim
+            },
+        );
+        if document.dirty {
+            paint_unsaved_dot(
+                ui,
+                egui::pos2(
+                    rect.right() - MENU_TRAILING_INSET - TAB_MARK_SIZE * 0.5,
+                    rect.center().y,
+                ),
+            );
+        }
+    }
+    theme::paint_focus_ring(ui, &response, rect);
+    if shortened {
+        response.on_hover_text(&document.label)
+    } else {
+        response
+    }
+}
+
+/// A document's unsaved marker, on its tab and on its menu row: a live
+/// state, not a warning, so a dot in the secondary text tone, not amber.
+fn paint_unsaved_dot(ui: &Ui, center: egui::Pos2) {
+    let t = Tokens::get(ui.ctx());
+    ui.painter()
+        .circle_filled(center, TAB_DIRTY_SIZE * 0.5, t.color.text_dim);
 }
 
 pub fn is_visible(app: &impl WorkbenchHost) -> bool {
@@ -1718,12 +1841,7 @@ fn document_tab(
         ),
         Vec2::splat(TAB_MARK_SIZE),
     );
-    // The tab's unsaved marker is a live state, not a warning, so it is
-    // painted in the secondary text tone rather than in amber.
-    let paint_dirty = || {
-        ui.painter()
-            .circle_filled(mark.center(), TAB_DIRTY_SIZE * 0.5, t.color.text_dim);
-    };
+    let paint_dirty = || paint_unsaved_dot(ui, mark.center());
     if dirty && !closable {
         paint_dirty();
     }
