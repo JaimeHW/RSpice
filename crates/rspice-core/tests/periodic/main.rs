@@ -3,6 +3,8 @@
 
 #[path = "../common/family_src.rs"]
 mod family_src;
+#[path = "../common/log_capture.rs"]
+mod log_capture;
 
 mod envelope_behavioral;
 mod envelope_bjt;

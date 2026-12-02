@@ -29,6 +29,41 @@ pub(crate) use noise_correlation::{PeriodicNoiseOutput, PeriodicNoiseProjection}
 type PeriodicSpectrum = (usize, usize, Vec<Complex64>);
 
 #[inline]
+/// The highest harmonic at which any of `spectra` holds a coefficient above
+/// `reltol` times the largest magnitude in its own row, pumped or `fixed`.
+///
+/// Each row is one equation, so each is judged in its own units: a branch
+/// constraint's unit stamps never hide a node's microsiemens of pumped
+/// conductance, and a roundoff-level coupling beside a real one never counts
+/// as a spectrum that does not decay.
+fn spectral_reach(
+    spectra: &[PeriodicSpectrum],
+    fixed: &[(usize, usize, Value)],
+    reltol: Value,
+) -> usize {
+    let mut scale = BTreeMap::<usize, Value>::new();
+    for &(row, _, value) in fixed {
+        let largest = scale.entry(row).or_insert(0.0);
+        *largest = largest.max(value.abs());
+    }
+    for (row, _, spectrum) in spectra {
+        let largest = scale.entry(*row).or_insert(0.0);
+        for coefficient in spectrum {
+            *largest = largest.max(coefficient.norm());
+        }
+    }
+    spectra
+        .iter()
+        .filter_map(|(row, _, spectrum)| {
+            let floor = reltol * scale.get(row).copied().unwrap_or(0.0);
+            spectrum
+                .iter()
+                .rposition(|coefficient| coefficient.norm() > floor)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn complex_is_finite(value: Complex64) -> bool {
     value.re.is_finite() && value.im.is_finite()
 }
@@ -1491,6 +1526,37 @@ impl HbSolver {
         }
         spectra.extend(self.native_bjt_spectra(state, harmonic_count, true, small_signal)?);
         Ok(spectra)
+    }
+
+    /// The farthest harmonic one conversion step of this steady state
+    /// reaches: the highest at which a pumped conductance or capacitance
+    /// coefficient stays above `reltol` times the largest magnitude of its
+    /// kind in its own equation. A circuit with nothing pumped converts
+    /// nothing and reaches 0.
+    pub(crate) fn conversion_reach(
+        &mut self,
+        state: &HbSolverState,
+        reltol: Value,
+    ) -> Result<usize, HbError> {
+        if !self.has_nonlinear_devices() {
+            return Ok(0);
+        }
+        let harmonics = self.num_harmonics;
+        let conductance = self.conductance_spectra(state, harmonics, true)?;
+        let capacitance = self.capacitance_spectra(state, harmonics, true)?;
+        let static_conductance = self
+            .periodic_g_matrix
+            .iter()
+            .chain(&self.exact_mna_static_entries)
+            .copied()
+            .collect::<Vec<_>>();
+        Ok(
+            spectral_reach(&conductance, &static_conductance, reltol).max(spectral_reach(
+                &capacitance,
+                &self.c_matrix,
+                reltol,
+            )),
+        )
     }
 
     /// Solve the sideband-coupled small-signal system at one offset frequency.
@@ -4137,6 +4203,30 @@ mod matrix_free_tests {
             message.contains("outside native 1x1 matrix"),
             "message={message}"
         );
+    }
+
+    #[test]
+    fn the_conversion_reach_is_the_last_harmonic_above_tolerance_in_its_own_equation() {
+        let c = |re: f64| Complex64::new(re, 0.0);
+        // Row 0: a pumped conductance decaying tenfold per harmonic, beside a
+        // roundoff-level coupling that never decays. Row 2: a constraint
+        // row's unit stamp, in other units and not pumped.
+        let spectra = vec![
+            (0, 0, vec![c(2e-4), c(2e-5), c(2e-6), c(2e-7), c(2e-8)]),
+            (0, 1, vec![c(1e-12); 5]),
+            (2, 2, vec![c(1.0)]),
+        ];
+        assert_eq!(spectral_reach(&spectra, &[], 1e-3), 2);
+        assert_eq!(spectral_reach(&spectra, &[], 1e-5), 4);
+        // A row's static stamps count toward its scale.
+        let weak = vec![(1, 1, vec![c(1e-6); 4])];
+        assert_eq!(spectral_reach(&weak, &[], 1e-3), 3);
+        assert_eq!(spectral_reach(&weak, &[(1, 0, 1.0)], 1e-3), 0);
+        // An imaginary coefficient counts by its magnitude.
+        let quadrature = vec![(0, 0, vec![c(1.0), Complex64::new(0.0, 0.01)])];
+        assert_eq!(spectral_reach(&quadrature, &[], 1e-3), 1);
+        assert_eq!(spectral_reach(&[], &[], 1e-3), 0);
+        assert_eq!(spectral_reach(&[(0, 0, vec![c(0.0)])], &[], 1e-3), 0);
     }
 
     #[test]

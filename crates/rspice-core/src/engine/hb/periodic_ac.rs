@@ -172,24 +172,6 @@ impl Engine {
             )?,
         };
         let op_harmonics = hb_config.num_harmonics;
-        // Node spectra are solved on every sideband the steady state's
-        // harmonics can couple and reported on the asked ones. A solve cut at
-        // the reported window drops each conversion path that leaves it and
-        // comes back, so the reported transfers would depend on how few
-        // sidebands were asked for. Port scattering solves its asked window,
-        // and so does a shooting carrier: it resolves every harmonic its time
-        // grid can, often thousands, and a window that wide costs the square
-        // of its sideband count in every operator product.
-        let (solve_sideband_min, solve_sideband_max) = match (&output, &operating_point) {
-            (PeriodicAcOutput::NodeSpectra, None)
-            | (PeriodicAcOutput::NodeSpectra, Some(PacOperatingPoint::HarmonicBalance(_))) => {
-                widest_sideband_window(config.sideband_min, config.sideband_max, op_harmonics)
-            }
-            _ => (config.sideband_min, config.sideband_max),
-        };
-        let solve_sideband_count =
-            usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1)
-                .map_err(|_| SimulationError::Circuit("PAC solve window is empty".to_string()))?;
         let num_nodes = circuit.num_nodes();
         if num_nodes == 0 {
             return Err(SimulationError::Circuit("Circuit has no nodes".to_string()));
@@ -211,14 +193,9 @@ impl Engine {
                 "PAC periodic node and branch count overflows this platform".to_string(),
             )
         })?;
-        let lifted_unknowns = periodic_unknowns
-            .checked_mul(solve_sideband_count)
-            .ok_or_else(|| {
-                SimulationError::Circuit(format!(
-                    "PAC lifted dimension {periodic_unknowns} MNA unknowns x {solve_sideband_count} sidebands overflows this platform"
-                ))
-            })?;
-        self.ensure_matrix_unknowns(lifted_unknowns)?;
+        // The asked window is the least the solve can be, so a run that
+        // cannot hold even that is refused before any steady state is solved.
+        self.ensure_matrix_unknowns(lifted_dimension(periodic_unknowns, sideband_count)?)?;
         let retained_complex_values = match output {
             PeriodicAcOutput::NodeSpectra => result_record_count
                 .checked_mul(periodic_unknowns)
@@ -364,6 +341,49 @@ impl Engine {
             )));
         }
 
+        // Node spectra are solved on every sideband one conversion step of
+        // the steady state reaches from the asked ones, and reported on the
+        // asked ones. A solve cut at the reported window drops each
+        // conversion path that leaves it and comes back, so the reported
+        // transfers would depend on how few sidebands were asked for. How far
+        // a step reaches is read from the pumped conductance and capacitance
+        // spectra: a smooth pump's die out within a few harmonics, a hard
+        // switch's do not, and its answer needs the wider window. Port
+        // scattering solves its asked window.
+        let (solve_sideband_min, solve_sideband_max) = match output {
+            PeriodicAcOutput::NodeSpectra => {
+                if abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let reach = solver
+                    .conversion_reach(&state, config.reltol)
+                    .map_err(|error| {
+                        SimulationError::Circuit(format!(
+                            "PAC could not read the steady state's conversion spectra: {error}"
+                        ))
+                    })?;
+                let window = conversion_window(
+                    config.sideband_min,
+                    config.sideband_max,
+                    reach,
+                    op_harmonics,
+                );
+                if window != (config.sideband_min, config.sideband_max) {
+                    log::info!(
+                        "{}",
+                        solved_window_line(config, window, reach, op_harmonics)
+                    );
+                }
+                window
+            }
+            PeriodicAcOutput::PortScattering => (config.sideband_min, config.sideband_max),
+        };
+        let solve_sideband_count =
+            usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1)
+                .map_err(|_| SimulationError::Circuit("PAC solve window is empty".to_string()))?;
+        let lifted_unknowns = lifted_dimension(periodic_unknowns, solve_sideband_count)?;
+        self.ensure_matrix_unknowns(lifted_unknowns)?;
+
         // Auxiliary integral coordinates participate in every solve, but have
         // integrand-seconds units and must never be published as branch currents.
         branch_names.truncate(solver.physical_branch_count());
@@ -381,35 +401,75 @@ impl Engine {
     }
 }
 
-/// The widest window of sidebands a steady state with `harmonics` harmonics
-/// couples, holding the asked window `[min, max]`: its span is the harmonic
-/// count, it is centred on the asked window, and it reaches no sideband
-/// beyond the harmonic count. An asked window the harmonics cannot hold is
-/// returned as asked; the caller has already refused it.
-fn widest_sideband_window(min: i32, max: i32, harmonics: usize) -> (i32, i32) {
+/// The sidebands to solve so the asked window `[min, max]` keeps every
+/// conversion step of `reach` harmonics: the asked window grown by `reach`
+/// on each side, within what a steady state of `harmonics` harmonics holds,
+/// which is a span of at most `harmonics` reaching no sideband beyond it.
+/// Where that bound cuts, it cuts both sides alike, never into the asked
+/// window. An asked window the harmonics cannot hold is returned as asked;
+/// the caller has already refused it.
+fn conversion_window(min: i32, max: i32, reach: usize, harmonics: usize) -> (i32, i32) {
     let asked = (min, max);
     let (min, max) = (i64::from(min), i64::from(max));
-    let Ok(harmonics) = i64::try_from(harmonics) else {
+    let (Ok(reach), Ok(harmonics)) = (i64::try_from(reach), i64::try_from(harmonics)) else {
         return asked;
     };
-    let span = max - min;
-    if span >= harmonics || min.abs().max(max.abs()) > harmonics {
+    if max - min >= harmonics || min.abs().max(max.abs()) > harmonics {
         return asked;
     }
-    let extra = harmonics - span;
-    let mut low = min - extra / 2;
-    let mut high = max + (extra - extra / 2);
-    if high > harmonics {
-        low -= high - harmonics;
-        high = harmonics;
-    }
-    if low < -harmonics {
-        high += -harmonics - low;
-        low = -harmonics;
-    }
+    let reach = reach.min(harmonics);
+    let mut low = (min - reach).max(-harmonics);
+    let mut high = (max + reach).min(harmonics);
+    let excess = (high - low - harmonics).max(0);
+    let mut cut_low = (excess - excess / 2).min(min - low);
+    let cut_high = (excess - cut_low).min(high - max);
+    cut_low = excess - cut_high;
+    low += cut_low;
+    high -= cut_high;
     match (i32::try_from(low), i32::try_from(high)) {
         (Ok(low), Ok(high)) => (low, high),
         _ => asked,
+    }
+}
+
+/// `unknowns` MNA unknowns on each of `sidebands` sidebands.
+fn lifted_dimension(unknowns: usize, sidebands: usize) -> Result<usize, SimulationError> {
+    unknowns.checked_mul(sidebands).ok_or_else(|| {
+        SimulationError::Circuit(format!(
+            "PAC lifted dimension {unknowns} MNA unknowns x {sidebands} sidebands overflows this platform"
+        ))
+    })
+}
+
+/// The run-log line saying how much wider than asked PAC solved, and why.
+fn solved_window_line(
+    config: &PacConfig,
+    (low, high): (i32, i32),
+    reach: usize,
+    harmonics: usize,
+) -> String {
+    let solved = format!(
+        "PAC solved sidebands {low} to {high} to report {} to {}",
+        config.sideband_min, config.sideband_max
+    );
+    let reach_wide = i64::try_from(reach).unwrap_or(i64::MAX);
+    let holds_reach = i64::from(low) <= i64::from(config.sideband_min).saturating_sub(reach_wide)
+        && i64::from(high) >= i64::from(config.sideband_max).saturating_add(reach_wide);
+    if holds_reach {
+        format!(
+            "{solved}, because the steady state's pumped conductance and capacitance stay above \
+             RELTOL out to harmonic {reach}."
+        )
+    } else if reach < harmonics {
+        format!(
+            "{solved}, the most the steady state's {harmonics} harmonics allow, though its pumped \
+             conductance and capacitance stay above RELTOL out to harmonic {reach}."
+        )
+    } else {
+        format!(
+            "{solved}, the most the steady state's {harmonics} harmonics allow; its pumped \
+             conductance and capacitance are still above RELTOL at harmonic {harmonics}."
+        )
     }
 }
 
@@ -453,19 +513,26 @@ fn sideband_capacity_refusal(
 
 #[cfg(test)]
 mod tests {
-    use super::widest_sideband_window;
+    use super::conversion_window;
 
     #[test]
-    fn the_solve_window_spans_the_harmonics_around_the_asked_sidebands() {
-        // Centred on the asked window, as wide as the harmonics couple.
-        assert_eq!(widest_sideband_window(-3, 3, 32), (-16, 16));
-        assert_eq!(widest_sideband_window(-1, 1, 7), (-3, 4));
-        assert_eq!(widest_sideband_window(0, 5, 8), (-1, 7));
-        // Never past the harmonic count, so it slides rather than centres.
-        assert_eq!(widest_sideband_window(5, 8, 8), (0, 8));
-        assert_eq!(widest_sideband_window(-8, -6, 8), (-8, 0));
+    fn the_solve_window_grows_the_asked_sidebands_by_the_conversion_reach() {
+        // Nothing pumped: solved as asked.
+        assert_eq!(conversion_window(-3, 3, 0, 32), (-3, 3));
+        // Grown by the reach on each side.
+        assert_eq!(conversion_window(-3, 3, 4, 32), (-7, 7));
+        assert_eq!(conversion_window(0, 5, 1, 8), (-1, 6));
+        // A reach the harmonics cannot hold is cut to their span, alike on
+        // both sides of the asked window.
+        assert_eq!(conversion_window(-3, 3, 32, 32), (-16, 16));
+        assert_eq!(conversion_window(-1, 1, 7, 7), (-3, 4));
+        assert_eq!(conversion_window(-3, 3, 100, 32), (-16, 16));
+        // Never past the harmonic count, and never cut into the asked window.
+        assert_eq!(conversion_window(5, 8, 2, 8), (3, 8));
+        assert_eq!(conversion_window(5, 8, 8, 8), (0, 8));
+        assert_eq!(conversion_window(-8, -6, 8, 8), (-8, 0));
         // A window already as wide as the harmonics allow is solved as asked.
-        assert_eq!(widest_sideband_window(-4, 4, 8), (-4, 4));
-        assert_eq!(widest_sideband_window(-5, 5, 8), (-5, 5));
+        assert_eq!(conversion_window(-4, 4, 8, 8), (-4, 4));
+        assert_eq!(conversion_window(-5, 5, 8, 8), (-5, 5));
     }
 }

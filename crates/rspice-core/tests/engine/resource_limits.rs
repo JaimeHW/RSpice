@@ -501,13 +501,11 @@ fn periodic_small_signal_analyses_enforce_lifted_unknown_budget() {
         .with_sidebands(-1, 1)
         .with_input_source("IIN");
 
-    // PAC solves every sideband its own eight-harmonic carrier couples,
-    // -4 to 4, though it reports -1 to 1.
     assert!(matches!(
         engine.run_pac(&netlist, pac),
         Err(SimulationError::ResourceLimit(ResourceLimitError {
             resource: ResourceKind::MatrixUnknowns,
-            requested: 18,
+            requested: 6,
             limit: 5,
         }))
     ));
@@ -537,7 +535,7 @@ fn periodic_small_signal_analyses_enforce_lifted_unknown_budget() {
         engine.run_pac(&branch_netlist, branch_pac),
         Err(SimulationError::ResourceLimit(ResourceLimitError {
             resource: ResourceKind::MatrixUnknowns,
-            requested: 27,
+            requested: 9,
             limit: 5,
         }))
     ));

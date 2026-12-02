@@ -45,6 +45,22 @@ fn hbac(netlist: &Netlist, carrier: &HbAnalysisResult, config: PacConfig) -> Pac
         .result
 }
 
+/// Periodic AC on the steady state, and the run-log lines that say which
+/// sidebands it solved when it solved more than it reports.
+fn hbac_logged(
+    netlist: &Netlist,
+    carrier: &HbAnalysisResult,
+    config: PacConfig,
+) -> (PacResult, Vec<String>) {
+    let (result, lines) =
+        crate::log_capture::lines_logged(log::LevelFilter::Info, || hbac(netlist, carrier, config));
+    let solved = lines
+        .into_iter()
+        .filter(|line| line.starts_with("PAC solved"))
+        .collect();
+    (result, solved)
+}
+
 fn sweep(start: f64, stop: f64, points: usize, sidebands: i32, input: &str) -> PacConfig {
     PacConfig::new()
         .with_fundamental(F0)
@@ -133,8 +149,12 @@ fn at_rest_a_linear_circuit_converts_nothing_and_each_sideband_is_ordinary_ac() 
          e1 out 0 b 0 2\nrout out 0 10k\n",
     );
     let carrier = steady_state(&netlist, 8);
-    let result = hbac(&netlist, &carrier, sweep(1.0e5, 9.0e5, 9, 2, "vin"));
+    let (result, solved) = hbac_logged(&netlist, &carrier, sweep(1.0e5, 9.0e5, 9, 2, "vin"));
     assert_at_rest_is_ordinary_ac(&ac_netlist, &result, 1e-9);
+    assert!(
+        solved.is_empty(),
+        "nothing is pumped, so only the asked sidebands are solved: {solved:?}"
+    );
 }
 
 #[test]
@@ -188,7 +208,8 @@ fn an_ideal_multiplier_converts_into_exactly_the_first_two_sidebands() {
 /// transconductance `KP*(W/L)*(VB - VTO + A*sin(w0*t))` has a mean and a
 /// first harmonic and nothing more: through a drain resistor R the gate's
 /// small signal reaches sideband 0 as `-R*KP*(W/L)*(VB - VTO)` and sidebands
-/// +1 and -1 as `-/+ R*KP*(W/L)*A/(2j)`.
+/// +1 and -1 as `-/+ R*KP*(W/L)*A/(2j)`. A pump that reaches one harmonic
+/// widens the solve by one sideband on each side and no more.
 #[test]
 fn a_square_law_transconductor_converts_in_closed_form() {
     let netlist = deck(
@@ -198,7 +219,14 @@ fn a_square_law_transconductor_converts_in_closed_form() {
          .model nm nmos level=1 vto=0.7 kp=100u lambda=0\n",
     );
     let carrier = steady_state(&netlist, 8);
-    let result = hbac(&netlist, &carrier, sweep(1.0e4, 3.0e5, 4, 2, "vrf"));
+    let (result, solved) = hbac_logged(&netlist, &carrier, sweep(1.0e4, 3.0e5, 4, 2, "vrf"));
+    assert_eq!(
+        solved,
+        [
+            "PAC solved sidebands -3 to 3 to report -2 to 2, because the steady state's pumped \
+             conductance and capacitance stay above RELTOL out to harmonic 1."
+        ]
+    );
     let beta = 100e-6 * 10.0;
     let resistance = 2.0e3;
     let direct = Complex64::new(-resistance * beta * (1.5 - 0.7), 0.0);
@@ -224,8 +252,9 @@ fn a_square_law_transconductor_converts_in_closed_form() {
 /// `A = Rload/(Rload + Ron)` half the time: `A/pi` reaches sidebands +1 and
 /// -1, `A/2` stays at sideband 0. The reported sidebands are only 0 and +/-1;
 /// how closely they reach the square wave's coefficients is set by how many
-/// harmonics the steady state resolves, because the solve spans every
-/// sideband the steady state can couple.
+/// harmonics the steady state resolves: a switch's pumped conductance stays
+/// above tolerance at every harmonic it holds, so the solve spans every
+/// sideband those couple, and the run log says so.
 #[test]
 fn a_switched_conductance_converges_to_its_square_wave_as_the_steady_state_resolves_more() {
     let netlist = deck(
@@ -235,7 +264,16 @@ fn a_switched_conductance_converges_to_its_square_wave_as_the_steady_state_resol
     );
     let errors = |harmonics: usize| {
         let carrier = steady_state(&netlist, harmonics);
-        let result = hbac(&netlist, &carrier, sweep(1.0e4, 1.0e4, 1, 1, "vrf"));
+        let (result, solved) = hbac_logged(&netlist, &carrier, sweep(1.0e4, 1.0e4, 1, 1, "vrf"));
+        let half = harmonics / 2;
+        assert_eq!(
+            solved,
+            [format!(
+                "PAC solved sidebands -{half} to {half} to report -1 to 1, the most the steady \
+                 state's {harmonics} harmonics allow; its pumped conductance and capacitance are \
+                 still above RELTOL at harmonic {harmonics}."
+            )]
+        );
         let a = 1000.0 / 1001.0;
         let up = result.conversion_matrix.get(0, 1, 0).unwrap().norm();
         let down = result.conversion_matrix.get(0, -1, 0).unwrap().norm();
@@ -357,9 +395,10 @@ fn moving_the_input_up_one_sideband_moves_every_response_up_one_sideband() {
 /// Labelled for what it checks. A shooting steady state is projected onto the
 /// same spectral basis and solved by the same conversion solve, so agreement
 /// here says the two steady states agree, not that the solve is right; the
-/// at-rest and closed-form cases check the solve. Both solve sidebands -32 to
-/// 32, the window 64 harmonics couple, and the middle seven are compared. The
-/// decks keep the default tolerances, under which shooting's transient runs.
+/// at-rest and closed-form cases check the solve. Each asks for sidebands -3
+/// to 3 at the default tolerances, under which shooting's transient runs, and
+/// each carrier solves the sidebands its own pump reaches; 128 harmonics hold
+/// every one the diode's does.
 #[test]
 fn steady_state_comparison_shooting_and_harmonic_balance_carry_a_mixer_alike() {
     for body in [
@@ -370,8 +409,10 @@ fn steady_state_comparison_shooting_and_harmonic_balance_carry_a_mixer_alike() {
          .model nm nmos level=1 vto=0.5 kp=100u lambda=0.02 cgso=1e-10 cgdo=1e-10\n",
     ] {
         let netlist = Netlist::parse(&format!("{body}.end\n")).expect("deck parses");
-        let config = sweep(0.13 * F0, 0.37 * F0, 2, 32, "vrf");
-        let balanced = hbac(&netlist, &steady_state(&netlist, 64), config.clone());
+        let defaults = PacConfig::new();
+        let config = sweep(0.13 * F0, 0.37 * F0, 2, 3, "vrf")
+            .with_tolerances(defaults.reltol, defaults.abstol);
+        let balanced = hbac(&netlist, &steady_state(&netlist, 128), config.clone());
         let engine = Engine::default();
         let shooting = engine
             .run_pss_operating_point_with_abort(
