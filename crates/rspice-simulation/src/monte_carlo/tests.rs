@@ -1,6 +1,8 @@
 use super::*;
 use rspice_simulation_contract::run_set::{Variation, VariesIn};
 
+mod replay;
+
 /// Two diodes on their own 1 mA sources share one model card, and a
 /// resistor takes its value from a parameter the deck declares.
 const DECK: &str = "mc trial\n\

@@ -4,7 +4,8 @@
 
 use super::*;
 use rspice_simulation_contract::run_set::{
-    AxisTarget, RunSetAction, RunSetDimension, RunSetDimensionKind, dispatch,
+    AxisTarget, MonteCarloSample, RunSetAction, RunSetDimension, RunSetDimensionKind, dispatch,
+    resolve_space,
 };
 
 /// The divider's campaign of `trials` trials, every trial passing, at the
@@ -145,4 +146,63 @@ fn monte_carlo_at_corners_stops_between_trials_with_every_corner_alike() {
                 specification's yield is known to lie above or below 90 %."),
         "{lines:#?}"
     );
+}
+
+/// Trial 3 of a campaign, kept as a corner and run alone in a sweep once the
+/// plan's own Monte Carlo setup has moved to another seed, measures V(out)
+/// exactly as trial 3 did, and is named by the trial it holds.
+#[test]
+fn a_trial_kept_as_a_corner_measures_exactly_what_the_trial_measured() {
+    let mut state = divider_trials();
+    let run_set = &mut state.model.sim_setup.run_set;
+    run_set.monte_carlo.trials = 5;
+    run_set.monte_carlo.stop_when_known = false;
+    let setup = run_set.monte_carlo.clone();
+    run(&mut state);
+    let campaign = members(&state.model.simulation.retained.runs[0]);
+    let measured = campaign
+        .iter()
+        .find(|(trial, _, _)| *trial == Some(3))
+        .map(|(_, _, value)| *value)
+        .expect("trial 3 ran");
+    assert!((measured - 0.5).abs() > 1e-9, "trial 3 is not the nominal");
+
+    let run_set = &mut state.model.sim_setup.run_set;
+    let added = dispatch(
+        run_set,
+        RunSetAction::AddTrialCorner {
+            sample: Box::new(MonteCarloSample::of(&setup, 3, 1, "Run 1", None)),
+        },
+    );
+    assert!(added.was_adopted(), "{:?}", added.refusal);
+    run_set.mode = RunMode::SweepsAndCorners;
+    run_set.monte_carlo.seed += 1;
+    let swept: Vec<String> = resolve_space(run_set)
+        .expect("the space resolves")
+        .iter()
+        .filter(|point| point.corner.is_none())
+        .map(|point| point.space_key())
+        .collect();
+    for key in swept {
+        let off = dispatch(run_set, RunSetAction::ExcludePoint { key });
+        assert!(off.was_adopted(), "{:?}", off.refusal);
+    }
+    run(&mut state);
+    let runs = &state.model.simulation.retained.runs;
+    assert_eq!(runs.len(), 2, "{}", state.model.simulation.execution.status);
+    let replayed = &runs[0];
+    let kept = members(replayed);
+    assert_eq!(kept.len(), 1, "the corner alone runs");
+    assert_eq!(kept[0].0, None, "a sweep draws no trial of its own");
+    assert_eq!(
+        kept[0].2.to_bits(),
+        measured.to_bits(),
+        "V(out) {} where trial 3 measured {measured}",
+        kept[0].2
+    );
+    let point = replayed.analyses[0]
+        .provenance()
+        .and_then(|provenance| provenance.pvt_point())
+        .expect("the corner's point is attributed");
+    assert_eq!(point.corner(), Some("Trial 3 of Run 1"));
 }

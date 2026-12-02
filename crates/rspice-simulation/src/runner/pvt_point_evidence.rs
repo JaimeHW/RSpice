@@ -152,6 +152,35 @@ pub(crate) fn prepare_process_run_set(
     )
 }
 
+/// Prepare, authorize and run an operating point over `deck` at every point
+/// the run set `state` runs, retaining every result.
+pub(crate) fn run_run_set_op(
+    deck: &str,
+    state: rspice_simulation_contract::run_set::RunSetState,
+) -> Result<SimulationRun, String> {
+    let snapshot = prepare_declaration(
+        deck,
+        "Operating point",
+        QueuedAnalysis {
+            numeric_override: None,
+            spec: AnalysisSpec::dc_op(),
+            config: Some(rspice_simulation_contract::config::AnalysisConfig::dc_op()),
+            spec_options: crate::execution_options::SpecExecutionOptions::default(),
+            analysis_line: ".op".to_owned(),
+        },
+        27.0,
+        SavePolicy::RetainEngineProducedResults,
+        &[],
+        DeclarationVerilogA::default(),
+        Some(crate::execution::PreparedRunSet::new(
+            state,
+            crate::sweeps::CornerRunConfig::default(),
+            rspice_simulation_contract::run_set::RunSetTargets::unchecked(),
+        )),
+    )?;
+    run_prepared_declaration(snapshot, SavePolicy::RetainEngineProducedResults)
+}
+
 /// Prepare, authorize and run a temperature step, retaining every result the
 /// expansion produced.
 pub(crate) fn run_temperature_declaration(
