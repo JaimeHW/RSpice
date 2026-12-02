@@ -34,18 +34,22 @@ const CAPTION_EDGE: f32 = 2.0;
 
 /// What the gutter says beside an abscissa's values: the quantity, then the
 /// unit — "TIME · s", "FREQ · Hz", "TEMP · °C", "VD · V", "XBRIDGE.dR".
-/// Time and frequency are named by their unit, and a generic quantity word
-/// is set in capitals as they are. Any other quantity is a name and keeps
-/// the case it was written in: a signal or a function of one ("V(in)",
-/// "Re L(jω)"), a parameter, a measure or a source, since a node's name is
-/// case-sensitive and `j` is the imaginary unit. An axis with a unit but no
+/// Time and frequency are named by their unit where the axis gives no name
+/// of its own, and a generic quantity word is set in capitals as they are.
+/// Any other quantity is a name and keeps the case it was written in: a
+/// signal or a function of one ("V(in)", "Re L(jω)"), a parameter, a
+/// measure or a source ("bandwidth · Hz"), since a node's name is
+/// case-sensitive and `j` is the imaginary unit; a one-letter symbol ("t",
+/// "f") names no more than its unit does. An axis with a unit but no
 /// quantity ("UI", "Re") states the unit alone.
 ///
 /// The tick values themselves are SI-prefixed bare numbers, so the gutter is
 /// where the axis states its unit, once, for the whole row.
 pub fn x_axis_caption(quantity: &str, unit: &str) -> String {
     let quantity = quantity.trim();
+    let named = quantity.chars().count() > 1 && !names_a_generic_quantity(quantity);
     let name = match unit {
+        _ if named => quantity.to_owned(),
         "s" => "TIME".to_owned(),
         "Hz" => "FREQ".to_owned(),
         // ASCII only: an uppercase σ is Σ, the summation sign.
@@ -300,6 +304,13 @@ mod tests {
     fn the_gutter_names_the_quantity_with_its_unit() {
         assert_eq!(x_axis_caption("t", "s"), "TIME \u{b7} s");
         assert_eq!(x_axis_caption("", "Hz"), "FREQ \u{b7} Hz");
+        assert_eq!(x_axis_caption("f", "Hz"), "FREQ \u{b7} Hz");
+        assert_eq!(x_axis_caption("frequency", "Hz"), "FREQ \u{b7} Hz");
+        assert_eq!(x_axis_caption("bandwidth", "Hz"), "bandwidth \u{b7} Hz");
+        assert_eq!(
+            x_axis_caption("settling time", "s"),
+            "settling time \u{b7} s"
+        );
         assert_eq!(x_axis_caption("VD", "V"), "VD \u{b7} V");
         assert_eq!(x_axis_caption("temp", "\u{b0}C"), "TEMP \u{b7} \u{b0}C");
         assert_eq!(x_axis_caption("Temperature", "C"), "TEMPERATURE \u{b7} C");
