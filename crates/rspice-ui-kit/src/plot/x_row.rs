@@ -126,20 +126,35 @@ fn caption_right(plot: Rangef) -> f32 {
     plot.min - X_CAPTION_GAP
 }
 
-/// The values a row spanning `span` sets, each with its left edge and ink:
+/// One tick's value as a row would set it.
+struct Tick {
+    value: f64,
+    /// Where its ink stands along the row.
+    span: Rangef,
+    galley: Arc<Galley>,
+    /// Whether it can stand there at all.
+    stands: bool,
+    /// Whether its tick lies on the plot's edge, so it is set flush to it.
+    flush: bool,
+}
+
+/// The values a row spanning `across` sets, each with its left edge and ink:
 /// the offset anchor first when the values are offsets from one, then the
-/// tick values, each centred on its tick.
+/// tick values.
 ///
 /// A value stands on its tick and says that tick's value, or is not drawn.
-/// One at the plot's end hangs past its edge, as ViVA's and ADS's end values
-/// do, into the room the row has there: up to a value's gap from the
-/// gutter's caption on the left (the row's edge where the caption stands
-/// elsewhere), up to the row's edge on the right. One that would leave that
-/// room, overlap the anchor or a column in `keep_clear` is dropped, never
-/// moved. When the values would crowd one another the row names every 2nd,
-/// 5th, 10th, 20th... tick, the smallest stride whose values stand clear,
-/// counted from zero so 0 is named when it is in range: the values left keep
-/// even steps.
+/// One whose tick lies on the plot's edge is set flush to that edge, inside
+/// the plot, as a value on the frame reads; any other is centred on its
+/// tick, hanging past the plot's edge into the room the row has there: up
+/// to a value's gap from the gutter's caption on the left (the row's edge
+/// where the caption stands elsewhere), up to the row's edge on the right.
+/// One that would leave that room, overlap the anchor or a column in
+/// `keep_clear` is dropped, never moved. When the values would crowd one
+/// another the row names every 2nd, 5th, 10th, 20th... tick, the smallest
+/// stride whose values stand clear, counted from zero so 0 is named when it
+/// is in range: the values left keep even steps. A flush end value that
+/// would touch its named neighbour gives way to it rather than coarsen the
+/// stride, unless it is 0.
 fn row_values(
     painter: &Painter,
     across: Rangef,
@@ -161,6 +176,7 @@ fn row_values(
         },
         across.max - CAPTION_EDGE,
     );
+    let half_pixel = 0.5 / painter.pixels_per_point();
     let c = t.color;
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let mut values = Vec::new();
@@ -175,9 +191,9 @@ fn row_values(
         anchor_right = plot.min + galley.size().x;
         values.push((plot.min, galley, c.text));
     }
-    // Every tick in range, its value centred on it, and whether it can
-    // stand there at all. No stub under the frame: the tick's gridline
-    // already runs to it and marks the true position.
+    // Every tick in range, its value set on it, and whether it can stand
+    // there at all. No stub under the frame: the tick's gridline already
+    // runs to it and marks the true position.
     let mut ticks = Vec::new();
     for (value, label) in &axis.ticks {
         let fraction = scale.normalize(*value, axis.min, axis.max);
@@ -186,45 +202,80 @@ fn row_values(
         }
         let x = plot.min + plot.span() * fraction as f32;
         let galley = painter.layout_no_wrap(label.clone(), font.clone(), c.text_dim);
-        let left = x - galley.size().x * 0.5;
-        let span = Rangef::new(left, left + galley.size().x);
+        let width = galley.size().x;
+        let (left, flush) = if (x - plot.min).abs() <= half_pixel {
+            (plot.min, true)
+        } else if (plot.max - x).abs() <= half_pixel {
+            (plot.max - width, true)
+        } else {
+            (x - width * 0.5, false)
+        };
+        let span = Rangef::new(left, left + width);
         // A value gives way only to a column it overlaps: one a box slid
         // off it stands clear of by exactly the pad, and keeps its place.
         let kept_clear = keep_clear
             .iter()
             .any(|column| column.min + TOUCH < span.max && span.min + TOUCH < column.max);
-        let stands = span.min + TOUCH >= room.min
-            && span.max <= room.max + TOUCH
+        // A flush value stands inside the plot, whatever room the row has
+        // past its edges.
+        let bounds = if flush { plot } else { room };
+        let stands = span.min + TOUCH >= bounds.min
+            && span.max <= bounds.max + TOUCH
             && span.min >= anchor_right + LABEL_GAP
             && !kept_clear;
-        ticks.push((*value, span, galley, stands));
+        ticks.push(Tick {
+            value: *value,
+            span,
+            galley,
+            stands,
+            flush,
+        });
     }
     let places = tick_places(
-        &ticks.iter().map(|(value, ..)| *value).collect::<Vec<_>>(),
+        &ticks.iter().map(|tick| tick.value).collect::<Vec<_>>(),
         axis.tick_step,
         scale,
     );
+    let touches = |left: &Tick, right: &Tick| right.span.min < left.span.max + LABEL_GAP;
+    // The values a stride names: those that stand on its multiples, a flush
+    // end giving way to its neighbour where the two would touch. `None`
+    // where that end is 0, which the stride must not crowd out.
     let named = |stride: i64| {
-        ticks
+        let mut named = ticks
             .iter()
             .zip(&places)
-            .filter(move |((.., stands), place)| *stands && place.rem_euclid(stride) == 0)
+            .filter(|(tick, place)| tick.stands && place.rem_euclid(stride) == 0)
             .map(|(tick, _)| tick)
+            .collect::<Vec<_>>();
+        if let [first, second, ..] = named[..]
+            && first.flush
+            && touches(first, second)
+        {
+            if first.value == 0.0 {
+                return None;
+            }
+            named.remove(0);
+        }
+        if let [.., last_but_one, last] = named[..]
+            && last.flush
+            && touches(last_but_one, last)
+        {
+            if last.value == 0.0 {
+                return None;
+            }
+            named.pop();
+        }
+        Some(named)
     };
     // A stride wider than the row names one value at most, which stands
     // clear of any other.
-    let stride = strides()
-        .find(|stride| {
-            let spans = named(*stride)
-                .map(|(_, span, ..)| *span)
-                .collect::<Vec<_>>();
-            spans
-                .windows(2)
-                .all(|pair| pair[1].min >= pair[0].max + LABEL_GAP)
+    let named = strides()
+        .find_map(|stride| {
+            named(stride).filter(|named| named.windows(2).all(|pair| !touches(pair[0], pair[1])))
         })
-        .unwrap_or(1);
-    for (_, span, galley, _) in named(stride) {
-        values.push((span.min, Arc::clone(galley), c.text_dim));
+        .unwrap_or_default();
+    for tick in named {
+        values.push((tick.span.min, Arc::clone(&tick.galley), c.text_dim));
     }
     values
 }
@@ -308,10 +359,21 @@ pub fn paint_x_axis_row(painter: &Painter, rect: Rect, row: XAxisRow<'_>, t: &To
 mod tests {
     use super::*;
 
+    /// One value a row set: what it says, where its ink starts and ends, and
+    /// where its tick stands.
+    #[derive(Debug)]
+    struct Set {
+        value: f64,
+        left: f32,
+        right: f32,
+        tick: f32,
+    }
+
     /// The values a row spanning `across` sets over `axis` on a plot spanning
-    /// `plot`, its gutter saying `caption`: each tick's value, where its
-    /// value's centre stands and where the tick stands.
-    fn set(axis: &Axis, across: Rangef, plot: Rangef, caption: &str) -> Vec<(f64, f32, f32)> {
+    /// `plot`, its gutter saying `caption`. Each stands within the row, set
+    /// flush to the plot's edge where its tick lies on it, else centred on
+    /// its tick.
+    fn set(axis: &Axis, across: Rangef, plot: Rangef, caption: &str) -> Vec<Set> {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
         let mut set = Vec::new();
@@ -331,18 +393,36 @@ mod tests {
                     .find(|(_, label)| label.as_str() == galley.text())
                     .expect("a value names a tick");
                 let fraction = XScale::Linear.normalize(*value, axis.min, axis.max) as f32;
-                set.push((
-                    *value,
-                    left + galley.size().x * 0.5,
-                    plot.min + plot.span() * fraction,
-                ));
-                assert!(
-                    left + TOUCH >= across.min + CAPTION_EDGE
-                        && left + galley.size().x <= across.max - CAPTION_EDGE + TOUCH
-                );
+                let placed = Set {
+                    value: *value,
+                    left,
+                    right: left + galley.size().x,
+                    tick: plot.min + plot.span() * fraction,
+                };
+                if (placed.tick - plot.min).abs() <= 0.5 {
+                    assert!((placed.left - plot.min).abs() <= 0.01, "{placed:?}");
+                } else if (placed.tick - plot.max).abs() <= 0.5 {
+                    assert!((placed.right - plot.max).abs() <= 0.01, "{placed:?}");
+                } else {
+                    let centre = (placed.left + placed.right) * 0.5;
+                    assert!((centre - placed.tick).abs() <= 1.0, "{placed:?}");
+                    assert!(
+                        placed.left + TOUCH >= across.min + CAPTION_EDGE
+                            && placed.right <= across.max - CAPTION_EDGE + TOUCH,
+                        "{placed:?}"
+                    );
+                }
+                set.push(placed);
             }
         });
         set
+    }
+
+    /// The steps, in ticks, between the values a row set.
+    fn steps(set: &[Set], step: f64) -> Vec<i64> {
+        set.windows(2)
+            .map(|pair| ((pair[1].value - pair[0].value) / step).round() as i64)
+            .collect()
     }
 
     /// Each value stands on its tick and says that tick's value; a row too
@@ -352,56 +432,67 @@ mod tests {
         // A threshold's draws, about ±10 mV, ticked every 2 mV as an
         // inspector's scatter ticks them: a narrow row names fewer ticks.
         let axis = Axis::linear_with(-0.011_61, 0.010_51, "V", 11);
-        let step = axis.tick_step;
         let mut strides = Vec::new();
         for width in [150.0, 200.0, 260.0, 400.0, 900.0] {
             let plot = Rangef::new(100.0, 100.0 + width);
             let set = set(&axis, Rangef::new(0.0, plot.max), plot, "vto · V");
             assert!(set.len() >= 2, "{width}: {set:?}");
-            for (value, centre, tick) in &set {
-                assert!(
-                    (centre - tick).abs() <= 1.0,
-                    "{width}: {value} at {centre}, its tick at {tick}"
-                );
-            }
+            assert!(set.iter().any(|set| set.value == 0.0), "{width}: {set:?}");
+            let steps = steps(&set, axis.tick_step);
             assert!(
-                set.iter().any(|(value, ..)| *value == 0.0),
+                steps.iter().all(|step| *step == steps[0]),
                 "{width}: {set:?}"
             );
-            let gaps = set
-                .windows(2)
-                .map(|pair| ((pair[1].0 - pair[0].0) / step).round() as i64)
-                .collect::<Vec<_>>();
-            assert!(gaps.iter().all(|gap| *gap == gaps[0]), "{width}: {set:?}");
-            assert!([1, 2, 5, 10].contains(&gaps[0]), "{width}: {gaps:?}");
-            strides.push(gaps[0]);
+            assert!([1, 2, 5, 10].contains(&steps[0]), "{width}: {steps:?}");
+            strides.push(steps[0]);
         }
         assert!(strides.first() > strides.last(), "{strides:?}");
     }
 
-    /// A value on the plot's very edge hangs past it, on its tick, where the
-    /// row has room for it, and is dropped where it has none: at the row's
-    /// own edge, or into the gutter's caption.
+    /// A value whose tick lies on the plot's edge is set flush to it, inside
+    /// the plot, with no room past the edge; one whose tick lies just inside
+    /// the edge, centred on it, would cross the edge and is dropped.
     #[test]
-    fn an_end_value_hangs_past_the_plot_where_the_row_has_room() {
-        let axis = Axis::linear(0.0, 300e-9, "s");
+    fn an_end_value_on_the_edge_stands_flush_and_one_near_it_is_dropped() {
         let plot = Rangef::new(100.0, 700.0);
-        let ends = |across: Rangef, caption: &str| {
-            let set = set(&axis, across, plot, caption);
-            for (value, centre, tick) in &set {
-                assert!(
-                    (centre - tick).abs() <= 1.0,
-                    "{value} at {centre}, its tick at {tick}"
-                );
-            }
-            (
-                set.iter().any(|(value, ..)| *value == 0.0),
-                set.iter().any(|(value, ..)| (value - 300e-9).abs() < 1e-15),
-            )
-        };
-        let wide = Rangef::new(0.0, 800.0);
-        assert_eq!(ends(wide, ""), (true, true));
-        assert_eq!(ends(wide, "TIME · s"), (false, true));
-        assert_eq!(ends(plot, ""), (false, false));
+        let has = |set: &[Set], value: f64| set.iter().any(|set| (set.value - value).abs() < 1e-15);
+        // 0 and 300 ns on the plot's two edges, the row ending at the plot.
+        let edges = Axis::linear(0.0, 300e-9, "s");
+        for caption in ["TIME · s", ""] {
+            let set = set(&edges, plot, plot, caption);
+            assert!(has(&set, 0.0) && has(&set, 300e-9), "{caption:?}: {set:?}");
+        }
+        // 0 two points inside the left edge: centred on its tick it would
+        // cross the edge into a row that ends there.
+        let near = Axis::linear(-1e-9, 300e-9, "s");
+        let set = set(&near, plot, plot, "");
+        assert!(!has(&set, 0.0) && has(&set, 300e-9), "{set:?}");
+        assert!(has(&set, 50e-9), "{set:?}");
+    }
+
+    /// A flush end value that would touch its neighbour gives way to it,
+    /// rather than coarsen the stride: the values left keep the stride their
+    /// own room allows.
+    #[test]
+    fn a_flush_end_value_gives_way_to_its_neighbour() {
+        let axis = Axis::linear_with(-0.3, 0.0, "V", 7);
+        let step = axis.tick_step;
+        let mut gave_way = false;
+        for width in (200..=400).step_by(10) {
+            let plot = Rangef::new(100.0, 100.0 + width as f32);
+            let set = set(&axis, plot, plot, "");
+            let steps = steps(&set, step);
+            assert!(
+                steps.iter().all(|step| *step == steps[0]),
+                "{width}: {set:?}"
+            );
+            // 0, flush to the right edge, is never the one to give way.
+            assert!(set.iter().any(|set| set.value == 0.0), "{width}: {set:?}");
+            gave_way |= steps.first() == Some(&1)
+                && set
+                    .first()
+                    .is_some_and(|set| (set.value + 0.25).abs() < 1e-12);
+        }
+        assert!(gave_way, "−300m never gave way to −250m");
     }
 }
