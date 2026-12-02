@@ -136,3 +136,70 @@ fn an_open_head_takes_what_is_typed_and_closes_on_enter_or_escape() {
     let (response, _) = table.frame(vec![key(Key::Escape)]);
     assert_eq!(response.head_edited, Some(EditOutcome::Cancel));
 }
+
+/// Heads that wrap: a head wider than its column takes a second line, and
+/// the whole row of heads stands that tall; heads that fit keep one line,
+/// as does a table that does not wrap its heads. A head too long for two
+/// lines is cut short.
+#[test]
+fn a_head_wider_than_its_column_wraps_and_its_row_stands_two_lines_tall() {
+    let ctx = egui::Context::default();
+    crate::Theme::default().apply(&ctx);
+    let head = |name: &str, wrap: bool| {
+        // The last column takes the spare room, so the head's keeps its width.
+        let columns = [
+            Column::words("Trial", 120.0),
+            Column::number(name, 90.0),
+            Column::name("", 0.0).unsortable(),
+        ];
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, HEIGHT))),
+            ..Default::default()
+        };
+        let (output, geometry) = pass(&ctx, input, |ui| {
+            let table = DataTable::new("wrapping", &columns, 1);
+            let table = if wrap { table.wrap_heads() } else { table };
+            let _ = table.show(ui, |_| {
+                vec![Cell::text("1"), Cell::number("2.5"), Cell::empty()]
+            });
+        });
+        let words = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    text.galley.rows.len(),
+                    text.galley.elided,
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let rect = geometry.one("table.head").expect("a head");
+        (rect.height(), words)
+    };
+    let (one, _) = head("gain", true);
+    assert_eq!(head("gain", false).0, one, "heads that fit keep one line");
+    let (two, words) = head("power-down leakage", true);
+    assert!(
+        two > one + 8.0,
+        "a wrapped head's row is two lines tall: {one} then {two}"
+    );
+    assert!(
+        words.contains(&("power-down leakage".to_owned(), 2, false)),
+        "the head is whole over its two lines: {words:?}"
+    );
+    assert_eq!(
+        head("power-down leakage", false).0,
+        one,
+        "unless the table wraps none"
+    );
+    let (_, words) = head(
+        "power-down leakage at the lowest supply and the hottest corner",
+        true,
+    );
+    assert!(
+        words.iter().any(|(_, rows, cut)| *rows == 2 && *cut),
+        "a head too long for two lines is cut short: {words:?}"
+    );
+}

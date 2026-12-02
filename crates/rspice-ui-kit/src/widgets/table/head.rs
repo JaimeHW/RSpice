@@ -16,7 +16,7 @@ use crate::tokens::{self, Tokens};
 use super::geometry::Columns;
 use super::{
     Align, CELL_PAD, CellEditor, DataTable, EditOutcome, HeadEditor, Sort, SortDirection, TextRun,
-    View, Words, paint_runs, paint_words,
+    View, Words, paint_runs, paint_words, paint_wrapped,
 };
 
 /// The width of a sort mark, and the room it takes beside a head's words,
@@ -160,6 +160,7 @@ impl DataTable<'_> {
                 continue;
             }
             let menus = column.menu;
+            let mut pointed = None;
             if sorts || menus || column.tooltip.is_some() {
                 let head = ui.interact(
                     cell.intersect(clip),
@@ -209,9 +210,7 @@ impl DataTable<'_> {
                         menu = Some((page, cell.left_bottom()));
                     }
                 }
-                if let Some(tooltip) = &column.tooltip {
-                    let _ = head.on_hover_text(tooltip);
-                }
+                pointed = Some(head);
             }
             let mut span = self.text_span(index, cell);
             if let Some(state) = column.check
@@ -234,7 +233,7 @@ impl DataTable<'_> {
                 slot: 0.0,
             };
             // A note follows the words on their line, muted.
-            let landed = match &column.note {
+            let painted = match &column.note {
                 Some(note) => paint_runs(
                     ui,
                     cell,
@@ -247,9 +246,28 @@ impl DataTable<'_> {
                     ],
                     t.color.text_faint,
                 ),
+                None if self.two_line_heads => paint_wrapped(ui, cell, clip, span, words),
                 None => paint_words(ui, cell, clip, span, words),
+            };
+            let landed = painted.map(|painted| painted.landed);
+            // A head cut short names itself in full where the reader points,
+            // over what its column says of itself.
+            let cut = painted.is_some_and(|painted| painted.elided);
+            let tip = match (cut, &column.tooltip) {
+                (true, Some(tooltip)) => Some(format!("{}\n{tooltip}", column.head)),
+                (true, None) => Some(column.head.clone()),
+                (false, tooltip) => tooltip.clone(),
+            };
+            if let Some(tip) = tip {
+                let head = pointed.unwrap_or_else(|| {
+                    ui.interact(
+                        cell.intersect(clip),
+                        ui.id().with((self.id, "head", index)),
+                        Sense::hover(),
+                    )
+                });
+                let _ = head.on_hover_text(tip);
             }
-            .map(|painted| painted.landed);
             if let Some(direction) = direction {
                 let centre_x = match (column.head_edge(), landed) {
                     (Align::Left, Some(words)) => {

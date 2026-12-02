@@ -343,6 +343,44 @@ pub fn fitted_standard_width<'c>(
     fitted_width_at(ui, head, cells, crate::tokens::FS_1)
 }
 
+/// The width a column of a table that wraps its heads
+/// ([`DataTable::wrap_heads`]) takes to show each of `cells` whole: room for
+/// its head's longest word and a sort mark, not its whole name, which wraps.
+pub fn fitted_wrapping_width<'c>(
+    ui: &Ui,
+    head: &str,
+    cells: impl IntoIterator<Item = &'c Cell>,
+) -> f32 {
+    let longest = head
+        .split_whitespace()
+        .map(|word| (word, head_width(ui, word)))
+        .max_by(|left, right| left.1.total_cmp(&right.1))
+        .map_or("", |(word, _)| word);
+    fitted_width_at(ui, longest, cells, crate::tokens::FS_1)
+}
+
+/// The font a head's words are set in.
+fn head_font() -> egui::FontId {
+    theme::sans(crate::tokens::FS_0, theme::FontWeight::Medium)
+}
+
+/// How wide `words` stand as a head.
+fn head_width(ui: &Ui, words: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(words.to_owned(), head_font(), egui::Color32::PLACEHOLDER)
+        .size()
+        .x
+}
+
+/// How tall one line of a head's words stands.
+fn head_line_height(ui: &Ui) -> f32 {
+    ui.painter()
+        .layout_no_wrap("Ag".to_owned(), head_font(), egui::Color32::PLACEHOLDER)
+        .size()
+        .y
+        .ceil()
+}
+
 /// The width a column of a table drawn as [`DataTable::plain_rows`] takes
 /// to show each of `cells` whole, at a fact row's size: no head to fit.
 pub fn fitted_plain_width<'c>(ui: &Ui, cells: impl IntoIterator<Item = &'c Cell>) -> f32 {
@@ -355,18 +393,7 @@ fn fitted_width_at<'c>(
     cells: impl IntoIterator<Item = &'c Cell>,
     size: f32,
 ) -> f32 {
-    let head = ui
-        .painter()
-        .layout_no_wrap(
-            head.to_owned(),
-            theme::sans(crate::tokens::FS_0, theme::FontWeight::Medium),
-            egui::Color32::PLACEHOLDER,
-        )
-        .size()
-        .x
-        .ceil()
-        + SORT_MARK_ROOM
-        + 2.0 * CELL_PAD;
+    let head = head_width(ui, head).ceil() + SORT_MARK_ROOM + 2.0 * CELL_PAD;
     cells
         .into_iter()
         .map(|cell| body::whole_width(ui, cell, size))
@@ -1032,6 +1059,10 @@ pub struct DataTable<'a> {
     standard: bool,
     /// A rule stands between the heads, where they are drawn.
     head_rules: bool,
+    /// A head wider than its column wraps onto a second line.
+    wrap_heads: bool,
+    /// This pass's heads stand two lines tall: one of them wraps.
+    two_line_heads: bool,
     /// The table takes the keyboard this frame.
     focus: bool,
     /// A row can be dragged out under a fine pointer.
@@ -1457,6 +1488,8 @@ impl<'a> DataTable<'a> {
             plain_rows: false,
             standard: false,
             head_rules: true,
+            wrap_heads: false,
+            two_line_heads: false,
             focus: false,
             drags: false,
             drops: false,
@@ -1639,6 +1672,16 @@ impl<'a> DataTable<'a> {
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
+        self
+    }
+
+    /// Let a head wider than its column wrap onto a second line at its
+    /// spaces. When one does, every head stands two lines tall, so the row
+    /// keeps one height; a head too long for two lines is cut short and
+    /// names itself in full on hover. [`fitted_wrapping_width`] sizes a
+    /// column for it: to its values and its head's longest word.
+    pub fn wrap_heads(mut self) -> Self {
+        self.wrap_heads = true;
         self
     }
 
@@ -1847,6 +1890,14 @@ impl<'a> DataTable<'a> {
                 columns[shown].flex = 0.0;
             }
         }
+        // Heads that wrap stand a line taller when one of them needs the
+        // second line.
+        self.two_line_heads = self.wrap_heads && head_h > 0.0 && self.a_head_wraps(ui, available);
+        let head_h = if self.two_line_heads {
+            head_h + head_line_height(ui)
+        } else {
+            head_h
+        };
         let order = self.order.clone();
         let mut shown_row = move |row: usize| {
             let cells = row_at(row);
@@ -2809,6 +2860,27 @@ impl<'a> DataTable<'a> {
     /// The horizontal span a column's words may occupy: the cell less its
     /// padding, with the table's outer columns held to the panel inset, and
     /// the first column's words after the selection marks when it has them.
+    /// Whether a head is wider than the room for its words in its column,
+    /// the columns laid across `available` points, keeping a sort mark's
+    /// room in a column that sorts so a sort does not change the heads'
+    /// height.
+    fn a_head_wraps(&self, ui: &Ui, available: f32) -> bool {
+        let least: f32 = self.columns.iter().map(|column| column.width).sum();
+        let widths = column_widths(&self.columns, available.max(least));
+        self.columns
+            .iter()
+            .zip(&widths)
+            .enumerate()
+            .any(|(index, (column, width))| {
+                let span = self.text_span(
+                    index,
+                    Rect::from_min_size(pos2(0.0, 0.0), vec2(*width, 0.0)),
+                );
+                let mark = if column.sortable { SORT_MARK_ROOM } else { 0.0 };
+                head_width(ui, &column.head) > span.span() - mark + 0.5
+            })
+    }
+
     fn text_span(&self, column: usize, cell: Rect) -> egui::Rangef {
         let left = if column == 0 {
             TABLE_EDGE_INSET.max(self.lead_gutter)
@@ -2999,6 +3071,47 @@ fn paint_words(
         .painter()
         .layout_job(reading_layout(&shown, font, color, slot, f32::INFINITY));
     let landed = land(ui, (cell, clip), span, galley, (align, problem), color);
+    Some(Painted { landed, elided })
+}
+
+/// Paint a head's words on as many as two lines within `span`, wrapped at
+/// their spaces and centred on the cell's height, each line on the column's
+/// edge; the second line cut short where two do not hold them.
+fn paint_wrapped(
+    ui: &Ui,
+    cell: Rect,
+    clip: Rect,
+    span: egui::Rangef,
+    words: Words<'_>,
+) -> Option<Painted> {
+    let Words {
+        text,
+        font,
+        align,
+        color,
+        ..
+    } = words;
+    if text.is_empty() {
+        return None;
+    }
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, span.span().max(0.0));
+    job.wrap.max_rows = 2;
+    job.wrap.overflow_character = Some('\u{2026}');
+    job.halign = match align {
+        Align::Left => egui::Align::LEFT,
+        Align::Right => egui::Align::RIGHT,
+    };
+    let galley = ui.painter().layout_job(job);
+    let size = galley.rect.size();
+    let left = match align {
+        Align::Left => span.min,
+        Align::Right => span.max - size.x,
+    };
+    let landed = Rect::from_min_size(pos2(left, (cell.center().y - size.y * 0.5).round()), size);
+    let elided = galley.elided;
+    ui.painter()
+        .with_clip_rect(clip)
+        .galley(landed.min - galley.rect.min.to_vec2(), galley, color);
     Some(Painted { landed, elided })
 }
 
