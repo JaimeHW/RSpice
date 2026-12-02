@@ -275,8 +275,7 @@ impl ResultViewer {
             A::PoleZero => &[V::PoleZero, V::Table],
             // At DC the scalar sheet; swept, one curve per source on Bode.
             A::Tf => &[V::TransferFunction, V::Bode, V::Table],
-            A::Sensitivity | A::DcMismatch => &[V::Contribution, V::Table],
-            A::AcMismatch => &[V::Table],
+            A::Sensitivity | A::DcMismatch | A::AcMismatch => &[V::Contribution, V::Table],
             // Its own source and sideband view is not built yet; the table
             // reads every series meanwhile.
             A::Hbxf => &[V::Table],

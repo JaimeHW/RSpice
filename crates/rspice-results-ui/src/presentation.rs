@@ -140,7 +140,20 @@ pub const TABLE_SHARE_UNDER_PLANE: f32 = 0.42;
 /// table's head stands on the plane's X row and its last rule on `avail`'s
 /// bottom edge, with nothing between.
 pub fn plane_over_table(ui: &Ui, avail: egui::Rect, rows: usize) -> (egui::Rect, egui::Rect) {
-    let lines = rspice_ui_kit::widgets::table::LineHeights::grid(&Tokens::get(ui.ctx()));
+    plane_over_rows(
+        avail,
+        rows,
+        rspice_ui_kit::widgets::table::LineHeights::grid(&Tokens::get(ui.ctx())),
+    )
+}
+
+/// [`plane_over_table`] for a table whose head and rows are `lines` tall:
+/// one drawn with standard rows rather than the dense grid's.
+pub fn plane_over_rows(
+    avail: egui::Rect,
+    rows: usize,
+    lines: rspice_ui_kit::widgets::table::LineHeights,
+) -> (egui::Rect, egui::Rect) {
     let room = ((avail.height() * TABLE_SHARE_UNDER_PLANE - lines.head) / lines.row)
         .floor()
         .max(1.0);

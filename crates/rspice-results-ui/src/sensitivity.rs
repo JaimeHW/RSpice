@@ -21,6 +21,7 @@ use rspice_ui_kit::{
 };
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 use std::cmp::Ordering;
+pub mod ac_mismatch;
 pub mod mismatch;
 mod ranked_table;
 pub mod study;
@@ -188,14 +189,14 @@ pub fn filter_field(ui: &mut Ui, filter: &mut String) {
 /// filter. A frequency study names its evidence and quantity policy.
 pub fn domain_bar(
     ui: &mut Ui,
-    study: Option<(
-        &rspice_results::sensitivity::SensitivityStudyEvidence,
+    swept: Option<(
+        study::SweptFrequencies<'_>,
         &rspice_vocabulary::quantity::QuantityPresentationPolicy,
     )>,
     state: &mut study::SensitivitySheetState,
 ) -> bool {
-    if let Some((evidence, quantity_policy)) = study {
-        study::frequency_select(ui, evidence, quantity_policy, state);
+    if let Some((frequencies, quantity_policy)) = swept {
+        study::frequency_select(ui, frequencies, quantity_policy, state);
     }
     filter_field(ui, &mut state.filter);
     true

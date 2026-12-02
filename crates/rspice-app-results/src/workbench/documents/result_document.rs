@@ -3541,7 +3541,7 @@ fn run_viewer_availability(state: ResultsReads<'_>, viewer: ResultViewer) -> Vie
                 )
             } else {
                 ViewerAvailability::unavailable(
-                    "Requires a valid retained sensitivity or DC mismatch payload",
+                    "Requires a valid retained sensitivity or mismatch payload",
                 )
             }
         }

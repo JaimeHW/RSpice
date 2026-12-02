@@ -604,6 +604,7 @@ pub fn viewer_can_render(
                     AnalysisResultPayload::Sensitivity { .. }
                         | AnalysisResultPayload::SensitivityStudy { .. }
                         | AnalysisResultPayload::DcMismatch { .. }
+                        | AnalysisResultPayload::AcMismatch { .. }
                 )
             )
         }

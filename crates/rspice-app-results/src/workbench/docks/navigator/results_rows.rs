@@ -426,7 +426,7 @@ pub fn retained_result_artifacts(
                 ResultArtifactKind::Contribution,
                 evidence.contributors.len(),
                 None,
-                ResultViewer::Table,
+                ResultViewer::Contribution,
             ),
             AnalysisResultPayload::ScalarMeasurements { values } => (
                 "payload/scalar-measurements",

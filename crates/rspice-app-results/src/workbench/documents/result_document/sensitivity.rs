@@ -9,8 +9,10 @@ use egui::Ui;
 use rspice_results_ui::sensitivity as viewer;
 use std::sync::Arc;
 use viewer::{ActiveSensitivity, SensitivityView};
+mod ac_mismatch;
 mod mismatch;
 mod study;
+pub(super) use ac_mismatch::AcMismatchPlan;
 pub(super) use mismatch::MismatchPlan;
 pub(super) use study::StudyPlan;
 
@@ -42,21 +44,29 @@ fn active_sensitivity(state: ResultsReads<'_>) -> ActiveSensitivity<'_> {
     })
 }
 
-/// The sheet's bar: a frequency study's read point, then the filter that
-/// narrows the chart and its table to the rows a name matches.
+/// The sheet's bar: the read point of a result over a band, then the filter
+/// that narrows the chart and its table to the rows a name matches.
 pub(in crate::workbench::documents::result_document) fn domain_bar(
     ui: &mut Ui,
     context: &mut super::SheetContext<'_>,
 ) -> bool {
-    let study = context.simulation.active_analysis().and_then(|analysis| {
+    let swept = context.simulation.active_analysis().and_then(|analysis| {
         match analysis.result_payload.as_ref() {
-            Some(AnalysisResultPayload::SensitivityStudy { evidence }) => Some(evidence.as_ref()),
+            Some(AnalysisResultPayload::SensitivityStudy { evidence }) => {
+                viewer::study::SweptFrequencies::of_study(evidence)
+            }
+            Some(AnalysisResultPayload::AcMismatch { evidence }) => {
+                Some(viewer::study::SweptFrequencies {
+                    frequencies_hz: &evidence.frequencies,
+                    label: "Mismatch frequency",
+                })
+            }
             _ => None,
         }
     });
     viewer::domain_bar(
         ui,
-        study.map(|evidence| (evidence, &context.policy)),
+        swept.map(|frequencies| (frequencies, &context.policy)),
         &mut context.results.session.study,
     )
 }
@@ -66,6 +76,9 @@ pub(super) fn active_payload_is_valid(state: ResultsReads<'_>) -> bool {
     }
     if mismatch::serves_active_analysis(state) {
         return mismatch::active_payload_is_valid(state);
+    }
+    if ac_mismatch::serves_active_analysis(state) {
+        return ac_mismatch::active_payload_is_valid(state);
     }
     matches!(active_sensitivity(state), ActiveSensitivity::Ready(_))
 }
@@ -116,6 +129,10 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         mismatch::show(ui, state);
         return;
     }
+    if ac_mismatch::serves_active_analysis(state.results_reads()) {
+        ac_mismatch::show(ui, state);
+        return;
+    }
     let plan = sensitivity_plan(state);
     viewer::show(
         ui,
@@ -141,6 +158,10 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
     if mismatch::serves_active_analysis(state.results_reads()) {
         mismatch::right_panel(ui, state);
+        return;
+    }
+    if ac_mismatch::serves_active_analysis(state.results_reads()) {
+        ac_mismatch::right_panel(ui, state);
         return;
     }
     let plan = sensitivity_plan(state);

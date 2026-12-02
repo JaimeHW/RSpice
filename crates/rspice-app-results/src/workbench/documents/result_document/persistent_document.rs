@@ -1832,7 +1832,7 @@ pub(super) fn renderer_supports_analysis(id: &str, analysis: &AnalysisResult) ->
         "viewer-floquet" => super::floquet::analysis_is_renderable(analysis),
         "viewer-contribution" => matches!(
             analysis.analysis_type,
-            AnalysisType::Sensitivity | AnalysisType::DcMismatch
+            AnalysisType::Sensitivity | AnalysisType::DcMismatch | AnalysisType::AcMismatch
         ),
         // The scalar payload a DC transfer function keeps; a swept one keeps
         // curves, which Bode draws.

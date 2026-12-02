@@ -45,6 +45,8 @@ pub(super) struct ViewPlans {
     /// The cumulative shares and bar scale of the retained DC mismatch
     /// result, which the same Contribution sheet draws.
     pub(super) mismatch: Option<Arc<super::sensitivity::MismatchPlan>>,
+    /// An AC mismatch study read at the frequency the sheet reads it at.
+    pub(super) ac_mismatch: Option<Arc<super::sensitivity::AcMismatchPlan>>,
     /// The ranking of a retained sensitivity study at the frequency it is
     /// read at, and the sweep-wide scale its frequency profiles share.
     pub(super) study: Option<Arc<super::sensitivity::StudyPlan>>,
@@ -72,6 +74,7 @@ impl ViewPlans {
             optimization,
             sensitivity,
             mismatch,
+            ac_mismatch,
             study,
             sweep,
         } = self;
@@ -84,6 +87,7 @@ impl ViewPlans {
             && optimization.borrow().is_none()
             && sensitivity.is_none()
             && mismatch.is_none()
+            && ac_mismatch.is_none()
             && study.is_none()
             && sweep.is_none()
     }

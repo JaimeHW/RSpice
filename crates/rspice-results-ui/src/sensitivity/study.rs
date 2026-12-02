@@ -92,20 +92,39 @@ impl SensitivitySheetState {
             .min(evidence.point_count().saturating_sub(1))
     }
 }
-/// The frequency a study over a band is read at, on the sheet's bar.
+/// A swept result the Contribution sheet reads at one frequency: its
+/// frequencies, and what the bar's picker is called for it.
+#[derive(Debug, Clone, Copy)]
+pub struct SweptFrequencies<'a> {
+    pub frequencies_hz: &'a [f64],
+    pub label: &'static str,
+}
+
+impl<'a> SweptFrequencies<'a> {
+    /// A sensitivity study's frequencies, when it was solved over a band.
+    pub fn of_study(evidence: &'a SensitivityStudyEvidence) -> Option<Self> {
+        let SensitivityBasisEvidence::Ac { frequencies_hz, .. } = &evidence.basis else {
+            return None;
+        };
+        Some(Self {
+            frequencies_hz,
+            label: "Sensitivity frequency",
+        })
+    }
+}
+
+/// The frequency a result over a band is read at, on the sheet's bar.
 pub(super) fn frequency_select(
     ui: &mut Ui,
-    evidence: &SensitivityStudyEvidence,
+    swept: SweptFrequencies<'_>,
     quantity_policy: &QuantityPresentationPolicy,
     state: &mut SensitivitySheetState,
 ) {
-    let SensitivityBasisEvidence::Ac { frequencies_hz, .. } = &evidence.basis else {
-        return;
-    };
-    if frequencies_hz.len() < 2 {
+    if swept.frequencies_hz.len() < 2 {
         return;
     }
-    let options: Vec<String> = frequencies_hz
+    let options: Vec<String> = swept
+        .frequencies_hz
         .iter()
         .map(|frequency| frequency_label(*frequency, quantity_policy))
         .collect();
@@ -113,7 +132,7 @@ pub(super) fn frequency_select(
     if let Some(picked) = rspice_ui_kit::widgets::select(
         ui,
         "rspice.results.sensitivity.frequency",
-        "Sensitivity frequency",
+        swept.label,
         &options[selected],
         &options,
         216.0,
