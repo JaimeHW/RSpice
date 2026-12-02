@@ -8,15 +8,16 @@
 /// signal or a function of one ("V(in)", "Re L(jω)"), a parameter, a
 /// measure or a source ("bandwidth · Hz"), since a node's name is
 /// case-sensitive and `j` is the imaginary unit; a one-letter symbol ("t",
-/// "f") names no more than its unit does. An axis with a unit but no
-/// quantity ("UI", "Re") states the unit alone.
+/// "f") names no more than its unit does. A name that already states the
+/// unit in brackets at its end ("time (s)", "freq [Hz]") says it once. An
+/// axis with a unit but no quantity ("UI", "Re") states the unit alone.
 ///
 /// The tick values themselves are SI-prefixed bare numbers, so the gutter is
 /// where the axis states its unit, once, for the whole row. A plot on screen
 /// and the same plot printed say it alike.
 #[must_use]
 pub fn axis_caption(quantity: &str, unit: &str) -> String {
-    let quantity = quantity.trim();
+    let quantity = without_stated_unit(quantity.trim(), unit);
     let named = quantity.chars().count() > 1 && !names_a_generic_quantity(quantity);
     let name = match unit {
         _ if named => quantity.to_owned(),
@@ -33,12 +34,37 @@ pub fn axis_caption(quantity: &str, unit: &str) -> String {
     }
 }
 
-/// The words an abscissa is labelled with when it names a kind of quantity
-/// rather than a signal, a parameter or a source.
+/// `quantity` without a last bracket that holds exactly `unit`: "time (s)"
+/// and "freq [Hz]" as "time" and "freq", where the axis is in seconds and
+/// hertz. A bracket that holds another unit, or anything else, stays.
+fn without_stated_unit<'a>(quantity: &'a str, unit: &str) -> &'a str {
+    if unit.is_empty() {
+        return quantity;
+    }
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(inner) = quantity.strip_suffix(close)
+            && let Some(at) = inner.rfind(open)
+            && inner[at + open.len_utf8()..].trim() == unit
+        {
+            let name = inner[..at].trim_end();
+            if !name.is_empty() {
+                return name;
+            }
+        }
+    }
+    quantity
+}
+
+/// The words an abscissa is labelled with when it names a kind of quantity,
+/// or the unit it is measured in, rather than a signal, a parameter or a
+/// source.
 const GENERIC_QUANTITY_WORDS: &[&str] = &[
     "time",
     "frequency",
     "freq",
+    "hertz",
+    "second",
+    "seconds",
     "temperature",
     "temp",
     "iteration",
@@ -80,6 +106,8 @@ mod tests {
         assert_eq!(axis_caption("", "Hz"), "FREQ \u{b7} Hz");
         assert_eq!(axis_caption("f", "Hz"), "FREQ \u{b7} Hz");
         assert_eq!(axis_caption("frequency", "Hz"), "FREQ \u{b7} Hz");
+        // HSPICE names an AC file's abscissa by its unit.
+        assert_eq!(axis_caption("HERTZ", "Hz"), "FREQ \u{b7} Hz");
         assert_eq!(axis_caption("bandwidth", "Hz"), "bandwidth \u{b7} Hz");
         assert_eq!(axis_caption("settling time", "s"), "settling time \u{b7} s");
         assert_eq!(axis_caption("VD", "V"), "VD \u{b7} V");
@@ -99,5 +127,17 @@ mod tests {
         assert_eq!(axis_caption("Re L(j\u{3c9})", ""), "Re L(j\u{3c9})");
         assert_eq!(axis_caption("V(in)", "V"), "V(in) \u{b7} V");
         assert_eq!(axis_caption("", ""), "");
+    }
+
+    #[test]
+    fn a_unit_the_name_states_in_brackets_is_said_once() {
+        assert_eq!(axis_caption("Time (s)", "s"), "TIME \u{b7} s");
+        assert_eq!(axis_caption("freq [Hz]", "Hz"), "FREQ \u{b7} Hz");
+        assert_eq!(axis_caption("bandwidth [Hz]", "Hz"), "bandwidth \u{b7} Hz");
+        assert_eq!(axis_caption("Vin (V)", "V"), "Vin \u{b7} V");
+        // A bracket that holds another unit, or a node, is part of the name.
+        assert_eq!(axis_caption("delay (ns)", "s"), "delay (ns) \u{b7} s");
+        assert_eq!(axis_caption("V(out)", "V"), "V(out) \u{b7} V");
+        assert_eq!(axis_caption("bus[3]", ""), "bus[3]");
     }
 }
