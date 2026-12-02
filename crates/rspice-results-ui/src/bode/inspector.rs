@@ -1,5 +1,7 @@
 //! Inspectors for qualified frequency-response and ordinary-noise results.
 
+use std::borrow::Cow;
+
 use crate::presentation::frequency_readout;
 use egui::Ui;
 use rspice_results::bode::AcBodeMetrics;
@@ -41,14 +43,64 @@ pub struct BodeResponse<'a> {
     pub phase_available: bool,
     /// The retained response measured, as the run names it.
     pub signal: &'a str,
-    /// Whether the response is a loop gain, which alone has margins.
-    pub loop_gain: bool,
+    /// What the response is, which decides what the card reads of it.
+    pub kind: ResponseKind,
     /// Every response of the analysis the card can measure, the measured one
     /// among them. With two or more the card offers the choice.
     pub candidates: &'a [String],
     /// Every member's response, when the analysis is one of a family, a
     /// row each.
     pub family: Option<MemberFamily<'a>>,
+}
+
+/// What a measured response is, which decides what its card reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResponseKind {
+    /// A circuit's response at the frequency it is driven at, an `.AC` or a
+    /// `.TF`: its gain at the bottom of the sweep, its bandwidth and where
+    /// it crosses unity.
+    Response,
+    /// A stability analysis's loop gain, which alone has margins.
+    LoopGain,
+    /// A periodic small-signal transfer swept over the offset from its
+    /// carrier: a conversion from one sideband to another. Its first offset
+    /// is no DC, and it has no amplifier's pole and no loop, so it reads as
+    /// its gain at the first offset, its peak, and where it falls 3 dB from
+    /// the first offset's gain.
+    Conversion(Conversion),
+}
+
+/// What a conversion's card reads besides the figures every response has.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Conversion {
+    /// The first offset the sweep holds, where its first gain is read.
+    pub first_offset_hz: Option<f64>,
+    /// The greatest gain over the sweep in dB, and the first offset it is
+    /// reached at.
+    pub peak: Option<(f64, f64)>,
+}
+
+impl Conversion {
+    /// Read off a conversion's offsets and its gain in dB at each. A sample
+    /// that is not finite is never its peak, and of equal gains the lowest
+    /// offset is.
+    pub fn of(offsets: &[f64], gain_db: &[f64]) -> Self {
+        let peak = offsets
+            .iter()
+            .zip(gain_db)
+            .filter(|(offset, gain)| offset.is_finite() && gain.is_finite())
+            .fold(
+                None,
+                |held: Option<(f64, f64)>, (&offset, &gain)| match held {
+                    Some((best, _)) if best >= gain => held,
+                    _ => Some((gain, offset)),
+                },
+            );
+        Self {
+            first_offset_hz: offsets.first().copied().filter(|offset| offset.is_finite()),
+            peak,
+        }
+    }
 }
 
 /// A family's members as the card's table reads them.
@@ -71,6 +123,9 @@ pub struct MemberResponse {
     /// label when no one quantity names it.
     pub name: String,
     pub metrics: AcBodeMetrics,
+    /// The member's greatest gain over its sweep in dB, for a conversion;
+    /// none for any other response.
+    pub peak_db: Option<f64>,
 }
 
 /// Summary facts of the selected retained ordinary-noise spectrum for the
@@ -251,20 +306,17 @@ fn response_card(
         metrics,
         phase_available,
         signal,
-        loop_gain,
+        kind,
         candidates,
         family,
     } = response;
+    let loop_gain = kind == ResponseKind::LoopGain;
     section_header(ui, if loop_gain { "Stability" } else { "Response" }, None);
     let measured = if loop_gain { "Loop gain" } else { "Response" };
     let picked = (candidates.len() > 1)
         .then(|| measured_chooser(ui, measured, signal, candidates))
         .flatten();
-    let mut rows = if loop_gain {
-        stability_rows(signal, metrics, quantity_policy, significant_digits)
-    } else {
-        response_rows(signal, metrics, quantity_policy, significant_digits)
-    };
+    let mut rows = card_rows(signal, metrics, kind, quantity_policy, significant_digits);
     // The chooser above names the response already.
     if candidates.len() > 1 {
         rows.remove(0);
@@ -275,23 +327,33 @@ fn response_card(
     if family.is_some() {
         rows.truncate(usize::from(candidates.len() <= 1));
     }
-    crate::presentation::stat_table(ui, &rows);
+    let shown: Vec<(&str, String, bool)> = rows
+        .iter()
+        .map(|(label, value, strong)| (label.as_ref(), value.clone(), *strong))
+        .collect();
+    crate::presentation::stat_table(ui, &shown);
     if let Some(family) = family {
-        member_table(ui, family, quantity_policy, significant_digits);
+        member_table(ui, family, kind, quantity_policy, significant_digits);
     }
 
-    if !loop_gain {
-        crate::presentation::panel_note(
-            ui,
-            "Stability margins are read from a loop gain: run a stability (.STB) analysis.",
-        );
-        if !metrics.adc_is_dc {
+    match kind {
+        // A conversion has no loop to take margins from and no pole to
+        // sweep below: neither note says anything of it.
+        ResponseKind::Conversion(_) => return picked,
+        ResponseKind::Response => {
             crate::presentation::panel_note(
                 ui,
-                "Sweep starts above the dominant pole; lower fstart for DC gain.",
+                "Stability margins are read from a loop gain: run a stability (.STB) analysis.",
             );
+            if !metrics.adc_is_dc {
+                crate::presentation::panel_note(
+                    ui,
+                    "Sweep starts above the dominant pole; lower fstart for DC gain.",
+                );
+            }
+            return picked;
         }
-        return picked;
+        ResponseKind::LoopGain => {}
     }
 
     // A folded phase margin reads like a verdict and is not one. It goes above
@@ -324,16 +386,19 @@ fn response_card(
 /// A family's response figures, one row per member: its value in the
 /// quantities the family steps, its gain at the bottom of the sweep, and the
 /// frequencies its gain falls 3 dB at and crosses unity at, each reading
-/// with its unit muted, under one head row. A frequency the sweep never
-/// reaches reads as a faint dash that says so on hover. The member column
-/// takes the width the figures leave, so the table fills the panel at every
-/// width. It is headed by the quantities where they fit it, sorted or not,
-/// and by what one member is called where they do not, the quantities then
-/// shown on hover; its names give up width before any figure does, then
-/// shown whole on hover.
+/// with its unit muted, under one head row; a conversion's members read
+/// their gain at the first offset, their peak gain and where they fall 3 dB
+/// from the first offset's gain. A frequency the sweep never reaches reads
+/// as a faint dash that says so on hover. The member column takes the
+/// width the figures leave, so the table fills the panel at every width. It
+/// is headed by the quantities where they fit it, sorted or not, and by what
+/// one member is called where they do not, the quantities then shown on
+/// hover; its names give up width before any figure does, then shown whole
+/// on hover.
 fn member_table(
     ui: &mut Ui,
     family: MemberFamily<'_>,
+    kind: ResponseKind,
     quantity_policy: &QuantityPresentationPolicy,
     significant_digits: usize,
 ) {
@@ -357,8 +422,23 @@ fn member_table(
         };
         Cell::runs(runs).sort_by(SortKey::Number(sort))
     };
+    let conversion = matches!(kind, ResponseKind::Conversion(_));
     let adc_is_dc = members.iter().all(|member| member.metrics.adc_is_dc);
     let (low, bandwidth) = low_frequency_labels(adc_is_dc);
+    // Each figure column's head and what its hover spells out.
+    let heads: [(&str, Option<&str>); 3] = if conversion {
+        [
+            ("Gain", Some("Gain at the first offset")),
+            ("Peak", Some("Peak gain")),
+            ("\u{2212}3 dB", Some(FALLS_FROM_FIRST_OFFSET)),
+        ]
+    } else {
+        [
+            (low, None),
+            ("\u{2212}3 dB", Some(bandwidth)),
+            ("Unity", Some("Unity-gain frequency")),
+        ]
+    };
     let frequency = |value: Option<f64>| match value {
         Some(hertz) => reading(
             frequency_readout(quantity_policy, hertz, significant_digits),
@@ -380,12 +460,17 @@ fn member_table(
         .enumerate()
         .map(|(index, member)| {
             let m = member.metrics;
-            vec![
-                Cell::text(member.name.clone()).sort_by(SortKey::Number(index as f64)),
-                gain(m.adc_db),
-                frequency(m.f3db),
-                frequency(m.ugf),
-            ]
+            let name = Cell::text(member.name.clone()).sort_by(SortKey::Number(index as f64));
+            if conversion {
+                vec![
+                    name,
+                    gain(m.adc_db),
+                    gain(member.peak_db),
+                    frequency(m.f3db),
+                ]
+            } else {
+                vec![name, gain(m.adc_db), frequency(m.f3db), frequency(m.ugf)]
+            }
         })
         .collect();
     let fitted = |column: usize, head: &str| {
@@ -395,9 +480,9 @@ fn member_table(
     // and the last column's end on it.
     let edge = TABLE_EDGE_INSET - CELL_PAD;
     let figures = [
-        fitted(1, low),
-        fitted(2, "\u{2212}3 dB"),
-        fitted(3, "Unity") + edge,
+        fitted(1, heads[0].0),
+        fitted(2, heads[1].0),
+        fitted(3, heads[2].0) + edge,
     ];
     // The table runs out to the panel's edges, past the body's inset; the
     // member column takes what the figures leave.
@@ -412,11 +497,18 @@ fn member_table(
     if let Some(quantities) = quantities.filter(|quantities| *quantities != head) {
         member = member.tooltip(quantities);
     }
+    let figure = |(head, hover): (&str, Option<&str>), width: f32| {
+        let column = Column::number(head, width);
+        match hover {
+            Some(hover) => column.tooltip(hover),
+            None => column,
+        }
+    };
     let columns = [
         member,
-        Column::number(low, figures[0]),
-        Column::number("\u{2212}3 dB", figures[1]).tooltip(bandwidth),
-        Column::number("Unity", figures[2]).tooltip("Unity-gain frequency"),
+        figure(heads[0], figures[0]),
+        figure(heads[1], figures[1]),
+        figure(heads[2], figures[2]),
     ];
     crate::presentation::with_table_state(ui, "bode-family", |ui, state| {
         DataTable::new("rspice.results.bode.family", &columns, rows.len())
@@ -535,6 +627,39 @@ const NOT_REACHED: &str = "Not reached";
 /// table says why.
 const NOT_AVAILABLE: &str = "Not available";
 
+/// Where a conversion's gain falls 3 dB below its gain at the first offset:
+/// the reference it is measured from, which is no peak and no DC.
+const FALLS_FROM_FIRST_OFFSET: &str = "\u{2212}3 dB re first offset";
+
+/// One row of a card: its label, its reading, and whether the reading is
+/// one of the card's headline figures.
+type Row = (Cow<'static, str>, String, bool);
+
+/// The card's rows for a response of `kind`, the response measured first.
+fn card_rows(
+    signal: &str,
+    metrics: AcBodeMetrics,
+    kind: ResponseKind,
+    quantity_policy: &QuantityPresentationPolicy,
+    significant_digits: usize,
+) -> Vec<Row> {
+    match kind {
+        ResponseKind::Response => {
+            response_rows(signal, metrics, quantity_policy, significant_digits)
+        }
+        ResponseKind::LoopGain => {
+            stability_rows(signal, metrics, quantity_policy, significant_digits)
+        }
+        ResponseKind::Conversion(conversion) => conversion_rows(
+            signal,
+            metrics,
+            conversion,
+            quantity_policy,
+            significant_digits,
+        ),
+    }
+}
+
 /// The stability card's rows: the loop gain measured, then each margin and
 /// the frequency it was found at, as the Nyquist panel prints them, then the
 /// loop's gain at the bottom of the sweep.
@@ -543,22 +668,25 @@ fn stability_rows(
     m: AcBodeMetrics,
     quantity_policy: &QuantityPresentationPolicy,
     significant_digits: usize,
-) -> Vec<(&'static str, String, bool)> {
+) -> Vec<Row> {
     let (low, _) = low_frequency_labels(m.adc_is_dc);
     let margin = |value: Option<f64>, hertz: Option<f64>| {
         value
             .zip(hertz)
             .map(|(value, hertz)| super::margins::Margin { value, hertz })
     };
-    let mut rows = vec![("Loop gain", signal.to_owned(), false)];
-    rows.extend(super::margins::rows(
-        margin(m.pm_deg, m.ugf),
-        margin(m.gm_db, m.f180),
-        quantity_policy,
-        significant_digits,
-    ));
+    let mut rows = vec![("Loop gain".into(), signal.to_owned(), false)];
+    rows.extend(
+        super::margins::rows(
+            margin(m.pm_deg, m.ugf),
+            margin(m.gm_db, m.f180),
+            quantity_policy,
+            significant_digits,
+        )
+        .map(|(label, value, strong)| (label.into(), value, strong)),
+    );
     rows.push((
-        low,
+        low.into(),
         or_dash(
             m.adc_db
                 .map(|decibels| fmt_column_reading(decibels, "dB", significant_digits)),
@@ -575,7 +703,7 @@ fn response_rows(
     m: AcBodeMetrics,
     quantity_policy: &QuantityPresentationPolicy,
     significant_digits: usize,
-) -> Vec<(&'static str, String, bool)> {
+) -> Vec<Row> {
     let (low, bandwidth) = low_frequency_labels(m.adc_is_dc);
     let frequency = |value: Option<f64>| {
         value.map_or_else(
@@ -584,17 +712,58 @@ fn response_rows(
         )
     };
     vec![
-        ("Response", signal.to_owned(), false),
+        ("Response".into(), signal.to_owned(), false),
         (
-            low,
+            low.into(),
             or_dash(
                 m.adc_db
                     .map(|decibels| fmt_column_reading(decibels, "dB", significant_digits)),
             ),
             true,
         ),
-        (bandwidth, frequency(m.f3db), true),
-        ("Unity-gain freq", frequency(m.ugf), false),
+        (bandwidth.into(), frequency(m.f3db), true),
+        ("Unity-gain freq".into(), frequency(m.ugf), false),
+    ]
+}
+
+/// A conversion card's rows: the response measured, its gain at the first
+/// offset, named by that offset since it is no DC, its peak gain and the
+/// offset it peaks at, and where its gain falls 3 dB from the first
+/// offset's. A conversion crosses no unity gain worth reading.
+fn conversion_rows(
+    signal: &str,
+    m: AcBodeMetrics,
+    conversion: Conversion,
+    quantity_policy: &QuantityPresentationPolicy,
+    significant_digits: usize,
+) -> Vec<Row> {
+    let frequency = |hertz: f64| frequency_readout(quantity_policy, hertz, significant_digits);
+    let gain = |decibels: Option<f64>| {
+        or_dash(decibels.map(|decibels| fmt_column_reading(decibels, "dB", significant_digits)))
+    };
+    let first = conversion
+        .first_offset_hz
+        .map_or(Cow::Borrowed("Gain at first offset"), |hertz| {
+            Cow::Owned(format!("Gain at {}", frequency(hertz)))
+        });
+    vec![
+        ("Response".into(), signal.to_owned(), false),
+        (first, gain(m.adc_db), true),
+        (
+            "Peak gain".into(),
+            gain(conversion.peak.map(|(decibels, _)| decibels)),
+            true,
+        ),
+        (
+            "Peak offset".into(),
+            or_dash(conversion.peak.map(|(_, hertz)| frequency(hertz))),
+            false,
+        ),
+        (
+            FALLS_FROM_FIRST_OFFSET.into(),
+            m.f3db.map_or_else(|| NOT_REACHED.to_owned(), frequency),
+            true,
+        ),
     ]
 }
 
@@ -604,18 +773,14 @@ fn response_rows(
 pub fn card_figures(
     signal: &str,
     metrics: AcBodeMetrics,
-    loop_gain: bool,
+    kind: ResponseKind,
     quantity_policy: &QuantityPresentationPolicy,
     significant_digits: usize,
-) -> Vec<(&'static str, String)> {
-    let rows = if loop_gain {
-        stability_rows(signal, metrics, quantity_policy, significant_digits)
-    } else {
-        response_rows(signal, metrics, quantity_policy, significant_digits)
-    };
-    rows.into_iter()
+) -> Vec<(String, String)> {
+    card_rows(signal, metrics, kind, quantity_policy, significant_digits)
+        .into_iter()
         .skip(1)
-        .map(|(label, value, _)| (label, value))
+        .map(|(label, value, _)| (label.into_owned(), value))
         .collect()
 }
 
@@ -724,7 +889,19 @@ mod tests {
         let policy = QuantityPresentationPolicy::default();
 
         let response = response_rows("V(out)", metrics, &policy, 4);
-        assert_eq!(response[0], ("Response", "V(out)".to_owned(), false));
+        let rows = response
+            .iter()
+            .map(|(label, value, _)| (label.as_ref(), value.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("Response", "V(out)"),
+                ("A_dc", "12.04 dB"),
+                ("\u{2212}3 dB bandwidth", "510.0 Hz"),
+                ("Unity-gain freq", "1.233 kHz"),
+            ]
+        );
         assert!(
             response
                 .iter()
@@ -735,7 +912,7 @@ mod tests {
         let stability = stability_rows("Loop Gain", metrics, &policy, 4);
         let rows = stability
             .iter()
-            .map(|(label, value, _)| (*label, value.as_str()))
+            .map(|(label, value, _)| (label.as_ref(), value.as_str()))
             .collect::<Vec<_>>();
         assert_eq!(
             rows,
@@ -747,6 +924,141 @@ mod tests {
                 ("Phase crossover", "1.732 kHz"),
                 ("A_dc", "12.04 dB"),
             ]
+        );
+    }
+
+    /// A periodic transfer reads as a conversion: its gain at the first
+    /// offset, named by that offset, its peak and the offset it peaks at,
+    /// and where it falls 3 dB from the first offset's gain. However flat
+    /// its first decade, its first gain is never called DC, and it shows no
+    /// unity-gain crossing.
+    #[test]
+    fn a_periodic_transfer_reads_as_a_conversion() {
+        let metrics = AcBodeMetrics {
+            adc_db: Some(-12.04),
+            adc_is_dc: true,
+            ugf: Some(5.0e5),
+            f3db: Some(2.5e5),
+            ..Default::default()
+        };
+        let conversion = Conversion {
+            first_offset_hz: Some(1.0e3),
+            peak: Some((-9.5, 4.0e4)),
+        };
+        let policy = QuantityPresentationPolicy::default();
+        let rows = card_rows(
+            "V(OUT)[sb=+1]",
+            metrics,
+            ResponseKind::Conversion(conversion),
+            &policy,
+            4,
+        );
+        let rows = rows
+            .iter()
+            .map(|(label, value, _)| (label.as_ref(), value.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                ("Response", "V(OUT)[sb=+1]"),
+                ("Gain at 1.000 kHz", "\u{2212}12.04 dB"),
+                ("Peak gain", "\u{2212}9.50 dB"),
+                ("Peak offset", "40.00 kHz"),
+                ("\u{2212}3 dB re first offset", "250.0 kHz"),
+            ]
+        );
+    }
+
+    /// A conversion peaks at its greatest finite gain, at the lowest offset
+    /// that reaches it; one with no finite gain has no peak.
+    #[test]
+    fn a_conversion_peaks_at_its_greatest_finite_gain() {
+        assert_eq!(
+            Conversion::of(&[10.0, 100.0, 1.0e3, 1.0e4], &[-20.0, f64::NAN, -6.0, -6.0]),
+            Conversion {
+                first_offset_hz: Some(10.0),
+                peak: Some((-6.0, 1.0e3)),
+            }
+        );
+        assert_eq!(
+            Conversion::of(&[10.0, 100.0], &[f64::NEG_INFINITY; 2]),
+            Conversion {
+                first_offset_hz: Some(10.0),
+                peak: None,
+            }
+        );
+    }
+
+    /// Every text the card of a response of `kind` paints.
+    fn painted_card(metrics: AcBodeMetrics, kind: ResponseKind) -> Vec<String> {
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let policy = QuantityPresentationPolicy::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(312.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let (output, _) = rspice_ui_kit::probe::pass(&ctx, input, |ui: &mut Ui| {
+            rspice_ui_kit::panels::panel_body(ui, |ui| {
+                right_panel(
+                    ui,
+                    BodeInspector::Response(Box::new(BodeResponse {
+                        metrics,
+                        phase_available: true,
+                        signal: "V(out)",
+                        kind,
+                        candidates: &[],
+                        family: None,
+                    })),
+                    &policy,
+                    4,
+                );
+            });
+        });
+        painted_text(&output)
+            .into_iter()
+            .map(|(text, _, _, _)| text)
+            .collect()
+    }
+
+    /// Only a response at the frequency the circuit is driven at is told
+    /// that margins are read from a loop gain and that its sweep opened
+    /// above its pole; a conversion is told neither and shows no unity-gain
+    /// crossing.
+    #[test]
+    fn only_a_driven_response_carries_the_amplifier_notes() {
+        let metrics = AcBodeMetrics {
+            adc_db: Some(-12.0),
+            adc_is_dc: false,
+            f3db: Some(2.5e5),
+            ..Default::default()
+        };
+        let margins = |text: &String| text.starts_with("Stability margins are read");
+        let pole = |text: &String| text.starts_with("Sweep starts above the dominant pole");
+        let response = painted_card(metrics, ResponseKind::Response);
+        assert!(response.iter().any(margins), "{response:?}");
+        assert!(response.iter().any(pole), "{response:?}");
+        assert!(response.iter().any(|text| text == "Unity-gain freq"));
+
+        let conversion = painted_card(
+            metrics,
+            ResponseKind::Conversion(Conversion {
+                first_offset_hz: Some(1.0e3),
+                peak: Some((-9.5, 4.0e4)),
+            }),
+        );
+        assert!(
+            conversion.iter().any(|text| text == "Peak offset"),
+            "{conversion:?}"
+        );
+        assert!(
+            !conversion
+                .iter()
+                .any(|text| margins(text) || pole(text) || text == "Unity-gain freq"),
+            "{conversion:?}"
         );
     }
 
@@ -849,6 +1161,7 @@ mod tests {
     fn drawn_family(
         ctx: &egui::Context,
         family: MemberFamily<'_>,
+        kind: ResponseKind,
         width: f32,
     ) -> (egui::FullOutput, rspice_ui_kit::probe::Geometry, f32) {
         let policy = QuantityPresentationPolicy::default();
@@ -866,7 +1179,7 @@ mod tests {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     rspice_ui_kit::panels::panel_body(ui, |ui| {
-                        member_table(ui, family, &policy, 4);
+                        member_table(ui, family, kind, &policy, 4);
                         ui.add_space(1200.0);
                     });
                 });
@@ -881,11 +1194,11 @@ mod tests {
     /// it from edge to edge under the floating scroll bar, the member column
     /// taking what the figures leave, `whole` painted whole, no word cut
     /// short or clipped, and every word clear of the bar's thumb.
-    fn assert_fits(family: MemberFamily<'_>, width: f32, whole: &[&str]) {
+    fn assert_fits(family: MemberFamily<'_>, kind: ResponseKind, width: f32, whole: &[&str]) {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
         let members = family.members;
-        let (output, geometry, thumb) = drawn_family(&ctx, family, width);
+        let (output, geometry, thumb) = drawn_family(&ctx, family, kind, width);
         assert!(thumb > 0.0, "the scroll bar's thumb takes room: {thumb}");
         let columns: Vec<Vec<egui::Rect>> = (0..5)
             .map(|column| geometry.all(&format!("table.cell.{column}")))
@@ -1022,6 +1335,7 @@ mod tests {
                     f3db: (index % 3 == 1).then_some(123.456e6),
                     ..Default::default()
                 },
+                peak_db: None,
             })
             .collect();
         let trials = MemberFamily {
@@ -1032,6 +1346,7 @@ mod tests {
         for width in [278.0, 300.0, 312.0, 440.0] {
             assert_fits(
                 trials,
+                ResponseKind::Response,
                 width,
                 &[
                     "Trial",
@@ -1053,6 +1368,7 @@ mod tests {
                     ugf: (index % 4 != 1).then_some(12.3456e6),
                     ..Default::default()
                 },
+                peak_db: None,
             })
             .collect();
         let amplifier = MemberFamily {
@@ -1063,8 +1379,64 @@ mod tests {
         for width in [300.0, 312.0, 440.0] {
             assert_fits(
                 amplifier,
+                ResponseKind::Response,
                 width,
                 &["40.00 dB", "123.5 kHz", "12.35 MHz", "trial 13"],
+            );
+        }
+    }
+
+    /// A conversion's family reads each member's gain at the first offset,
+    /// its peak gain and where it falls 3 dB from the first offset's gain,
+    /// whole from the narrowest inspector: no member reads a unity-gain
+    /// crossing.
+    #[test]
+    fn a_conversion_family_reads_its_members_gain_peak_and_fall() {
+        let loads: Vec<MemberResponse> = [
+            ("500", -14.0, -11.5),
+            ("1k", -9.0, -6.5),
+            ("2k", -4.0, -1.5),
+        ]
+        .into_iter()
+        .map(|(name, first, peak)| MemberResponse {
+            name: name.to_owned(),
+            metrics: AcBodeMetrics {
+                adc_db: Some(first),
+                adc_is_dc: true,
+                f3db: Some(2.5e5),
+                ugf: Some(9.9e6),
+                ..Default::default()
+            },
+            peak_db: Some(peak),
+        })
+        .collect();
+        let loads = MemberFamily {
+            quantities: Some("rl"),
+            noun: "Point",
+            members: &loads,
+        };
+        let conversion = ResponseKind::Conversion(Conversion::default());
+        for width in [278.0, 312.0, 440.0] {
+            assert_fits(
+                loads,
+                conversion,
+                width,
+                &[
+                    "Gain",
+                    "Peak",
+                    "\u{2212}3 dB",
+                    "\u{2212}6.50 dB",
+                    "250.0 kHz",
+                ],
+            );
+            let ctx = egui::Context::default();
+            rspice_ui_kit::Theme::default().apply(&ctx);
+            let (output, _, _) = drawn_family(&ctx, loads, conversion, width);
+            assert!(
+                painted_text(&output)
+                    .iter()
+                    .all(|(text, _, _, _)| text != "Unity" && text != "9.900 MHz"),
+                "at {width} px a conversion's member reads no unity-gain crossing"
             );
         }
     }
@@ -1093,6 +1465,7 @@ mod tests {
                     f3db: Some(4.121e3),
                     ..Default::default()
                 },
+                peak_db: None,
             })
             .collect();
         let sweep = MemberFamily {
@@ -1106,10 +1479,15 @@ mod tests {
             (312.0, "temp, rload"),
             (440.0, "temp, rload"),
         ] {
-            assert_fits(sweep, width, &[head, "\u{2212}40, 10k", "4.121 kHz"]);
+            assert_fits(
+                sweep,
+                ResponseKind::Response,
+                width,
+                &[head, "\u{2212}40, 10k", "4.121 kHz"],
+            );
             let ctx = egui::Context::default();
             rspice_ui_kit::Theme::default().apply(&ctx);
-            let (output, _, _) = drawn_family(&ctx, sweep, width);
+            let (output, _, _) = drawn_family(&ctx, sweep, ResponseKind::Response, width);
             let other = if head == "Point" {
                 "temp, rload"
             } else {

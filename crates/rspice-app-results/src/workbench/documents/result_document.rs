@@ -2106,6 +2106,9 @@ pub struct BodeDerived {
     pub(crate) analysis_index: usize,
     pub(crate) mag_index: usize,
     pub(crate) metrics: rspice_results::bode::AcBodeMetrics,
+    /// A periodic transfer's first offset and peak; none for a response
+    /// swept over the frequency it is driven at.
+    pub(crate) conversion: Option<rspice_results_ui::bode::inspector::Conversion>,
 }
 
 /// Finite (min, max) of a slice, if any finite values exist.

@@ -833,13 +833,16 @@ pub struct SheetPrint {
 
 impl SheetPrint {
     /// The figures a card shows, read off `analysis`.
-    pub fn figures(analysis: Option<u64>, figures: Vec<(&'static str, String)>) -> Self {
+    pub fn figures<Name: Into<String>>(
+        analysis: Option<u64>,
+        figures: impl IntoIterator<Item = (Name, String)>,
+    ) -> Self {
         Self {
             analysis,
             tables: Vec::new(),
             figures: figures
                 .into_iter()
-                .map(|(name, reading)| (name.to_owned(), reading))
+                .map(|(name, reading)| (name.into(), reading))
                 .collect(),
         }
     }

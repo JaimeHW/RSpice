@@ -10,8 +10,10 @@ use crate::results::visualization_document::SheetSettingValue;
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, ac_bode_shape_for_selection};
 #[cfg(test)]
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
-use rspice_results::bode::retained::{self, bode_responses, response_signal};
-use rspice_results_ui::bode::inspector::{self, BodeInspector, BodeResponse, NoiseSpectrumModel};
+use rspice_results::bode::retained::{self, AcBodeSummary, bode_responses, response_signal};
+use rspice_results_ui::bode::inspector::{
+    self, BodeInspector, BodeResponse, Conversion, NoiseSpectrumModel, ResponseKind,
+};
 use rspice_results_ui::bode::margins::{self, MarginMarks};
 
 use super::{BodeDerived, ResultViewer, ResultsParts, ResultsReads};
@@ -28,9 +30,9 @@ struct BodeModel {
     margins: BodeDerived,
     /// The response measured, as the run names it.
     signal: String,
-    /// Whether it is a stability analysis's loop gain, which alone has
-    /// margins.
-    loop_gain: bool,
+    /// What the response is: a stability analysis's loop gain, which alone
+    /// has margins, a periodic transfer's conversion, or a response.
+    kind: ResponseKind,
     /// Every response the analysis can be measured as, the measured one
     /// among them.
     candidates: Vec<String>,
@@ -114,6 +116,26 @@ fn build_model(state: &mut ResultsParts<'_>) -> Result<BodeModel, NoMargins> {
     Ok(model)
 }
 
+/// Whether `kind` is a periodic small-signal transfer, swept over the offset
+/// from its carrier rather than over a frequency the circuit is driven at:
+/// a conversion from one sideband to another, which has no DC gain, no
+/// amplifier's pole and no loop. Read off the axis the kind is drawn on, so
+/// every kind that sweeps an offset reads as one.
+fn sweeps_an_offset(kind: AnalysisType) -> bool {
+    kind.axis_info().0 == "Offset Frequency"
+}
+
+/// A conversion's first offset and its peak, read off the measured
+/// response's sweep once it has arrived.
+fn conversion_of(summary: &AcBodeSummary) -> Conversion {
+    let offsets = summary.frequency.fetch_whole_or_wait().ready();
+    let gain_db = summary.gain_db.fetch_whole_or_wait().ready();
+    match (offsets, gain_db) {
+        (Some(offsets), Some(gain_db)) => Conversion::of(&offsets, &gain_db),
+        _ => Conversion::default(),
+    }
+}
+
 /// The response the card measures, its margins read off the curves unless
 /// `memo` already holds them for the same response and samples.
 fn resolve_model(
@@ -187,21 +209,26 @@ fn resolve_model(
         }
         _ => {
             super::frame_work::note(super::frame_work::DatasetWalk::BodeMargins);
-            let metrics = retained::ac_bode_summary_for_analysis(
+            let summary = retained::ac_bode_summary_for_analysis(
                 analysis_type,
                 &analysis.waveforms,
                 shape.analysis_index,
                 prefer,
             )
-            .ok_or(NoMargins::NoResponse)?
-            .metrics;
+            .ok_or(NoMargins::NoResponse)?;
             BodeDerived {
                 version,
                 analysis_index: shape.analysis_index,
                 mag_index: shape.mag_index,
-                metrics,
+                metrics: summary.metrics,
+                conversion: sweeps_an_offset(analysis_type).then(|| conversion_of(&summary)),
             }
         }
+    };
+    let kind = match (analysis_type, margins.conversion) {
+        (AnalysisType::Stb, _) => ResponseKind::LoopGain,
+        (_, Some(conversion)) => ResponseKind::Conversion(conversion),
+        _ => ResponseKind::Response,
     };
 
     Ok(BodeModel {
@@ -209,7 +236,7 @@ fn resolve_model(
         phase_index: shape.phase_index,
         margins,
         signal: shape.signal,
-        loop_gain: analysis_type == AnalysisType::Stb,
+        kind,
         candidates,
     })
 }
@@ -377,7 +404,7 @@ pub(super) fn printed_figures(state: ResultsReads<'_>) -> rspice_results_ui::tab
         inspector::card_figures(
             &model.signal,
             model.margins.metrics,
-            model.loop_gain,
+            model.kind,
             &state.model.preferences.quantity_presentation_policy(),
             significant_digits(state),
         ),
@@ -419,14 +446,14 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let family = model
         .as_ref()
         .ok()
-        .filter(|model| !model.loop_gain)
+        .filter(|model| model.kind != ResponseKind::LoopGain)
         .and_then(|model| family_responses(ui, state.results_reads(), model));
     let inspector = match &model {
         Ok(model) => BodeInspector::Response(Box::new(BodeResponse {
             metrics: model.margins.metrics,
             phase_available: model.phase_available,
             signal: &model.signal,
-            loop_gain: model.loop_gain,
+            kind: model.kind,
             candidates: &model.candidates,
             family: family
                 .as_deref()
@@ -493,16 +520,22 @@ fn family_responses(
                 return None;
             }
             let kind = analysis.analysis_type;
-            let metrics = retained::ac_bode_summary_for_analysis(
+            let summary = retained::ac_bode_summary_for_analysis(
                 kind,
                 &analysis.waveforms,
                 index,
                 |waveform: &RetainedTrace| {
                     response_signal(kind, &waveform.name).as_deref() == Some(model.signal.as_str())
                 },
-            )?
-            .metrics;
-            Some(inspector::MemberResponse { name, metrics })
+            )?;
+            let peak_db = matches!(model.kind, ResponseKind::Conversion(_))
+                .then(|| conversion_of(&summary).peak.map(|(decibels, _)| decibels))
+                .flatten();
+            Some(inspector::MemberResponse {
+                name,
+                metrics: summary.metrics,
+                peak_db,
+            })
         })
         .collect();
     let held = std::sync::Arc::new((quantities, family.noun(), members));
@@ -541,7 +574,7 @@ pub(super) fn margin_marks(
     let Some(analysis) = run.analyses.get(bode.margins.analysis_index) else {
         return MarginMarks::default();
     };
-    if !bode.loop_gain
+    if bode.kind != ResponseKind::LoopGain
         || super::AnalysisPresentationKey::new(run.dataset_id, analysis) != model.analysis_key
     {
         return MarginMarks::default();
@@ -777,6 +810,119 @@ mod tests {
             }),
         );
         assert_eq!(measured(&mut state).0, "V(mid)");
+    }
+
+    /// Every text the shown run's Bode card paints.
+    fn painted_card(state: &mut ResultsTestHost) -> Vec<String> {
+        fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(value) => text.push(value.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, text)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1200.0, 900.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .show(ctx, |ui| right_panel(ui, &mut state.results_parts()));
+            },
+        );
+        let mut text = Vec::new();
+        for shape in output.shapes {
+            collect(&shape.shape, &mut text);
+        }
+        text
+    }
+
+    /// The shown run holding `kind`'s response `|V(out)|`, swept over
+    /// `axis`: flat to 100 Hz, then falling a pole at 1 kHz.
+    fn one_response(kind: AnalysisType, trace: &str) -> ResultsTestHost {
+        let axis: Vec<f64> = (0..=40)
+            .map(|i| 10f64.powf(1.0 + f64::from(i) / 10.0))
+            .collect();
+        let magnitude = axis
+            .iter()
+            .map(|f| 0.5 / (1.0 + (f / 1.0e3).powi(2)).sqrt())
+            .collect::<Vec<_>>();
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(
+            AnalysisResult::new(1, kind, "response")
+                .with_waveforms(vec![RetainedTrace::new(trace, axis, magnitude, "#fff")]),
+        );
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        state
+    }
+
+    /// A periodic transfer, every kind swept over the offset from its
+    /// carrier, reads as a conversion: its gain at the first offset named
+    /// by the offset, never a DC gain, its peak and where it peaks, and
+    /// where it falls 3 dB from the first offset's gain; no unity-gain
+    /// crossing and no note about margins or a pole.
+    #[test]
+    fn a_periodic_transfer_reaches_the_card_as_a_conversion() {
+        for kind in [AnalysisType::Pac, AnalysisType::Pxf] {
+            let mut state = one_response(kind, "|V(out)[sb=+1]|");
+            let model = build_model(&mut state.results_parts()).expect("Bode model");
+            let ResponseKind::Conversion(conversion) = model.kind else {
+                panic!("{kind:?} reads as {:?}", model.kind);
+            };
+            assert_eq!(conversion.first_offset_hz, Some(10.0));
+            assert_eq!(conversion.peak.map(|(_, hertz)| hertz), Some(10.0));
+            let text = painted_card(&mut state);
+            for row in [
+                "Gain at 10.00 Hz",
+                "Peak gain",
+                "Peak offset",
+                "\u{2212}3 dB re first offset",
+            ] {
+                assert!(text.iter().any(|label| label == row), "{kind:?}: {text:?}");
+            }
+            for gone in ["A_dc", "A(f_min)", "Unity-gain freq"] {
+                assert!(
+                    !text.iter().any(|label| label == gone),
+                    "{kind:?}: {text:?}"
+                );
+            }
+            assert!(
+                !text
+                    .iter()
+                    .any(|label| label.starts_with("Stability margins")
+                        || label.starts_with("Sweep starts above")),
+                "{kind:?}: {text:?}"
+            );
+        }
+    }
+
+    /// An `.AC` and a `.TF` response read as they always have: gain at the
+    /// bottom of the sweep, bandwidth, the unity-gain crossing and the note
+    /// that margins are read from a loop gain.
+    #[test]
+    fn a_driven_response_reaches_the_card_unchanged() {
+        for kind in [AnalysisType::Ac, AnalysisType::Tf] {
+            let mut state = one_response(kind, "|V(out)|");
+            let model = build_model(&mut state.results_parts()).expect("Bode model");
+            assert_eq!(model.kind, ResponseKind::Response, "{kind:?}");
+            let text = painted_card(&mut state);
+            for row in ["A_dc", "\u{2212}3 dB bandwidth", "Unity-gain freq"] {
+                assert!(text.iter().any(|label| label == row), "{kind:?}: {text:?}");
+            }
+            assert!(
+                text.iter()
+                    .any(|label| label.starts_with("Stability margins are read")),
+                "{kind:?}: {text:?}"
+            );
+        }
     }
 
     fn noise_result(analysis_type: AnalysisType, label: &str, name: &str) -> AnalysisResult {
