@@ -4,7 +4,7 @@
 
 use crate::quantity::engineering::{EngineeringPrecision, format_engineering_display_with};
 use crate::quantity::parse_engineering_value;
-use crate::simulation::plan::AnalysisDraft;
+use crate::simulation::plan::{AnalysisDraft, QpspSidebandSelection};
 use crate::ui::widgets::table::TextRun;
 use rspice_simulation_contract::config::{NoiseSweepType, OpSaveDevice, OpTemperatureMode};
 use rspice_simulation_contract::small_signal_sweep::VariableSweep;
@@ -443,6 +443,29 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
                 &qpxf.sweep.points,
                 qpxf.sweep.sweep,
             );
+        }
+        AnalysisDraft::Qpsp(qpsp) => {
+            runs.sweep(
+                &qpsp.sweep.start,
+                &qpsp.sweep.stop,
+                &qpsp.sweep.points,
+                qpsp.sweep.sweep,
+            );
+            runs.named("ports", &qpsp.ports);
+            match qpsp.sideband_selection {
+                QpspSidebandSelection::Zero => {}
+                QpspSidebandSelection::Listed => {
+                    let listed = qpsp
+                        .lattices
+                        .split([';', '\n'])
+                        .filter(|tuple| !tuple.trim().is_empty())
+                        .count();
+                    runs.named("sidebands", &listed.to_string());
+                }
+                QpspSidebandSelection::All => {
+                    runs.next().value("every sideband");
+                }
+            }
         }
         AnalysisDraft::DcMismatch(mismatch) => {
             runs.named("\u{00b1}", &mismatch.sigma_multiplier);

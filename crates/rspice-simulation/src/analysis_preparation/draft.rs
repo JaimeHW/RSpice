@@ -264,6 +264,7 @@ where
         AnalysisDraft::Qpac(draft) => draft.to_spec()?,
         AnalysisDraft::Qpnoise(draft) => draft.to_spec()?,
         AnalysisDraft::Qpxf(draft) => draft.to_spec()?,
+        AnalysisDraft::Qpsp(draft) => draft.to_spec()?,
         AnalysisDraft::AcData(draft) => {
             let config = draft.to_config()?;
             AnalysisSpec::AcData {

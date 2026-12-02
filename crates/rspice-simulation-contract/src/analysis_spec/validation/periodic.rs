@@ -420,6 +420,7 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
         AnalysisSpec::Qpac { .. } => spec.qpac_card().map(|_| ()),
         AnalysisSpec::Qpxf { .. } => spec.qpxf_card().map(|_| ()),
         AnalysisSpec::Qpnoise { .. } => spec.qpnoise_card().map(|_| ()),
+        AnalysisSpec::Qpsp { .. } => spec.qpsp_card().map(|_| ()),
         other => Err(super::misrouted_specification("periodic", other)),
     }
 }

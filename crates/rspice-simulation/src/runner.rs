@@ -1226,6 +1226,23 @@ fn initial_status_for_spec(
                 .and_then(|v| v.last().copied())
                 .unwrap_or(*stop_freq),
         },
+        AnalysisSpec::Qpsp {
+            start_freq,
+            stop_freq,
+            controls,
+            ..
+        } => SimulationStatus::AcAnalysis {
+            freq: controls
+                .explicit_offsets
+                .as_ref()
+                .and_then(|v| v.first().copied())
+                .unwrap_or(*start_freq),
+            stop_freq: controls
+                .explicit_offsets
+                .as_ref()
+                .and_then(|v| v.last().copied())
+                .unwrap_or(*stop_freq),
+        },
         AnalysisSpec::Qpxf {
             start_freq,
             stop_freq,

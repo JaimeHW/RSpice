@@ -149,7 +149,8 @@ pub(super) fn family_glyph(kind: AnalysisKind) -> WorkbenchIcon {
         | AnalysisKind::Qpss
         | AnalysisKind::Qpac
         | AnalysisKind::Qpnoise
-        | AnalysisKind::Qpxf => WorkbenchIcon::AnalysisPeriodic,
+        | AnalysisKind::Qpxf
+        | AnalysisKind::Qpsp => WorkbenchIcon::AnalysisPeriodic,
     }
 }
 

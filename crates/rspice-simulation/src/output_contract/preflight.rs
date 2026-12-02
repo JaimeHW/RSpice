@@ -453,9 +453,10 @@ fn fixed_point_count(spec: &AnalysisSpec) -> Option<usize> {
             sweep,
             ..
         } => frequency_point_count(*start_freq, *stop_freq, *points_per_unit, *sweep),
-        AnalysisSpec::Qpac { .. } | AnalysisSpec::Qpxf { .. } | AnalysisSpec::Qpnoise { .. } => {
-            quasi_periodic_sample_count(spec)
-        }
+        AnalysisSpec::Qpac { .. }
+        | AnalysisSpec::Qpxf { .. }
+        | AnalysisSpec::Qpnoise { .. }
+        | AnalysisSpec::Qpsp { .. } => quasi_periodic_sample_count(spec),
         AnalysisSpec::AcData {
             frequencies,
             table_options,
@@ -499,6 +500,15 @@ fn quasi_periodic_sample_count(spec: &AnalysisSpec) -> Option<usize> {
         }),
         AnalysisSpec::Qpxf { .. } => spec.qpxf_card().ok().and_then(|card| {
             rspice_core::engine::QpxfRequest::validate_qpxf_card(&card, &limits).ok()
+        }),
+        AnalysisSpec::Qpsp { .. } => spec.qpsp_card().ok().and_then(|card| {
+            rspice_core::engine::QpspRequest::from_qpsp_card_with_abort(
+                &card,
+                &limits,
+                &rspice_core::NoAbort,
+            )
+            .ok()
+            .map(|request| request.offsets_hz.len())
         }),
         _ => None,
     }

@@ -1041,6 +1041,7 @@ pub const fn canonical_analysis_kind(spec: &AnalysisSpec) -> CanonicalAnalysisKi
         AnalysisSpec::Hbnoise { .. } => CanonicalAnalysisKind::Hbnoise,
         AnalysisSpec::Psp { .. } => CanonicalAnalysisKind::Psp,
         AnalysisSpec::Qpac { .. } => CanonicalAnalysisKind::Qpac,
+        AnalysisSpec::Qpsp { .. } => CanonicalAnalysisKind::Qpsp,
         AnalysisSpec::Qpnoise { .. } => CanonicalAnalysisKind::Qpnoise,
         AnalysisSpec::Qpxf { .. } => CanonicalAnalysisKind::Qpxf,
         AnalysisSpec::TransientNoise { .. } => CanonicalAnalysisKind::TransientNoise,

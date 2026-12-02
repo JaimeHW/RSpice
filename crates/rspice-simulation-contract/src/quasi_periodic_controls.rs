@@ -164,6 +164,14 @@ impl Default for QpacControls {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QpspControls {
+    pub solver: QuasiPeriodicAcConfig,
+    /// Overrides generated-sweep settings; ordering is meaningful.
+    pub explicit_offsets: Option<Vec<f64>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QpnoiseControls {

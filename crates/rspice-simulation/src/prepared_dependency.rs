@@ -85,9 +85,10 @@ pub fn required_artifact_kinds(
         // it binds the same trajectory a Fourier analysis does.
         AnalysisSpec::Fourier { .. } | AnalysisSpec::Fft { .. } => TRANSIENT,
         AnalysisSpec::Hbsp { .. } | AnalysisSpec::Hbnoise { .. } => HB,
-        AnalysisSpec::Qpac { .. } | AnalysisSpec::Qpnoise { .. } | AnalysisSpec::Qpxf { .. } => {
-            QPSS
-        }
+        AnalysisSpec::Qpac { .. }
+        | AnalysisSpec::Qpnoise { .. }
+        | AnalysisSpec::Qpxf { .. }
+        | AnalysisSpec::Qpsp { .. } => QPSS,
         AnalysisSpec::Pss {
             method: PssMethod::Shooting,
             ..
@@ -139,7 +140,10 @@ pub fn validate_prepared_dependency_contract_with_options(
     }
     if matches!(
         consumer,
-        AnalysisSpec::Qpac { .. } | AnalysisSpec::Qpnoise { .. } | AnalysisSpec::Qpxf { .. }
+        AnalysisSpec::Qpac { .. }
+            | AnalysisSpec::Qpnoise { .. }
+            | AnalysisSpec::Qpxf { .. }
+            | AnalysisSpec::Qpsp { .. }
     ) {
         return producer.qpss_config().map(|_| ()).map_err(|error| {
             ExecutionArtifactError::ContractMismatch(format!(

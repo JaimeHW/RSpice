@@ -1124,6 +1124,60 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
                 });
             }
         }
+        AnalysisSpec::Qpsp {
+            start_freq,
+            stop_freq,
+            points_per_unit,
+            sweep,
+            ports,
+            lattices,
+            controls,
+        } => {
+            // An explicit list makes generated-sweep editor buffers inactive.
+            let generated = controls.explicit_offsets.is_none();
+            writer.f64(if generated { *start_freq } else { 0.0 });
+            writer.f64(if generated { *stop_freq } else { 0.0 });
+            writer.usize(if generated { *points_per_unit } else { 1 });
+            encode_frequency_sweep(
+                writer,
+                if generated {
+                    *sweep
+                } else {
+                    FrequencySweep::Linear
+                },
+            );
+            writer.option(controls.explicit_offsets.as_ref(), |w, values| {
+                encode_f64_slice(w, values)
+            });
+            writer.sequence(ports.len());
+            for port in ports {
+                writer.usize(*port);
+            }
+            match lattices {
+                rspice_core::engine::QpspLattices::Zero => writer.usize(0),
+                rspice_core::engine::QpspLattices::Listed(tuples) => {
+                    writer.usize(1);
+                    writer.sequence(tuples.len());
+                    for tuple in tuples {
+                        writer.sequence(tuple.len());
+                        for index in tuple {
+                            writer.i32(*index);
+                        }
+                    }
+                }
+                rspice_core::engine::QpspLattices::All => writer.usize(2),
+            }
+            writer.usize(match controls.solver.linear.method {
+                rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod::Auto => 0,
+                rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod::Direct => 1,
+                rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod::Krylov => 2,
+            });
+            writer.usize(controls.solver.linear.restart);
+            writer.usize(controls.solver.linear.max_cycles);
+            writer.f64(controls.solver.linear.relative_tolerance);
+            writer.f64(controls.solver.current_absolute_tolerance);
+            writer.f64(controls.solver.voltage_absolute_tolerance);
+        }
         AnalysisSpec::Qpnoise {
             start_freq,
             stop_freq,

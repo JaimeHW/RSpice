@@ -1,6 +1,7 @@
 //! Pure compatibility rules for exact analysis prerequisites.
 
 use crate::analysis_draft::AnalysisDraft;
+use crate::analysis_spec::AnalysisSpec;
 use crate::dependency_contract::{
     FourierTransientRequirement, PeriodicStateCapability, TransientCapability,
     validate_fourier_transient_contract, validate_harmonic_balance_carrier_contract,
@@ -9,7 +10,9 @@ use crate::dependency_contract::{
 use crate::drafts::TranSetup;
 use crate::fourier_draft::FourierDialogState;
 use crate::pnoise_draft::NoiseReferenceType;
+use crate::quasi_periodic_draft::{QpssDraft, QuasiPeriodicSParameterDraft};
 use crate::spice_value::parse_spice_value_checked;
+use rspice_core::engine::QpspLattices;
 
 pub fn fourier_requirement(
     draft: &FourierDialogState,
@@ -115,6 +118,10 @@ pub fn dependency_configuration_issue(
             .map(DependencyConfigurationIssue::Incompatible);
     }
 
+    if let (AnalysisDraft::Qpsp(qpsp), AnalysisDraft::Qpss(qpss)) = (dependent, prerequisite) {
+        return qpsp_carrier_issue(qpsp, qpss);
+    }
+
     // The engine's own rule, before the run rather than during it: a card
     // whose STOP is past a transient's stop time fails that transient.
     if let (AnalysisDraft::Fft(fft), AnalysisDraft::Transient(transient)) =
@@ -169,6 +176,44 @@ pub fn dependency_configuration_issue(
     validate_fourier_transient_contract(requirement, capability)
         .err()
         .map(DependencyConfigurationIssue::Incompatible)
+}
+
+/// The engine's two refusals of a QPSS a QPSP reads, before the run: a
+/// free-running tone, and sidebands that do not name one index per tone.
+fn qpsp_carrier_issue(
+    qpsp: &QuasiPeriodicSParameterDraft,
+    qpss: &QpssDraft,
+) -> Option<DependencyConfigurationIssue> {
+    if let Err(detail) = qpsp.to_spec() {
+        return Some(DependencyConfigurationIssue::InvalidDependent(detail));
+    }
+    // The setting alone decides it, so the refusal stands while the
+    // oscillator's own fields are still being filled in.
+    if qpss.autonomous {
+        return Some(DependencyConfigurationIssue::Incompatible(
+            "it solves a free-running oscillator tone, and quasi-periodic S-parameters need a \
+             driven steady state; drive that tone with a source and switch off its Autonomous \
+             oscillator setting"
+                .to_owned(),
+        ));
+    }
+    let tones = match qpss.to_spec() {
+        Ok(AnalysisSpec::Qpss { tones, .. }) => tones.len(),
+        Ok(_) => return None,
+        Err(detail) => {
+            return Some(DependencyConfigurationIssue::InvalidPrerequisite(format!(
+                "QPSS configuration is invalid: {detail}"
+            )));
+        }
+    };
+    let Ok(QpspLattices::Listed(sidebands)) = qpsp.sidebands() else {
+        return None;
+    };
+    let indices = sidebands.iter().map(Vec::len).find(|len| *len != tones)?;
+    Some(DependencyConfigurationIssue::Incompatible(format!(
+        "a listed sideband has {indices} indices and the QPSS solves {tones} tones; give each \
+         sideband one index per tone"
+    )))
 }
 
 pub fn periodic_state_requirement(

@@ -105,6 +105,30 @@ pub(super) fn run_periodic_spec(
             SimulationResult::from_qpac_response(std::sync::Arc::new(response))
                 .map_err(SimulationError::InvalidConfig)
         }
+        spec @ AnalysisSpec::Qpsp { .. } => {
+            let card = spec.qpsp_card().map_err(SimulationError::InvalidConfig)?;
+            let state = dependencies
+                .qpss_state()
+                .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?;
+            let response = super::run_abort_aware_service(abort, || {
+                let circuit = materialize_periodic_consumer(
+                    state.environment(),
+                    netlist,
+                    source_path,
+                    dependencies,
+                    context.limits,
+                    abort,
+                )?;
+                svc_runner::run_qpsp_analysis_from_qpss_on_materialized_with_context(
+                    &circuit,
+                    &card,
+                    state.operating_point(),
+                    context,
+                )
+            })?;
+            super::ensure_not_aborted(abort)?;
+            qpsp_result(&response, abort)
+        }
         spec @ AnalysisSpec::Qpss { .. } => {
             let config = spec.qpss_config().map_err(SimulationError::InvalidConfig)?;
             let artifact = dependencies
@@ -694,6 +718,59 @@ fn periodic_sparameter_result(
         frequencies: data.frequencies,
         waveforms,
         measurements,
+    })
+}
+
+/// QPSP's coefficients as the S-parameter result `.SP`'s sheets read: one
+/// complex trace per port and sideband pair against the offset, and the
+/// reference of every reported port.
+fn qpsp_result(
+    response: &rspice_core::engine::QpspAnalysisResult,
+    abort: &dyn AbortSignal,
+) -> Result<SimulationResult, SimulationError> {
+    let offsets = &response.request.offsets_hz;
+    let (ports, bands) = (response.ports.len(), response.lattices.len());
+    let channels = ports * bands;
+    let mut waveforms = HashMap::with_capacity(channels * channels);
+    for output in 0..ports {
+        for output_band in 0..bands {
+            for input in 0..ports {
+                for input_band in 0..bands {
+                    super::ensure_not_aborted(abort)?;
+                    let name = response.trace_name(output, output_band, input, input_band);
+                    let (real, imaginary): (Vec<f64>, Vec<f64>) = (0..offsets.len())
+                        .map(|offset| {
+                            let value = response.coefficient(
+                                offset,
+                                output,
+                                output_band,
+                                input,
+                                input_band,
+                            );
+                            (value.re, value.im)
+                        })
+                        .unzip();
+                    waveforms.insert(
+                        name.clone(),
+                        SampledWaveform::new_complex_in_unit(
+                            name,
+                            offsets.clone(),
+                            real,
+                            imaginary,
+                            "1",
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    Ok(SimulationResult::Ac {
+        convergence: None,
+        noise_reference_temperature_kelvin: None,
+        reference_impedances_ohm: Some(response.ports.iter().map(|port| port.z0).collect()),
+        frequencies: offsets.clone(),
+        waveforms,
+        measurements: Vec::new(),
     })
 }
 

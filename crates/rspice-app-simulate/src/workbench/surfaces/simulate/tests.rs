@@ -958,6 +958,7 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
         AnalysisKind::Qpac,
         AnalysisKind::Qpnoise,
         AnalysisKind::Qpxf,
+        AnalysisKind::Qpsp,
     ];
     assert_eq!(all.len(), AnalysisKind::MANIFEST_ORDER.len());
     assert!(preview.iter().all(|kind| all.contains(kind)));
@@ -980,6 +981,7 @@ fn analysis_catalog_search_preserves_canonical_group_order() {
             AnalysisKind::Qpac,
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
+            AnalysisKind::Qpsp,
         ],
         "a preview kind is found by what it limits"
     );

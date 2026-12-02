@@ -285,6 +285,7 @@ fn select_graded_sweep_mode(draft: &mut AnalysisDraft, mode: usize) -> bool {
         AnalysisDraft::Qpac(setup) => setup.sweep.sweep = mode,
         AnalysisDraft::Qpnoise(setup) => setup.sweep.sweep = mode,
         AnalysisDraft::Qpxf(setup) => setup.sweep.sweep = mode,
+        AnalysisDraft::Qpsp(setup) => setup.sweep.sweep = mode,
         AnalysisDraft::Sensitivity(setup) => setup.ac_sweep_idx = mode,
         _ => return false,
     }
@@ -370,6 +371,7 @@ fn every_graded_sweep_form_names_what_a_point_is() {
             AnalysisKind::Qpxf,
             AnalysisKind::Hbac,
             AnalysisKind::AcMismatch,
+            AnalysisKind::Qpsp,
         ],
         "a new graded sweep form has to be added to `select_graded_sweep_mode` \
              before this test can see it"

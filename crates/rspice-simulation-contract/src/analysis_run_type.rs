@@ -65,6 +65,7 @@ pub enum AnalysisRunType {
     /// Periodic AC on a harmonic-balance steady state
     Hbac,
     AcMismatch,
+    Qpsp,
 }
 
 impl AnalysisRunType {
@@ -106,6 +107,7 @@ impl AnalysisRunType {
             AnalysisRunType::DcMismatch => "DC Mismatch Contribution",
             AnalysisRunType::Hbac => "HBAC",
             AnalysisRunType::AcMismatch => "AC Mismatch Contribution",
+            AnalysisRunType::Qpsp => "QPSP",
         }
     }
 }

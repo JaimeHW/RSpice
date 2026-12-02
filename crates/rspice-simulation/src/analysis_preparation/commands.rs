@@ -118,6 +118,7 @@ fn analysis_card<R, A>(
         AnalysisSpec::Qpac { .. } => Ok(spec.qpac_card()?.to_spice()),
         AnalysisSpec::Qpxf { .. } => Ok(spec.qpxf_card()?.to_spice()),
         AnalysisSpec::Qpnoise { .. } => Ok(spec.qpnoise_card()?.to_spice()),
+        AnalysisSpec::Qpsp { .. } => Ok(spec.qpsp_card()?.to_spice()),
         _ => crate::analysis_preparation::analysis_spec_to_config(spec).map(|cfg| cfg.to_spice()),
     }
 }

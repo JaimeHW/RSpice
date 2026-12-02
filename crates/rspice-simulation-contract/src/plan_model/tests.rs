@@ -119,6 +119,7 @@ fn restore_periodic_consumer_solver_ownership_preserves_carriers_and_history() {
         AnalysisKind::Qpac,
         AnalysisKind::Qpxf,
         AnalysisKind::Qpnoise,
+        AnalysisKind::Qpsp,
     ] {
         consumers.push(plan.insert(kind).unwrap().0);
     }
@@ -1570,5 +1571,72 @@ fn a_periodic_ac_reads_the_family_of_the_solve_it_is_bound_to() {
         plan.validation_issues().is_empty(),
         "{:?}",
         plan.validation_issues()
+    );
+}
+
+#[test]
+fn qpsp_refuses_a_free_running_or_mismatched_qpss_before_a_run() {
+    let mut plan = SimulationPlan::empty();
+    let (qpss, _) = plan.insert(AnalysisKind::Qpss).unwrap();
+    let (qpsp, _) = plan.insert(AnalysisKind::Qpsp).unwrap();
+    plan.bind_dependency(qpsp, AnalysisKind::Qpss, qpss)
+        .unwrap();
+    assert!(
+        plan.validation_issues().is_empty(),
+        "{:?}",
+        plan.validation_issues()
+    );
+    let issue = |plan: &SimulationPlan| {
+        plan.validation_issues()
+            .into_iter()
+            .find(|issue| {
+                matches!(
+                    issue,
+                    AnalysisPlanIssue::IncompatibleDependencyConfiguration {
+                        dependent,
+                        target,
+                        ..
+                    } if *dependent == qpsp && *target == qpss
+                )
+            })
+            .map(|issue| crate::plan_dependency::issue_sentence(plan, &issue))
+    };
+    let set_autonomous = |plan: &mut SimulationPlan, autonomous: bool| {
+        plan.edit(qpss, |draft| {
+            let AnalysisDraft::Qpss(draft) = draft else {
+                panic!("expected a QPSS draft");
+            };
+            draft.autonomous = autonomous;
+        })
+        .unwrap();
+    };
+    // The setting alone refuses it, before the oscillator's own fields are filled in.
+    set_autonomous(&mut plan, true);
+    let sentence = issue(&plan).expect("a free-running QPSS is refused");
+    assert!(
+        sentence.ends_with(
+            "it solves a free-running oscillator tone, and quasi-periodic S-parameters need a \
+             driven steady state; drive that tone with a source and switch off its Autonomous \
+             oscillator setting."
+        ),
+        "{sentence}"
+    );
+    assert!(plan.freeze().is_err());
+    set_autonomous(&mut plan, false);
+    plan.edit(qpsp, |draft| {
+        let AnalysisDraft::Qpsp(draft) = draft else {
+            panic!("expected a QPSP draft");
+        };
+        draft.sideband_selection = crate::quasi_periodic_draft::QpspSidebandSelection::Listed;
+        draft.lattices = "0, 0\n1, 0, -1".into();
+    })
+    .unwrap();
+    let sentence = issue(&plan).expect("a sideband of three indices is refused on two tones");
+    assert!(
+        sentence.ends_with(
+            "a listed sideband has 3 indices and the QPSS solves 2 tones; give each sideband one \
+             index per tone."
+        ),
+        "{sentence}"
     );
 }

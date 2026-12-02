@@ -46,6 +46,7 @@ impl AnalysisSpec {
             AnalysisSpec::Qpac { .. } => periodic::validate(self),
             AnalysisSpec::Qpxf { .. } => periodic::validate(self),
             AnalysisSpec::Qpnoise { .. } => periodic::validate(self),
+            AnalysisSpec::Qpsp { .. } => periodic::validate(self),
             AnalysisSpec::TransientNoise { .. } => time_domain::validate(self),
             AnalysisSpec::DcMismatch { .. } => device::validate(self),
             AnalysisSpec::AcMismatch { .. } => device::validate(self),

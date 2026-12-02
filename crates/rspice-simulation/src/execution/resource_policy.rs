@@ -47,6 +47,7 @@ pub fn execution_resource_policy_blocker(
             | AnalysisSpec::Qpac { .. }
             | AnalysisSpec::Qpxf { .. }
             | AnalysisSpec::Qpnoise { .. }
+            | AnalysisSpec::Qpsp { .. }
     ) {
         return None;
     }

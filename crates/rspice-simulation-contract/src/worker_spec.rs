@@ -711,6 +711,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
             | AnalysisSpec::Qpac { .. }
             | AnalysisSpec::Qpnoise { .. }
             | AnalysisSpec::Qpxf { .. }
+            | AnalysisSpec::Qpsp { .. }
             | AnalysisSpec::TransientNoise { .. }
             | AnalysisSpec::DcMismatch { .. }
             | AnalysisSpec::Hbac

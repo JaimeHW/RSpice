@@ -134,14 +134,17 @@ const ENUM_CANDIDATES: &[&str] = &[
     // The `.FFT` window is a keyword string, and only the Gaussian and Kaiser
     // windows read `ALFA=`.
     "KAISER",
-    // The QPNOISE lattice and source selections and the QPXF source and
-    // sideband selections, each of which decides which list field is read.
+    // The QPNOISE lattice and source selections, the QPXF source and
+    // sideband selections and the QPSP sideband selection, each of which
+    // decides which list field is read.
     "Range",
     "MaxOrders",
     "Explicit",
     "Only",
     "Except",
     "Named",
+    "Listed",
+    "All",
     // The QPNOISE and QPXF frequency axes, and the QPNOISE integration rule.
     "offset",
     "log_log",

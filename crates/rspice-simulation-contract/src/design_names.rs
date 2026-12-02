@@ -278,6 +278,7 @@ impl AnalysisDraft {
             Self::OperatingPoint(_)
             | Self::Ac(_)
             | Self::SParameter(_)
+            | Self::Qpsp(_)
             | Self::Disto(_)
             | Self::AcData(_) => Vec::new(),
         }

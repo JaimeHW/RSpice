@@ -9,7 +9,8 @@ use egui::Ui;
 use rspice_simulation_contract::design_names::DesignNameKind;
 
 use crate::simulation::plan::{
-    QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft, QuasiPeriodicTransferDraft,
+    QpspSidebandSelection, QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft,
+    QuasiPeriodicSParameterDraft, QuasiPeriodicTransferDraft,
 };
 
 use super::{
@@ -268,6 +269,98 @@ pub(super) fn ac_fields(
         "Absolute voltage tolerance (V)",
         &mut setup.voltage_absolute_tolerance,
     );
+}
+
+/// Render the QPSP offsets, ports, sidebands and numerical controls. The
+/// ports are the ones placed on the schematic, so the QPSS orbit carries
+/// their terminations; the form names them by number.
+pub(super) fn sparameter_fields(
+    ui: &mut Ui,
+    setup: &mut QuasiPeriodicSParameterDraft,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
+    name_input_row(
+        ui,
+        "Explicit offsets (optional)",
+        &mut setup.explicit_offsets,
+    );
+    ui.add_enabled_ui(setup.explicit_offsets.trim().is_empty(), |ui| {
+        frequency_sweep_fields(ui, &mut setup.sweep, policy, locale);
+    });
+    ui.small("Offsets are in Hz. Enter an increasing list, or leave it blank to generate a sweep. A wave at sideband k has the frequency offset + k·tones.");
+    name_input_row(ui, "Ports", &mut setup.ports);
+    ui.small("Port numbers of the ports placed on the schematic, in report order. Leave it blank to report every placed port.");
+    let mut sidebands = match setup.sideband_selection {
+        QpspSidebandSelection::Zero => 0,
+        QpspSidebandSelection::Listed => 1,
+        QpspSidebandSelection::All => 2,
+    };
+    choice_row(
+        ui,
+        "Sidebands",
+        &[
+            "Zero sideband",
+            "Listed sidebands",
+            "Every retained sideband",
+        ],
+        &mut sidebands,
+    );
+    setup.sideband_selection = match sidebands {
+        1 => QpspSidebandSelection::Listed,
+        2 => QpspSidebandSelection::All,
+        _ => QpspSidebandSelection::Zero,
+    };
+    if setup.sideband_selection == QpspSidebandSelection::Listed {
+        transfer_list(ui, "Sidebands, one per line", &mut setup.lattices);
+        ui.small("Give each sideband one signed integer per QPSS tone.");
+    }
+    ui.small("Every reported sideband is scattered to every other, at every port.");
+    use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Method;
+    let mut method = match setup.linear_method {
+        Method::Auto => 0,
+        Method::Direct => 1,
+        Method::Krylov => 2,
+    };
+    choice_row(
+        ui,
+        "Linear solver",
+        &["Automatic", "Direct", "Krylov"],
+        &mut method,
+    );
+    setup.linear_method = match method {
+        1 => Method::Direct,
+        2 => Method::Krylov,
+        _ => Method::Auto,
+    };
+    input_row_enabled(
+        ui,
+        "Krylov restart vectors",
+        &mut setup.krylov_restart,
+        setup.linear_method != Method::Direct,
+    );
+    input_row_enabled(
+        ui,
+        "Krylov restart cycles",
+        &mut setup.krylov_cycles,
+        setup.linear_method != Method::Direct,
+    );
+    input_row(
+        ui,
+        "Relative equation tolerance",
+        &mut setup.linear_tolerance,
+    );
+    input_row(
+        ui,
+        "Absolute current tolerance (A)",
+        &mut setup.current_absolute_tolerance,
+    );
+    input_row(
+        ui,
+        "Absolute voltage tolerance (V)",
+        &mut setup.voltage_absolute_tolerance,
+    );
+    ui.small("Automatic mode uses Krylov above 512 coupled coordinates. Every port and sideband at one offset is solved against one factored matrix.");
 }
 
 /// Render the QP noise fields.

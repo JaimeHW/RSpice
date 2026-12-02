@@ -23,6 +23,7 @@ fn periodic_consumer_solver_ownership_matches_form_ledger_and_authoring() {
         AnalysisKind::Qpac,
         AnalysisKind::Qpxf,
         AnalysisKind::Qpnoise,
+        AnalysisKind::Qpsp,
     ] {
         let draft = AnalysisDraft::for_kind(kind);
         assert!(form_rows(kind, &draft, None, &SimulationOptions::default()).is_empty());

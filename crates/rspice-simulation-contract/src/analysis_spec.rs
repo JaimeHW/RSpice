@@ -6,8 +6,10 @@
 
 mod qpac;
 mod qpnoise;
+mod qpsp;
 mod qpxf;
 pub use qpnoise::QpnoiseControls;
+pub use qpsp::QpspControls;
 pub use qpxf::QpxfControls;
 mod qpss;
 pub use qpac::QpacControls;

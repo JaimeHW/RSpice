@@ -172,6 +172,7 @@ pub(super) fn expand_pvt_point_tasks(
                 | AnalysisSpec::Qpac { .. }
                 | AnalysisSpec::Qpxf { .. }
                 | AnalysisSpec::Qpnoise { .. }
+                | AnalysisSpec::Qpsp { .. }
                 | AnalysisSpec::Pac
                 | AnalysisSpec::Hbac
                 | AnalysisSpec::Pxf

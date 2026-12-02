@@ -101,6 +101,7 @@ pub enum CanonicalAnalysisKind {
     /// Periodic AC on a harmonic-balance steady state.
     Hbac,
     AcMismatch,
+    Qpsp,
 }
 
 impl CanonicalAnalysisKind {
@@ -109,7 +110,7 @@ impl CanonicalAnalysisKind {
     /// This is what makes the protocol closed without a second literal:
     /// [`Self::from_tag`] searches this array, so a tag is acceptable exactly
     /// when some kind claims it.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::DcOp,
         Self::DcSweep,
         Self::Ac,
@@ -147,6 +148,7 @@ impl CanonicalAnalysisKind {
         Self::Fft,
         Self::Hbac,
         Self::AcMismatch,
+        Self::Qpsp,
     ];
 
     /// The numeric tag stamped into prepared snapshots and receipts.
@@ -194,6 +196,7 @@ impl CanonicalAnalysisKind {
             Self::Fft => 36,
             Self::Hbac => 37,
             Self::AcMismatch => 38,
+            Self::Qpsp => 39,
         }
     }
 
@@ -239,6 +242,7 @@ impl CanonicalAnalysisKind {
             | Self::Qpac
             | Self::Qpnoise
             | Self::Qpxf
+            | Self::Qpsp
             | Self::TransientNoise
             | Self::DcMismatch
             | Self::AcMismatch => AnalysisAvailability::Preview,
@@ -296,6 +300,7 @@ impl CanonicalAnalysisKind {
             Self::Qpac => AnalysisType::Qpac,
             Self::Qpnoise => AnalysisType::Qpnoise,
             Self::Qpxf => AnalysisType::Qpxf,
+            Self::Qpsp => AnalysisType::Qpsp,
             Self::TransientNoise => AnalysisType::TransientNoise,
             Self::DcMismatch => AnalysisType::DcMismatch,
             Self::Hbac => AnalysisType::Hbac,
@@ -332,7 +337,7 @@ mod tests {
             assert!(CanonicalAnalysisKind::from_tag(removed).is_none());
         }
         let highest = CanonicalAnalysisKind::ALL[CanonicalAnalysisKind::ALL.len() - 1].tag();
-        assert_eq!(highest, 38);
+        assert_eq!(highest, 39);
         assert!(CanonicalAnalysisKind::from_tag(highest + 1).is_none());
         assert!(CanonicalAnalysisKind::from_tag(u8::MAX).is_none());
     }
@@ -375,6 +380,7 @@ mod tests {
                 CanonicalAnalysisKind::TransientNoise,
                 CanonicalAnalysisKind::DcMismatch,
                 CanonicalAnalysisKind::AcMismatch,
+                CanonicalAnalysisKind::Qpsp,
             ]
         );
     }

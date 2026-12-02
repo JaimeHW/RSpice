@@ -871,16 +871,16 @@ where
 /// naming references in the draft. Nothing here depends on which port it is, so
 /// the answer is derived once per sheet.
 ///
-/// Only `.sp` claims a port. The other analyses that reach a port reach it as a
+/// Only `.sp` and `.qpsp` claim a port. The other analyses that reach a port reach it as a
 /// two-terminal element the netlist already carries — a termination loads a
 /// transient exactly as a resistor does — and recording that as readership
 /// would mean every plan reads every port, which is the reading that makes the
 /// unread state say nothing at all.
 fn port_consumers_for(plan: &SimulationPlan) -> Vec<SourceConsumer> {
-    attribute_plan(plan, |draft, record| {
-        if matches!(draft, AnalysisDraft::SParameter(_)) {
-            record("S-parameter port");
-        }
+    attribute_plan(plan, |draft, record| match draft {
+        AnalysisDraft::SParameter(_) => record("S-parameter port"),
+        AnalysisDraft::Qpsp(_) => record("quasi-periodic S-parameter port"),
+        _ => {}
     })
 }
 
@@ -994,7 +994,8 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
         | AnalysisDraft::Qpss(_)
         | AnalysisDraft::Pstb(_)
         | AnalysisDraft::Hbsp(_)
-        | AnalysisDraft::Psp(_) => None,
+        | AnalysisDraft::Psp(_)
+        | AnalysisDraft::Qpsp(_) => None,
     };
     narrower.unwrap_or(DC_BIAS)
 }

@@ -606,6 +606,19 @@ pub enum AnalysisSpec {
         #[serde(default)]
         controls: super::qpxf::QpxfControls,
     },
+    /// Quasi-periodic scattering between the sidebands of placed ports.
+    Qpsp {
+        start_freq: f64,
+        stop_freq: f64,
+        points_per_unit: usize,
+        sweep: FrequencySweep,
+        /// Placed port numbers in report order; empty reports every placed
+        /// port, in number order.
+        ports: Vec<usize>,
+        lattices: rspice_core::engine::QpspLattices,
+        #[serde(default)]
+        controls: super::qpsp::QpspControls,
+    },
     /// Stochastic transient device-noise simulation.
     TransientNoise {
         stop_time: f64,

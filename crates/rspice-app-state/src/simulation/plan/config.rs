@@ -21,8 +21,8 @@ pub use rspice_simulation_contract::quasi_periodic_draft::{
     QpnoiseLatticeSelection, QpnoiseOutputDraft, QpnoiseSourceSelection, QuasiPeriodicNoiseDraft,
 };
 pub use rspice_simulation_contract::quasi_periodic_draft::{
-    QpssDraft, QpxfSidebandSelection, QpxfSourceSelection, QuasiPeriodicAcDraft,
-    QuasiPeriodicTransferDraft,
+    QpspSidebandSelection, QpssDraft, QpxfSidebandSelection, QpxfSourceSelection,
+    QuasiPeriodicAcDraft, QuasiPeriodicSParameterDraft, QuasiPeriodicTransferDraft,
 };
 
 pub use periodic_network::PeriodicNetworkDraft;
@@ -627,6 +627,7 @@ mod tests {
             AnalysisKind::Qpac,
             AnalysisKind::Qpnoise,
             AnalysisKind::Qpxf,
+            AnalysisKind::Qpsp,
             AnalysisKind::DcMismatch,
             AnalysisKind::AcMismatch,
             AnalysisKind::AcData,

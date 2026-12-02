@@ -15,8 +15,9 @@ pub use config::{
     AcDataDraft, AcMismatchDraft, AnalysisDependencyRepairContext, AnalysisDraft, DcMismatchDraft,
     DistoDraft, FftDraft, FrequencySweepDraft, HbNoiseDraft, NetworkPortDraft, NoiseDraft,
     PeriodicNetworkDraft, QpnoiseLatticeSelection, QpnoiseOutputDraft, QpnoiseSourceSelection,
-    QpssDraft, QpxfSidebandSelection, QpxfSourceSelection, QuasiPeriodicAcDraft,
-    QuasiPeriodicNoiseDraft, QuasiPeriodicTransferDraft,
+    QpspSidebandSelection, QpssDraft, QpxfSidebandSelection, QpxfSourceSelection,
+    QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft, QuasiPeriodicSParameterDraft,
+    QuasiPeriodicTransferDraft,
 };
 pub use options_draft::{OptionsDialogState, option_text};
 pub use rspice_simulation_contract::analysis_kind::{AnalysisAvailability, AnalysisKind};

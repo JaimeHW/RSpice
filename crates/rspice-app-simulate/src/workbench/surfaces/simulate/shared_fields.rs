@@ -167,6 +167,7 @@ fn band(draft: &mut AnalysisDraft) -> Option<Band<'_>> {
         D::Qpac(s) => Band::of_sweep(&mut s.sweep),
         D::Qpxf(s) => Band::of_sweep(&mut s.sweep),
         D::Qpnoise(s) => Band::of_sweep(&mut s.sweep),
+        D::Qpsp(s) => Band::of_sweep(&mut s.sweep),
         _ => return None,
     })
 }

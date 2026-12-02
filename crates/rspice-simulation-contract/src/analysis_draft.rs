@@ -23,8 +23,8 @@ use crate::pstb_draft::PstbDialogState;
 use crate::pxf_draft::PxfDialogState;
 use crate::pz_draft::PzDialogState;
 use crate::quasi_periodic_draft::{
-    QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft, QuasiPeriodicTransferDraft,
-    validate_qpss,
+    QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft, QuasiPeriodicSParameterDraft,
+    QuasiPeriodicTransferDraft, validate_qpss,
 };
 use crate::sens_draft::SensDialogState;
 use crate::sp_draft::SpDialogState;
@@ -96,6 +96,8 @@ pub enum AnalysisDraft {
     Qpnoise(QuasiPeriodicNoiseDraft),
     #[serde(rename = "qpxf")]
     Qpxf(QuasiPeriodicTransferDraft),
+    #[serde(rename = "qpsp")]
+    Qpsp(QuasiPeriodicSParameterDraft),
     #[serde(rename = "dcmatch")]
     DcMismatch(DcMismatchDraft),
     #[serde(rename = "acmatch")]
@@ -156,6 +158,7 @@ impl AnalysisDraft {
             AnalysisKind::Qpac => Self::Qpac(QuasiPeriodicAcDraft::default()),
             AnalysisKind::Qpnoise => Self::Qpnoise(QuasiPeriodicNoiseDraft::default()),
             AnalysisKind::Qpxf => Self::Qpxf(QuasiPeriodicTransferDraft::default()),
+            AnalysisKind::Qpsp => Self::Qpsp(QuasiPeriodicSParameterDraft::default()),
             AnalysisKind::DcMismatch => Self::DcMismatch(DcMismatchDraft::default()),
             AnalysisKind::AcMismatch => Self::AcMismatch(AcMismatchDraft::default()),
             AnalysisKind::AcData => Self::AcData(AcDataDraft::default()),
@@ -254,6 +257,7 @@ impl AnalysisDraft {
             Self::Qpac(_) => AnalysisKind::Qpac,
             Self::Qpnoise(_) => AnalysisKind::Qpnoise,
             Self::Qpxf(_) => AnalysisKind::Qpxf,
+            Self::Qpsp(_) => AnalysisKind::Qpsp,
             Self::DcMismatch(_) => AnalysisKind::DcMismatch,
             Self::AcMismatch(_) => AnalysisKind::AcMismatch,
             Self::AcData(_) => AnalysisKind::AcData,
@@ -418,6 +422,7 @@ impl AnalysisDraft {
             | Self::Qpac(_)
             | Self::Qpnoise(_)
             | Self::Qpxf(_)
+            | Self::Qpsp(_)
             | Self::DcMismatch(_)
             | Self::AcMismatch(_)
             | Self::AcData(_)
@@ -519,6 +524,7 @@ impl AnalysisDraft {
             Self::Qpac(draft) => draft.to_spec().err(),
             Self::Qpnoise(draft) => draft.to_spec().err(),
             Self::Qpxf(draft) => draft.to_spec().err(),
+            Self::Qpsp(draft) => draft.to_spec().err(),
             Self::DcMismatch(draft) => validate_dc_mismatch(draft),
             Self::AcMismatch(draft) => validate_ac_mismatch(draft),
             Self::AcData(draft) => draft.to_config().err(),
@@ -555,6 +561,7 @@ impl AnalysisDraft {
             )),
             Self::Qpnoise(draft) => Some(draft.summary()),
             Self::Qpxf(draft) => Some(draft.summary()),
+            Self::Qpsp(draft) => Some(draft.summary()),
             Self::DcMismatch(draft) => Some(format!(
                 "{} · {} sigma · top {}",
                 draft.output_expression, draft.sigma_multiplier, draft.contributor_limit

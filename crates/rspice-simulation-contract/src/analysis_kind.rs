@@ -80,11 +80,13 @@ pub enum AnalysisKind {
     Fft,
     #[serde(rename = "hbac")]
     Hbac,
+    #[serde(rename = "qpsp")]
+    Qpsp,
 }
 
 impl AnalysisKind {
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -116,6 +118,7 @@ impl AnalysisKind {
         Self::Fft,
         Self::Hbac,
         Self::AcMismatch,
+        Self::Qpsp,
     ];
 
     /// The catalogue's order: group by group, in [`Self::group`]'s order, and
@@ -124,7 +127,7 @@ impl AnalysisKind {
     ///
     /// Monte Carlo is not offered: it is a run mode of Corners & sweeps, where
     /// every analysis of the plan runs per trial.
-    pub const MANIFEST_ORDER: [Self; 31] = [
+    pub const MANIFEST_ORDER: [Self; 32] = [
         // Core
         Self::OperatingPoint,
         Self::DcSweep,
@@ -158,6 +161,7 @@ impl AnalysisKind {
         Self::Qpac,
         Self::Qpnoise,
         Self::Qpxf,
+        Self::Qpsp,
         // On another analysis
         Self::Fourier,
         Self::Fft,
@@ -197,6 +201,7 @@ impl AnalysisKind {
             Self::AcData => "acdata",
             Self::Fft => "fft",
             Self::Hbac => "hbac",
+            Self::Qpsp => "qpsp",
         }
     }
 
@@ -235,6 +240,7 @@ impl AnalysisKind {
             Self::Fft => 28,
             Self::Hbac => 29,
             Self::AcMismatch => 30,
+            Self::Qpsp => 31,
         }
     }
 
@@ -272,6 +278,7 @@ impl AnalysisKind {
             Self::AcData => "AC at listed frequencies",
             Self::Fft => "FFT spectrum",
             Self::Hbac => "Harmonic-balance AC",
+            Self::Qpsp => "Quasi-periodic S-parameters",
         }
     }
 
@@ -309,6 +316,7 @@ impl AnalysisKind {
             Self::Qpac => ".qpac",
             Self::Qpnoise => ".qpnoise",
             Self::Qpxf => ".qpxf",
+            Self::Qpsp => ".qpsp",
             Self::DcMismatch => ".dcmatch",
             Self::AcMismatch => ".acmatch",
             Self::Fft => ".fft",
@@ -341,6 +349,7 @@ impl AnalysisKind {
             Self::Qpac => "QPAC",
             Self::Qpnoise => "QPNOISE",
             Self::Qpxf => "QPXF",
+            Self::Qpsp => "QPSP",
             Self::DcMismatch => "DCMATCH",
             Self::AcMismatch => "ACMATCH",
             Self::Fourier => "FOUR",
@@ -406,6 +415,7 @@ impl AnalysisKind {
             Self::Qpac => "Small-signal response around a QPSS",
             Self::Qpnoise => "Noise around a quasi-periodic steady state",
             Self::Qpxf => "Gain from one input to one output around a QPSS",
+            Self::Qpsp => "Network parameters between the sidebands of a QPSS",
             Self::DcMismatch => "Output offset from device mismatch, by contributor",
             Self::AcMismatch => {
                 "Response spread from device mismatch over frequency, by contributor"
@@ -443,7 +453,7 @@ impl AnalysisKind {
             | Self::Hbsp
             | Self::Hbnoise
             | Self::Envelope => "Periodic",
-            Self::Qpss | Self::Qpac | Self::Qpnoise | Self::Qpxf => "Quasi-periodic",
+            Self::Qpss | Self::Qpac | Self::Qpnoise | Self::Qpxf | Self::Qpsp => "Quasi-periodic",
             Self::Fourier | Self::Fft => "On another analysis",
         }
     }
@@ -501,6 +511,7 @@ impl AnalysisKind {
             Self::Qpac => CanonicalAnalysisKind::Qpac,
             Self::Qpnoise => CanonicalAnalysisKind::Qpnoise,
             Self::Qpxf => CanonicalAnalysisKind::Qpxf,
+            Self::Qpsp => CanonicalAnalysisKind::Qpsp,
             Self::DcMismatch => CanonicalAnalysisKind::DcMismatch,
             Self::Hbac => CanonicalAnalysisKind::Hbac,
             Self::AcMismatch => CanonicalAnalysisKind::AcMismatch,
@@ -560,6 +571,7 @@ impl AnalysisKind {
                 | Self::Qpac
                 | Self::Qpxf
                 | Self::Qpnoise
+                | Self::Qpsp
         )
     }
 
@@ -580,6 +592,8 @@ impl AnalysisKind {
             Self::Pac | Self::Pnoise | Self::Pxf | Self::Pstb | Self::Psp => PSS,
             Self::Hbsp | Self::Hbnoise | Self::Hbac => HB,
             Self::Qpac | Self::Qpnoise | Self::Qpxf => QPSS,
+            Self::Hbsp | Self::Hbnoise => HB,
+            Self::Qpac | Self::Qpnoise | Self::Qpxf | Self::Qpsp => QPSS,
             Self::Fourier | Self::Fft => TRAN,
             Self::OperatingPoint
             | Self::Transient
@@ -671,6 +685,7 @@ mod tests {
                 AnalysisKind::Qpxf,
                 AnalysisKind::DcMismatch,
                 AnalysisKind::AcMismatch,
+                AnalysisKind::Qpsp,
             ],
             "the preview set moved; a kind leaving it must also leave the \
              receipt's sign-off blocker"
@@ -731,6 +746,7 @@ mod tests {
             (AnalysisKind::Qpac, AnalysisKind::Qpss),
             (AnalysisKind::Qpnoise, AnalysisKind::Qpss),
             (AnalysisKind::Qpxf, AnalysisKind::Qpss),
+            (AnalysisKind::Qpsp, AnalysisKind::Qpss),
             (AnalysisKind::Fourier, AnalysisKind::Transient),
             (AnalysisKind::Fft, AnalysisKind::Transient),
         ];
@@ -787,7 +803,8 @@ mod tests {
         assert_eq!(manifest[17], AnalysisKind::Hbac);
         assert_eq!(manifest[24], AnalysisKind::Envelope);
         assert_eq!(manifest[28], AnalysisKind::Qpxf);
-        assert_eq!(manifest[30], AnalysisKind::Fft);
+        assert_eq!(manifest[29], AnalysisKind::Qpsp);
+        assert_eq!(manifest[31], AnalysisKind::Fft);
         let identities = manifest
             .into_iter()
             .map(AnalysisKind::stable_id)

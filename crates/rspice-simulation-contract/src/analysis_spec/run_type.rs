@@ -38,6 +38,7 @@ impl AnalysisSpec {
             AnalysisSpec::Qpac { .. } => AnalysisRunType::Qpac,
             AnalysisSpec::Qpnoise { .. } => AnalysisRunType::Qpnoise,
             AnalysisSpec::Qpxf { .. } => AnalysisRunType::Qpxf,
+            AnalysisSpec::Qpsp { .. } => AnalysisRunType::Qpsp,
             AnalysisSpec::TransientNoise { .. } => AnalysisRunType::TransientNoise,
             AnalysisSpec::DcMismatch { .. } => AnalysisRunType::DcMismatch,
             AnalysisSpec::AcMismatch { .. } => AnalysisRunType::AcMismatch,

@@ -326,6 +326,7 @@ pub(super) fn run_spec_request_in_context(
         | AnalysisSpec::Qpac { .. }
         | AnalysisSpec::Qpxf { .. }
         | AnalysisSpec::Qpnoise { .. }
+        | AnalysisSpec::Qpsp { .. }
         | AnalysisSpec::Envelope { .. }
         | AnalysisSpec::Fourier { .. }
         | AnalysisSpec::Disto { .. }
@@ -451,6 +452,7 @@ fn spec_variant_name(spec: &AnalysisSpec) -> &'static str {
         AnalysisSpec::Qpac { .. } => "AnalysisSpec::Qpac",
         AnalysisSpec::Qpnoise { .. } => "AnalysisSpec::Qpnoise",
         AnalysisSpec::Qpxf { .. } => "AnalysisSpec::Qpxf",
+        AnalysisSpec::Qpsp { .. } => "AnalysisSpec::Qpsp",
         AnalysisSpec::TransientNoise { .. } => "AnalysisSpec::TransientNoise",
         AnalysisSpec::DcMismatch { .. } => "AnalysisSpec::DcMismatch",
         AnalysisSpec::AcMismatch { .. } => "AnalysisSpec::AcMismatch",
@@ -466,6 +468,7 @@ pub(in crate::runner) mod tests {
     mod pss_handoff;
     mod qpac;
     mod qpnoise;
+    mod qpsp;
     mod qpss;
     mod qpxf;
     mod soa;

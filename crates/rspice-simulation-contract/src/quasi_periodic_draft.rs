@@ -2,12 +2,14 @@
 
 mod qpac;
 mod qpnoise;
+mod qpsp;
 mod qpxf;
 
 pub use qpac::QuasiPeriodicAcDraft;
 pub use qpnoise::{
     QpnoiseLatticeSelection, QpnoiseOutputDraft, QpnoiseSourceSelection, QuasiPeriodicNoiseDraft,
 };
+pub use qpsp::{QpspSidebandSelection, QuasiPeriodicSParameterDraft};
 pub use qpxf::{QpxfSidebandSelection, QpxfSourceSelection, QuasiPeriodicTransferDraft};
 
 use crate::analysis_spec::{AnalysisSpec, HbToneSpec, QpssControls};
