@@ -153,7 +153,7 @@ impl Blocks {
 /// One offset's translated operator, ready for any number of drives.
 pub(super) enum Operator {
     /// The probed matrix. Its numeric factors are kept after the first solve.
-    Direct(ComplexMatrix),
+    Direct(Box<ComplexMatrix>),
     /// A block preconditioner certified for GMRES on this operator.
     Krylov(Blocks),
 }
@@ -184,7 +184,7 @@ impl Linearization {
                 }
             }
             check_abort(abort)?;
-            return Ok(Operator::Direct(matrix(size, &entries)?));
+            return Ok(Operator::Direct(Box::new(matrix(size, &entries)?)));
         }
         let mut blocks = Blocks::build(self, frequencies, linear, abort)?;
         // A compatible RHS, including zero, does not prove the operator is

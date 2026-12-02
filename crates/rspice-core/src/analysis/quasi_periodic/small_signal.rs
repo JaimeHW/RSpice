@@ -355,10 +355,6 @@ impl Linearization {
 
     /// The frequency-domain MNA entries at every lattice tuple's translated
     /// frequency, charged against the retained-value budget.
-    #[expect(
-        clippy::type_complexity,
-        reason = "the translated frequencies and their entries are built together"
-    )]
     fn translated_entries(
         &self,
         circuit: &impl Circuit,
