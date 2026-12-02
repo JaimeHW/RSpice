@@ -24,8 +24,8 @@ pub use corners::RunSetCorner;
 pub use machine::RunSetMachine;
 pub use model::{RunSetSnapshot, RunSetState};
 pub use monte_carlo::{
-    MonteCarloEdit, MonteCarloSetup, SamplingMethod, StatisticalDistribution, StatisticalParameter,
-    Variation, VariesIn,
+    MonteCarloEdit, MonteCarloSample, MonteCarloSetup, SamplingMethod, StatisticalDistribution,
+    StatisticalParameter, Variation, VariesIn,
 };
 pub use optimization::{
     GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup, RunMode,

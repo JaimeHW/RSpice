@@ -18,8 +18,16 @@
 //! stop between trials with every point holding the same trials. A space
 //! that declares nothing is the one nominal point, so a run set with no
 //! corner and no axis draws its trials there.
+//!
+//! A point made by a corner that holds a trial of an earlier run is fixed in
+//! a Monte Carlo run: its draws are that trial's, never the run's, so the run
+//! solves it once, with the points it runs at their own conditions, and
+//! draws none of its own trials there.
 
-use super::{RunSetCompositionMode, RunSetCorner, RunSetDimension, RunSetState, RunSetValue};
+use super::{
+    MonteCarloSample, RunSetCompositionMode, RunSetCorner, RunSetDimension, RunSetState,
+    RunSetValue,
+};
 
 /// One executable point: the value each enabled dimension contributes.
 #[derive(Debug, Clone, PartialEq)]
@@ -137,7 +145,14 @@ fn trial_of_key(key: &str) -> Option<(&str, u64)> {
 /// What a trial's part of a point key starts with: `trial-7`.
 const TRIAL_KEY_PREFIX: &str = "trial-";
 
-impl RunSetPoint<'_> {
+impl<'a> RunSetPoint<'a> {
+    /// The trial of an earlier run the point draws, where a corner that
+    /// holds one made it.
+    #[must_use]
+    pub fn held_sample(&self) -> Option<&'a MonteCarloSample> {
+        self.corner.and_then(|corner| corner.sample.as_ref())
+    }
+
     /// The point's name: each coordinate's authored value, joined. A
     /// corner's point is named by the corner, followed by the coordinates
     /// that tell it from the corner's other points. A Monte Carlo trial is
@@ -213,6 +228,16 @@ impl RunSetPoint<'_> {
         ids.sort_unstable();
         ids.join(POINT_KEY_SEPARATOR)
     }
+}
+
+/// Whether the point `key` names is made by a switched-on corner that holds
+/// a trial.
+pub(super) fn holds_trial(state: &RunSetState, key: &str) -> bool {
+    key.split(POINT_KEY_SEPARATOR).any(|id| {
+        state
+            .enabled_corners()
+            .any(|corner| corner.sample.is_some() && corner.id == id)
+    })
 }
 
 /// Whether the declared space still contains the point `key` names.
@@ -412,23 +437,34 @@ fn compose_space(state: &RunSetState) -> Option<Vec<RunSetPoint<'_>>> {
 /// A Monte Carlo run's points over the declared space `space`: each point
 /// at its own conditions first, where the setup runs the nominal first, then
 /// every trial in trial order, each at every point in the space's order.
+///
+/// A point that holds a trial of an earlier run is fixed: it is solved once,
+/// with the points run at their own conditions whether or not the run runs
+/// the nominal first, and draws none of the run's trials.
 fn monte_carlo_points<'a>(
     state: &RunSetState,
     space: &[RunSetPoint<'a>],
 ) -> Option<Vec<RunSetPoint<'a>>> {
     let setup = &state.monte_carlo;
-    let per_point = (setup.trials as usize).checked_add(usize::from(setup.nominal_first))?;
+    let fixed: Vec<&RunSetPoint<'a>> = space
+        .iter()
+        .filter(|point| setup.nominal_first || point.held_sample().is_some())
+        .collect();
+    let drawn: Vec<&RunSetPoint<'a>> = space
+        .iter()
+        .filter(|point| point.held_sample().is_none())
+        .collect();
+    let count = drawn
+        .len()
+        .checked_mul(setup.trials as usize)?
+        .checked_add(fixed.len())?;
     let mut points = Vec::new();
-    points
-        .try_reserve_exact(space.len().checked_mul(per_point)?)
-        .ok()?;
-    if setup.nominal_first {
-        points.extend(space.iter().cloned());
-    }
+    points.try_reserve_exact(count).ok()?;
+    points.extend(fixed.into_iter().cloned());
     for trial in setup.trial_numbers() {
-        points.extend(space.iter().map(|point| RunSetPoint {
+        points.extend(drawn.iter().map(|point| RunSetPoint {
             trial: Some(trial),
-            ..point.clone()
+            ..(*point).clone()
         }));
     }
     Some(points)

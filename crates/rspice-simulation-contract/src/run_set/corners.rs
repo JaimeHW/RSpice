@@ -21,10 +21,19 @@
 //! The axis a value belongs to is named by its identity, so a model-file
 //! section axis, once the run set declares one, is one more axis a corner
 //! gives a value to.
+//!
+//! A corner may also hold one trial of an earlier Monte Carlo run. Every
+//! point it makes draws that trial's statistical values, then takes the
+//! corner's own values and the swept axes it leaves blank as any corner's
+//! point does, so the designer runs exactly the sample that failed at every
+//! condition while fixing the circuit.
 
 use serde::{Deserialize, Serialize};
 
-use super::{RunSetDimension, RunSetState, RunSetTargets, RunSetValue, WrittenValues, read_value};
+use super::{
+    MonteCarloSample, RunSetDimension, RunSetState, RunSetTargets, RunSetValue, WrittenValues,
+    read_value,
+};
 
 /// One named corner of a run set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39,6 +48,9 @@ pub struct RunSetCorner {
     pub enabled: bool,
     /// One value per axis the corner fixes, ordered by axis identity.
     values: Vec<CornerValue>,
+    /// The Monte Carlo trial every point the corner makes draws, where it
+    /// holds one.
+    pub sample: Option<MonteCarloSample>,
 }
 
 /// One value a corner gives one axis.
@@ -58,6 +70,8 @@ struct StoredCorner {
     name: String,
     enabled: bool,
     values: Vec<StoredCornerValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sample: Option<MonteCarloSample>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,6 +100,7 @@ impl From<StoredCorner> for RunSetCorner {
                     axis: stored.axis,
                 })
                 .collect(),
+            sample: stored.sample,
         };
         corner
             .values
@@ -108,6 +123,7 @@ impl From<RunSetCorner> for StoredCorner {
                     value: value.value.lexical,
                 })
                 .collect(),
+            sample: corner.sample,
         }
     }
 }
@@ -121,6 +137,7 @@ impl RunSetCorner {
             name: name.into(),
             enabled: true,
             values: Vec::new(),
+            sample: None,
         }
     }
 
@@ -240,6 +257,20 @@ pub(super) fn name_refusal(
         .filter(|corner| Some(corner.id.as_str()) != renaming)
         .any(|corner| corner.is_named(name))
         .then(|| format!("There is already a corner named {name}; give this one its own name."))
+}
+
+/// The name a corner holding `sample` is given in `state`: the sample's own
+/// name, or, where a corner already has it, that name with the first count
+/// from 2 no corner has: "Trial 8 of Run 3 (2)".
+pub(super) fn sample_corner_name(state: &RunSetState, sample: &MonteCarloSample) -> String {
+    let name = sample.name();
+    if name_refusal(state, &name, None).is_none() {
+        return name;
+    }
+    (2_u64..)
+        .map(|count| format!("{name} ({count})"))
+        .find(|candidate| name_refusal(state, candidate, None).is_none())
+        .unwrap_or(name)
 }
 
 impl RunSetState {

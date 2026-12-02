@@ -10,6 +10,10 @@
 //! at every corner and the corners compare sample for sample. The test's
 //! outputs are read at every trial, and Verify judges them against the
 //! specifications' limits.
+//!
+//! A corner may hold one trial of an earlier run ([`MonteCarloSample`]):
+//! every point it makes draws exactly that trial, whatever the plan's own
+//! setup draws.
 
 use serde::{Deserialize, Serialize};
 
@@ -354,6 +358,82 @@ impl MonteCarloSetup {
     #[must_use]
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// One trial of an earlier Monte Carlo run, as a corner holds it: the run it
+/// came from, and everything its draws depend on, so every point the corner
+/// makes draws exactly that trial however the plan's Monte Carlo setup has
+/// changed since.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MonteCarloSample {
+    /// The run that drew it, by its number in the run history.
+    pub run: u64,
+    /// The run's name when the trial was kept: "Run 3".
+    pub run_name: String,
+    /// The digest of the deck the run drew it over, where the run states
+    /// one: a deck that has changed since may not draw the trial again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deck: Option<String>,
+    /// The trial, numbered from 1.
+    pub trial: u64,
+    pub seed: u64,
+    pub variation: Variation,
+    pub method: SamplingMethod,
+    /// The run's first trial and its count: the design a Latin hypercube
+    /// or low-discrepancy sampling spread the trials over.
+    pub first_trial: u32,
+    pub trials: u32,
+    /// The statistical parameters the run varied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<StatisticalParameter>,
+}
+
+impl MonteCarloSample {
+    /// Trial `trial` of a run of `setup`: the run `run`, named `run_name`,
+    /// over the deck `deck`.
+    #[must_use]
+    pub fn of(
+        setup: &MonteCarloSetup,
+        trial: u64,
+        run: u64,
+        run_name: &str,
+        deck: Option<String>,
+    ) -> Self {
+        Self {
+            run,
+            run_name: run_name.trim().to_owned(),
+            deck,
+            trial,
+            seed: setup.seed,
+            variation: setup.variation,
+            method: setup.method,
+            first_trial: setup.first_trial,
+            trials: setup.trials,
+            parameters: setup.parameters.clone(),
+        }
+    }
+
+    /// The setup whose trial `self.trial` this is: drawing that trial of it
+    /// draws this sample.
+    #[must_use]
+    pub fn setup(&self) -> MonteCarloSetup {
+        MonteCarloSetup {
+            variation: self.variation,
+            method: self.method,
+            trials: self.trials,
+            seed: self.seed,
+            first_trial: self.first_trial,
+            parameters: self.parameters.clone(),
+            ..MonteCarloSetup::default()
+        }
+    }
+
+    /// The name a corner holding it is given: "Trial 8 of Run 3".
+    #[must_use]
+    pub fn name(&self) -> String {
+        format!("Trial {} of {}", self.trial, self.run_name)
     }
 }
 

@@ -373,8 +373,12 @@ pub(super) fn expand_global_run_set_tasks(
     // it makes, so the first trials to finish are the run's first trials and
     // the run can stop once its yield is known. Within a trial the analyses
     // keep the plan's order, so a prerequisite still runs before its
-    // dependents.
-    if pvt_points.iter().any(|point| point.monte_carlo.is_some()) {
+    // dependents. A corner holding an earlier run's trial draws no trial of
+    // this run, so a sweep keeps its own order.
+    if pvt_points
+        .iter()
+        .any(|point| matches!(point.monte_carlo, Some((Some(_), _))))
+    {
         let mut ordered: Vec<(usize, PreparedTask)> = task_points
             .into_iter()
             .map(|(_, point_index)| point_index)

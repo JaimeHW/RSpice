@@ -213,10 +213,13 @@ impl RunSetState {
     }
 
     /// Whether the run set runs its analyses at points of its own: an
-    /// enabled axis, or Monte Carlo's trials, which need none.
+    /// enabled axis, a switched-on corner, or Monte Carlo's trials, which
+    /// need neither.
     #[must_use]
     pub fn spans_points(&self) -> bool {
-        self.mode == super::RunMode::MonteCarlo || self.enabled_dimensions().next().is_some()
+        self.mode == super::RunMode::MonteCarlo
+            || self.enabled_dimensions().next().is_some()
+            || self.enabled_corners().next().is_some()
     }
 
     /// The enabled dimension of a kind, if the run set declares one.

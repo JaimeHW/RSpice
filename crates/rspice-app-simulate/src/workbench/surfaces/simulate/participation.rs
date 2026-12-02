@@ -525,13 +525,15 @@ pub fn reconcile_selections(
     model: &Model,
     before: &run_set::RunSetState,
 ) -> Result<Vec<PendingPrune>, String> {
-    let Some(points) = run_set::resolve(&model.sim_setup.run_set) else {
+    // A selection names points of the declared space, which a Monte Carlo
+    // run draws its trials at, never the trials themselves.
+    let Some(points) = run_set::resolve_space(&model.sim_setup.run_set) else {
         // A space that does not expand exactly names no points, so there is
         // nothing to judge a selection against. The Run Set page already
         // refuses such a declaration on its own terms.
         return Ok(Vec::new());
     };
-    let declared: HashSet<String> = points.iter().map(RunSetPoint::point_key).collect();
+    let declared: HashSet<String> = points.iter().map(RunSetPoint::space_key).collect();
 
     let mut prunes = Vec::new();
     for instance in model.sim_setup.enabled_analysis_instances() {

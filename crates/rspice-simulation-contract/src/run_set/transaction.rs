@@ -39,6 +39,11 @@ pub enum RunSetAction {
     IncludePoint { key: String },
     /// Add a switched-on corner named `name` that fixes no axis yet.
     AddCorner { name: String },
+    /// Add a switched-on corner that holds `sample` and fixes no axis yet,
+    /// named by the sample.
+    AddTrialCorner {
+        sample: Box<super::MonteCarloSample>,
+    },
     /// Rename a corner.
     RenameCorner { id: String, name: String },
     /// Switch a corner on or off.
@@ -76,6 +81,7 @@ impl RunSetAction {
             Self::ExcludePoint { .. } => "exclude-point",
             Self::IncludePoint { .. } => "include-point",
             Self::AddCorner { .. } => "add-corner",
+            Self::AddTrialCorner { .. } => "add-trial-corner",
             Self::RenameCorner { .. } => "rename-corner",
             Self::SetCornerEnabled { .. } => "set-corner-enabled",
             Self::SetCornerValue { .. } => "set-corner-value",
@@ -167,6 +173,13 @@ impl RunSetAction {
                 format!("Point {} switched on", super::point_key_label(after, key))
             }
             Self::AddCorner { name } => format!("Added corner {}", name.trim()),
+            Self::AddTrialCorner { sample } => format!(
+                "Added corner {}",
+                after
+                    .corners
+                    .last()
+                    .map_or_else(|| sample.name(), |corner| corner.name.clone())
+            ),
             Self::RenameCorner { id, name } => {
                 format!("Renamed corner {} to {}", corner(before, id), name.trim())
             }
@@ -215,7 +228,7 @@ impl RunSetAction {
             },
             Self::ExcludePoint { .. } => "Switched a point off".to_owned(),
             Self::IncludePoint { .. } => "Switched a point on".to_owned(),
-            Self::AddCorner { .. } => "Added a corner".to_owned(),
+            Self::AddCorner { .. } | Self::AddTrialCorner { .. } => "Added a corner".to_owned(),
             Self::RenameCorner { .. } => "Renamed a corner".to_owned(),
             Self::SetCornerEnabled { enabled, .. } => {
                 format!("Switched a corner {}", switched(*enabled))
@@ -243,6 +256,7 @@ impl RunSetAction {
             | Self::SetCornerValue { id, .. }
             | Self::RemoveCorner { id } => id.clone(),
             Self::AddCorner { name } => name.trim().to_owned(),
+            Self::AddTrialCorner { sample } => sample.name(),
             Self::ExcludePoint { key } | Self::IncludePoint { key } => key.clone(),
             Self::SetComposition(composition) => composition.mode.as_str().to_owned(),
             Self::SetMode(mode) => mode.label().to_owned(),
@@ -433,6 +447,14 @@ pub fn dispatch_for_plan(
                 next.sequence += 1;
                 next.corners.push(RunSetCorner::new(id, name.trim()));
             }
+        }
+        RunSetAction::AddTrialCorner { sample } => {
+            let id = format!("corner-{:03}", next.sequence);
+            next.sequence += 1;
+            let name = super::corners::sample_corner_name(&next, sample);
+            let mut corner = RunSetCorner::new(id, name);
+            corner.sample = Some(sample.as_ref().clone());
+            next.corners.push(corner);
         }
         RunSetAction::RenameCorner { id, name } => {
             match super::corners::name_refusal(&next, name, Some(id)) {

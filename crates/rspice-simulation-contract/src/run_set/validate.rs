@@ -530,6 +530,8 @@ fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<
 struct ExclusionStanding {
     /// Exclusions that name a point the space contains, and so shorten it.
     applied: usize,
+    /// How many of those name a point a corner holding a trial makes.
+    applied_held: usize,
     /// Exclusions that name no point of the current space.
     unknown: Vec<String>,
 }
@@ -595,6 +597,18 @@ fn space_point_count(state: &RunSetState) -> usize {
         .unwrap_or(usize::MAX)
 }
 
+/// How many points of the declared space the switched-on corners that hold
+/// a trial make, before any exclusion.
+fn held_point_count(state: &RunSetState) -> usize {
+    let mode = state.composition.mode;
+    state
+        .enabled_corners()
+        .filter(|corner| corner.sample.is_some())
+        .map(|corner| combined_count(&corner_lengths(state, corner), mode))
+        .try_fold(0usize, |total, count| total.checked_add(count))
+        .unwrap_or(usize::MAX)
+}
+
 /// Why `machine` cannot hold the points `state` declares, reckoned from its
 /// axes before any point is expanded, or `None` when it can: a surface that
 /// expands the space asks first.
@@ -607,15 +621,32 @@ pub fn space_refusal(state: &RunSetState, machine: &super::RunSetMachine) -> Opt
     )
 }
 
-/// How many times the run solves each point of the declared space: once in
-/// a sweep; in a Monte Carlo run, once per trial and once more at the
-/// point's own conditions where it runs the nominal first.
-fn solves_per_point(state: &RunSetState) -> usize {
+/// How many points the run solves over `space` points of the declared
+/// space, `held` of them made by corners that hold a trial: each point once
+/// in a sweep. A Monte Carlo run solves each point once per trial, and once
+/// more at its own conditions where it runs the nominal first; a point that
+/// holds a trial is fixed, and solved once.
+fn solve_count(state: &RunSetState, space: usize, held: usize) -> usize {
     if state.mode != super::RunMode::MonteCarlo {
-        return 1;
+        return space;
     }
     let setup = &state.monte_carlo;
-    (setup.trials as usize).saturating_add(usize::from(setup.nominal_first))
+    let fixed = if setup.nominal_first { space } else { held };
+    space
+        .saturating_sub(held)
+        .checked_mul(setup.trials as usize)
+        .and_then(|drawn| drawn.checked_add(fixed))
+        .unwrap_or(usize::MAX)
+}
+
+/// [`solve_count`] as a number however large it is.
+fn reckoned_solve_count(state: &RunSetState, space: f64, held: f64) -> f64 {
+    if state.mode != super::RunMode::MonteCarlo {
+        return space;
+    }
+    let setup = &state.monte_carlo;
+    let fixed = if setup.nominal_first { space } else { held };
+    (space - held).max(0.0) * f64::from(setup.trials) + fixed
 }
 
 /// [`deterministic_point_count`] as a number however large it is, for what a
@@ -623,22 +654,34 @@ fn solves_per_point(state: &RunSetState) -> usize {
 /// count.
 fn reckoned_point_count(state: &RunSetState) -> f64 {
     let mode = state.composition.mode;
+    let held = state
+        .enabled_corners()
+        .filter(|corner| corner.sample.is_some())
+        .map(|corner| reckoned_count(&corner_lengths(state, corner), mode))
+        .sum::<f64>();
     let composed = reckoned_count(&axis_lengths(state), mode)
         + state
             .enabled_corners()
             .map(|corner| reckoned_count(&corner_lengths(state, corner), mode))
             .sum::<f64>();
-    (composed - classify_exclusions(state).applied as f64).max(0.0) * solves_per_point(state) as f64
+    let excluded = classify_exclusions(state);
+    reckoned_solve_count(
+        state,
+        (composed - excluded.applied as f64).max(0.0),
+        (held - excluded.applied_held as f64).max(0.0),
+    )
 }
 
 /// The points the run resolves to: the points of the space less those
 /// switched off, each as many times as the run solves it.
 #[must_use]
 fn deterministic_point_count(state: &RunSetState) -> usize {
-    space_point_count(state)
-        .saturating_sub(classify_exclusions(state).applied)
-        .checked_mul(solves_per_point(state))
-        .unwrap_or(usize::MAX)
+    let excluded = classify_exclusions(state);
+    solve_count(
+        state,
+        space_point_count(state).saturating_sub(excluded.applied),
+        held_point_count(state).saturating_sub(excluded.applied_held),
+    )
 }
 
 /// The point count the forecast reports — the number an unnarrowed analysis is
@@ -660,6 +703,7 @@ fn classify_exclusions(state: &RunSetState) -> ExclusionStanding {
     for key in &state.composition.excluded_points {
         if super::points::contains_point_key(state, key) {
             standing.applied += 1;
+            standing.applied_held += usize::from(super::points::holds_trial(state, key));
         } else {
             standing.unknown.push(key.clone());
         }

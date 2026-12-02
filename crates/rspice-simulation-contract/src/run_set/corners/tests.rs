@@ -826,3 +826,217 @@ fn monte_carlo_an_analysis_scoped_to_a_point_runs_every_trial_drawn_there() {
         ]
     );
 }
+
+/// Trial 8 of Run 3, a campaign varying one parameter.
+fn trial_eight() -> MonteCarloSample {
+    let setup = MonteCarloSetup {
+        variation: Variation::Mismatch,
+        method: SamplingMethod::LatinHypercube,
+        trials: 40,
+        seed: 777,
+        first_trial: 5,
+        parameters: vec![StatisticalParameter {
+            id: "statistic-001".into(),
+            parameter: "rb".into(),
+            model: None,
+            file: String::new(),
+            distribution: StatisticalDistribution::Gaussian,
+            sigma: 10.0,
+            percent: true,
+            varies_in: VariesIn::ProcessAndMismatch,
+        }],
+        ..MonteCarloSetup::default()
+    };
+    MonteCarloSample::of(&setup, 8, 3, "Run 3", Some("deck-digest".to_owned()))
+}
+
+/// Add a corner holding `sample`, which must be adopted, and return its id.
+fn add_trial_corner(state: &mut RunSetState, sample: &MonteCarloSample) -> String {
+    let transaction = dispatch(
+        state,
+        RunSetAction::AddTrialCorner {
+            sample: Box::new(sample.clone()),
+        },
+    );
+    assert!(transaction.was_adopted(), "{:?}", transaction.refusal);
+    state
+        .corners
+        .last()
+        .expect("the corner was added")
+        .id
+        .clone()
+}
+
+#[test]
+fn a_corner_holding_a_trial_keeps_the_whole_trial_through_the_project_file() {
+    let mut state = two_temperatures();
+    let sample = trial_eight();
+    let corner = add_trial_corner(&mut state, &sample);
+
+    let text = serde_json::to_string(&state).expect("serializes");
+    let read: RunSetState = serde_json::from_str(&text).expect("reads back");
+    assert_eq!(read.corners, state.corners);
+    let held = read.corner(&corner).expect("the corner is stored");
+    assert_eq!(held.sample.as_ref(), Some(&sample));
+    assert!(held.enabled);
+    assert_eq!(held.values().count(), 0, "it fixes no axis yet");
+
+    // Drawing the trial again needs only what the corner holds.
+    let setup = sample.setup();
+    assert_eq!(
+        (setup.seed, setup.variation, setup.method),
+        (777, Variation::Mismatch, SamplingMethod::LatinHypercube)
+    );
+    assert_eq!((setup.first_trial, setup.trials), (5, 40));
+    assert_eq!(setup.parameters, sample.parameters);
+
+    // A corner holding nothing stores nothing for it.
+    let plain = add_corner(&mut state, "SS");
+    let text = serde_json::to_value(&state).expect("serializes");
+    let stored = text["corners"]
+        .as_array()
+        .expect("the corners are stored")
+        .iter()
+        .find(|stored| stored["id"] == plain.as_str())
+        .expect("the plain corner is stored");
+    assert!(stored.get("sample").is_none(), "{stored}");
+}
+
+#[test]
+fn a_corner_holding_a_trial_is_named_by_it_and_never_twice() {
+    let mut state = two_temperatures();
+    let sample = trial_eight();
+    let before = state.clone();
+    let action = RunSetAction::AddTrialCorner {
+        sample: Box::new(sample.clone()),
+    };
+    assert!(dispatch(&mut state, action.clone()).was_adopted());
+    assert_eq!(
+        action.describe(&before, &state),
+        "Added corner Trial 8 of Run 3"
+    );
+    add_trial_corner(&mut state, &sample);
+    add_corner(&mut state, "Trial 8 of Run 3 (3)");
+    add_trial_corner(&mut state, &sample);
+    let names: Vec<&str> = state
+        .corners
+        .iter()
+        .map(|corner| corner.name.as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Trial 8 of Run 3",
+            "Trial 8 of Run 3 (2)",
+            "Trial 8 of Run 3 (3)",
+            "Trial 8 of Run 3 (4)",
+        ]
+    );
+    let before = state.clone();
+    let action = RunSetAction::AddTrialCorner {
+        sample: Box::new(sample),
+    };
+    assert!(dispatch(&mut state, action.clone()).was_adopted());
+    assert_eq!(
+        action.describe(&before, &state),
+        "Added corner Trial 8 of Run 3 (5)"
+    );
+}
+
+/// A corner holding a trial is fixed in a Monte Carlo run: its points are
+/// solved once, with the points run at their own conditions, and draw none
+/// of the run's trials; the forecast counts them once.
+#[test]
+fn monte_carlo_holds_a_trial_corner_fixed_and_draws_its_trials_elsewhere() {
+    let mut state = monte_carlo_at_corners();
+    let held = add_trial_corner(&mut state, &trial_eight());
+    let space = [
+        "SS · -40 °C",
+        "SS · 125 °C",
+        "FF · -40 °C",
+        "FF · 125 °C",
+        "Trial 8 of Run 3 · -40 °C",
+        "Trial 8 of Run 3 · 125 °C",
+        "TT · -40 °C",
+        "TT · 125 °C",
+    ];
+
+    let points = resolve(&state).expect("the run resolves");
+    let named: Vec<(String, Option<u64>)> = points
+        .iter()
+        .map(|point| (point.label(), point.trial))
+        .collect();
+    let mut expected: Vec<(String, Option<u64>)> = space
+        .iter()
+        .map(|point| ((*point).to_owned(), None))
+        .collect();
+    for trial in 1..=3 {
+        expected.extend(
+            space
+                .iter()
+                .filter(|point| !point.starts_with("Trial 8"))
+                .map(|point| (format!("{point} · Trial {trial}"), Some(trial))),
+        );
+    }
+    assert_eq!(named, expected);
+    assert!(
+        points
+            .iter()
+            .filter(|point| point.held_sample().is_some())
+            .all(|point| point.trial.is_none()
+                && point.corner.map(|corner| &corner.id) == Some(&held))
+    );
+    let validation = validate(&state, 2);
+    assert!(validation.errors.is_empty(), "{:?}", validation.errors);
+    assert_eq!(validation.forecast.point_count, 8 + 3 * 6);
+    assert_eq!(state.point_count(), 26);
+
+    // Without the nominal first, the held points still run, once each.
+    state.monte_carlo.nominal_first = false;
+    let points = resolve(&state).expect("the run resolves");
+    assert_eq!(points.len(), 2 + 3 * 6);
+    assert_eq!(
+        points[..2]
+            .iter()
+            .map(RunSetPoint::label)
+            .collect::<Vec<_>>(),
+        ["Trial 8 of Run 3 · -40 °C", "Trial 8 of Run 3 · 125 °C"]
+    );
+    assert_eq!(state.point_count(), 20);
+
+    // A held point switched off is one solve fewer; a drawn one, a trial's
+    // worth.
+    let (held_key, drawn_key) = {
+        let space = resolve_space(&state).expect("the space resolves");
+        (space[4].space_key(), space[0].space_key())
+    };
+    for (key, count) in [(held_key, 19), (drawn_key, 16)] {
+        let excluded = dispatch(&mut state, RunSetAction::ExcludePoint { key });
+        assert!(excluded.was_adopted(), "{:?}", excluded.refusal);
+        assert_eq!(resolve(&state).expect("the run resolves").len(), count);
+        assert_eq!(state.point_count(), count);
+    }
+}
+
+/// In a sweep a corner holding a trial is one more corner: its points take
+/// its blank axes' values, and none of them is a trial of the run.
+#[test]
+fn a_sweep_runs_a_trial_corner_at_every_value_it_leaves_blank() {
+    let mut state = two_temperatures();
+    add_trial_corner(&mut state, &trial_eight());
+    let points = resolve(&state).expect("the run resolves");
+    let named: Vec<(String, bool, Option<u64>)> = points
+        .iter()
+        .map(|point| (point.label(), point.held_sample().is_some(), point.trial))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("Trial 8 of Run 3 · -40 °C".to_owned(), true, None),
+            ("Trial 8 of Run 3 · 125 °C".to_owned(), true, None),
+            ("TT · -40 °C".to_owned(), false, None),
+            ("TT · 125 °C".to_owned(), false, None),
+        ]
+    );
+    assert_eq!(state.point_count(), 4);
+}

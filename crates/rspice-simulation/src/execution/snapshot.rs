@@ -2422,6 +2422,31 @@ fn deck_number(typed: &str, value: f64) -> String {
     }
 }
 
+/// The lines that make a deck the trial a corner holds, drawn as the run
+/// that kept it drew it, whatever the plan's own Monte Carlo setup is now.
+/// The run that solves the corner records no trial of its own there: the
+/// corner's name says which trial it holds.
+fn held_trial_lines(
+    sample: &rspice_simulation_contract::run_set::MonteCarloSample,
+    corner: &str,
+) -> Result<
+    (
+        Option<rspice_results::provenance::AnalysisResultTrial>,
+        String,
+    ),
+    PreparationError,
+> {
+    crate::monte_carlo::trial_lines(&sample.setup(), sample.trial)
+        .map(|lines| (None, lines))
+        .map_err(|error| {
+            PreparationError::new(
+                PreparationStage::AnalysisPlan,
+                format!("The corner {corner} will not run: {error}"),
+            )
+            .about(crate::preparation::PreparationSubject::RunSet { dimension_id: None })
+        })
+}
+
 fn derive_pvt_points(
     tasks: &[PreparedTask],
     reference_process: ProcessCorner,
@@ -2477,30 +2502,36 @@ fn derive_pvt_points(
             let run_set_point_key = point.point_key();
             let corner = (point.corner.is_some() || point.trial.is_some()).then(|| point.label());
             // A Monte Carlo run's nominal point reads the deck's random
-            // functions at their nominal value; each trial draws them.
+            // functions at their nominal value; each trial draws them. A
+            // corner holding a trial draws that trial in a run of any mode.
             let monte_carlo_mode =
                 run_set.state.mode == rspice_simulation_contract::run_set::RunMode::MonteCarlo;
-            let monte_carlo = monte_carlo_mode
-                .then(|| {
-                    let setup = &run_set.state.monte_carlo;
-                    match point.trial {
-                        Some(trial) => crate::monte_carlo::trial_lines(setup, trial).map(|lines| {
-                            let drawn = rspice_results::provenance::AnalysisResultTrial {
-                                number: trial,
-                                seed: setup.seed,
-                            };
-                            (Some(drawn), lines)
-                        }),
-                        None => Ok((None, crate::monte_carlo::NOMINAL_LINES.to_owned())),
-                    }
-                })
-                .transpose()
-                .map_err(|error| {
-                    PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!("Monte Carlo will not run: {error}"),
-                    )
-                })?;
+            let monte_carlo = match (point.held_sample(), point.corner) {
+                (Some(sample), Some(corner)) => Some(held_trial_lines(sample, &corner.name)?),
+                _ => monte_carlo_mode
+                    .then(|| {
+                        let setup = &run_set.state.monte_carlo;
+                        match point.trial {
+                            Some(trial) => {
+                                crate::monte_carlo::trial_lines(setup, trial).map(|lines| {
+                                    let drawn = rspice_results::provenance::AnalysisResultTrial {
+                                        number: trial,
+                                        seed: setup.seed,
+                                    };
+                                    (Some(drawn), lines)
+                                })
+                            }
+                            None => Ok((None, crate::monte_carlo::NOMINAL_LINES.to_owned())),
+                        }
+                    })
+                    .transpose()
+                    .map_err(|error| {
+                        PreparationError::new(
+                            PreparationStage::AnalysisPlan,
+                            format!("Monte Carlo will not run: {error}"),
+                        )
+                    })?,
+            };
             let mut process = reference_process;
             let mut voltage = None;
             let mut supply_source_names = Vec::new();
