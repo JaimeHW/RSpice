@@ -3,6 +3,7 @@
 
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::drafts::AcSetup;
+use rspice_simulation_contract::field_refusal::{FieldRefusal, sweep_point_label};
 
 use super::SimSetupState;
 use crate::quantity::spice_value::parse_spice_value_checked as parse;
@@ -11,10 +12,28 @@ impl SimSetupState {
     /// The first problem in one instance draft, if any — the same parse the
     /// controller performs when it builds the run plan.
     pub fn analysis_draft_validation_error(&self, draft: &AnalysisDraft) -> Option<String> {
+        self.analysis_draft_refusals(draft)
+            .into_iter()
+            .next()
+            .map(|refusal| refusal.reason)
+    }
+
+    /// Every problem in one instance draft, each keyed to the field of its
+    /// form that holds it where one field does. A kind whose fields are not
+    /// read one by one yet states its first problem, about the settings
+    /// together.
+    pub fn analysis_draft_refusals(&self, draft: &AnalysisDraft) -> Vec<FieldRefusal> {
         if let Some(error) = draft.manifest_configuration_error() {
-            return Some(error);
+            return vec![FieldRefusal::whole(error)];
         }
-        draft_validation_error(draft, self.reference_pvt.temperature_celsius)
+        match draft {
+            AnalysisDraft::Ac(ac) => ac_refusals(ac),
+            AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => pac.field_refusals(),
+            _ => draft_validation_error(draft, self.reference_pvt.temperature_celsius)
+                .map(FieldRefusal::whole)
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// One-line mono summary of one instance draft, for list rows.
@@ -251,6 +270,35 @@ fn draft_validation_error(draft: &AnalysisDraft, reference_celsius: f64) -> Opti
     }
 }
 
+/// An AC sweep's refusals, each keyed to its field: Start and Stop that do
+/// not read, a Stop below Start, and a point count that is not a whole
+/// number above zero.
+fn ac_refusals(ac: &AcSetup) -> Vec<FieldRefusal> {
+    let mut refused = Vec::new();
+    let start = parse(&ac.fstart)
+        .map_err(|e| refused.push(FieldRefusal::at("Start", format!("start frequency: {e}"))))
+        .ok();
+    let stop = parse(&ac.fstop)
+        .map_err(|e| refused.push(FieldRefusal::at("Stop", format!("stop frequency: {e}"))))
+        .ok();
+    if let (Some(start), Some(stop)) = (start, stop)
+        && stop < start
+    {
+        refused.push(FieldRefusal::at("Stop", "Stop must not be below Start"));
+    }
+    let points = sweep_point_label(ac.sweep);
+    if !matches!(ac.points.trim().parse::<usize>(), Ok(count) if count > 0) {
+        refused.push(FieldRefusal::at(
+            points,
+            format!(
+                "{points} must be a whole number above 0, not '{}'",
+                ac.points.trim()
+            ),
+        ));
+    }
+    refused
+}
+
 fn sweep_error(ac: &AcSetup) -> Option<String> {
     if let Err(e) = parse(&ac.fstart) {
         return Some(format!("start frequency: {e}"));
@@ -265,5 +313,53 @@ fn points_error(points: &str) -> Option<String> {
     match points.trim().parse::<usize>() {
         Ok(count) if count > 0 => None,
         _ => Some(format!("points: '{points}' is not a positive integer")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rspice_simulation_contract::pac_draft::{PacConfig, PacDialogState};
+
+    use super::*;
+
+    /// Two wrong fields of one AC are each refused, at the field the form
+    /// shows them in, and the run is refused on the first.
+    #[test]
+    fn every_wrong_field_of_an_ac_is_refused_at_its_field() {
+        let setup = SimSetupState::new();
+        let draft = AnalysisDraft::Ac(AcSetup {
+            fstart: "10k".to_owned(),
+            fstop: "1k".to_owned(),
+            points: "0".to_owned(),
+            ..AcSetup::default()
+        });
+        let refused = setup.analysis_draft_refusals(&draft);
+        assert_eq!(
+            refused,
+            vec![
+                FieldRefusal::at("Stop", "Stop must not be below Start"),
+                FieldRefusal::at(
+                    "Points per decade",
+                    "Points per decade must be a whole number above 0, not '0'"
+                ),
+            ]
+        );
+        assert_eq!(
+            setup.analysis_draft_validation_error(&draft).as_deref(),
+            Some("Stop must not be below Start")
+        );
+    }
+
+    /// A relative sweep's harmonic is refused at From harmonic.
+    #[test]
+    fn a_fractional_from_harmonic_is_refused_at_its_field() {
+        let mut pac = PacDialogState::from_config(&PacConfig::default());
+        pac.sweep_relative = true;
+        pac.relative_harmonic = "1.5".to_owned();
+        let refused = SimSetupState::new().analysis_draft_refusals(&AnalysisDraft::Hbac(pac));
+        assert_eq!(
+            refused.iter().map(|r| r.field).collect::<Vec<_>>(),
+            vec![Some("From harmonic")]
+        );
     }
 }

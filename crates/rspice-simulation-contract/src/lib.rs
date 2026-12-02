@@ -26,6 +26,7 @@ pub mod envelope_draft;
 pub mod envelope_initialization;
 pub mod envelope_multirate;
 pub mod envelope_policy;
+pub mod field_refusal;
 pub mod fourier_draft;
 pub mod fourier_output;
 pub mod hb_draft;
