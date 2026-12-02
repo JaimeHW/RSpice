@@ -1356,7 +1356,8 @@ fn a_bar_holds_its_counted_trials_and_a_marked_trial_reads_each_row() {
 }
 
 /// A picked bar's trials are all the Trials view lists, and the toolbar
-/// says how many and where: `2 trials with gain from 41 to 41.5 dB`.
+/// says how many and where, both ends to the same decimals: `2 trials with
+/// gain from 41.00 to 41.50 dB`.
 #[test]
 fn a_picked_bar_filters_the_trials_and_the_toolbar_says_so() {
     let mut harness = seeded(vec![(None, ten_trials())], ten_trial_limits());
@@ -1382,7 +1383,7 @@ fn a_picked_bar_filters_the_trials_and_the_toolbar_says_so() {
     );
     assert_eq!(shown.trials, [0, 4]);
     let summary = pick_summary(sheet, &pick, shown.trials.len());
-    assert_eq!(words(&summary), "2 trials with gain from 41 to 41.5 dB");
+    assert_eq!(words(&summary), "2 trials with gain from 41.00 to 41.50 dB");
     assert_eq!(summary.action, Some("Show all trials"));
     assert!(trials_view::pick_applies(
         sheet,
@@ -1398,15 +1399,41 @@ fn a_picked_bar_filters_the_trials_and_the_toolbar_says_so() {
     ));
 }
 
-/// The inspector states the normality test among the statistics, and how
-/// the yield settled as the trials added up.
+/// The inspector states the normality test among the statistics, Normal
+/// or Not normal with its r, and how the yield settled as the trials added
+/// up.
 #[test]
 fn the_inspector_states_normality_and_the_trend() {
     let ctx = context();
     let mut harness = monte_carlo_app();
     let output = inspected(&ctx, &mut harness);
     assert!(says(&output, "Normality"));
+    assert!(
+        painted(&output).iter().any(|(words, _)| {
+            (words.starts_with("Normal (r = ") || words.starts_with("Not normal (r = "))
+                && words.ends_with(')')
+        }),
+        "a verdict with its r"
+    );
     assert!(says(&output, "Against trial count"));
+}
+
+/// A bar's ends in its sentence share one prefix and one precision, its
+/// unit once, and a unit set against its figure stays against it.
+#[test]
+fn a_bar_states_both_ends_at_one_precision() {
+    assert_eq!(
+        bar_ends(42.45, 42.7, "dB"),
+        ("42.45".to_owned(), "42.70 dB".to_owned())
+    );
+    assert_eq!(
+        bar_ends(1.5e5, 1.625e5, "Hz"),
+        ("150.0".to_owned(), "162.5 kHz".to_owned())
+    );
+    assert_eq!(
+        bar_ends(-0.5, 0.25, "V"),
+        ("\u{2212}500.0".to_owned(), "250.0 mV".to_owned())
+    );
 }
 
 /// Past a few hundred trials the trend is worked out at 256 counts spread

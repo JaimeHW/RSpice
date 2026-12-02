@@ -558,24 +558,20 @@ fn specification(
             ppcc_normality(&read).map(|test| (test, read.len()))
         });
         if let Some((test, count)) = tested {
-            let (label, of) = if log {
-                ("Log normality", "the logarithms of ")
-            } else {
-                ("Normality", "")
-            };
-            let verdict = if test.normal() {
-                "Consistent"
-            } else {
-                "Rejected"
+            let shape = if log { "log-normal" } else { "normal" };
+            let verdict = match (test.normal(), log) {
+                (true, false) => "Normal".to_owned(),
+                (true, true) => "Log-normal".to_owned(),
+                (false, _) => format!("Not {shape}"),
             };
             let _ = property_row(
                 ui,
-                label,
+                "Normality",
                 &format!("{verdict} (r = {:.3})", test.correlation),
             )
             .on_hover_text(format!(
-                "Filliben's probability-plot correlation test at 5 %: {of}{count} values \
-                 from a normal population give r of at least {:.3} in 95 % of samples.",
+                "Probability-plot correlation test at 5 %: r above {:.3} for {count} trials \
+                 reads as {shape}.",
                 test.critical
             ));
         }

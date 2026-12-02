@@ -674,14 +674,7 @@ fn pick_summary(sheet: &Sheet, pick: &MonteCarloPick, listed: usize) -> Summary 
         .iter()
         .find(|row| row.measurement == pick.measurement);
     let (name, unit) = row.map_or(("", ""), |row| (row.name.as_str(), row.unit.as_str()));
-    let bound = |value: f64| rspice_results::verification::format_bound(value, unit);
-    let high = bound(pick.high);
-    let low = bound(pick.low);
-    // The unit once, after the upper bound, where both share it.
-    let low = high
-        .rsplit_once(' ')
-        .and_then(|(_, suffix)| low.strip_suffix(&format!(" {suffix}")).map(str::to_owned))
-        .unwrap_or(low);
+    let (low, high) = bar_ends(pick.low, pick.high, unit);
     let noun = if listed == 1 { " trial" } else { " trials" };
     Summary::in_runs(
         vec![
@@ -694,6 +687,40 @@ fn pick_summary(sheet: &Sheet, pick: &MonteCarloPick, listed: usize) -> Summary 
         None,
     )
     .with_action("Show all trials")
+}
+
+/// A bar's two ends as its sentence states them: one prefix and as many
+/// decimals for both as the wider end needs to read to 4 significant
+/// digits, the unit once after the upper, `42.45` and `42.70 dB`.
+fn bar_ends(low: f64, high: f64, unit: &str) -> (String, String) {
+    let wider = if high.abs() >= low.abs() { high } else { low };
+    let (prefixed, scale) = plots::prefixed_unit(wider, unit);
+    let (low, high) = (low / scale, high / scale);
+    let largest = low.abs().max(high.abs());
+    let places = if largest > 0.0 && largest.is_finite() {
+        (3 - largest.log10().floor() as i32).clamp(0, 9) as usize
+    } else {
+        3
+    };
+    let spell = |value: f64| {
+        let text = format!("{value:.places$}");
+        match text.strip_prefix('-') {
+            Some(magnitude) => format!("\u{2212}{magnitude}"),
+            None => text,
+        }
+    };
+    // A unit set against its figure, `78.73°`, stays against it.
+    let gap = if rspice_results::verification::format_value(wider, unit).contains(' ') {
+        " "
+    } else {
+        ""
+    };
+    let high = if prefixed.is_empty() {
+        spell(high)
+    } else {
+        format!("{}{gap}{prefixed}", spell(high))
+    };
+    (spell(low), high)
 }
 
 /// Which file the reader asked for.

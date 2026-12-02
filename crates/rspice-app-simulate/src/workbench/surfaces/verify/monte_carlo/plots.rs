@@ -90,9 +90,9 @@ fn limits_words(model: &Distribution, unit: &str) -> String {
 /// Draw `model` as a histogram across the rest of `ui`: each bar's failing
 /// trials at its foot in the failing wash, the normal fit over the bars, the
 /// mean's rule, mean ± 3 standard deviations dotted, the limits, and the
-/// chosen trial's value `mark` as a thin tick in the selection's amber, the
-/// bar `picked` outlined in it. Returns the bar the reader pressed, when it
-/// holds a trial.
+/// chosen trial's value `mark` as a thin tick in the selection's amber; the
+/// bar `picked` stands in the selection's wash, as a table's selected row
+/// does. Returns the bar the reader pressed, when it holds a trial.
 pub(super) fn paint_histogram(
     ui: &mut Ui,
     row: &Row,
@@ -135,6 +135,13 @@ pub(super) fn paint_histogram(
                 pos2(right, mapper.y(from as f64)),
             )
         };
+        if let Some(bin) = picked.filter(|bin| bins.counts.get(*bin).is_some_and(|n| *n > 0)) {
+            let column = Rect::from_x_y_ranges(
+                x(bins.edges[bin]).round()..=x(bins.edges[bin + 1]).round(),
+                mapper.rect.y_range(),
+            );
+            painter.rect_filled(column, 0.0, c.accent_dim);
+        }
         for ((edge, &count), &failing) in bins.edges.windows(2).zip(&bins.counts).zip(&bins.failing)
         {
             if count > failing {
@@ -155,14 +162,6 @@ pub(super) fn paint_histogram(
                     egui::StrokeKind::Inside,
                 );
             }
-        }
-        if let Some(bin) = picked.filter(|bin| bins.counts.get(*bin).is_some_and(|n| *n > 0)) {
-            painter.rect_stroke(
-                bar(0, bins.counts[bin], &bins.edges[bin..bin + 2]),
-                0.0,
-                Stroke::new(MARK_W, c.accent),
-                egui::StrokeKind::Inside,
-            );
         }
         if bins.std_dev > 0.0 {
             let steps = (mapper.rect.width() / 2.0).max(16.0) as usize;
@@ -330,7 +329,7 @@ fn significant(value: f64) -> String {
 
 /// The prefixed unit `value` is spelled in, and how many base units one of
 /// it holds: (`kHz`, 1000) for 178.9 kHz.
-fn prefixed_unit(value: f64, unit: &str) -> (String, f64) {
+pub(super) fn prefixed_unit(value: f64, unit: &str) -> (String, f64) {
     let spelled = format_value(value, unit);
     match spelled.rsplit_once(' ') {
         Some((number, prefixed)) if !unit.is_empty() => number
@@ -607,7 +606,8 @@ pub(super) fn paint_scatter(
         &x_row.unit,
         x_log,
         false,
-    );
+    )
+    .with_label(&x_row.name);
     let y_axis = scatter_axis(
         pairs
             .iter()
