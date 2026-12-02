@@ -424,6 +424,22 @@ pub(crate) fn with_active_wire_topology_in<R>(
     schematic.with_active_wire_topology(off_active_sheet(workspace), operation)
 }
 
+/// Before the open operation closes: turn each net label on the active
+/// sheet that the operation carried onto a pin or wire end, or whose pin or
+/// wire end it turned, to read away from what it stands on now, so the turn
+/// is undone with the edit that caused it. A label whose ground reads as it
+/// did keeps its side. Says whether any name moved.
+pub(crate) fn follow_net_labels_on_active_sheet(
+    model: &mut Model,
+    symbols: &SchematicSymbolContext,
+) -> bool {
+    model
+        .schematic
+        .follow_net_labels_to_attachment(off_active_sheet(&model.workspace), |part| {
+            symbols.resolved_symbol(part)
+        })
+}
+
 /// Finish the route being drawn on the active sheet. Conductors on the cell
 /// view's other sheets share its coordinates; they are kept out of reach so
 /// the route can neither split nor dot them.

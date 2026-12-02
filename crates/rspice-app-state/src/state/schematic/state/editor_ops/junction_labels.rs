@@ -81,6 +81,23 @@ impl SchematicState {
         }
         turned
     }
+
+    /// Inside an open operation: turn each net label the operation carried
+    /// onto a pin or wire end, or whose pin or wire end it turned, to read
+    /// away from what it stands on now. A label whose ground reads as it did
+    /// keeps its side. `hidden` names the cell view's other sheets'
+    /// objects. Says whether any name moved.
+    pub fn follow_net_labels_to_attachment<'s>(
+        &mut self,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
+    ) -> bool {
+        let turned = self.design.follow_net_labels_to_attachment(hidden, symbol);
+        if turned {
+            self.session.is_dirty = true;
+        }
+        turned
+    }
 }
 
 #[cfg(test)]

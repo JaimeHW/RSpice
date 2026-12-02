@@ -4,6 +4,7 @@ use super::wiring_acceptance::Bench;
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use egui::Context;
+use rspice_app_design::schematic::view::selection_transform::SelectionTransform;
 use rspice_app_design::workbench::app::dialogs::placement::net_label::open_net_label_placement_in;
 use rspice_app_design::workbench::app::dialogs::placement::net_label::place_sequenced_net_label_in;
 use rspice_app_design::workbench::app::dialogs::placement::net_label::tests::{
@@ -12,6 +13,7 @@ use rspice_app_design::workbench::app::dialogs::placement::net_label::tests::{
 use rspice_app_design::workbench::app::dialogs::placement::net_label::*;
 use rspice_app_state::state::ComponentType;
 use rspice_app_state::state::CrossSheetPortDirection;
+use rspice_app_state::state::MoveSelectionMode;
 use rspice_app_state::state::NetLabel;
 use rspice_app_state::state::NetLabelKind;
 use rspice_app_state::state::Point;
@@ -509,7 +511,7 @@ fn side_of(app: &RSpiceApp, name: &str) -> NetLabelSide {
         .expect("the label")
 }
 
-/// The ends of the resistor `id`, lying down, left first.
+/// The ends of the resistor `id`: left first lying down, top first stood up.
 fn ends_of(app: &RSpiceApp, id: u64) -> [Point; 2] {
     let part = app
         .state
@@ -525,7 +527,7 @@ fn ends_of(app: &RSpiceApp, id: u64) -> [Point; 2] {
         .into_iter()
         .map(|(_, end)| end)
         .collect();
-    ends.sort_by_key(|end| end.x);
+    ends.sort_by_key(|end| (end.x, end.y));
     [ends[0], ends[1]]
 }
 
@@ -600,4 +602,228 @@ fn a_label_dragged_onto_a_pin_end_turns_away_from_the_part() {
     bench.undo();
     let label = &bench.state().model.schematic.document().net_labels[0];
     assert_eq!((label.pos, label.side), (from, NetLabelSide::Right));
+}
+
+/// A bench with the resistor r1 at (200, 100) turned to `rotation`, "in"
+/// on its first end and "out" on its second, each reading away from it, and
+/// nothing on the undo history. The resistor's id and the labels' ids.
+fn labelled_resistor(rotation: Rotation) -> (Bench, u64, [u64; 2]) {
+    let mut bench = Bench::new(&[(
+        "r1",
+        ComponentType::Resistor,
+        Point::new(200, 100),
+        rotation,
+    )]);
+    let resistor = bench.state().model.schematic.document().components[0].id;
+    let [first, second] = ends_of(&bench.app, resistor);
+    let labels = [
+        bench.place_label(first, "in"),
+        bench.place_label(second, "out"),
+    ];
+    let state = bench.state_mut();
+    state
+        .model
+        .schematic
+        .turn_net_labels_to_attachment(&labels, |_| None);
+    state.sync_active_schematic_to_workspace();
+    bench.forget_history();
+    (bench, resistor, labels)
+}
+
+/// The label `id`: where it stands and the side its name reads on.
+fn reading(app: &RSpiceApp, id: u64) -> (Point, NetLabelSide) {
+    app.state
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .find(|label| label.id == id)
+        .map(|label| (label.pos, label.side))
+        .expect("the label")
+}
+
+/// The side the one label at `at` reads on.
+fn side_at(app: &RSpiceApp, at: Point) -> NetLabelSide {
+    let found: Vec<NetLabelSide> = app
+        .state
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .filter(|label| label.pos == at)
+        .map(|label| label.side)
+        .collect();
+    assert_eq!(found.len(), 1, "one label at {at:?}");
+    found[0]
+}
+
+fn rotation_of(app: &RSpiceApp, id: u64) -> Rotation {
+    app.state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|part| part.id == id)
+        .map(|part| part.rotation)
+        .expect("the part")
+}
+
+/// Stand the label `id`'s name on `side`, as the Inspector does.
+fn stand_by_hand(bench: &mut Bench, id: u64, side: NetLabelSide) {
+    let state = bench.state_mut();
+    let label = state
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .find(|label| label.id == id)
+        .cloned()
+        .expect("the label");
+    let kind = label.kind;
+    assert_eq!(
+        state
+            .model
+            .schematic
+            .change_net_label_kind(label, kind, side),
+        Ok(true)
+    );
+    state.sync_active_schematic_to_workspace();
+    bench.forget_history();
+}
+
+/// Turning a part turns the labels its pins carry: each reads away from the
+/// part where its pin points now, in the turn's one step, and an undo puts
+/// back the part and the sides together.
+#[test]
+fn turning_a_part_turns_the_labels_on_its_pins() {
+    let (mut bench, resistor, [input, output]) = labelled_resistor(Rotation::R0);
+    assert_eq!(reading(&bench.app, input).1, NetLabelSide::Left);
+    assert_eq!(reading(&bench.app, output).1, NetLabelSide::Right);
+
+    bench.select(|selection| selection.select_component(resistor));
+    bench.turn_selection(SelectionTransform::RotateClockwise);
+    let [top, bottom] = ends_of(&bench.app, resistor);
+    assert_eq!(side_at(&bench.app, top), NetLabelSide::Above);
+    assert_eq!(side_at(&bench.app, bottom), NetLabelSide::Below);
+
+    bench.select(|selection| selection.select_component(resistor));
+    bench.turn_selection(SelectionTransform::RotateClockwise);
+    let [left, right] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (right, NetLabelSide::Right));
+    assert_eq!(reading(&bench.app, output), (left, NetLabelSide::Left));
+
+    bench.undo();
+    assert_eq!(rotation_of(&bench.app, resistor), Rotation::R90);
+    assert_eq!(side_at(&bench.app, top), NetLabelSide::Above);
+    assert_eq!(side_at(&bench.app, bottom), NetLabelSide::Below);
+    bench.undo();
+    assert_eq!(rotation_of(&bench.app, resistor), Rotation::R0);
+    assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
+    assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Right));
+}
+
+/// Mirroring a part turns the labels on the pins it turns. A side chosen by
+/// hand stays while its pin points the same way, and gives way to the rule
+/// once its pin turns.
+#[test]
+fn mirroring_a_part_turns_only_the_labels_whose_pins_it_turns() {
+    let (mut bench, resistor, [input, output]) = labelled_resistor(Rotation::R0);
+    stand_by_hand(&mut bench, output, NetLabelSide::Above);
+
+    bench.select(|selection| selection.select_component(resistor));
+    bench.turn_selection(SelectionTransform::MirrorVertical);
+    let [left, right] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
+    assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Above));
+
+    bench.select(|selection| selection.select_component(resistor));
+    bench.turn_selection(SelectionTransform::MirrorHorizontal);
+    let [left, right] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (right, NetLabelSide::Right));
+    assert_eq!(reading(&bench.app, output), (left, NetLabelSide::Left));
+
+    bench.undo();
+    let [left, right] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
+    assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Above));
+}
+
+/// A part selected with its labels turns and moves as one body: the turn
+/// turns the labels, and the Move that carries them all leaves them reading
+/// as the turn left them.
+#[test]
+fn a_part_and_its_labels_turned_and_moved_together_read_away_from_it() {
+    let (mut bench, resistor, [input, output]) = labelled_resistor(Rotation::R0);
+    let select_all = |selection: &mut rspice_app_state::state::Selection| {
+        selection.select_component(resistor);
+        selection.select_net_label(input);
+        selection.select_net_label(output);
+    };
+
+    bench.select(select_all);
+    bench.turn_selection(SelectionTransform::RotateCounterClockwise);
+    let [top, bottom] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (bottom, NetLabelSide::Below));
+    assert_eq!(reading(&bench.app, output), (top, NetLabelSide::Above));
+
+    bench.select(select_all);
+    bench.move_selection(Point::new(200, 40), MoveSelectionMode::Connected);
+    let [top, bottom] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (bottom, NetLabelSide::Below));
+    assert_eq!(reading(&bench.app, output), (top, NetLabelSide::Above));
+
+    bench.undo();
+    bench.undo();
+    let [left, right] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
+    assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Right));
+}
+
+/// A part dragged with the labels on its pins to where a wire runs up from
+/// its top pin: the label there stands to the right, off the wire, in the
+/// drag's one step. A side chosen by hand on a pin the drag does not turn
+/// stays.
+#[test]
+fn a_part_dragged_with_its_labels_onto_a_wire_turns_the_label_the_wire_reaches() {
+    let (mut bench, resistor, [input, output]) = labelled_resistor(Rotation::R90);
+    let [top, _] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Above));
+    let step = Point::new(300, 0);
+    let landing = top + step;
+    bench.draw_wire(&[landing, Point::new(landing.x, landing.y - 80)]);
+    stand_by_hand(&mut bench, output, NetLabelSide::Left);
+
+    bench.select(|selection| selection.select_component(resistor));
+    bench.drag_part(resistor, &[step]);
+    let [top, bottom] = ends_of(&bench.app, resistor);
+    assert_eq!(top, landing);
+    assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Right));
+    assert_eq!(reading(&bench.app, output), (bottom, NetLabelSide::Left));
+
+    bench.undo();
+    let [top, _] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Above));
+}
+
+/// A Move that breaks the part's connections leaves the label on its pin
+/// behind on the end of the wire it shared: the label reads away from the
+/// wire now, in the Move's one step.
+#[test]
+fn a_label_a_move_leaves_behind_on_a_wire_end_reads_away_from_the_wire() {
+    let (mut bench, resistor, [input, _]) = labelled_resistor(Rotation::R90);
+    let [top, _] = ends_of(&bench.app, resistor);
+    bench.draw_wire(&[top, Point::new(top.x - 80, top.y)]);
+    bench.forget_history();
+    assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Above));
+
+    bench.select(|selection| selection.select_component(resistor));
+    bench.move_selection(Point::new(0, 200), MoveSelectionMode::BreakConnections);
+    assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Right));
+
+    bench.undo();
+    assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Above));
 }

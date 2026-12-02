@@ -7,7 +7,7 @@
 //! carries land about the same pivot, inside the Move's own undo step.
 
 use super::parts::CanvasParts;
-use super::sheet_visibility::with_active_wire_topology_in;
+use super::sheet_visibility::{follow_net_labels_on_active_sheet, with_active_wire_topology_in};
 use super::shelf_drag::PlacementTransform;
 use super::{Model, SchematicSymbolContext, WorkbenchSession, sync_active_schematic};
 use crate::state::{ActiveSheetTopology, Point, SchematicState};
@@ -81,6 +81,7 @@ pub fn transform_selection_on_active_sheet(
         &mut model.schematic,
         |schematic, scope| turn_selection_in_scope(schematic, scope, symbol_context, transform),
     );
+    follow_net_labels_on_active_sheet(model, symbol_context);
     let recorded = model.schematic.end_operation();
     if recorded {
         sync_active_schematic(model, wb);

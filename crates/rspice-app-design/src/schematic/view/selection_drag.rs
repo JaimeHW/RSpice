@@ -5,7 +5,10 @@ use super::{
     navigation::primary_pan_gesture_active,
     parts::CanvasParts,
     requests::editor_request_source,
-    sheet_visibility::{select_in_rect_on_active_sheet, with_active_wire_topology},
+    sheet_visibility::{
+        follow_net_labels_on_active_sheet, select_in_rect_on_active_sheet,
+        with_active_wire_topology,
+    },
     viewport::Viewport,
 };
 use crate::state::DragRubberBand;
@@ -363,6 +366,7 @@ pub fn apply(
                     schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope)
                 });
                 turn_dragged_labels(state, symbols);
+                follow_net_labels_on_active_sheet(state.model, symbols);
             }
             // One undo entry for the whole gesture (no-ops deduplicate).
             if state.model.schematic.end_operation() {
@@ -459,8 +463,9 @@ fn land_wire_segment(
 
 /// Stand the name of each label a drag carried away from the pin or wire end
 /// it was dropped on, inside the drag's operation. Only labels dragged
-/// without the parts and wires they name are turned: carried along with
-/// what they stand on, a label keeps the side it was given.
+/// without the parts and wires they name are turned here: carried along
+/// with what they stand on, a label keeps the side it was given unless the
+/// drop changes what reaches it ([`follow_net_labels_on_active_sheet`]).
 fn turn_dragged_labels(state: &mut CanvasParts<'_>, symbols: &SchematicSymbolContext) {
     if state.design.interaction.drag.drag_type != DragType::MoveSelection {
         return;

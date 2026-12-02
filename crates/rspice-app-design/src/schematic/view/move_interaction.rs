@@ -5,7 +5,7 @@ use super::{
     parts::CanvasParts,
     requests::editor_request_source,
     selection_transform::{SelectionTransform, turn_selection_in_scope},
-    sheet_visibility::with_active_wire_topology,
+    sheet_visibility::{follow_net_labels_on_active_sheet, with_active_wire_topology},
     viewport::Viewport,
 };
 use crate::state::{Component, MoveSelectionMode, Point, Tool};
@@ -161,6 +161,7 @@ pub(super) fn commit_armed_move_selection(
     });
     match movement {
         Ok(true) => {
+            follow_net_labels_on_active_sheet(state.model, symbol_context);
             let recorded = state.model.schematic.end_operation();
             state.sync_active_schematic_to_workspace();
             let count = state.model.schematic.live_movable_selection_count();
