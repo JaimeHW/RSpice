@@ -69,6 +69,16 @@ impl HistogramModel {
         (peak * HEADROOM).ceil().max(4.0)
     }
 
+    /// The bin a sample was counted in, by the rule that counted it, so a
+    /// bar's trials are exactly those its count holds.
+    pub(super) fn counted_in(&self, sample: f64) -> Option<usize> {
+        let first = *self.edges.first()?;
+        let width = self.edges.get(1)? - first;
+        let last = self.counts.len().checked_sub(1)?;
+        (sample.is_finite() && width > 0.0)
+            .then(|| (((sample - first) / width).floor().max(0.0) as usize).min(last))
+    }
+
     /// The bin `value` falls in.
     pub(super) fn bin_at(&self, value: f64) -> Option<usize> {
         self.edges

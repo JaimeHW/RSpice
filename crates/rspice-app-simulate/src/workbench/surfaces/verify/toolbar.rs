@@ -43,6 +43,8 @@ const ACTION_GAP: f32 = 6.0;
 const RUN_SELECT_W: f32 = 190.0;
 /// Least width a summary keeps on the toolbar's own line.
 const SUMMARY_MIN_W: f32 = 140.0;
+/// Space between a summary's words and the button after them.
+const SUMMARY_ACTION_GAP: f32 = 10.0;
 /// The button the actions that do not fit fold behind.
 const MORE_LABEL: &str = "More";
 const MORE_ACCESSIBLE_LABEL: &str = "More actions";
@@ -80,6 +82,9 @@ pub struct Summary {
     /// Shorter forms of the same line, from the longest, for a row too
     /// narrow to hold it whole: the first that fits stands in its place.
     pub(super) shorter: Vec<Summary>,
+    /// A bordered button standing right after the words, for what the line
+    /// states the page is showing: the button undoes it.
+    pub(super) action: Option<&'static str>,
 }
 
 impl Summary {
@@ -89,6 +94,7 @@ impl Summary {
             problem: None,
             runs: Vec::new(),
             shorter: Vec::new(),
+            action: None,
         }
     }
 
@@ -115,6 +121,7 @@ impl Summary {
             problem,
             runs,
             shorter: Vec::new(),
+            action: None,
         }
     }
 
@@ -124,6 +131,22 @@ impl Summary {
     pub(super) fn or_shorter(mut self, shorter: Vec<Self>) -> Self {
         self.shorter = shorter;
         self
+    }
+
+    /// The same summary with the bordered button `label` after its words.
+    #[must_use]
+    pub(super) fn with_action(mut self, label: &'static str) -> Self {
+        self.action = Some(label);
+        self
+    }
+
+    /// Room the summary takes in `font`: its mark, its words and its button.
+    fn width(&self, ui: &Ui, font: &egui::FontId) -> f32 {
+        self.mark_room()
+            + text_width(ui, &self.text, font)
+            + self.action.map_or(0.0, |label| {
+                SUMMARY_ACTION_GAP + Button::new(label).measured_width(ui)
+            })
     }
 
     /// Room the problem's mark takes before the words.
@@ -282,6 +305,8 @@ pub(super) struct ToolbarOutput {
     /// The row the reader pressed in an action's menu: the action's index,
     /// then the row's.
     pub(super) checked: Option<(usize, usize)>,
+    /// The reader pressed the button after the summary's words.
+    pub(super) summary_action: bool,
 }
 
 /// The views a page shows its data in, as one segmented group before its
@@ -404,7 +429,7 @@ impl PageToolbar<'_> {
             summary: self
                 .summary
                 .as_ref()
-                .map(|summary| summary.mark_room() + text_width(ui, &summary.text, &summary_font)),
+                .map(|summary| summary.width(ui, &summary_font)),
             actions: &action_widths,
             more: more_button().measured_width(ui),
             views: views_w,
@@ -574,15 +599,13 @@ impl PageToolbar<'_> {
                 )
             };
             // The longest form of the summary that fits the line whole.
-            let fits = |summary: &&Summary| {
-                summary.mark_room() + text_width(ui, &summary.text, &summary_font) <= line.width()
-            };
+            let fits = |summary: &&Summary| summary.width(ui, &summary_font) <= line.width();
             let summary = std::iter::once(summary)
                 .chain(&summary.shorter)
                 .find(fits)
                 .or(summary.shorter.last())
                 .unwrap_or(summary);
-            paint_summary(ui, line, summary);
+            output.summary_action = paint_summary(ui, line, summary);
         }
         output
     }
@@ -783,11 +806,21 @@ fn overflow_row(ui: &mut Ui, action: &ToolbarAction<'_>, height: f32) -> egui::R
 
 /// Paint the summary on its line: the problem's mark, if any, then the
 /// words, elided to the line with the whole text on hover.
-fn paint_summary(ui: &mut Ui, line: Rect, summary: &Summary) {
+fn paint_summary(ui: &mut Ui, line: Rect, summary: &Summary) -> bool {
     let t = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_1, FontWeight::Regular);
     let mark_room = summary.mark_room();
-    let room = (line.width() - mark_room).max(0.0);
+    let button = summary.action.map(|label| {
+        let button = Button::new(label);
+        let width = button.measured_width(ui);
+        (button, width)
+    });
+    let room = (line.width()
+        - mark_room
+        - button
+            .as_ref()
+            .map_or(0.0, |(_, width)| SUMMARY_ACTION_GAP + width))
+    .max(0.0);
     let elided = text_width(ui, &summary.text, &font) > room;
     let galley = if elided || summary.runs.is_empty() {
         let words = elide_text(ui, &summary.text, &font, room);
@@ -842,6 +875,23 @@ fn paint_summary(ui: &mut Ui, line: Rect, summary: &Summary) {
         );
     }
     ui.painter().galley(text_rect.min, galley, t.color.text_dim);
+    let Some((button, width)) = button else {
+        return false;
+    };
+    let control_h = t.metrics.ctl_h;
+    let place = Rect::from_min_size(
+        pos2(
+            text_rect.right() + SUMMARY_ACTION_GAP,
+            line.center().y - control_h * 0.5,
+        ),
+        vec2(width, control_h),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(place)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    button.show(&mut child).clicked()
 }
 
 /// A page's empty state: one neutral line saying what produces data, and the
