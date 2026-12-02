@@ -216,7 +216,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     // A narrow surface: the stack above the editor, both in
                     // this one scroll, on one resolution of the plan's
                     // participation as on the split route.
-                    let participation = participation::PlanParticipation::resolve(cx.model);
+                    let participation = cx.state.run_set.participation(cx.model);
                     analysis_list(ui, cx, &participation);
                     ui.add_space(STACKED_WORKSPACE_GAP);
                     analysis_editor(ui, cx, scroll_content_origin_y, &participation);
@@ -277,11 +277,12 @@ fn split_analysis_route(
     surface_width: f32,
     responsive_width: f32,
 ) {
-    // Resolved once for the route and lent to both columns: the list and the
-    // editor's run-points control both read it. Resolving it expands the
-    // declared space, so one expansion answers both, and the two columns cannot
-    // report a different space on the same frame.
-    let participation = participation::PlanParticipation::resolve(cx.model);
+    // Lent to both columns: the list and the editor's run-points control both
+    // read it, so the two cannot report a different space on the same frame.
+    // Resolving it expands the declared space, which costs the size of the
+    // space, so it is the expansion Corners & sweeps keeps, made again only
+    // when the run set, the plan or an axis's unit changes.
+    let participation = cx.state.run_set.participation(cx.model);
     let body = ui.available_rect_before_wrap();
     let (stack_width, _) = analysis_split_widths(surface_width, responsive_width);
     let stack_rect = Rect::from_min_size(body.min, vec2(stack_width, body.height()));

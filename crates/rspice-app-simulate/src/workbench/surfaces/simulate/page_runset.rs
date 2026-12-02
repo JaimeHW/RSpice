@@ -24,6 +24,7 @@ use rspice_simulation_contract::run_set::{
     RunSetValidation,
 };
 
+use super::participation::PlanParticipation;
 use super::run_points::{PointTable, axis_units};
 
 mod axes;
@@ -52,6 +53,16 @@ pub struct RunSetPage {
     /// What was pressed on the page's buttons in Simulate's bar this frame,
     /// applied once the tables have been drawn.
     pressed: BarPresses,
+}
+
+impl RunSetPage {
+    /// Which points each enabled analysis runs at: the participation the
+    /// page's expansion was priced with, so the Analyses page and this one
+    /// read one expansion, made again only when what it was made from
+    /// changes.
+    pub(super) fn participation(&mut self, model: &Model) -> Arc<PlanParticipation> {
+        Arc::clone(&self.memo.expansion(model).participation)
+    }
 }
 
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
@@ -93,13 +104,16 @@ struct RunSetExpansion {
     /// Moves with every expansion, so a sorted point table reads its rows
     /// again when a value or a tick changes.
     generation: u64,
+    /// Which of the points that run each enabled analysis runs at.
+    participation: Arc<PlanParticipation>,
     workload: Result<super::workload::PlanWorkload, String>,
 }
 
 /// What an expansion is made from: the axes, the corners and how they
-/// combine, the plan point the axes vary, and the plan's analyses, named by
-/// the plan and the revision that set them, since every change to an
-/// analysis moves it.
+/// combine, the plan point the axes vary, the plan's analyses, named by the
+/// plan and the revision that set them, since every change to an analysis
+/// moves it, and the unit each axis is read in, which a variable's quantity
+/// decides.
 #[derive(Clone, PartialEq)]
 struct ExpansionSource {
     dimensions: Vec<RunSetDimension>,
@@ -110,6 +124,7 @@ struct ExpansionSource {
         rspice_vocabulary::product::SimulationPlanId,
         rspice_vocabulary::product::ObjectRevision,
     )>,
+    units: Vec<Option<&'static str>>,
 }
 
 impl ExpansionSource {
@@ -123,6 +138,17 @@ impl ExpansionSource {
         Some((plan.id(), plan.revision()))
     }
 
+    fn units_of(model: &Model) -> Vec<Option<&'static str>> {
+        let unit_of = axis_units(model);
+        model
+            .sim_setup
+            .run_set
+            .dimensions
+            .iter()
+            .map(unit_of)
+            .collect()
+    }
+
     fn of(model: &Model) -> Self {
         let state = &model.sim_setup.run_set;
         Self {
@@ -131,6 +157,7 @@ impl ExpansionSource {
             composition: state.composition.clone(),
             reference: model.sim_setup.reference_pvt,
             analyses: Self::analyses_of(model),
+            units: Self::units_of(model),
         }
     }
 
@@ -142,6 +169,7 @@ impl ExpansionSource {
             && self.composition == state.composition
             && self.reference == model.sim_setup.reference_pvt
             && self.analyses == Self::analyses_of(model)
+            && self.units == Self::units_of(model)
     }
 }
 
@@ -227,7 +255,7 @@ impl RunSetExpansion {
             .as_ref()
             .and_then(|points| run_set::retained(state, points))
             .unwrap_or_default();
-        let participation = super::participation::PlanParticipation::from_points(model, &retained);
+        let participation = PlanParticipation::from_points(model, &retained);
         let workload = super::workload::PlanWorkload::resolve_with(model, &participation);
         Self {
             points: composed
@@ -235,6 +263,7 @@ impl RunSetExpansion {
                 .map(|points| PointTable::from_points(points, &axis_units(model))),
             on: retained.len(),
             generation,
+            participation: Arc::new(participation),
             workload,
         }
     }

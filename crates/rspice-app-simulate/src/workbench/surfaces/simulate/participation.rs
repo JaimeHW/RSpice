@@ -7,8 +7,9 @@
 //! by multiplying the whole plan by the whole matrix, which is exactly the
 //! arithmetic participation exists to stop.
 //!
-//! [`PlanParticipation`] resolves it once per frame from the working plan and
-//! the working run set, through the same
+//! [`PlanParticipation`] resolves it from the working plan and the working run
+//! set, once for each change of either (Corners & sweeps keeps it with its
+//! expansion, and the Analyses page reads that one), through the same
 //! [`rspice_simulation_contract::run_set::participating_point_keys`] the prepared
 //! expansion uses. Nothing here decides participation; it only reports what
 //! that resolver returned, so a surface cannot disagree with the queue.

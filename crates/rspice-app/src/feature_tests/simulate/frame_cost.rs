@@ -14,18 +14,20 @@
 use super::stage::show_on_stage;
 use crate::workbench::RSpiceApp;
 
-/// The Analyses route expands the declared space once a frame.
+/// The Analyses route expands the declared space when the run set or the
+/// plan changes, not on every frame: two frames with nothing edited between
+/// them expand it once, and an edited analysis or axis expands it again.
 ///
-/// The two columns each resolved it: the rail through the workload it prices
-/// its rows from, the editor through the participation its run-points control
-/// reads. Expanding a space costs the size of the space, not the size of the
-/// declaration, so a plan over a few hundred points paid for the whole matrix
-/// twice on every frame the route was drawn — and nothing the route painted
-/// was different for it, which is why this counts rather than reads.
+/// The list's Runs at cells and the editor's run-points control read which
+/// points each analysis runs at, and resolving that expands the space, which
+/// costs the size of the space. At 10,000 points and 30 analyses that took
+/// 145 ms of every frame the route was drawn, to paint what the frame before
+/// had painted.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_analyses_route_expands_the_declared_space_once_a_frame() {
+fn the_analyses_route_expands_the_declared_space_again_only_when_it_changes() {
     use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
+    use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
@@ -37,39 +39,73 @@ fn the_analyses_route_expands_the_declared_space_once_a_frame() {
     app.state.sync_active_schematic_to_workspace();
     app.state.simulate.simulation_page = rspice_app_state::state::SimulationPage::Analyses;
     for dimension in &mut app.state.model.sim_setup.run_set.dimensions {
-        dimension.enabled = dimension.kind()
-            == rspice_simulation_contract::run_set::RunSetDimensionKind::Temperature;
+        dimension.enabled = dimension.kind() == RunSetDimensionKind::Temperature;
     }
+    let frame = |app: &mut RSpiceApp| {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1200.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| show_on_stage(ui, app));
+            },
+        )
+    };
 
     reset();
-    let output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1600.0, 1200.0),
-            )),
-            ..Default::default()
-        },
-        |ctx| {
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE)
-                .show(ctx, |ui| show_on_stage(ui, &mut app));
-        },
-    );
+    let output = frame(&mut app);
     assert!(
         !output.shapes.is_empty(),
         "the frame drew the Analyses route"
     );
-
-    // A frame that lays a control out for the first time may ask egui for a
-    // second pass, as the transient's empty WAV files section does to centre
-    // its recovery button, and egui then draws the whole route again inside
-    // this one frame. What must not grow is the cost of one pass.
-    let passes = output.platform_output.num_completed_passes.max(1);
+    frame(&mut app);
     assert_eq!(
         count(Derivation::SpaceExpansion),
-        passes,
-        "the route resolves the space once a pass ({passes} this frame) and lends it to both columns"
+        1,
+        "two frames with nothing edited expand the space once"
+    );
+
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("the test instance has a stable plan");
+    let first = plan.instances()[0].id();
+    plan.set_instance_name(first, "Renamed")
+        .expect("the analysis takes a name");
+    reset();
+    frame(&mut app);
+    assert_eq!(
+        count(Derivation::SpaceExpansion),
+        1,
+        "an edited analysis is expanded again"
+    );
+
+    let temperature = app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter_mut()
+        .find(|dimension| dimension.kind() == RunSetDimensionKind::Temperature)
+        .expect("the test instance declares a temperature axis");
+    temperature
+        .set_values("0\n50\n100")
+        .expect("the values read");
+    reset();
+    frame(&mut app);
+    assert_eq!(
+        count(Derivation::SpaceExpansion),
+        1,
+        "an edited axis is expanded again"
     );
 }
 
