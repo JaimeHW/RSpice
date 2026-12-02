@@ -108,13 +108,15 @@ pub struct ReferenceToleranceDraft {
     pub focus: bool,
 }
 
-/// The two ways Monte Carlo shows a run: each specification's yield, or
-/// each trial's values.
+/// The three ways Monte Carlo shows a run: each specification's yield, each
+/// trial's values, or what each quantity the trials drew does to each
+/// specification.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MonteCarloView {
     #[default]
     Yield,
     Trials,
+    Contributors,
 }
 
 /// How the Monte Carlo inspector draws a specification's trials: binned,
@@ -326,6 +328,10 @@ pub struct VerificationSessionState {
     /// The histogram bar whose trials the Trials view lists alone.
     #[serde(skip)]
     pub monte_carlo_pick: Option<MonteCarloPick>,
+    /// The Contributors view: its table, the specification and the row the
+    /// reader chose, and the fit it is working out.
+    #[serde(skip)]
+    pub(crate) monte_carlo_contributors: crate::workbench::surfaces::verify::ContributorsState,
     /// The Checks view's table: its selection, sort and sideways scroll.
     #[serde(skip)]
     pub checks_table: crate::ui::widgets::table::TableState,

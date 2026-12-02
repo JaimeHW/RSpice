@@ -1,4 +1,5 @@
-//! Monte Carlo: what the run's trials gave each specification, in two views.
+//! Monte Carlo: what the run's trials gave each specification, in three
+//! views.
 //!
 //! Yield, as it opens: a row per specification, its limit entered in its
 //! cell, its trials drawn small, its yield on a meter beside the interval,
@@ -6,9 +7,12 @@
 //! failed it, under a band per analysis it measures; over trials at several
 //! points, a band per point stating that point's joint yield. Trials: the
 //! sheet of every trial's values, a column per specification, under the
-//! Statistics rows that stay put while the trials scroll. A specification
-//! or a trial chosen in either is stated whole in the inspector, and a trial
-//! opens in Results as the one member of its family.
+//! Statistics rows that stay put while the trials scroll. Contributors: what
+//! each quantity the trials drew does to each specification, a row per
+//! instance opening to its quantities. A specification or a trial chosen in
+//! Yield or Trials is stated whole in the inspector, as is a quantity or an
+//! instance chosen in Contributors, and a trial opens in Results as the one
+//! member of its family.
 //!
 //! Every number is the verification sheet's. A trial passes or fails by the
 //! sheet's word, a trial that gave no value among the failures, a yield is
@@ -38,6 +42,7 @@ use crate::ui::widgets::table::{
 };
 use crate::workbench::simulate::commands::SimulateCommand;
 
+pub(super) mod contributors;
 mod explore;
 pub(crate) mod inspect;
 mod model;
@@ -47,9 +52,10 @@ mod trials_view;
 mod yield_view;
 
 /// The views' names, in the order the toolbar's segmented group shows them.
-const VIEWS: [(MonteCarloView, &str); 2] = [
+const VIEWS: [(MonteCarloView, &str); 3] = [
     (MonteCarloView::Yield, "Yield"),
     (MonteCarloView::Trials, "Trials"),
+    (MonteCarloView::Contributors, "Contributors"),
 ];
 
 /// The trials one row states: every one, or those at the point the reader
@@ -728,6 +734,7 @@ fn bar_ends(low: f64, high: f64, unit: &str) -> (String, String) {
 enum Export {
     Yield,
     Trials,
+    Contributors,
 }
 
 pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
@@ -741,7 +748,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let sets = sheet.map_or_else(Vec::new, |sheet| trial_sets(cx.model, sheet, campaigns));
     let set = shown_set(&sets, &cx.state.verification);
     let choice = match view {
-        MonteCarloView::Trials => RunChoice {
+        MonteCarloView::Trials | MonteCarloView::Contributors => RunChoice {
             role: if campaigns.len() > 1 {
                 RunRole::Campaign
             } else {
@@ -815,6 +822,10 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 .enabled(shown),
             ToolbarAction::new("Export CSV").enabled(shown),
         ],
+        MonteCarloView::Contributors => vec![
+            ToolbarAction::new("Export CSV")
+                .enabled(shown && session.monte_carlo_contributors.ready()),
+        ],
     };
     let names = VIEWS.map(|(_, name)| name);
     let output = PageToolbar {
@@ -867,6 +878,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             session.monte_carlo_failing_only = !session.monte_carlo_failing_only;
             None
         }
+        (MonteCarloView::Contributors, Some(0)) => Some(Export::Contributors),
         _ => None,
     };
     action_problem_line(ui, cx.model, cx.state);
@@ -1001,6 +1013,33 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 ));
             }
         }
+        MonteCarloView::Contributors => {
+            let Some((campaign, point, _)) = sets.get(set) else {
+                return;
+            };
+            contributors::contributors_view(
+                ui,
+                cx.model.simulation.active_run(),
+                (sheet, digest, revision),
+                (*campaign, &campaigns[*campaign], *point),
+                &mut cx.state.verification,
+            );
+            if export == Some(Export::Contributors)
+                && let Some(text) = contributors::contributors_csv(
+                    sheet,
+                    &cx.state.verification.monte_carlo_contributors,
+                )
+            {
+                csv = Some((
+                    (
+                        "Export Monte Carlo contributors",
+                        "monte-carlo-contributors.csv",
+                        "contributors",
+                    ),
+                    text,
+                ));
+            }
+        }
     }
     if let Some((dialog, csv)) = csv {
         export_csv(cx, dialog, &csv);
@@ -1028,6 +1067,29 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 });
             }
         }
+    }
+}
+
+/// Draw the Monte Carlo inspector: what the reader chose in the view that
+/// shows.
+pub(crate) fn inspector(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    if cx.state.verification.monte_carlo_view == MonteCarloView::Contributors {
+        contributors::inspect::show(ui, cx);
+    } else {
+        inspect::show(ui, cx);
+    }
+}
+
+/// The inspector's heading while Monte Carlo shows, and the kind of thing it
+/// states, from the view that shows; `None` with nothing chosen.
+pub(crate) fn heading(
+    model: &Model,
+    session: &VerificationSessionState,
+) -> Option<(String, &'static str)> {
+    if session.monte_carlo_view == MonteCarloView::Contributors {
+        contributors::inspect::heading(model, session)
+    } else {
+        inspect::heading(model, session)
     }
 }
 

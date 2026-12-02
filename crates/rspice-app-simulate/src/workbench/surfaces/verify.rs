@@ -42,7 +42,8 @@ use regression_contract::*;
 use specifications::specifications;
 
 pub(crate) use corners::{FactSection, point_facts, specification_facts};
-pub(crate) use monte_carlo::inspect::show as monte_carlo_inspector;
+pub(crate) use monte_carlo::contributors::ContributorsState;
+pub(crate) use monte_carlo::inspector as monte_carlo_inspector;
 pub(crate) use monte_carlo::{monte_carlo_gate, yields_below_gate};
 
 pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
@@ -84,7 +85,7 @@ pub fn monte_carlo_heading(
     simulate: &SimulateState,
 ) -> Option<(String, &'static str)> {
     (simulate.verification_page == VerificationPage::MonteCarlo)
-        .then(|| monte_carlo::inspect::heading(model, &simulate.verification))
+        .then(|| monte_carlo::heading(model, &simulate.verification))
         .flatten()
 }
 
