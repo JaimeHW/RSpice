@@ -4,7 +4,7 @@ use super::super::{
     component_edit::{self, ComponentModelOverride, ComponentPlacement, SelectionTransform},
     component_type::ComponentType,
     junction_edit,
-    label_side::net_label_side_at,
+    label_side::{LabelGround, followed_label_sides, net_label_side_at},
     net_label::{NetLabelKind, NetLabelSide},
     selection::Selection,
 };
@@ -131,9 +131,50 @@ impl Schematic {
                     .map(|side| (index, side))
             })
             .collect();
+        self.set_net_label_sides(&turns)
+    }
+    /// Turn each net label the pending operation carried onto a pin or wire
+    /// end, or whose pin or wire end it turned or reached from another side,
+    /// to read away from what it stands on now ([`followed_label_sides`]),
+    /// inside that operation. A label whose ground reads the same way as
+    /// when the operation began keeps its side, one chosen in the Inspector
+    /// included. `hidden` names the cell view's other sheets' objects, and
+    /// `symbol` gives the authored symbol a library cell instance is drawn
+    /// with. With no operation open, nothing is turned. Says whether any
+    /// name moved.
+    pub fn follow_net_labels_to_attachment<'s>(
+        &mut self,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> bool {
+        let Some(baseline) = self.history.pending_baseline() else {
+            return false;
+        };
+        let before = LabelGround {
+            components: &baseline.components,
+            wires: &baseline.wires,
+            buses: &baseline.buses,
+            net_labels: &baseline.net_labels,
+            hidden: &hidden,
+        };
+        let sides: std::collections::HashMap<u64, NetLabelSide> =
+            followed_label_sides(before, LabelGround::of(&self.document, &hidden), symbol)
+                .into_iter()
+                .collect();
+        let turns: Vec<(usize, NetLabelSide)> = self
+            .document
+            .net_labels
+            .iter()
+            .enumerate()
+            .filter_map(|(index, label)| sides.get(&label.id).map(|side| (index, *side)))
+            .collect();
+        self.set_net_label_sides(&turns)
+    }
+    /// Stand the label at each index on its side. Says whether any did.
+    fn set_net_label_sides(&mut self, turns: &[(usize, NetLabelSide)]) -> bool {
         // Written only when a name moves, so turning labels that already
         // read the right way is not an edit of the drawing.
-        for (index, side) in &turns {
+        for (index, side) in turns {
             self.document.net_labels[*index].side = *side;
         }
         // The canvas keeps where each label stands by the drawing's

@@ -8,11 +8,75 @@
 //! label on the middle of a wire, or where things reach it from more than
 //! one side, is not settled here and keeps the side it has. The side is
 //! stored on the label, so the Inspector can still stand the name elsewhere.
+//!
+//! An edit that turns a pin under a label, or carries a label onto a pin or
+//! a wire end, settles the side again ([`followed_label_sides`]). A label
+//! whose ground the edit left reading the same way keeps the side it has,
+//! whoever chose it.
 
-use super::{component::Component, document::SchematicDocument, net_label::NetLabelSide};
+use std::collections::{HashMap, HashSet};
+
+use super::{
+    bus::Bus,
+    component::Component,
+    document::SchematicDocument,
+    net_label::{NetLabel, NetLabelSide},
+    wire::Wire,
+};
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::symbol_generation::inward_step;
 use rspice_design_model::Point;
+
+/// One state of a drawing as a label's side is judged in it: its parts,
+/// wires, buses and labels, less the objects `hidden` names. Those are the
+/// cell view's other sheets, which share its coordinates.
+#[derive(Clone, Copy)]
+pub struct LabelGround<'d> {
+    pub components: &'d [Component],
+    pub wires: &'d [Wire],
+    pub buses: &'d [Bus],
+    pub net_labels: &'d [NetLabel],
+    pub hidden: &'d dyn Fn(u64) -> bool,
+}
+
+impl<'d> LabelGround<'d> {
+    /// `document`, less the objects `hidden` names.
+    pub fn of(document: &'d SchematicDocument, hidden: &'d dyn Fn(u64) -> bool) -> Self {
+        Self {
+            components: &document.components,
+            wires: &document.wires,
+            buses: &document.buses,
+            net_labels: &document.net_labels,
+            hidden,
+        }
+    }
+
+    fn parts(self) -> impl Iterator<Item = &'d Component> {
+        self.components
+            .iter()
+            .filter(move |part| !(self.hidden)(part.id))
+    }
+
+    fn wires(self) -> impl Iterator<Item = (u64, &'d [Point])> {
+        self.wires
+            .iter()
+            .filter(move |wire| !(self.hidden)(wire.id))
+            .map(|wire| (wire.id, wire.points.as_slice()))
+    }
+
+    fn buses(self) -> impl Iterator<Item = (u64, &'d [Point])> {
+        self.buses
+            .iter()
+            .filter(move |bus| !(self.hidden)(bus.id))
+            .map(|bus| (bus.id, bus.points.as_slice()))
+    }
+
+    fn labels(self) -> impl Iterator<Item = &'d NetLabel> {
+        self.net_labels
+            .iter()
+            .filter(move |label| !(self.hidden)(label.id))
+    }
+}
 
 /// The side a net label at `at` letters its name on, away from the pin or
 /// wire end it stands on. `None` where nothing settles it: the middle of a
@@ -25,12 +89,110 @@ pub fn net_label_side_at<'s>(
     at: Point,
     symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 ) -> Option<NetLabelSide> {
-    let leads: Vec<Point> = document
-        .components
-        .iter()
+    side_in(LabelGround::of(document, &|_| false), at, &symbol)
+}
+
+/// The labels an edit from `before` to `after` changed the ground under,
+/// each with the side it reads on now: a label the edit carried onto a pin
+/// or a wire end, and one whose pin or wire end it turned or reached from
+/// another side. A label the rule settles as it did before keeps the side it
+/// has, so a part moved with its labels leaves a side chosen in the
+/// Inspector alone, and a turned one does not. A label new in `after` is put
+/// down as a placed one is. One on the middle of a wire, open sheet or a
+/// rail keeps its side.
+///
+/// `symbol` gives the authored symbol a library cell instance is drawn
+/// with, for both states.
+pub fn followed_label_sides<'s>(
+    before: LabelGround<'_>,
+    after: LabelGround<'_>,
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> Vec<(u64, NetLabelSide)> {
+    let changed = ChangedGround::between(before, after, &symbol);
+    let stood: HashMap<u64, Point> = before.labels().map(|label| (label.id, label.pos)).collect();
+    after
+        .labels()
+        .filter(|label| label.kind.supply_glyph().is_none())
+        .filter_map(|label| {
+            let was = stood.get(&label.id).copied();
+            // Only a label that moved, or one on ground the edit changed,
+            // can read another way now.
+            if was == Some(label.pos) && !changed.reaches(label.pos) {
+                return None;
+            }
+            let now = side_in(after, label.pos, &symbol)?;
+            let then = was.and_then(|was| side_in(before, was, &symbol));
+            (then != Some(now) && label.side != now).then_some((label.id, now))
+        })
+        .collect()
+}
+
+/// Where an edit changed what a label can stand on: the pin ends of each
+/// part it placed, moved, turned or took away, where they stood and where
+/// they stand, and each run of a wire or bus it drew, changed or took away.
+#[derive(Default)]
+struct ChangedGround {
+    points: HashSet<Point>,
+    runs: Vec<(Point, Point)>,
+}
+
+impl ChangedGround {
+    fn between<'s>(
+        before: LabelGround<'_>,
+        after: LabelGround<'_>,
+        symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> Self {
+        let mut changed = Self::default();
+        let then: HashMap<u64, &Component> = before.parts().map(|part| (part.id, part)).collect();
+        let now: HashMap<u64, &Component> = after.parts().map(|part| (part.id, part)).collect();
+        for part in before.parts().chain(after.parts()) {
+            if then.get(&part.id) != now.get(&part.id) {
+                changed.points.extend(
+                    part.terminal_positions_resolved(symbol(part))
+                        .into_iter()
+                        .map(|(_, tip)| tip),
+                );
+            }
+        }
+        changed.note_conductors(before.wires(), after.wires());
+        changed.note_conductors(before.buses(), after.buses());
+        changed
+    }
+
+    /// Every point and run of each conductor that differs between `before`
+    /// and `after`, as it was and as it is.
+    fn note_conductors<'d>(
+        &mut self,
+        before: impl Iterator<Item = (u64, &'d [Point])>,
+        after: impl Iterator<Item = (u64, &'d [Point])>,
+    ) {
+        let then: HashMap<u64, &[Point]> = before.collect();
+        let now: HashMap<u64, &[Point]> = after.collect();
+        for (id, points) in then.iter().chain(now.iter()) {
+            if then.get(id) != now.get(id) {
+                self.points.extend(points.iter().copied());
+                self.runs
+                    .extend(points.windows(2).map(|pair| (pair[0], pair[1])));
+            }
+        }
+    }
+
+    fn reaches(&self, at: Point) -> bool {
+        self.points.contains(&at) || self.runs.iter().any(|&(a, b)| strictly_between(a, b, at))
+    }
+}
+
+/// [`net_label_side_at`] in `ground`.
+fn side_in<'s>(
+    ground: LabelGround<'_>,
+    at: Point,
+    symbol: &impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> Option<NetLabelSide> {
+    let leads: Vec<Point> = ground
+        .parts()
         .filter_map(|component| pin_lead_at(component, symbol(component), at))
         .collect();
-    let runs = conductor_runs_at(document, at);
+    let runs = conductor_runs_at(ground, at);
     if let Some((&inward, others)) = leads.split_first() {
         // Pins that meet from different sides leave no side clear of them.
         if others.iter().any(|lead| *lead != inward) {
@@ -130,14 +292,9 @@ fn pin_lead_at(
 /// The ways the wires and buses that meet `at` run from it, each a unit
 /// step: one for an end, both ways along one that `at` stands in the middle
 /// of.
-fn conductor_runs_at(document: &SchematicDocument, at: Point) -> Vec<Point> {
+fn conductor_runs_at(ground: LabelGround<'_>, at: Point) -> Vec<Point> {
     let mut runs = Vec::new();
-    let polylines = document
-        .wires
-        .iter()
-        .map(|wire| wire.points.as_slice())
-        .chain(document.buses.iter().map(|bus| bus.points.as_slice()));
-    for points in polylines {
+    for (_, points) in ground.wires().chain(ground.buses()) {
         for pair in points.windows(2) {
             let (a, b) = (pair[0], pair[1]);
             if a == b {
@@ -176,7 +333,6 @@ mod tests {
     use crate::schematic::component_type::ComponentType;
     use crate::schematic::functional_catalog::{functional_library_binding, functional_part};
     use crate::schematic::rotation::Rotation;
-    use crate::schematic::wire::Wire;
 
     fn op_amp(rotation: Rotation) -> Component {
         let descriptor = functional_part("rspice.functional.opamp").expect("the shipped op-amp");
@@ -316,5 +472,106 @@ mod tests {
         );
         assert_eq!(side(&document, left), Some(NetLabelSide::Left));
         assert_eq!(side(&document, top), Some(NetLabelSide::Right));
+    }
+
+    fn label(id: u64, at: Point, side: NetLabelSide) -> NetLabel {
+        NetLabel {
+            side,
+            ..NetLabel::new(id, at, format!("n{id}"))
+        }
+    }
+
+    /// The ends of `part`, ordered left to right, then top to bottom.
+    fn ends(part: &Component) -> [Point; 2] {
+        let mut ends: Vec<Point> = part
+            .terminal_positions()
+            .into_iter()
+            .map(|(_, end)| end)
+            .collect();
+        ends.sort_by_key(|end| (end.x, end.y));
+        [ends[0], ends[1]]
+    }
+
+    fn follow(
+        before: &SchematicDocument,
+        after: &SchematicDocument,
+        hidden: impl Fn(u64) -> bool,
+    ) -> Vec<(u64, NetLabelSide)> {
+        followed_label_sides(
+            LabelGround::of(before, &hidden),
+            LabelGround::of(after, &hidden),
+            |_| None,
+        )
+    }
+
+    /// A part carried with its labels leaves their sides alone, a side
+    /// chosen by hand included. Stood up under them, it turns both: the
+    /// hand-set one too, since its own pin turned.
+    #[test]
+    fn an_edit_turns_a_label_only_where_it_turns_the_ground_under_it() {
+        let lying = Component::new(1, ComponentType::Resistor, Point::new(100, 100));
+        let [left, right] = ends(&lying);
+        let before = SchematicDocument {
+            components: vec![lying.clone()],
+            net_labels: vec![
+                label(10, left, NetLabelSide::Left),
+                label(11, right, NetLabelSide::Above),
+            ],
+            ..SchematicDocument::default()
+        };
+
+        let step = Point::new(200, 40);
+        let mut carried = before.clone();
+        carried.components[0].pos = lying.pos + step;
+        for label in &mut carried.net_labels {
+            label.pos = label.pos + step;
+        }
+        assert!(follow(&before, &carried, |_| false).is_empty());
+
+        let mut stood = before.clone();
+        stood.components[0].rotation = Rotation::R90;
+        let [top, bottom] = ends(&stood.components[0]);
+        assert!(top.y < bottom.y, "stood up");
+        (stood.net_labels[0].pos, stood.net_labels[1].pos) = (top, bottom);
+        assert_eq!(
+            follow(&before, &stood, |_| false),
+            [(10, NetLabelSide::Above), (11, NetLabelSide::Below)]
+        );
+    }
+
+    /// A label new to the drawing is put down as a placed one is. One on
+    /// the middle of a wire or on open sheet keeps its side, and a part on
+    /// another sheet is not under a label that shares its point.
+    #[test]
+    fn a_new_label_takes_the_rule_and_another_sheets_part_is_not_its_ground() {
+        let part = Component::new(1, ComponentType::Resistor, Point::new(100, 100));
+        let [left, right] = ends(&part);
+        // A second resistor whose left end meets the first one's right end,
+        // on another sheet.
+        let mut beside = part.clone();
+        beside.id = 2;
+        beside.pos = right + (right - part.pos);
+        assert_eq!(ends(&beside)[0], right);
+        let before = SchematicDocument {
+            components: vec![part, beside],
+            wires: vec![Wire::new(5, vec![Point::new(400, 0), Point::new(600, 0)])],
+            ..SchematicDocument::default()
+        };
+        let mut after = before.clone();
+        after.net_labels = vec![
+            label(10, left, NetLabelSide::Right),
+            label(11, Point::new(500, 0), NetLabelSide::Above),
+            label(12, Point::new(800, 800), NetLabelSide::Below),
+            label(13, right, NetLabelSide::Left),
+        ];
+        assert_eq!(
+            follow(&before, &after, |_| false),
+            [(10, NetLabelSide::Left)],
+            "the ends that meet at label 13 leave it no side"
+        );
+        assert_eq!(
+            follow(&before, &after, |id| id == 2),
+            [(10, NetLabelSide::Left), (13, NetLabelSide::Right)]
+        );
     }
 }
