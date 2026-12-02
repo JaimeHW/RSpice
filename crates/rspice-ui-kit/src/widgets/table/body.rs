@@ -1164,7 +1164,13 @@ impl DataTable<'_> {
             if check.clicked() {
                 checked = Some(!on);
             }
-            span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+            // A box alone at the right end leaves its cell's mark the room
+            // to its left, a gap clear of it; any other box leads the words.
+            if alone && align == Align::Right {
+                span.max = (left - LEAD_ICON_GAP).max(span.min);
+            } else {
+                span.min += LEAD_ICON_SIDE + LEAD_ICON_GAP;
+            }
         }
         // A dimmed row's lead is as faint as its words.
         let lead_ink = if cell.dimmed {
