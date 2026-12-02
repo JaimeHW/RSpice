@@ -71,8 +71,9 @@ pub struct LogScope {
     /// read only by the backends module's `LogScope::recording_backends`.
     pub(crate) backends: Option<Arc<dyn Any + Send + Sync>>,
     /// Where the trial records what it drew, shared the same way. Set and
-    /// read only by the statistical draws module.
-    pub(crate) draws: Option<crate::statistical_draws::DrawRecorder>,
+    /// read only by the statistical draws module's
+    /// `LogScope::recording_draws`.
+    pub(crate) draws: Option<Arc<dyn Any + Send + Sync>>,
 }
 
 impl LogScope {

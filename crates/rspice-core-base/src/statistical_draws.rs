@@ -234,13 +234,20 @@ impl LogScope {
     /// and on every thread it hands work to.
     #[must_use]
     pub fn recording_draws(mut self, recorder: DrawRecorder) -> Self {
-        self.draws = Some(recorder);
+        self.draws = Some(Arc::new(recorder));
         self
     }
 }
 
 fn with_recorder<R>(read: impl FnOnce(&DrawRecorder) -> R) -> Option<R> {
-    log_scope::with_current(|scope| scope.draws.as_ref().map(read)).flatten()
+    log_scope::with_current(|scope| {
+        scope
+            .draws
+            .as_ref()
+            .and_then(|draws| draws.downcast_ref::<DrawRecorder>())
+            .map(read)
+    })
+    .flatten()
 }
 
 /// Whether the run on this thread records its draws, so a draw site can

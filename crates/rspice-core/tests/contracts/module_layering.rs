@@ -147,6 +147,12 @@ const LAYERS: &[(&str, u32)] = &[
     // The feature flags a crate of the family states for the crates above it
     // to compare. It names nothing in the crate; the crate root invokes it.
     ("family_features", 0),
+    // What a Monte Carlo trial drew, recorded where it was drawn. Its
+    // recorder rides in the log scope as an opaque value that this module
+    // alone sets and downcasts, as `notice`'s collector does, so it sits
+    // above `log_scope`; the builder, the sweeps and the Monte Carlo driver
+    // read down into it.
+    ("statistical_draws", 1),
     // SPICE RAW waveform files, read and written. A leaf by construction:
     // `raw_export` names nothing in the crate at all and the reader needs only
     // `resource` for its read limits, so a format module never has to move
