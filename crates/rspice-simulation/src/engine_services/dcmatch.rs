@@ -34,14 +34,22 @@ pub struct DcMismatchData {
     pub card: DcMatchCard,
 }
 
-/// What the Studio can do about a design that declares no statistics.
+/// The engine's refusal of a design that declares no statistics, followed
+/// by what the Studio can do about it.
 ///
 /// Appended after the engine's own sentence, never instead of it, and only
 /// when the design really does declare no variation — the engine refuses
 /// for other reasons too, and telling an operator to attach a library when
-/// one is already attached would send them the wrong way.
-const STATISTICS_REMEDY: &str = " Attach a Spectre model library whose bound section declares one, \
-                                 or include a Spectre file that does.";
+/// one is already attached would send them the wrong way. The engine's
+/// sentence is closed first, so the two read as two sentences.
+pub(super) fn with_statistics_remedy(refusal: &str) -> String {
+    let refusal = refusal.trim_end();
+    let stop = if refusal.ends_with('.') { "" } else { "." };
+    format!(
+        "{refusal}{stop} Attach a Spectre model library whose bound section declares one, or \
+         include a Spectre file that does."
+    )
+}
 
 /// Execute with the caller's source, cancellation, and resource policy.
 pub fn run_dc_mismatch_analysis_with_context(
@@ -69,7 +77,7 @@ pub fn run_dc_mismatch_analysis_with_context(
                 ServiceRunError::Failure(message)
                     if parsed.spectre_statistics.variations.is_empty() =>
                 {
-                    ServiceRunError::Failure(format!("{message}{STATISTICS_REMEDY}"))
+                    ServiceRunError::Failure(with_statistics_remedy(&message))
                 }
                 other => other,
             }

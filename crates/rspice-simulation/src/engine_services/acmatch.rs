@@ -20,10 +20,6 @@ pub struct AcMismatchData {
     pub card: AcMatchCard,
 }
 
-/// What the Studio can do about a design that declares no statistics.
-const STATISTICS_REMEDY: &str = " Attach a Spectre model library whose bound section declares one, \
-                                 or include a Spectre file that does.";
-
 /// Execute with the caller's source, cancellation, and resource policy.
 pub fn run_ac_mismatch_analysis_with_context(
     netlist_text: &str,
@@ -46,7 +42,7 @@ pub fn run_ac_mismatch_analysis_with_context(
                 ServiceRunError::Failure(message)
                     if parsed.spectre_statistics.variations.is_empty() =>
                 {
-                    ServiceRunError::Failure(format!("{message}{STATISTICS_REMEDY}"))
+                    ServiceRunError::Failure(super::dcmatch::with_statistics_remedy(&message))
                 }
                 other => other,
             },

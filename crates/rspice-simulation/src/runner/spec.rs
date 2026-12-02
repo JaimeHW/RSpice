@@ -2550,17 +2550,12 @@ R2 out 0 {r2v}\n";
         )
         .expect_err("a design with no statistics is refused");
         let message = format!("{error}");
+        // The engine's sentence, closed, then the Studio's remedy.
         assert!(
             message.contains(
                 ".DCMATCH needs a `statistics { mismatch { vary ... } }` block; none is bound to \
-                 this design"
-            ),
-            "{message}"
-        );
-        assert!(
-            message.contains(
-                "Attach a Spectre model library whose bound section declares one, or include a \
-                 Spectre file that does."
+                 this design. Attach a Spectre model library whose bound section declares one, or \
+                 include a Spectre file that does."
             ),
             "{message}"
         );
@@ -2705,11 +2700,10 @@ R2 out 0 {r2v}\n";
         .expect_err("a design with no statistics is refused");
         let message = format!("{error}");
         assert!(
-            message.contains(".ACMATCH needs a `statistics { mismatch { vary ... } }` block"),
-            "{message}"
-        );
-        assert!(
-            message.contains("Attach a Spectre model library whose bound section declares one"),
+            message.contains(
+                ".ACMATCH needs a `statistics { mismatch { vary ... } }` block; none is bound to \
+                 this design. Attach a Spectre model library whose bound section declares one"
+            ),
             "{message}"
         );
     }
