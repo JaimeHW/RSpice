@@ -367,11 +367,7 @@ fn specification(
     }
     let unfinished = super::model::no_value(&shown);
     if unfinished > 0 {
-        let words = if unfinished == 1 {
-            "1 trial did not finish".to_owned()
-        } else {
-            format!("{unfinished} trials did not finish")
-        };
+        let words = super::model::unfinished_words(unfinished);
         let _ = property_row_toned(ui, "No value", &words, failing_ink);
     }
 

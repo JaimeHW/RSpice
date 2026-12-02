@@ -316,13 +316,9 @@ pub(super) fn monte_carlo_summary(
         });
     let unfinished = match digest.unfinished {
         0 => Vec::new(),
-        1 => vec![
+        count => vec![
             words(" \u{00b7} "),
-            ("1 trial did not finish".to_owned(), SummaryInk::Failing),
-        ],
-        many => vec![
-            words(" \u{00b7} "),
-            (format!("{many} trials did not finish"), SummaryInk::Failing),
+            (model::unfinished_words(count), SummaryInk::Failing),
         ],
     };
     let problem = (!failing.is_empty()).then_some(Problem::Failure);

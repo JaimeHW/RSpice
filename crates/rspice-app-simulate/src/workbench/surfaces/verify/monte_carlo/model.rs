@@ -18,8 +18,9 @@ use super::yield_view::row_distribution;
 use super::*;
 use crate::ui::widgets::table::{TextRun, Tone};
 
-/// A trial as every row of its campaign lists it: the analysis that ran it
-/// and its number.
+/// A trial as its campaign's first row lists it: the analysis that measured
+/// it there and its number. A trial solves each analysis apart, so another
+/// row of the campaign can read the same trial from another analysis.
 pub(crate) type TrialKey = (usize, Option<usize>);
 
 /// The specifications judged over one set of trials.
@@ -90,10 +91,21 @@ pub(crate) fn campaigns(sheet: &Sheet) -> Vec<Campaign> {
             .iter()
             .map(|trial| (trial.analysis, trial.index()))
             .collect::<Vec<_>>();
-        match campaigns
-            .iter_mut()
-            .find(|campaign| campaign.trials == trials)
-        {
+        // The same draws in the same order, whichever analyses read them.
+        let same = |campaign: &&mut Campaign| {
+            sheet.rows[campaign.rows[0]]
+                .statistics
+                .as_ref()
+                .is_some_and(|first| {
+                    first.trials.len() == statistics.trials.len()
+                        && first
+                            .trials
+                            .iter()
+                            .zip(&statistics.trials)
+                            .all(|(left, right)| left.same_draw(right))
+                })
+        };
+        match campaigns.iter_mut().find(same) {
             Some(campaign) => campaign.rows.push(index),
             None => campaigns.push(Campaign {
                 rows: vec![index],
@@ -403,11 +415,14 @@ pub(crate) fn yield_bands(
                     .filter(|row| campaign.rows.contains(row))
                     .map(|row| YieldRow { row, point: None })
                     .collect::<Vec<_>>();
-                (!rows.is_empty()).then(|| YieldBand {
-                    label: group.label.clone(),
-                    facts: Vec::new(),
-                    tone: Tone::Neutral,
-                    rows,
+                (!rows.is_empty()).then(|| {
+                    let (facts, tone) = analysis_band_facts(sheet, campaign, &rows);
+                    YieldBand {
+                        label: group.label.clone(),
+                        facts,
+                        tone,
+                        rows,
+                    }
                 })
             }))
             .collect();
@@ -450,6 +465,43 @@ pub(crate) fn yield_bands(
         }
     }
     bands
+}
+
+/// How many trials gave some specification no value, in words.
+pub(crate) fn unfinished_words(count: usize) -> String {
+    if count == 1 {
+        "1 trial did not finish".to_owned()
+    } else {
+        format!("{count} trials did not finish")
+    }
+}
+
+/// An analysis band's facts: how many of its trials gave one of its rows
+/// no value, in the failing tone; nothing when every trial gave a value.
+fn analysis_band_facts(
+    sheet: &Sheet,
+    campaign: &Campaign,
+    rows: &[YieldRow],
+) -> (Vec<TextRun>, Tone) {
+    let unfinished = (0..campaign.trials.len())
+        .filter(|at| {
+            rows.iter().any(|row| {
+                sheet.rows[row.row]
+                    .statistics
+                    .as_ref()
+                    .and_then(|statistics| statistics.trials.get(*at))
+                    .is_some_and(|trial| trial.value.is_none())
+            })
+        })
+        .count();
+    if unfinished == 0 {
+        (Vec::new(), Tone::Neutral)
+    } else {
+        (
+            vec![TextRun::Value(unfinished_words(unfinished))],
+            Tone::Error,
+        )
+    }
 }
 
 /// The signed margin of `value` to a row's limit: positive inside it,
