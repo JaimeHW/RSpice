@@ -198,6 +198,15 @@ pub struct PacResult {
     /// sidebands that remain — so this selects what a publisher emits, not
     /// what was computed. Default `true`.
     pub include_dc: bool,
+
+    /// The harmonic a relative sweep counted from, or `None` for an absolute
+    /// sweep. `frequencies` are always the input frequencies driven; a
+    /// relative sweep's own values are [`Self::sweep_values`].
+    pub relative_harmonic: Option<u32>,
+
+    /// The swept values of a relative sweep, one per frequency point; empty
+    /// for an absolute sweep, whose swept values are `frequencies`.
+    relative_sweep: Vec<Value>,
 }
 
 impl PacResult {
@@ -344,7 +353,38 @@ impl PacResult {
             residual: 0.0,
             pac_magnitude: 1.0,
             include_dc: true,
+            relative_harmonic: None,
+            relative_sweep: Vec::new(),
         })
+    }
+
+    /// Record that the sweep was relative to `harmonic`, with `values` its
+    /// swept values, one per frequency point.
+    pub fn set_relative_sweep(
+        &mut self,
+        harmonic: u32,
+        values: Vec<Value>,
+    ) -> Result<(), PacError> {
+        if values.len() != self.frequencies.len() {
+            return Err(PacError::InvalidResult(format!(
+                "a relative sweep of {} values cannot label {} frequency points",
+                values.len(),
+                self.frequencies.len()
+            )));
+        }
+        self.relative_harmonic = Some(harmonic);
+        self.relative_sweep = values;
+        Ok(())
+    }
+
+    /// The swept values, one per frequency point: a relative sweep's own
+    /// values, or the input frequencies of an absolute sweep.
+    pub fn sweep_values(&self) -> &[Value] {
+        if self.relative_harmonic.is_some() {
+            &self.relative_sweep
+        } else {
+            &self.frequencies
+        }
     }
 
     /// Get the number of frequency points

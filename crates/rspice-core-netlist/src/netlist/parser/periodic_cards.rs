@@ -603,6 +603,8 @@ pub(super) fn parse_pac_command(
     let mut pac_magnitude = None;
     let mut include_dc = None;
     let mut source = None;
+    let mut relative = None;
+    let mut relative_harmonic = None;
 
     loop {
         skip_commas(stream);
@@ -632,6 +634,32 @@ pub(super) fn parse_pac_command(
                 CARD,
                 line_num,
                 "OUT",
+            )?,
+            "SWEEPTYPE" => {
+                let value = card_name(stream, line_num, CARD, "SWEEPTYPE")?;
+                let is_relative = match value.to_ascii_uppercase().as_str() {
+                    "ABSOLUTE" => false,
+                    "RELATIVE" => true,
+                    _ => {
+                        return Err(card_error(
+                            CARD,
+                            line_num,
+                            AnalysisCardIssue::InvalidChoice {
+                                field: "SWEEPTYPE",
+                                value,
+                                expected: "ABSOLUTE or RELATIVE",
+                            },
+                        ));
+                    }
+                };
+                bind_once(&mut relative, is_relative, CARD, line_num, "SWEEPTYPE")?;
+            }
+            "RELHARMNUM" => bind_once(
+                &mut relative_harmonic,
+                card_signed(stream, line_num, params, CARD, "RELHARMNUM", 0)?.unsigned_abs(),
+                CARD,
+                line_num,
+                "RELHARMNUM",
             )?,
             // A zero span measures the central conversion channel.
             "MAXSIDEBAND" => bind_once(
@@ -767,6 +795,23 @@ pub(super) fn parse_pac_command(
         ));
     }
 
+    // A relative sweep counts from the first harmonic unless it names
+    // another; a harmonic named for an absolute sweep would be dropped.
+    let relative_harmonic = match (relative.unwrap_or(false), relative_harmonic) {
+        (true, harmonic) => Some(harmonic.unwrap_or(1)),
+        (false, None) => None,
+        (false, Some(_)) => {
+            return Err(card_error(
+                CARD,
+                line_num,
+                AnalysisCardIssue::RequiresSetting {
+                    field: "RELHARMNUM",
+                    setting: "SWEEPTYPE=RELATIVE",
+                },
+            ));
+        }
+    };
+
     let include_dc = include_dc.unwrap_or(PacCard::DEFAULT_INCLUDE_DC);
     // A card that both withholds sideband zero and analyses no other sideband
     // states a run with nothing to publish, so it is refused where it is
@@ -794,6 +839,7 @@ pub(super) fn parse_pac_command(
         pac_magnitude: pac_magnitude.unwrap_or(PacCard::DEFAULT_PAC_MAGNITUDE),
         include_dc,
         source: source.unwrap_or_default(),
+        relative_harmonic,
     })))
 }
 
@@ -1988,6 +2034,72 @@ mod tests {
         assert!(
             !pac(".HB 1G\n.PAC DEC 10 1k 1G INPUT=VRF OUT=out MAXSIDEBAND=1 INCLUDEDC=NO")
                 .include_dc
+        );
+    }
+
+    #[test]
+    fn pac_sweeps_relative_to_the_first_harmonic_unless_it_names_another() {
+        let card = |keywords: &str| {
+            pac(&format!(
+                ".HB 1G\n.PAC LIN 5 10k 50k INPUT=VRF OUT=out {keywords}"
+            ))
+            .relative_harmonic
+        };
+        assert_eq!(card(""), None);
+        assert_eq!(card("SWEEPTYPE=ABSOLUTE"), None);
+        assert_eq!(card("SWEEPTYPE=RELATIVE"), Some(1));
+        assert_eq!(card("sweeptype=relative relharmnum=2"), Some(2));
+        assert_eq!(card("RELHARMNUM=0 SWEEPTYPE=RELATIVE"), Some(0));
+    }
+
+    #[test]
+    fn pac_refuses_a_relative_sweep_it_cannot_read_with_what_to_change() {
+        let issue = |keywords: &str| {
+            card_failure(&format!(
+                ".HB 1G\n.PAC LIN 5 10k 50k INPUT=VRF OUT=out {keywords}"
+            ))
+            .2
+            .to_string()
+        };
+        assert_eq!(
+            issue("RELHARMNUM=2"),
+            "RELHARMNUM only applies with SWEEPTYPE=RELATIVE; add SWEEPTYPE=RELATIVE or \
+             remove RELHARMNUM"
+        );
+        assert_eq!(
+            issue("SWEEPTYPE=ABSOLUTE RELHARMNUM=2"),
+            "RELHARMNUM only applies with SWEEPTYPE=RELATIVE; add SWEEPTYPE=RELATIVE or \
+             remove RELHARMNUM"
+        );
+        assert_eq!(
+            issue("SWEEPTYPE=SIDEWAYS"),
+            "SWEEPTYPE must be ABSOLUTE or RELATIVE, got 'SIDEWAYS'"
+        );
+        assert!(issue("SWEEPTYPE=RELATIVE RELHARMNUM=-1").starts_with("RELHARMNUM must be"));
+        assert_eq!(
+            issue("SWEEPTYPE=RELATIVE SWEEPTYPE=ABSOLUTE"),
+            "keyword SWEEPTYPE authored more than once"
+        );
+    }
+
+    #[test]
+    fn pac_refuses_a_sweep_with_no_points_or_no_positive_range() {
+        let issue = |sweep: &str| {
+            card_failure(&format!(".HB 1G\n.PAC {sweep} INPUT=VRF OUT=out"))
+                .2
+                .to_string()
+        };
+        assert_eq!(
+            issue("LIN 0 1k 2k"),
+            "np must be a whole number >= 1, got 0"
+        );
+        assert_eq!(
+            issue("LIN 5 2k 1k"),
+            "fstop must be a frequency at or above fstart, got 1000"
+        );
+        assert_eq!(
+            issue("LIN 5 0 1k"),
+            "fstart must be a positive frequency in Hz, got 0"
         );
     }
 

@@ -86,6 +86,11 @@ pub struct PacConfig {
 
     /// Fundamental frequency from PSS (will be set from PSS result)
     pub fundamental_freq: Value,
+
+    /// The harmonic a relative sweep counts from. Each input frequency is
+    /// the swept value plus this many fundamentals, and the swept values
+    /// stay the result's axis. `None` sweeps absolute input frequencies.
+    pub relative_harmonic: Option<u32>,
 }
 
 impl Default for PacConfig {
@@ -105,6 +110,7 @@ impl Default for PacConfig {
             include_dc: true,
             pac_magnitude: 1.0,    // Unit drive
             fundamental_freq: 0.0, // Set from PSS
+            relative_harmonic: None,
         }
     }
 }
@@ -183,6 +189,23 @@ impl PacConfig {
     pub fn with_fundamental(mut self, freq: Value) -> Self {
         self.fundamental_freq = freq;
         self
+    }
+
+    /// Sweep relative to a harmonic: each input frequency is the swept value
+    /// plus `harmonic` fundamentals.
+    pub fn with_relative_harmonic(mut self, harmonic: u32) -> Self {
+        self.relative_harmonic = Some(harmonic);
+        self
+    }
+
+    /// The input frequency a swept value drives: the value itself, or for a
+    /// relative sweep the value plus `relative_harmonic` fundamentals. The
+    /// fundamental must already be bound.
+    pub fn input_frequency(&self, swept: Value) -> Value {
+        match self.relative_harmonic {
+            Some(harmonic) => Value::from(harmonic).mul_add(self.fundamental_freq, swept),
+            None => swept,
+        }
     }
 
     /// Generate frequency points while preserving validation and resource failures.
@@ -306,6 +329,7 @@ impl From<&crate::netlist::PacCard> for PacConfig {
             include_dc: card.include_dc,
             pac_magnitude: card.pac_magnitude,
             fundamental_freq: 0.0,
+            relative_harmonic: card.relative_harmonic,
         }
     }
 }
@@ -354,6 +378,7 @@ impl From<&crate::netlist::PxfCard> for PacConfig {
             include_dc: true,
             pac_magnitude: 1.0,
             fundamental_freq: 0.0,
+            relative_harmonic: None,
         }
     }
 }
@@ -416,8 +441,10 @@ mod card_conversion_tests {
     fn every_authored_field_survives_the_conversion() {
         let converted = PacConfig::from(&card(
             ".pac lin 21 1meg 5meg input=vrf out=v(out,ref) sidebandmin=-3 \
-             sidebandmax=7 reltol=1e-5 abstol=1e-15 pacmag=0.25 includedc=no from=hb",
+             sidebandmax=7 reltol=1e-5 abstol=1e-15 pacmag=0.25 includedc=no from=hb \
+             sweeptype=relative relharmnum=2",
         ));
+        assert_eq!(converted.relative_harmonic, Some(2));
         assert_eq!(converted.pac_magnitude, 0.25);
         assert!(!converted.include_dc);
         assert_eq!(converted.sweep_type, PacSweepType::Linear);
@@ -441,6 +468,7 @@ mod card_conversion_tests {
             ".PAC LIN 2 1k 1k INPUT=VRF OUT=out SIDEBANDMIN=0 SIDEBANDMAX=0",
             ".PAC DEC 1 1 1G INPUT=VRF OUT=out RELTOL=1e-9 ABSTOL=1e-18",
             ".PAC DEC 10 1k 1G INPUT=VRF OUT=out PACMAG=1e-3 INCLUDEDC=NO",
+            ".PAC LIN 5 10k 50k INPUT=VRF OUT=out SWEEPTYPE=RELATIVE RELHARMNUM=3",
         ] {
             let converted = PacConfig::from(&card(source));
             assert!(

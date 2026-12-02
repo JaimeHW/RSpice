@@ -226,11 +226,13 @@ impl Engine {
             .transpose()?
             .unwrap_or_default();
 
-        let mut sweep_config = config.clone();
-        sweep_config.fundamental_freq = config.fundamental_freq;
-        let frequencies = sweep_config
+        let swept = config
             .try_frequency_points_with_abort(abort)
             .map_err(|error| error.into_simulation_error("Invalid PAC frequency sweep"))?;
+        let frequencies: Vec<Value> = swept
+            .iter()
+            .map(|&value| config.input_frequency(value))
+            .collect();
         if frequencies.is_empty() {
             return Err(SimulationError::Circuit(
                 "PAC frequency sweep produced no points".to_string(),
@@ -312,6 +314,11 @@ impl Engine {
         // it; see `PacResult::pac_magnitude` and `PacResult::include_dc`.
         result.pac_magnitude = config.pac_magnitude;
         result.include_dc = config.include_dc;
+        if let Some(harmonic) = config.relative_harmonic {
+            result
+                .set_relative_sweep(harmonic, swept)
+                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+        }
 
         // Excitation columns: the input source's own frequency (m = 0)
         // always; every input sideband when a conversion matrix is wanted.

@@ -3388,6 +3388,11 @@ pub struct PacCard {
     pub include_dc: bool,
     /// Which upstream periodic analysis this card linearizes around.
     pub source: PeriodicSourceSelector,
+    /// The harmonic a relative sweep counts from: `SWEEPTYPE=RELATIVE`, with
+    /// `RELHARMNUM=` naming it (1 when unsaid). Each input frequency is the
+    /// swept value plus this many fundamentals, and the sweep's own values
+    /// stay its axis. `None` for an absolute sweep, the default.
+    pub relative_harmonic: Option<u32>,
 }
 
 impl PacCard {
@@ -3767,6 +3772,12 @@ pub enum AnalysisCardIssue {
     },
     /// Tokens remain after the card's grammar is complete.
     TrailingToken { token: String },
+    /// A field that means something only beside another field's setting,
+    /// authored without it.
+    RequiresSetting {
+        field: &'static str,
+        setting: &'static str,
+    },
 }
 
 impl std::fmt::Display for AnalysisCardIssue {
@@ -3800,6 +3811,10 @@ impl std::fmt::Display for AnalysisCardIssue {
             Self::TrailingToken { token } => {
                 write!(formatter, "unexpected trailing token '{token}'")
             }
+            Self::RequiresSetting { field, setting } => write!(
+                formatter,
+                "{field} only applies with {setting}; add {setting} or remove {field}"
+            ),
         }
     }
 }

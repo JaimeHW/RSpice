@@ -181,9 +181,13 @@ impl Engine {
         config
             .validate()
             .map_err(|e| SimulationError::Circuit(format!("Invalid PAC config: {e}")))?;
-        let frequencies = config
+        let swept = config
             .try_frequency_points_with_abort(abort)
             .map_err(|error| error.into_simulation_error("Invalid PAC frequency sweep"))?;
+        let frequencies: Vec<Value> = swept
+            .iter()
+            .map(|&value| config.input_frequency(value))
+            .collect();
         if frequencies.is_empty() {
             return Err(SimulationError::Circuit(
                 "PAC frequency sweep produced no points".to_string(),
@@ -314,6 +318,11 @@ impl Engine {
         }
         result.pac_magnitude = config.pac_magnitude;
         result.include_dc = config.include_dc;
+        if let Some(harmonic) = config.relative_harmonic {
+            result
+                .set_relative_sweep(harmonic, swept)
+                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+        }
         // Each frequency's own response is read at every unknown; with an
         // output, each other input sideband's response is read there alone.
         let inputs: Vec<i32> = (config.sideband_min..=config.sideband_max)

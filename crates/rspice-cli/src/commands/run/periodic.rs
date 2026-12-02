@@ -312,6 +312,10 @@ fn export_pac(
     let table = pac_export_table(
         &result.frequencies,
         result.fundamental_frequency,
+        result
+            .relative_harmonic
+            .is_some()
+            .then(|| result.sweep_values()),
         &sidebands,
     );
     let responses = sidebands.iter().flat_map(|entry| {
@@ -463,10 +467,12 @@ fn pac_projected_sidebands(
 }
 
 /// The flat PAC table: the offset-frequency scale and one complex column per
-/// projected signal per sideband, named `<signal>:sb<index>`.
+/// projected signal per sideband, named `<signal>:sb<index>`. A relative
+/// sweep adds its own swept values as `relative_frequency`.
 fn pac_export_table(
     frequencies: &[f64],
     fundamental: f64,
+    relative: Option<&[f64]>,
     sidebands: &[PacSideband],
 ) -> ExportTable {
     let mut columns = sidebands
@@ -487,6 +493,14 @@ fn pac_export_table(
         var_type: "frequency".into(),
         data: ColumnData::Real(vec![fundamental; frequencies.len()]),
     });
+    if let Some(relative) = relative {
+        columns.push(ExportColumn {
+            unit: Some("Hz".into()),
+            name: "relative_frequency".into(),
+            var_type: "frequency".into(),
+            data: ColumnData::Real(relative.to_vec()),
+        });
+    }
     columns.extend(sidebands.iter().map(|entry| ExportColumn {
         unit: Some("Hz".into()),
         name: format!("frequency(sb{})", entry.sideband),
