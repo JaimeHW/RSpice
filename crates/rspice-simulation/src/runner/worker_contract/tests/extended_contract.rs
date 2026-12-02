@@ -619,7 +619,7 @@ fn worker_spec_request_preserves_pac_pxf_execution_options() {
         points_per_unit: 13,
         sweep: rspice_simulation_contract::config::FrequencySweep::Octave,
         input_source: "VRF".to_string(),
-        output_node: "mix_out".to_string(),
+        output_node: Some("mix_out".to_string()),
         output_ref: Some("vref".to_string()),
         pac_magnitude: 0.25,
         include_dc: false,

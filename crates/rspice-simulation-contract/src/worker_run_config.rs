@@ -72,7 +72,10 @@ pub struct WorkerPacRunConfig {
     #[serde(default)]
     pub sideband_min: Option<i32>,
     pub input_source: String,
-    pub output_node: String,
+    /// Absent when the card names no output: the run reports every node's
+    /// sidebands. A request an older worker wrote always carries one.
+    #[serde(default)]
+    pub output_node: Option<String>,
     pub output_ref: Option<String>,
     pub pac_magnitude: f64,
     pub include_dc: bool,
@@ -187,4 +190,58 @@ pub enum WorkerPnoiseReference {
     Output,
     Input,
     Phase,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pac_request(output_node: Option<&str>) -> WorkerPacRunConfig {
+        WorkerPacRunConfig {
+            pss_fundamental_freq: 1.0e6,
+            pss_num_harmonics: 9,
+            pss_tolerance: 1.0e-6,
+            start_freq: 1.0e3,
+            stop_freq: 1.0e6,
+            points_per_unit: 10,
+            sweep: FrequencySweep::Decade,
+            sideband_max: 3,
+            sideband_min: None,
+            input_source: "VRF".to_owned(),
+            output_node: output_node.map(str::to_owned),
+            output_ref: None,
+            pac_magnitude: 1.0,
+            include_dc: true,
+            reltol: 1.0e-3,
+            abstol: 1.0e-12,
+            carrier: WorkerPeriodicCarrier::Preceding,
+            relative_harmonic: None,
+        }
+    }
+
+    /// A request that names its output writes it as the bare string an
+    /// older worker wrote, so either reads the other's request, and a request
+    /// that names none reads back as naming none.
+    #[test]
+    fn a_pac_request_crosses_the_wire_with_and_without_an_output() {
+        let named = serde_json::to_value(pac_request(Some("out"))).expect("the request encodes");
+        assert_eq!(named["output_node"], serde_json::json!("out"));
+        let decoded: WorkerPacRunConfig =
+            serde_json::from_value(named.clone()).expect("the request decodes");
+        assert_eq!(decoded, pac_request(Some("out")));
+
+        let unnamed = serde_json::to_value(pac_request(None)).expect("the request encodes");
+        let decoded: WorkerPacRunConfig =
+            serde_json::from_value(unnamed).expect("the request decodes");
+        assert_eq!(decoded, pac_request(None));
+
+        let mut absent = named;
+        absent
+            .as_object_mut()
+            .expect("the request is an object")
+            .remove("output_node");
+        let decoded: WorkerPacRunConfig =
+            serde_json::from_value(absent).expect("a request without the field decodes");
+        assert_eq!(decoded.output_node, None);
+    }
 }

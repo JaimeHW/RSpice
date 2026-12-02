@@ -149,7 +149,7 @@ fn hb_op_handoff_preserves_environment_for_all_consumers() {
             sideband_min: -1,
             sideband_max: 0,
             input_source: "VIN".into(),
-            output_node: "out".into(),
+            output_node: Some("out".into()),
             pac_magnitude: 2.5,
             carrier,
             ..Default::default()

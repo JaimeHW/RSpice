@@ -140,7 +140,8 @@ pub fn pac_run_config_from_dialog(
         sideband_min,
         sideband_max,
         input_source: pac_cfg.input_source,
-        output_node: pac_cfg.output_node,
+        // The dialog always names the output it plots.
+        output_node: Some(pac_cfg.output_node),
         output_ref,
         pac_magnitude: pac_cfg.pac_magnitude,
         include_dc: pac_cfg.include_dc,

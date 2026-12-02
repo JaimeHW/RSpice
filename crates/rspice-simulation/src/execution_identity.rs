@@ -810,7 +810,9 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         // digests to the same bytes it always did.
         writer.i32(config.sideband_max);
         writer.string(&config.input_source);
-        writer.string(&config.output_node);
+        // A named output keeps the bytes it always digested. No output
+        // digests as the empty name, which a named output never is.
+        writer.string(config.output_node.as_deref().unwrap_or_default());
         writer.option(config.output_ref.as_ref(), |w, v| w.string(v));
         writer.f64(config.pac_magnitude);
         writer.bool(config.include_dc);

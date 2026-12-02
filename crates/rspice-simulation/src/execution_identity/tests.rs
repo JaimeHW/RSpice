@@ -543,7 +543,9 @@ fn an_unauthored_carrier_leaves_the_plan_digest_unchanged() {
         writer.u8(frequency_sweep_tag(config.sweep));
         writer.i32(config.sideband_max);
         writer.string(&config.input_source);
-        writer.string(&config.output_node);
+        // The default's output, as the bare string a named output has
+        // always digested.
+        writer.string("VOUT");
         writer.option(config.output_ref.as_ref(), |w, v| w.string(v));
         writer.f64(config.pac_magnitude);
         writer.bool(config.include_dc);
@@ -631,7 +633,9 @@ fn a_pss_carried_request_keeps_its_digest() {
         writer.u8(frequency_sweep_tag(config.sweep));
         writer.i32(config.sideband_max);
         writer.string(&config.input_source);
-        writer.string(&config.output_node);
+        // The default's output, as the bare string a named output has
+        // always digested.
+        writer.string("VOUT");
         writer.option(config.output_ref.as_ref(), |w, v| w.string(v));
         writer.f64(config.pac_magnitude);
         writer.bool(config.include_dc);
@@ -653,6 +657,31 @@ fn a_pss_carried_request_keeps_its_digest() {
         writer.finish(),
         "a FROM=PSS request digests the bytes it digested before the other family had a route"
     );
+}
+
+/// A `.PAC` that names no output is a different run from one that names an
+/// output, and the named one keeps the bytes the two tests above pin.
+#[test]
+fn a_pac_that_names_no_output_is_a_run_of_its_own() {
+    use crate::periodic::PacRunConfig;
+
+    let digest = |output_node: Option<&str>| {
+        analysis_config_digest(
+            ".pac",
+            &AnalysisSpec::Pac,
+            None,
+            &SpecExecutionOptions {
+                pac: Some(PacRunConfig {
+                    output_node: output_node.map(str::to_owned),
+                    ..PacRunConfig::default()
+                }),
+                ..SpecExecutionOptions::default()
+            },
+            None,
+        )
+    };
+    assert_ne!(digest(None), digest(Some("VOUT")));
+    assert_ne!(digest(Some("VOUT")), digest(Some("OTHER")));
 }
 
 /// A symmetric sideband range digests exactly as the single bound it

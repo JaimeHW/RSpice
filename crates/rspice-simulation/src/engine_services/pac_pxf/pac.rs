@@ -41,7 +41,8 @@ pub struct PacTrace {
 
 pub(crate) struct PacInternalResult {
     pub(crate) pac_result: rspice_core::analysis::pac::PacResult,
-    pub(super) output_node_name: String,
+    /// The result's own spelling of the output node, when the run names one.
+    pub(super) output_node_name: Option<String>,
 }
 
 fn run_pac_internal_impl(
@@ -130,17 +131,20 @@ fn finish_pac_internal(
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<PacInternalResult> {
     validate_pac_result(&pac_result, config, carrier_fundamental)?;
-    let output_node_idx =
-        resolve_pac_output_node_with_abort(&pac_result, &config.output_node, abort)?.ok_or_else(
-            || {
-                ServiceRunError::Failure(format!(
-                    "PAC output node '{}' was not found in PSS result nodes {:?}",
-                    config.output_node, pac_result.node_names
-                ))
-            },
-        )?;
+    let output_node_name = match &config.output_node {
+        Some(output_node) => {
+            let index = resolve_pac_output_node_with_abort(&pac_result, output_node, abort)?
+                .ok_or_else(|| {
+                    ServiceRunError::Failure(format!(
+                        "PAC output node '{output_node}' was not found in PSS result nodes {:?}",
+                        pac_result.node_names
+                    ))
+                })?;
+            Some(pac_result.node_names[index].clone())
+        }
+        None => None,
+    };
     ensure_not_aborted(abort)?;
-    let output_node_name = pac_result.node_names[output_node_idx].clone();
 
     Ok(PacInternalResult {
         pac_result,
@@ -261,6 +265,11 @@ fn validate_pac_result(
                 )));
             }
         }
+        // A run that names no output has no conversion matrix to check: the
+        // engine builds it only where there is an output to read it at.
+        if config.output_node.is_none() {
+            continue;
+        }
         for output_sideband in result.sideband_indices() {
             for input_sideband in result.sideband_indices() {
                 let value = result
@@ -339,12 +348,22 @@ pub(crate) fn run_pac_analysis_on_materialized_with_context(
     // A relative sweep is read against its own swept values; each frequency
     // the engine drove is that value plus the harmonic it counted from.
     let frequencies = pac_result.sweep_values().to_vec();
-    let output_node_name = pac_internal.output_node_name;
+    let points = frequencies.len();
+    let scale = config.pac_magnitude;
+    let voltage_channels = match &pac_internal.output_node_name {
+        Some(output_node) => vec![VoltageChannel::Output(output_node)],
+        None => pac_result
+            .node_names
+            .iter()
+            .enumerate()
+            .map(|(index, node)| VoltageChannel::Node(index, node))
+            .collect(),
+    };
 
     let traces_per_sideband = pac_result
         .branch_names
         .len()
-        .checked_add(1)
+        .checked_add(voltage_channels.len())
         .ok_or_else(|| ServiceRunError::Failure("PAC trace count overflows usize".to_owned()))?;
     let trace_count = sidebands
         .len()
@@ -354,79 +373,71 @@ pub(crate) fn run_pac_analysis_on_materialized_with_context(
     traces.try_reserve_exact(trace_count).map_err(|error| {
         ServiceRunError::Failure(format!("PAC trace allocation failed: {error}"))
     })?;
-    for (sideband_index, sideband) in sidebands.iter().enumerate() {
+    for (sideband_index, &sideband) in sidebands.iter().enumerate() {
         poll_periodically(abort, sideband_index)?;
-        let voltage_name = format!("V({})[sb={:+}]", output_node_name, sideband);
-        let mut voltage_values = Vec::new();
-        voltage_values
-            .try_reserve_exact(frequencies.len())
-            .map_err(|error| {
-                ServiceRunError::Failure(format!(
-                    "PAC voltage-trace allocation failed for '{voltage_name}': {error}"
-                ))
-            })?;
-        for freq_idx in 0..frequencies.len() {
-            poll_periodically(abort, freq_idx)?;
-            // The configured conversion matrix is the authoritative output
-            // channel: unlike the per-node spectra, it includes output_ref
-            // for a differential PAC measurement.
-            let voltage = pac_result
-                .conversion_matrix
-                .get(freq_idx, *sideband, 0)
-                .map_err(|error| {
-                    ServiceRunError::Failure(format!(
-                        "PAC conversion result is unavailable: {error}"
-                    ))
-                })?;
-            voltage_values.push(checked_scale_pac_value(
-                voltage,
-                config.pac_magnitude,
-                &voltage_name,
-                freq_idx,
-            )?);
+        for channel in &voltage_channels {
+            let trace = match *channel {
+                VoltageChannel::Output(node) => pac_trace(
+                    format!("V({node})[sb={sideband:+}]"),
+                    "V",
+                    points,
+                    scale,
+                    abort,
+                    |point| {
+                        pac_result
+                            .conversion_matrix
+                            .get(point, sideband, 0)
+                            .map_err(|error| {
+                                ServiceRunError::Failure(format!(
+                                    "PAC conversion result is unavailable: {error}"
+                                ))
+                            })
+                    },
+                )?,
+                VoltageChannel::Node(index, node) => pac_trace(
+                    format!("V({node})[sb={sideband:+}]"),
+                    "V",
+                    points,
+                    scale,
+                    abort,
+                    |point| {
+                        pac_result
+                            .get_sideband_data(point, sideband)
+                            .and_then(|data| data.node_voltages.get(index))
+                            .copied()
+                            .ok_or_else(|| {
+                                ServiceRunError::Failure(format!(
+                                    "PAC node voltage '{node}' is unavailable at frequency point {}, sideband {sideband}",
+                                    point + 1
+                                ))
+                            })
+                    },
+                )?,
+            };
+            traces.push(trace);
         }
-        traces.push(PacTrace {
-            name: voltage_name,
-            unit: "V",
-            values: voltage_values,
-        });
 
         for (branch_index, branch_name) in pac_result.branch_names.iter().enumerate() {
             poll_periodically(abort, branch_index)?;
-            let trace_name = format!("I({branch_name})[sb={sideband:+}]");
-            let mut current_values = Vec::new();
-            current_values
-                .try_reserve_exact(frequencies.len())
-                .map_err(|error| {
-                    ServiceRunError::Failure(format!(
-                        "PAC current-trace allocation failed for '{trace_name}': {error}"
-                    ))
-                })?;
-            for freq_idx in 0..frequencies.len() {
-                poll_periodically(abort, freq_idx)?;
-                let current = pac_result
-                    .get_sideband_data(freq_idx, *sideband)
-                    .and_then(|data| data.branch_currents.get(branch_index))
-                    .copied()
-                    .ok_or_else(|| {
-                        ServiceRunError::Failure(format!(
-                            "PAC branch current '{branch_name}' is unavailable at frequency point {}, sideband {}",
-                            freq_idx + 1,
-                            sideband
-                        ))
-                    })?;
-                current_values.push(checked_scale_pac_value(
-                    current,
-                    config.pac_magnitude,
-                    &trace_name,
-                    freq_idx,
-                )?);
-            }
-            traces.push(PacTrace {
-                name: trace_name,
-                unit: "A",
-                values: current_values,
-            });
+            traces.push(pac_trace(
+                format!("I({branch_name})[sb={sideband:+}]"),
+                "A",
+                points,
+                scale,
+                abort,
+                |point| {
+                    pac_result
+                        .get_sideband_data(point, sideband)
+                        .and_then(|data| data.branch_currents.get(branch_index))
+                        .copied()
+                        .ok_or_else(|| {
+                            ServiceRunError::Failure(format!(
+                                "PAC branch current '{branch_name}' is unavailable at frequency point {}, sideband {sideband}",
+                                point + 1
+                            ))
+                        })
+                },
+            )?);
         }
     }
 
@@ -435,6 +446,42 @@ pub(crate) fn run_pac_analysis_on_materialized_with_context(
         frequencies,
         traces,
     })
+}
+
+/// Where one published PAC voltage trace is read.
+enum VoltageChannel<'a> {
+    /// The named output, read off the conversion matrix, which carries a
+    /// differential output's reference where the per-node spectra do not.
+    Output(&'a str),
+    /// One node's own sideband voltage. A run that names no output publishes
+    /// one for every node, as Spectre's pac reports them.
+    Node(usize, &'a str),
+}
+
+/// One trace of `points` values, each read by `value_at` and scaled by the
+/// drive amplitude `scale`.
+fn pac_trace(
+    name: String,
+    unit: &'static str,
+    points: usize,
+    scale: Value,
+    abort: &dyn AbortSignal,
+    value_at: impl Fn(usize) -> ServiceRunResult<Complex64>,
+) -> ServiceRunResult<PacTrace> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(points).map_err(|error| {
+        ServiceRunError::Failure(format!("PAC trace allocation failed for '{name}': {error}"))
+    })?;
+    for point in 0..points {
+        poll_periodically(abort, point)?;
+        values.push(checked_scale_pac_value(
+            value_at(point)?,
+            scale,
+            &name,
+            point,
+        )?);
+    }
+    Ok(PacTrace { name, unit, values })
 }
 
 #[cfg(test)]
@@ -469,7 +516,7 @@ mod tests {
             sideband_min: 0,
             sideband_max: 0,
             input_source: "V1".to_owned(),
-            output_node: "out".to_owned(),
+            output_node: Some("out".to_owned()),
             output_ref: None,
             pac_magnitude: 2.0,
             include_dc: true,
@@ -651,6 +698,112 @@ mod tests {
         );
     }
 
+    /// A run that names no output reports every node's sideband voltage, as
+    /// the engine's `.PAC` card without `OUT=` does.
+    ///
+    /// The fixture is a divider of two equal resistors driven at `PACMAG=2`,
+    /// so the drive node carries the drive and the midpoint half of it.
+    #[test]
+    fn a_pac_without_an_output_reports_every_nodes_sidebands() {
+        let config = PacRunConfig {
+            output_node: None,
+            ..one_point_config()
+        };
+        let data = run_pac_analysis_on_materialized_with_context(
+            &parse("* PAC without an output\nV1 in 0 DC 0 AC 1\nR1 in out 1k\nR2 out 0 1k\n.end\n"),
+            &config,
+            None,
+            ctx(&NoAbort),
+        )
+        .expect("a PAC that names no output completes");
+
+        let trace = |name: &str| {
+            data.traces
+                .iter()
+                .find(|trace| trace.name.eq_ignore_ascii_case(name))
+                .unwrap_or_else(|| panic!("{name} is published: {:?}", data.traces))
+        };
+        for (name, unit, expected) in [
+            ("V(in)[sb=+0]", "V", Complex64::new(2.0, 0.0)),
+            ("V(out)[sb=+0]", "V", Complex64::new(1.0, 0.0)),
+            ("I(V1)[sb=+0]", "A", Complex64::new(-1.0e-3, 0.0)),
+        ] {
+            let trace = trace(name);
+            assert_eq!(trace.unit, unit, "{name}");
+            assert!(
+                (trace.values[0] - expected).norm() <= 1.0e-12,
+                "{name} is {}, and the divider gives {expected}",
+                trace.values[0]
+            );
+        }
+        assert_eq!(data.traces.len(), 3, "{:?}", data.traces);
+    }
+
+    /// A run that names no output publishes each node's sidebands under the
+    /// name, and with exactly the values, that a run naming the node as its
+    /// output publishes.
+    ///
+    /// The fixture pumps a diode, so the sidebands beside zero carry signal
+    /// and the comparison is not of zeros.
+    #[test]
+    fn a_pac_without_an_output_publishes_the_named_output_runs_series() {
+        const DECK: &str = "* pumped diode\nV1 in 0 SIN(0.7 0.1 1Meg) AC 1\nR1 in out 1k\n\
+                            D1 out 0 DMOD\n.model DMOD D(IS=1e-14)\n.end\n";
+        let named = PacRunConfig {
+            sideband_min: -1,
+            sideband_max: 1,
+            ..one_point_config()
+        };
+        let unnamed = PacRunConfig {
+            output_node: None,
+            ..named.clone()
+        };
+        let netlist = parse(DECK);
+        let run = |config: &PacRunConfig| {
+            run_pac_analysis_on_materialized_with_context(&netlist, config, None, ctx(&NoAbort))
+                .expect("the pumped diode's PAC completes")
+        };
+        let (named, unnamed) = (run(&named), run(&unnamed));
+        assert_eq!(named.frequencies, unnamed.frequencies);
+
+        let voltages = |data: &PacData| {
+            data.traces
+                .iter()
+                .filter(|trace| trace.unit == "V")
+                .map(|trace| (trace.name.clone(), trace.values.clone()))
+                .collect::<Vec<_>>()
+        };
+        let from_output = voltages(&named);
+        let from_nodes = voltages(&unnamed);
+        assert_eq!(
+            from_output.len(),
+            3,
+            "one output, three sidebands: {from_output:?}"
+        );
+        for (name, values) in &from_output {
+            let node = from_nodes
+                .iter()
+                .find(|(node_name, _)| node_name == name)
+                .unwrap_or_else(|| panic!("{name} is published without an output: {from_nodes:?}"));
+            assert_eq!(&node.1, values, "{name}");
+        }
+        let upper = &from_output
+            .iter()
+            .find(|(name, _)| name.ends_with("[sb=+1]"))
+            .expect("the upper sideband is published")
+            .1;
+        assert!(
+            upper[0].norm() > 0.0,
+            "the pump moves signal into sideband +1"
+        );
+        // Every node is published, so the drive node is there too.
+        assert_eq!(
+            from_nodes.len(),
+            6,
+            "two nodes, three sidebands: {from_nodes:?}"
+        );
+    }
+
     #[test]
     fn pac_result_validation_rejects_branch_cardinality_identity_and_finiteness_drift() {
         let config = one_point_config();
@@ -773,7 +926,7 @@ mod tests {
 
         let mut config = one_point_config();
         config.pss_tolerance = 1.0e-9;
-        config.output_node = "out".to_owned();
+        config.output_node = Some("out".to_owned());
         // Authored one place away from the carrier, which is what an
         // autonomous run produces once the solver has moved the period.
         config.pss_fundamental_freq = CARRIER_FUNDAMENTAL * 1.000_001;

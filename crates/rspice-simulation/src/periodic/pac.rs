@@ -28,7 +28,13 @@ pub struct PacRunConfig {
     /// Highest output sideband index the lifted solve spans.
     pub sideband_max: i32,
     pub input_source: String,
-    pub output_node: String,
+    /// The node the conversion is read at, when the request names one.
+    ///
+    /// The engine's `.PAC` card may leave `OUT=` out, as Spectre's pac does:
+    /// the run then reports every node's sideband voltages, and there is no
+    /// conversion matrix to read.
+    pub output_node: Option<String>,
+    /// Reference node of a differential output; only beside an output node.
     pub output_ref: Option<String>,
     pub pac_magnitude: Value,
     pub include_dc: bool,
@@ -61,7 +67,7 @@ impl Default for PacRunConfig {
             sideband_min: -5,
             sideband_max: 5,
             input_source: "VRF".to_string(),
-            output_node: "VOUT".to_string(),
+            output_node: Some("VOUT".to_string()),
             output_ref: None,
             pac_magnitude: 1.0,
             include_dc: true,
@@ -108,8 +114,18 @@ impl PacRunConfig {
         if self.input_source.trim().is_empty() {
             return Err("PAC input source must be specified".to_string());
         }
-        if self.output_node.trim().is_empty() {
-            return Err("PAC output node must be specified".to_string());
+        match &self.output_node {
+            Some(node) if node.trim().is_empty() => {
+                return Err("PAC output node, when given, must name a node".to_string());
+            }
+            None if self
+                .output_ref
+                .as_deref()
+                .is_some_and(|reference| !reference.trim().is_empty()) =>
+            {
+                return Err("PAC output reference needs an output node beside it".to_string());
+            }
+            _ => {}
         }
         if !self.pac_magnitude.is_finite() || self.pac_magnitude <= 0.0 {
             return Err("PAC magnitude must be positive".to_string());
@@ -134,11 +150,13 @@ impl PacRunConfig {
             .with_sweep_type(core_pac_sweep(self.sweep))
             .with_sidebands(self.sideband_min, self.sideband_max)
             .with_input_source(self.input_source.trim())
-            .with_output_node(&normalize_pac_node_name(&self.output_node))
             .with_tolerances(self.reltol, self.abstol)
             .with_dc(self.include_dc)
             .with_fundamental(self.pss_fundamental_freq);
 
+        if let Some(output_node) = &self.output_node {
+            pac_config = pac_config.with_output_node(&normalize_pac_node_name(output_node));
+        }
         if let Some(harmonic) = self.relative_harmonic {
             pac_config = pac_config.with_relative_harmonic(harmonic);
         }

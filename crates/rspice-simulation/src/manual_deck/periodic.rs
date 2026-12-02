@@ -38,6 +38,10 @@
 //! whatever they requested would not run, and ignore them, so this reader
 //! owned their whole grammar. It no longer does. They spell their output probe
 //! `out=` like the rest of the family, because the engine does.
+//!
+//! `.PAC` alone may leave `out=` out, because the engine's card may: the run
+//! then reports every node's sideband voltages, as Spectre's pac does, and a
+//! named output adds the conversion read at it.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
@@ -653,7 +657,7 @@ fn parse_pac(
     )?;
     let (sweep, points_per_unit, start_freq, stop_freq) = frequency_sweep(card, ".PAC", params)?;
     let input_source = required_text(card, "input", ".PAC")?;
-    let (output_node, output_ref) = required_output(card, ".PAC")?;
+    let (output_node, output_ref) = optional_output(card, ".PAC")?;
     let (sideband_min, sideband_max) = sideband_range(card, ".PAC", 5, params)?;
     let config = PacRunConfig {
         pss_fundamental_freq: carrier.fundamental_freq,
@@ -1336,6 +1340,18 @@ fn required_output(card: &ParsedCard, directive: &str) -> Result<(String, Option
     }
 }
 
+/// Read `out=` where the card may leave it out, as `.PAC` may.
+fn optional_output(
+    card: &ParsedCard,
+    directive: &str,
+) -> Result<(Option<String>, Option<String>), String> {
+    if !card.keyed.contains_key("out") {
+        return Ok((None, None));
+    }
+    let (node, reference) = required_output(card, directive)?;
+    Ok((Some(node), reference))
+}
+
 fn optional_value(
     card: &ParsedCard,
     key: &str,
@@ -1922,7 +1938,6 @@ endmodule
             // Required fields neither reader defaults.
             ".pss harms=9",
             ".pac dec 10 1k 1Meg out=out",
-            ".pac dec 10 1k 1Meg input=V1",
             ".pnoise dec 10 1 1Meg",
             // Values outside the range the card states.
             ".pss fund=1Meg harms=0",
@@ -1990,6 +2005,35 @@ endmodule
                 "the studio accepted `{card}`, which the engine refuses: {studio:?}"
             );
         }
+    }
+
+    /// A `.PAC` that names no output is a card both readers take, as Spectre's
+    /// pac names none: the run reports every node's sidebands.
+    #[test]
+    fn a_pac_without_an_output_is_a_card_both_readers_take() {
+        const SOURCE: &str = "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n\
+                              .pss fund=1Meg\n.pac dec 10 1k 1Meg input=V1\n.end\n";
+
+        let netlist = Netlist::parse(SOURCE)
+            .unwrap_or_else(|error| panic!("the engine reads the card: {error}"));
+        rspice_core::execution::DeckPlan::from_netlist(
+            &netlist,
+            &rspice_core::resource::ResourceLimits::default(),
+        )
+        .unwrap_or_else(|error| panic!("the engine binds the card: {error}"));
+
+        let tasks = parse_periodic_tasks(&netlist, SOURCE)
+            .unwrap_or_else(|errors| panic!("the studio reads the card: {errors:?}"));
+        let config = tasks
+            .iter()
+            .find_map(|task| task.spec_options.pac.as_ref())
+            .unwrap_or_else(|| panic!("the deck queues a .PAC configuration"));
+        assert_eq!(config.output_node, None);
+        assert_eq!(config.output_ref, None);
+        assert_eq!(config.input_source, "V1");
+        config
+            .validate()
+            .unwrap_or_else(|error| panic!("the request is runnable: {error}"));
     }
 
     /// A card without `FROM=` follows the deck, exactly as the engine does.

@@ -795,7 +795,7 @@ fn periodic_studies_accept_and_enforce_custom_execution_limits() {
                         sideband_min: -1,
                         sideband_max: 1,
                         input_source: "V1".into(),
-                        output_node: "out".into(),
+                        output_node: Some("out".into()),
                         ..Default::default()
                     }),
                 ),
