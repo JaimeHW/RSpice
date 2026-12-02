@@ -105,8 +105,12 @@ fn resolve_derived_with<W: OutputWaveform>(
     let parsed = calculator::spice_parser::Parser::new(expression)
         .try_parse()
         .map_err(|error| format!("expression parse failed: {error}"))?;
-    let value = calculator::evaluator::evaluate(&parsed, context)
-        .map_err(|error| format!("expression evaluation failed: {error}"))?;
+    // A measure that finds no value says why in its own words
+    // ("phaseMargin finds no frequency …"); that sentence is the reason.
+    let value = calculator::evaluator::evaluate(&parsed, context).map_err(|error| match error {
+        calculator::evaluator::EvaluationError::MathError(reason) => reason,
+        error => format!("expression evaluation failed: {error}"),
+    })?;
     let scalar = match value {
         CalcValue::Real(RealValue::Scalar(number)) => Some(
             ScalarOutputValue::new(number)

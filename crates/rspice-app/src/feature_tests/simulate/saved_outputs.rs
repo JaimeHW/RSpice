@@ -778,6 +778,34 @@ fn a_point_with_no_value_fails_its_limit_and_says_why() {
         why.contains("crosses 0 dB"),
         "the row says why the point has no value: {why:?}"
     );
+    // The run keeps the measure's own sentence about the expression, which
+    // the Outputs page shows as it is, not the layers that carried it.
+    let run = e
+        .replay
+        .app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .first()
+        .expect("the run is retained");
+    let kept = run
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.saved_output_receipts)
+        .filter(|receipt| receipt.name == "pm")
+        .find_map(|receipt| match &receipt.status {
+            rspice_app_state::state::SavedOutputMaterializationStatus::Unavailable { reason } => {
+                Some(reason.clone())
+            }
+            _ => None,
+        })
+        .expect("the 50 \u{3a9} point keeps no pm");
+    assert!(
+        kept.starts_with("phaseMargin finds no frequency"),
+        "one sentence about the expression: {kept:?}"
+    );
     let failed = row
         .cells
         .iter()

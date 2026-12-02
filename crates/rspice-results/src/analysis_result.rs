@@ -712,24 +712,12 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
 
 /// Why an output kept no number on an analysis, in the words of the measure
 /// that gave none (`phaseMargin finds no frequency in the sweep at which the
-/// loop gain crosses 0 dB`), without the layers that carried them; `None`
-/// when it kept one.
+/// loop gain crosses 0 dB`); `None` when it kept one.
 fn no_value_reason(receipt: &crate::saved_output::SavedOutputReceipt) -> Option<String> {
     use crate::saved_output::SavedOutputMaterializationStatus;
     match &receipt.status {
         SavedOutputMaterializationStatus::Evaluated { .. } => None,
-        SavedOutputMaterializationStatus::Unavailable { reason } => {
-            let words = reason.trim();
-            let words = words
-                .strip_prefix("expression evaluation failed: ")
-                .unwrap_or(words);
-            Some(
-                words
-                    .strip_prefix("Math error: ")
-                    .unwrap_or(words)
-                    .to_owned(),
-            )
-        }
+        SavedOutputMaterializationStatus::Unavailable { reason } => Some(reason.trim().to_owned()),
         SavedOutputMaterializationStatus::Materialized { .. }
         | SavedOutputMaterializationStatus::MaterializedDcFamily { .. }
         | SavedOutputMaterializationStatus::Deferred => {

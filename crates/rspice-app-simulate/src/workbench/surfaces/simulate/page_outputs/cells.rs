@@ -412,6 +412,12 @@ fn used_fraction(comparison: &SpecificationComparison, value: f64) -> Option<f32
 /// a status reads.
 fn sentence(message: &str) -> String {
     let message = message.trim().trim_end_matches('.');
+    // A sentence that opens on a measure's name ("phaseMargin finds …")
+    // keeps the name as it is written.
+    let first_word = message.split_whitespace().next().unwrap_or_default();
+    if !first_word.chars().all(|ch| ch.is_lowercase()) {
+        return message.to_owned();
+    }
     let mut characters = message.chars();
     match characters.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), characters.as_str()),
