@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::population::wilson_interval;
+use crate::provenance::AnalysisResultTrial;
 use crate::specification::MonteCarloSpecificationGate;
 use crate::verification::{Acceptance, JointYield};
 use crate::yield_analysis::judge_monte_carlo;
@@ -140,6 +141,51 @@ fn joint_yield_counts_the_trials_that_pass_every_requirement() {
     let sheet = build(&specifications, &policy, &run, None);
     assert_rows_agree(&sheet, &specifications, &policy, &run);
     assert_eq!(sheet.joint_yield, Some(JointYield::DifferentTrials));
+}
+
+/// A run's trial solves each analysis apart: a gain read from a trial's AC
+/// sweep and an offset from its operating point are one draw, so the joint
+/// yield counts the trials that pass both.
+#[test]
+fn a_trials_analyses_are_one_draw() {
+    let specifications = vec![
+        limit("gain", Some(40.0), None, "dB"),
+        limit("offset", None, Some(2.0), "mV"),
+    ];
+    let policy = SpecificationPolicy::default();
+    let trial = |number| {
+        Some(
+            at("TT", 1.8, 27.0, false).with_trial(Some(AnalysisResultTrial {
+                number,
+                seed: 6_699,
+            })),
+        )
+    };
+    let mut analyses = Vec::new();
+    for (number, gain, offset) in [
+        (1, 42.0, 1.0),
+        (2, 39.0, 1.0),
+        (3, 44.0, 3.0),
+        (4, 45.0, 0.5),
+    ] {
+        analyses.push(measured(
+            AnalysisType::DcOp,
+            trial(number),
+            &[("offset", offset)],
+        ));
+        analyses.push(measured(AnalysisType::Ac, trial(number), &[("gain", gain)]));
+    }
+    let run = history(analyses);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+    assert_eq!(
+        sheet.joint_yield,
+        Some(JointYield::Counted {
+            passing: 2,
+            total: 4,
+            specifications: 2,
+        })
+    );
 }
 
 /// Trials that ran at two points are counted together for the row and

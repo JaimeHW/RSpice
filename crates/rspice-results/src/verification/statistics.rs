@@ -41,6 +41,20 @@ impl Trial {
             FamilyMemberId::SweepPoint { .. } | FamilyMemberId::Corner { .. } => None,
         }
     }
+
+    /// Whether `other` is this same draw of the statistical parameters: one
+    /// trial, by number and seed, at one point, whichever of the trial's
+    /// analyses measured each. A run's trial solves each analysis apart, so
+    /// a gain read from its AC sweep and an offset from its operating point
+    /// are the same trial. A value an analysis measured as a whole is that
+    /// analysis's own.
+    #[must_use]
+    pub fn same_draw(&self, other: &Self) -> bool {
+        match (&self.member, &other.member) {
+            (Some(left), Some(right)) => left == right && self.point == other.point,
+            _ => self.analysis == other.analysis && self.member == other.member,
+        }
+    }
 }
 
 /// How many trials held, out of how many.
@@ -208,7 +222,7 @@ fn distribution<'a>(
 }
 
 /// Trials that passed every row with a yield, counted only when every such
-/// row was judged over the same trials.
+/// row was judged over the same trials: the same draws, in one order.
 pub(super) fn joint_yield(rows: &[Row]) -> Option<JointYield> {
     let judged = rows
         .iter()
@@ -223,7 +237,7 @@ pub(super) fn joint_yield(rows: &[Row]) -> Option<JointYield> {
             && trials
                 .iter()
                 .zip(first.iter())
-                .all(|(left, right)| left.analysis == right.analysis && left.member == right.member)
+                .all(|(left, right)| left.same_draw(right))
     };
     if !judged.iter().all(same_trials) {
         return Some(JointYield::DifferentTrials);
