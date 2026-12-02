@@ -476,7 +476,9 @@ pub(crate) fn campaign_facts(
 }
 
 /// A Monte Carlo run's facts, read from the run itself: how many trials it
-/// ran and the seed they were drawn from. `None` for a run with no trials.
+/// ran of how many it prepared, the seed they were drawn from, and how they
+/// were drawn where the run kept its campaign. `None` for a run with no
+/// trials.
 fn run_mode_facts(
     run: &crate::state::SimulationRun,
     duration: Option<&str>,
@@ -484,16 +486,38 @@ fn run_mode_facts(
     let trials = run
         .analyses
         .iter()
-        .filter_map(|analysis| analysis.provenance()?.pvt_point()?.trial())
+        .filter_map(|analysis| {
+            let provenance = analysis.provenance()?;
+            Some((
+                provenance.authored_source_instance_id(),
+                provenance.pvt_point()?.trial()?,
+            ))
+        })
         .collect::<Vec<_>>();
-    let seed = trials.first()?.seed;
-    let mut numbers = trials.iter().map(|trial| trial.number).collect::<Vec<_>>();
+    let (authored, first) = *trials.first()?;
+    let mut numbers = trials
+        .iter()
+        .map(|(_, trial)| trial.number)
+        .collect::<Vec<_>>();
     numbers.sort_unstable();
     numbers.dedup();
+    let ran = numbers.len();
+    let trials = match prepared_trials(run, authored).filter(|prepared| *prepared >= ran) {
+        Some(prepared) => format!("{ran} of {prepared}"),
+        None => ran.to_string(),
+    };
     let mut rows = vec![
-        ("Trials".to_owned(), numbers.len().to_string()),
-        ("Seed".to_owned(), seed_text(seed)),
+        ("Trials".to_owned(), trials),
+        ("Seed".to_owned(), seed_text(first.seed)),
     ];
+    if let Some(sampling) = run
+        .facts
+        .as_ref()
+        .and_then(|facts| facts.monte_carlo.as_ref())
+        .and_then(|campaign| sampling_name(&campaign.method))
+    {
+        rows.push(("Sampling".to_owned(), sampling.to_owned()));
+    }
     if let Some(duration) = duration {
         rows.push(("Duration".to_owned(), duration.to_owned()));
     }
@@ -501,6 +525,45 @@ fn run_mode_facts(
         title: "Campaign".to_owned(),
         rows,
     })
+}
+
+/// How many trials the run prepared of the plan's analysis `authored`: each
+/// trial is a task of its own, derived from it in one step, and so is the
+/// nominal point a run solves first, which is no trial.
+fn prepared_trials(
+    run: &crate::state::SimulationRun,
+    authored: crate::product::AnalysisInstanceId,
+) -> Option<usize> {
+    let tasks = run
+        .prepared_receipt()?
+        .tasks()
+        .iter()
+        .filter(|task| {
+            task.derived_from()
+                .is_some_and(|path| path.authored() == authored && path.roles().len() == 1)
+        })
+        .count();
+    let nominal = run
+        .analyses
+        .iter()
+        .filter_map(|analysis| analysis.provenance())
+        .filter(|provenance| {
+            provenance.authored_source_instance_id() == authored
+                && provenance
+                    .pvt_point()
+                    .is_some_and(|point| point.trial().is_none())
+        })
+        .count();
+    Some(tasks.saturating_sub(nominal)).filter(|prepared| *prepared > 0)
+}
+
+/// The Monte Carlo setup's name for the sampling method a run kept in its
+/// campaign, which keeps the method as the setup's variant is spelled.
+fn sampling_name(method: &str) -> Option<&'static str> {
+    rspice_simulation_contract::run_set::SamplingMethod::ALL
+        .into_iter()
+        .find(|sampling| format!("{sampling:?}") == method)
+        .map(rspice_simulation_contract::run_set::SamplingMethod::label)
 }
 
 /// Whether the run Verify reads holds Monte Carlo trials, and whether they

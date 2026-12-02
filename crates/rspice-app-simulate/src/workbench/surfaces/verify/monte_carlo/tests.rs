@@ -816,19 +816,46 @@ fn the_campaigns_behind_the_statistics_are_named_by_their_points() {
     let mut harness = SimulateTestHost::harness();
     seed_monte_carlo(&mut harness.model);
     let judged_by = Digest::of(sheet(&harness)).campaigns;
-    let campaigns = campaign_facts(&harness.model, &judged_by, None, None)
-        .into_iter()
-        .map(|campaign| (campaign.title, campaign.rows))
-        .collect::<Vec<_>>();
+    let stated = |harness: &FeatureHarness<SimulateFeature>| {
+        campaign_facts(&harness.model, &judged_by, None, None)
+            .into_iter()
+            .map(|campaign| (campaign.title, campaign.rows))
+            .collect::<Vec<_>>()
+    };
+    let rows = |rows: &[(&str, &str)]| {
+        rows.iter()
+            .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        campaigns,
+        stated(&harness),
         [(
             "Campaign".to_owned(),
-            [("Trials", "40"), ("Seed", "6699")]
-                .map(|(label, value)| (label.to_owned(), value.to_owned()))
-                .to_vec()
+            rows(&[("Trials", "40 of 40"), ("Seed", "6699")])
         )],
         "a Corners & sweeps run's trials, read from the run"
+    );
+    // A run that kept its campaign says how its trials were drawn, by the
+    // name the Monte Carlo setup gives the method.
+    let setup = rspice_simulation_contract::run_set::MonteCarloSetup {
+        method: rspice_simulation_contract::run_set::SamplingMethod::LatinHypercube,
+        seed: 6699,
+        ..Default::default()
+    };
+    harness.model.simulation.retained.runs[0]
+        .facts
+        .get_or_insert_with(Default::default)
+        .monte_carlo = Some(setup.campaign(String::new()));
+    assert_eq!(
+        stated(&harness),
+        [(
+            "Campaign".to_owned(),
+            rows(&[
+                ("Trials", "40 of 40"),
+                ("Seed", "6699"),
+                ("Sampling", "Latin hypercube")
+            ])
+        )]
     );
     assert!(campaign_facts(&SimulateTestHost::harness().model, &[], None, None).is_empty());
 }
