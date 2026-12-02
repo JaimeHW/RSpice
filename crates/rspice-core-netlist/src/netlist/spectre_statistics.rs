@@ -29,6 +29,9 @@ use super::{
     expr::{eval_expression, splitmix64},
 };
 use crate::Value;
+use rspice_core_base::statistical_draws::{
+    DrawDistribution, DrawKind, DrawOwner, DrawSpread, VariedQuantity,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Internal directive carrying a lowered Spectre `statistics` block from the
@@ -469,6 +472,72 @@ impl SpectreStatisticsPlan {
             Some(instance),
             coordinate,
         )
+    }
+
+    /// The quantities one scope's variations draw, as a trial records them,
+    /// each beside the variable it draws: the nominal, distribution and
+    /// spread the sampler resolves, named the way the author names it. A
+    /// model card parameter a model variation follows is named by its card
+    /// and parameter, and a relative one is drawn as a fraction of the card's
+    /// value. A process quantity belongs to the circuit or its card; a
+    /// mismatch quantity to the instance that draws it, which the caller
+    /// names.
+    #[doc(hidden)]
+    pub fn varied_quantities(
+        &self,
+        scope: SpectreVariationScope,
+        params: &ParamContext,
+        process: &BTreeMap<String, Value>,
+    ) -> Result<Vec<(String, VariedQuantity)>, SpectreStatisticsError> {
+        let kind = match scope {
+            SpectreVariationScope::Process => DrawKind::Process,
+            SpectreVariationScope::Mismatch => DrawKind::Mismatch,
+        };
+        Ok(self
+            .resolve_scope(scope, params, process)?
+            .into_iter()
+            .map(|resolved| {
+                let variation = resolved.source;
+                let row = self
+                    .model_variations
+                    .iter()
+                    .find(|row| row.variable.eq_ignore_ascii_case(&variation.parameter));
+                let (parameter, owner, relative) = match row {
+                    Some(row) => (
+                        row.parameter.clone(),
+                        DrawOwner::Model(row.model.clone()),
+                        row.relative,
+                    ),
+                    None => (variation.parameter.clone(), DrawOwner::Global, false),
+                };
+                let percent = if relative {
+                    Some(resolved.spread * 100.0)
+                } else {
+                    (variation.percent && resolved.nominal != 0.0)
+                        .then(|| resolved.spread / resolved.nominal.abs() * 100.0)
+                };
+                let quantity = VariedQuantity {
+                    parameter,
+                    owner,
+                    kind,
+                    distribution: match variation.distribution {
+                        SpectreDistribution::Gaussian => DrawDistribution::Gaussian,
+                        SpectreDistribution::Uniform => DrawDistribution::Uniform,
+                        SpectreDistribution::Lognormal => DrawDistribution::Lognormal,
+                    },
+                    spread: match variation.distribution {
+                        SpectreDistribution::Uniform => DrawSpread::HalfRange(resolved.spread),
+                        SpectreDistribution::Gaussian | SpectreDistribution::Lognormal => {
+                            DrawSpread::StandardDeviation(resolved.spread)
+                        }
+                    },
+                    percent,
+                    relative,
+                    nominal: resolved.nominal,
+                };
+                (variation.parameter.to_ascii_uppercase(), quantity)
+            })
+            .collect())
     }
 
     /// Resolve every variation of one scope against the same parameter

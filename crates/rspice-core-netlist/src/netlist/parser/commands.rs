@@ -5780,7 +5780,19 @@ fn parse_param_statement_cards(
                 .as_deref_mut()
                 .and_then(|redefinitions| redefinitions.define(&name, kind, params))
                 .filter(|_| parameter_override.is_none());
-            if let Some(error) = parse_param_assignment_value(
+            // A top-level definition draws once for the whole circuit; one in
+            // a subcircuit body draws per instance, as the flattener expands it.
+            let label = deferred_params
+                .is_none()
+                .then(|| {
+                    rspice_core_base::statistical_draws::label(
+                        rspice_core_base::statistical_draws::DrawOwner::Global,
+                        &name,
+                        rspice_core_base::statistical_draws::DrawKind::Process,
+                    )
+                })
+                .flatten();
+            match parse_param_assignment_value(
                 stream,
                 line_num,
                 params,
@@ -5790,7 +5802,12 @@ fn parse_param_statement_cards(
                 parameter_override.map(|parameter| parameter.value),
                 abort,
             )? {
-                temperature_options.retain_parameter_error(error, origin);
+                Some(error) => temperature_options.retain_parameter_error(error, origin),
+                None => {
+                    if let Some(label) = label {
+                        label.commit();
+                    }
+                }
             }
             if let Some(pin) = pinned {
                 pin.bind(&name, kind, params);

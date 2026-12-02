@@ -6,6 +6,7 @@
 //! [`ExpressionDialect::Xyce`], where it is base 10, and `PH`/`PHASE`
 //! returns degrees. Both are pinned by oracle tests.
 use crate::config::ExpressionDialect;
+use rspice_core_base::statistical_draws::{DrawDistribution, DrawSpread};
 
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2224,7 +2225,14 @@ pub(super) fn eval_builtin_with_sample(
                     -1.0
                 };
                 sample(sign);
-                Ok(ComplexValue::from(nom + avar * sign))
+                let value = nom + avar * sign;
+                record_draw(
+                    DrawDistribution::TwoPoint,
+                    DrawSpread::HalfRange(avar.abs()),
+                    nom,
+                    value,
+                );
+                Ok(ComplexValue::from(value))
             }
             3 => {
                 let x = checked_real_arg(name, args, 0)?;
@@ -2258,7 +2266,14 @@ pub(super) fn eval_builtin_with_sample(
             }
             let draw = ctx.random().next_standard_normal();
             sample(draw);
-            Ok(ComplexValue::from(nom + deviation / sigma * draw))
+            let value = nom + deviation / sigma * draw;
+            record_draw(
+                DrawDistribution::Gaussian,
+                DrawSpread::StandardDeviation((deviation / sigma).abs()),
+                nom,
+                value,
+            );
+            Ok(ComplexValue::from(value))
         }
         "UNIF" | "AUNIF" | "MC" => {
             require_arg_count(name, args, 2)?;
@@ -2270,7 +2285,14 @@ pub(super) fn eval_builtin_with_sample(
             }
             let draw = ctx.random().next_symmetric();
             sample(draw);
-            Ok(ComplexValue::from(nom + deviation * draw))
+            let value = nom + deviation * draw;
+            record_draw(
+                DrawDistribution::Uniform,
+                DrawSpread::HalfRange(deviation.abs()),
+                nom,
+                value,
+            );
+            Ok(ComplexValue::from(value))
         }
         "IF" => {
             require_arg_count(name, args, 3)?;
@@ -2401,6 +2423,12 @@ pub(super) fn eval_builtin_with_sample(
             }
             let draw = ctx.random().next_uniform();
             sample(draw);
+            record_draw(
+                DrawDistribution::Uniform,
+                DrawSpread::HalfRange(0.5),
+                0.5,
+                draw,
+            );
             Ok(ComplexValue::from(draw))
         }
         "RAND" | "RANDOM" | "WHITE" => {
@@ -2424,6 +2452,11 @@ pub(super) fn eval_builtin_with_sample(
         }
         _ => Err(ExprError::UnknownFunction(name.to_string())),
     }
+}
+
+/// A statistical function's draw, for the trial that records what it drew.
+fn record_draw(distribution: DrawDistribution, spread: DrawSpread, nominal: Value, value: Value) {
+    rspice_core_base::statistical_draws::record_function_draw(distribution, spread, nominal, value);
 }
 
 fn require_arg_count(name: &str, args: &[ComplexValue], expected: usize) -> Result<(), ExprError> {

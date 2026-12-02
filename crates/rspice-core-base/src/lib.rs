@@ -83,6 +83,8 @@ pub mod solver;
 pub mod source_location;
 #[doc(hidden)]
 pub mod spice_number;
+/// What each Monte Carlo trial drew, recorded where the draw is made.
+pub mod statistical_draws;
 pub mod time_compat;
 #[doc(hidden)]
 pub mod transient_observation;

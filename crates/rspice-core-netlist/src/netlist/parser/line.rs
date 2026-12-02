@@ -860,6 +860,16 @@ pub(super) fn parse_line(
     // still need the selected sink because options mutate the global deck.
     let parameter_direction =
         parameter_direction.filter(|_| !defer_simple_param_refs || first_char == '.');
+    // An element's own statistical value is drawn for that element alone.
+    let label = (first_char != '.')
+        .then(|| {
+            rspice_core_base::statistical_draws::label(
+                rspice_core_base::statistical_draws::DrawOwner::Instance(first.clone()),
+                "value",
+                rspice_core_base::statistical_draws::DrawKind::Mismatch,
+            )
+        })
+        .flatten();
 
     let parsed = match first_char {
         '.' => {
@@ -1116,6 +1126,11 @@ pub(super) fn parse_line(
             message: format!("Unknown element type: {}", first_char),
         }),
     };
+    if parsed.is_ok()
+        && let Some(label) = label
+    {
+        label.commit();
+    }
     cancellation.finish(parsed)
 }
 

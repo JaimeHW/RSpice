@@ -70,6 +70,9 @@ pub struct LogScope {
     /// Where the run records which code ran it, shared the same way. Set and
     /// read only by the backends module's `LogScope::recording_backends`.
     pub(crate) backends: Option<Arc<dyn Any + Send + Sync>>,
+    /// Where the trial records what it drew, shared the same way. Set and
+    /// read only by the statistical draws module.
+    pub(crate) draws: Option<crate::statistical_draws::DrawRecorder>,
 }
 
 impl LogScope {
@@ -81,6 +84,7 @@ impl LogScope {
             said_once: Arc::default(),
             notices: None,
             backends: None,
+            draws: None,
         }
     }
 

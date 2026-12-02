@@ -378,6 +378,7 @@ pub(super) fn parse_model_params(
         if let TokenKind::Ident(name) = &stream.peek().kind {
             let authored_name = stream.peek().lexeme.clone();
             let name = name.clone();
+            rspice_core_base::statistical_draws::relabel(&authored_name);
             authored_names.push((authored_name, name.clone()));
             stream.advance();
 

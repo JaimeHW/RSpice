@@ -5,6 +5,10 @@ use crate::analysis::monte_carlo::{
     Xorshift128Plus,
 };
 use crate::netlist::{ElementKind, SourceSpec};
+use crate::statistical_draws::{
+    Draw, DrawDistribution, DrawKind, DrawOwner, DrawRecorder, DrawSpread, MonteCarloDraws,
+    TrialDraws, VariedQuantity,
+};
 use crate::{Netlist, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -22,6 +26,10 @@ pub use checkpoint::MonteCarloCheckpoint;
 /// trials. A missing row is unfinished, while a present None is a failed trial.
 type RestoreTrial<'a, T> = dyn Fn(usize) -> Option<Option<T>> + Sync + 'a;
 type CommitTrial<'a, T> = dyn Fn(usize, &Option<T>) -> Result<(), SimulationError> + Sync + 'a;
+
+/// Each trial's outcome in trial order, the batch's sampling identity, and
+/// what each trial drew.
+type TrialOutcomes<T> = (Vec<Option<T>>, MonteCarloSampling, Option<MonteCarloDraws>);
 
 struct MonteCarloTrialJournal<'a, T> {
     restore: &'a RestoreTrial<'a, T>,
@@ -143,6 +151,43 @@ pub fn apply_supply_voltage_scale_with_abort(
     Ok(())
 }
 
+/// A parameter the sampler varies, as a trial records it: a relative spread
+/// is stated in the parameter's unit, and in percent as the author gave it.
+fn parameter_quantity(
+    name: &str,
+    nominal: Value,
+    distribution: Distribution,
+    kind: DrawKind,
+) -> VariedQuantity {
+    let (distribution, relative, spread) = match distribution {
+        Distribution::Gaussian { sigma } => (
+            DrawDistribution::Gaussian,
+            sigma,
+            DrawSpread::StandardDeviation(sigma * nominal.abs()),
+        ),
+        Distribution::Uniform { tolerance } => (
+            DrawDistribution::Uniform,
+            tolerance,
+            DrawSpread::HalfRange(tolerance * nominal.abs()),
+        ),
+        Distribution::WorstCase { tolerance } => (
+            DrawDistribution::TwoPoint,
+            tolerance,
+            DrawSpread::HalfRange(tolerance * nominal.abs()),
+        ),
+    };
+    VariedQuantity {
+        parameter: name.to_owned(),
+        owner: DrawOwner::Global,
+        kind,
+        distribution,
+        spread,
+        percent: Some(relative * 100.0),
+        relative: false,
+        nominal,
+    }
+}
+
 fn scalable_dc_value(spec: &SourceSpec) -> Option<Value> {
     match spec {
         SourceSpec::Dc(value) => Some(*value),
@@ -253,7 +298,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<MonteCarloResult, SimulationError> {
         let num_runs = options.num_runs;
-        let (run_outcomes, sampling) = self.run_monte_carlo_trials_with_abort(
+        let (run_outcomes, sampling, draws) = self.run_monte_carlo_trials_with_abort(
             netlist,
             options,
             abort,
@@ -276,6 +321,7 @@ impl Engine {
         )?;
         result.successful_trial_indices = Some(successful_trial_indices);
         result.sampling = Some(sampling);
+        result.draws = draws;
         result.compute_mean_confidence(
             95.0,
             MeanConfidenceMethod::StudentT,
@@ -293,7 +339,7 @@ impl Engine {
         options: &MonteCarloRunConfig<'_>,
         abort: &dyn AbortSignal,
         evaluate: F,
-    ) -> Result<(Vec<Option<T>>, MonteCarloSampling), SimulationError>
+    ) -> Result<TrialOutcomes<T>, SimulationError>
     where
         F: Fn(&Engine, &Netlist, usize, &dyn AbortSignal) -> Result<T, SimulationError> + Sync,
     {
@@ -307,7 +353,7 @@ impl Engine {
         abort: &dyn AbortSignal,
         journal: Option<MonteCarloTrialJournal<'_, T>>,
         evaluate: F,
-    ) -> Result<(Vec<Option<T>>, MonteCarloSampling), SimulationError>
+    ) -> Result<TrialOutcomes<T>, SimulationError>
     where
         F: Fn(&Engine, &Netlist, usize, &dyn AbortSignal) -> Result<T, SimulationError> + Sync,
     {
@@ -475,10 +521,29 @@ impl Engine {
                 "Monte Carlo parameter filter did not match any eligible parameters".to_string(),
             ));
         }
+        // The shared parameters vary with the process; the rest by their
+        // parts' own tolerances.
+        let shared_count = shared_params.len();
         let monte_params: Vec<(String, Value, Distribution)> = shared_params
             .into_iter()
             .map(|(name, nominal)| (name, nominal, distribution))
             .chain(part_draws)
+            .collect();
+        let parameter_quantities: Vec<VariedQuantity> = monte_params
+            .iter()
+            .enumerate()
+            .map(|(position, (name, nominal, distribution))| {
+                parameter_quantity(
+                    name,
+                    *nominal,
+                    *distribution,
+                    if position < shared_count {
+                        DrawKind::Process
+                    } else {
+                        DrawKind::Tolerance
+                    },
+                )
+            })
             .collect();
 
         // Phase 1 (serial): draw every run's compact variation vector from
@@ -634,20 +699,44 @@ impl Engine {
         // failed runs are skipped just as before.
         // None retains the identity of a failed solve or measurement.
         type RunOutcome<T> = Result<Option<T>, SimulationError>;
+        let trial_draws = std::sync::Mutex::new(Vec::<(usize, TrialDraws)>::new());
         let evaluate_run = |engine: &Engine, offset: usize| -> RunOutcome<T> {
             let index = first_trial + offset;
             // Serial or on a worker, a sample's lines and notices say which
             // sample raised them.
             let _sample =
                 crate::log_scope::enter_member(index as u64, || format!("sample {}", index + 1));
+            // The trial records what it draws: the sampler's parameters here,
+            // the deck's statistics as its circuit is parsed and built.
+            let recorder = DrawRecorder::new();
+            let _recording = recorder.install();
+            if let Some(values) = run_variations.get(offset) {
+                for (quantity, value) in parameter_quantities.iter().zip(values) {
+                    crate::statistical_draws::record(|| Draw {
+                        quantity: quantity.clone(),
+                        value: *value,
+                    });
+                }
+            }
+            let keep_draws = || {
+                trial_draws
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((index, recorder.take()));
+            };
+            // A trial restored from the journal is not built again, so it
+            // keeps only what the sampler drew for it.
             if let Some(outcome) = journal
                 .as_ref()
                 .and_then(|journal| (journal.restore)(index))
             {
+                keep_draws();
                 return Ok(outcome);
             }
             let trial = materialize_run(offset)?;
-            let outcome = match evaluate(engine, &trial, index, abort) {
+            let outcome = evaluate(engine, &trial, index, abort);
+            keep_draws();
+            let outcome = match outcome {
                 Ok(values) => Some(values),
                 Err(error @ SimulationError::Aborted)
                 | Err(error @ SimulationError::TimeLimitExceeded)
@@ -745,6 +834,11 @@ impl Engine {
             return Err(SimulationError::from_abort(abort));
         }
 
+        let draws = MonteCarloDraws::from_trials(
+            trial_draws
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         Ok((
             run_outcomes,
             MonteCarloSampling {
@@ -762,6 +856,7 @@ impl Engine {
                     "parameter-xoroshiro128plus-2018-v1"
                 },
             },
+            (!draws.quantities.is_empty()).then_some(draws),
         ))
     }
 
@@ -964,6 +1059,7 @@ impl Engine {
             num_failures: requested_runs - results.len(),
             sampling: None,
             confidence: None,
+            draws: None,
         })
     }
 }
@@ -1077,7 +1173,7 @@ mod tests {
                 parameter_filter: None,
                 environment: None,
             };
-            let (outcomes, _) = Engine::new(config)
+            let (outcomes, _, _) = Engine::new(config)
                 .run_monte_carlo_trials_with_abort(&deck, &options, &NoAbort, |_, _, _, _| {
                     let scope = crate::log_scope::capture().expect("a sample runs in the run");
                     let owner = scope.owner().downcast_ref::<&str>().copied();

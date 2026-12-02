@@ -343,6 +343,9 @@ pub struct MonteCarloResult {
     pub sampling: Option<MonteCarloSampling>,
     /// Method, sample population, and assumptions for the mean intervals.
     pub confidence: Option<MonteCarloConfidence>,
+    /// What each trial drew, failed trials among them; `None` where the run
+    /// varied nothing it could name.
+    pub draws: Option<crate::statistical_draws::MonteCarloDraws>,
 }
 
 impl MonteCarloResult {
@@ -355,6 +358,7 @@ impl MonteCarloResult {
             num_failures: 0,
             sampling: None,
             confidence: None,
+            draws: None,
         }
     }
 
@@ -735,6 +739,7 @@ impl MonteCarloRunner {
                 policy: "component-xoroshiro128plus-2018-v2",
             }),
             confidence: None,
+            draws: None,
         };
         result.compute_mean_confidence(
             self.config.confidence_pct,

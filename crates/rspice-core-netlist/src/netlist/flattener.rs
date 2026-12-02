@@ -40,6 +40,7 @@ use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::config::ExpressionDialect;
 use crate::expr::Derivative;
 use crate::resource::{ResourceKind, ResourceLimitError};
+use rspice_core_base::statistical_draws;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -1619,6 +1620,11 @@ impl<'a> Flattener<'a> {
             let branch_result = (|| -> Result<(), ParseWithAbortError> {
                 // Apply parameter substitution to element values.
                 let element_path = self.qualify_hierarchy_name(&new_prefix, &sub_element.name);
+                let label = statistical_draws::label(
+                    statistical_draws::DrawOwner::Instance(element_path.clone()),
+                    "value",
+                    statistical_draws::DrawKind::Mismatch,
+                );
                 let mut substituted = self.substitute_params(
                     sub_element,
                     &param_scope,
@@ -1626,6 +1632,9 @@ impl<'a> Flattener<'a> {
                     &new_prefix,
                     abort,
                 )?;
+                if let Some(label) = label {
+                    label.commit();
+                }
                 if multiplicity != 1.0 {
                     apply_element_multiplicity(&mut substituted, multiplicity);
                 }
@@ -5111,7 +5120,14 @@ fn build_subcircuit_param_scope(
 ) -> Result<ParamContext, ParseWithAbortError> {
     ensure_parse_not_aborted(abort)?;
     let (instance_numeric, instance_strings, instance_expressions) =
-        resolve_subcircuit_instance_params(subckt, caller_scope, instance_params, random, abort)?;
+        resolve_subcircuit_instance_params(
+            subckt,
+            qualified_instance_name,
+            caller_scope,
+            instance_params,
+            random,
+            abort,
+        )?;
     let instance_names = instance_params
         .iter()
         .map(|(name, _)| name.to_ascii_uppercase())
@@ -5307,6 +5323,11 @@ fn resolve_deferred_param_expressions(
                     }
                 }
             }
+            let label = statistical_draws::label(
+                statistical_draws::DrawOwner::Instance(context.qualified_instance_name.to_owned()),
+                &name,
+                statistical_draws::DrawKind::Mismatch,
+            );
             match resolve_numeric_parameter_binding(
                 &ParametricValue::Expression(expr.clone()),
                 scope,
@@ -5314,6 +5335,9 @@ fn resolve_deferred_param_expressions(
                 abort,
             ) {
                 Ok(binding) => {
+                    if let Some(label) = label {
+                        label.commit();
+                    }
                     binding.bind(&name, scope);
                     progress = true;
                 }
@@ -5381,6 +5405,7 @@ type ResolvedParams = (
 
 fn resolve_subcircuit_instance_params(
     subckt: &SubcircuitDef,
+    qualified_instance_name: &str,
     caller_scope: &ParamContext,
     instance_params: &[(String, ParametricValue)],
     random: &RandomState,
@@ -5462,8 +5487,16 @@ fn resolve_subcircuit_instance_params(
                         }
                     }
                 }
+                let label = statistical_draws::label(
+                    statistical_draws::DrawOwner::Instance(qualified_instance_name.to_owned()),
+                    &name,
+                    statistical_draws::DrawKind::Mismatch,
+                );
                 match resolve_numeric_parameter_binding(&value, &instance_scope, random, abort) {
                     Ok(resolved) => {
+                        if let Some(label) = label {
+                            label.commit();
+                        }
                         instance_scope.shadow_spectre_statistical_parameter(&name);
                         resolved.bind(&name, &mut instance_scope);
                         strings.retain(|(existing, _)| !existing.eq_ignore_ascii_case(&name));

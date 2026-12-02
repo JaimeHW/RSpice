@@ -146,7 +146,7 @@ impl Engine {
             parameter_filter: Some(&study.parameter_filter),
             environment: study.environment.as_ref(),
         };
-        let (outcomes, sampling) = self.run_monte_carlo_trials_journaled_with_abort(
+        let (outcomes, sampling, draws) = self.run_monte_carlo_trials_journaled_with_abort(
             netlist,
             &options,
             abort,
@@ -178,6 +178,7 @@ impl Engine {
             num_failures: study.num_runs - successes,
             sampling: Some(sampling),
             confidence: None,
+            draws,
         };
         if successes > 0 {
             for (column, name) in study.measurements.iter().enumerate() {

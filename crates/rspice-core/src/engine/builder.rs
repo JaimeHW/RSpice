@@ -1139,6 +1139,125 @@ fn materialize_statistical_element(
     Ok(())
 }
 
+/// Record what a trial's process sampler drew, for a trial that records.
+fn record_process_draws(
+    netlist: &Netlist,
+    drawn: &BTreeMap<String, Value>,
+) -> Result<(), SimulationError> {
+    if !crate::statistical_draws::is_recording() {
+        return Ok(());
+    }
+    let quantities = netlist
+        .spectre_statistics
+        .varied_quantities(
+            crate::netlist::SpectreVariationScope::Process,
+            &netlist.params,
+            &BTreeMap::new(),
+        )
+        .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+    for (variable, quantity) in quantities {
+        if let Some(&value) = drawn.get(&variable) {
+            crate::statistical_draws::record(|| crate::statistical_draws::Draw { quantity, value });
+        }
+    }
+    Ok(())
+}
+
+/// The statistical expressions an element states for itself: its value,
+/// gain or behavioural expression, deferred instance parameters and source.
+fn element_statistical_expressions(kind: &ElementKind) -> Vec<&str> {
+    fn deferred(deferred: &[(String, String)]) -> Vec<&str> {
+        deferred
+            .iter()
+            .map(|(_, expression)| expression.as_str())
+            .collect()
+    }
+    match kind {
+        ElementKind::Resistor {
+            value_expr,
+            deferred_params,
+            ..
+        }
+        | ElementKind::Capacitor {
+            value_expr,
+            deferred_params,
+            ..
+        }
+        | ElementKind::Inductor {
+            value_expr,
+            deferred_params,
+            ..
+        } => value_expr
+            .as_deref()
+            .into_iter()
+            .chain(deferred(deferred_params))
+            .collect(),
+        ElementKind::Diode {
+            deferred_params, ..
+        }
+        | ElementKind::Bjt {
+            deferred_params, ..
+        }
+        | ElementKind::Mosfet {
+            deferred_params, ..
+        }
+        | ElementKind::Jfet {
+            deferred_params, ..
+        }
+        | ElementKind::Mesfet {
+            deferred_params, ..
+        }
+        | ElementKind::XyceMemristor {
+            deferred_params, ..
+        } => deferred(deferred_params),
+        ElementKind::Vcvs { gain_expr, .. } | ElementKind::Cccs { gain_expr, .. } => {
+            gain_expr.as_deref().into_iter().collect()
+        }
+        ElementKind::Vccs {
+            transconductance_expr,
+            ..
+        } => transconductance_expr.as_deref().into_iter().collect(),
+        ElementKind::Ccvs {
+            transresistance_expr,
+            ..
+        } => transresistance_expr.as_deref().into_iter().collect(),
+        ElementKind::BehavioralVoltage { expression, .. }
+        | ElementKind::BehavioralCurrent { expression, .. }
+        | ElementKind::GenericSwitch {
+            control_expression: expression,
+            ..
+        } => vec![expression.as_str()],
+        ElementKind::VoltageSourceDeferred(source) | ElementKind::CurrentSourceDeferred(source) => {
+            vec![source.as_str()]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `element` reads statistical variable `variable`: through one of
+/// its own expressions, or through a parameter of its model card.
+fn element_reads_variable(
+    element: &Element,
+    model: Option<&crate::netlist::ModelDef>,
+    variable: &str,
+    context: &crate::netlist::ParamContext,
+) -> bool {
+    let reads = |expression: &str| {
+        context.expression_references_parameters(expression, |identifier| {
+            identifier.eq_ignore_ascii_case(variable)
+        })
+    };
+    element_statistical_expressions(&element.kind)
+        .into_iter()
+        .chain(
+            model
+                .into_iter()
+                .flat_map(|model| model.expr_params.iter())
+                .map(|(_, expression)| expression.as_str()),
+        )
+        .any(reads)
+}
+
 /// The model card an element names, as the deck names it.
 pub(super) fn element_model_name(kind: &ElementKind) -> Option<&str> {
     match kind {
@@ -1280,6 +1399,19 @@ fn materialize_spectre_statistics_after_flattening(
             .iter()
             .any(|variation| variation.scope == crate::netlist::SpectreVariationScope::Mismatch);
     let has_mismatch = samples_mismatch || displacement.is_some();
+    // A trial that records its draws records each instance's mismatch
+    // variables where that instance reads them.
+    let mismatch_quantities = if samples_mismatch && crate::statistical_draws::is_recording() {
+        plan.varied_quantities(
+            crate::netlist::SpectreVariationScope::Mismatch,
+            &netlist.params,
+            process,
+        )
+        .map_err(|error| SimulationError::Circuit(error.to_string()))?
+    } else {
+        Vec::new()
+    };
+    let mut recorded_reads = BTreeSet::<(String, String)>::new();
     let mut mismatch_cache = BTreeMap::<String, BTreeMap<String, Value>>::new();
     let mut model_cache = BTreeMap::<(String, String), String>::new();
     for element in elements {
@@ -1321,6 +1453,35 @@ fn materialize_spectre_statistics_after_flattening(
             &empty_mismatch
         };
         let context = statistical_expression_context(netlist, mismatch, temperature_kelvin)?;
+        if !mismatch_quantities.is_empty() {
+            let model = element_model_name(&element.kind).and_then(|name| {
+                netlist
+                    .models
+                    .iter()
+                    .rev()
+                    .find(|model| model.name.eq_ignore_ascii_case(name))
+            });
+            for (variable, quantity) in &mismatch_quantities {
+                let Some(&value) = mismatch.get(variable) else {
+                    continue;
+                };
+                if recorded_reads.contains(&(canonical_mismatch_identity.clone(), variable.clone()))
+                    || !element_reads_variable(element, model, variable, &context)
+                {
+                    continue;
+                }
+                recorded_reads.insert((canonical_mismatch_identity.clone(), variable.clone()));
+                crate::statistical_draws::record(|| crate::statistical_draws::Draw {
+                    quantity: crate::statistical_draws::VariedQuantity {
+                        owner: crate::statistical_draws::DrawOwner::Instance(
+                            mismatch_identity.to_owned(),
+                        ),
+                        ..quantity.clone()
+                    },
+                    value,
+                });
+            }
+        }
         materialize_statistical_element(element, &context, &plan)?;
         let Some(model_name) = element_model_name_mut(&mut element.kind) else {
             continue;
@@ -6743,6 +6904,7 @@ impl Engine {
                 .sample_process(&netlist.params, &coordinate)
                 .map_err(|error| SimulationError::Circuit(error.to_string()))?;
             check_build_abort(abort)?;
+            record_process_draws(netlist, &statistical_process)?;
             // A Monte Carlo trial that keeps its parameters writes them into
             // the run's log.
             if let Some(line) = netlist

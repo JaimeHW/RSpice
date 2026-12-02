@@ -404,6 +404,13 @@ pub(super) fn parse_model_definition(
             })
             .map(|index| known_models[index].model_type.as_str())
     });
+    // A card's statistical parameter draws once, for every device that
+    // reads the card.
+    let label = rspice_core_base::statistical_draws::label(
+        rspice_core_base::statistical_draws::DrawOwner::Model(name.clone()),
+        "",
+        rspice_core_base::statistical_draws::DrawKind::Process,
+    );
     let mut model_params = parse_model_params(
         stream,
         line_num,
@@ -413,6 +420,9 @@ pub(super) fn parse_model_definition(
         &name,
         origin,
     )?;
+    if let Some(label) = label {
+        label.commit();
+    }
     let authored_parameter_order = model_params.authored_parameter_order.clone();
     bare_ident_deferrals.extend(model_params.bare_ident_deferrals.drain(..).map(
         |(parameter, reference, line)| PendingModelParameterReference {

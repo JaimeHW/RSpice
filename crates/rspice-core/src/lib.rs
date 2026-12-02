@@ -136,6 +136,8 @@ use rspice_core_base::result_scalar;
 use rspice_core_base::signal_unit;
 pub use rspice_core_base::solver;
 use rspice_core_base::spice_number;
+/// What each Monte Carlo trial drew, recorded where the draw is made.
+pub use rspice_core_base::statistical_draws;
 pub use rspice_core_base::time_compat;
 use rspice_core_base::transient_observation;
 pub use rspice_core_netlist::library;
