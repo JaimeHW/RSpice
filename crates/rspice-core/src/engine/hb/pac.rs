@@ -180,6 +180,8 @@ impl Engine {
             node_names,
             branch_names,
             lifted_unknowns,
+            solve_sideband_min,
+            solve_sideband_max,
             ..
         } = self.prepare_periodic_ac(
             netlist,
@@ -191,6 +193,21 @@ impl Engine {
         let num_nodes = node_names.len();
         let branch_count = branch_names.len();
         let sideband_count = config.num_sidebands();
+        // The solve window holds the asked sidebands `lead` rows into each
+        // unknown's block of it.
+        let (solve_count, lead) = match (
+            usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1),
+            usize::try_from(i64::from(config.sideband_min) - i64::from(solve_sideband_min)),
+        ) {
+            (Ok(count), Ok(lead)) if lead + sideband_count <= count => (count, lead),
+            _ => {
+                return Err(SimulationError::Circuit(format!(
+                    "PAC solve window {solve_sideband_min} to {solve_sideband_max} does not hold \
+                     the reported sidebands {} to {}",
+                    config.sideband_min, config.sideband_max
+                )));
+            }
+        };
 
         // Resolve the named source to an exact unit small-signal excitation.
         let input_port = Self::pac_input_port(&circuit, &input_name, num_nodes)?;
@@ -361,8 +378,8 @@ impl Engine {
                     &state,
                     PeriodicSidebandWindow {
                         offset_hz: offset,
-                        sideband_min: config.sideband_min,
-                        sideband_max: config.sideband_max,
+                        sideband_min: solve_sideband_min,
+                        sideband_max: solve_sideband_max,
                     },
                     &excitations,
                     &branch_excitations,
@@ -424,8 +441,8 @@ impl Engine {
                                 }
                                 for node in 0..num_nodes {
                                     let index = node
-                                        .checked_mul(sideband_count)
-                                        .and_then(|row| row.checked_add(k_idx))
+                                        .checked_mul(solve_count)
+                                        .and_then(|row| row.checked_add(lead + k_idx))
                                         .ok_or_else(|| {
                                             AnalysisHbError::InvalidCircuit(
                                                 "PAC node-spectrum index overflows usize"
@@ -450,8 +467,8 @@ impl Engine {
                                         )
                                     })?;
                                     let index = row
-                                        .checked_mul(sideband_count)
-                                        .and_then(|row| row.checked_add(k_idx))
+                                        .checked_mul(solve_count)
+                                        .and_then(|row| row.checked_add(lead + k_idx))
                                         .ok_or_else(|| {
                                             AnalysisHbError::InvalidCircuit(
                                                 "PAC branch-spectrum index overflows usize"
@@ -486,9 +503,9 @@ impl Engine {
                                             "PAC sideband index exceeds i32".to_string(),
                                         )
                                     })?;
-                                let output = solution[out * sideband_count + k_idx];
+                                let output = solution[out * solve_count + lead + k_idx];
                                 let output_voltage = if let Some(reference) = output_ref_idx {
-                                    output - solution[reference * sideband_count + k_idx]
+                                    output - solution[reference * solve_count + lead + k_idx]
                                 } else {
                                     output
                                 };

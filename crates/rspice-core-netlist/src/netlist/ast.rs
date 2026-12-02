@@ -3381,9 +3381,10 @@ pub struct PacCard {
     pub pac_magnitude: Value,
     /// Retain the sideband-zero spectra in the published result. A mixer
     /// measurement that only wants the converted sidebands says
-    /// `INCLUDEDC=NO`; the solve itself always spans `sideband_min..=sideband_max`,
-    /// because dropping a sideband from the lifted system would change the
-    /// answer at the sidebands that remain.
+    /// `INCLUDEDC=NO`; the solve itself always holds `sideband_min..=sideband_max`,
+    /// and on a harmonic-balance steady state every sideband beyond them it
+    /// couples, because dropping a sideband from the lifted system would
+    /// change the answer at the sidebands that remain.
     pub include_dc: bool,
     /// Which upstream periodic analysis this card linearizes around.
     pub source: PeriodicSourceSelector,
@@ -3441,7 +3442,9 @@ pub struct PxfCard {
     /// `OUTSIDEBAND=` has always meant; taking core's 0 would silently
     /// re-point every such deck at baseband and change the number it reports.
     pub output_sideband: i32,
-    /// Conversion depth the solve spans: sidebands `-n..=n` participate.
+    /// Sidebands `-n..=n` the transfer's input and output may name. On a
+    /// harmonic-balance steady state the solve spans every sideband its
+    /// harmonics couple, as `.PAC`'s does.
     pub max_sideband: i32,
     /// Relative tolerance for the periodic operating point.
     pub reltol: Value,

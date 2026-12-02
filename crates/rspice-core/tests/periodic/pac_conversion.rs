@@ -611,9 +611,12 @@ fn switch_chopper_conversion_gain_converges_to_the_square_wave_coefficients() {
     // LO-driven series switch: the small-signal transfer rfin -> out toggles
     // between Rload/(Rload + ron) ~ 0.999 and ~1e-6 at 50% duty. The exact
     // LTV answer has |H[+/-1, 0]| = A/pi and H[0,0] = A/2; the truncated
-    // conversion matrix approaches it as the sideband count grows (hard
-    // switching converges ~1/K, exactly as in commercial conversion-matrix
-    // solvers), so the test pins both the K=16 values and the convergence.
+    // conversion matrix approaches it as the steady state resolves more
+    // harmonics (hard switching converges ~1/K, exactly as in commercial
+    // conversion-matrix solvers). This run solves its own steady state with
+    // as many harmonics as its sidebands span, at least eight, and solves
+    // every sideband those couple, so K=3 solves -4 to 4 and K=16 solves -16
+    // to 16; the test pins both the K=16 values and the convergence.
     let deck = "\
 * series chopper mixer
 vlo ctl 0 sin(0 1 1meg)

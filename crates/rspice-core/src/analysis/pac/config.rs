@@ -72,7 +72,7 @@ pub struct PacConfig {
     /// Absolute tolerance for small-signal currents (A)
     pub abstol: Value,
 
-    /// Publish the sideband-zero spectra. The lifted system always spans
+    /// Publish the sideband-zero spectra. The lifted system always holds
     /// `sideband_min..=sideband_max`, because dropping a sideband from it
     /// would change the answer at the sidebands that remain; this selects
     /// what the result reports, and travels on [`super::PacResult::include_dc`].
@@ -315,9 +315,12 @@ impl From<&crate::netlist::PxfCard> for PacConfig {
     /// transfer is read out of.
     ///
     /// A `.PXF` run *is* a PAC solve: the transfer it reports is one element
-    /// of the conversion matrix that solve already fills. Only the sideband
-    /// span differs, and `MAXSIDEBAND` states it outright — the span is
-    /// `-MAXSIDEBAND..=MAXSIDEBAND` and nothing here second-guesses it. A card
+    /// of the conversion matrix that solve already fills. Only the reported
+    /// sidebands differ, and `MAXSIDEBAND` states them outright: they are
+    /// `-MAXSIDEBAND..=MAXSIDEBAND`. On a harmonic-balance steady state the
+    /// solve spans every sideband its harmonics couple whatever the card
+    /// says, so there the depth bounds what may be read, not how accurately
+    /// it is computed. A card
     /// whose sideband pair falls outside the depth it states is refused: by
     /// the parser where a deck writes one, and by the conversion lookup, which
     /// names the missing coordinate, where a caller builds one by hand.
@@ -582,9 +585,9 @@ mod pxf_card_conversion_tests {
     }
 
     #[test]
-    fn the_authored_depth_is_the_span_and_nothing_widens_it() {
-        // The card states the conversion depth; the conversion lookup, not
-        // this conversion, is what refuses a pair outside it.
+    fn the_authored_depth_is_the_reported_span() {
+        // The card states the sidebands reported; the conversion lookup, not
+        // this conversion, is what refuses a pair outside them.
         for (input, output, depth) in [(0, 0, 0), (1, -1, 1), (7, 1, 5)] {
             let converted = PacConfig::from(&card(input, output, depth));
             assert_eq!(converted.sideband_min, -depth);

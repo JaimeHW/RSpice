@@ -897,9 +897,9 @@ fn a_shooting_carriers_noise_reads_the_orbits_harmonics_beyond_the_folding_windo
 /// Periodic AC on a shooting orbit linearizes about every harmonic the orbit
 /// holds, not only those of its sideband window: the rectifying diode's
 /// conversion from V1 to V(out) at sidebands -1 to 1 on a 512-point shooting
-/// orbit must be its conversion on a 64-harmonic harmonic-balance carrier:
-/// 3.1e-6 apart at worst, where an orbit cut at the window gave 6.7% at
-/// sideband -1.
+/// orbit must be its conversion on a 64-harmonic harmonic-balance carrier
+/// when both solve sidebands -32 to 32: 1.3e-5 apart at worst, where an orbit
+/// cut at the window gave 6.7% at sideband -1.
 #[test]
 fn a_shooting_carriers_conversion_reads_the_orbits_harmonics_beyond_the_sideband_window() {
     use rspice_core::analysis::harmonic_balance::HbConfig;
@@ -909,7 +909,7 @@ fn a_shooting_carriers_conversion_reads_the_orbits_harmonics_beyond_the_sideband
         .with_fundamental(F0)
         .with_sweep(0.13 * F0, 0.37 * F0, 2)
         .with_sweep_type(PacSweepType::Linear)
-        .with_sidebands(-1, 1)
+        .with_sidebands(-32, 32)
         .with_input_source("V1")
         .with_output_node("out");
     let point = engine

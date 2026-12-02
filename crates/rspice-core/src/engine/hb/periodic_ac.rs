@@ -27,6 +27,9 @@ pub(super) struct PreparedPeriodicAc {
     pub branch_names: Vec<String>,
     pub rf_ports: Vec<MaterializedRfPort>,
     pub lifted_unknowns: usize,
+    /// The sidebands solved, which hold the asked ones.
+    pub solve_sideband_min: i32,
+    pub solve_sideband_max: i32,
 }
 
 impl Engine {
@@ -88,21 +91,21 @@ impl Engine {
         let op_harmonics = span
             .max(extreme)
             .max(if operating_point.is_some() { 1 } else { 8 });
-        if let Some(operating_point) = &operating_point
-            && op_harmonics
-                > match operating_point {
-                    PacOperatingPoint::Shooting(point) => point.spectral_harmonic_capacity(),
-                    PacOperatingPoint::HarmonicBalance(point) => point.spectral_harmonic_capacity(),
+        if let Some(operating_point) = &operating_point {
+            let (capacity, shooting) = match operating_point {
+                PacOperatingPoint::Shooting(point) => (point.spectral_harmonic_capacity(), true),
+                PacOperatingPoint::HarmonicBalance(point) => {
+                    (point.spectral_harmonic_capacity(), false)
                 }
-        {
-            let capacity = match operating_point {
-                PacOperatingPoint::Shooting(point) => point.spectral_harmonic_capacity(),
-                PacOperatingPoint::HarmonicBalance(point) => point.spectral_harmonic_capacity(),
             };
-            return Err(SimulationError::Circuit(format!(
-                "PAC requires {op_harmonics} periodic harmonics for its sideband span, but the retained periodic state has capacity {}",
-                capacity
-            )));
+            if op_harmonics > capacity {
+                return Err(SimulationError::Circuit(sideband_capacity_refusal(
+                    config,
+                    op_harmonics,
+                    capacity,
+                    shooting,
+                )));
+            }
         }
 
         // A shooting orbit is projected onto every harmonic its samples
@@ -169,6 +172,24 @@ impl Engine {
             )?,
         };
         let op_harmonics = hb_config.num_harmonics;
+        // Node spectra are solved on every sideband the steady state's
+        // harmonics can couple and reported on the asked ones. A solve cut at
+        // the reported window drops each conversion path that leaves it and
+        // comes back, so the reported transfers would depend on how few
+        // sidebands were asked for. Port scattering solves its asked window,
+        // and so does a shooting carrier: it resolves every harmonic its time
+        // grid can, often thousands, and a window that wide costs the square
+        // of its sideband count in every operator product.
+        let (solve_sideband_min, solve_sideband_max) = match (&output, &operating_point) {
+            (PeriodicAcOutput::NodeSpectra, None)
+            | (PeriodicAcOutput::NodeSpectra, Some(PacOperatingPoint::HarmonicBalance(_))) => {
+                widest_sideband_window(config.sideband_min, config.sideband_max, op_harmonics)
+            }
+            _ => (config.sideband_min, config.sideband_max),
+        };
+        let solve_sideband_count =
+            usize::try_from(i64::from(solve_sideband_max) - i64::from(solve_sideband_min) + 1)
+                .map_err(|_| SimulationError::Circuit("PAC solve window is empty".to_string()))?;
         let num_nodes = circuit.num_nodes();
         if num_nodes == 0 {
             return Err(SimulationError::Circuit("Circuit has no nodes".to_string()));
@@ -190,11 +211,13 @@ impl Engine {
                 "PAC periodic node and branch count overflows this platform".to_string(),
             )
         })?;
-        let lifted_unknowns = periodic_unknowns.checked_mul(sideband_count).ok_or_else(|| {
-            SimulationError::Circuit(format!(
-                "PAC lifted dimension {periodic_unknowns} MNA unknowns x {sideband_count} sidebands overflows this platform"
-            ))
-        })?;
+        let lifted_unknowns = periodic_unknowns
+            .checked_mul(solve_sideband_count)
+            .ok_or_else(|| {
+                SimulationError::Circuit(format!(
+                    "PAC lifted dimension {periodic_unknowns} MNA unknowns x {solve_sideband_count} sidebands overflows this platform"
+                ))
+            })?;
         self.ensure_matrix_unknowns(lifted_unknowns)?;
         let retained_complex_values = match output {
             PeriodicAcOutput::NodeSpectra => result_record_count
@@ -352,6 +375,97 @@ impl Engine {
             branch_names,
             rf_ports,
             lifted_unknowns,
+            solve_sideband_min,
+            solve_sideband_max,
         })
+    }
+}
+
+/// The widest window of sidebands a steady state with `harmonics` harmonics
+/// couples, holding the asked window `[min, max]`: its span is the harmonic
+/// count, it is centred on the asked window, and it reaches no sideband
+/// beyond the harmonic count. An asked window the harmonics cannot hold is
+/// returned as asked; the caller has already refused it.
+fn widest_sideband_window(min: i32, max: i32, harmonics: usize) -> (i32, i32) {
+    let asked = (min, max);
+    let (min, max) = (i64::from(min), i64::from(max));
+    let Ok(harmonics) = i64::try_from(harmonics) else {
+        return asked;
+    };
+    let span = max - min;
+    if span >= harmonics || min.abs().max(max.abs()) > harmonics {
+        return asked;
+    }
+    let extra = harmonics - span;
+    let mut low = min - extra / 2;
+    let mut high = max + (extra - extra / 2);
+    if high > harmonics {
+        low -= high - harmonics;
+        high = harmonics;
+    }
+    if low < -harmonics {
+        high += -harmonics - low;
+        low = -harmonics;
+    }
+    match (i32::try_from(low), i32::try_from(high)) {
+        (Ok(low), Ok(high)) => (low, high),
+        _ => asked,
+    }
+}
+
+/// Why a retained steady state cannot carry the asked sidebands, and the two
+/// ways to change the deck so it can.
+fn sideband_capacity_refusal(
+    config: &PacConfig,
+    needed: usize,
+    capacity: usize,
+    shooting: bool,
+) -> String {
+    let (kind, holds, remedy) = if shooting {
+        (
+            "shooting",
+            "resolves",
+            format!(
+                "Give the shooting analysis at least {} points per period",
+                2 * needed
+            ),
+        )
+    } else {
+        (
+            "harmonic-balance",
+            "keeps",
+            format!("Give the harmonic-balance analysis {needed} harmonics"),
+        )
+    };
+    let reach = capacity / 2;
+    let narrower = if reach == 0 {
+        "keep only sideband 0".to_string()
+    } else {
+        format!("keep the sidebands within -{reach} to {reach}")
+    };
+    format!(
+        "PAC reports sidebands {} to {}, which need {needed} harmonics of the {kind} steady \
+         state it linearizes around, but that steady state {holds} {capacity}. {remedy}, or \
+         {narrower}.",
+        config.sideband_min, config.sideband_max
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::widest_sideband_window;
+
+    #[test]
+    fn the_solve_window_spans_the_harmonics_around_the_asked_sidebands() {
+        // Centred on the asked window, as wide as the harmonics couple.
+        assert_eq!(widest_sideband_window(-3, 3, 32), (-16, 16));
+        assert_eq!(widest_sideband_window(-1, 1, 7), (-3, 4));
+        assert_eq!(widest_sideband_window(0, 5, 8), (-1, 7));
+        // Never past the harmonic count, so it slides rather than centres.
+        assert_eq!(widest_sideband_window(5, 8, 8), (0, 8));
+        assert_eq!(widest_sideband_window(-8, -6, 8), (-8, 0));
+        // A window already as wide as the harmonics allow is solved as asked.
+        assert_eq!(widest_sideband_window(-4, 4, 8), (-4, 4));
+        assert_eq!(widest_sideband_window(-5, 5, 8), (-5, 5));
     }
 }
