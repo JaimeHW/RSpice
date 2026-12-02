@@ -145,7 +145,7 @@ fn quantity(value: f64, unit: &str, digits: usize) -> String {
 }
 
 fn percent(share: f64, digits: usize) -> String {
-    rspice_ui_kit::plot::fmt_column_reading(share * 100.0, "%", digits)
+    super::share_percent(share, digits)
 }
 
 pub fn show(ui: &mut Ui, source: ActiveMismatch<'_>, plan: Option<&MismatchPlan>) {
@@ -763,5 +763,21 @@ mod tests {
         assert!(cumulative[0] > 1.0, "{cumulative:?}");
         assert!((cumulative[1] - 1.0).abs() < 1.0e-12, "{cumulative:?}");
         assert_eq!(percent(-0.2, 4), "\u{2212}20.00 %");
+    }
+
+    /// A share under a hundredth of a percent reads as the bound it is
+    /// under, not as a figure with an exponent; none at all still reads 0.
+    #[test]
+    fn a_share_too_small_to_state_reads_as_under_a_hundredth_of_a_percent() {
+        assert_eq!(percent(3.617e-7, 4), "< 0.01 %");
+        assert_eq!(percent(-3.617e-7, 4), "> \u{2212}0.01 %");
+        // A hundredth of a percent itself is stated.
+        assert!(
+            percent(1.0e-4, 4).starts_with("0.01"),
+            "{}",
+            percent(1.0e-4, 4)
+        );
+        assert_eq!(percent(0.0, 4), "0 %");
+        assert_eq!(super::super::share_figure(3.617e-7, 4), "< 0.01");
     }
 }

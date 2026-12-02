@@ -283,6 +283,38 @@ fn unitless(value: f64, significant_digits: usize) -> String {
     rspice_ui_kit::plot::fmt_column_reading(value, "", significant_digits)
 }
 
+/// A share of variance too small to state at a hundredth of a percent, as
+/// the bound it is under, without its `%`: "< 0.01", or "> −0.01" for a
+/// share that removes that little. A table of shares reads in percent, and a
+/// figure with an exponent there says nothing a reader can use; the exports
+/// carry the exact share. `None` for a share large enough to state, and for
+/// none at all.
+fn share_too_small_to_state(share: f64) -> Option<&'static str> {
+    let percent = share * 100.0;
+    (percent != 0.0 && percent.abs() < 0.01).then_some(if percent > 0.0 {
+        "< 0.01"
+    } else {
+        "> \u{2212}0.01"
+    })
+}
+
+/// A share of variance as a percentage at the reader's digits, for the DC
+/// and AC mismatch sheets alike.
+fn share_percent(share: f64, significant_digits: usize) -> String {
+    share_too_small_to_state(share).map_or_else(
+        || rspice_ui_kit::plot::fmt_column_reading(share * 100.0, "%", significant_digits),
+        |bound| format!("{bound} %"),
+    )
+}
+
+/// A share's figure without its `%`, for a cell that mutes the sign.
+fn share_figure(share: f64, significant_digits: usize) -> String {
+    share_too_small_to_state(share).map_or_else(
+        || unitless(share * 100.0, significant_digits),
+        str::to_owned,
+    )
+}
+
 /// The Value column, wide enough for any value at `significant_digits`: a
 /// sign, three integer digits, the rest as decimals and a prefix. It never
 /// narrows below the width the column was drawn at.

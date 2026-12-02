@@ -182,7 +182,7 @@ fn quantity(value: f64, unit: &str, digits: usize) -> String {
 }
 
 fn percent(share: f64, digits: usize) -> String {
-    fmt_column_reading(share * 100.0, "%", digits)
+    super::share_percent(share, digits)
 }
 
 /// Whether the sweep reads on a logarithmic frequency axis: every point
@@ -404,7 +404,7 @@ fn contributor_table(ui: &mut Ui, view: AcMismatchView<'_>, plan: &AcMismatchPla
                 .get(*contributor)
                 .copied()
                 .unwrap_or_default();
-            let figure = super::unitless(share * 100.0, digits);
+            let figure = super::share_figure(share, digits);
             let mut share_cell = Cell::progress(
                 format!("{figure} %"),
                 Some(share.abs().min(1.0) as f32),
