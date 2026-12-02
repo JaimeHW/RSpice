@@ -40,6 +40,68 @@ impl Page {
             .center();
         self.click_at(at);
     }
+
+    /// The one table row whose announcement opens with `lead`, in any case:
+    /// a row is read cell by cell under its heads, "Module: a2d, …".
+    fn row(&self, lead: &str) -> &super::setup_page::Control {
+        let lead = lead.to_lowercase();
+        let hits: Vec<_> = self
+            .controls
+            .iter()
+            .filter(|control| control.label.to_lowercase().starts_with(&lead))
+            .collect();
+        assert_eq!(
+            hits.len(),
+            1,
+            "one row opening {lead:?}; the page announces {:?}",
+            self.controls
+                .iter()
+                .map(|control| control.label.as_str())
+                .collect::<Vec<_>>()
+        );
+        hits[0]
+    }
+
+    /// The run block's cell under `head` in `module`'s row: the editable
+    /// cell of that row announced under that head, "Edit Rise: fast".
+    fn grid_control(&self, module: &str, head: &str) -> &super::setup_page::Control {
+        let row = self.row(&format!("Module: {module},")).rect;
+        let hits: Vec<_> = self
+            .controls
+            .iter()
+            .filter(|control| {
+                control.label.starts_with(&format!("Edit {head}:"))
+                    && row.y_range().contains(control.rect.center().y)
+            })
+            .collect();
+        assert_eq!(hits.len(), 1, "one {head} cell in the {module} row");
+        hits[0]
+    }
+
+    /// Where [`Self::grid_control`]'s cell is.
+    fn grid_cell(&self, module: &str, head: &str) -> egui::Pos2 {
+        self.grid_control(module, head).rect.center()
+    }
+
+    /// Open the run block's cell under `head` in `module`'s row, type `text`
+    /// over what it holds and Tab off it.
+    fn retype_cell(&mut self, module: &str, head: &str, text: &str) {
+        let at = self.grid_cell(module, head);
+        self.click_at(at);
+        self.type_over(text);
+        self.key(egui::Key::Tab);
+    }
+
+    /// [`Self::retype_cell`], one keystroke a frame, as a hand types it.
+    fn type_cell_slowly(&mut self, module: &str, head: &str, text: &str) {
+        let at = self.grid_cell(module, head);
+        self.click_at(at);
+        self.type_over("");
+        for typed in text.chars() {
+            self.pass(vec![egui::Event::Text(typed.to_string())]);
+        }
+        self.key(egui::Key::Tab);
+    }
 }
 
 const CONNECT_RULES: &str = "Rule set";
@@ -184,7 +246,7 @@ fn switch_times(run: &rspice_app_state::state::SimulationRun, current: &str) -> 
 fn the_exported_deck_runs_with_the_converter_edge_the_application_ran() {
     let mut page = Page::open(moded_device_on_a_ramp());
     page.name_rules("run_rules");
-    page.retype("a2d Vth high", "2");
+    page.retype_cell("a2d", "Vth high", "2");
     let (rose, row) = edge_times(&mut page.app);
 
     let folder = std::env::temp_dir().join(format!("rspice_ramp_export_{}", std::process::id()));
@@ -279,12 +341,12 @@ fn a_threshold_typed_in_the_run_block_moves_the_converter_edge() {
     );
     let at_half = edge_times(&mut page.app);
 
-    page.retype("a2d Vth high", "2");
+    page.retype_cell("a2d", "Vth high", "2");
     let deck_2 = rules_card(&deck(&page.app)).expect("the card");
     assert!(deck_2.contains("connect a2d #(.vthi(2.0))"), "{deck_2}");
     let at_2 = edge_times(&mut page.app);
 
-    page.retype("a2d Vth high", "");
+    page.retype_cell("a2d", "Vth high", "");
     let cleared = rules_card(&deck(&page.app)).expect("the card");
     assert_eq!(
         cleared, deck_half,
@@ -381,7 +443,8 @@ fn each_rule_set_picked_is_the_one_the_deck_writes_and_the_report_lists() {
 // --------------------------------------------------------------- keyboard
 
 /// Tab walks the run block's grid row by row, each editable cell in column
-/// order, and a cell takes typed text from the keyboard alone. Text a cell
+/// order, Space on a real converter's row selects it, and a cell takes typed
+/// text from the keyboard alone. Text a cell
 /// cannot hold is refused where it was typed: the cell keeps it, says why,
 /// naming the unit, and the block is unchanged.
 #[test]
@@ -405,11 +468,8 @@ fn the_grid_is_walked_and_edited_from_the_keyboard() {
         "bidir R low",
         "bidir Rise",
         "bidir Fall",
-        "Select r2e",
-        "Select e2r",
-        "Select rbidir",
     ];
-    page.click(grid[0]);
+    page.click_at(page.grid_cell("a2d", "Supply"));
     let mut walked = vec![page.focused.clone().unwrap_or_default()];
     for _ in 1..grid.len() {
         page.key(egui::Key::Tab);
@@ -417,8 +477,28 @@ fn the_grid_is_walked_and_edited_from_the_keyboard() {
     }
     assert_eq!(walked, grid, "Tab follows the grid");
 
+    // Past the last value the table keeps the keyboard, on the last row
+    // walked: Down reaches the first real converter, and Space selects it.
+    page.key(egui::Key::Tab);
+    page.key(egui::Key::ArrowDown);
+    page.key(egui::Key::Space);
+    let selected = page
+        .app
+        .state
+        .model
+        .sim_setup
+        .options
+        .connect_rule_block
+        .clone()
+        .expect("the run's block");
+    assert!(
+        selected.statement("r2e").is_some(),
+        "Space on the r2e row selects it: {}",
+        selected.card()
+    );
+
     // From the keyboard alone: focus the cell by Tab, type, Tab off.
-    page.click("d2a Supply");
+    page.click_at(page.grid_cell("d2a", "Supply"));
     page.key(egui::Key::Tab);
     assert_eq!(page.focused.as_deref(), Some("d2a R high"));
     page.type_over("75");
@@ -434,19 +514,19 @@ fn the_grid_is_walked_and_edited_from_the_keyboard() {
         .expect("the run's block");
     assert!(block.card().contains(".rhi(75.0)"), "{}", block.card());
 
-    page.retype("d2a Rise", "fast");
+    page.retype_cell("d2a", "Rise", "fast");
     assert_eq!(
         page.app.state.model.sim_setup.options.connect_rule_block,
         Some(block),
         "refused text changes nothing"
     );
-    let cell = page.control("d2a Rise").clone();
     assert_eq!(
-        cell.value.as_deref(),
-        Some("fast"),
+        page.grid_control("d2a", "Rise").label,
+        "Edit Rise: fast",
         "the cell keeps what was typed"
     );
-    let reason = cell.description.unwrap_or_default();
+    // Why is read with the row, as a refused cell's reason is.
+    let reason = page.row("Module: d2a,").label.clone();
     assert!(
         reason.contains("seconds") && reason.contains("'fast'"),
         "{reason}"
@@ -489,7 +569,7 @@ fn the_rules_survive_save_and_reopen_and_every_edit_undoes() {
     page.name_rules("run_rules");
     let named = choice(&page.app);
     exact.push(stored_options(&page.app));
-    page.type_slowly("a2d Vth high", "1.2");
+    page.type_cell_slowly("a2d", "Vth high", "1.2");
     let typed = choice(&page.app);
     exact.push(stored_options(&page.app));
     page.click("Start from");
@@ -627,7 +707,7 @@ fn the_page_is_reached_from_every_route_and_its_rows_lead_out() {
     page.pick_rules("High");
     let _ = checked_rows(&mut page.app);
     page.pass(Vec::new());
-    page.click("DRV");
+    page.click_at(page.row("Net: DRV,").rect.center());
     assert!(
         matches!(
             page.routed,
@@ -654,7 +734,7 @@ fn the_page_is_reached_from_every_route_and_its_rows_lead_out() {
 
     let tail = "connectrules Mine;\n  connect a2d #(.vsup(2.0));\nendconnectrules\n";
     let mut page = Page::open(moded_device_with("", "gnd", tail).0);
-    page.click("a2d");
+    page.click_at(page.row("Module: a2d,").rect.center());
     match &page.routed {
         Some(DiagnosticRoute::CodeDocument {
             logical_path, line, ..
@@ -674,7 +754,11 @@ fn the_page_is_reached_from_every_route_and_its_rows_lead_out() {
 fn the_report_lists_only_what_the_current_check_found() {
     use rspice_app_state::state::{ComponentType, Point};
 
-    let listed = |page: &Page| page.controls.iter().any(|control| control.label == "DRV");
+    let listed = |page: &Page| {
+        page.controls
+            .iter()
+            .any(|control| control.label.starts_with("Net: DRV,"))
+    };
     let mut page = Page::open(app_with_a_moded_device(TWO_RULE_BLOCKS).0);
     page.pick_rules("High");
     assert!(!listed(&page), "nothing before a check");
@@ -704,4 +788,36 @@ fn the_report_lists_only_what_the_current_check_found() {
     page.app.state.sync_active_schematic_to_workspace();
     page.pass(Vec::new());
     assert!(!listed(&page), "a design edit leaves the old rows out");
+}
+
+/// A run spends the check that let it start, and the table then lists the
+/// converters the run's decks inserted, rather than asking for a check, until
+/// the design or the test changes.
+#[test]
+fn after_a_run_the_table_lists_the_converters_it_inserted() {
+    let listed = |page: &Page| {
+        page.controls
+            .iter()
+            .any(|control| control.label.to_lowercase().starts_with("net: drv,"))
+    };
+    let mut page = Page::open(moded_device_on_a_ramp());
+    page.name_rules("run_rules");
+    let _ = edge_times(&mut page.app);
+    assert!(
+        page.app.state.runs.preflight.report.is_none(),
+        "the run spent its check"
+    );
+    page.pass(Vec::new());
+    assert!(
+        page.texts
+            .iter()
+            .all(|text| !text.contains("Check the run")),
+        "{:?}",
+        page.texts
+    );
+    assert!(listed(&page), "the run's converter is listed");
+
+    page.name_rules("rspice_3v3_fast");
+    page.pass(Vec::new());
+    assert!(!listed(&page), "a rule change leaves the run's rows out");
 }

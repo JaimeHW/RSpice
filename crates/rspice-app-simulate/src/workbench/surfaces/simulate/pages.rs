@@ -13,8 +13,6 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use rspice_app_runs::workbench::slots::runs::RunsState;
 
-use super::page_kit::setup_page;
-
 /// Whether the surface reads the dispatcher's answers this frame on `page`:
 /// the Analyses page's bar states why the plot will not open.
 pub fn reads_foreign_answers(page: SimulationPage) -> bool {
@@ -35,25 +33,20 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simulati
     // Each page's controls are its own: under the page's name, a row on one
     // page is never the widget a row on another page or the Analyses list
     // was, whatever was drawn above it.
-    ui.push_id(page.label(), |ui| {
-        // The Options page is one form and two grids flush to the surface's
-        // edges, under the bar: no page gutter.
-        if page == SimulationPage::Solver {
-            super::page_solver::show(ui, cx);
-            return;
+    // Each page is flush to the surface's edges, under the bar: no page
+    // gutter. The Options page is one form and two grids, Stimuli one table,
+    // and Connect rules two tables under their bands.
+    ui.push_id(page.label(), |ui| match page {
+        SimulationPage::Analyses
+        | SimulationPage::Variables
+        | SimulationPage::Outputs
+        | SimulationPage::RunSet
+        | SimulationPage::Models => {}
+        SimulationPage::Solver => super::page_solver::show(ui, cx),
+        SimulationPage::Excitations => {
+            super::page_excitations::show(ui, cx, &excitations, &rf_ports);
         }
-        setup_page(ui, |ui| match page {
-            SimulationPage::Analyses
-            | SimulationPage::Variables
-            | SimulationPage::Outputs
-            | SimulationPage::RunSet
-            | SimulationPage::Models
-            | SimulationPage::Solver => {}
-            SimulationPage::Excitations => {
-                super::page_excitations::show(ui, cx, &excitations, &rf_ports);
-            }
-            SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
-        });
+        SimulationPage::ConnectRules => super::page_connect_rules::show(ui, cx),
     });
 }
 
@@ -108,4 +101,25 @@ pub fn preflight_currency(model: &Model, runs: &RunsState) -> PreflightCurrency 
         &topology_closure,
         model.active_plan_revision(),
     )
+}
+
+/// The converters the last run's decks inserted, while the design and the
+/// test stand as that run ran them: `Some` of none where it inserted none,
+/// `None` where no run started from a check, or the design or the test
+/// moved since.
+pub fn ran_converters<'a>(
+    model: &Model,
+    runs: &'a RunsState,
+) -> Option<&'a [crate::workbench::app_state::run_preflight::CheckedConverters]> {
+    let ran = runs.preflight.ran.as_ref()?;
+    let (topology_root, topology_revision, topology_closure) = model.configured_topology_revision();
+    ran.report
+        .is_current_for(
+            model.workspace.content.project.revision().get(),
+            &topology_root,
+            topology_revision,
+            &topology_closure,
+            model.active_plan_revision(),
+        )
+        .then_some(ran.converters.as_slice())
 }
