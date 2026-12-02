@@ -230,6 +230,28 @@ fn a_row_states_its_share_on_a_meter_or_a_dash() {
     assert_eq!(share_cell(Some(0.004)).text, "0.4 %");
 }
 
+/// A group's share holds at most what its specification's fit explains:
+/// each quantity's share is held at zero on its own, so many of them could
+/// sum past it.
+#[test]
+fn a_group_holds_at_most_what_the_fit_explains() {
+    let mut found = found();
+    found.specifications[1].method = FitMethod::Joint {
+        r_squared: 0.012,
+        adjusted_r_squared: 0.011,
+    };
+    let shown = shown(found, vec![0, 1]);
+    let laid = layout(&shown.found, 1, &BTreeSet::new(), true);
+    let rest = laid
+        .lines
+        .iter()
+        .find(|line| matches!(line, Line::Rest { .. }))
+        .expect("the rest");
+    assert!((rest.share(&shown, 1).expect("the rest move it") - 0.012).abs() < 1e-12);
+    // One at a time, a group holds at most the whole.
+    assert!((shown.explained(0) - 1.0).abs() < 1e-12);
+}
+
 #[test]
 fn the_method_says_what_the_fit_explains_or_how_many_trials_a_joint_one_needs() {
     let mut fit = shares(&[Some(0.4); 10]);

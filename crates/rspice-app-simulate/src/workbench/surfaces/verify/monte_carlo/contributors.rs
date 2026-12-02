@@ -340,6 +340,21 @@ impl Shown {
             .collect()
     }
 
+    /// The most quantities hold of specification `specification` together:
+    /// what a joint fit explains, else the whole. Each share is held at zero
+    /// on its own, so a sum over many could pass it.
+    pub(super) fn explained(&self, specification: usize) -> f64 {
+        match self
+            .found
+            .specifications
+            .get(specification)
+            .map(|fit| fit.method)
+        {
+            Some(FitMethod::Joint { r_squared, .. }) => r_squared.clamp(0.0, 1.0),
+            _ => 1.0,
+        }
+    }
+
     /// The quantity `key` names, by its place in the fit.
     pub(super) fn quantity(&self, key: &str) -> Option<usize> {
         self.found
@@ -726,7 +741,12 @@ impl Line {
                 .filter_map(|quantity| shown.contribution(specification, *quantity))
                 .map(|contribution| contribution.share)
                 .collect::<Vec<_>>();
-            (!shares.is_empty()).then(|| shares.iter().sum())
+            (!shares.is_empty()).then(|| {
+                shares
+                    .iter()
+                    .sum::<f64>()
+                    .min(shown.explained(specification))
+            })
         };
         match self {
             Self::Owner { quantities, .. } | Self::Rest { quantities, .. } => together(quantities),

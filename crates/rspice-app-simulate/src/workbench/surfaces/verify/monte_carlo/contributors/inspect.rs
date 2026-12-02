@@ -80,7 +80,14 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         current(cx.model, state),
     ) else {
         section_header(ui, "Contributors", None);
-        rspice_ui_kit::panels::inspector::muted_inspector_copy(ui, "No contributors found");
+        rspice_ui_kit::panels::inspector::muted_inspector_copy(
+            ui,
+            if state.job.is_some() {
+                "Finding each varied parameter's share"
+            } else {
+                "No contributors found"
+            },
+        );
         return;
     };
     let specification = shown.specification(sheet, chosen_measurement(session));
@@ -299,20 +306,22 @@ fn chosen_owner(ui: &mut Ui, shown: &Shown, (specification, row): (usize, &Row),
     };
     members.sort_by(|left, right| share(right.1).total_cmp(&share(left.1)));
     section_header(ui, &format!("Against {}", row.name), None);
-    let held = members
-        .iter()
-        .filter_map(|(_, contribution)| *contribution)
-        .map(|contribution| contribution.share)
-        .collect::<Vec<_>>();
-    let _ = property_row(
-        ui,
-        "Together",
-        &if held.is_empty() {
-            "\u{2014}".to_owned()
-        } else {
-            percent(held.iter().sum())
-        },
-    );
+    if members.len() > 1 {
+        let held = members
+            .iter()
+            .filter_map(|(_, contribution)| *contribution)
+            .map(|contribution| contribution.share)
+            .collect::<Vec<_>>();
+        let _ = property_row(
+            ui,
+            "Together",
+            &if held.is_empty() {
+                "\u{2014}".to_owned()
+            } else {
+                percent(held.iter().sum::<f64>().min(shown.explained(specification)))
+            },
+        );
+    }
     for (index, contribution) in members {
         let _ = property_row(
             ui,
