@@ -641,8 +641,36 @@ impl Engineer {
         self.press("Rule set choices", Role::Button);
         self.press("run_rules", Role::ListBoxOption);
         for (column, text) in cells {
+            self.open_table_cell(module, column);
             self.field(&format!("{module} {column}"), text);
         }
+    }
+
+    /// A press on `module`'s cell under `column` in a kit table: a closed
+    /// cell is announced "Edit <column>: <value>" on its row's line, and the
+    /// press opens it into the field named "<module> <column>".
+    fn open_table_cell(&mut self, module: &str, column: &str) {
+        self.step(Vec::new());
+        let lead = format!("module: {module},");
+        let row_y = self
+            .shown
+            .iter()
+            .find(|control| control.label.to_lowercase().starts_with(&lead))
+            .map(|control| control.center.y)
+            .unwrap_or_else(|| panic!("a row announced {lead:?}"));
+        let head = format!("Edit {column}:");
+        let cells: Vec<egui::Pos2> = self
+            .shown
+            .iter()
+            .filter(|control| {
+                control.label.starts_with(&head) && (control.center.y - row_y).abs() < 8.0
+            })
+            .map(|control| control.center)
+            .collect();
+        assert_eq!(cells.len(), 1, "one {column} cell in the {module} row");
+        let at = cells[0];
+        self.step(vec![egui::Event::PointerMoved(at), button(at, true)]);
+        self.step(vec![button(at, false)]);
     }
 
     /// Simulate > Setup > Models > Add file…, the picker answered with
