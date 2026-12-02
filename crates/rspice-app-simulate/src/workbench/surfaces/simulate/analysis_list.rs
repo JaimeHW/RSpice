@@ -498,7 +498,7 @@ fn runs_at(
     run_at: &AnalysisRunAt,
     participation: &participation::PlanParticipation,
 ) -> (String, Option<String>) {
-    let total = participation.point_keys.len().max(1);
+    let total = participation.space_keys.len().max(1);
     let resolved = participation.for_instance(id);
     let refusal = resolved.and_then(|entry| entry.refusal.clone());
     let text = match run_at {

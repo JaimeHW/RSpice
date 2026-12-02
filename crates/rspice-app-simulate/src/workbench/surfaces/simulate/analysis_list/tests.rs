@@ -665,3 +665,75 @@ fn a_required_field_left_empty_is_named_on_the_row() {
         .expect("the form refuses a step it cannot read");
     assert_eq!(row(&shown, worded).problem, Some(said));
 }
+
+/// In a Monte Carlo run an analysis is scoped to points of the run set, as a
+/// person chooses them, never to their trials: the chooser lists each point
+/// once, saying the trials run there, Runs at counts points, and a choice of
+/// one point runs every trial there.
+#[test]
+fn a_monte_carlo_run_is_scoped_to_points_not_to_their_trials() {
+    use crate::simulation::controller::test_execution::pvt::run_set_divider;
+    use rspice_simulation_contract::drafts::TranSetup;
+    use rspice_simulation_contract::run_set::RunMode;
+
+    let mut state = run_set_divider(
+        AnalysisDraft::Transient(TranSetup {
+            stop: "100n".into(),
+            step: "1n".into(),
+            ..Default::default()
+        }),
+        &["27", "125"],
+    );
+    let run_set = &mut state.model.sim_setup.run_set;
+    run_set.mode = RunMode::MonteCarlo;
+    run_set.monte_carlo.trials = 40;
+    let table = super::super::run_points::PointTable::of(run_set);
+    assert!(table.rows.len() >= 2, "the fixture sweeps the temperature");
+    assert!(
+        table
+            .rows
+            .iter()
+            .all(|row| row.trials.as_deref() == Some("40 trials")),
+        "{:?}",
+        table.rows
+    );
+    let points: Vec<String> = table.rows.iter().map(|row| row.key.clone()).collect();
+
+    let tran = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .unwrap()
+        .instances()
+        .iter()
+        .find(|instance| instance.kind() == AnalysisKind::Transient && instance.enabled())
+        .expect("the fixture's transient")
+        .id();
+    let participation = participation::PlanParticipation::resolve(&state.model);
+    assert_eq!(participation.space_keys, points);
+    assert!(participation.point_keys.len() >= 40 * points.len());
+    assert_eq!(
+        row(&rows(&state.model), tran).runs_at,
+        format!("All {}", points.len())
+    );
+
+    let one = points.last().cloned().expect("a point");
+    state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .unwrap()
+        .set_run_at(tran, AnalysisRunAt::SelectedPoints(vec![one.clone()]))
+        .expect("the transient runs at one point");
+    let participation = participation::PlanParticipation::resolve(&state.model);
+    let entry = participation.for_instance(tran).expect("the transient");
+    assert_eq!(entry.refusal, None);
+    assert_eq!(entry.chosen, [one]);
+    assert!(entry.keys.len() >= 40, "every trial at the point");
+    assert_eq!(
+        participation::run_at_value(entry, participation.space_keys.len()),
+        format!("Chosen: 1 of {}", points.len())
+    );
+}

@@ -210,6 +210,8 @@ pub struct PointRow {
     pub corner: Option<String>,
     /// Its value on each axis, in the order of [`PointTable::axes`].
     pub values: Vec<PointValue>,
+    /// In a Monte Carlo run, the trials it runs there: "40 trials".
+    pub trials: Option<String>,
 }
 
 /// One axis of the run set, as its column's head names it.
@@ -241,14 +243,30 @@ impl PointTable {
     }
 
     /// Every point the run set resolves, each value in the unit `unit_of`
-    /// gives its axis.
+    /// gives its axis. In a Monte Carlo run, the points of the space, as a
+    /// person chooses them, each saying the trials it runs there, never a
+    /// row per trial.
     #[must_use]
     pub fn of_in(
         state: &RunSetState,
         unit_of: &dyn Fn(&RunSetDimension) -> Option<&'static str>,
     ) -> Self {
-        let points = run_set::resolve(state).unwrap_or_default();
-        Self::from_points(&points, unit_of)
+        let points = run_set::resolve_space(state).unwrap_or_default();
+        let mut table = Self::from_points(&points, unit_of);
+        if state.mode == run_set::RunMode::MonteCarlo {
+            let trials = state.monte_carlo.trials;
+            for (row, point) in table.rows.iter_mut().zip(&points) {
+                row.trials = Some(if point.held_sample().is_some() {
+                    "1 kept trial".to_owned()
+                } else if trials == 1 {
+                    "1 trial".to_owned()
+                } else {
+                    format!("{trials} trials")
+                });
+            }
+            table.fingerprint = table.fold();
+        }
+        table
     }
 
     /// The table of points already resolved, each value in the unit
@@ -283,30 +301,39 @@ impl PointTable {
                     .iter()
                     .map(|(dimension, value)| PointValue::of(dimension, value, unit_of(dimension)))
                     .collect(),
+                trials: None,
             })
             .collect();
         let keys = rows
             .iter()
             .map(|row| RowKey::Text(row.key.clone()))
             .collect();
+        let mut table = Self {
+            axes,
+            rows,
+            keys,
+            fingerprint: 0,
+        };
+        table.fingerprint = table.fold();
+        table
+    }
+
+    /// What every row says, folded into one number.
+    fn fold(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for axis in &axes {
+        for axis in &self.axes {
             axis.name.hash(&mut hasher);
         }
-        for row in &rows {
+        for row in &self.rows {
             row.key.hash(&mut hasher);
             row.corner.hash(&mut hasher);
+            row.trials.hash(&mut hasher);
             for value in &row.values {
                 value.text.hash(&mut hasher);
                 value.unit.hash(&mut hasher);
             }
         }
-        Self {
-            axes,
-            rows,
-            keys,
-            fingerprint: hasher.finish(),
-        }
+        hasher.finish()
     }
 
     /// What every row says, folded into one number: it moves whenever a
@@ -349,12 +376,19 @@ impl PointTable {
         self.rows.iter().any(|row| row.corner.is_some())
     }
 
+    /// Whether the table says the trials each point runs: only in a Monte
+    /// Carlo run.
+    fn has_trials(&self) -> bool {
+        self.rows.iter().any(|row| row.trials.is_some())
+    }
+
     /// The table's columns, at the widths their words take: the Point
     /// column, which holds each row's box, the Corner column where corners
     /// make points, then one per axis, each as wide as its words and the
     /// last taking the rest. A last axis of numbers keeps its width beside
-    /// the others, and a blank column takes the rest. With `sortable`, a
-    /// head click sorts by its column.
+    /// the others, and a blank column takes the rest, which in a Monte Carlo
+    /// run says the trials each point runs. With `sortable`, a head click
+    /// sorts by its column.
     fn columns(&self, ui: &Ui, sortable: bool) -> Vec<Column> {
         let widths = column_widths(ui, self);
         let sorts = |column: Column| {
@@ -386,15 +420,17 @@ impl PointTable {
             });
         }
         if self.spare() {
-            columns.push(Column::name("", 0.0).unsortable());
+            let width = widths.get(first_axis + self.axes.len()).copied();
+            columns.push(Column::name("", width.unwrap_or(0.0)).unsortable());
         }
         columns
     }
 
     /// Whether a blank column takes the table's spare width: where the last
-    /// column holds numbers, which would otherwise stand at the far edge.
+    /// column holds numbers, which would otherwise stand at the far edge, or
+    /// the table says the trials each point runs.
     fn spare(&self) -> bool {
-        self.axes.last().is_none_or(|axis| axis.numeric)
+        self.has_trials() || self.axes.last().is_none_or(|axis| axis.numeric)
     }
 }
 
@@ -432,7 +468,8 @@ fn corner_name(point: &RunSetPoint<'_>) -> Option<String> {
 }
 
 /// One row's cells: its box and number, its corner where the table has that
-/// column (empty for a swept point), and its value on each axis.
+/// column (empty for a swept point), its value on each axis, and the trials
+/// it runs, muted, where the table says them.
 fn row_cells(row: &PointRow, corners: bool, ticked: bool) -> Vec<Cell> {
     let number = u32::try_from(row.number).unwrap_or(u32::MAX);
     let mut cells = vec![
@@ -444,6 +481,9 @@ fn row_cells(row: &PointRow, corners: bool, ticked: bool) -> Vec<Cell> {
         cells.push(row.corner.as_deref().map_or_else(Cell::empty, Cell::text));
     }
     cells.extend(row.values.iter().map(PointValue::cell));
+    if let Some(trials) = &row.trials {
+        cells.push(Cell::runs(vec![TextRun::Muted(trials.clone())]));
+    }
     cells
 }
 
@@ -488,6 +528,18 @@ fn column_widths(ui: &Ui, table: &PointTable) -> Vec<f32> {
             .map(|value| value.cell())
             .collect::<Vec<_>>();
         widths.push(fitted_standard_width(ui, &axis.name, &cells));
+    }
+    if table.has_trials() {
+        let notes = table
+            .rows
+            .iter()
+            .filter_map(|row| row.trials.as_deref())
+            .collect::<HashSet<_>>();
+        let cells = notes
+            .into_iter()
+            .map(|note| Cell::runs(vec![TextRun::Muted(note.to_owned())]))
+            .collect::<Vec<_>>();
+        widths.push(fitted_standard_width(ui, "", &cells));
     }
     ui.data_mut(|data| data.insert_temp(id, std::sync::Arc::new(widths.clone())));
     widths
@@ -565,7 +617,7 @@ pub fn point_table(
     if let Some(revision) = view.revision {
         drawn = drawn.revision(revision);
     }
-    let spare = table.spare();
+    let spare = table.spare() && !table.has_trials();
     let response = drawn.show(ui, |index| {
         row_of(index).map_or_else(Vec::new, |row| {
             let mut cells = row_cells(row, corners, ticked(&row.key));

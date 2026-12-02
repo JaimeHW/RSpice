@@ -43,6 +43,10 @@ pub struct InstanceParticipation {
     /// The resolved point identities, in declared order. Empty only when the
     /// participation refused, in which case `refusal` says why.
     pub(super) keys: Vec<String>,
+    /// The points of the declared space it runs at, as a person chooses
+    /// them: `keys` itself, but in a Monte Carlo run, which runs every trial
+    /// at each of these, the points without their trials.
+    pub(super) chosen: Vec<String>,
     /// Why this participation does not resolve against the declared space.
     pub(super) refusal: Option<String>,
 }
@@ -53,6 +57,10 @@ pub struct PlanParticipation {
     /// declaration does not expand exactly, which is a refusal the Run Set page
     /// already reports on its own terms.
     pub point_keys: Vec<String>,
+    /// The points of the declared space, as a person chooses among them:
+    /// `point_keys` itself, but in a Monte Carlo run, which runs every trial
+    /// at each of these, the points without their trials.
+    pub space_keys: Vec<String>,
     /// The reference point's identity, when the declared space contains one.
     pub nominal_key: Option<String>,
     pub instances: Vec<InstanceParticipation>,
@@ -87,6 +95,16 @@ impl PlanParticipation {
         let reference = model.sim_setup.reference_pvt;
         let has_axes = state.enabled_dimensions().next().is_some();
         let point_keys: Vec<String> = points.iter().map(RunSetPoint::point_key).collect();
+        // A Monte Carlo run's points are its trials at each point of the
+        // space; a person chooses among the points.
+        let trials = state.mode == run_set::RunMode::MonteCarlo;
+        let space = if trials {
+            run_set::resolve_space(state).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let space: &[RunSetPoint<'_>] = if trials { &space } else { points };
+        let space_keys: Vec<String> = space.iter().map(RunSetPoint::point_key).collect();
         let nominal_key = run_set::nominal_point_key(points, reference);
         let instances = model
             .sim_setup
@@ -98,6 +116,12 @@ impl PlanParticipation {
                     Ok(keys) => InstanceParticipation {
                         id: instance.id(),
                         display_name,
+                        chosen: if trials {
+                            run_set::participating_point_keys(&run_at, space, reference)
+                                .unwrap_or_default()
+                        } else {
+                            keys.clone()
+                        },
                         run_at,
                         keys,
                         refusal: None,
@@ -111,6 +135,7 @@ impl PlanParticipation {
                         display_name,
                         run_at,
                         keys: Vec::new(),
+                        chosen: Vec::new(),
                         refusal: Some(refusal.named_in(state).message),
                     },
                 }
@@ -124,6 +149,7 @@ impl PlanParticipation {
             .collect();
         Self {
             point_keys,
+            space_keys,
             nominal_key,
             instances,
             has_axes,
@@ -292,13 +318,13 @@ pub(super) const RUN_AT_CHOICES: [&str; 3] = ["All points", "Nominal", "Chosen"]
 const FILTER_WIDTH: f32 = 160.0;
 
 /// What the Points row shows for `entry`: the mode, and for chosen points
-/// how many of the run set's are chosen.
+/// how many of the run set's `matrix` points are chosen.
 pub(super) fn run_at_value(entry: &InstanceParticipation, matrix: usize) -> String {
     match entry.run_at {
         AnalysisRunAt::AllPoints => RUN_AT_CHOICES[0].to_owned(),
         AnalysisRunAt::NominalPoint => RUN_AT_CHOICES[1].to_owned(),
         AnalysisRunAt::SelectedPoints(_) => {
-            format!("{}: {} of {matrix}", RUN_AT_CHOICES[2], entry.keys.len())
+            format!("{}: {} of {matrix}", RUN_AT_CHOICES[2], entry.chosen.len())
         }
     }
 }
@@ -326,7 +352,7 @@ pub(super) fn participation_row(
     if !resolved.has_axes {
         return None;
     }
-    let matrix = resolved.point_keys.len();
+    let matrix = resolved.space_keys.len();
     let entry = resolved.for_instance(id)?;
     let current = run_at_value(entry, matrix);
     // The panel opens from the editor's left edge, never wider than it.
@@ -411,7 +437,7 @@ fn point_panel(
                         0 => AnalysisRunAt::AllPoints,
                         1 => AnalysisRunAt::NominalPoint,
                         // The points it runs at now, to take from or add to.
-                        _ => AnalysisRunAt::SelectedPoints(entry.keys.clone()),
+                        _ => AnalysisRunAt::SelectedPoints(entry.chosen.clone()),
                     });
                 }
                 search_field(
@@ -426,7 +452,7 @@ fn point_panel(
         });
     ui.data_mut(|data| data.insert_temp(filter_id, query.clone()));
     let shown = table.matching(&query);
-    let mut ticked = entry.keys.clone();
+    let mut ticked = entry.chosen.clone();
     let used = ui.cursor().top() - top;
     let changed = tick_table(
         ui,

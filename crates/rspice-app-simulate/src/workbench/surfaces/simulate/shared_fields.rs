@@ -275,7 +275,7 @@ pub(super) fn shared_editor(
         .iter()
         .map(|instance| instance.draft().clone())
         .collect::<Vec<_>>();
-    let matrix = resolved.point_keys.len();
+    let matrix = resolved.space_keys.len();
     let run_at = SharedValue(
         ids.iter()
             .filter_map(|id| resolved.for_instance(*id))
