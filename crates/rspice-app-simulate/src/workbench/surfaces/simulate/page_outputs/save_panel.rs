@@ -6,7 +6,7 @@
 //! waveforms (Waveforms); a footer restores the defaults. Each change
 //! applies as it is made, one step of Undo, and the panel stays open.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
@@ -742,11 +742,28 @@ fn segmented_natural(ui: &Ui, options: &[&str]) -> f32 {
 
 /// "2 at every level, 1 skipped", or the block's name when it is the one.
 fn rules_summary(rules: &[SaveBlockRule]) -> String {
-    let every = rules
-        .iter()
-        .filter(|rule| rule.keep == SaveBlockKeep::EveryLevel)
-        .count();
-    let skipped = rules.len() - every;
+    // The members of an array ruled alike count once, as the array's one
+    // folded row shows them.
+    let mut counted = HashSet::new();
+    let (mut every, mut skipped) = (0, 0);
+    for rule in rules {
+        let at = match &rule.target {
+            SaveBlockTarget::Instance(path) => {
+                let path = path.to_string();
+                let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+                let leaf = array_member(leaf).map_or(leaf, |(stem, _)| stem);
+                format!("{parent}/{}", leaf.to_lowercase())
+            }
+            SaveBlockTarget::Cell(cell) => format!("cell {}", cell.to_lowercase()),
+        };
+        if counted.insert((at, rule.keep == SaveBlockKeep::EveryLevel)) {
+            if rule.keep == SaveBlockKeep::EveryLevel {
+                every += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+    }
     let mut parts = Vec::new();
     if every > 0 {
         parts.push(format!("{every} at every level"));
@@ -821,46 +838,51 @@ fn walk(
     rows: &mut Vec<BlockRow>,
 ) {
     let children: Vec<usize> = occurrences_inside_range(occurrences, index).collect();
-    let mut at = 0;
-    while at < children.len() {
-        let first = &occurrences[children[at]];
-        let name = leaf_name(first);
-        // An instance array: siblings of one cell whose names count on from
-        // one stem.
-        let mut run = 1;
-        if let Some((stem, start)) = array_member(&name) {
-            while let Some(next) = children.get(at + run).map(|child| &occurrences[*child]) {
-                let next_name = leaf_name(next);
-                match array_member(&next_name) {
-                    Some((next_stem, index))
-                        if next_stem.eq_ignore_ascii_case(stem)
-                            && index == start + run as u64
-                            && next.cell().eq_ignore_ascii_case(first.cell()) =>
-                    {
-                        run += 1;
-                    }
-                    _ => break,
-                }
-            }
-            if run > 1 {
-                let members = &children[at..at + run];
-                let last = leaf_name(&occurrences[*members.last().unwrap_or(&children[at])]);
-                let end = array_member(&last).map_or(start, |(_, index)| index);
-                rows.push(member_row(
-                    occurrences,
-                    members,
-                    format!("{stem}<{start}:{end}>"),
-                    format!("{} \u{d7}{run}", first.cell()),
-                    depth,
-                    policy,
-                    rules,
-                    estimate,
-                ));
-                at += run;
-                continue;
-            }
+    // An instance array: siblings of one cell whose names count on from one
+    // stem. The design lists them in any order (XBIT10 before XBIT2); they
+    // fold to one row where the first of them stands when their indices run
+    // unbroken.
+    let mut arrays: HashMap<(String, String), Vec<(u64, usize)>> = HashMap::new();
+    for &child in &children {
+        let occurrence = &occurrences[child];
+        if let Some((stem, at)) = array_member(&leaf_name(occurrence)) {
+            arrays
+                .entry((stem.to_lowercase(), occurrence.cell().to_lowercase()))
+                .or_default()
+                .push((at, child));
         }
-        let child = children[at];
+    }
+    let mut shown = HashSet::new();
+    for &child in &children {
+        if shown.contains(&child) {
+            continue;
+        }
+        let first = &occurrences[child];
+        let name = leaf_name(first);
+        let array = array_member(&name).and_then(|(stem, _)| {
+            let mut members = arrays
+                .get(&(stem.to_lowercase(), first.cell().to_lowercase()))?
+                .clone();
+            members.sort_unstable();
+            let (start, end) = (members.first()?.0, members.last()?.0);
+            (members.len() > 1 && end - start + 1 == members.len() as u64)
+                .then(|| (stem.to_owned(), start, end, members))
+        });
+        if let Some((stem, start, end, members)) = array {
+            let members: Vec<usize> = members.into_iter().map(|(_, member)| member).collect();
+            shown.extend(members.iter().copied());
+            rows.push(member_row(
+                occurrences,
+                &members,
+                format!("{stem}<{start}:{end}>"),
+                format!("{} \u{d7}{}", first.cell(), members.len()),
+                depth,
+                policy,
+                rules,
+                estimate,
+            ));
+            continue;
+        }
         let mut block = member_row(
             occurrences,
             &[child],
@@ -888,7 +910,6 @@ fn walk(
                 rows,
             );
         }
-        at += 1;
     }
 }
 
