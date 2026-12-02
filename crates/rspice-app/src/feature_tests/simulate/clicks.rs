@@ -968,12 +968,12 @@ fn a_pressed_source_row_is_selected_in_place_and_its_menu_and_a_double_click_sho
     let mut studio = Studio::open(app, SimulationPage::Excitations, DESKTOP);
     studio.app.state.workbench.activate(Workspace::Simulate);
     studio.pass(Vec::new());
-    // The row and its Actions button both announce the reference; the row
+    // The row and its Reference cell both announce the reference; the row
     // is the wider of the two.
     let at = studio
         .controls
         .iter()
-        .filter(|(label, _)| label == "VSENSE")
+        .filter(|(label, _)| label.contains("VSENSE"))
         .map(|(_, rect)| *rect)
         .max_by(|a, b| a.width().total_cmp(&b.width()))
         .expect("the source's row")
