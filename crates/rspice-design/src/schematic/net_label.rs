@@ -71,9 +71,11 @@ impl SupplyGlyph {
 
 /// Which side of its point a net label's name stands on.
 ///
-/// A label placed here reads to the right of its point. A label imported
-/// from a drawing that says which way its name runs keeps that side, so the
-/// name stays clear of what the source drawing kept it clear of.
+/// A label placed here reads away from the pin or wire end it is put on
+/// ([`super::label_side`]), and to the right of its point anywhere else. A
+/// label imported from a drawing that says which way its name runs keeps
+/// that side, so the name stays clear of what the source drawing kept it
+/// clear of.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetLabelSide {

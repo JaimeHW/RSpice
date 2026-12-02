@@ -4,10 +4,12 @@ use super::super::{
     component_edit::{self, ComponentModelOverride, ComponentPlacement, SelectionTransform},
     component_type::ComponentType,
     junction_edit,
-    net_label::NetLabelKind,
+    label_side::net_label_side_at,
+    net_label::{NetLabelKind, NetLabelSide},
     selection::Selection,
 };
 use super::Schematic;
+use crate::resolved_symbol::ResolvedCellSymbol;
 use rspice_design_model::Point;
 
 impl Schematic {
@@ -105,6 +107,41 @@ impl Schematic {
             label.kind = kind;
         }
         id
+    }
+    /// Stand the name of each of `labels` away from the pin or wire end it
+    /// stands on ([`net_label_side_at`]); a label on the middle of a wire,
+    /// or one things reach from more than one side, keeps its side. A
+    /// rail's name follows its symbol and is left alone. `symbol` gives the
+    /// authored symbol a library cell instance is drawn with. Says whether
+    /// any name moved.
+    pub fn turn_net_labels_to_attachment<'s>(
+        &mut self,
+        labels: &[u64],
+        symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> bool {
+        let turns: Vec<(usize, NetLabelSide)> = self
+            .document
+            .net_labels
+            .iter()
+            .enumerate()
+            .filter(|(_, label)| labels.contains(&label.id) && label.kind.supply_glyph().is_none())
+            .filter_map(|(index, label)| {
+                net_label_side_at(&self.document, label.pos, &symbol)
+                    .filter(|side| *side != label.side)
+                    .map(|side| (index, side))
+            })
+            .collect();
+        // Written only when a name moves, so turning labels that already
+        // read the right way is not an edit of the drawing.
+        for (index, side) in &turns {
+            self.document.net_labels[*index].side = *side;
+        }
+        // The canvas keeps where each label stands by the drawing's
+        // topology, so a name that moved asks it to look again.
+        if !turns.is_empty() {
+            self.invalidate_topology();
+        }
+        !turns.is_empty()
     }
     pub fn auto_place_junctions(&mut self) -> bool {
         let changed = junction_edit::auto_place_junctions(&mut self.document, &mut self.identity);
