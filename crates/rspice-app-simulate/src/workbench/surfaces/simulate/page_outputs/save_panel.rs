@@ -48,6 +48,8 @@ const TABLE_ROW_HEIGHT: f32 = 24.0;
 /// the centres of Every level and Skip.
 const CELL_X: f32 = 258.0;
 const SIGNALS_RIGHT: f32 = 432.0;
+/// The Cells view's Placed count, a number, right-aligned as Signals is.
+const PLACED_RIGHT: f32 = 352.0;
 const EVERY_LEVEL_X: f32 = 492.0;
 const SKIP_X: f32 = 562.0;
 /// The step a tree level indents its block's name by.
@@ -439,7 +441,10 @@ fn signals(
                 _ => Some(below.unwrap_or(1)),
             }));
         }
-        if let Some(typed) = count_field(ui, policy.levels) {
+        let counted = ui
+            .add_enabled_ui(chosen == 2, |ui| count_field(ui, policy.levels))
+            .inner;
+        if let Some(typed) = counted {
             *choice = Some(typed);
         }
         if !all {
@@ -480,8 +485,8 @@ fn signals(
 }
 
 /// The count of levels below the top, beside the Depth choice: what is
-/// kept while "Levels below the top" is chosen, else one. Enter, Tab or a
-/// click away asks for what was typed; Escape leaves it.
+/// kept while "Levels below the top" is chosen, else one, greyed. Enter,
+/// Tab or a click away asks for what was typed; Escape leaves it.
 fn count_field(ui: &mut Ui, levels: Option<u32>) -> Option<SaveChoice> {
     let shown = levels.filter(|below| *below > 0).unwrap_or(1).to_string();
     let typed = typed_field(
@@ -565,7 +570,7 @@ fn typed_field(ui: &mut Ui, salt: &str, name: &str, shown: &str, width: f32) -> 
 struct BlockRow {
     /// What the Block or Cell column names.
     name: String,
-    /// The Cell column, or the Instances count in the Cells view.
+    /// The Cell column, or the Placed count in the Cells view.
     cell: String,
     signals: Option<u64>,
     /// How deep in the tree, for its indent.
@@ -660,12 +665,11 @@ fn blocks(
             Align2::LEFT_CENTER,
             true,
         ),
-        (
-            if view.cells { "Placed" } else { "Cell" },
-            CELL_X,
-            Align2::LEFT_CENTER,
-            true,
-        ),
+        if view.cells {
+            ("Placed", PLACED_RIGHT, Align2::RIGHT_CENTER, true)
+        } else {
+            ("Cell", CELL_X, Align2::LEFT_CENTER, true)
+        },
         ("Signals", SIGNALS_RIGHT, Align2::RIGHT_CENTER, true),
         ("Every level", EVERY_LEVEL_X, Align2::CENTER_CENTER, true),
         ("Skip", SKIP_X, Align2::CENTER_CENTER, all),
@@ -744,6 +748,18 @@ fn segmented_natural(ui: &Ui, options: &[&str]) -> f32 {
 fn rules_summary(rules: &[SaveBlockRule]) -> String {
     // The members of an array ruled alike count once, as the array's one
     // folded row shows them.
+    if let [
+        SaveBlockRule {
+            target: SaveBlockTarget::Cell(cell),
+            keep,
+        },
+    ] = rules
+    {
+        return match keep {
+            SaveBlockKeep::EveryLevel => format!("{cell} at every level"),
+            SaveBlockKeep::Skip => format!("{cell} skipped"),
+        };
+    }
     let mut counted = HashSet::new();
     let (mut every, mut skipped) = (0, 0);
     for rule in rules {
@@ -1123,18 +1139,32 @@ fn block_row(
             }
         }
     }
+    // The tree keeps a fold's width before every name; the Cells view has
+    // no folds, so its names stand under the head's.
+    let name_x = if view.cells { indent } else { indent + 18.0 };
     ui.painter().text(
-        pos2(rect.left() + indent + 18.0, rect.center().y),
+        pos2(rect.left() + name_x, rect.center().y),
         Align2::LEFT_CENTER,
         &row.name,
         body_font(),
         ink,
     );
+    // A count in the Cells view, a cell's name (or why a rule's block is
+    // gone) in the tree.
+    let (cell_x, cell_align, cell_font) = if view.cells && !row.gone {
+        (
+            PLACED_RIGHT,
+            Align2::RIGHT_CENTER,
+            theme::mono(tokens::FS_1, FontWeight::Regular),
+        )
+    } else {
+        (CELL_X, Align2::LEFT_CENTER, body_font())
+    };
     ui.painter().text(
-        pos2(rect.left() + CELL_X, rect.center().y),
-        Align2::LEFT_CENTER,
+        pos2(rect.left() + cell_x, rect.center().y),
+        cell_align,
         &row.cell,
-        body_font(),
+        cell_font,
         if dim || row.inherited.is_some() {
             c.text_faint
         } else {

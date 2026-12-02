@@ -781,9 +781,11 @@ fn each_save_panel_choice_sets_the_plans_choice_and_one_undo_takes_it_back() {
         undo_restores(e, before, row);
     }
 
-    // The count typed, then Every level over it.
-    let before = policy(e);
+    // The count, greyed until "Levels below the top" is chosen, typed;
+    // then Every level over it.
     e.open_save_menu();
+    e.press("Levels below the top", Role::RadioButton);
+    let before = policy(e);
     e.press("Number of levels below the top", Role::TextInput);
     // The click selects the count shown, so the digit typed replaces it.
     e.type_text("3");
