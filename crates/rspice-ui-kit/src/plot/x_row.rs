@@ -3,7 +3,7 @@
 //! One grammar, whatever the analysis, as ViVA and ADS draw every
 //! rectangular graph in one axis style: the quantity and its unit in the
 //! left gutter ("TIME · s", "FREQ · Hz"), bare SI-prefixed values under the
-//! plot, and the values at the plot's edges held inside it. A waveform
+//! plot, each centred on its tick. A waveform
 //! stack's shared ruler and a plot standing on its own both paint their
 //! tick row here, so the two read alike to the pixel.
 
@@ -121,9 +121,16 @@ pub fn x_axis_value_spans(
 }
 
 /// The values a row sets, each with its left edge and ink: the offset anchor
-/// first when the values are offsets from one, then every tick value with
-/// room beside the last, held inside the plot's span and clear of
-/// `keep_clear`.
+/// first when the values are offsets from one, then the tick values, each
+/// centred on its tick.
+///
+/// A value stands on its tick and says that tick's value, or is not drawn:
+/// one that would cross the plot's edge (and so reach the gutter's caption),
+/// overlap the anchor or a column in `keep_clear` is dropped, never moved.
+/// When the values would crowd one another the row names every 2nd, 5th,
+/// 10th, 20th... tick, the smallest stride whose values stand clear, counted
+/// from zero so 0 is named when it is in range: the values left keep even
+/// steps.
 fn row_values(
     painter: &Painter,
     axis: &Axis,
@@ -135,7 +142,7 @@ fn row_values(
     let c = t.color;
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let mut values = Vec::new();
-    let mut last_right = f32::NEG_INFINITY;
+    let mut anchor_right = f32::NEG_INFINITY;
     // Past a certain zoom the values stop being values and become
     // differences from one. The row owes the reader that value: a row
     // reading "−40n … 0 … +40n" with nothing to subtract them from states a
@@ -143,9 +150,13 @@ fn row_values(
     // the head of the row and brighter than the values.
     if let Some(anchor) = axis.offset_anchor() {
         let galley = painter.layout_no_wrap(anchor.to_owned(), font.clone(), c.text);
-        last_right = plot.min + galley.size().x;
+        anchor_right = plot.min + galley.size().x;
         values.push((plot.min, galley, c.text));
     }
+    // Every tick in range, its value centred on it, and whether it can
+    // stand there at all. No stub under the frame: the tick's gridline
+    // already runs to it and marks the true position.
+    let mut ticks = Vec::new();
     for (value, label) in &axis.ticks {
         let fraction = scale.normalize(*value, axis.min, axis.max);
         if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
@@ -153,26 +164,71 @@ fn row_values(
         }
         let x = plot.min + plot.span() * fraction as f32;
         let galley = painter.layout_no_wrap(label.clone(), font.clone(), c.text_dim);
-        // No stub under the frame: the tick's gridline already runs to it and
-        // marks the true position, and a stub read as that gridline drawn past
-        // the plot. The value itself is held inside the plot's span, so an edge
-        // value never reaches into the gutter and collides with the caption,
-        // nor past the plot's right edge.
-        let half = galley.size().x * 0.5 + 2.0;
-        let centre = x.clamp(plot.min + half, (plot.max - half).max(plot.min + half));
-        let left = centre - galley.size().x * 0.5;
+        let left = x - galley.size().x * 0.5;
         let span = Rangef::new(left, left + galley.size().x);
         // A value gives way only to a column it overlaps: one a box slid
         // off it stands clear of by exactly the pad, and keeps its place.
         let kept_clear = keep_clear
             .iter()
             .any(|column| column.min + TOUCH < span.max && span.min + TOUCH < column.max);
-        if left >= last_right + LABEL_GAP && !kept_clear {
-            last_right = left + galley.size().x;
-            values.push((left, galley, c.text_dim));
-        }
+        let stands = span.min + TOUCH >= plot.min
+            && span.max <= plot.max + TOUCH
+            && span.min >= anchor_right + LABEL_GAP
+            && !kept_clear;
+        ticks.push((*value, span, galley, stands));
+    }
+    let places = tick_places(
+        &ticks.iter().map(|(value, ..)| *value).collect::<Vec<_>>(),
+        axis.tick_step,
+        scale,
+    );
+    let named = |stride: i64| {
+        ticks
+            .iter()
+            .zip(&places)
+            .filter(move |((.., stands), place)| *stands && place.rem_euclid(stride) == 0)
+            .map(|(tick, _)| tick)
+    };
+    // A stride wider than the row names one value at most, which stands
+    // clear of any other.
+    let stride = strides()
+        .find(|stride| {
+            let spans = named(*stride)
+                .map(|(_, span, ..)| *span)
+                .collect::<Vec<_>>();
+            spans
+                .windows(2)
+                .all(|pair| pair[1].min >= pair[0].max + LABEL_GAP)
+        })
+        .unwrap_or(1);
+    for (_, span, galley, _) in named(stride) {
+        values.push((span.min, Arc::clone(galley), c.text_dim));
     }
     values
+}
+
+/// The strides a row thins its values by: every tick, then every 2nd, 5th,
+/// 10th, 20th, 50th...
+fn strides() -> impl Iterator<Item = i64> {
+    (0..18).flat_map(|power| [1, 2, 5].map(|mantissa| mantissa * 10i64.pow(power)))
+}
+
+/// Each tick's place along the row in steps of the axis' tick step, counted
+/// from zero, so a stride names the multiples of it, 0 among them; by index
+/// where the ticks keep no one step (a log axis, ticks set by hand), counted
+/// from the tick at 0 where there is one.
+fn tick_places(values: &[f64], step: f64, scale: XScale) -> Vec<i64> {
+    if scale == XScale::Linear && step > 0.0 && step.is_finite() {
+        let places = values.iter().map(|value| value / step).collect::<Vec<_>>();
+        if places
+            .iter()
+            .all(|place| place.abs() < 1e15 && (place - place.round()).abs() < 1e-6)
+        {
+            return places.iter().map(|place| place.round() as i64).collect();
+        }
+    }
+    let zero = values.iter().position(|value| *value == 0.0).unwrap_or(0) as i64;
+    (0..values.len() as i64).map(|index| index - zero).collect()
 }
 
 /// Paint `row` into `rect`, whose top edge is the plot's bottom edge and
@@ -230,4 +286,79 @@ pub fn paint_x_axis_row(painter: &Painter, rect: Rect, row: XAxisRow<'_>, t: &To
     let placed = galley.rect.translate(at.to_vec2());
     painter.galley(at, galley, c.text_faint);
     placed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The values a row sets over `axis` on a plot `width` points wide:
+    /// each tick's value, where its value's centre stands and where the tick
+    /// stands.
+    fn set(axis: &Axis, width: f32) -> Vec<(f64, f32, f32)> {
+        let ctx = egui::Context::default();
+        crate::Theme::default().apply(&ctx);
+        let mut set = Vec::new();
+        let _ = crate::probe::pass(&ctx, egui::RawInput::default(), |ui| {
+            let t = Tokens::get(ui.ctx());
+            let plot = Rangef::new(100.0, 100.0 + width);
+            for (left, galley, _) in row_values(ui.painter(), axis, XScale::Linear, plot, &[], &t) {
+                let (value, _) = axis
+                    .ticks
+                    .iter()
+                    .find(|(_, label)| label.as_str() == galley.text())
+                    .expect("a value names a tick");
+                let fraction = XScale::Linear.normalize(*value, axis.min, axis.max) as f32;
+                set.push((
+                    *value,
+                    left + galley.size().x * 0.5,
+                    plot.min + width * fraction,
+                ));
+                assert!(left + TOUCH >= plot.min && left + galley.size().x <= plot.max + TOUCH);
+            }
+        });
+        set
+    }
+
+    /// Each value stands on its tick and says that tick's value; a row too
+    /// short for every value names the ticks of one stride, 0 among them,
+    /// and an end value that would cross the plot's edge is dropped.
+    #[test]
+    fn a_value_stands_on_its_tick_and_the_values_named_keep_even_steps() {
+        // A threshold's draws, about ±10 mV, as an inspector's scatter
+        // reads them: at the narrowest the row names every 2nd tick.
+        let axis = Axis::linear(-0.011_61, 0.010_51, "V");
+        let step = axis.tick_step;
+        let mut strides = Vec::new();
+        for width in [150.0, 200.0, 260.0, 400.0, 900.0] {
+            let set = set(&axis, width);
+            assert!(set.len() >= 2, "{width}: {set:?}");
+            for (value, centre, tick) in &set {
+                assert!(
+                    (centre - tick).abs() <= 1.0,
+                    "{width}: {value} at {centre}, its tick at {tick}"
+                );
+            }
+            assert!(
+                set.iter().any(|(value, ..)| *value == 0.0),
+                "{width}: {set:?}"
+            );
+            let gaps = set
+                .windows(2)
+                .map(|pair| ((pair[1].0 - pair[0].0) / step).round() as i64)
+                .collect::<Vec<_>>();
+            assert!(gaps.iter().all(|gap| *gap == gaps[0]), "{width}: {set:?}");
+            assert!([1, 2, 5, 10].contains(&gaps[0]), "{width}: {gaps:?}");
+            strides.push(gaps[0]);
+        }
+        assert!(strides.first() > strides.last(), "{strides:?}");
+        // A value on the plot's very edge would cross it: it is dropped.
+        let edge = Axis::linear(0.0, 300e-9, "s");
+        let set = set(&edge, 600.0);
+        assert!(
+            set.iter()
+                .all(|(value, ..)| *value > 0.0 && *value < 300e-9),
+            "{set:?}"
+        );
+    }
 }
