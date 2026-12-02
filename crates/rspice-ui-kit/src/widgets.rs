@@ -71,6 +71,7 @@ mod menu_button;
 mod menu_row;
 pub mod notice;
 mod ordered_chips;
+mod overflow_button;
 mod page_bar;
 #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
 pub mod painted_runs;
@@ -120,6 +121,7 @@ pub use menu_row::{MenuMark, MenuRow, menu_radio_rows};
 pub use ordered_chips::{
     OrderedChipsEdit, ordered_chips, ordered_chips_width, required_ordered_chips,
 };
+pub use overflow_button::{overflow_button, overflow_button_width};
 pub use page_bar::{
     ActionPlace, PAGE_BAR_GAP, PageBar, PageBarFilter, bar_actions, bar_button, bar_menu,
     page_bar_height, page_bar_kind,

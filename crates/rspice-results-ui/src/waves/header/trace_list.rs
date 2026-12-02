@@ -88,47 +88,11 @@ impl Counts {
     }
 }
 
-/// The section's inset to its lettering, either side.
-const SECTION_PAD: f32 = 8.0;
-/// The menu chevron's side: a kit menu button's.
-const CHEVRON: f32 = 11.0;
-/// The gap between the figure and the chevron.
-const CHEVRON_GAP: f32 = 3.0;
-
-/// The figure the section reads: "+11", or none while the row names every
-/// curve.
-fn figure(off_row: usize) -> String {
-    if off_row == 0 {
-        String::new()
-    } else {
-        format!("+{off_row}")
-    }
-}
-
-fn figure_galley(ui: &Ui, figure: String) -> std::sync::Arc<egui::Galley> {
-    ui.painter().layout_no_wrap(
-        figure,
-        egui::TextStyle::Button.resolve(ui.style()),
-        egui::Color32::PLACEHOLDER,
-    )
-}
-
-/// The width of a figure `lettering` wide and the chevron after it, none
-/// for no figure.
-fn lettering_width(lettering: f32) -> f32 {
-    if lettering > 0.0 {
-        lettering + CHEVRON_GAP + CHEVRON
-    } else {
-        CHEVRON
-    }
-}
-
-/// The width the row gives the section: its lettering at the widest figure
-/// the pane can come to, every curve off the row, so the chips before it
-/// stay put as curves leave and join the row.
+/// The width the row gives the section: the kit's overflow button at the
+/// widest figure the pane can come to, every curve off the row, so the chips
+/// before it stay put as curves leave and join the row.
 pub(super) fn section_width(ui: &Ui, counts: &Counts) -> f32 {
-    let widest = figure_galley(ui, figure(counts.total)).size().x;
-    SECTION_PAD + lettering_width(widest) + SECTION_PAD
+    rspice_ui_kit::widgets::overflow_button_width(ui, counts.total)
 }
 
 /// The section at the row's right end, filling `rect`: the band's height
@@ -140,50 +104,14 @@ pub(super) fn show_section(
     counts: &Counts,
     name: &str,
 ) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let c = &t.color;
-    let response = ui
-        .allocate_rect(rect, egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-    if ui.is_rect_visible(rect) {
-        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
-        let lit = open || response.hovered();
-        let painter = ui.painter();
-        if lit {
-            painter.rect_filled(rect, 0.0, c.bg_hover);
-        }
-        // The rule on the first whole pixel inside the section, where the
-        // section's clip keeps all of it.
-        let pixel = 1.0 / ui.pixels_per_point();
-        let rule = painter.round_to_pixel_center(rect.left() + 0.5 * pixel);
-        let rule = if rule < rect.left() {
-            rule + pixel
-        } else {
-            rule
-        };
-        painter.vline(rule, rect.y_range(), egui::Stroke::new(1.0, c.border));
-        let ink = if lit { c.text } else { c.text_dim };
-        let figure = figure(counts.off_row());
-        let lettered = !figure.is_empty();
-        let galley = figure_galley(ui, figure);
-        let width = lettering_width(if lettered { galley.size().x } else { 0.0 });
-        let mut x = rect.center().x - width * 0.5;
-        if lettered {
-            let ink = if counts.folded > 0 { c.warn } else { ink };
-            let top = rect.center().y - galley.size().y * 0.5;
-            let size = galley.size().x;
-            painter.galley(egui::pos2(x, top), galley, ink);
-            x += size + CHEVRON_GAP;
-        }
-        let chevron = egui::Rect::from_min_size(
-            egui::pos2(x, rect.center().y - CHEVRON * 0.5),
-            egui::vec2(CHEVRON, CHEVRON),
-        );
-        Icon::ChevronDown.paint(painter, chevron, ink);
-    }
-    theme::paint_focus_ring(ui, &response, rect);
-    response
+    let warn = Tokens::get(ui.ctx()).color.warn;
+    rspice_ui_kit::widgets::overflow_button(
+        ui,
+        rect,
+        counts.off_row(),
+        (counts.folded > 0).then_some(warn),
+        name,
+    )
 }
 
 /// One curve of the list, as it reads there.
