@@ -55,9 +55,7 @@ pub use check::{OutputCheck, materialized_traces, open_materialized_traces, outp
 #[cfg(any(test, feature = "test-support"))]
 pub use check::{forget_output_check, take_output_checks_built};
 pub use edit::SaveChoice;
-pub use save_estimate::{
-    CapPlace, OverLimit, Room, SaveEstimate, SizeBasis, room, save_estimate,
-};
+pub use save_estimate::{CapPlace, OverLimit, Room, SaveEstimate, SizeBasis, room, save_estimate};
 pub use save_panel::{save_label, size_text};
 
 const TABLE_ID: &str = "workbench.simulate.outputs";

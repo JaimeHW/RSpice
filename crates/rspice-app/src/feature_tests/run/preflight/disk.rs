@@ -82,7 +82,10 @@ fn a_plan_run_that_may_not_fit_above_the_reserve_waits_for_run_anyway() {
         .clone()
         .expect("the run waits for an answer");
     assert_eq!(warning.free_bytes, 0);
-    assert_eq!(warning.reserve_bytes, app.state.model.preferences.disk_reserve_bytes());
+    assert_eq!(
+        warning.reserve_bytes,
+        app.state.model.preferences.disk_reserve_bytes()
+    );
     assert!(!run_started(&app), "nothing dispatches");
     assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
     assert!(app.command_key_enabled(ids::STOP_SIMULATION));

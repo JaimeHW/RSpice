@@ -28,9 +28,12 @@ fn writer(
     free: &Arc<AtomicU64>,
     stopped: Stopped,
     bytes: usize,
-) -> (std::thread::JoinHandle<std::io::Result<()>>, Arc<AtomicBool>) {
-    let mut io = WatchedIo::new(MemoryIo::new(), drive(free))
-        .with_guard(Some((Arc::clone(guard), stopped)));
+) -> (
+    std::thread::JoinHandle<std::io::Result<()>>,
+    Arc<AtomicBool>,
+) {
+    let mut io =
+        WatchedIo::new(MemoryIo::new(), drive(free)).with_guard(Some((Arc::clone(guard), stopped)));
     let done = Arc::new(AtomicBool::new(false));
     let said = Arc::clone(&done);
     let handle = std::thread::spawn(move || {
@@ -58,7 +61,10 @@ fn a_run_pauses_at_the_reserve_every_writer_of_it_and_resume_writes_on_only_with
     let free = Arc::new(AtomicU64::new(RESERVE + MIB / 2));
     let guard = Arc::new(DiskGuard::new(drive(&free), RESERVE));
     let (first, first_done) = writer(&guard, &free, never_stopped(), MIB as usize);
-    assert!(until(|| guard.paused().is_some()), "the write past the reserve pauses the run");
+    assert!(
+        until(|| guard.paused().is_some()),
+        "the write past the reserve pauses the run"
+    );
     assert_eq!(guard.paused(), Some(RESERVE + MIB / 2));
     // Another writer of the run waits at its next write, whatever it writes.
     let (second, second_done) = writer(&guard, &free, never_stopped(), 1);
@@ -72,7 +78,10 @@ fn a_run_pauses_at_the_reserve_every_writer_of_it_and_resume_writes_on_only_with
 
     free.store(RESERVE + 16 * MIB, Ordering::Release);
     assert!(guard.resume(), "room above the reserve: the run writes on");
-    first.join().unwrap().expect("the paused write is made, not lost");
+    first
+        .join()
+        .unwrap()
+        .expect("the paused write is made, not lost");
     second.join().unwrap().expect("so is the other writer's");
     assert_eq!(guard.paused(), None);
 }
@@ -91,7 +100,10 @@ fn a_run_stopped_while_it_is_paused_writes_on_and_stops() {
     assert!(!done.load(Ordering::Acquire));
     stop.store(true, Ordering::Release);
     assert!(until(|| done.load(Ordering::Acquire)), "Stop ends the wait");
-    paused.join().unwrap().expect("the drive has room for the write, if not for the reserve");
+    paused
+        .join()
+        .unwrap()
+        .expect("the drive has room for the write, if not for the reserve");
 }
 
 #[test]
@@ -109,9 +121,15 @@ fn a_guard_that_looks_again_by_itself_writes_on_once_there_is_room_and_says_so()
     let (paused, done) = writer(&guard, &free, never_stopped(), MIB as usize);
     assert!(until(|| guard.paused().is_some()));
     std::thread::sleep(Duration::from_millis(50));
-    assert!(!done.load(Ordering::Acquire), "looking again at a low drive keeps it paused");
+    assert!(
+        !done.load(Ordering::Acquire),
+        "looking again at a low drive keeps it paused"
+    );
     free.store(RESERVE * 2, Ordering::Release);
-    assert!(until(|| done.load(Ordering::Acquire)), "the run writes on by itself");
+    assert!(
+        until(|| done.load(Ordering::Acquire)),
+        "the run writes on by itself"
+    );
     paused.join().unwrap().unwrap();
     assert_eq!(*said.lock().unwrap(), [Some(RESERVE / 2), None]);
 }

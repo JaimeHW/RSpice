@@ -875,9 +875,9 @@ fn run_plan_anyway(app: &mut RSpiceApp) {
         .as_str()
         .to_owned();
     let said = match disk {
-        Some(drive) => format!(
-            "Running {plan} though it may write more than {drive} has above its reserve."
-        ),
+        Some(drive) => {
+            format!("Running {plan} though it may write more than {drive} has above its reserve.")
+        }
         None => app.state.workbench.messages().format(
             rspice_app_workbench::workbench::localization::MessageId::NetlistMemoryRunningAnyway,
             &[("name", &plan)],

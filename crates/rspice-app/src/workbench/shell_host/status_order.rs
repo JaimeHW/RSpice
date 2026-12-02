@@ -627,14 +627,16 @@ fn deck_preparing_words(app: &RSpiceApp) -> Option<String> {
 /// than its drive has above the reserve says what it may write, against
 /// what the drive has.
 fn memory_words(app: &RSpiceApp) -> Option<String> {
-    held_warning(app).map(|warning| warning.status()).or_else(|| {
-        app.state
-            .runs
-            .preflight
-            .held_for_disk
-            .as_ref()
-            .map(rspice_simulation::execution::run_disk::DiskWarning::status)
-    })
+    held_warning(app)
+        .map(|warning| warning.status())
+        .or_else(|| {
+            app.state
+                .runs
+                .preflight
+                .held_for_disk
+                .as_ref()
+                .map(rspice_simulation::execution::run_disk::DiskWarning::status)
+        })
 }
 
 /// What the run waiting for Run anyway needs: the deck's, or the plan's.
@@ -669,8 +671,7 @@ fn paused_words(app: &RSpiceApp) -> Option<String> {
 /// Whether the running run waits for room on its results drive, and no
 /// check speaks over it.
 fn paused_for_disk(app: &RSpiceApp) -> bool {
-    app.state.model.simulation.execution.disk_paused.is_some()
-        && preflight_checking(app).is_none()
+    app.state.model.simulation.execution.disk_paused.is_some() && preflight_checking(app).is_none()
 }
 
 /// What waits for a Verilog-A compile before it is prepared: a manual deck's

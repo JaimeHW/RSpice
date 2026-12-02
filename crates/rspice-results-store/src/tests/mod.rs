@@ -1,5 +1,6 @@
 //! Crate tests. Byte fixtures are built here from the format's constants; nothing is read from disk.
 
+mod disk_guard_tests;
 mod events_tests;
 mod integrity_tests;
 #[cfg(any(unix, windows))]
@@ -18,5 +19,4 @@ mod support;
 mod tile_tests;
 #[cfg(any(unix, windows))]
 mod watch_tests;
-mod disk_guard_tests;
 mod writer_tests;

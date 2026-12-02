@@ -312,7 +312,9 @@ impl RunRetention {
         if in_browser {
             Some(
                 self.disk_per_run_bytes
-                    .map_or(Self::BROWSER_CAP_BYTES, |cap| cap.min(Self::BROWSER_CAP_BYTES)),
+                    .map_or(Self::BROWSER_CAP_BYTES, |cap| {
+                        cap.min(Self::BROWSER_CAP_BYTES)
+                    }),
             )
         } else {
             self.disk_per_run_bytes
@@ -343,7 +345,11 @@ mod tests {
             disk_per_run_bytes: Some(GIB),
             ..unset
         };
-        assert_eq!(small.cap(true), Some(GIB), "a smaller cap holds in a browser too");
+        assert_eq!(
+            small.cap(true),
+            Some(GIB),
+            "a smaller cap holds in a browser too"
+        );
     }
 
     /// A study document that names no cap runs without one.

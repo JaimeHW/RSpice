@@ -270,15 +270,25 @@ mod tests {
         let warning =
             DiskWarning::of(8 * GIB + 1, drive(10 * GIB), 2 * GIB).expect("past the room");
         assert_eq!(warning.free_bytes, 10 * GIB);
-        assert_eq!(DiskWarning::of(u64::MAX, None, 2 * GIB), None, "no drive, no warning");
+        assert_eq!(
+            DiskWarning::of(u64::MAX, None, 2 * GIB),
+            None,
+            "no drive, no warning"
+        );
     }
 
     #[test]
     fn a_run_waits_unless_a_cap_within_the_room_stops_it_first() {
         let warning = DiskWarning::of(20 * GIB, drive(10 * GIB), 2 * GIB).expect("past the room");
         assert!(warning.waits_under(None), "no cap: the run waits");
-        assert!(warning.waits_under(Some(8 * GIB + 1)), "a cap past the room");
-        assert!(!warning.waits_under(Some(8 * GIB)), "a cap within the room stops it first");
+        assert!(
+            warning.waits_under(Some(8 * GIB + 1)),
+            "a cap past the room"
+        );
+        assert!(
+            !warning.waits_under(Some(8 * GIB)),
+            "a cap within the room stops it first"
+        );
     }
 
     #[test]
@@ -287,7 +297,9 @@ mod tests {
         pretend_results_drive_here(Arc::clone(&free));
         let asked = results_free_space();
         forget_results_drive_here();
-        let elsewhere = std::thread::spawn(move || asked()).join().expect("the writer");
+        let elsewhere = std::thread::spawn(move || asked())
+            .join()
+            .expect("the writer");
         assert_eq!(elsewhere, Some(5 * GIB));
         free.store(GIB, Ordering::Release);
         assert_eq!(free.load(Ordering::Acquire), GIB);

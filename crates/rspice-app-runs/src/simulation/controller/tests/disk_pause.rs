@@ -41,7 +41,9 @@ const LIMIT: Duration = Duration::from_secs(180);
 
 /// The corners solving at once: three, on a machine with the cores.
 fn corners_at_once() -> usize {
-    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(3)
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(3)
 }
 
 /// Drive frames until `done` says so.
@@ -137,7 +139,11 @@ fn a_run_pauses_at_the_reserve_and_resume_writes_on_once_there_is_room() {
         .expect("the run is paused");
     assert_eq!((pause.free_bytes, pause.reserve_bytes), (GIB, reserve));
     assert_eq!(state.model.simulation.execution.phase, Some(pause.status()));
-    assert_eq!(log_lines(&state, "Paused: "), 1, "the run's log says it paused");
+    assert_eq!(
+        log_lines(&state, "Paused: "),
+        1,
+        "the run's log says it paused"
+    );
     frames_for(&mut state, &mut controller, Duration::from_millis(200));
     assert!(controller.has_active_batch(), "a paused run waits");
 
@@ -153,7 +159,11 @@ fn a_run_pauses_at_the_reserve_and_resume_writes_on_once_there_is_room() {
         !controller.has_active_batch()
     });
     assert_eq!(state.model.simulation.execution.disk_paused, None);
-    assert_eq!(log_lines(&state, "Resumed: "), 1, "the run's log says it went on");
+    assert_eq!(
+        log_lines(&state, "Resumed: "),
+        1,
+        "the run's log says it went on"
+    );
     assert_eq!(the_run(&state).lifecycle, SimulationRunLifecycle::Completed);
 }
 
@@ -190,9 +200,16 @@ fn every_corner_solving_at_once_pauses_and_resume_writes_them_all_on() {
         started.iter().all(|task| task.finished.is_none()),
         "no corner gets past the reserve: {started:?}"
     );
-    assert_eq!(log_lines(&state, "Paused: "), 1, "the run pauses once, whatever pauses in it");
+    assert_eq!(
+        log_lines(&state, "Paused: "),
+        1,
+        "the run pauses once, whatever pauses in it"
+    );
 
-    free.store(state.model.preferences.disk_reserve_bytes() + 4 * GIB, Ordering::Release);
+    free.store(
+        state.model.preferences.disk_reserve_bytes() + 4 * GIB,
+        Ordering::Release,
+    );
     state.model.simulation.execution.resume_disk_pause = true;
     frames_until(&mut state, &mut controller, |_, controller| {
         !controller.has_active_batch()
@@ -200,7 +217,11 @@ fn every_corner_solving_at_once_pauses_and_resume_writes_them_all_on() {
     let run = the_run(&state);
     assert_eq!(run.lifecycle, SimulationRunLifecycle::Completed);
     assert!(
-        run.analyses.iter().filter(|analysis| analysis.success).count() >= 3,
+        run.analyses
+            .iter()
+            .filter(|analysis| analysis.success)
+            .count()
+            >= 3,
         "every corner wrote on to its end"
     );
 }

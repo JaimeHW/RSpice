@@ -110,10 +110,8 @@ pub(in crate::workbench) fn run_controls(
     // being prepared, and a plan's run waiting for memory are stopped the way
     // a run is: Stop stands beside Run until they finish.
     let checking = controls.checking;
-    let preparing = checking
-        || controls.preparing_deck
-        || controls.held_for_memory
-        || controls.held_for_disk;
+    let preparing =
+        checking || controls.preparing_deck || controls.held_for_memory || controls.held_for_disk;
     let execution_active = model.simulation.execution.has_active_execution() || preparing;
     let cancellation_pending = model.simulation.cancellation_is_pending();
     let mut pressed = None;

@@ -1090,14 +1090,14 @@ mod completion_paths;
 mod transient_checkpoint;
 
 mod autonomous_periodic;
+#[cfg(not(target_arch = "wasm32"))]
+mod disk_pause;
 mod periodic_ac_carrier;
 mod periodic_own_dc_solve;
 mod periodic_port_noise;
 mod run_checks;
 mod run_log;
 mod simultaneous_tasks;
-#[cfg(not(target_arch = "wasm32"))]
-mod disk_pause;
 mod small_signal_bias;
 mod task_progress;
 

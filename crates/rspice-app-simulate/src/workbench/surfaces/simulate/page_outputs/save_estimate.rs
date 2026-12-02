@@ -204,7 +204,9 @@ impl CapPlace {
     pub const fn sentence(self) -> &'static str {
         match self {
             Self::Preferences => "The cap is set in Preferences, on the Simulation page.",
-            Self::Project => "This project sets its own cap in the storage under the Results run list.",
+            Self::Project => {
+                "This project sets its own cap in the storage under the Results run list."
+            }
             Self::Browser => "A browser keeps at most 4 GB of one run.",
         }
     }
@@ -213,7 +215,10 @@ impl CapPlace {
 /// What a run of the open project is measured against: the cap it is held
 /// to, or, with none, the results drive's free space and reserve.
 #[must_use]
-pub fn room(model: &Model, drive: Option<rspice_simulation::execution::run_disk::ResultsDrive>) -> Room {
+pub fn room(
+    model: &Model,
+    drive: Option<rspice_simulation::execution::run_disk::ResultsDrive>,
+) -> Room {
     let retention = model.run_retention();
     if let Some(bytes) = retention.cap(cfg!(target_arch = "wasm32")) {
         let place = if retention.disk_per_run_bytes.is_none() {

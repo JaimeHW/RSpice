@@ -20,11 +20,8 @@ impl SimulationController {
                 results_drive_name(),
             )
         });
-        self.runner.begin_disk_guard(
-            self.disk_guard
-                .as_ref()
-                .map(|(guard, _)| Arc::clone(guard)),
-        );
+        self.runner
+            .begin_disk_guard(self.disk_guard.as_ref().map(|(guard, _)| Arc::clone(guard)));
     }
 
     /// The latest run's pause, while its writers wait for room on its drive.
