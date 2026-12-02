@@ -237,3 +237,141 @@ fn a_finding_a_runs_log_states_offers_that_line_and_one_no_line_states_offers_no
         }),
     );
 }
+
+/// A sheet with objects outside its drawing area is one finding, however many
+/// objects lie outside it: one row, counted once. Its detail region states
+/// the breakdown in full and offers Show first and Review all where other
+/// findings offer Follow. The finding goes stale by the store's own rule when
+/// the drawing moves under it, and leaves the page once the sheet is clear.
+#[test]
+fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_actions() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::OverflowStep;
+
+    let mut state = open_state();
+    // 12 mm from the left edge: on the paper, outside ISO 5457's 20 mm filing
+    // border.
+    let mut outside: Vec<u64> = [100, 120, 140]
+        .into_iter()
+        .map(|y| {
+            state
+                .model
+                .schematic
+                .add_wire(vec![Point::new(-92, y), Point::new(-88, y)])
+                .expect("the wire is added")
+        })
+        .collect();
+    state.sync_active_schematic_to_workspace();
+    let facts = state.slot_facts();
+    state.model.refresh_sheet_overflow(facts);
+
+    let (show_first, review_all) = {
+        let listed = listing(&state);
+        assert_eq!(listed.len(), 1, "three objects outside the area are one row");
+        let counts = listed.counts();
+        assert_eq!(
+            (counts.errors, counts.warnings, counts.advisories),
+            (0, 1, 0),
+            "and one warning in the counts",
+        );
+        let row = listed.row(0).expect("the sheet's finding");
+        assert_eq!(
+            row.message,
+            "3 objects lie outside the drawing area of ISO A4."
+        );
+        assert_eq!(row.details, "3 lie outside the border.");
+        let routes: Vec<_> = row.verbs.iter().map(|verb| verb.route.clone()).collect();
+        assert!(
+            matches!(
+                routes.as_slice(),
+                [
+                    DiagnosticRoute::SheetOverflow {
+                        step: OverflowStep::ShowFirst,
+                        ..
+                    },
+                    DiagnosticRoute::SheetOverflow {
+                        step: OverflowStep::ReviewAll,
+                        ..
+                    },
+                ]
+            ),
+            "{routes:?}",
+        );
+        assert_eq!(
+            row.route.as_ref(),
+            routes.first(),
+            "following the row shows the first object",
+        );
+        (routes[0].clone(), routes[1].clone())
+    };
+
+    state
+        .model
+        .diagnostics
+        .set_current_finding(reported(&state).first().copied());
+    let harness = Harness::new();
+    harness.settle(&mut state);
+    let drawn = harness.frame(&mut state, sized(egui::RawInput::default()));
+    assert!(
+        drawn.has("3 lie outside the border."),
+        "the detail region states the breakdown: {:?}",
+        drawn.texts,
+    );
+    assert!(
+        drawn.exact("Follow").is_none(),
+        "the sheet's own actions stand where Follow would: {:?}",
+        drawn.texts,
+    );
+    let first = drawn.exact("Show first").expect("Show first is offered");
+    let _ = harness.frame(&mut state, clicked(first + egui::vec2(3.0, 3.0)));
+    assert_eq!(
+        state.model.diagnostics.take_pending_route(),
+        Some(show_first)
+    );
+    let drawn = harness.frame(&mut state, sized(egui::RawInput::default()));
+    let all = drawn
+        .exact("Review all\u{2026}")
+        .expect("Review all is offered");
+    let _ = harness.frame(&mut state, clicked(all + egui::vec2(3.0, 3.0)));
+    assert_eq!(
+        state.model.diagnostics.take_pending_route(),
+        Some(review_all)
+    );
+
+    // A drawing edit the producer has not yet seen stales the finding by the
+    // store's rule, and a stale finding offers nowhere to go.
+    outside.extend(
+        state
+            .model
+            .schematic
+            .add_wire(vec![Point::new(-92, 160), Point::new(-88, 160)]),
+    );
+    state.sync_active_schematic_to_workspace();
+    {
+        let listed = listing(&state);
+        let row = listed.row(0).expect("the finding keeps its row");
+        assert!(
+            matches!(row.standing, RowStanding::Stale(_)),
+            "{:?}",
+            row.standing,
+        );
+        assert!(row.verbs.is_empty() && row.route.is_none());
+    }
+
+    // Clearing the sheet takes the finding off the page.
+    for wire in outside {
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_wire(wire);
+    }
+    assert!(state.model.schematic.delete_selection());
+    state.sync_active_schematic_to_workspace();
+    let facts = state.slot_facts();
+    state.model.refresh_sheet_overflow(facts);
+    let listed = listing(&state);
+    assert_eq!(listed.len(), 0, "a clear sheet has no finding");
+    assert_eq!(listed.counts().warnings, 0);
+}

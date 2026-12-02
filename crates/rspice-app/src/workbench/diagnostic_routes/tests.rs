@@ -660,3 +660,110 @@ fn a_requirement_line_opens_its_row_in_verify() {
 
     follow(&mut app, VerificationPage::Checks, None);
 }
+
+/// A sheet's overflow finding leaves for the sheet it is about: Show first
+/// opens that drawing, selects the first object outside its drawing area and
+/// lands in Design, and Review all opens the review of every such object,
+/// from whatever view was in front when it was followed.
+#[test]
+fn a_sheet_overflow_finding_shows_the_first_object_or_reviews_them_all() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::OverflowStep;
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let mut library = Library::new("work");
+    for name in ["top", "aux"] {
+        let mut cell = Cell::new(name);
+        cell.add_view(View::new("schematic", ViewType::Schematic));
+        library.add_cell(cell);
+    }
+    app.state.model.library_manager.add_library(library);
+    let top = CellViewRef::new("work", "top", "schematic");
+    let aux = CellViewRef::new("work", "aux", "schematic");
+
+    app.state.open_workspace_view(top.clone());
+    let outside: Vec<u64> = [100, 120]
+        .into_iter()
+        .map(|y| {
+            app.state
+                .model
+                .schematic
+                .add_wire(vec![Point::new(-92, y), Point::new(-88, y)])
+                .expect("the wire is added")
+        })
+        .collect();
+    app.state.sync_active_schematic_to_workspace();
+    let facts = app.state.slot_facts();
+    app.state.model.refresh_sheet_overflow(facts);
+    let verbs = app
+        .state
+        .model
+        .diagnostics
+        .batches()
+        .flat_map(|batch| batch.records.iter())
+        .find(|record| !record.verbs.is_empty())
+        .map(|record| {
+            record
+                .verbs
+                .iter()
+                .map(|verb| verb.route.clone())
+                .collect::<Vec<_>>()
+        })
+        .expect("the sheet's finding is published");
+    let [show_first, review_all] = verbs.as_slice() else {
+        panic!("the finding offers two actions: {verbs:?}");
+    };
+    assert!(matches!(
+        show_first,
+        DiagnosticRoute::SheetOverflow { cell_view, step: OverflowStep::ShowFirst, .. }
+            if *cell_view == top
+    ));
+
+    app.state.open_workspace_view(aux.clone());
+    app.state.workbench.activate(Workspace::Results);
+    app.state.model.diagnostics.request_route(show_first.clone());
+    apply_pending(&context(), &mut app);
+    assert_eq!(
+        app.state
+            .model
+            .workspace
+            .content
+            .active_schematic_reference(),
+        top,
+        "the sheet's own drawing opens"
+    );
+    assert_eq!(app.state.workbench.workspace, Workspace::Design);
+    let selected: Vec<u64> = app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .wires
+        .iter()
+        .copied()
+        .collect();
+    assert!(
+        selected.len() == 1 && outside.contains(&selected[0]),
+        "one object outside the drawing area is selected: {selected:?}"
+    );
+    assert!(!app.state.sheets.drawing_sheet_overflow_open);
+
+    app.state.open_workspace_view(aux);
+    app.state.model.diagnostics.request_route(review_all.clone());
+    apply_pending(&context(), &mut app);
+    assert_eq!(
+        app.state
+            .model
+            .workspace
+            .content
+            .active_schematic_reference(),
+        top
+    );
+    assert!(
+        app.state.sheets.drawing_sheet_overflow_open,
+        "the review of every object outside the area opens"
+    );
+}

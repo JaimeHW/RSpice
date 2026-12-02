@@ -55,6 +55,7 @@ pub use library_files::{
 };
 pub use plan_model_files::{PlanModelOrigin, PlanModelProblem};
 pub use plan_outcome::AnalysisLifecycleOutcome;
+pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;
 pub use project_technology::ProjectTechnologyVerdict;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;

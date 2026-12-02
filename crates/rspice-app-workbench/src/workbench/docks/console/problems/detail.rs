@@ -63,6 +63,9 @@ pub(super) struct DetailActions {
     pub(super) quick_fix: bool,
     /// A related place the reader asked to go to.
     pub(super) related: Option<DiagnosticRoute>,
+    /// Where one of the producer's own verbs goes, where the reader pressed
+    /// one.
+    pub(super) verb: Option<DiagnosticRoute>,
     /// What the reader asked to do about the finding's waiver.
     pub(super) waiver: Option<WaiverStep>,
 }
@@ -224,12 +227,21 @@ fn verbs(
                 actions.waiver = waiver_reason(ui, draft);
                 return;
             }
-            if row.route.is_some() && refusal.is_none() {
-                actions.follow = Button::new("Follow")
-                    .compact()
-                    .accessible_label("Follow this finding to where it is")
-                    .show(ui)
-                    .clicked();
+            // A producer that names its own verbs has them drawn in Follow's
+            // place, the first going where following the finding goes. Only
+            // that one can be refused here; the rest are found again when
+            // they are pressed.
+            if let Some((follow, rest)) = row.verbs.split_first() {
+                if refusal.is_none() {
+                    actions.follow = verb(ui, &follow.label, &follow.description);
+                }
+                for other in rest {
+                    if verb(ui, &other.label, &other.description) {
+                        actions.verb = Some(other.route.clone());
+                    }
+                }
+            } else if row.route.is_some() && refusal.is_none() {
+                actions.follow = verb(ui, "Follow", "Follow this finding to where it is");
             }
             actions.copy_row = Button::new("Copy row").compact().show(ui).clicked();
             // The count is what the filters list, collapsed groups included,
@@ -287,6 +299,16 @@ fn verbs(
             }
         },
     );
+}
+
+/// One verb of the row, named `label` and described to a screen reader as
+/// `description`. Returns whether it was pressed.
+fn verb(ui: &mut Ui, label: &str, description: &str) -> bool {
+    Button::new(label)
+        .compact()
+        .accessible_label(description)
+        .show(ui)
+        .clicked()
 }
 
 /// Everything the finding says, under the verbs, in a view that scrolls.
@@ -594,7 +616,8 @@ fn related_route(
             | DiagnosticRoute::NetlistDiagnostic(_)
             | DiagnosticRoute::DeckPlace { .. }
             | DiagnosticRoute::Repair(_)
-            | DiagnosticRoute::RunLogLine { .. },
+            | DiagnosticRoute::RunLogLine { .. }
+            | DiagnosticRoute::SheetOverflow { .. },
         )
         | None => None,
     }
@@ -706,6 +729,7 @@ mod tests {
             quick_fixes: &[],
             suppression: None,
             route,
+            verbs: &[],
             waiver_action: None,
         }
     }

@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use crate::diagnostics::LogAnchor;
 use crate::schematic::view::violations::location_anchor;
-use crate::state::{CellViewRef, LibraryCellInstance, Point, RetainedSimulationState};
+use crate::state::{CellViewRef, LibraryCellInstance, Point, RetainedSimulationState, SheetId};
 use crate::workbench::app::actions::hierarchy_net_highlight::NetCarry;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
@@ -328,6 +328,25 @@ impl NavigationParts<'_> {
             point,
             selection,
         } = place;
+        if !self.show_sheet(&cell_view, sheet) {
+            return false;
+        }
+        let editor = &mut self.model.schematic.session.editor;
+        editor.center_request = Some(point);
+        editor.net_highlight.clear();
+        editor.selection = selection;
+        true
+    }
+
+    /// Bring `sheet` of `cell_view` forward in the Design workspace, opening
+    /// the drawing first where another is open. Returns whether it came: a
+    /// drawing or a sheet that will not come forward has said why, and the
+    /// reader stays where they were.
+    pub fn show_sheet(
+        &mut self,
+        cell_view: &CellViewRef,
+        sheet: Option<SheetId>,
+    ) -> bool {
         // The point and the object are the drawing's own, so the drawing
         // opens first. A view that will not open (an edit in the inspector
         // that cannot commit) leaves the reader where they were rather than
@@ -358,10 +377,6 @@ impl NavigationParts<'_> {
             }
         }
         self.wb.activate(Workspace::Design);
-        let editor = &mut self.model.schematic.session.editor;
-        editor.center_request = Some(point);
-        editor.net_highlight.clear();
-        editor.selection = selection;
         true
     }
 

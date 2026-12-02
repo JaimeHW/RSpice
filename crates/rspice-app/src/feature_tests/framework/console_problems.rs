@@ -1900,6 +1900,7 @@ fn bare_row(
         quick_fixes: &[],
         suppression,
         route: None,
+        verbs: &[],
         waiver_action: None,
     }
 }

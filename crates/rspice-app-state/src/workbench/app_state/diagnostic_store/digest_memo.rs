@@ -69,6 +69,13 @@ pub(super) enum DigestKey {
         design: DesignProjectionKey,
         project: ProjectId,
     },
+    /// The drawing, the sheet catalog and settings its format comes from,
+    /// and the library its symbols are drawn from: all of them the design
+    /// projection's key covers.
+    SheetOverflow {
+        design: DesignProjectionKey,
+        project: ProjectId,
+    },
 }
 
 impl DigestKey {
@@ -144,6 +151,10 @@ impl DigestKey {
                 Some(Self::Lettering(super::super::lettering::inputs_key(model)))
             }
             DiagnosticInputs::Import { .. } => Some(Self::Import {
+                design: design()?,
+                project,
+            }),
+            DiagnosticInputs::SheetOverflow { .. } => Some(Self::SheetOverflow {
                 design: design()?,
                 project,
             }),

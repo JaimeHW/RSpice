@@ -193,6 +193,18 @@ fn every_producer_puts_its_failures_on_the_page_as_canonical_records() {
                 .expect("the drawing imports");
                 std::fs::remove_dir_all(&folder).ok();
             }
+            DiagnosticOwner::DrawingSheet => {
+                // A wire on the paper but outside the filing border; the
+                // frame's refresh reads the drawing against its sheet.
+                app.state
+                    .model
+                    .schematic
+                    .add_wire(vec![Point::new(-92, 100), Point::new(-88, 100)]);
+                app.state.sync_active_schematic_to_workspace();
+                let _ = app
+                    .state
+                    .refresh_live_checks(rspice_app_state::time_compat::Instant::now());
+            }
         }
 
         let batch = app
@@ -241,13 +253,14 @@ fn every_producer_puts_its_failures_on_the_page_as_canonical_records() {
         }
         // A deck that is not applied does not stop a run, a square in place
         // of a character does not either, and neither does a symbol pin that
-        // needs attention, so each is a warning, not an error; it still has
-        // to count.
+        // needs attention, nor does an object outside the drawing area, so
+        // each is a warning, not an error; it still has to count.
         let counted = match owner {
             DiagnosticOwner::RuleDeck
             | DiagnosticOwner::Lettering
             | DiagnosticOwner::SymbolPins
-            | DiagnosticOwner::Import => listed.counts().warnings,
+            | DiagnosticOwner::Import
+            | DiagnosticOwner::DrawingSheet => listed.counts().warnings,
             _ => listed.counts().errors,
         };
         assert!(

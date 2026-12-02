@@ -918,6 +918,7 @@ define_messages! {
     ProblemRouteNoDirectiveNote => "{view} no longer draws the SPICE directive note.",
     ProblemRouteDirectiveLine => "Line {line} of the selected SPICE directive stopped the run.",
     ProblemRouteNoSpecification => "No specification in the plan measures {measurement}.",
+    ProblemRouteSheetClear => "Everything on {sheet} is inside its drawing area now.",
     NetlistDeckKeptMine => "Kept your {name}: the next Save writes it over the file.",
     NetlistDeckComparedWithDisk => "{name} on disk, against yours.",
     NetlistDeckRemoved => "Removed {name} from the project; its file stays on disk.",

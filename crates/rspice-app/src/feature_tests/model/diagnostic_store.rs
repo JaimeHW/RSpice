@@ -69,6 +69,10 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
             DiagnosticOwner::Import => DiagnosticInputs::Import {
                 subject: state.model.workspace.content.active_schematic_reference(),
             },
+            DiagnosticOwner::DrawingSheet => DiagnosticInputs::SheetOverflow {
+                subject: state.model.workspace.content.active_schematic_reference(),
+                sheet: None,
+            },
         };
         state
             .publish_diagnostics(inputs.clone(), Vec::new())
@@ -159,6 +163,22 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
                 );
                 state.sync_active_schematic_to_workspace();
             }
+            DiagnosticOwner::DrawingSheet => {
+                // The paper the sheet prints on.
+                let design = &mut state.model.workspace.content.design_management;
+                let mut settings = design.drawing_sheet_settings().clone();
+                settings.default_format = settings
+                    .default_format
+                    .try_update(|draft| {
+                        draft.orientation =
+                            rspice_app_state::state::SchematicPageOrientation::Portrait;
+                    })
+                    .expect("a portrait sheet is a valid format");
+                let revision = design.revision();
+                design
+                    .update_drawing_sheet_settings(revision, settings)
+                    .expect("the portrait default publishes");
+            }
         }
 
         assert_eq!(
@@ -216,7 +236,8 @@ fn run_batches(state: &AppState) -> Vec<u64> {
             | DiagnosticInputs::CampaignMember { .. }
             | DiagnosticInputs::RuleDeck
             | DiagnosticInputs::Lettering
-            | DiagnosticInputs::Import { .. } => None,
+            | DiagnosticInputs::Import { .. }
+            | DiagnosticInputs::SheetOverflow { .. } => None,
         })
         .collect()
 }

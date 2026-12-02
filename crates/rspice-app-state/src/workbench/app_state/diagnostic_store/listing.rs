@@ -106,6 +106,10 @@ pub struct DiagnosticRow<'a> {
     pub suppression: Option<&'a DiagnosticSuppression>,
     /// Where it is repaired, when it names somewhere.
     pub route: Option<DiagnosticRoute>,
+    /// The verbs the producer offers in place of Follow, the first of them
+    /// going where [`Self::route`] goes. Withheld with the route from a
+    /// finding that is not current.
+    pub verbs: &'a [super::FindingVerb],
     /// What the reader may do about its waiver, where anything.
     pub waiver_action: Option<&'a super::super::waivers::WaiverAction>,
 }
@@ -473,6 +477,7 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 // object that may have gone since. Offering it from a stale
                 // batch would be offering a jump the finding cannot honour.
                 route: current.then(|| record.route.clone()).flatten(),
+                verbs: if current { &record.verbs } else { &[] },
                 // Likewise a waiver: one recorded against a stale finding
                 // would name an object the design may no longer have.
                 waiver_action: current.then_some(record.waiver_action.as_ref()).flatten(),
@@ -504,6 +509,7 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 route: current.then_some(DiagnosticRoute::NetlistDiagnostic(
                     diagnostic.canonical.diagnostic_id,
                 )),
+                verbs: &[],
                 // A netlist finding is about the source text, and is repaired
                 // there; it is not a design rule a team can accept.
                 waiver_action: None,
@@ -545,6 +551,7 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                         line: diagnostic.line,
                         column: diagnostic.column,
                     }),
+                verbs: &[],
                 waiver_action: None,
             })
         }

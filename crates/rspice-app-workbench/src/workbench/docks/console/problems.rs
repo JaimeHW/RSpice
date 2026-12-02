@@ -54,7 +54,9 @@ use crate::ui::theme::{self, FontWeight};
 use crate::workbench::app_state::diagnostic_store::listing::{
     DiagnosticListing, DiagnosticRow, EmptyReason, ListingSource, RowStanding, listing_in_pass,
 };
-use crate::workbench::app_state::diagnostic_store::{DiagnosticLevel, DiagnosticRoute};
+use crate::workbench::app_state::diagnostic_store::{
+    DiagnosticLevel, DiagnosticRoute, OverflowStep,
+};
 use crate::workbench::app_state::session::shortcuts::{
     report_escape_owner, request_engineering_canvas_focus,
 };
@@ -345,7 +347,7 @@ pub fn problems(ui: &mut Ui, state: &mut impl ConsoleHost) -> bool {
             if actions.follow && refusal.is_none() {
                 intent.route = row.route.clone();
             }
-            if let Some(route) = actions.related {
+            if let Some(route) = actions.related.or(actions.verb) {
                 intent.route = Some(route);
             }
             if actions.quick_fix {
@@ -901,7 +903,10 @@ const fn lands_on_canvas(route: &DiagnosticRoute) -> bool {
         route,
         DiagnosticRoute::Anchor(
             LogAnchor::Schematic { .. } | LogAnchor::Symbol { .. } | LogAnchor::Simulation { .. }
-        )
+        ) | DiagnosticRoute::SheetOverflow {
+            step: OverflowStep::ShowFirst,
+            ..
+        }
     )
 }
 
@@ -917,7 +922,8 @@ fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -> Option<St
         | DiagnosticRoute::CodeDocument { .. }
         | DiagnosticRoute::DeckPlace { .. }
         | DiagnosticRoute::Repair(_)
-        | DiagnosticRoute::RunLogLine { .. } => None,
+        | DiagnosticRoute::RunLogLine { .. }
+        | DiagnosticRoute::SheetOverflow { .. } => None,
     }
 }
 
@@ -1071,6 +1077,7 @@ pub(crate) fn producer_name(producer: &str) -> Cow<'_, str> {
         "rspice.design.waivers" => "Waivers",
         "rspice.design.symbol.pins" => "Symbol pins",
         "rspice.text.lettering" => "Lettering",
+        "rspice.design.drawing-sheet" => "Drawing sheet",
         "rspice.diagnostics" => "Diagnostics",
         "rspice.simulation.run" => "Simulation",
         "rspice.simulation.preflight" => "Run check",

@@ -79,7 +79,7 @@ impl Model {
 
     /// The format `sheet` prints on: its own, or the project's default with
     /// the sheet's own title values where it inherits the default.
-    fn sheet_print_format(&self, sheet: &DesignSheet) -> SchematicSheetFormat {
+    pub(super) fn sheet_print_format(&self, sheet: &DesignSheet) -> SchematicSheetFormat {
         match sheet.page_format().inheritance {
             crate::state::DrawingSheetInheritance::ProjectDefault => self
                 .workspace

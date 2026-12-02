@@ -30,7 +30,7 @@ use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{CellViewRef, DrawnObject, PreflightRemediation};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
-use rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticRoute;
+use rspice_app_state::workbench::app_state::diagnostic_store::{DiagnosticRoute, OverflowStep};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::requests::SoaCheckRef;
 use rspice_app_workbench::workbench::localization::MessageId;
@@ -96,6 +96,53 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
                 &mut app.state.workbench,
                 run_sequence,
                 line,
+            );
+        }
+        DiagnosticRoute::SheetOverflow {
+            cell_view,
+            sheet,
+            step,
+        } => show_sheet_overflow(app, &cell_view, sheet, step),
+    }
+}
+
+/// Bring `sheet` of `cell_view` forward and show what of it stands outside
+/// its drawing area: the first object selected and framed, or the review of
+/// them all. What stands outside is found again here, on the sheet as it now
+/// is; a sheet that has since come clear is said to be.
+fn show_sheet_overflow(
+    app: &mut RSpiceApp,
+    cell_view: &CellViewRef,
+    sheet: Option<rspice_app_state::state::SheetId>,
+    step: OverflowStep,
+) {
+    if !app.state.navigation().show_sheet(cell_view, sheet) {
+        return;
+    }
+    let review_markers = app.state.design.schematic_visibility.review_markers;
+    match step {
+        OverflowStep::ShowFirst => {
+            if !app
+                .state
+                .model
+                .show_first_drawing_sheet_overflow(review_markers)
+            {
+                let name = sheet.map_or_else(
+                    || "Sheet 1".to_owned(),
+                    |sheet| app.state.model.sheet_name(sheet),
+                );
+                let notice = app
+                    .state
+                    .workbench
+                    .messages()
+                    .format(MessageId::ProblemRouteSheetClear, &[("sheet", &name)]);
+                app.state.prompt(notice);
+            }
+        }
+        OverflowStep::ReviewAll => {
+            rspice_app_sheets::workbench::app::dialogs::drawing_sheet_overflow::open_drawing_sheet_overflow_review(
+                &mut app.state.sheets.drawing_sheet_overflow_open,
+                &app.state.model,
             );
         }
     }

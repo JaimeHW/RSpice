@@ -212,6 +212,34 @@ pub enum DiagnosticRoute {
     /// A line of one run's own log, opened in the Console with the line
     /// selected.
     RunLogLine { run_sequence: u64, line: usize },
+    /// One sheet of a drawing, brought forward to show what of it stands
+    /// outside its drawing area. What is outside is found again when the
+    /// route is followed, so an edit made since never sends the reader to an
+    /// object that has moved inside.
+    SheetOverflow {
+        cell_view: CellViewRef,
+        sheet: Option<crate::state::SheetId>,
+        step: OverflowStep,
+    },
+}
+
+/// What following a sheet's overflow shows of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowStep {
+    /// The first object outside the drawing area, selected and framed.
+    ShowFirst,
+    /// The review that lists every one of them.
+    ReviewAll,
+}
+
+/// A verb a producer offers on its finding in the detail region: the word
+/// printed on it, what it does as a screen reader says it, and where pressing
+/// it goes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FindingVerb {
+    pub label: String,
+    pub description: String,
+    pub route: DiagnosticRoute,
 }
 
 /// What a finding is about, independent of when it was found or how it is
@@ -304,6 +332,11 @@ pub struct DiagnosticRecord {
     /// is empty rather than restate the message under a different heading.
     pub(in crate::workbench) rule: String,
     pub route: Option<DiagnosticRoute>,
+    /// The verbs the detail region offers in place of Follow, where the
+    /// producer names its own. The first is what following the finding does,
+    /// by a click on its row or by Enter, so it is [`Self::route`] too; the
+    /// rest go elsewhere. Empty where Follow says it all.
+    pub verbs: Vec<FindingVerb>,
     /// What the reader may do about this finding's waiver: waive it, remove
     /// the waiver covering it, or — `None` — nothing, because it is not a
     /// design-rule finding or its rule may not be waived.
@@ -403,6 +436,7 @@ impl DiagnosticRecord {
             details: String::new(),
             rule: String::new(),
             route: None,
+            verbs: Vec::new(),
             waiver_action: None,
             drawn_in: None,
             drawn_object: None,
@@ -451,6 +485,14 @@ impl DiagnosticRecord {
 
     pub fn with_route(mut self, route: Option<DiagnosticRoute>) -> Self {
         self.route = route;
+        self
+    }
+
+    /// Offer `verbs` in the detail region in place of Follow. The first is
+    /// what following the finding does, so it becomes the record's route.
+    pub fn with_verbs(mut self, verbs: Vec<FindingVerb>) -> Self {
+        self.route = verbs.first().map(|verb| verb.route.clone());
+        self.verbs = verbs;
         self
     }
 
@@ -510,6 +552,9 @@ pub enum DiagnosticOwner {
     /// What an imported drawing held that did not come across, per drawing
     /// the import made.
     Import,
+    /// What stands outside a sheet's drawing area, per sheet: one finding
+    /// for the sheet, however many objects it counts.
+    DrawingSheet,
 }
 
 impl DiagnosticOwner {
@@ -520,7 +565,7 @@ impl DiagnosticOwner {
     /// the assertion below holds this list to one owner per place. The tests
     /// that must drive every owner walk this list rather than naming the
     /// owners they happen to know about.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::DesignRules,
         Self::SymbolPins,
         Self::Dispatch,
@@ -528,6 +573,7 @@ impl DiagnosticOwner {
         Self::RuleDeck,
         Self::Lettering,
         Self::Import,
+        Self::DrawingSheet,
     ];
 
     /// This owner's place in [`Self::ALL`].
@@ -540,6 +586,7 @@ impl DiagnosticOwner {
             Self::RuleDeck => 4,
             Self::Lettering => 5,
             Self::Import => 6,
+            Self::DrawingSheet => 7,
         }
     }
 
@@ -552,6 +599,7 @@ impl DiagnosticOwner {
             Self::RuleDeck => "rule-deck",
             Self::Lettering => "lettering",
             Self::Import => "import",
+            Self::DrawingSheet => "drawing-sheet",
         }
     }
 }
@@ -605,6 +653,14 @@ pub enum DiagnosticInputs {
     /// One drawing an import made, as the import left it: what of the source
     /// file did not come across stands while the drawing is as imported.
     Import { subject: CellViewRef },
+    /// One sheet of a drawing, `None` for a drawing without a sheet
+    /// catalog: the drawing, the format the sheet prints on and the library
+    /// its symbols are drawn from, which is everything that decides what of
+    /// it stands outside its drawing area.
+    SheetOverflow {
+        subject: CellViewRef,
+        sheet: Option<crate::state::SheetId>,
+    },
 }
 
 impl DiagnosticInputs {
@@ -617,6 +673,7 @@ impl DiagnosticInputs {
             Self::RuleDeck => DiagnosticOwner::RuleDeck,
             Self::Lettering => DiagnosticOwner::Lettering,
             Self::Import { .. } => DiagnosticOwner::Import,
+            Self::SheetOverflow { .. } => DiagnosticOwner::DrawingSheet,
         }
     }
 
@@ -663,6 +720,10 @@ impl DiagnosticInputs {
                 "the drawing {} has changed since it was imported",
                 subject.display_path()
             ),
+            Self::SheetOverflow { subject, .. } => format!(
+                "the drawing {}, or the format of its sheet, has changed since this was reported",
+                subject.display_path()
+            ),
         }
     }
 
@@ -694,6 +755,17 @@ impl DiagnosticInputs {
                     &subject.view,
                 );
                 format!("{owner}\u{1f}live\u{1f}{subject}")
+            }
+            // A drawing without a catalog has the one sheet, filed apart
+            // from any named one.
+            Self::SheetOverflow { subject, sheet } => {
+                let subject = crate::state::canonical_cell_view_owner_key(
+                    &subject.library,
+                    &subject.cell,
+                    &subject.view,
+                );
+                let sheet = sheet.map_or_else(String::new, |sheet| sheet.to_string());
+                format!("{owner}\u{1f}{subject}\u{1f}{sheet}")
             }
             Self::Dispatch | Self::RuleDeck | Self::Lettering => owner.to_owned(),
             Self::Run { run_sequence } => format!("{owner}\u{1f}{run_sequence:020}"),
@@ -746,6 +818,9 @@ impl DiagnosticInputs {
             Self::RuleDeck => super::rule_deck::live_input_digest(model),
             Self::Lettering => super::lettering::live_input_digest(model),
             Self::Import { subject } => super::import_report::live_input_digest(model, subject),
+            Self::SheetOverflow { subject, sheet } => {
+                super::model::sheet_overflow_digest(model, subject, *sheet)
+            }
         }
     }
 
@@ -1473,7 +1548,8 @@ impl Model {
                 | DiagnosticInputs::Dispatch
                 | DiagnosticInputs::RuleDeck
                 | DiagnosticInputs::Lettering
-                | DiagnosticInputs::Import { .. } => false,
+                | DiagnosticInputs::Import { .. }
+                | DiagnosticInputs::SheetOverflow { .. } => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();
@@ -1509,7 +1585,8 @@ impl Model {
                 | DiagnosticInputs::CampaignMember { .. }
                 | DiagnosticInputs::RuleDeck
                 | DiagnosticInputs::Lettering
-                | DiagnosticInputs::Import { .. } => false,
+                | DiagnosticInputs::Import { .. }
+                | DiagnosticInputs::SheetOverflow { .. } => false,
             })
             .map(|batch| batch.inputs.clone())
             .collect();
