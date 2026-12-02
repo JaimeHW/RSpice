@@ -182,8 +182,8 @@ pub use simulation::TransientConvergenceEvidence;
 pub use simulation::current_impulse_history_fixture;
 pub use simulation::{
     AnalysisResult, AnalysisResultFamilyMetadata, AnalysisResultPayload, AnalysisResultProvenance,
-    AnalysisResultSourceDomain, AnalysisType, ConvergenceAttribution, CrossProbeIndex,
-    DEFAULT_DISPLAY_WAVEFORM_CACHE_SAMPLES, DcOpResult, DigitalBusEvidence,
+    AnalysisResultSourceDomain, AnalysisType, ContributionsCache, ConvergenceAttribution,
+    CrossProbeIndex, DEFAULT_DISPLAY_WAVEFORM_CACHE_SAMPLES, DcOpResult, DigitalBusEvidence,
     DigitalBusSourceEvidence, DigitalEventPointEvidence, DigitalEventTraceEvidence, EvidenceDomain,
     ExecutedDeck, ExecutedDeckArchive, ExecutedDeckPoint, ExecutionTarget, FamilyMemberId,
     FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence, KeptCrossProbe, KeptSetups,

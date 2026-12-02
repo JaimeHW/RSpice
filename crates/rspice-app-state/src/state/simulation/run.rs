@@ -3,8 +3,10 @@
 use super::*;
 use crate::product::AnalysisInstanceId;
 use rspice_formats::project_results::ProjectSimulationRun;
+use rspice_results::monte_carlo_draws::contributions::TrialContributions;
 use rspice_results::run::SimulationRun as RetainedRun;
 use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, PoisonError};
 
 pub use rspice_results::run::{ResultsStorageBudget, ResultsStorageStop};
 
@@ -15,6 +17,40 @@ pub struct SimulationRun {
     /// The tasks running again in the run, while they do: each one's new
     /// result takes the place of its old one.
     running_again: Vec<AnalysisInstanceId>,
+    /// What each quantity its Monte Carlo trials drew does to the
+    /// specifications measured over them, as worked out, kept for as long
+    /// as the run.
+    contributions: ContributionsCache,
+}
+
+/// A run's Monte Carlo contributions, worked out once each in the
+/// background: one per set of trials, under the stamp of what it was worked
+/// out from. A clone of the run shares them.
+#[derive(Debug, Clone, Default)]
+pub struct ContributionsCache(Arc<Mutex<Vec<KeptContributions>>>);
+
+/// One set of trials' contributions: the set, the stamp of what they were
+/// worked out from, and what was found.
+type KeptContributions = (u64, u64, Arc<TrialContributions>);
+
+impl ContributionsCache {
+    /// The contributions of the set of trials `set`, if they were worked
+    /// out from what `stamp` names.
+    #[must_use]
+    pub fn get(&self, set: u64, stamp: u64) -> Option<Arc<TrialContributions>> {
+        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.iter()
+            .find(|(kept_set, kept_stamp, _)| *kept_set == set && *kept_stamp == stamp)
+            .map(|(_, _, found)| Arc::clone(found))
+    }
+
+    /// Keep `found` as the contributions of the set `set`, worked out from
+    /// what `stamp` names, in place of any the set had.
+    pub fn keep(&self, set: u64, stamp: u64, found: Arc<TrialContributions>) {
+        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.retain(|(kept_set, _, _)| *kept_set != set);
+        kept.push((set, stamp, found));
+    }
 }
 
 impl Deref for SimulationRun {
@@ -53,6 +89,7 @@ impl SimulationRun {
             data,
             elapsed_started_at: None,
             running_again: Vec::new(),
+            contributions: ContributionsCache::default(),
         }
     }
 
@@ -64,6 +101,7 @@ impl SimulationRun {
                 .with_local_start_label(Self::local_offset(timestamp)),
             elapsed_started_at: Some(crate::time_compat::Instant::now()),
             running_again: Vec::new(),
+            contributions: ContributionsCache::default(),
         }
     }
 
@@ -79,7 +117,15 @@ impl SimulationRun {
             .with_local_start_label(Self::local_offset(timestamp)),
             elapsed_started_at: Some(crate::time_compat::Instant::now()),
             running_again: Vec::new(),
+            contributions: ContributionsCache::default(),
         }
+    }
+
+    /// What the run's Monte Carlo trials drew, worked out against the
+    /// specifications measured over them, as far as it has been.
+    #[must_use]
+    pub const fn contributions(&self) -> &ContributionsCache {
+        &self.contributions
     }
 
     /// Seal retained judgments and duration before releasing the live clock.
