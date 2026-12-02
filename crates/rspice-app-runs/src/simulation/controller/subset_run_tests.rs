@@ -378,6 +378,7 @@ fn every_ended_task_keeps_its_time_after_it_runs_again_and_after_later_runs() {
     history_is_valid(&state);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn stopping_tasks_that_run_again_puts_their_run_back_as_it_was() {
     let mut state = sweep(&["2k", "3k", "4k"]);
@@ -386,8 +387,14 @@ fn stopping_tasks_that_run_again_puts_their_run_back_as_it_was() {
     stamp(&mut state);
     let before = the_run(&state).clone();
 
+    // The tasks wait to solve until the hold is let go, so Stop finds them
+    // running however fast the machine would have solved them.
+    let threads = rspice_simulation::runner::TestTaskPool::new(1);
+    controller.solve_tasks_in(&threads);
+    let hold = threads.hold();
+    let export_io = MockExportWorkflowIo::default();
     ask(&mut state, tasks_of(&before), "3 points");
-    controller.update(&mut state, &MockExportWorkflowIo::default());
+    controller.update(&mut state, &export_io);
     let execution = &state.model.simulation.execution;
     assert!(execution.is_running, "{}", execution.status);
     assert!(!the_run(&state).lifecycle.is_terminal());
@@ -395,6 +402,8 @@ fn stopping_tasks_that_run_again_puts_their_run_back_as_it_was() {
     let execution = &mut state.model.simulation.execution;
     execution.abort_request = Some(running);
     execution.trigger_abort = true;
+    controller.update(&mut state, &export_io);
+    drop(hold);
     settle(&mut controller, &mut state);
 
     assert_eq!(state.model.simulation.retained.runs.len(), 1);
