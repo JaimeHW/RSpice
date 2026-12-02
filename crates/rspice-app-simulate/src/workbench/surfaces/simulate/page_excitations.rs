@@ -45,21 +45,21 @@ use super::page_kit::Tone;
 /// The table's name, under which it keeps its state and its menu.
 const TABLE_ID: &str = "simulation.stimuli";
 
-/// The heads, in the page's order: reference, quantity, the occurrence it is
+/// The heads, in the page's order: reference, kind, the occurrence it is
 /// reached through, what it applies, terminals, what reads it, and which
 /// stimulus definition it copied.
 ///
 /// The occurrence sits beside the reference because it qualifies it: `V1` is
 /// not a name in a hierarchical design until the path in front of it is read,
-/// and two rows can carry one reference. The quantity column is unlabelled:
-/// it carries a single letter the row itself explains.
+/// and two rows can carry one reference. The kind is the card's own letter,
+/// V, I or P, under a head that says what the letter is.
 ///
 /// A row has no control of its own: its verbs stand on Simulate's bar, acting
 /// on the selected row, and on its right-click menu, so no column of controls
 /// stands apart from the facts it acts on.
 const HEADS: [&str; 7] = [
     "Reference",
-    "",
+    "Kind",
     "Occurrence",
     "Stimulus",
     "Terminals",
