@@ -126,8 +126,9 @@ pub trait ResultsPort {
     }
     /// How the FFT viewer is set up.
     fn fft_settings(&self) -> &FftState;
-    /// The response the reader chose for the Bode card to measure on the
-    /// authored analysis of `analysis`; `None` where they chose none.
+    /// The response the Bode card measures on `analysis`, or the one the
+    /// reader picked on its authored analysis before the card has measured
+    /// it; `None` where neither is known.
     fn bode_measured_signal(&self, _analysis: AnalysisPresentationKey) -> Option<String> {
         None
     }

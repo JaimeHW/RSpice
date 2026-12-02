@@ -1957,6 +1957,16 @@ pub struct ResultsState {
     models: rspice_results_ui::waves::cache::ModelsCache,
     /// Cached Bode margins + extremes for the active data version.
     pub bode: Option<BodeDerived>,
+    /// Each authored analysis's response the reader picked for the Bode
+    /// card to measure, and the responses on the plot when they picked it:
+    /// the pick holds while the plot holds the same. Transient.
+    pub(crate) bode_picks: HashMap<
+        rspice_results::result_presentation::AnalysisPresentationSource,
+        (String, Vec<String>),
+    >,
+    /// The response the Bode card last measured, and the analysis it was
+    /// measured on: the response a printed Bode page draws. Transient.
+    pub(crate) bode_measured: Option<(AnalysisPresentationKey, String)>,
     /// Each stability analysis's locus and its stability numbers, read off
     /// the run once per data version.
     pub(crate) nyquist: std::collections::HashMap<nyquist::LoopGainSource, nyquist::NyquistDerived>,

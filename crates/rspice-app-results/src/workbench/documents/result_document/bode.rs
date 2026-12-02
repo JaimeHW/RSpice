@@ -11,12 +11,14 @@ use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, ac_bode_shape_fo
 #[cfg(test)]
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use rspice_results::bode::retained::{self, AcBodeSummary, bode_responses, response_signal};
+use rspice_results::nyquist::{LOOP_GAIN_DECIBELS_TRACE, LOOP_PHASE_TRACE};
+use rspice_results::result_presentation::SourceWaveformPresentationKey;
 use rspice_results_ui::bode::inspector::{
     self, BodeInspector, BodeResponse, Conversion, NoiseSpectrumModel, ResponseKind,
 };
 use rspice_results_ui::bode::margins::{self, MarginMarks};
 
-use super::{BodeDerived, ResultViewer, ResultsParts, ResultsReads};
+use super::{AnalysisPresentationKey, BodeDerived, ResultViewer, ResultsParts, ResultsReads};
 
 /// The selected frequency-response signal pair's computed stability numbers.
 struct BodeModel {
@@ -36,6 +38,13 @@ struct BodeModel {
     /// Every response the analysis can be measured as, the measured one
     /// among them.
     candidates: Vec<String>,
+    /// The analysis measured.
+    key: AnalysisPresentationKey,
+    /// The responses on the plot, in retained order.
+    plotted: Vec<String>,
+    /// The response the reader picked, which the view keeps, while the
+    /// analysis still has it.
+    pick: Option<String>,
 }
 
 pub(super) use rspice_results::noise_spectrum::NoiseSpectrumShape;
@@ -113,7 +122,42 @@ fn build_model(state: &mut ResultsParts<'_>) -> Result<BodeModel, NoMargins> {
     let memo = state.results.bode;
     let model = resolve_model(state.results_reads(), memo)?;
     state.results.bode = Some(model.margins);
+    // A pick the card has not measured before, one the view kept from an
+    // earlier session or an undo brought back, holds against the plot it is
+    // first measured with.
+    if let Some(pick) = &model.pick {
+        let source = model.key.authored();
+        if state
+            .results
+            .bode_picks
+            .get(&source)
+            .is_none_or(|(held, _)| held != pick)
+        {
+            state
+                .results
+                .bode_picks
+                .insert(source, (pick.clone(), model.plotted.clone()));
+        }
+    }
+    state.results.bode_measured = Some((model.key, model.signal.clone()));
     Ok(model)
+}
+
+/// Measure `signal` from now on, as the reader picked it in the card: the
+/// view keeps the pick, and it holds while the plot holds the responses it
+/// holds now.
+fn pick_response(state: &mut ResultsParts<'_>, model: &BodeModel, signal: &str) {
+    super::sheet_settings::keep(
+        state,
+        ResultViewer::Bode,
+        Some(SheetSettingValue::Bode {
+            measured_signal: signal.to_owned(),
+        }),
+    );
+    state.results.bode_picks.insert(
+        model.key.authored(),
+        (signal.to_owned(), model.plotted.clone()),
+    );
 }
 
 /// Whether `kind` is a periodic small-signal transfer, swept over the offset
@@ -123,6 +167,100 @@ fn build_model(state: &mut ResultsParts<'_>) -> Result<BodeModel, NoMargins> {
 /// every kind that sweeps an offset reads as one.
 fn sweeps_an_offset(kind: AnalysisType) -> bool {
     kind.axis_info().0 == "Offset Frequency"
+}
+
+/// The response one retained trace draws, its magnitude or its phase, by
+/// the name the card gives the response.
+fn traced_response(kind: AnalysisType, trace: &str) -> Option<String> {
+    response_signal(kind, trace).or_else(|| {
+        if kind == AnalysisType::Stb {
+            trace
+                .strip_prefix(LOOP_PHASE_TRACE)
+                .map(|segment| format!("{LOOP_GAIN_DECIBELS_TRACE}{segment}"))
+        } else {
+            trace
+                .strip_prefix("phase(")?
+                .strip_suffix(')')
+                .map(str::to_owned)
+        }
+    })
+}
+
+/// The responses of `analysis` on the plot, in retained order, each with
+/// how recently the reader put one of its plotted traces on the plot or
+/// picked it out in the data browser (0 the latest), or `None` when they
+/// never did.
+fn plotted_responses(
+    state: ResultsReads<'_>,
+    key: AnalysisPresentationKey,
+    analysis: &AnalysisResult,
+    candidates: &[String],
+) -> Vec<(String, Option<usize>)> {
+    let kind = analysis.analysis_type;
+    let place: std::collections::HashMap<&str, usize> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| (candidate.as_str(), index))
+        .collect();
+    let mut plotted: Vec<Option<Option<usize>>> = vec![None; candidates.len()];
+    for waveform in &analysis.waveforms {
+        let Some(at) = traced_response(kind, &waveform.name)
+            .and_then(|response| place.get(response.as_str()).copied())
+        else {
+            continue;
+        };
+        let trace = SourceWaveformPresentationKey::new(key, &waveform.name);
+        if !super::waveform_plotted(
+            state.model,
+            state.results,
+            &trace,
+            &waveform.name,
+            waveform.visible,
+        ) {
+            continue;
+        }
+        let rank = state.results.session.recent_signal_rank(&trace);
+        let held = plotted[at].get_or_insert(None);
+        *held = match (*held, rank) {
+            (Some(held), Some(rank)) => Some(held.min(rank)),
+            (held, rank) => held.or(rank),
+        };
+    }
+    candidates
+        .iter()
+        .zip(plotted)
+        .filter_map(|(candidate, rank)| Some((candidate.clone(), rank?)))
+        .collect()
+}
+
+/// The response the card measures: the reader's pick while the plot holds
+/// the responses it was picked against; else the plotted response the
+/// reader last put on the plot or picked out in the data browser; else the
+/// first plotted; else the first the analysis holds.
+fn measured_response(
+    state: ResultsReads<'_>,
+    key: AnalysisPresentationKey,
+    pick: Option<&str>,
+    candidates: &[String],
+    plotted: &[(String, Option<usize>)],
+) -> Option<String> {
+    let holds = |pick: &&str| match state.results.bode_picks.get(&key.authored()) {
+        Some((held, against)) if held == pick => against
+            .iter()
+            .eq(plotted.iter().map(|(response, _)| response)),
+        _ => true,
+    };
+    pick.filter(holds)
+        .map(str::to_owned)
+        .or_else(|| {
+            plotted
+                .iter()
+                .filter_map(|(response, rank)| Some((rank.as_ref()?, response)))
+                .min()
+                .map(|(_, response)| response.clone())
+        })
+        .or_else(|| plotted.first().map(|(response, _)| response.clone()))
+        .or_else(|| candidates.first().cloned())
 }
 
 /// A conversion's first offset and its peak, read off the measured
@@ -167,21 +305,22 @@ fn resolve_model(
         return Err(NoMargins::AnalysisFailed(analysis.error_message.clone()));
     }
 
-    // The response the reader chose, while the analysis still has it; else
-    // the one the run shows by default. Which traces, not what they measure:
-    // resolving the summary here — and only then consulting the memo below —
-    // meant the memo saved nothing, the conversion and every crossing search
-    // having happened by the time its key was known.
+    // The response the reader picked while the plot holds what it held then,
+    // else the one the reader last put on the plot. Which traces, not what
+    // they measure: resolving the summary here — and only then consulting
+    // the memo below — meant the memo saved nothing, the conversion and
+    // every crossing search having happened by the time its key was known.
     let candidates = bode_responses(analysis.analysis_type, &analysis.waveforms);
-    let measured = super::sheet_settings::measured_signal(state)
+    let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+    let pick = super::sheet_settings::measured_signal(state)
         .filter(|signal| candidates.iter().any(|candidate| candidate == signal));
+    let plotted = plotted_responses(state, key, analysis, &candidates);
+    let measured = measured_response(state, key, pick.as_deref(), &candidates, &plotted);
     let analysis_type = analysis.analysis_type;
-    let prefer = |waveform: &RetainedTrace| match &measured {
-        Some(signal) => {
-            response_signal(analysis_type, &waveform.as_ref().name).as_deref()
-                == Some(signal.as_str())
-        }
-        None => waveform.visible,
+    let prefer = |waveform: &RetainedTrace| {
+        measured.as_deref().is_some_and(|signal| {
+            response_signal(analysis_type, &waveform.as_ref().name).as_deref() == Some(signal)
+        })
     };
     let shape = retained::ac_bode_shape_for_analysis(
         analysis_type,
@@ -238,6 +377,9 @@ fn resolve_model(
         signal: shape.signal,
         kind,
         candidates,
+        key,
+        plotted: plotted.into_iter().map(|(response, _)| response).collect(),
+        pick,
     })
 }
 
@@ -470,13 +612,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     if let (Some(index), Ok(model)) = (picked, &model)
         && let Some(signal) = model.candidates.get(index)
     {
-        super::sheet_settings::keep(
-            state,
-            ResultViewer::Bode,
-            Some(SheetSettingValue::Bode {
-                measured_signal: signal.clone(),
-            }),
-        );
+        pick_response(state, model, signal);
     }
 }
 
@@ -766,8 +902,9 @@ mod tests {
     }
 
     /// The card measures the response the reader chose, and offers every
-    /// response the analysis holds; a choice the analysis no longer has falls
-    /// back to the run's default.
+    /// response the analysis holds. With no choice, or one the analysis no
+    /// longer has, it measures the first response on the plot, none having
+    /// been put on since the run arrived.
     #[test]
     fn the_card_measures_the_chosen_response() {
         let mut run = SimulationRun::new(1);
@@ -787,20 +924,17 @@ mod tests {
 
         let (signal, _, candidates) = measured(&mut state);
         assert_eq!(candidates, ["V(out)", "V(mid)"]);
-        assert_eq!(
-            signal, "V(mid)",
-            "the run's default: the last visible response"
-        );
+        assert_eq!(signal, "V(out)", "the first response on the plot");
 
         super::super::sheet_settings::keep(
             &mut state.results_parts(),
             ResultViewer::Bode,
             Some(SheetSettingValue::Bode {
-                measured_signal: "V(out)".to_owned(),
+                measured_signal: "V(mid)".to_owned(),
             }),
         );
         let (signal, adc_db, _) = measured(&mut state);
-        assert_eq!((signal.as_str(), adc_db), ("V(out)", Some(20.0)));
+        assert_eq!((signal.as_str(), adc_db), ("V(mid)", Some(40.0)));
 
         super::super::sheet_settings::keep(
             &mut state.results_parts(),
@@ -809,7 +943,52 @@ mod tests {
                 measured_signal: "V(gone)".to_owned(),
             }),
         );
-        assert_eq!(measured(&mut state).0, "V(mid)");
+        assert_eq!(measured(&mut state).0, "V(out)");
+    }
+
+    /// The reader's pick in the card holds while the plot holds the
+    /// responses it held when they picked: a response put on the plot after
+    /// it takes the card, and taken off again, as an undo of the tick takes
+    /// it off, hands the card back to the pick.
+    #[test]
+    fn a_pick_holds_until_the_plot_changes() {
+        let trace = |name: &str, gain: f64, plotted: bool| {
+            let mut trace = RetainedTrace::new(name, vec![1.0, 10.0], vec![gain, 1.0], "#fff");
+            trace.visible = plotted;
+            trace
+        };
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Ac, "AC").with_waveforms(vec![
+                trace("|V(a)|", 10.0, true),
+                trace("|V(b)|", 100.0, true),
+                trace("|V(c)|", 1000.0, false),
+            ]),
+        );
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        state.quick_frame();
+        assert_eq!(measured(&mut state), "V(a)");
+
+        let model = build_model(&mut state.results_parts()).expect("Bode model");
+        pick_response(&mut state.results_parts(), &model, "V(b)");
+        state.quick_frame();
+        assert_eq!(measured(&mut state), "V(b)");
+
+        tick(&mut state, "|V(c)|", true);
+        assert_eq!(
+            measured(&mut state),
+            "V(c)",
+            "the plot changed: the pick is let go"
+        );
+
+        tick(&mut state, "|V(c)|", false);
+        assert_eq!(
+            measured(&mut state),
+            "V(b)",
+            "the plot holds what it held when the reader picked"
+        );
     }
 
     /// Every text the shown run's Bode card paints.
@@ -923,6 +1102,65 @@ mod tests {
                 "{kind:?}: {text:?}"
             );
         }
+    }
+
+    /// Tick `trace` of the shown run's first analysis in the data browser,
+    /// on or off, and draw the quick view again.
+    fn tick(state: &mut ResultsTestHost, trace: &str, ticked: bool) {
+        use rspice_results::result_presentation::SourceWaveformPresentationKey;
+        use rspice_results_ui::selection::ResultBrowserSelectionKey;
+        let run = state.model.simulation.active_run().expect("the shown run");
+        let key = SourceWaveformPresentationKey::new(
+            super::super::AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]),
+            trace,
+        );
+        super::super::set_result_quantity_ticked(
+            &mut state.results_parts(),
+            &ResultBrowserSelectionKey::Waveform(key),
+            ticked,
+        );
+        state.quick_frame();
+    }
+
+    /// The response the card measures.
+    fn measured(state: &mut ResultsTestHost) -> String {
+        build_model(&mut state.results_parts())
+            .expect("Bode model")
+            .signal
+    }
+
+    /// A PAC run keeps each sideband's conversion, none on the plot until
+    /// the reader ticks one. The card measures the sideband the reader
+    /// ticked, not the last the run retained, and follows each newly ticked
+    /// one; taken off, a sideband hands the card back to the one before.
+    #[test]
+    fn the_card_measures_the_sideband_the_reader_ticked() {
+        let offsets = vec![10.0, 100.0, 1.0e3];
+        let sideband = |name: &str, gain: f64| {
+            let mut trace = RetainedTrace::new(name, offsets.clone(), vec![gain; 3], "#fff");
+            trace.visible = false;
+            trace
+        };
+        let mut run = SimulationRun::new(1);
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Pac, "PAC").with_waveforms(vec![
+                sideband("|V(out)[sb=+1]|", 0.5),
+                sideband("|V(out)[sb=-1]|", 0.25),
+            ]),
+        );
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        state.quick_frame();
+
+        tick(&mut state, "|V(out)[sb=+1]|", true);
+        assert_eq!(measured(&mut state), "V(out)[sb=+1]");
+
+        tick(&mut state, "|V(out)[sb=-1]|", true);
+        assert_eq!(measured(&mut state), "V(out)[sb=-1]");
+
+        tick(&mut state, "|V(out)[sb=-1]|", false);
+        assert_eq!(measured(&mut state), "V(out)[sb=+1]");
     }
 
     fn noise_result(analysis_type: AnalysisType, label: &str, name: &str) -> AnalysisResult {

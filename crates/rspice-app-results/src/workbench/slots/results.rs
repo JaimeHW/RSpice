@@ -299,6 +299,13 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
         &self,
         analysis: rspice_results::result_presentation::AnalysisPresentationKey,
     ) -> Option<String> {
+        // The response the card measures there, once it has measured one;
+        // before, the one the reader picked.
+        if let Some((measured, signal)) = &self.results.bode_measured
+            && *measured == analysis
+        {
+            return Some(signal.clone());
+        }
         match self.results.session.sheet_settings.get(&(
             analysis.authored(),
             rspice_results::result_presentation::ResultViewer::Bode,
