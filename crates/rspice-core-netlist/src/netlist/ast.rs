@@ -3367,9 +3367,12 @@ pub struct PacCard {
     pub sweep: PeriodicSweep,
     /// Small-signal source swept across the sweep.
     pub input_source: String,
-    /// Output probe node.
-    pub output_node: String,
-    /// Reference node of a differential `V(out,ref)` probe.
+    /// Output probe node, when the card names one. Every node's sideband
+    /// spectra are reported either way; a named output adds the conversion
+    /// matrix read at it.
+    pub output_node: Option<String>,
+    /// Reference node of a differential `V(out,ref)` probe; only beside an
+    /// output node.
     pub output_ref: Option<String>,
     /// Lowest output sideband index relative to the input.
     pub sideband_min: i32,

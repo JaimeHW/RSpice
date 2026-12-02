@@ -322,7 +322,7 @@ impl From<&crate::netlist::PacCard> for PacConfig {
             sideband_min: card.sideband_min,
             sideband_max: card.sideband_max,
             input_source: Some(card.input_source.to_uppercase()),
-            output_node: Some(card.output_node.to_uppercase()),
+            output_node: card.output_node.as_ref().map(|node| node.to_uppercase()),
             output_ref: card.output_ref.as_ref().map(|node| node.to_uppercase()),
             reltol: card.reltol,
             abstol: card.abstol,
@@ -434,6 +434,15 @@ mod card_conversion_tests {
         assert_eq!(converted.output_ref, None);
         // Bound from the upstream operating point, never from the card.
         assert_eq!(converted.fundamental_freq, 0.0);
+        assert!(converted.validate().is_ok());
+    }
+
+    #[test]
+    fn a_card_without_an_output_converts_to_no_conversion_probe() {
+        let converted = PacConfig::from(&card(".PAC DEC 10 1k 1G INPUT=VRF"));
+        assert_eq!(converted.input_source.as_deref(), Some("VRF"));
+        assert_eq!(converted.output_node, None);
+        assert_eq!(converted.output_ref, None);
         assert!(converted.validate().is_ok());
     }
 

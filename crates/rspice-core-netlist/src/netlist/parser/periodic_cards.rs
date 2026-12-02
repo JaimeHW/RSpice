@@ -584,6 +584,9 @@ fn unhonourable_pss_tail(stream: &TokenStream, line_num: usize, positional: bool
 //=============================================================================
 
 /// Parse `.PAC DEC|LIN|OCT np fstart fstop KEY=VALUE ...`.
+///
+/// `INPUT=` is required and `OUT=` is not: the run reports every node's
+/// sidebands, and an output names where the conversion matrix is read.
 pub(super) fn parse_pac_command(
     stream: &mut TokenStream,
     line_num: usize,
@@ -769,12 +772,12 @@ pub(super) fn parse_pac_command(
             AnalysisCardIssue::MissingField { field: "INPUT" },
         ));
     };
-    let Some((output_node, output_ref)) = output else {
-        return Err(card_error(
-            CARD,
-            line_num,
-            AnalysisCardIssue::MissingField { field: "OUT" },
-        ));
+    // `OUT=` is optional: every node's sideband spectra are reported either
+    // way, as Spectre's pac reports them, and a named output adds the
+    // conversion matrix read there.
+    let (output_node, output_ref) = match output {
+        Some((node, reference)) => (Some(node), reference),
+        None => (None, None),
     };
 
     let (sideband_min, sideband_max) = match max_sideband {
@@ -830,7 +833,7 @@ pub(super) fn parse_pac_command(
     Ok(AnalysisCommand::Pac(Box::new(PacCard {
         sweep,
         input_source: input_source.to_ascii_uppercase(),
-        output_node: output_node.to_ascii_uppercase(),
+        output_node: output_node.map(|node| node.to_ascii_uppercase()),
         output_ref: output_ref.map(|node| node.to_ascii_uppercase()),
         sideband_min,
         sideband_max,
@@ -1980,7 +1983,7 @@ mod tests {
         assert_eq!(card.reltol, PacCard::DEFAULT_RELTOL);
         assert_eq!(card.abstol, PacCard::DEFAULT_ABSTOL);
         assert_eq!(card.input_source, "VRF");
-        assert_eq!(card.output_node, "OUT");
+        assert_eq!(card.output_node.as_deref(), Some("OUT"));
         assert_eq!(card.output_ref, None);
         assert_eq!(card.pac_magnitude, PacCard::DEFAULT_PAC_MAGNITUDE);
         assert_eq!(card.include_dc, PacCard::DEFAULT_INCLUDE_DC);
@@ -2117,9 +2120,17 @@ mod tests {
         assert_eq!(card.sideband_max, 7);
         assert_eq!(card.reltol, 1e-5);
         assert_eq!(card.abstol, 1e-15);
-        assert_eq!(card.output_node, "OUT");
+        assert_eq!(card.output_node.as_deref(), Some("OUT"));
         assert_eq!(card.output_ref.as_deref(), Some("REF"));
         assert_eq!(card.source, PeriodicSourceSelector::Hb);
+    }
+
+    #[test]
+    fn pac_without_an_output_reads_no_conversion_probe() {
+        let card = pac(".HB 1G\n.PAC DEC 10 1k 1G INPUT=VRF");
+        assert_eq!(card.output_node, None);
+        assert_eq!(card.output_ref, None);
+        assert_eq!(card.input_source, "VRF");
     }
 
     #[test]
@@ -2135,10 +2146,6 @@ mod tests {
         assert!(matches!(
             card_failure(".HB 1G\n.PAC DEC 10 1k 1G OUT=V(out)").2,
             AnalysisCardIssue::MissingField { field: "INPUT" }
-        ));
-        assert!(matches!(
-            card_failure(".HB 1G\n.PAC DEC 10 1k 1G INPUT=VRF").2,
-            AnalysisCardIssue::MissingField { field: "OUT" }
         ));
         assert!(matches!(
             card_failure(
