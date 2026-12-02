@@ -256,6 +256,20 @@ pub fn retained_result_artifacts(
                 )),
                 ResultViewer::Table,
             ),
+            AnalysisResultPayload::Hbxf { response } => (
+                "payload/hbxf",
+                "Every-source periodic transfers",
+                ResultArtifactKind::Array,
+                response.transfers.len(),
+                Some(format!(
+                    "{} output frequencies · {} sources × {} input sidebands · output {}",
+                    response.output_frequencies_hz.len(),
+                    response.sources.len(),
+                    response.sidebands.len(),
+                    response.output.label()
+                )),
+                ResultViewer::Table,
+            ),
             AnalysisResultPayload::Qpac { response } => (
                 "payload/qpac",
                 "QPAC complete complex response",

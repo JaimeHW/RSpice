@@ -160,6 +160,11 @@ pub enum AnalysisResultPayload {
     Qpxf {
         response: std::sync::Arc<rspice_core::engine::QpxfAnalysisResult>,
     },
+    /// Every source's transfer at every input sideband into one output, with
+    /// the sidebands the solve spanned to report them.
+    Hbxf {
+        response: std::sync::Arc<rspice_core::analysis::hbxf::HbxfResult>,
+    },
     Qpss {
         operating_point: std::sync::Arc<rspice_core::engine::QpssOperatingPoint>,
     },
@@ -560,6 +565,14 @@ impl AnalysisResultPayload {
                     )
                     .map_err(|e| e.to_string())?;
             }
+            Self::Hbxf { response } => {
+                if analysis_type != AnalysisType::Hbxf {
+                    return Err(
+                        "every-source PXF results belong to a different analysis type".into(),
+                    );
+                }
+                response.validate()?;
+            }
             Self::Qpac { response } => {
                 if analysis_type != AnalysisType::Qpac {
                     return Err("QPAC results belong to a different analysis type".into());
@@ -954,7 +967,7 @@ impl AnalysisResultPayload {
     #[must_use]
     pub fn has_data(&self) -> bool {
         match self {
-            Self::Stb { .. } | Self::Qpac { .. } | Self::Qpxf { .. } | Self::Qpnoise { .. } | Self::Qpss { .. } | Self::DcSweep { .. } | Self::OperatingPoint { .. } | Self::PoleZero { .. } | Self::PssFloquet { .. } | Self::Pstb { .. } | Self::Sensitivity { .. }
+            Self::Stb { .. } | Self::Qpac { .. } | Self::Qpxf { .. } | Self::Hbxf { .. } | Self::Qpnoise { .. } | Self::Qpss { .. } | Self::DcSweep { .. } | Self::OperatingPoint { .. } | Self::PoleZero { .. } | Self::PssFloquet { .. } | Self::Pstb { .. } | Self::Sensitivity { .. }
             // A study is an answer even when its filter selected nothing the
             // engine could differentiate: the refusal is the run's, and what
             // it retained states the filter that produced it.

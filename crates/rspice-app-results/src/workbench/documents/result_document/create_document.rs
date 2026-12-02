@@ -517,6 +517,7 @@ pub(super) const fn analysis_manifest_id(analysis: AnalysisType) -> &'static str
         AnalysisType::AcMismatch => "acmatch",
         AnalysisType::Qpsp => "qpsp",
         AnalysisType::Hbac => "hbac",
+        AnalysisType::Hbxf => "hbxf",
     }
 }
 

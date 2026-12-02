@@ -139,6 +139,16 @@ pub(super) fn prepare_typed_result_csv(
                 source_count, input_tuple_count, output_frequency_count
             ),
         ),
+        TypedCsvSummary::Hbxf {
+            source_count,
+            sideband_count,
+            frequency_count,
+        } => (
+            "hbxf-transfers.csv",
+            format!(
+                "{source_count} sources × {sideband_count} input sidebands × {frequency_count} output frequencies; complex transfers with every frequency they relate"
+            ),
+        ),
     };
     Some(PreparedTypedResultCsv {
         default_name,

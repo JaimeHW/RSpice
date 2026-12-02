@@ -297,7 +297,7 @@ const fn domain_meta(analysis: AnalysisType) -> DomainMeta {
         // Naming it after the translation instead named a different number --
         // `offset + n*f0`, which the run publishes as its own curve -- and it
         // also made .PXF contradict its own Studio caption.
-        A::Qpxf | A::Qpnoise => DomainMeta {
+        A::Qpxf | A::Qpnoise | A::Hbxf => DomainMeta {
             axis: "output frequency",
             precision: "complex128",
         },
@@ -524,6 +524,15 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             response.metadata.input_lattices.len(),
             response.metadata.request.output,
             response.metadata.request.output_lattice,
+        ),
+        AnalysisResultPayload::Hbxf { response } => format!(
+            "{} output frequencies / {} sources / {} input sidebands into {}; solved sidebands {} to {}",
+            response.output_frequencies_hz.len(),
+            response.sources.len(),
+            response.sidebands.len(),
+            response.output.label(),
+            response.solved_sideband_min,
+            response.solved_sideband_max,
         ),
         AnalysisResultPayload::Qpac { response } => format!(
             "{} probe offsets / {} signed tuples / {} MNA coordinates; input {:?}, output {:?}",

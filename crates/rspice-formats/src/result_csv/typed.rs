@@ -1,6 +1,7 @@
 //! CSV tables over validated retained analysis evidence.
 
 use crate::table::escape_csv_field as csv_text;
+mod hbxf;
 mod qpac;
 mod qpnoise;
 mod qpxf;
@@ -76,6 +77,11 @@ pub enum TypedCsvSummary {
         input_tuple_count: usize,
         output_frequency_count: usize,
     },
+    Hbxf {
+        source_count: usize,
+        sideband_count: usize,
+        frequency_count: usize,
+    },
 }
 
 /// Encode a completed, valid retained report or event table.
@@ -94,6 +100,7 @@ pub fn encode_typed_result_csv<W: AsRef<rspice_results::waveform::RetainedWavefo
         AnalysisResultPayload::Stb { response } => Some(stb::prepare(response)),
         AnalysisResultPayload::Qpac { response } => qpac::prepare(response),
         AnalysisResultPayload::Qpxf { response } => qpxf::prepare(response),
+        AnalysisResultPayload::Hbxf { response } => hbxf::prepare(response),
         AnalysisResultPayload::Qpnoise { response } => qpnoise::prepare(response),
         AnalysisResultPayload::Qpss { operating_point } => {
             let grid = operating_point

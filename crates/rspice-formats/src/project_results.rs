@@ -1590,6 +1590,7 @@ fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
         AnalysisType::AcMismatch => "AcMismatch",
         AnalysisType::Qpsp => "Qpsp",
         AnalysisType::Hbac => "Hbac",
+        AnalysisType::Hbxf => "Hbxf",
     }
 }
 
@@ -1630,6 +1631,9 @@ fn analysis_type_from_key(key: &str) -> Option<AnalysisType> {
         "AcMismatch" | ".acmatch" => Some(AnalysisType::AcMismatch),
         "Qpsp" | ".qpsp" => Some(AnalysisType::Qpsp),
         "Hbac" => Some(AnalysisType::Hbac),
+        // `.pxf` reads back as the single-path family; the every-source form
+        // is named by its key alone.
+        "Hbxf" => Some(AnalysisType::Hbxf),
         _ => None,
     }
 }

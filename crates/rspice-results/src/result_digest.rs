@@ -1265,6 +1265,60 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                 });
             writer.retained_bytes = writer.retained_bytes.saturating_add(bytes);
         }
+        // Tag 22: the swept-variable payload holds 20 and AC mismatch 21.
+        AnalysisResultPayload::Hbxf { response } => {
+            use rspice_core::analysis::hbxf::{HbxfFrequencyAxis, HbxfObservation, HbxfQuantity};
+            writer.u8(22);
+            match &response.output {
+                HbxfObservation::Voltage { node, reference } => {
+                    writer.u8(0);
+                    writer.string(node);
+                    writer.option(reference.as_deref(), |writer, reference| {
+                        writer.string(reference);
+                    });
+                }
+                HbxfObservation::Current { source } => {
+                    writer.u8(1);
+                    writer.string(source);
+                }
+            }
+            writer.f64(response.fundamental_hz);
+            writer.sequence(response.swept_hz.len());
+            for &value in &response.swept_hz {
+                writer.f64(value);
+            }
+            writer.option(response.relative_harmonic.as_ref(), |writer, harmonic| {
+                writer.u64(u64::from(*harmonic));
+            });
+            writer.sequence(response.output_frequencies_hz.len());
+            for &value in &response.output_frequencies_hz {
+                writer.f64(value);
+            }
+            writer.sequence(response.sidebands.len());
+            for &sideband in &response.sidebands {
+                writer.i64(i64::from(sideband));
+            }
+            writer.sequence(response.sources.len());
+            for source in &response.sources {
+                writer.string(&source.name);
+                writer.u8(match source.quantity {
+                    HbxfQuantity::Voltage => 0,
+                    HbxfQuantity::Current => 1,
+                });
+            }
+            writer.u8(match response.frequency_axis {
+                HbxfFrequencyAxis::AbsoluteInput => 0,
+                HbxfFrequencyAxis::Input => 1,
+                HbxfFrequencyAxis::Output => 2,
+            });
+            writer.sequence(response.transfers.len());
+            for value in &response.transfers {
+                writer.f64(value.re);
+                writer.f64(value.im);
+            }
+            writer.i64(i64::from(response.solved_sideband_min));
+            writer.i64(i64::from(response.solved_sideband_max));
+        }
         AnalysisResultPayload::Qpac { response } => {
             // Appended tag: QPSS retains tag 14.
             writer.u8(15);
@@ -2304,6 +2358,7 @@ const fn analysis_type_tag(analysis_type: AnalysisType) -> u8 {
         AnalysisType::AcMismatch => 34,
         AnalysisType::Qpsp => 35,
         AnalysisType::Hbac => 36,
+        AnalysisType::Hbxf => 37,
     }
 }
 

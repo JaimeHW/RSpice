@@ -277,6 +277,9 @@ impl ResultViewer {
             A::Tf => &[V::TransferFunction, V::Bode, V::Table],
             A::Sensitivity | A::DcMismatch => &[V::Contribution, V::Table],
             A::AcMismatch => &[V::Table],
+            // Its own source and sideband view is not built yet; the table
+            // reads every series meanwhile.
+            A::Hbxf => &[V::Table],
             A::MonteCarlo => &[
                 V::Hist,
                 V::BoxViolin,

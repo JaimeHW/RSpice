@@ -347,6 +347,7 @@ pub(crate) const fn axis_signal_for_analysis_type(
         | A::Pxf
         | A::Qpac
         | A::Qpxf
+        | A::Hbxf
         | A::Pnoise
         | A::Qpnoise
         | A::Hbnoise
@@ -506,6 +507,7 @@ mod tests {
             (AnalysisType::Pxf, "frequency", SignalType::Frequency),
             (AnalysisType::Qpac, "frequency", SignalType::Frequency),
             (AnalysisType::Qpxf, "frequency", SignalType::Frequency),
+            (AnalysisType::Hbxf, "frequency", SignalType::Frequency),
             (AnalysisType::Pnoise, "frequency", SignalType::Frequency),
             (AnalysisType::Qpnoise, "frequency", SignalType::Frequency),
             (AnalysisType::Hbnoise, "frequency", SignalType::Frequency),

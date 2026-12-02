@@ -73,6 +73,9 @@ pub enum AnalysisType {
     /// Periodic small-signal AC on a harmonic-balance steady state: PAC's
     /// sideband responses, kept under their own name.
     Hbac,
+    /// Every independent source's transfer, at every input sideband, into one
+    /// output around a harmonic-balance steady state.
+    Hbxf,
 }
 
 impl AnalysisType {
@@ -183,6 +186,8 @@ impl AnalysisType {
             AnalysisType::Qpsp => ".qpsp",
             // A deck writes hbac as `.PAC FROM=HB`; HSPICE owns `.HBAC`.
             AnalysisType::Hbac => ".pac",
+            // The every-source form of `.PXF`: `.PXF ... SOURCES=`.
+            AnalysisType::Hbxf => ".pxf",
         }
     }
 
@@ -224,6 +229,7 @@ impl AnalysisType {
             AnalysisType::AcMismatch => "AC Mismatch Contribution",
             AnalysisType::Qpsp => "Quasi-Periodic S-Parameters",
             AnalysisType::Hbac => "HBAC",
+            AnalysisType::Hbxf => "Harmonic-Balance Transfer Functions",
         }
     }
 
@@ -265,6 +271,7 @@ impl AnalysisType {
             AnalysisType::AcMismatch => "AM",
             AnalysisType::Qpsp => "QPSP",
             AnalysisType::Hbac => "HBAC",
+            AnalysisType::Hbxf => "HBXF",
         }
     }
 
@@ -298,7 +305,9 @@ impl AnalysisType {
             // is true of every card in the family. "Translated frequency" is
             // not: the translated frequency is `offset + n*f0`, one of the
             // other two numbers.
-            AnalysisType::Qpxf => ("Output Frequency", "Hz", "Unit transfer", ""),
+            AnalysisType::Qpxf | AnalysisType::Hbxf => {
+                ("Output Frequency", "Hz", "Unit transfer", "")
+            }
             AnalysisType::Pac | AnalysisType::Pxf | AnalysisType::Qpac | AnalysisType::Hbac => {
                 ("Offset Frequency", "Hz", "Magnitude", "V")
             }
