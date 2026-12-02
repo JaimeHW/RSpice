@@ -95,3 +95,18 @@ crates/rspice-core/tests/testdata/gp_feedback_*.tsv text eol=lf
 # header; any end-of-line translation would corrupt the bytes the reader's
 # tests pin.
 crates/rspice-core-base/tests/fixtures/ltspice/** -text
+
+# GitHub's language detection reads every tracked file, and the oracle corpora
+# carry extensions it maps to unrelated languages: tests/xyce alone contributes
+# .gs (Genie), .res (ReScript), .mod (AMPL), .dat and .inc (Pascal/BitBake),
+# and tests/paranoia's .sp decks register as SourcePawn. None of it is written
+# in those languages, and the repository was being listed under them. The
+# corpora are vendored from upstream suites and the model tree is generated, so
+# mark them as such: the language bar then describes the code we actually write,
+# and diffs for these paths collapse by default.
+tests/xyce/** linguist-vendored
+tests/iscas85/** linguist-vendored
+tests/paranoia/** linguist-vendored
+tests/ngspice/** linguist-vendored
+models/veriloga/** linguist-vendored
+crates/rspice-veriloga-models/models/** linguist-generated
