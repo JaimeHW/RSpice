@@ -78,7 +78,7 @@ fn accumulation_gate_capacitance_is_the_full_oxide_capacitance() {
         // wedge delivers the full Cox and the channel charge is off.
         let deck = format!(
             "* mos gate capacitance divider, deep accumulation\n\
-         v1 in 0 dc -1 ac 0.001\n\
+         v1 in 0 sin(-1 0.001 8meg 0 0 90)\n\
          r1 in g 1meg\n\
          m1 0 g 0 0 nmod l=1u w=10u m={m}\n\
          {MODEL}\n\
@@ -105,7 +105,7 @@ fn saturation_gate_capacitance_is_two_thirds_of_the_oxide_capacitance() {
         // (2/3) Cox plus the overlaps.
         let deck = format!(
             "* mos gate capacitance divider, saturation\n\
-         v1 in 0 dc 2 ac 0.001\n\
+         v1 in 0 sin(2 0.001 8meg 0 0 90)\n\
          vdd d 0 dc 3\n\
          r1 in g 1meg\n\
          m1 d g 0 0 nmod l=1u w=10u m={m}\n\
@@ -129,7 +129,7 @@ fn saturation_gate_capacitance_is_two_thirds_of_the_oxide_capacitance() {
 fn parallel_mos_bulk_capacitance_matches_the_analytic_hb_divider() {
     for m in [1.0, 3.0] {
         let deck = format!(
-            "MOS bulk capacitance divider\nv1 in 0 dc 0 ac 0.001\nr1 in g 1meg\nm1 g 0 0 0 mm l=1u w=10u m={m}\n.model mm NMOS(LEVEL=1 VTO=1 KP=0 IS=0 CBD=1p)\n.end\n"
+            "MOS bulk capacitance divider\nv1 in 0 sin(0 0.001 8meg 0 0 90)\nr1 in g 1meg\nm1 g 0 0 0 mm l=1u w=10u m={m}\n.model mm NMOS(LEVEL=1 VTO=1 KP=0 IS=0 CBD=1p)\n.end\n"
         );
         let result = run_gate_divider(&deck);
         assert_divider(&result, 1e-12 * m, "bulk capacitance");
@@ -142,7 +142,7 @@ fn parallel_mos_channel_current_matches_the_analytic_hb_harmonics() {
         // The drain remains in saturation throughout the small gate swing.
         // Squaring Vov + A*cos(wt) gives exact DC, fundamental and HD2 terms.
         let deck = format!(
-            "MOS channel harmonics\nv1 in 0 dc 2 ac 0.001\nvdd supply 0 3\nr1 supply g 1k\nm1 g in 0 0 mm l=1u w=10u m={m}\n.model mm NMOS(LEVEL=1 VTO=0.7 KP=20u IS=0)\n.options GMIN=0\n.end\n"
+            "MOS channel harmonics\nv1 in 0 sin(2 0.001 8meg 0 0 90)\nvdd supply 0 3\nr1 supply g 1k\nm1 g in 0 0 mm l=1u w=10u m={m}\n.model mm NMOS(LEVEL=1 VTO=0.7 KP=20u IS=0)\n.options GMIN=0\n.end\n"
         );
         let result = run_gate_divider(&deck);
         assert!(result.converged);
@@ -169,7 +169,7 @@ fn one_sided_mos_area_uses_is_for_both_hb_junctions() {
         for area in ["AD=2p", "AS=3p"] {
             let solve = |js| {
                 run_gate_divider(&format!(
-                    "MOS body area in HB\nVD d 0 0\nVS s 0 0\nVG g 0 {}\nVB b 0 DC {} AC 0.001\nM1 d g s b mm L=1u W=1u M=2.5 {area}\n.model mm {kind}(LEVEL=1 VTO={} KP=0 IS=1n JS={js})\n.options GMIN=0\n.end\n",
+                    "MOS body area in HB\nVD d 0 0\nVS s 0 0\nVG g 0 {}\nVB b 0 SIN({} 0.001 8meg 0 0 90)\nM1 d g s b mm L=1u W=1u M=2.5 {area}\n.model mm {kind}(LEVEL=1 VTO={} KP=0 IS=1n JS={js})\n.options GMIN=0\n.end\n",
                     -p,
                     p * 0.2,
                     p,

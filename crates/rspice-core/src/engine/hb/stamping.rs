@@ -1592,18 +1592,6 @@ impl Engine {
             let np = circuit.voltage_sources.node_pos[i];
             let nn = circuit.voltage_sources.node_neg[i];
             let dc = circuit.voltage_sources.dc_values[i];
-            let ac_mag = circuit
-                .voltage_sources
-                .ac_magnitudes
-                .get(i)
-                .copied()
-                .unwrap_or(0.0);
-            let ac_phase = circuit
-                .voltage_sources
-                .ac_phases
-                .get(i)
-                .copied()
-                .unwrap_or(0.0);
             let spec = circuit
                 .voltage_sources
                 .source_specs
@@ -1616,15 +1604,8 @@ impl Engine {
                 .map(|name| name.as_str())
                 .unwrap_or("");
             let harmonics = Self::hb_drive_harmonics_for_source(drive_tones, source_name);
-            let spectrum = Self::hb_source_spectrum(
-                dc,
-                ac_mag,
-                ac_phase,
-                spec,
-                config,
-                &harmonics,
-                self.config.spice_dialect,
-            )?;
+            let spectrum =
+                Self::hb_source_spectrum(dc, spec, config, &harmonics, self.config.spice_dialect)?;
             solver
                 .try_add_named_voltage_source_branch_harmonics(
                     np,
@@ -1642,11 +1623,8 @@ impl Engine {
         Ok(())
     }
 
-    /// Stamp current sources into HB solver
-    ///
-    /// Stamps both DC and AC components:
-    /// - DC component goes into harmonic 0
-    /// - AC component is applied to configured HB drive harmonics with magnitude and phase
+    /// Stamp current sources into HB solver: each source's bias into harmonic
+    /// 0 and its waveform's harmonics where a drive tone reaches it.
     pub(in crate::engine::hb) fn hb_stamp_current_sources(
         &self,
         circuit: &CircuitData,
@@ -1658,19 +1636,6 @@ impl Engine {
             let np = circuit.current_sources.node_pos[i];
             let nn = circuit.current_sources.node_neg[i];
             let dc = circuit.current_sources.dc_values[i];
-
-            let ac_mag = circuit
-                .current_sources
-                .ac_magnitudes
-                .get(i)
-                .copied()
-                .unwrap_or(0.0);
-            let ac_phase = circuit
-                .current_sources
-                .ac_phases
-                .get(i)
-                .copied()
-                .unwrap_or(0.0);
             let spec = circuit
                 .current_sources
                 .source_specs
@@ -1683,15 +1648,8 @@ impl Engine {
                 .map(|name| name.as_str())
                 .unwrap_or("");
             let harmonics = Self::hb_drive_harmonics_for_source(drive_tones, source_name);
-            let spectrum = Self::hb_source_spectrum(
-                dc,
-                ac_mag,
-                ac_phase,
-                spec,
-                config,
-                &harmonics,
-                self.config.spice_dialect,
-            )?;
+            let spectrum =
+                Self::hb_source_spectrum(dc, spec, config, &harmonics, self.config.spice_dialect)?;
 
             if np == nn {
                 continue;

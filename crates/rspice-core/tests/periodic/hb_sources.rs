@@ -3,7 +3,7 @@
 //!
 //! The nonlinear Newton path retains ideal voltage sources as MNA branch
 //! constraints. Their incidence and authored spectrum must reproduce source
-//! polarity: a +2 V rail has to come out at +2 V, and an AC drive at phase 0
+//! polarity: a +2 V rail has to come out at +2 V, and a cosine-phase SIN drive
 //! must appear in-phase at the driven node. A mirrored constraint produces an
 //! inverted bias that a symmetric-drive rectifier test can never catch.
 
@@ -33,7 +33,7 @@ fn tied_current_terminals_preserve_the_dc_and_harmonic_solution() {
     for terminals in ["out out", "0 0"] {
         let result = run_hb(
             &format!(
-                "tied HB current terminals\nI1 0 out DC 1 AC 2 37\nI2 {terminals} DC 1e100 AC 1e100 37\nR1 out 0 1\n.end\n"
+                "tied HB current terminals\nI1 0 out SIN(1 2 1meg 0 0 127)\nI2 {terminals} SIN(1e100 1e100 1meg 0 0 127)\nR1 out 0 1\n.end\n"
             ),
             1e6,
             2,
@@ -70,7 +70,7 @@ fn tied_admittance_terminals_preserve_dc_and_harmonic_response() {
         ] {
             let result = run_hb(
                 &format!(
-                    "tied HB admittance\nI1 0 out DC 1 AC 1\nR1 out 0 1\nC1 out 0 1n\n{device}\n.end\n"
+                    "tied HB admittance\nI1 0 out SIN(1 1 1meg 0 0 90)\nR1 out 0 1\nC1 out 0 1n\n{device}\n.end\n"
                 ),
                 frequency,
                 2,
@@ -119,12 +119,12 @@ c1 vd 0 1n
 }
 
 #[test]
-fn ac_drive_is_in_phase_at_the_driven_node() {
+fn a_sin_drive_is_in_phase_at_the_driven_node() {
     // Small-signal divider with a mostly-off diode: the fundamental at the
-    // driven node must match the source phasor 10 mV at 0 degrees.
+    // driven node must match the source phasor, a 10 mV cosine at 0 degrees.
     let deck = "\
-* in-phase ac drive check
-v1 a 0 dc 0 ac 0.01
+* in-phase sin drive check
+v1 a 0 sin(0 0.01 1meg 0 0 90)
 r1 a b 1k
 r2 b 0 1k
 d1 b 0 dmod
@@ -148,11 +148,11 @@ c1 b 0 1p
 
 #[test]
 fn multi_tone_hb_maps_each_tone_to_its_source() {
-    // Theory: each source drives its own resistor, so V1 (AC 1) appears only
-    // at F0 and V2 (AC 2) only at its tone, the second harmonic of F0.
+    // Theory: each source drives its own resistor, so V1 (1 V at F0) appears
+    // only at F0 and V2 (2 V at 2 F0) only at its tone, the second harmonic.
     let f0 = 1.0e6;
     let netlist = Netlist::parse(
-        "multi-tone sources\nV1 n1 0 AC 1\nR1 n1 0 1k\nV2 n2 0 AC 2\nR2 n2 0 1k\n.end\n",
+        "multi-tone sources\nV1 n1 0 SIN(0 1 1meg 0 0 90)\nR1 n1 0 1k\nV2 n2 0 SIN(0 2 2meg 0 0 90)\nR2 n2 0 1k\n.end\n",
     )
     .expect("deck parses");
     let config = HbConfig::multi_tone(vec![
@@ -176,6 +176,61 @@ fn multi_tone_hb_maps_each_tone_to_its_source() {
             "|{node}[{k}]| = {magnitude}, expected {expected}"
         );
     }
+}
+
+#[test]
+fn an_ac_value_contributes_only_its_dc_to_the_steady_state() {
+    // The AC value is the small-signal excitation `.AC`, PAC and the
+    // S-parameter sweeps read. Harmonic balance takes its drive from the
+    // transient waveform, so these sources hold their bias and nothing else.
+    let result = run_hb(
+        "ac values at rest\nV1 a 0 DC 0.5 AC 1\nR1 a 0 1k\nI1 0 b DC 1m AC 1m 45\nR2 b 0 1k\nV2 c 0 AC 2\nR3 c 0 1k\n.end\n",
+        1e6,
+        3,
+    );
+    assert!(result.converged);
+    for (node, dc) in [("a", 0.5), ("b", 1.0), ("c", 0.0)] {
+        let bias = coefficient(&result, node, 0);
+        assert!(
+            (bias.re - dc).abs() < 1e-12 && bias.im == 0.0,
+            "{node}: {bias}"
+        );
+        for k in 1..=3 {
+            let harmonic = coefficient(&result, node, k);
+            assert!(harmonic.norm() < 1e-15, "{node}[{k}] = {harmonic}");
+        }
+    }
+}
+
+#[test]
+fn a_tone_naming_a_source_without_a_waveform_at_its_frequency_is_refused() {
+    let f0 = 1.0e6;
+    let refusal = |sources: &str| {
+        let netlist = Netlist::parse(&format!(
+            "named tone\n{sources}R1 n1 0 1k\nR2 n2 0 1k\n.end\n"
+        ))
+        .expect("deck parses");
+        let config = HbConfig::multi_tone(vec![
+            HbTone::new(f0, 2).with_source("V1"),
+            HbTone::new(2.0 * f0, 2).with_source("V2"),
+        ]);
+        Engine::default()
+            .run_hb(&netlist, config)
+            .expect_err("a named source without the tone's waveform is refused")
+            .to_string()
+    };
+
+    // An AC value is not a tone.
+    let message = refusal("V1 n1 0 DC 0 AC 1\nV2 n2 0 SIN(0 2 2meg 0 0 90)\n");
+    assert!(
+        message.contains("V1 has no waveform at 1 MHz")
+            && message.contains("give V1 a SIN at 1 MHz"),
+        "{message}"
+    );
+
+    // Nor is a waveform at another of the basis frequencies.
+    let message = refusal("V1 n1 0 SIN(0 1 1meg 0 0 90)\nV2 n2 0 SIN(0 2 1meg 0 0 90)\n");
+    assert!(message.contains("give V2 a SIN at 2 MHz"), "{message}");
 }
 
 #[test]

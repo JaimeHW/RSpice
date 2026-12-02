@@ -2212,7 +2212,12 @@ impl Engine {
             self.hb_dc_seed_policy(netlist)?
         };
         let drive_tones = Self::hb_collect_drive_tones(&config)?;
-        Self::hb_validate_drive_tone_sources(&circuit, &drive_tones)?;
+        Self::hb_validate_drive_tone_sources(
+            &circuit,
+            &config,
+            &drive_tones,
+            self.config.spice_dialect,
+        )?;
 
         // Create solver
         let mut solver = self.new_hb_solver(config.clone(), num_nodes)?;
@@ -3094,8 +3099,6 @@ mod tests {
         };
         let spectrum = Engine::hb_source_spectrum(
             1.0,
-            0.0,
-            0.0,
             Some(&pulse),
             &minimal_grid,
             &[1],
@@ -3104,8 +3107,6 @@ mod tests {
         .expect("periodic pulse spectrum");
         let oversized = Engine::hb_source_spectrum(
             1.0,
-            0.0,
-            0.0,
             Some(&pulse),
             &oversized_grid,
             &[1],
@@ -3152,16 +3153,9 @@ mod tests {
             pulse_count: 0.0,
             width_defaults_to_zero: false,
         };
-        let spectrum = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
-            0.0,
-            Some(&pulse),
-            &config,
-            &[1],
-            SpiceDialect::Xyce,
-        )
-        .expect("Xyce-compatible periodic pulse spectrum");
+        let spectrum =
+            Engine::hb_source_spectrum(0.0, Some(&pulse), &config, &[1], SpiceDialect::Xyce)
+                .expect("Xyce-compatible periodic pulse spectrum");
 
         let samples = (0..203)
             .map(|sample| {
@@ -3216,16 +3210,9 @@ mod tests {
             width_defaults_to_zero: false,
         };
 
-        let spectrum = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
-            0.0,
-            Some(&pulse),
-            &config,
-            &[2],
-            SpiceDialect::Xyce,
-        )
-        .expect("multi-tone PULSE has an exact finite APFT projection");
+        let spectrum =
+            Engine::hb_source_spectrum(0.0, Some(&pulse), &config, &[2], SpiceDialect::Xyce)
+                .expect("multi-tone PULSE has an exact finite APFT projection");
 
         let period = config.fundamental_freq.recip();
         let rotation = 0.5 * (5.0_f64.sqrt() - 1.0);
@@ -3281,16 +3268,9 @@ mod tests {
             crate::analysis::harmonic_balance::HbTone::new(2.0e6, 2),
         ])
         .with_collocation_points(9);
-        let error = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
-            0.0,
-            Some(&pulse),
-            &aliased,
-            &[1],
-            SpiceDialect::Xyce,
-        )
-        .expect_err("duplicate authored APFT axes must not collapse silently");
+        let error =
+            Engine::hb_source_spectrum(0.0, Some(&pulse), &aliased, &[1], SpiceDialect::Xyce)
+                .expect_err("duplicate authored APFT axes must not collapse silently");
         assert!(error.to_string().contains("alias common-grid harmonic"));
 
         let exact = HbConfig::multi_tone(vec![
@@ -3300,16 +3280,9 @@ mod tests {
         .with_collocation_points(13);
         let mut inexact = exact.clone();
         inexact.tones[0].frequency += 1.0e-4;
-        let error = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
-            0.0,
-            Some(&pulse),
-            &inexact,
-            &[2],
-            SpiceDialect::Xyce,
-        )
-        .expect_err("nearby but distinct tones must not be rounded onto the APFT grid");
+        let error =
+            Engine::hb_source_spectrum(0.0, Some(&pulse), &inexact, &[2], SpiceDialect::Xyce)
+                .expect_err("nearby but distinct tones must not be rounded onto the APFT grid");
         assert!(error.to_string().contains("cannot be represented exactly"));
 
         let sparse_authored_grid = HbConfig::multi_tone(vec![
@@ -3317,8 +3290,6 @@ mod tests {
             crate::analysis::harmonic_balance::HbTone::new(5.0e6, 2),
         ]);
         let error = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
             0.0,
             Some(&pulse),
             &sparse_authored_grid,
@@ -3329,16 +3300,9 @@ mod tests {
         assert!(error.to_string().contains("authored signed-frequency grid"));
 
         let mismatched = exact.with_collocation_points(15);
-        let error = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
-            0.0,
-            Some(&pulse),
-            &mismatched,
-            &[2],
-            SpiceDialect::Xyce,
-        )
-        .expect_err("an authored APFT grid cannot be silently resized");
+        let error =
+            Engine::hb_source_spectrum(0.0, Some(&pulse), &mismatched, &[2], SpiceDialect::Xyce)
+                .expect_err("an authored APFT grid cannot be silently resized");
         assert!(error.to_string().contains("authored grid requests 15"));
     }
 
@@ -3366,8 +3330,6 @@ mod tests {
             crate::analysis::harmonic_balance::HbTone::new(2.0e6, 1),
         ]);
         let error = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
             0.0,
             Some(&apft_test_pulse()),
             &config,
@@ -3419,8 +3381,6 @@ mod tests {
         config.max_mixing_order = 1_000_000;
         let error = Engine::hb_source_spectrum(
             0.0,
-            0.0,
-            0.0,
             Some(&apft_test_pulse()),
             &config,
             &[2],
@@ -3456,26 +3416,12 @@ mod tests {
             width_defaults_to_zero: false,
         };
 
-        let ordinary_spectrum = Engine::hb_source_spectrum(
-            -0.25,
-            0.0,
-            0.0,
-            Some(&pulse),
-            &ordinary,
-            &[1],
-            SpiceDialect::Xyce,
-        )
-        .expect("ordinary single-tone Xyce projection");
-        let filtered_spectrum = Engine::hb_source_spectrum(
-            -0.25,
-            0.0,
-            0.0,
-            Some(&pulse),
-            &filtered,
-            &[1],
-            SpiceDialect::Xyce,
-        )
-        .expect("source-filtered single-tone Xyce projection");
+        let ordinary_spectrum =
+            Engine::hb_source_spectrum(-0.25, Some(&pulse), &ordinary, &[1], SpiceDialect::Xyce)
+                .expect("ordinary single-tone Xyce projection");
+        let filtered_spectrum =
+            Engine::hb_source_spectrum(-0.25, Some(&pulse), &filtered, &[1], SpiceDialect::Xyce)
+                .expect("source-filtered single-tone Xyce projection");
 
         assert_eq!(filtered_spectrum.dc, ordinary_spectrum.dc);
         assert_eq!(filtered_spectrum.harmonics, ordinary_spectrum.harmonics);
@@ -3493,16 +3439,9 @@ mod tests {
             phase: 0.0,
             cycles: None,
         };
-        let spectrum = Engine::hb_source_spectrum(
-            2.0,
-            0.0,
-            0.0,
-            Some(&sin),
-            &config,
-            &[1],
-            SpiceDialect::BestAvailable,
-        )
-        .expect("periodic sine spectrum");
+        let spectrum =
+            Engine::hb_source_spectrum(2.0, Some(&sin), &config, &[1], SpiceDialect::BestAvailable)
+                .expect("periodic sine spectrum");
 
         assert_eq!(spectrum.dc, 2.0);
         let (_, amplitude, phase) = spectrum.harmonics[0];
@@ -3530,8 +3469,6 @@ mod tests {
         for source in [source.clone(), source.with_dc_value(0.0)] {
             let spectrum = Engine::hb_source_spectrum(
                 0.0,
-                99.0,
-                1.0,
                 Some(&source),
                 &config,
                 &[1],
@@ -3558,16 +3495,9 @@ mod tests {
             phase: 0.0,
             cycles: None,
         };
-        let spectrum = Engine::hb_source_spectrum(
-            2.0,
-            0.0,
-            0.0,
-            Some(&sin),
-            &config,
-            &[],
-            SpiceDialect::BestAvailable,
-        )
-        .expect("filtered periodic source");
+        let spectrum =
+            Engine::hb_source_spectrum(2.0, Some(&sin), &config, &[], SpiceDialect::BestAvailable)
+                .expect("filtered periodic source");
 
         assert_eq!(spectrum.dc, 2.0);
         assert!(spectrum.harmonics.is_empty());
@@ -3585,16 +3515,9 @@ mod tests {
             phase: 0.0,
             cycles: None,
         };
-        let err = Engine::hb_source_spectrum(
-            0.0,
-            0.0,
-            0.0,
-            Some(&sin),
-            &config,
-            &[1],
-            SpiceDialect::BestAvailable,
-        )
-        .expect_err("non-finite source parameters must fail");
+        let err =
+            Engine::hb_source_spectrum(0.0, Some(&sin), &config, &[1], SpiceDialect::BestAvailable)
+                .expect_err("non-finite source parameters must fail");
         assert!(err.to_string().contains("amplitude must be finite"));
     }
 

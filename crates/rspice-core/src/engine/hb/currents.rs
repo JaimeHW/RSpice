@@ -63,8 +63,6 @@ impl Engine {
             let harmonics = Self::hb_drive_harmonics_for_source(drive_tones, name);
             let spectrum = Self::hb_source_spectrum(
                 sources.dc_values[index],
-                sources.ac_magnitudes.get(index).copied().unwrap_or(0.0),
-                sources.ac_phases.get(index).copied().unwrap_or(0.0),
                 sources
                     .source_specs
                     .get(index)

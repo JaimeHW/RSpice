@@ -25,8 +25,6 @@ impl Projector<'_> {
         // engine selects Xyce device models.
         let projected = Engine::hb_source_spectrum(
             0.0,
-            0.0,
-            0.0,
             Some(spec),
             &config,
             &[1],

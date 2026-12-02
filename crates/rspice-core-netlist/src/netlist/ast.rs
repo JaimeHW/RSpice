@@ -3644,9 +3644,12 @@ pub struct HbCard {
     pub harmonics: Vec<usize>,
     /// `SOURCE<k>=`: the independent source tone `k` drives.
     ///
-    /// Empty when no tone names a source; otherwise one slot per tone, `None`
-    /// where the tone was not given one and so is broadcast to every
-    /// AC-capable source.
+    /// The named source must carry a waveform at the tone's frequency, such
+    /// as a SIN: harmonic balance takes each source's drive from its transient
+    /// waveform, and an `AC` value is only the small-signal excitation. Empty
+    /// when no tone names a source; otherwise one slot per tone, `None` where
+    /// the tone was not given one and so is broadcast to every independent
+    /// source.
     pub sources: Vec<Option<String>>,
     /// `OVERSAMPLE=`: collocation oversampling factor, at least two.
     pub oversample: Option<usize>,

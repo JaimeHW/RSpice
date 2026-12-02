@@ -155,10 +155,12 @@ impl Engine {
         Ok(config)
     }
 
+    /// A source's large-signal drive: its bias and the harmonics of its
+    /// transient waveform. An `AC` value is the small-signal excitation that
+    /// `.AC`, PAC and the S-parameter sweeps read, so it adds nothing here;
+    /// transient ignores it too, and the two steady states have to agree.
     pub(in crate::engine::hb) fn hb_source_spectrum(
         fallback_dc: Value,
-        ac_mag: Value,
-        ac_phase: Value,
         spec: Option<&SourceSpec>,
         config: &HbConfig,
         drive_harmonics: &[usize],
@@ -167,63 +169,31 @@ impl Engine {
         let Some(spec) = spec else {
             return Ok(HbSourceSpectrum {
                 dc: fallback_dc,
-                harmonics: drive_harmonics
-                    .iter()
-                    .copied()
-                    .filter(|_| ac_mag != 0.0)
-                    .map(|harmonic| (harmonic, ac_mag, ac_phase))
-                    .collect(),
+                harmonics: Vec::new(),
             });
         };
         match spec {
             SourceSpec::Distortion { inner, .. } => Self::hb_source_spectrum(
                 fallback_dc,
-                ac_mag,
-                ac_phase,
                 Some(inner),
                 config,
                 drive_harmonics,
                 spice_dialect,
             ),
             SourceSpec::RfPort { inner, port } => {
-                let Some((amplitude, frequency, phase)) = port.drive_tone() else {
-                    return Self::hb_source_spectrum(
-                        fallback_dc,
-                        ac_mag,
-                        ac_phase,
-                        Some(inner),
-                        config,
-                        drive_harmonics,
-                        spice_dialect,
-                    );
-                };
-                // A declared drive silences the AC magnitude, exactly as an
-                // explicit transient waveform does below: `AC` on a port is the
-                // small-signal excitation `.AC` and the S-parameter sweep read,
-                // and reading it as a large-signal tone as well would drive the
-                // port twice. Transient already ignores it here -- the port's
-                // waveform is its DC plus this drive -- and harmonic balance is
-                // the same steady state, so the two have to agree or one deck
-                // describes two circuits.
-                // Silencing the `ac_mag` argument is not enough: an `AC`-only
-                // or `DcAc` inner spec carries its own magnitude and would
-                // inject it at every drive harmonic regardless. Only the bias
-                // and any real waveform survive. (`DcAcTransient` already drops
-                // its AC when it recurses into the waveform.)
-                let inner = match inner.as_ref() {
-                    SourceSpec::Ac { .. } => SourceSpec::Dc(0.0),
-                    SourceSpec::DcAc { dc_value, .. } => SourceSpec::Dc(*dc_value),
-                    other => other.clone(),
-                };
+                // The port's bias and any waveform of its own, then its
+                // declared drive. Its `AC` value is the S-parameter
+                // excitation and, as for every source, no tone.
                 let mut spectrum = Self::hb_source_spectrum(
                     fallback_dc,
-                    0.0,
-                    0.0,
-                    Some(&inner),
+                    Some(inner),
                     config,
                     drive_harmonics,
                     spice_dialect,
                 )?;
+                let Some((amplitude, frequency, phase)) = port.drive_tone() else {
+                    return Ok(spectrum);
+                };
                 if amplitude != 0.0 {
                     let harmonic = Self::hb_periodic_source_harmonic(
                         frequency,
@@ -243,26 +213,13 @@ impl Engine {
                 dc: *value,
                 harmonics: Vec::new(),
             }),
-            SourceSpec::Ac { magnitude, phase } => Ok(HbSourceSpectrum {
+            SourceSpec::Ac { .. } => Ok(HbSourceSpectrum {
                 dc: 0.0,
-                harmonics: drive_harmonics
-                    .iter()
-                    .copied()
-                    .map(|harmonic| (harmonic, *magnitude, *phase))
-                    .collect(),
+                harmonics: Vec::new(),
             }),
-            SourceSpec::DcAc {
-                dc_value,
-                ac_magnitude,
-                ac_phase,
-            } => Ok(HbSourceSpectrum {
+            SourceSpec::DcAc { dc_value, .. } => Ok(HbSourceSpectrum {
                 dc: *dc_value,
-                harmonics: drive_harmonics
-                    .iter()
-                    .copied()
-                    .filter(|_| *ac_magnitude != 0.0)
-                    .map(|harmonic| (harmonic, *ac_magnitude, *ac_phase))
-                    .collect(),
+                harmonics: Vec::new(),
             }),
             SourceSpec::AcTransient { transient, .. }
             | SourceSpec::DcTransient {
@@ -276,8 +233,6 @@ impl Engine {
                 ac_phase: _,
             } => Self::hb_source_spectrum(
                 fallback_dc,
-                0.0,
-                0.0,
                 Some(transient),
                 config,
                 drive_harmonics,
@@ -1069,28 +1024,59 @@ impl Engine {
         }
     }
 
+    /// Refuse a tone that names a source the circuit lacks, or one with no
+    /// waveform at the tone's frequency: the tone would drive nothing.
     pub(in crate::engine::hb) fn hb_validate_drive_tone_sources(
         circuit: &CircuitData,
+        config: &HbConfig,
         drive_tones: &[HbDriveTone],
+        spice_dialect: crate::engine::SpiceDialect,
     ) -> Result<(), SimulationError> {
         for tone in drive_tones {
             let Some(source_filter) = tone.source_filter.as_deref() else {
                 continue;
             };
-            let present_in_voltage = circuit
-                .voltage_sources
-                .names
-                .iter()
-                .any(|name| source_filter.eq_ignore_ascii_case(name));
-            let present_in_current = circuit
-                .current_sources
-                .names
-                .iter()
-                .any(|name| source_filter.eq_ignore_ascii_case(name));
-            if !(present_in_voltage || present_in_current) {
+            let named = |names: &[String]| {
+                names
+                    .iter()
+                    .position(|name| source_filter.eq_ignore_ascii_case(name))
+            };
+            let voltage = &circuit.voltage_sources;
+            let current = &circuit.current_sources;
+            let (name, dc, spec) = if let Some(index) = named(&voltage.names) {
+                (
+                    &voltage.names[index],
+                    voltage.dc_values[index],
+                    voltage.source_specs.get(index),
+                )
+            } else if let Some(index) = named(&current.names) {
+                (
+                    &current.names[index],
+                    current.dc_values[index],
+                    current.source_specs.get(index),
+                )
+            } else {
                 return Err(HbError::InvalidConfig(format!(
                     "HB tone source '{}' is not present in circuit independent sources",
                     source_filter
+                ))
+                .into());
+            };
+            let spectrum = Self::hb_source_spectrum(
+                dc,
+                spec.and_then(Option::as_ref),
+                config,
+                &[tone.harmonic],
+                spice_dialect,
+            )?;
+            if !spectrum
+                .harmonics
+                .iter()
+                .any(|&(harmonic, amplitude, _)| harmonic == tone.harmonic && amplitude != 0.0)
+            {
+                let frequency = hertz(tone.harmonic as Value * config.fundamental_freq);
+                return Err(HbError::InvalidConfig(format!(
+                    "{name} has no waveform at {frequency}, the tone that names it; give {name} a SIN at {frequency}"
                 ))
                 .into());
             }
@@ -1215,4 +1201,17 @@ impl Engine {
     pub(in crate::engine::hb) fn hb_node_to_solver_index(node: usize, num_nodes: usize) -> usize {
         if node == 0 { num_nodes } else { node - 1 }
     }
+}
+
+/// `value` hertz with an SI prefix, as a refusal states a frequency: `1 MHz`.
+fn hertz(value: Value) -> String {
+    const PREFIXES: [(Value, &str); 5] =
+        [(1e12, "T"), (1e9, "G"), (1e6, "M"), (1e3, "k"), (1.0, "")];
+    let (scale, prefix) = PREFIXES
+        .into_iter()
+        .find(|(scale, _)| value.abs() >= *scale * (1.0 - 1e-12))
+        .unwrap_or((1.0, ""));
+    let digits = format!("{:.6}", value / scale);
+    let digits = digits.trim_end_matches('0').trim_end_matches('.');
+    format!("{digits} {prefix}Hz")
 }

@@ -55,8 +55,10 @@ pub struct HbTone {
     pub name: String,
     /// Optional source name filter.
     ///
-    /// When set, this tone only drives independent sources with a matching name.
-    /// When omitted, the tone is broadcast to all AC-capable independent sources.
+    /// When set, this tone only drives the independent source with a matching
+    /// name, which must carry a waveform at the tone's frequency, such as a
+    /// SIN; an `AC` value is the small-signal excitation, not a tone. When
+    /// omitted, the tone is broadcast to every independent source.
     pub source_name: Option<String>,
 }
 
