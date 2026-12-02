@@ -504,7 +504,11 @@ const fn port_net_type(net_type: rspice_veriloga::ast::PortNetType) -> &'static 
             rspice_veriloga::ast::DigitalNetKind::Wreal(resolution).keyword()
         }
         PortNetType::Real => "real",
-        PortNetType::Nettype => rspice_veriloga::ast::DigitalNetKind::Nettype.keyword(),
+        // A port names its nettype by the keyword alone; how that nettype's
+        // nets resolve is the declaration's business, not a port's.
+        PortNetType::Nettype => {
+            rspice_veriloga::ast::DigitalNetKind::Nettype { resolution: None }.keyword()
+        }
     }
 }
 
