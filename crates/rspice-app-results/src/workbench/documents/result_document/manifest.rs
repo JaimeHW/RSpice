@@ -77,6 +77,7 @@ mod tests {
     fn the_periodic_small_signal_family_names_one_quantity_on_both_surfaces() {
         for periodic in [
             AnalysisType::Pac,
+            AnalysisType::Hbac,
             AnalysisType::Pxf,
             AnalysisType::Qpac,
             AnalysisType::Qpxf,

@@ -354,7 +354,7 @@ fn ordinary_noise_enables_noise_but_never_substitutes_for_bode() {
 
 #[test]
 fn periodic_and_stability_responses_enable_bode_but_pstb_modes_do_not() {
-    for analysis_type in [AnalysisType::Pac, AnalysisType::Pxf] {
+    for analysis_type in [AnalysisType::Pac, AnalysisType::Hbac, AnalysisType::Pxf] {
         let state = state_with_analysis(
             AnalysisResult::new(1, analysis_type, analysis_type.short_label()).with_waveforms(
                 vec![

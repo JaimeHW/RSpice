@@ -98,6 +98,8 @@ pub enum CanonicalAnalysisKind {
     PssSpectrum,
     /// One recorded `.FFT` spectrum of a bound transient output.
     Fft,
+    /// Periodic AC on a harmonic-balance steady state.
+    Hbac,
 }
 
 impl CanonicalAnalysisKind {
@@ -106,7 +108,7 @@ impl CanonicalAnalysisKind {
     /// This is what makes the protocol closed without a second literal:
     /// [`Self::from_tag`] searches this array, so a tag is acceptable exactly
     /// when some kind claims it.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 36] = [
         Self::DcOp,
         Self::DcSweep,
         Self::Ac,
@@ -142,6 +144,7 @@ impl CanonicalAnalysisKind {
         Self::DcMismatch,
         Self::PssSpectrum,
         Self::Fft,
+        Self::Hbac,
     ];
 
     /// The numeric tag stamped into prepared snapshots and receipts.
@@ -187,6 +190,7 @@ impl CanonicalAnalysisKind {
             Self::DcMismatch => 34,
             Self::PssSpectrum => 35,
             Self::Fft => 36,
+            Self::Hbac => 37,
         }
     }
 
@@ -290,6 +294,7 @@ impl CanonicalAnalysisKind {
             Self::Qpxf => AnalysisType::Qpxf,
             Self::TransientNoise => AnalysisType::TransientNoise,
             Self::DcMismatch => AnalysisType::DcMismatch,
+            Self::Hbac => AnalysisType::Hbac,
         }
     }
 }
@@ -322,7 +327,7 @@ mod tests {
             assert!(CanonicalAnalysisKind::from_tag(removed).is_none());
         }
         let highest = CanonicalAnalysisKind::ALL[CanonicalAnalysisKind::ALL.len() - 1].tag();
-        assert_eq!(highest, 36);
+        assert_eq!(highest, 37);
         assert!(CanonicalAnalysisKind::from_tag(highest + 1).is_none());
         assert!(CanonicalAnalysisKind::from_tag(u8::MAX).is_none());
     }

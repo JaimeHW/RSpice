@@ -70,6 +70,9 @@ pub enum AnalysisType {
     AcMismatch,
     /// Scattering between the sidebands of a quasi-periodic steady state.
     Qpsp,
+    /// Periodic small-signal AC on a harmonic-balance steady state: PAC's
+    /// sideband responses, kept under their own name.
+    Hbac,
 }
 
 impl AnalysisType {
@@ -90,7 +93,14 @@ impl AnalysisType {
     pub const fn is_bode_response(self) -> bool {
         matches!(
             self,
-            Self::Ac | Self::Pac | Self::Pxf | Self::Stb | Self::Qpac | Self::Qpxf | Self::Tf
+            Self::Ac
+                | Self::Pac
+                | Self::Pxf
+                | Self::Stb
+                | Self::Qpac
+                | Self::Qpxf
+                | Self::Tf
+                | Self::Hbac
         )
     }
 
@@ -171,6 +181,8 @@ impl AnalysisType {
             AnalysisType::DcMismatch => ".dcmatch",
             AnalysisType::AcMismatch => ".acmatch",
             AnalysisType::Qpsp => ".qpsp",
+            // A deck writes hbac as `.PAC FROM=HB`; HSPICE owns `.HBAC`.
+            AnalysisType::Hbac => ".pac",
         }
     }
 
@@ -211,6 +223,7 @@ impl AnalysisType {
             AnalysisType::DcMismatch => "DC Mismatch Contribution",
             AnalysisType::AcMismatch => "AC Mismatch Contribution",
             AnalysisType::Qpsp => "Quasi-Periodic S-Parameters",
+            AnalysisType::Hbac => "HBAC",
         }
     }
 
@@ -251,6 +264,7 @@ impl AnalysisType {
             AnalysisType::DcMismatch => "DM",
             AnalysisType::AcMismatch => "AM",
             AnalysisType::Qpsp => "QPSP",
+            AnalysisType::Hbac => "HBAC",
         }
     }
 
@@ -285,7 +299,7 @@ impl AnalysisType {
             // not: the translated frequency is `offset + n*f0`, one of the
             // other two numbers.
             AnalysisType::Qpxf => ("Output Frequency", "Hz", "Unit transfer", ""),
-            AnalysisType::Pac | AnalysisType::Pxf | AnalysisType::Qpac => {
+            AnalysisType::Pac | AnalysisType::Pxf | AnalysisType::Qpac | AnalysisType::Hbac => {
                 ("Offset Frequency", "Hz", "Magnitude", "V")
             }
             AnalysisType::Qpss | AnalysisType::Hbsp | AnalysisType::Psp => {
@@ -340,7 +354,12 @@ mod axis_tests {
     /// axis once moved that identifier and lost the coordinate's unit.
     #[test]
     fn every_periodic_small_signal_axis_is_named_the_offset_it_holds() {
-        for periodic in [AnalysisType::Pac, AnalysisType::Pxf, AnalysisType::Qpac] {
+        for periodic in [
+            AnalysisType::Pac,
+            AnalysisType::Pxf,
+            AnalysisType::Qpac,
+            AnalysisType::Hbac,
+        ] {
             assert_eq!(
                 periodic.axis_info(),
                 ("Offset Frequency", "Hz", "Magnitude", "V"),

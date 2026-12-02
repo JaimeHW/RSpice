@@ -343,6 +343,7 @@ pub(crate) const fn axis_signal_for_analysis_type(
         // hertz, and a reader that keys on the coordinate needs the same id
         // and the same unit for it.
         | A::Pac
+        | A::Hbac
         | A::Pxf
         | A::Qpac
         | A::Qpxf
@@ -501,6 +502,7 @@ mod tests {
             (AnalysisType::Hbsp, "frequency", SignalType::Frequency),
             (AnalysisType::Psp, "frequency", SignalType::Frequency),
             (AnalysisType::Pac, "frequency", SignalType::Frequency),
+            (AnalysisType::Hbac, "frequency", SignalType::Frequency),
             (AnalysisType::Pxf, "frequency", SignalType::Frequency),
             (AnalysisType::Qpac, "frequency", SignalType::Frequency),
             (AnalysisType::Qpxf, "frequency", SignalType::Frequency),
@@ -541,7 +543,7 @@ mod tests {
         );
         assert_eq!(
             distinct.len(),
-            34,
+            35,
             "AnalysisType has a variant this table does not pin; add its row and this count",
         );
     }

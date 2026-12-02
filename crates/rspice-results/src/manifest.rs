@@ -301,7 +301,7 @@ const fn domain_meta(analysis: AnalysisType) -> DomainMeta {
             axis: "output frequency",
             precision: "complex128",
         },
-        A::Pac | A::Pxf | A::Qpac => DomainMeta {
+        A::Pac | A::Pxf | A::Qpac | A::Hbac => DomainMeta {
             axis: "offset frequency",
             precision: "complex128",
         },
@@ -1072,6 +1072,7 @@ mod tests {
             AnalysisType::DcMismatch,
             AnalysisType::AcMismatch,
             AnalysisType::Qpsp,
+            AnalysisType::Hbac,
         ];
         for kind in kinds {
             let meta = row_for_analysis(AnalysisResult::new(1, kind, "domain", 0.0));

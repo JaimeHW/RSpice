@@ -2303,6 +2303,7 @@ const fn analysis_type_tag(analysis_type: AnalysisType) -> u8 {
         AnalysisType::DcMismatch => 33,
         AnalysisType::AcMismatch => 34,
         AnalysisType::Qpsp => 35,
+        AnalysisType::Hbac => 36,
     }
 }
 

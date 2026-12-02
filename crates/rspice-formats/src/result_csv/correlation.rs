@@ -139,6 +139,7 @@ fn waveform_axis(
         | Kind::Disto
         | Kind::Noise
         | Kind::Pac
+        | Kind::Hbac
         | Kind::Pnoise
         | Kind::Pxf
         | Kind::Pstb

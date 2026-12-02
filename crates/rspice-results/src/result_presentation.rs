@@ -259,7 +259,9 @@ impl ResultViewer {
         match kind {
             A::DcOp => &[V::Op, V::Table],
             A::DcSweep => &[V::DcSweep, V::Table],
-            A::Ac | A::Disto | A::Pac | A::Pxf | A::Qpac | A::Qpxf => &[V::Bode, V::Table],
+            A::Ac | A::Disto | A::Pac | A::Pxf | A::Qpac | A::Qpxf | A::Hbac => {
+                &[V::Bode, V::Table]
+            }
             A::Stb => &[V::Bode, V::Nyquist, V::Table],
             // A periodic stability result is indexed by Floquet mode, not by
             // frequency: its multipliers are drawn on the unit circle.
@@ -831,7 +833,7 @@ mod tests {
         assert!(trace.visible, "a trace written without visibility is shown");
     }
 
-    const EVERY_KIND: [AnalysisType; 32] = [
+    const EVERY_KIND: [AnalysisType; 33] = [
         AnalysisType::DcOp,
         AnalysisType::DcSweep,
         AnalysisType::Ac,
@@ -864,6 +866,7 @@ mod tests {
         AnalysisType::Qpxf,
         AnalysisType::TransientNoise,
         AnalysisType::Qpsp,
+        AnalysisType::Hbac,
     ];
 
     /// Each kind names its sheets once, and the sheet a kind streams into
