@@ -16,15 +16,13 @@ use crate::widgets::tree::{TREE_INDENT, TWIST_ROOM, paint_twist};
 
 use super::geometry::Columns;
 use super::{
-    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, Progress,
-    RowDrag, TABLE_EDGE_INSET, TextRun, Tone, Twist, View, Words, paint_runs, paint_words,
+    Align, CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Ink, Kind, PAINTING_INSET,
+    Progress, RowDrag, TABLE_EDGE_INSET, TextRun, Tone, Twist, View, Words, paint_runs,
+    paint_words,
 };
 
 /// Side of the fold mark in front of a group's label.
 const FOLD_MARK_SIDE: f32 = 12.0;
-/// How far a page's drawing in a cell stands in from the row's top and
-/// bottom edges.
-const PAINTING_INSET: f32 = 4.0;
 /// A meter's thickness, and its gap above the row's bottom edge.
 const METER_H: f32 = 2.0;
 const METER_LIFT: f32 = 4.0;

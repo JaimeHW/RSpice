@@ -97,6 +97,10 @@ pub const TABLE_EDGE_INSET: f32 = crate::panels::PANEL_INSET;
 /// Space between a cell's words and its column's edge on either side, which a
 /// page sizing a column to its words adds to them.
 pub const CELL_PAD: f32 = 8.0;
+/// How far a page's drawing in a painted cell stands in from the row's top
+/// and bottom edges, which a page sizing a picture to its row takes off the
+/// row's height.
+pub const PAINTING_INSET: f32 = 4.0;
 /// The narrowest the reader can drag a column: room for a letter and an
 /// ellipsis between its pads.
 const MIN_COLUMN_W: f32 = 2.0 * CELL_PAD + 16.0;
@@ -323,6 +327,24 @@ pub fn least_width(columns: &[Column]) -> f32 {
         .map(|column| column.width)
         .sum::<f32>()
         .max(NARROW_W + 1.0)
+}
+
+/// The width a table of `columns` whose rows scroll leaves over in `ui`,
+/// past its columns' least widths and the room it keeps clear of its scroll
+/// bar; negative when it does not fit. A page that would rather leave that
+/// width empty than widen a column gives it to an empty column after its
+/// last.
+pub fn spare_width(ui: &Ui, columns: &[Column]) -> f32 {
+    let visible = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+    visible.width() - least_width(columns) - scroll_room(ui)
+}
+
+/// The room a table whose rows scroll keeps its last column's words clear of
+/// the bar that floats over its right edge: the bar at its widest and its
+/// margin.
+fn scroll_room(ui: &Ui) -> f32 {
+    let bar = ui.spacing().scroll;
+    (theme::scroll_thumb_room(ui) + bar.bar_inner_margin - TABLE_EDGE_INSET).max(0.0)
 }
 
 /// The width a column headed `head` takes to show each of `cells` whole, as
@@ -1850,9 +1872,7 @@ impl<'a> DataTable<'a> {
         // pane that scrolls shows every row and its words keep the pane's
         // inset.
         if self.panel != PanelFit::EveryRow && !self.columns.is_empty() {
-            let bar = ui.spacing().scroll;
-            let wanted =
-                (theme::scroll_thumb_room(ui) + bar.bar_inner_margin - TABLE_EDGE_INSET).max(0.0);
+            let wanted = scroll_room(ui);
             let columns = self.columns.to_mut();
             let least = columns.iter().map(|column| column.width).sum::<f32>();
             let fitted = least <= available + 0.5;

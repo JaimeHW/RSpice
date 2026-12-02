@@ -17,9 +17,9 @@ use super::model::{
 };
 use super::spark::bounds_of;
 use super::trials_view::{TrialSheet, trials_csv};
-use super::yield_view::yield_csv;
+use super::yield_view::{columns as yield_columns, yield_csv};
 use super::*;
-use crate::ui::widgets::table::{TextRun, Tone};
+use crate::ui::widgets::table::{TextRun, Tone, least_width};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
 
@@ -1489,4 +1489,30 @@ fn a_fit_slope_is_spelled_per_a_prefixed_unit() {
     );
     assert_eq!(plots::slope_words(2.5e3, "mV", "A"), "2.500 mV/mA");
     assert_eq!(plots::slope_words(0.25, "dB", "dB"), "0.2500 dB/dB");
+}
+
+/// No column of the Yield view grows on a wide page, the Distribution column
+/// among them: the spare width goes to an empty column after the last.
+#[test]
+fn a_wide_page_leaves_its_spare_width_past_the_last_column() {
+    let ctx = context();
+    let columns_at = |width: f32| {
+        let mut input = page_input(Vec::new());
+        input.screen_rect = Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width, 900.0),
+        ));
+        let mut got = None;
+        let _ = page_pass(&ctx, input, |ui| {
+            got = Some(yield_columns(ui, &[], false));
+        });
+        got.expect("one pass")
+    };
+    let (narrow, spare) = columns_at(600.0);
+    assert!(!spare);
+    assert_eq!(narrow.last().map(Column::head), Some("Fails"));
+    let (wide, spare) = columns_at(4000.0);
+    assert!(spare);
+    assert_eq!(wide.last().map(Column::head), Some(""));
+    assert_eq!(least_width(&narrow), least_width(&wide), "no column grew");
 }

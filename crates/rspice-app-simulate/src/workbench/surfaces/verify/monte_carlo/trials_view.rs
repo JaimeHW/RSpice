@@ -86,9 +86,12 @@ fn statistic_cell(
             text if text.is_empty() => Cell::empty().hint(TRACKED_HINT),
             text => Cell::runs(limit_runs(&text)),
         },
-        Statistic::Distribution => {
-            distribution_cell(shown.distribution.as_ref(), (inks, None), shown.trials)
-        }
+        Statistic::Distribution => distribution_cell(
+            shown.distribution.as_ref(),
+            (inks, None),
+            shown.trials,
+            None,
+        ),
         Statistic::Yield => yield_meter(shown.yield_count, gate),
         Statistic::Mean if measured => reading_of(shown.stats.mean, &row.unit),
         Statistic::StdDev if measured => reading_of(shown.stats.std_dev, &row.unit),

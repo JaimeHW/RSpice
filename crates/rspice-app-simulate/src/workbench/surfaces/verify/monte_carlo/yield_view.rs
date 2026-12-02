@@ -6,6 +6,8 @@
 
 use std::sync::Arc;
 
+use egui::{Rect, Vec2, vec2};
+
 use rspice_results::specification::MonteCarloSpecificationGate;
 use rspice_results::verification::{Row, Sheet};
 
@@ -14,13 +16,17 @@ use super::model::{Digest, TrialKey, YieldBand, YieldRow, no_value};
 use super::spark::{Distribution, Inks, bounds_of, distribution, paint_spark};
 use super::*;
 use crate::ui::widgets::Outcome;
-use crate::ui::widgets::table::{Group, TextRun, Tone, fitted_standard_width};
+use crate::ui::widgets::table::{
+    CELL_PAD, Group, PAINTING_INSET, TextRun, Tone, fitted_standard_width, spare_width,
+};
 
 /// The column a limit is entered in.
 pub(in super::super) const LIMIT_COLUMN: usize = 2;
-/// The Distribution column's least width: room for a picture of a
-/// distribution's shape.
-const DISTRIBUTION_LEAST_W: f32 = 140.0;
+/// A row's histogram: the size a 1600-point page gives it among twenty
+/// specifications, kept at every page width and row height.
+const HISTOGRAM_SIZE: Vec2 = vec2(148.0, ROW_LEAST_H - 2.0 * PAINTING_INSET);
+/// The Distribution column: its histogram between the cell's pads.
+const DISTRIBUTION_W: f32 = HISTOGRAM_SIZE.x + 2.0 * CELL_PAD;
 /// The least and greatest height of a row, which carries a small plot: rows
 /// grow toward the greatest while every row fits the page.
 const ROW_LEAST_H: f32 = 32.0;
@@ -39,19 +45,25 @@ pub(in super::super) fn row_distribution(
     distribution(&shown.samples(), &bounds_of(&row.comparison), log)
 }
 
-/// A Distribution cell: the trials drawn small, the chosen trial's value
-/// `mark` ticked on them, the words saying what the picture shows.
+/// A Distribution cell: the trials drawn small, at `size` in the middle of
+/// the cell or across it, the chosen trial's value `mark` ticked on them, the
+/// words saying what the picture shows.
 pub(in super::super) fn distribution_cell(
     model: Option<&Arc<Distribution>>,
     (inks, mark): (Inks, Option<f64>),
     trials: usize,
+    size: Option<Vec2>,
 ) -> Cell {
     let words = format!("Histogram of {trials} trials");
     match model {
         Some(model) => {
             let model = Arc::clone(model);
-            Cell::text(words)
-                .painted(move |painter, room| paint_spark(painter, room, &model, (inks, mark)))
+            Cell::text(words).painted(move |painter, room| {
+                let room = size.map_or(room, |size| {
+                    Rect::from_center_size(room.center(), size.min(room.size()))
+                });
+                paint_spark(painter, room, &model, (inks, mark));
+            })
         }
         None => Cell::empty(),
     }
@@ -198,6 +210,7 @@ fn row_cells(
                 marked_value((sheet, digest), at.row, at.point, marked),
             ),
             shown.trials,
+            Some(HISTOGRAM_SIZE),
         ),
         yield_meter(shown.yield_count, gate),
         interval_cell(shown.yield_count),
@@ -225,8 +238,11 @@ fn flatten(bands: &[YieldBand]) -> (Vec<YieldRow>, Vec<Group>) {
     (rows, groups)
 }
 
-/// The Yield view's columns, each as wide as its widest head or cell.
-fn columns(ui: &Ui, cells: &[Vec<Cell>], unfinished: bool) -> Vec<Column> {
+/// The Yield view's columns, each as wide as its widest head or cell and
+/// the Distribution column as wide as its histograms; width over goes to an
+/// empty column after the last, rather than stretch the histograms or a
+/// column of figures. Says whether that empty column stands.
+pub(super) fn columns(ui: &Ui, cells: &[Vec<Cell>], unfinished: bool) -> (Vec<Column>, bool) {
     let fit = |head: &str, column: usize| {
         fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(column)))
     };
@@ -235,7 +251,7 @@ fn columns(ui: &Ui, cells: &[Vec<Cell>], unfinished: bool) -> Vec<Column> {
         Column::words("Specification", fit("Specification", 1)),
         Column::number("Limit", fit("Limit", 2))
             .tooltip("The plan's limit on this measurement. Click to enter one."),
-        Column::name("Distribution", DISTRIBUTION_LEAST_W).unsortable(),
+        Column::words("Distribution", DISTRIBUTION_W).unsortable(),
         Column::number("Yield", fit("Yield", 4)),
         Column::number("95 % CI", fit("95 % CI", 5))
             .tooltip("The Wilson 95 % confidence interval on the yield."),
@@ -251,7 +267,11 @@ fn columns(ui: &Ui, cells: &[Vec<Cell>], unfinished: bool) -> Vec<Column> {
         ));
     }
     debug_assert_eq!(columns[DISTRIBUTION_COLUMN].head(), "Distribution");
-    columns
+    let spare = spare_width(ui, &columns) > 0.0;
+    if spare {
+        columns.push(Column::name("", 0.0).unsortable());
+    }
+    (columns, spare)
 }
 
 /// How tall a row is: as tall as the page lets every row be, between the
@@ -314,7 +334,7 @@ pub(in super::super) fn yield_view(
             )
         })
         .collect::<Vec<_>>();
-    let columns = columns(ui, &cells, unfinished);
+    let (columns, spare_column) = columns(ui, &cells, unfinished);
     let keys = rows
         .iter()
         .map(|at| RowKey::Number(at.key()))
@@ -368,7 +388,13 @@ pub(in super::super) fn yield_view(
         .row_height(height)
         .revision(model.simulation.verification_revision())
         .editing(editor)
-        .show(ui, |index| cells[index].clone());
+        .show(ui, |index| {
+            let mut row = cells[index].clone();
+            if spare_column {
+                row.push(Cell::empty());
+            }
+            row
+        });
     if response.selection_changed || response.clicked.is_some() {
         asked.chosen = chosen_row(session).map(|index| rows[index]);
     }
