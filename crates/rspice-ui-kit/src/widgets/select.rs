@@ -653,24 +653,49 @@ fn select_with_font(
     theme::paint_focus_ring_outset(ui, &response, rect);
 
     let popup_id = ui.make_persistent_id(("rspice.select", id_salt));
+    // egui keeps one popup open at a time, so a select inside a panel that is
+    // itself one (an anchored panel) keeps whether its list is open itself:
+    // opened through egui's memory, the list would close the panel.
+    let nested = nested_in_popup(ui);
+    let own_open = popup_id.with("open");
+    let mut nested_open =
+        nested && ui.data(|data| data.get_temp::<bool>(own_open).unwrap_or(false));
     if response.clicked() {
-        egui::Popup::toggle_id(ui.ctx(), popup_id);
+        if nested {
+            nested_open = !nested_open;
+        } else {
+            egui::Popup::toggle_id(ui.ctx(), popup_id);
+        }
     }
 
     let mut picked = keyboard_selection(ui, &response, popup_id, selected, options, disabled);
     let mut switched = false;
-    let popup_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let popup_open = if nested {
+        nested_open
+    } else {
+        egui::Popup::is_id_open(ui.ctx(), popup_id)
+    };
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_value(selected);
         node.set_expanded(popup_open);
     });
+    // Escape closes such a list alone, not the panel it opened in.
+    if nested_open
+        && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        nested_open = false;
+    }
     // Spelled out rather than left on `popup_below_widget`, which egui 0.34
     // deprecated: this is that helper's body verbatim -- justified top-down
     // layout, memory-tracked open state, bottom-start alignment, and the
     // trigger's own width -- so the drop-down keeps its exact geometry.
-    egui::Popup::from_response(&response)
-        .id(popup_id)
-        .open_memory(None)
+    let popup = egui::Popup::from_response(&response).id(popup_id);
+    let popup = if nested {
+        popup.open_bool(&mut nested_open)
+    } else {
+        popup.open_memory(None)
+    };
+    popup
         .layout(egui::Layout::top_down_justified(egui::Align::LEFT))
         .align(egui::RectAlign::BOTTOM_START)
         .width(response.rect.width())
@@ -728,9 +753,32 @@ fn select_with_font(
             }
         });
     if picked.is_some() && switch.is_some() {
-        egui::Popup::close_id(ui.ctx(), popup_id);
+        if nested {
+            nested_open = false;
+        } else {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+        }
+    }
+    if nested {
+        ui.data_mut(|data| data.insert_temp(own_open, nested_open));
+        // While the list shows it is the panel's open sub-menu, so a press in
+        // it is not a press outside the panel; the frame a pick closes it
+        // still counts, as the pick is that press.
+        egui::containers::menu::MenuState::from_ui(ui, |state, _| {
+            if popup_open {
+                state.open_item = Some(popup_id);
+            } else if state.open_item == Some(popup_id) {
+                state.open_item = None;
+            }
+        });
     }
     (SelectOutput { picked, response }, switched)
+}
+
+/// Whether `ui` is inside a popup or a menu: a panel egui holds as its one
+/// open popup.
+fn nested_in_popup(ui: &Ui) -> bool {
+    ui.stack().contained_in(egui::UiKind::Popup) || ui.stack().contained_in(egui::UiKind::Menu)
 }
 
 /// The list a select opens: one row per option, the current one in the
