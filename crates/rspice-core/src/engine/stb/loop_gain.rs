@@ -3,6 +3,10 @@
 //! Recover `1-v1` from the opposite voltage-probe terminal and `1-i2` from
 //! the injection node's other KCL terms. Subtracting rounded responses from
 //! unity discards the return difference of a high-gain feedback loop.
+//!
+//! The solved system is named only by its rows: the `.STB` sweep reads them
+//! from its AC matrix, and the periodic loop gain from the sideband-zero rows
+//! of the lifted periodic system, so both read one formula.
 use super::*;
 use rspice_veriloga_runtime::arithmetic::{ArithmeticError, ScaledValue};
 
@@ -60,30 +64,31 @@ fn magnitude(value: WideComplex) -> f64 {
     value[0].binary64().hypot(value[1].binary64())
 }
 
-pub(super) fn extract(
-    matrix: &rspice_matrix::ComplexMatrix,
+/// The loop gain at one probe. `kcl_row` is every `(column, coefficient)`
+/// of the solved system's row at the probe's + terminal, the row the unit
+/// current is injected into.
+pub(in crate::engine) fn extract(
+    kcl_row: impl Iterator<Item = (usize, Complex64)> + Clone,
     voltage_solution: &[Complex64],
     current_solution: &[Complex64],
-    positive: usize,
-    negative: usize,
-    branch: usize,
+    probe: &ProbeRows,
     abort: &dyn AbortSignal,
 ) -> Result<Complex64, SimulationError> {
     let terms = probe_terms(
-        matrix,
+        kcl_row,
         voltage_solution,
         current_solution,
-        positive,
-        negative,
-        branch,
+        probe.positive,
+        probe.negative,
+        probe.branch,
         abort,
     )?;
     return_ratio(terms)
 }
 
-/// One probe of a pair, as the matrix sees it: its + and - terminal rows and
+/// One probe, as the solved system sees it: its + and - terminal rows and
 /// its branch row.
-pub(super) struct ProbeRows {
+pub(in crate::engine) struct ProbeRows {
     pub positive: usize,
     pub negative: usize,
     pub branch: usize,
@@ -96,18 +101,21 @@ pub(super) struct ProbeRows {
 /// common-mode loop). Each of Tian's six quantities is then read as the mode
 /// quantity `(q1 + sign*q2)/2`, which for a symmetric circuit is the half
 /// circuit's own quantity under a unit injection, and the return ratio
-/// follows from those exactly as it does for one probe.
-pub(super) fn extract_pair(
-    matrix: &rspice_matrix::ComplexMatrix,
+/// follows from those exactly as it does for one probe. Each probe comes
+/// with the KCL row at its own + terminal.
+pub(in crate::engine) fn extract_pair<R>(
+    probes: [(R, &ProbeRows); 2],
     voltage_solution: &[Complex64],
     current_solution: &[Complex64],
-    probes: [&ProbeRows; 2],
     sign: f64,
     abort: &dyn AbortSignal,
-) -> Result<Complex64, SimulationError> {
-    let [first, second] = probes.map(|probe| {
+) -> Result<Complex64, SimulationError>
+where
+    R: Iterator<Item = (usize, Complex64)> + Clone,
+{
+    let [first, second] = probes.map(|(kcl_row, probe)| {
         probe_terms(
-            matrix,
+            kcl_row,
             voltage_solution,
             current_solution,
             probe.positive,
@@ -138,7 +146,7 @@ pub(super) fn extract_pair(
 /// subtracting from unity. Under a pair's injection the probe's own unit is
 /// its drive, so `x` and `e` are the drive less the response.
 fn probe_terms(
-    matrix: &rspice_matrix::ComplexMatrix,
+    kcl_row: impl Iterator<Item = (usize, Complex64)> + Clone,
     voltage_solution: &[Complex64],
     current_solution: &[Complex64],
     positive: usize,
@@ -157,20 +165,17 @@ fn probe_terms(
     // Subtract only the probe's unit coefficient: a CCCS may also stamp the
     // same branch column, so excluding the entire column would drop physics.
     let cancelled = std::cell::Cell::new(false);
-    let row = matrix
-        .row_entries(positive)
-        .map_err(SimulationError::Solver)?
-        .take_while(|_| {
-            if cancelled.get() {
-                return false;
-            }
-            if abort.is_aborted() {
-                cancelled.set(true);
-                false
-            } else {
-                true
-            }
-        });
+    let row = kcl_row.take_while(|_| {
+        if cancelled.get() {
+            return false;
+        }
+        if abort.is_aborted() {
+            cancelled.set(true);
+            false
+        } else {
+            true
+        }
+    });
     let e = [
         sum(row.clone().flat_map(|(column, coefficient)| {
             let v = wide(current_solution[column]);

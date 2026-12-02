@@ -363,21 +363,20 @@ impl Engine {
                 .map_err(SimulationError::Solver)?;
             let sol_v = &batched_solution[..size];
             let sol_i = &batched_solution[size..];
+            let kcl_row = |rows: &loop_gain::ProbeRows| {
+                ac_matrix
+                    .row_entries(rows.positive)
+                    .map_err(SimulationError::Solver)
+            };
             match &pair_rows {
-                None => loop_gain::extract(
-                    &ac_matrix,
-                    sol_v,
-                    sol_i,
-                    first_rows.positive,
-                    first_rows.negative,
-                    first_rows.branch,
-                    abort,
-                ),
+                None => loop_gain::extract(kcl_row(&first_rows)?, sol_v, sol_i, &first_rows, abort),
                 Some((second_rows, sign)) => loop_gain::extract_pair(
-                    &ac_matrix,
+                    [
+                        (kcl_row(&first_rows)?, &first_rows),
+                        (kcl_row(second_rows)?, second_rows),
+                    ],
                     sol_v,
                     sol_i,
-                    [&first_rows, second_rows],
                     *sign,
                     abort,
                 ),
