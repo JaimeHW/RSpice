@@ -146,6 +146,7 @@ fn family(kind: AnalysisResultKind) -> Rule {
                     )),
                 ),
                 ("conversionMatrix", Object(0, &[("entries", Items(2))])),
+                ("relativeSweep", VALUES),
             ],
         ),
         AnalysisResultKind::Pxf => Object(0, &[("groupDelay", Items(2))]),

@@ -2856,6 +2856,10 @@ pub struct PacPayload {
     /// Output conversion matrix. `None` for a PAC run with no output node,
     /// which deliberately retains node spectra only.
     pub conversion_matrix: Option<PacConversionMatrixDocument>,
+    /// What a relative sweep counted from, and its swept values. Absent for
+    /// an absolute sweep, whose swept values are the axis itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_sweep: Option<PacRelativeSweepDocument>,
 }
 
 impl PacPayload {
@@ -2874,8 +2878,25 @@ impl PacPayload {
             .conversion_matrix
             .as_ref()
             .map_or(0, |matrix| matrix.entries.len().saturating_mul(2));
-        sidebands.saturating_add(conversion)
+        let relative = self
+            .relative_sweep
+            .as_ref()
+            .map_or(0, |sweep| sweep.values.len());
+        sidebands
+            .saturating_add(conversion)
+            .saturating_add(relative)
     }
+}
+
+/// A PAC sweep counted from a harmonic of the carrier: each input frequency
+/// on the axis is the swept value plus `harmonic` fundamentals.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PacRelativeSweepDocument {
+    /// The harmonic the sweep counted from.
+    pub harmonic: u32,
+    /// The swept values, one per axis point, in hertz.
+    pub values: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

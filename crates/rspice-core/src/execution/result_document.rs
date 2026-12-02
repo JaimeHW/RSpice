@@ -144,7 +144,8 @@
 //! pac         fundamentalFrequency, sidebandMinimum,
 //!             sidebandMaximum, inputSource|null,
 //!             outputNode|null, iterations, residual,
-//!             sidebands[], conversionMatrix|null
+//!             sidebands[], conversionMatrix|null,
+//!             relativeSweep (relative sweeps only)
 //! pnoise      outputNode, jitterBandwidth|null,
 //!             contributors[]                      each keeps its own offset grid
 //! pstb        probeInstance, probeStateIndex|null,
@@ -220,12 +221,12 @@ pub use payload::{
     NoisePayload, NoiseSourceIdentityDocument, NyquistSample, OperatingPointPayload,
     OscillatorPhaseNoiseDocument, PNoiseBandwidth, PNoiseContribution, PNoiseContributor,
     PNoisePayload, PacConversionEntry, PacConversionMatrixDocument, PacPayload,
-    PacSidebandDescriptor, PoleZeroPayload, PortDocument, PortNoiseCovarianceNormalization,
-    PortNoisePayload, PssPayload, PstbModeDocument, PstbPayload, PstbStabilityTag,
-    PxfGroupDelaySample, PxfPayload, RealEventPoint, RealEventTrace, ResultPayload,
-    RootSetEvidenceDocument, SParameterPayload, SensitivityElementTag, SensitivityEntry,
-    SensitivityPayload, SpectrumCertificateDocument, StabilityPayload, TransferFunctionPayload,
-    TransientPayload, TwoPortNoiseEntry,
+    PacRelativeSweepDocument, PacSidebandDescriptor, PoleZeroPayload, PortDocument,
+    PortNoiseCovarianceNormalization, PortNoisePayload, PssPayload, PstbModeDocument, PstbPayload,
+    PstbStabilityTag, PxfGroupDelaySample, PxfPayload, RealEventPoint, RealEventTrace,
+    ResultPayload, RootSetEvidenceDocument, SParameterPayload, SensitivityElementTag,
+    SensitivityEntry, SensitivityPayload, SpectrumCertificateDocument, StabilityPayload,
+    TransferFunctionPayload, TransientPayload, TwoPortNoiseEntry,
 };
 
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -250,9 +251,9 @@ pub const ANALYSIS_RESULT_DOCUMENT_SCHEMA: &str = "rspice-analysis-result";
 /// *family* costs no version, since a reader refuses the unknown `resultKind`
 /// tag outright.
 ///
-/// Version 24 added each device parameter's `availability`: a parameter the
-/// run computed but did not keep is listed with no values.
-pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 24;
+/// Version 25 added a PAC document's `relativeSweep`: the harmonic a relative
+/// sweep counted from and the values it swept.
+pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 25;
 
 /// How often long validation and serialization loops poll the abort source.
 const ABORT_POLL_STRIDE: usize = 256;

@@ -648,6 +648,7 @@ fn document(family: usize, shape: &Shape) -> AnalysisResultDocument {
                         .collect(),
                 }],
                 conversion_matrix: None,
+                relative_sweep: None,
             }),
         ),
         17 => (

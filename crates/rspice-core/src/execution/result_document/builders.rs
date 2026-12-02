@@ -31,11 +31,12 @@ use super::payload::{
     NoisePayload, NoiseSourceIdentityDocument, NyquistSample, OperatingPointPayload,
     OscillatorPhaseNoiseDocument, PNoiseBandwidth, PNoiseContribution, PNoiseContributor,
     PNoisePayload, PacConversionEntry, PacConversionMatrixDocument, PacPayload,
-    PacSidebandDescriptor, PoleZeroPayload, PortDocument, PortNoiseCovarianceNormalization,
-    PortNoisePayload, PstbModeDocument, PstbPayload, PstbStabilityTag, PxfGroupDelaySample,
-    PxfPayload, RealEventPoint, RealEventTrace, ResultPayload, RootSetEvidenceDocument,
-    SParameterPayload, SensitivityElementTag, SensitivityEntry, SensitivityPayload,
-    StabilityPayload, TransferFunctionPayload, TransientPayload, TwoPortNoiseEntry,
+    PacRelativeSweepDocument, PacSidebandDescriptor, PoleZeroPayload, PortDocument,
+    PortNoiseCovarianceNormalization, PortNoisePayload, PstbModeDocument, PstbPayload,
+    PstbStabilityTag, PxfGroupDelaySample, PxfPayload, RealEventPoint, RealEventTrace,
+    ResultPayload, RootSetEvidenceDocument, SParameterPayload, SensitivityElementTag,
+    SensitivityEntry, SensitivityPayload, StabilityPayload, TransferFunctionPayload,
+    TransientPayload, TwoPortNoiseEntry,
 };
 use super::{
     AnalysisResultDocument, AnalysisResultDocumentBuilder, AxisValues, ComplexSample,
@@ -3182,6 +3183,13 @@ impl AnalysisResultDocument {
             residual: result.residual,
             sidebands,
             conversion_matrix,
+            relative_sweep: match result.relative_harmonic {
+                Some(harmonic) => Some(PacRelativeSweepDocument {
+                    harmonic,
+                    values: finite_axis(LOCATION, "relative sweep", result.sweep_values())?,
+                }),
+                None => None,
+            },
         };
 
         Ok(
