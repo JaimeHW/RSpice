@@ -178,6 +178,11 @@ pub enum WorkbenchIcon {
     /// read as a cycle at a row's icon size, where [`Self::Refresh`]'s flat
     /// tails read as a minus.
     AnalysisPeriodic,
+    /// Monte Carlo: a bell curve over its baseline, the spread the trials
+    /// draw.
+    Distribution,
+    /// An optimization: a valley with its lowest point marked.
+    Optimum,
 }
 
 /// The kit's status marks, under the name every workbench surface already
@@ -835,6 +840,32 @@ impl WorkbenchIcon {
                 line(&[(8.0, 4.0), (8.0, 8.0)]);
                 line(&[(16.0, 4.0), (16.0, 8.0)]);
                 painter.circle_filled(p(9.0, 15.0), 1.4 * scale, color);
+            }
+            Self::Distribution => {
+                line(&[(3.0, 20.0), (21.0, 20.0)]);
+                painter.add(Shape::line(
+                    (0..=24)
+                        .map(|step| {
+                            let x = 3.0 + 18.0 * step as f32 / 24.0;
+                            let spread = (x - 12.0) / 3.6;
+                            p(x, 19.0 - 14.0 * (-spread * spread).exp())
+                        })
+                        .collect(),
+                    stroke,
+                ));
+            }
+            Self::Optimum => {
+                painter.add(Shape::line(
+                    (0..=24)
+                        .map(|step| {
+                            let x = 3.0 + 18.0 * step as f32 / 24.0;
+                            let from = (x - 14.0) / 11.0;
+                            p(x, 17.0 - 13.0 * from * from)
+                        })
+                        .collect(),
+                    stroke,
+                ));
+                painter.circle_filled(p(14.0, 17.0), 2.2 * scale, color);
             }
             Self::Star | Self::StarFilled => {
                 let points = STAR_POINTS.map(|(x, y)| p(x, y)).to_vec();
