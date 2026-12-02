@@ -7537,6 +7537,12 @@ impl Engine {
         // and the bracket is halved instead of landing again.
         const VERILOGA_ROOT_STAGNATION_FRACTION: Value = 1.0e-3;
         const VERILOGA_ROOT_STAGNATION_LANDINGS: usize = 4;
+        // A chase that has cut this many candidates from one accepted point to
+        // a model's root asks, with its next, whether the crossing is that
+        // point's own. A chord across a smooth crossing puts its root within
+        // the crossing's curvature of it, so the candidate cut there holds the
+        // root at its end, or the one after does.
+        const VERILOGA_ROOT_CHORD_CUTS: usize = 4;
         const LINEARIZED_STARTUP_RECOVERY_POINTS: usize = 96;
         // Keep cancellation responsiveness tight for large transient decks where a
         // single accepted step can still be expensive.
@@ -9355,6 +9361,7 @@ impl Engine {
                         // past, or a change of conduction, is landed on as a
                         // mixed module's A/D crossing is, whichever comes
                         // first.
+                        let model_root = model_candidate.refinement_time;
                         for event in [code_model_event, conduction_change].into_iter().flatten() {
                             if model_candidate.refinement_time.is_none_or(|root| event < root) {
                                 model_candidate.refinement_time = Some(event);
@@ -9447,6 +9454,40 @@ impl Engine {
                                 total_middle_nanos += $phase_start.elapsed().as_nanos();
                                 continue;
                             }
+                            // A model's root that every shorter candidate from
+                            // one accepted point still finds inside itself, at
+                            // much the same share of its length, is not one the
+                            // chords converge on: the solution steps at the
+                            // accepted point by more than a chord resolves, as a
+                            // comparator settling onto its converter's threshold
+                            // does by a few hundred nanovolts, and the chase
+                            // cut ever shorter candidates until its refinements
+                            // ran out. After `VERILOGA_ROOT_CHORD_CUTS` cuts the
+                            // next candidate ends one solver floor past the
+                            // accepted point, the question a drive's step there
+                            // is asked (`first_landing_after`): a crossing the
+                            // solution stepped through at the accepted point is
+                            // that candidate's own and is accepted there, and a
+                            // later root is chased on from it.
+                            let (target, refinement_dt) = if model_root == Some(target)
+                                && veriloga_event_refinement_count >= VERILOGA_ROOT_CHORD_CUTS
+                                && refinement_dt > timestep.hard_min_dt()
+                            {
+                                let landed = landed_veriloga_event_time(
+                                    &mut veriloga_floor_grid,
+                                    accepted_time,
+                                    accepted_time,
+                                    timestep.hard_min_dt(),
+                                    tstop,
+                                )?;
+                                if landed < target {
+                                    (landed, landed - accepted_time)
+                                } else {
+                                    (target, refinement_dt)
+                                }
+                            } else {
+                                (target, refinement_dt)
+                            };
                             veriloga_event_refinement_count =
                                 veriloga_event_refinement_count.saturating_add(1);
                             if veriloga_event_refinement_count > MAX_VERILOGA_EVENT_REFINEMENTS {
