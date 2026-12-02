@@ -314,15 +314,17 @@ impl Engine {
         let active_mismatch = mismatch_sigmas
             .iter()
             .filter(|sigma| sigma.standard_deviation != 0.0)
-            .count();
-        let instances = if active_mismatch == 0 {
-            Vec::new()
+            .map(|sigma| sigma.parameter.clone())
+            .collect::<Vec<_>>();
+        let reads = if active_mismatch.is_empty() {
+            BTreeMap::new()
         } else {
-            self.mismatch_instances(&base, card, abort)?
+            self.mismatch_reads(&base, card, &active_mismatch, abort)?
         };
         // A process variable is displaced once for the whole design; a
-        // mismatch variable once per scope that draws it. A zero spread
-        // displaces nothing and is not a contributor.
+        // mismatch variable once per scope that reads it. A zero spread
+        // displaces nothing and is not a contributor, and neither is a
+        // variable displaced in a scope that never reads it.
         let mut variables = Vec::new();
         for sigma in process_sigmas
             .iter()
@@ -336,10 +338,10 @@ impl Engine {
                 sigma: sigma.standard_deviation,
             });
         }
-        for instance in instances {
+        for (instance, read) in reads {
             for sigma in mismatch_sigmas
                 .iter()
-                .filter(|sigma| sigma.standard_deviation != 0.0)
+                .filter(|sigma| sigma.standard_deviation != 0.0 && read.contains(&sigma.parameter))
             {
                 variables.push(StudyVariable {
                     scope: DcMatchScope::Mismatch,
@@ -375,18 +377,23 @@ impl Engine {
         })
     }
 
-    /// Every distinct mismatch scope the elaborated design contains.
+    /// Every mismatch scope the elaborated design contains, with the mismatch
+    /// variables among `variables` it reads.
     ///
-    /// The rule is the elaborator's own: all primitives inside one concrete
+    /// The scopes are the elaborator's own: all primitives inside one concrete
     /// subcircuit instance share a draw, and a top-level primitive is its own
-    /// scope. Enumerated in canonical order so a report does not depend on
-    /// element order.
-    fn mismatch_instances(
+    /// scope. A scope pairs only with a variable one of its elements reads,
+    /// directly or through its model, a parameter or a function: displacing a
+    /// variable in a scope that has no path to it moves nothing, and listing
+    /// the pair would report a contributor that cannot contribute. Keyed in
+    /// canonical order, so a report does not depend on element order.
+    fn mismatch_reads(
         &self,
         netlist: &Netlist,
         card: &'static str,
+        variables: &[String],
         abort: &dyn AbortSignal,
-    ) -> Result<Vec<String>, SimulationError> {
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, SimulationError> {
         let (flattened, _) = flatten_netlist_with_parameter_direction(
             netlist,
             FlattenerConfig {
@@ -405,15 +412,17 @@ impl Engine {
                 "{card} could not elaborate the design to enumerate its mismatch scopes: {error}"
             )),
         })?;
-        Ok(flattened
-            .elements
-            .iter()
-            .map(|element| {
-                super::builder::spectre_mismatch_identity(&element.name).to_ascii_uppercase()
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect())
+        // The models the elements name, as the builder resolves them: the
+        // design's own and the ones the flattener scoped to a subcircuit.
+        let mut models = netlist.clone();
+        models.models.extend(flattened.scoped_models);
+        super::builder::spectre_mismatch_reads(
+            &models,
+            &flattened.elements,
+            variables,
+            self.config.temperature,
+            abort,
+        )
     }
 
     /// One displaced operating point, warm started from the nominal solution.

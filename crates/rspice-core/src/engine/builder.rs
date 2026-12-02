@@ -1258,6 +1258,51 @@ fn element_reads_variable(
         .any(reads)
 }
 
+/// The mismatch variables each mismatch scope of a flattened design reads.
+///
+/// A scope reads a variable when one of its elements does, by
+/// [`element_reads_variable`]'s rule: through its own expressions, its model
+/// card, a function they call, or a design parameter that captures the
+/// variable. That is the rule the draw recorder applies, and it inspects every
+/// expression the materializer resolves, so a scope missing from a variable's
+/// readers is one the variable has no path to. `netlist` carries the models
+/// the elements name, the flattener's scoped models among them. Scopes are
+/// keyed by their canonical (upper-case) name; one that reads nothing is
+/// absent.
+pub(crate) fn spectre_mismatch_reads(
+    netlist: &Netlist,
+    elements: &[Element],
+    variables: &[String],
+    temperature_kelvin: Value,
+    abort: &dyn AbortSignal,
+) -> Result<BTreeMap<String, BTreeSet<String>>, SimulationError> {
+    let context = statistical_expression_context(netlist, &BTreeMap::new(), temperature_kelvin)?;
+    let mut reads = BTreeMap::<String, BTreeSet<String>>::new();
+    for element in elements {
+        check_build_abort(abort)?;
+        let scope = spectre_mismatch_identity(&element.name).to_ascii_uppercase();
+        let model = element_model_name(&element.kind).and_then(|name| {
+            netlist
+                .models
+                .iter()
+                .rev()
+                .find(|model| model.name.eq_ignore_ascii_case(name))
+        });
+        for variable in variables {
+            let known = reads
+                .get(&scope)
+                .is_some_and(|read| read.contains(variable));
+            if !known && element_reads_variable(element, model, variable, &context) {
+                reads
+                    .entry(scope.clone())
+                    .or_default()
+                    .insert(variable.clone());
+            }
+        }
+    }
+    Ok(reads)
+}
+
 /// The model card an element names, as the deck names it.
 pub(super) fn element_model_name(kind: &ElementKind) -> Option<&str> {
     match kind {

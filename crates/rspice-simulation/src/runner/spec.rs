@@ -2484,11 +2484,11 @@ R2 out 0 {r2v}\n";
         assert_eq!(evidence.applied_correlations_mismatch, 0);
         assert_eq!(evidence.applied_correlations_process, 0);
 
-        // Every (instance, variable) pair is evaluated; two of them carry the
-        // variance, and a limit of zero keeps the rest rather than hiding
-        // that the analysis looked at them.
-        assert_eq!(evidence.evaluated_contributors, 6);
-        assert_eq!(evidence.retained_contributors(), 6);
+        // Each resistance reads its own variable and the source reads none,
+        // so the two pairs that carry the variance are all that is evaluated,
+        // and a limit of zero keeps both.
+        assert_eq!(evidence.evaluated_contributors, 2);
+        assert_eq!(evidence.retained_contributors(), 2);
         let owners: Vec<(&str, &str, f64)> = evidence
             .contributors
             .iter()
@@ -2514,15 +2514,15 @@ R2 out 0 {r2v}\n";
     #[test]
     fn a_dc_mismatch_run_executes_the_card_the_studio_wrote_not_another_card_in_the_deck() {
         let deck = statistical_divider(".DCMATCH OUT=V(out) SIGMA=6\n");
-        let result = run_dc_mismatch(&deck, dc_mismatch_spec(3.0, 2))
+        let result = run_dc_mismatch(&deck, dc_mismatch_spec(3.0, 1))
             .expect("the deck's own card does not stop the task's card running");
         let SimulationResult::DcMismatch { evidence } = result else {
             panic!("DC mismatch must retain its own evidence family");
         };
         assert_eq!(evidence.sigma_multiplier, 3.0, "the spec's multiplier ran");
         // And the spec's limit trimmed the list, not the deck's default.
-        assert_eq!(evidence.contributor_limit, 2);
-        assert_eq!(evidence.retained_contributors(), 2);
+        assert_eq!(evidence.contributor_limit, 1);
+        assert_eq!(evidence.retained_contributors(), 1);
         assert!(evidence.is_trimmed());
     }
 
@@ -2658,7 +2658,8 @@ R2 out 0 {r2v}\n";
                 "{frequency} Hz: {sigma} against {expected}"
             );
         }
-        assert_eq!(evidence.evaluated_contributors, 6);
+        // The two resistances, each paired with the variable it reads.
+        assert_eq!(evidence.evaluated_contributors, 2);
         let owners: Vec<(&str, &str, f64)> = evidence
             .contributors
             .iter()
@@ -2677,15 +2678,15 @@ R2 out 0 {r2v}\n";
     #[test]
     fn an_ac_mismatch_run_executes_the_card_the_studio_wrote_not_another_card_in_the_deck() {
         let deck = ac_statistical_divider(".ACMATCH DEC 1 1 10 OUT=V(out) SIGMA=6\n");
-        let result = run_dc_mismatch(&deck, ac_mismatch_spec(3.0, 2))
+        let result = run_dc_mismatch(&deck, ac_mismatch_spec(3.0, 1))
             .expect("the deck's own card does not stop the task's card running");
         let SimulationResult::AcMismatch { evidence } = result else {
             panic!("AC mismatch must retain its own evidence family");
         };
         assert_eq!(evidence.frequencies.len(), 13, "the spec's band ran");
         assert_eq!(evidence.sigma_multiplier, 3.0, "the spec's multiplier ran");
-        assert_eq!(evidence.contributor_limit, 2);
-        assert_eq!(evidence.retained_contributors(), 2);
+        assert_eq!(evidence.contributor_limit, 1);
+        assert_eq!(evidence.retained_contributors(), 1);
         assert!(evidence.is_trimmed());
     }
 

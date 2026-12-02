@@ -164,8 +164,9 @@ fn a_dcmatch_sigma_matches_the_analytic_resistor_divider() {
         "an empty scope must report +0.0"
     );
 
-    // Each resistance is varied only by its own parameter, so the two
-    // cross terms are identically zero rather than small.
+    // Each resistance reads only its own parameter and the source reads
+    // neither, so the two resistances are the only contributors: a scope is
+    // never paired with a variable it has no path to.
     let effective = |instance: &str, parameter: &str| {
         result
             .contributors
@@ -174,8 +175,12 @@ fn a_dcmatch_sigma_matches_the_analytic_resistor_divider() {
             .unwrap_or_else(|| panic!("{instance}/{parameter} is a contributor"))
             .clone()
     };
-    assert_eq!(effective("R1", "R2V").sensitivity, 0.0);
-    assert_eq!(effective("R2", "R1V").sensitivity, 0.0);
+    let pairs = result
+        .contributors
+        .iter()
+        .map(|entry| (entry.instance.as_str(), entry.parameter.as_str()))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(pairs, BTreeSet::from([("R1", "R1V"), ("R2", "R2V")]));
     assert!(
         (effective("R1", "R1V").contribution.abs() - from_r1).abs() / from_r1 < 1.0e-3,
         "R1 contribution {}",
@@ -373,9 +378,9 @@ fn a_correlation_inside_one_instance_does_not_couple_two_instances() {
     assert_eq!(result.applied_correlations_mismatch, 1);
     assert_eq!(result.applied_correlations_process, 0);
 
-    // Three instances times two declared variables, and the correlation left
-    // the instance count alone.
-    assert_eq!(result.evaluated_contributors, 6);
+    // Two resistances, each reading both declared variables; the current
+    // source reads neither. The correlation left the count alone.
+    assert_eq!(result.evaluated_contributors, 4);
 }
 
 #[test]
@@ -631,12 +636,12 @@ fn contributors_sum_to_the_total_variance() {
     let complete = engine()
         .run_dc_match_with_abort(&netlist, &all_contributors(&probe), &NoAbort)
         .expect("mismatch variance solves");
-    // Every (instance, variable) pair is evaluated: three instances
-    // (`V1`, `R1`, `R2`) times two declared mismatch variables. A pair the
-    // instance cannot read is reported with a measured zero rather than
-    // guessed at from the instance's expressions.
-    assert_eq!(complete.evaluated_contributors, 6);
-    assert_eq!(complete.contributors.len(), 6);
+    // Every pair of a scope and a variable it reads is evaluated: `R1` reads
+    // `r1v` and `R2` reads `r2v`, and `V1` reads neither. Which variables a
+    // scope reads is the elaborator's own rule, the one that decides where a
+    // Monte Carlo trial applies its draws.
+    assert_eq!(complete.evaluated_contributors, 2);
+    assert_eq!(complete.contributors.len(), 2);
     let sum: Value = complete.contributors.iter().map(|entry| entry.share).sum();
     assert!((sum - 1.0).abs() < 1.0e-9, "shares sum to {sum}");
     // Ranked, so the first entry is the largest share.
@@ -653,7 +658,7 @@ fn contributors_sum_to_the_total_variance() {
         )
         .expect("mismatch variance solves");
     assert_eq!(largest.contributors.len(), 1);
-    assert_eq!(largest.evaluated_contributors, 6);
+    assert_eq!(largest.evaluated_contributors, 2);
     assert_eq!(largest.contributors[0], complete.contributors[0]);
     assert_eq!(largest.sigma_total, complete.sigma_total);
 
@@ -943,10 +948,10 @@ fn hundred_cell_array() -> Netlist {
 }
 
 /// The cost model, pinned by the count rather than by a wall clock: two
-/// warm operating points for every `(instance, variable)` pair, over
-/// every mismatch scope the design has. A hundred device cells plus the
-/// two top-level sources is 102 scopes; three variables each is 306
-/// pairs, so 612 displaced solves.
+/// warm operating points for every pair of a mismatch scope and a variable
+/// it reads. Each of the hundred device cells reads all three variables,
+/// the threshold and gain through its model card; the two top-level
+/// sources read none. That is 300 pairs, so 600 displaced solves.
 #[test]
 fn a_hundred_cell_array_evaluates_one_pair_per_scope_and_variable() {
     let result = engine()
@@ -956,7 +961,7 @@ fn a_hundred_cell_array_evaluates_one_pair_per_scope_and_variable() {
             &NoAbort,
         )
         .expect("the array's mismatch variance solves");
-    assert_eq!(result.evaluated_contributors, 306);
+    assert_eq!(result.evaluated_contributors, 300);
     assert!(result.sigma_total > 0.0, "the array has a spread");
     let shares: Value = result.contributors.iter().map(|entry| entry.share).sum();
     assert!((shares - 1.0).abs() < 1.0e-9, "shares sum to {shares}");
@@ -967,6 +972,49 @@ fn a_hundred_cell_array_evaluates_one_pair_per_scope_and_variable() {
         .filter(|entry| entry.share > 0.0)
         .count();
     assert_eq!(owning, 300);
+}
+
+/// A variable reaches a scope through a subcircuit's parameter, or through a
+/// design parameter that captures it, and the scope is paired with it; a
+/// scope with no path to a variable never is.
+#[test]
+fn a_scope_is_paired_with_every_variable_that_reaches_it_and_no_other() {
+    let netlist = deck(
+        &plan(vec![
+            variation(2, SpectreVariationScope::Mismatch, "r1v", "10"),
+            variation(2, SpectreVariationScope::Mismatch, "r2v", "10"),
+        ]),
+        ".param r1v=1k r2v=2k twice={2*r2v}
+         .subckt unit a b r=1
+         RU a b {r}
+         .ends
+         V1 in 0 1
+         X1 in out unit r={r1v}
+         R2 out 0 {twice}",
+    );
+    let result = engine()
+        .run_dc_match_with_abort(
+            &netlist,
+            &all_contributors(&DcMatchCard::voltage_probe("OUT")),
+            &NoAbort,
+        )
+        .expect("the mismatch variance solves");
+    let pairs = result
+        .contributors
+        .iter()
+        .map(|entry| (entry.instance.as_str(), entry.parameter.as_str()))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(pairs, BTreeSet::from([("R2", "R2V"), ("X1", "R1V")]));
+    assert_eq!(result.evaluated_contributors, 2);
+    // Both paths are real: each displacement moves the output.
+    assert!(
+        result
+            .contributors
+            .iter()
+            .all(|entry| entry.contribution != 0.0),
+        "{:?}",
+        result.contributors
+    );
 }
 
 #[test]

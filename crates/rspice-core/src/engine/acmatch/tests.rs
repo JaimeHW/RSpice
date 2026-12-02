@@ -541,10 +541,10 @@ fn contributions_sum_in_quadrature_and_rank_as_the_closed_form_says() {
     let result = engine()
         .run_ac_match_with_abort(&netlist, &card, &NoAbort)
         .expect("AC mismatch solves");
-    // Four instances each read three parameters, so twelve variables are
-    // evaluated, and only the three that are read move the response.
-    assert_eq!(result.evaluated_contributors, 12);
-    assert_eq!(result.contributors.len(), 12);
+    // Each part reads its own parameter and the source reads none, so the
+    // three pairs that can move the response are the only ones evaluated.
+    assert_eq!(result.evaluated_contributors, 3);
+    assert_eq!(result.contributors.len(), 3);
 
     let owners = [("R1", "R1V"), ("R2", "R2V"), ("C1", "CV")];
     let mut peaks = [0.0_f64; 3];
@@ -636,7 +636,7 @@ fn contributions_sum_in_quadrature_and_rank_as_the_closed_form_says() {
         )
         .unwrap();
     assert_eq!(trimmed.contributors, result.contributors[..2]);
-    assert_eq!(trimmed.evaluated_contributors, 12);
+    assert_eq!(trimmed.evaluated_contributors, 3);
     let above_half = engine()
         .run_ac_match_with_abort(
             &netlist,
