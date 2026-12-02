@@ -279,9 +279,8 @@ impl NameList {
                     return;
                 }
                 let height = (shown.len() as f32 * row_h).min(room);
-                let mut area = egui::ScrollArea::vertical()
+                let mut area = crate::ui::widgets::menu_scroll_area(height, height)
                     .id_salt(id.with("rows"))
-                    .max_height(height)
                     .auto_shrink([false, true]);
                 if let Some(row) = self.scroll_to.take() {
                     // Keep the lit row in view, moving the list as little as

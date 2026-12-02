@@ -311,10 +311,11 @@ pub(crate) fn abscissa_choices(
         },
     };
     let row_height = ui.spacing().interact_size.y;
-    egui::ScrollArea::vertical().max_height(240.0).show_rows(
+    let listed = signals + menu.expressions.len();
+    rspice_ui_kit::widgets::menu_scroll_area(listed as f32 * row_height, 240.0).show_rows(
         ui,
         row_height,
-        signals + menu.expressions.len(),
+        listed,
         |ui, rows| {
             for row in rows {
                 let option = option(row);

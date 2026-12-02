@@ -837,9 +837,10 @@ fn taken_from_signal_rows(
         None => {
             rspice_ui_kit::widgets::menu_button(ui, "Plot against", |ui| {
                 let t = crate::ui::tokens::Tokens::get(ui.ctx());
-                egui::ScrollArea::vertical()
-                    .max_height(t.metrics.row_h * 16.0)
-                    .show(ui, |ui| {
+                let listed = others.len() as f32 * ui.spacing().interact_size.y;
+                rspice_ui_kit::widgets::menu_scroll_area(listed, t.metrics.row_h * 16.0).show(
+                    ui,
+                    |ui| {
                         for name in &others {
                             if ui.button(name).clicked() {
                                 if let Err(error) = plot_against(state, key, name) {
@@ -848,7 +849,8 @@ fn taken_from_signal_rows(
                                 ui.close();
                             }
                         }
-                    });
+                    },
+                );
             });
         }
     }

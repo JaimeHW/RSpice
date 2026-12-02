@@ -8,8 +8,8 @@
 //! row the caller paints at [`crate::tokens::Metrics::menu_row_height`].
 
 use egui::{
-    Align, Context, Id, LayerId, Layout, Popup, PopupAnchor, PopupKind, Pos2, Response, Sense,
-    Stroke, Style, Ui, WidgetInfo, WidgetType, vec2,
+    Align, Context, Id, LayerId, Layout, Popup, PopupAnchor, PopupKind, Pos2, Response, ScrollArea,
+    Sense, Stroke, Style, Ui, WidgetInfo, WidgetType, vec2,
 };
 
 use crate::tokens::{MENU_ROW_HEIGHT, MENU_SEPARATOR_HEIGHT, TOUCH_TARGET, Tokens};
@@ -76,6 +76,23 @@ pub fn context_menu_popup<'a>(response: &Response) -> Popup<'a> {
     }
 }
 
+/// The scroll area a menu's rows stand in: as tall as the rows,
+/// `rows_height`, and scrolling only when they are taller than
+/// `max_height`, the room the window leaves the menu.
+///
+/// egui lays a popup out in a 400 pt area the first time it opens and keeps
+/// the height it took from one frame, and one opening, to the next. A scroll
+/// area that only caps its height therefore stays at 400 pt, or at the
+/// height of a shorter menu shown in the same place before, and scrolls rows
+/// there is room for; the floor here gives it its rows' height every frame.
+/// Shorter rows than `rows_height` shrink it to theirs.
+pub fn menu_scroll_area(rows_height: f32, max_height: f32) -> ScrollArea {
+    let max_height = max_height.max(1.0);
+    ScrollArea::vertical()
+        .max_height(max_height)
+        .min_scrolled_height(rows_height.clamp(1.0, max_height))
+}
+
 /// A separator between the rows of a menu whose rows the caller paints: a
 /// rule across the row, inset from its ends, centred in
 /// [`MENU_SEPARATOR_HEIGHT`].
@@ -92,3 +109,6 @@ pub fn menu_separator(ui: &mut Ui) {
         Stroke::new(1.0, t.color.border),
     );
 }
+
+#[cfg(test)]
+mod tests;

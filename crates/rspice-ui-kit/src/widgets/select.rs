@@ -756,10 +756,11 @@ fn option_list(
     let mut picked = None;
     // A long list scrolls inside the drop-down rather than running
     // the drop-down off the screen; a short one is laid out as is.
-    let option_rows = t.metrics.menu_row_height() * SELECT_VISIBLE_OPTIONS as f32;
-    let listbox = egui::ScrollArea::vertical()
+    let option_row = t.metrics.menu_row_height();
+    let listed = options.len() as f32 * option_row;
+    let room = option_row * SELECT_VISIBLE_OPTIONS as f32;
+    let listbox = super::menu_scroll_area(listed, room)
         .id_salt(("rspice.select.options", id_salt))
-        .max_height(option_rows)
         .show(ui, |ui| {
             ui.scope(|ui| {
                 for (index, option) in options.iter().enumerate() {

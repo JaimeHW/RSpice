@@ -136,9 +136,22 @@ pub fn searchable_select(
                 picked = first_match;
             }
             ui.add_space(4.0);
-            egui::ScrollArea::vertical()
+            // A heading over each group that matches, and its matches; one
+            // row saying nothing matches when none does.
+            let listed = groups
+                .iter()
+                .map(|group| {
+                    let matched = group
+                        .options
+                        .iter()
+                        .filter(|(label, detail)| matches(query, group.heading, label, detail))
+                        .count();
+                    if matched == 0 { 0 } else { matched + 1 }
+                })
+                .sum::<usize>()
+                .max(1);
+            super::menu_scroll_area(listed as f32 * row_height, row_height * VISIBLE_ROWS as f32)
                 .id_salt(("rspice.searchable_select.options", id_salt))
-                .max_height(row_height * VISIBLE_ROWS as f32)
                 .show(ui, |ui| {
                     let mut any = false;
                     for (g, group) in groups.iter().enumerate() {

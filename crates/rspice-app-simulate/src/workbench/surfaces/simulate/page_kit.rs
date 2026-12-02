@@ -678,9 +678,10 @@ pub(super) fn command_popup(
             }
             // Long menus scroll within the host viewport.
             let height = t.metrics.menu_row_height();
-            egui::ScrollArea::vertical()
+            let listed = choices.len() as f32 * height;
+            let room = (ui.ctx().content_rect().height() - 24.0).max(height);
+            crate::ui::widgets::menu_scroll_area(listed, room)
                 .id_salt(("command-options", id_salt))
-                .max_height((ui.ctx().content_rect().height() - 24.0).max(height))
                 .show(ui, |ui| {
                     for (index, choice) in choices.iter().enumerate() {
                         let (row, row_response) = ui.allocate_exact_size(

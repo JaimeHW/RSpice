@@ -7,8 +7,7 @@ use super::selection_drag::target_is_selected;
 use crate::{requests::EditorRequestSource, session::tool::Tool};
 use egui::{
     Align2, Color32, Context, CornerRadius, Frame, Key, Modifiers, Popup, Rect, RectAlign,
-    Response, ScrollArea, Sense, Shadow, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2,
-    vec2,
+    Response, Sense, Shadow, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
 use rspice_design::schematic::selection::Selection;
 use rspice_design_model::Point;
@@ -19,14 +18,8 @@ use rspice_ui_kit::{
 };
 
 const DESKTOP_WIDTH: f32 = 286.0;
-/// Tall enough for the tallest menu there is without a scroller: a placed
-/// source's, at twenty rows and five separators under the header, inside the
-/// border, with a point to spare. An instance's or a wire's menu is one
-/// separator shorter, and the empty canvas's one row shorter again: its one
-/// verb stands in the slot an instance's three master rows take, and it adds
-/// the zoom box.
-const DESKTOP_MAX_HEIGHT: f32 =
-    HEADER_HEIGHT + 20.0 * DESKTOP_ROW_HEIGHT + 5.0 * SEPARATOR_HEIGHT + SURFACE_BORDER_WIDTH + 1.0;
+/// From the window's edges to a menu's, which is as tall as its rows up to
+/// the window's height less these.
 const DESKTOP_VIEWPORT_INSET: f32 = 6.0;
 /// Every menu's row under a fine pointer.
 const DESKTOP_ROW_HEIGHT: f32 = tokens::MENU_ROW_HEIGHT;
@@ -481,18 +474,20 @@ pub fn show<B: MenuBinding, A: MenuAction>(
         ui.set_max_width(content_width);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-        // Each page scrolls on its own, so a turned page opens at its top.
-        ScrollArea::vertical()
-            .id_salt(popup_id.with(("scroll", page)))
-            // CSS max-height includes the one-pixel border on both sides;
-            // egui's Frame adds those outside its content UI.
-            .max_height((geometry.max_height - SURFACE_BORDER_WIDTH).max(1.0))
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.set_min_width(content_width);
-                ui.set_max_width(content_width);
-                request = render_context_contents(ui, view, geometry.row_height, opened_this_frame);
-            });
+        // As tall as the page's rows, scrolling only where the window is
+        // shorter. Each page scrolls on its own, so a turned page opens at
+        // its top. The frame draws its border outside the rows.
+        rspice_ui_kit::widgets::menu_scroll_area(
+            geometry.outer_height() - SURFACE_BORDER_WIDTH,
+            geometry.max_height - SURFACE_BORDER_WIDTH,
+        )
+        .id_salt(popup_id.with(("scroll", page)))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.set_min_width(content_width);
+            ui.set_max_width(content_width);
+            request = render_context_contents(ui, view, geometry.row_height, opened_this_frame);
+        });
     });
     if let Some(popup_response) = &popup_response {
         ctx.accesskit_node_builder(popup_response.response.id, |node| {
@@ -1093,7 +1088,7 @@ impl SurfaceGeometry {
         } else {
             Self {
                 width: DESKTOP_WIDTH,
-                max_height: DESKTOP_MAX_HEIGHT.min((viewport.y - 12.0).max(1.0)),
+                max_height: (viewport.y - 2.0 * DESKTOP_VIEWPORT_INSET).max(1.0),
                 row_height: DESKTOP_ROW_HEIGHT,
                 radius: DESKTOP_RADIUS,
                 header: HEADER_HEIGHT,
