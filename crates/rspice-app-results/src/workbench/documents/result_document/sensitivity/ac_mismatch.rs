@@ -211,11 +211,13 @@ mod tests {
         assert_eq!(first.display.index(), 0);
         assert!((first.display.cumulative()[0] - 0.64).abs() < 1.0e-12);
 
-        // The bar's picker, or a click on the plot, moves the read point.
+        // The bar's picker, or a click on the plot, moves the read point,
+        // and R2, which leads there, heads the list.
         state.results.results.session.study.frequency_index = 1;
         let second = ac_mismatch_plan(&mut state.results_parts()).expect("and reads again");
         assert_eq!(second.display.index(), 1);
-        assert!((second.display.cumulative()[0] - 0.36).abs() < 1.0e-12);
+        assert_eq!(second.display.listed(), [1, 0]);
+        assert!((second.display.cumulative()[1] - 0.64).abs() < 1.0e-12);
     }
 
     #[test]

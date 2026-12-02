@@ -2209,17 +2209,19 @@ fn an_ac_mismatch_result_exports_every_contributor_at_every_frequency() {
     let number = |row: &csv::StringRecord, name| row[field(name)].parse::<f64>().unwrap();
     assert_eq!(rows.len(), 3 * 2, "a row per contributor per frequency");
 
-    // The second frequency, R2's row: its displacement is complex, and the
-    // running share reaches the whole there.
-    let row = &rows[3];
+    // R1 leads at the first frequency and R2 at the second, where R2's
+    // displacement is complex: each frequency is ranked by its own shares.
+    assert_eq!(&rows[0][field("instance")], "R1");
+    let row = &rows[2];
     assert_eq!(number(row, "frequency_hz"), 1.0e4);
-    assert_eq!(&row[field("rank")], "2");
+    assert_eq!(&row[field("rank")], "1");
     assert_eq!(&row[field("instance")], "R2");
     assert_eq!(number(row, "contribution_real"), 4.0e-3);
     assert_eq!(number(row, "contribution_imaginary"), -3.0e-3);
     assert!((number(row, "contribution_magnitude") - 5.0e-3).abs() < 1.0e-18);
     assert_eq!(number(row, "share"), 0.64);
-    assert!((number(row, "cumulative_share") - 1.0).abs() < 1.0e-12);
+    assert!((number(row, "cumulative_share") - 0.64).abs() < 1.0e-12);
+    assert!((number(&rows[3], "cumulative_share") - 1.0).abs() < 1.0e-12);
     assert_eq!(number(row, "sigma_deviation"), 5.0e-3);
     assert!((number(row, "quoted_sigma") - 15.0e-3).abs() < 1.0e-15);
 

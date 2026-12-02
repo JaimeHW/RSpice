@@ -3,8 +3,11 @@
 //!
 //! A share read without the spread it divides says nothing, so each row
 //! carries both; the contributions keep their real and imaginary parts, the
-//! shares their signs, and every number is exact. A frequency of a study that
-//! kept no contributor still has its row, with the contributor fields empty.
+//! shares their signs, and every number is exact. At each frequency the
+//! contributors are ranked as the Results sheet ranks them there, largest
+//! share first with a tie in the engine's order, and the running share follows
+//! that rank. A frequency of a study that kept no contributor still has its
+//! row, with the contributor fields empty.
 use super::{EncodedTypedCsv, TypedCsvSummary, csv_text};
 use rspice_results::ac_mismatch::AcMismatchEvidence;
 
@@ -42,8 +45,10 @@ pub(super) fn prepare(evidence: &AcMismatchEvidence) -> EncodedTypedCsv {
             contents.push_str(&format!("{},,,,,,,,,,,{facts}\n", exact(*frequency)));
             continue;
         }
+        let mut order: Vec<_> = evidence.contributors.iter().collect();
+        order.sort_by(|a, b| b.shares[point].abs().total_cmp(&a.shares[point].abs()));
         let mut running = 0.0;
-        for (rank, row) in evidence.contributors.iter().enumerate() {
+        for (rank, row) in order.into_iter().enumerate() {
             let real = row.contribution_real[point];
             let imaginary = row.contribution_imaginary[point];
             let share = row.shares[point];

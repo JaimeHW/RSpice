@@ -53,36 +53,52 @@ pub enum ActiveAcMismatch<'a> {
 pub struct AcMismatchPlan {
     /// The frequency the table is read at, by its place in the sweep.
     index: usize,
-    /// The contributors the filter keeps, in the engine's order, which is
-    /// their rank over the band.
+    /// The contributors the filter keeps, by their place in the engine's
+    /// list, in their order at the read frequency.
     listed: Vec<usize>,
+    /// Each contributor's rank at the read frequency, by its place in the
+    /// engine's list.
+    rank: Vec<usize>,
     keys: Vec<RowKey>,
     revision: u64,
-    /// Running signed sum of the shares at the read frequency, in the
-    /// engine's order, over the whole list.
+    /// Running signed sum of the shares at the read frequency, in rank order
+    /// over the whole list, by each contributor's place in the engine's list.
     cumulative: Vec<f64>,
 }
 
 impl AcMismatchPlan {
     /// The study read at point `index`, the contributors `filter` keeps by
-    /// instance or parameter listed. The running share is the whole list's,
-    /// so it does not move as the reader narrows the list.
+    /// instance or parameter listed.
+    ///
+    /// The list is ranked as the DC mismatch table ranks it, largest share
+    /// first, but by the shares at this frequency: the engine keeps the
+    /// contributors with the largest share anywhere in the band, and which of
+    /// them leads changes along it. A tie keeps the engine's order. The
+    /// running share is the whole list's, so it does not move as the reader
+    /// narrows the list.
     pub fn new(evidence: &AcMismatchEvidence, index: usize, filter: &str) -> Self {
         let index = index.min(evidence.frequencies.len().saturating_sub(1));
-        let cumulative = evidence
-            .contributors
-            .iter()
-            .scan(0.0, |running, row| {
-                *running += share_at(row, index);
-                Some(*running)
+        let rows = &evidence.contributors;
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        order.sort_by(|a, b| {
+            share_at(&rows[*b], index)
+                .abs()
+                .total_cmp(&share_at(&rows[*a], index).abs())
+        });
+        let mut rank = vec![0; rows.len()];
+        let mut cumulative = vec![0.0; rows.len()];
+        let mut running = 0.0;
+        for (place, contributor) in order.iter().enumerate() {
+            rank[*contributor] = place;
+            running += share_at(&rows[*contributor], index);
+            cumulative[*contributor] = running;
+        }
+        let listed: Vec<usize> = order
+            .into_iter()
+            .filter(|contributor| {
+                let row = &rows[*contributor];
+                kept_by_filter(filter, &[&row.instance, &row.parameter])
             })
-            .collect();
-        let listed: Vec<usize> = evidence
-            .contributors
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| kept_by_filter(filter, &[&row.instance, &row.parameter]))
-            .map(|(rank, _)| rank)
             .collect();
         let keys: Vec<RowKey> = listed
             .iter()
@@ -105,6 +121,7 @@ impl AcMismatchPlan {
         Self {
             index,
             listed,
+            rank,
             keys,
             revision,
             cumulative,
@@ -116,12 +133,14 @@ impl AcMismatchPlan {
         self.index
     }
 
-    /// The listed contributors' ranks.
+    /// The listed contributors, by their place in the engine's list, in
+    /// their order at the read frequency.
     pub fn listed(&self) -> &[usize] {
         &self.listed
     }
 
-    /// The running share at the read frequency, by rank.
+    /// The running share at the read frequency, by each contributor's place
+    /// in the engine's list.
     pub fn cumulative(&self) -> &[f64] {
         &self.cumulative
     }
@@ -375,11 +394,16 @@ fn contributor_table(ui: &mut Ui, view: AcMismatchView<'_>, plan: &AcMismatchPla
     let rows: Vec<Vec<Cell>> = plan
         .listed
         .iter()
-        .map(|rank| {
-            let row = &evidence.contributors[*rank];
+        .map(|contributor| {
+            let row = &evidence.contributors[*contributor];
+            let rank = plan.rank.get(*contributor).copied().unwrap_or_default();
             let magnitude = magnitude_at(row, index);
             let share = share_at(row, index);
-            let running = plan.cumulative.get(*rank).copied().unwrap_or_default();
+            let running = plan
+                .cumulative
+                .get(*contributor)
+                .copied()
+                .unwrap_or_default();
             let figure = super::unitless(share * 100.0, digits);
             let mut share_cell = Cell::progress(
                 format!("{figure} %"),
@@ -392,7 +416,7 @@ fn contributor_table(ui: &mut Ui, view: AcMismatchView<'_>, plan: &AcMismatchPla
                     share_cell.hint("Reduces the variance through its declared correlation");
             }
             vec![
-                Cell::number((rank + 1).to_string()).sort_by(SortKey::Number(*rank as f64)),
+                Cell::number((rank + 1).to_string()).sort_by(SortKey::Number(rank as f64)),
                 Cell::text(&row.instance),
                 Cell::text(&row.parameter),
                 Cell::text(row.scope.tag()),
@@ -601,10 +625,14 @@ mod tests {
         assert_eq!(evidence.validate(), Ok(()));
         let first = AcMismatchPlan::new(&evidence, 0, "");
         let second = AcMismatchPlan::new(&evidence, 1, "");
+        // R1 leads at the first frequency and R2 at the second, so the
+        // second reads R2 first and runs its share from R2's.
         assert_eq!(first.listed(), [0, 1]);
         assert!((first.cumulative()[0] - 0.64).abs() < 1.0e-12);
-        assert!((second.cumulative()[0] - 0.36).abs() < 1.0e-12);
-        assert!((second.cumulative()[1] - 1.0).abs() < 1.0e-12);
+        assert_eq!(second.listed(), [1, 0]);
+        assert_eq!(second.rank, [1, 0]);
+        assert!((second.cumulative()[1] - 0.64).abs() < 1.0e-12);
+        assert!((second.cumulative()[0] - 1.0).abs() < 1.0e-12);
         assert_ne!(first.revision, second.revision);
         assert!((magnitude_at(&evidence.contributors[1], 1) - 4.0e-3).abs() < 1.0e-18);
     }
