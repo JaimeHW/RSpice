@@ -72,6 +72,12 @@ pub struct StbConfig {
     /// The second probe of a differential loop probe, and which loop the
     /// pair measures. `None` is the one probe at `probe_node`.
     pub probe_pair: Option<(String, crate::netlist::StbLoopMode)>,
+
+    /// The steady state the card measures around. A harmonic-balance one is
+    /// run by `Engine::run_stb_from_hb_with_abort` with that steady state in
+    /// hand; the operating-point route refuses it rather than measure at the
+    /// operating point a card that asked for the periodic loop.
+    pub carrier: crate::netlist::StbCarrier,
 }
 
 /// Sweep type for STB analysis
@@ -146,6 +152,7 @@ impl TryFrom<&crate::netlist::AnalysisCommand> for StbConfig {
             probe,
             compute_nyquist,
             pair,
+            carrier,
         } = card
         else {
             return Err(StbConfigError::NotAnStbCard);
@@ -162,6 +169,7 @@ impl TryFrom<&crate::netlist::AnalysisCommand> for StbConfig {
         if let Some(pair) = pair {
             config = config.with_probe_pair(&pair.second, pair.mode);
         }
+        config.carrier = *carrier;
         config.validate()?;
         Ok(config)
     }
@@ -177,6 +185,7 @@ impl Default for StbConfig {
             probe_node: None,
             compute_nyquist: true,
             probe_pair: None,
+            carrier: crate::netlist::StbCarrier::OperatingPoint,
         }
     }
 }

@@ -258,7 +258,7 @@ pub static ANALYSIS_KEYWORDS: &[AnalysisKeyword] = &[
     card(
         AnalysisHead::Stb,
         &[".stb"],
-        "dec|oct|lin <points> <fstart> <fstop> probe=<source> [nyquist=yes|no]",
+        "dec|oct|lin <points> <fstart> <fstop> probe=<source> [nyquist=yes|no] [from=hb]",
         "Loop stability.",
     ),
     card(
@@ -753,6 +753,22 @@ impl ParsedAnalysisCard {
                         "{command} DATA= and LIST solve one table row per point and take no \
                          ACTIMES= or CHECKPOINT="
                     ),
+                });
+            }
+            if state.is_some()
+                && matches!(
+                    analysis,
+                    Some(AnalysisCommand::Stb {
+                        carrier: crate::netlist::StbCarrier::HarmonicBalance,
+                        ..
+                    })
+                )
+            {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: ".STB FROM=HB measures loop gain around the harmonic-balance \
+                              steady state and takes no ACTIMES= or CHECKPOINT="
+                        .to_owned(),
                 });
             }
             state.map(|state| (line_num, state))

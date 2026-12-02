@@ -791,6 +791,18 @@ impl DeckPlan {
                                            monodromy matrix",
                             })?,
                         ),
+                        // A loop gain around a periodic steady state names the
+                        // `.HB` that solves it; at the operating point a
+                        // `.STB` depends on nothing authored.
+                        AnalysisCommand::Stb {
+                            carrier: crate::netlist::StbCarrier::HarmonicBalance,
+                            ..
+                        } => AnalysisRequest::new(kind).with_upstream(last_hb.ok_or(
+                            DeckPlanError::MissingUpstreamAnalysis {
+                                card: ".STB FROM=HB",
+                                required: "a preceding .HB",
+                            },
+                        )?),
                         AnalysisCommand::Envelope(_) => AnalysisRequest::new(kind).with_upstream(
                             last_hb.ok_or(DeckPlanError::MissingUpstreamAnalysis {
                                 card: ".ENVELOPE",

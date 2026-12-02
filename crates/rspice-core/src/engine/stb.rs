@@ -158,6 +158,13 @@ impl Engine {
         config: StbConfig,
         abort: &dyn AbortSignal,
     ) -> Result<StbAnalysisResult, SimulationError> {
+        if config.carrier == crate::netlist::StbCarrier::HarmonicBalance {
+            return Err(SimulationError::Circuit(
+                ".STB FROM=HB measures loop gain around the steady state of the .HB before \
+                 it, which this route does not solve; run the card in a deck that has that .HB"
+                    .to_string(),
+            ));
+        }
         let progress = StudyProgress::new(abort)?;
         let setup = progress.stage(0.0, 0.15);
         let abort: &dyn AbortSignal = &setup;

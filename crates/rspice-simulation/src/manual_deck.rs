@@ -1309,7 +1309,16 @@ pub(crate) fn command_to_queue_item(
             probe,
             compute_nyquist,
             pair,
+            carrier,
         } => {
+            // The queue's specification names no carrier, so a loop measured
+            // around a `.HB` steady state would run as an operating-point one.
+            if *carrier == rspice_core::netlist::StbCarrier::HarmonicBalance {
+                return Err(format!(
+                    "{} FROM=HB has no manual-deck queue route in this build",
+                    command_name(command)
+                ));
+            }
             let probe_pair =
                 pair.as_ref()
                     .map(|pair| rspice_simulation_contract::stb_draft::StbProbePair {

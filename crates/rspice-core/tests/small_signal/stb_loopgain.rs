@@ -269,6 +269,7 @@ c1 ctrl 0 159.154943091895n
         probe,
         compute_nyquist,
         pair: None,
+        carrier: rspice_core::netlist::StbCarrier::OperatingPoint,
     } = card
     else {
         unreachable!("the card was selected by its variant");

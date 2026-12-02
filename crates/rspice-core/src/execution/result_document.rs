@@ -710,6 +710,12 @@ impl AnalysisResultDocument {
             AnalysisResultKind::Pac | AnalysisResultKind::Pxf | AnalysisResultKind::PNoise => {
                 Some((false, &[AnalysisKind::Pss, AnalysisKind::HarmonicBalance]))
             }
+            // A loop gain is measured at the operating point, around a
+            // transient state (`ACTIMES=`), or around the harmonic-balance
+            // steady state `FROM=HB` names, which is then its parent.
+            AnalysisResultKind::Stability => {
+                Some((false, &[AnalysisKind::Tran, AnalysisKind::HarmonicBalance]))
+            }
             // Only a shooting `.PSS` retains a monodromy matrix, so a stability
             // spectrum can name no other parent.
             AnalysisResultKind::Pstb => Some((false, &[AnalysisKind::Pss])),
@@ -727,7 +733,6 @@ impl AnalysisResultDocument {
             | AnalysisResultKind::PortNoise
             | AnalysisResultKind::Distortion
             | AnalysisResultKind::TransferFunction
-            | AnalysisResultKind::Stability
             | AnalysisResultKind::Sensitivity
             | AnalysisResultKind::PoleZero => Some((false, &[AnalysisKind::Tran])),
             _ => None,

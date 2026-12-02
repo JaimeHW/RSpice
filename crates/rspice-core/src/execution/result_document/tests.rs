@@ -3297,6 +3297,36 @@ fn a_pac_result_accepts_either_periodic_large_signal_parent() {
     }
 }
 
+/// A loop gain measured around a harmonic-balance steady state names that
+/// steady state and reads back as it was written; shooting is no parent of
+/// a loop gain, since no card measures one around it.
+#[test]
+fn a_loop_gain_names_its_harmonic_balance_steady_state_and_no_shooting_one() {
+    let document =
+        AnalysisResultDocument::from_stability(instance(AnalysisKind::Stb), &stability_result())
+            .expect("projection succeeds")
+            .parent_analysis(instance(AnalysisKind::HarmonicBalance))
+            .build()
+            .expect("a harmonic-balance steady state is a loop gain's parent");
+    assert_eq!(
+        document.parent_analysis(),
+        Some(instance(AnalysisKind::HarmonicBalance))
+    );
+    let json = document.to_json().expect("the document encodes");
+    assert_eq!(AnalysisResultDocument::from_json(&json).unwrap(), document);
+
+    let error =
+        AnalysisResultDocument::from_stability(instance(AnalysisKind::Stb), &stability_result())
+            .expect("projection succeeds")
+            .parent_analysis(instance(AnalysisKind::Pss))
+            .build()
+            .expect_err("no card measures a loop gain around shooting");
+    assert!(
+        matches!(error, ResultDocumentError::WrongParentAnalysis { .. }),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_pac_result_still_refuses_a_transient_parent() {
     let error = AnalysisResultDocument::from_pac(instance(AnalysisKind::Pac), &pac_result())
