@@ -161,30 +161,11 @@ fn grouped(count: u64) -> String {
     text
 }
 
-/// `bytes` as a reader sizes a disk: `0.6 GB`, `40 MB`, `10 GB`.
+/// `bytes` as a reader sizes a disk: `0.6 GB`, `40 MB`, `10 GB`, as every
+/// word said of a run's drive sizes it.
 #[must_use]
 pub fn size_text(bytes: u64) -> String {
-    const MIB: f64 = 1024.0 * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let trimmed = |text: String| {
-        if text.contains('.') {
-            text.trim_end_matches('0').trim_end_matches('.').to_owned()
-        } else {
-            text
-        }
-    };
-    let gb = bytes as f64 / GIB;
-    if gb >= 10.0 {
-        format!("{gb:.0} GB")
-    } else if gb >= 0.1 {
-        format!("{} GB", trimmed(format!("{gb:.1}")))
-    } else if gb >= 0.01 {
-        format!("{} GB", trimmed(format!("{gb:.2}")))
-    } else if bytes as f64 >= MIB {
-        format!("{:.0} MB", bytes as f64 / MIB)
-    } else {
-        format!("{} kB", (bytes as f64 / 1024.0).ceil())
-    }
+    rspice_simulation::execution::run_disk::size_words(bytes)
 }
 
 /// Text laid out in `font`, to measure and paint.
@@ -236,7 +217,7 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
     } else {
         c.warn
     };
-    let sentence = match estimate {
+    let (sentence, sentence_end) = match estimate {
         Some(estimate) => {
             let signals = grouped(estimate.signals);
             let size = size_text(estimate.bytes);
@@ -251,18 +232,21 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
                 (size.as_str(), strong_font(), figure),
                 (".", body_font(), c.text_dim),
             ];
-            paint_runs(ui, rect.left() + LABEL_X, y, &words);
-            format!("Each run keeps about {signals} signals, {qualifier}{size}.")
+            let end = paint_runs(ui, rect.left() + LABEL_X, y, &words);
+            (
+                format!("Each run keeps about {signals} signals, {qualifier}{size}."),
+                end,
+            )
         }
         None => {
             let words = "A run's size is known once the test and its design resolve.";
-            paint_runs(
+            let end = paint_runs(
                 ui,
                 rect.left() + LABEL_X,
                 y,
                 &[(words, body_font(), c.text_faint)],
             );
-            words.to_owned()
+            (words.to_owned(), end)
         }
     };
     // The meter and what it measures against, right-aligned: the cap, or
@@ -298,12 +282,16 @@ fn size_strip(ui: &mut Ui, estimate: Option<&SaveEstimate>, room: &Room) {
         let limit_left = rect.right() - LABEL_X - laid.size().x;
         ui.painter()
             .galley(pos2(limit_left, y - laid.size().y * 0.5), laid, c.text_dim);
-        let meter = Rect::from_center_size(
-            pos2(limit_left - tokens::SP_5 - METER_WIDTH * 0.5, y),
-            vec2(METER_WIDTH, 4.0),
-        );
-        ui.painter().rect_filled(meter, 2.0, c.bg_inset);
-        if let Some(estimate) = estimate {
+        // The meter takes what the sentence leaves of its width, down to
+        // half of it; a strip with less room draws the words alone.
+        let meter_right = limit_left - tokens::SP_5;
+        let meter_left = (meter_right - METER_WIDTH).max(sentence_end + tokens::SP_5);
+        let meter = Rect::from_min_max(pos2(meter_left, y - 2.0), pos2(meter_right, y + 2.0));
+        let fits = meter.width() >= METER_WIDTH * 0.5;
+        if fits {
+            ui.painter().rect_filled(meter, 2.0, c.bg_inset);
+        }
+        if let Some(estimate) = estimate.filter(|_| fits) {
             let share = (estimate.bytes as f64 / (*against).max(1) as f64).clamp(0.0, 1.0) as f32;
             let filled = Rect::from_min_size(
                 meter.min,

@@ -14,7 +14,6 @@ pub use rspice_results_store::{DiskGuard, FreeSpace};
 /// command line's, and Preferences' until a person changes it.
 pub const DEFAULT_RESERVE_BYTES: u64 =
     rspice_simulation_contract::output_policy::RunRetention::DEFAULT_RESERVE_BYTES;
-use rspice_simulation_contract::run_set::format_bytes;
 
 /// The drive a run's results go to, and what it has free.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -161,10 +160,10 @@ impl DiskWarning {
     pub fn numbers(&self) -> String {
         format!(
             "This run may write up to {}, and {} has {} free above its {} reserve.",
-            format_bytes(self.bytes),
+            size_words(self.bytes),
             self.drive,
-            format_bytes(self.free_bytes.saturating_sub(self.reserve_bytes)),
-            format_bytes(self.reserve_bytes)
+            size_words(self.free_bytes.saturating_sub(self.reserve_bytes)),
+            size_words(self.reserve_bytes)
         )
     }
 
@@ -182,8 +181,8 @@ impl DiskWarning {
     pub fn status(&self) -> String {
         format!(
             "Writes up to {} \u{b7} {} free on {}",
-            format_bytes(self.bytes),
-            format_bytes(self.free_bytes.saturating_sub(self.reserve_bytes)),
+            size_words(self.bytes),
+            size_words(self.free_bytes.saturating_sub(self.reserve_bytes)),
             self.drive
         )
     }
@@ -206,8 +205,8 @@ impl DiskPause {
         format!(
             "Paused: {} has {} free, and runs pause at {}. Free some space, then resume.",
             self.drive,
-            format_bytes(self.free_bytes),
-            format_bytes(self.reserve_bytes)
+            size_words(self.free_bytes),
+            size_words(self.reserve_bytes)
         )
     }
 
@@ -216,7 +215,7 @@ impl DiskPause {
     pub fn status(&self) -> String {
         format!(
             "Paused \u{b7} {} free on {}",
-            format_bytes(self.free_bytes),
+            size_words(self.free_bytes),
             self.drive
         )
     }
@@ -228,9 +227,36 @@ impl DiskPause {
             "Paused: {} has {} free, and runs pause at {}. Free some space and the run resumes; \
              Ctrl+C stops it.",
             self.drive,
-            format_bytes(self.free_bytes),
-            format_bytes(self.reserve_bytes)
+            size_words(self.free_bytes),
+            size_words(self.reserve_bytes)
         )
+    }
+}
+
+/// `bytes` as a reader sizes a disk: "0.6 GB", "40 MB", "412 GB". The Save
+/// panel's meter and every word said of a run's drive use it, so they agree.
+#[must_use]
+pub fn size_words(bytes: u64) -> String {
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    let trimmed = |text: String| {
+        if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        } else {
+            text
+        }
+    };
+    let gb = bytes as f64 / GIB;
+    if gb >= 10.0 {
+        format!("{gb:.0} GB")
+    } else if gb >= 0.1 {
+        format!("{} GB", trimmed(format!("{gb:.1}")))
+    } else if gb >= 0.01 {
+        format!("{} GB", trimmed(format!("{gb:.2}")))
+    } else if bytes as f64 >= MIB {
+        format!("{:.0} MB", bytes as f64 / MIB)
+    } else {
+        format!("{} kB", (bytes as f64 / 1024.0).ceil())
     }
 }
 
@@ -240,7 +266,7 @@ impl DiskPause {
 pub fn resumed_message(drive: &str, reserve_bytes: u64) -> String {
     format!(
         "Resumed: {drive} has room above its {} reserve again.",
-        format_bytes(reserve_bytes)
+        size_words(reserve_bytes)
     )
 }
 
@@ -275,6 +301,21 @@ mod tests {
             None,
             "no drive, no warning"
         );
+    }
+
+    #[test]
+    fn a_pause_says_its_sizes_as_the_save_panel_does() {
+        let pause = DiskPause {
+            drive: "C:".to_owned(),
+            free_bytes: 19 * GIB / 10,
+            reserve_bytes: 2 * GIB,
+        };
+        assert_eq!(
+            pause.message(),
+            "Paused: C: has 1.9 GB free, and runs pause at 2 GB. Free some space, then resume."
+        );
+        assert_eq!(size_words(412 * GIB), "412 GB");
+        assert_eq!(size_words(7 << 20), "7 MB");
     }
 
     #[test]
