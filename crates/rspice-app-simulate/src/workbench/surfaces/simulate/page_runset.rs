@@ -43,6 +43,7 @@ mod tests;
 
 pub(super) use bar::{BarPresses, bar, hold_presses, mode_note};
 pub use bar::{mode_page, page_mode};
+pub(crate) use optimization::not_ready as optimization_not_ready;
 
 /// What the page keeps between frames. Runtime-only: a half-typed cell, a
 /// filter or a menu is never plan data.
@@ -115,7 +116,7 @@ pub fn set_run_mode(cx: &mut Cx<'_, SimulateFeature>, mode: RunMode) {
 
 /// The run set as Corners & sweeps draws it: its axes and corners as a sweep
 /// would run them, whichever mode Run uses.
-fn swept(state: &RunSetState) -> std::borrow::Cow<'_, RunSetState> {
+pub(crate) fn swept(state: &RunSetState) -> std::borrow::Cow<'_, RunSetState> {
     if state.mode == RunMode::SweepsAndCorners {
         std::borrow::Cow::Borrowed(state)
     } else {

@@ -976,6 +976,30 @@ fn own_value(shared: &DesignVariable, value: String) -> Result<DesignVariable, S
     )
 }
 
+/// Why Run will not optimize the active test, in a few words, where that is
+/// known before a run is prepared: a tunable variable without its Min and
+/// Max, no goal, or no tunable variable, asked in the order the run asks.
+/// Nothing where the test is ready, or none is open.
+pub(crate) fn not_ready(model: &Model) -> Option<String> {
+    let plan = page_variables::plan_id(model)?;
+    let tunable: Vec<_> = page_variables::listed_variables(model, plan)
+        .into_iter()
+        .filter(|variable| variable.tunable)
+        .collect();
+    if let Some(variable) = tunable
+        .iter()
+        .find(|variable| variable.allowed_range.is_none())
+    {
+        return Some(format!("{} has no Min and Max", variable.name));
+    }
+    if model.sim_setup.run_set.optimization.goals.is_empty() {
+        return Some("No goals set".to_owned());
+    }
+    tunable
+        .is_empty()
+        .then(|| "No tunable variables".to_owned())
+}
+
 /// Whether the last optimization of the active test has best values to use.
 pub(super) fn has_best_values(model: &Model) -> bool {
     page_variables::plan_id(model).is_some_and(|plan| !Best::of(model, plan).variables.is_empty())

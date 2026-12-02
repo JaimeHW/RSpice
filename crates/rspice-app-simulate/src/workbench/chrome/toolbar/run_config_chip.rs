@@ -6,8 +6,9 @@
 //! that row; once a run ends it says how, until the test or the project
 //! changes. Otherwise a press opens a popover that picks
 //! what Run runs where the reader is, without a trip to the Simulate
-//! workspace: which of the project's plans is active, and which of its
-//! analyses take part. It never changes what an analysis is: a row opens the
+//! workspace: the run mode, each with what it would run or why it will not
+//! and the way to its Setup page; which of the project's plans is active;
+//! and which of its analyses take part. It never changes what an analysis is: a row opens the
 //! analysis on the Analyses page, where it is edited, and the analysis
 //! catalogue stands under a rule at its foot.
 //!
@@ -31,8 +32,8 @@ use crate::ui::widgets::table::{
     fitted_width, scroll_room,
 };
 use crate::ui::widgets::{
-    Button, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, compact_height, name_control,
-    paint_busy_mark, paint_problem_mark, segmented,
+    Button, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, compact_height,
+    name_control, paint_busy_mark, paint_problem_mark, segmented,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{WorkbenchIcon, elide_middle, elide_text};
@@ -43,6 +44,10 @@ use crate::workbench::layout::RUN_CONFIG_CHIP_MAX_WIDTH;
 /// an analysis is or whether the plan holds it.
 #[derive(Debug, Clone)]
 pub(in crate::workbench) enum RunChipRequest {
+    /// Make this the mode Run runs the test in.
+    Mode(RunMode),
+    /// Open the Setup page of this mode.
+    SetUp(RunMode),
     /// Open the analysis catalogue, the Analyses page's add flow.
     AddAnalysis,
     /// Open the test's setup beside the drawing, on Design's Setup tab.
@@ -105,6 +110,8 @@ enum ChipLead {
 }
 
 /// The popover's heads and its words.
+const MODE_HEAD: &str = "Run mode";
+const SET_UP: &str = "Setup";
 const PLAN_HEAD: &str = "Test";
 const ANALYSIS_HEAD: &str = "Analysis";
 const REFERENCE_HEAD: &str = "Reference";
@@ -116,7 +123,7 @@ const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
 /// Design's foot button to the test's setup beside the drawing.
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
-const CHOOSE: &str = "choose the test, the analyses and the reference PVT Run runs";
+const CHOOSE: &str = "choose the run mode, the test, the analyses and the reference PVT Run runs";
 /// Air between the footer's buttons, and over and under them.
 const FOOTER_GAP: f32 = 8.0;
 const FOOTER_PAD: f32 = 6.0;
@@ -128,6 +135,12 @@ const UNIT_GAP: f32 = 4.0;
 const FIELD_PAD: f32 = 8.0;
 /// What the popover keeps clear of the screen's edges.
 const SCREEN_MARGIN: f32 = 8.0;
+/// A mode row's check mark, where an analysis row's check box stands, and
+/// the air from it to the mode's name.
+const MODE_MARK_SIDE: f32 = 14.0;
+const MODE_MARK_GAP: f32 = 6.0;
+/// Air between a mode's name, what it would run, and its Setup button.
+const MODE_GAP: f32 = 12.0;
 /// Every string the run chip measures, paints, and announces, and what it
 /// leads with.
 struct RunConfigChipCopy {
@@ -153,12 +166,7 @@ const SEE_RUNS: &str = " \u{00b7} Runs tab";
 
 fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCopy {
     let test = model.sim_setup.active_plan_name().as_str().to_owned();
-    // Where Run resumes a Monte Carlo campaign, that is the whole line:
-    // beside the analyses' count it would run past the chip's cap.
-    let runs = || match resumes_at(model) {
-        Some(_) if model.sim_setup.run_set.mode == RunMode::MonteCarlo => pvt_summary(model),
-        _ => format!("{} \u{00b7} {}", analysis_count(model), pvt_summary(model)),
-    };
+    let runs = || mode_line(model, model.sim_setup.run_set.mode);
     let (lead, title, summary) = match state {
         ChipState::Idle => (ChipLead::Icon(WorkbenchIcon::Sliders), test.clone(), runs()),
         // The busy mark says it goes on; an ellipsis after the name would
@@ -238,14 +246,6 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         opens_popover,
         kept_tail,
         wraps: matches!(state, ChipState::Finding(_)),
-    }
-}
-
-/// How many analyses Run runs, said as a count.
-fn analysis_count(model: &Model) -> String {
-    match model.sim_setup.leading_analysis_instances().len() {
-        0 => "No analysis".to_owned(),
-        count => counted(count, "analysis", "analyses"),
     }
 }
 
@@ -382,25 +382,50 @@ fn resumes_at(model: &Model) -> Option<u64> {
         .filter(|at| *at > first)
 }
 
-/// What Run runs at, as the chip's second line says it: an optimization
-/// by its steps and Monte Carlo by its trials, since the run mode beside the
-/// chip names the mode; the reference, as every control names it, where a
-/// plain Run runs at that one point; how many points otherwise.
-fn pvt_summary(model: &Model) -> String {
+/// The chip's second line for `mode`: the mode, then what Run would run in
+/// it or why it will not.
+fn mode_line(model: &Model, mode: RunMode) -> String {
+    let runs = mode_runs(model, mode).unwrap_or_else(|why| why);
+    format!("{} \u{00b7} {runs}", mode.label())
+}
+
+/// What Run would run in `mode`, said short: an optimization by its steps;
+/// Monte Carlo by its trials, or the trial a kept campaign resumes at;
+/// corners and sweeps by their points, or by the reference, as every
+/// control names it, where a plain Run runs at that one point. Or why Run
+/// will not run the test in that mode, where that is known before a run is
+/// prepared.
+fn mode_runs(model: &Model, mode: RunMode) -> Result<String, String> {
     let run_set = &model.sim_setup.run_set;
-    match run_set.mode {
-        rspice_simulation_contract::run_set::RunMode::Optimization => {
-            return counted(run_set.optimization.steps as usize, "step", "steps");
+    match mode {
+        RunMode::Optimization => {
+            crate::workbench::surfaces::simulate::page_runset::optimization_not_ready(model)
+                .map_or_else(
+                    || {
+                        Ok(counted(
+                            run_set.optimization.steps as usize,
+                            "step",
+                            "steps",
+                        ))
+                    },
+                    Err,
+                )
         }
-        rspice_simulation_contract::run_set::RunMode::MonteCarlo => {
+        RunMode::MonteCarlo => {
             let setup = &run_set.monte_carlo;
-            return match resumes_at(model) {
-                Some(at) => format!("Resuming at trial {at} of {}", setup.trials),
+            Ok(match resumes_at(model) {
+                Some(at) => format!("resuming at trial {at} of {}", setup.trials),
                 None => counted(setup.trials as usize, "trial", "trials"),
-            };
+            })
         }
-        rspice_simulation_contract::run_set::RunMode::SweepsAndCorners => {}
+        RunMode::SweepsAndCorners => Ok(corners_runs(model)),
     }
+}
+
+/// What a corners-and-sweeps Run runs at: the reference where it runs at
+/// that one point, how many points otherwise.
+fn corners_runs(model: &Model) -> String {
+    let run_set = &model.sim_setup.run_set;
     let points = configured_pvt_count(model);
     let at_reference = points == 1
         && run_set
@@ -507,7 +532,22 @@ pub(in crate::workbench) fn run_config_selector(
         )
         .size()
         .x;
-    let width = run_config_chip_width(title_width, summary_width, copy.opens_popover);
+    // As wide as the second line says any of the modes, so choosing another
+    // leaves the toolbar where it stands.
+    let modes_width = RunMode::ALL
+        .iter()
+        .map(|mode| {
+            ui.painter()
+                .layout_no_wrap(
+                    mode_line(model, *mode),
+                    theme::mono(tokens::FS_0, FontWeight::Regular),
+                    t.color.text_faint,
+                )
+                .size()
+                .x
+        })
+        .fold(summary_width, f32::max);
+    let width = run_config_chip_width(title_width, modes_width, copy.opens_popover);
     // A greyed chip still answers a press, a touch included, by saying why.
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     response.widget_info(|| {
@@ -656,6 +696,7 @@ pub(in crate::workbench) fn run_config_selector(
                         RunChipRequest::AddAnalysis
                             | RunChipRequest::EditSetup
                             | RunChipRequest::Open(_)
+                            | RunChipRequest::SetUp(_)
                     )
                 ) {
                     ui.close();
@@ -702,6 +743,15 @@ struct AnalysisRow {
     included: bool,
 }
 
+/// A run mode the popover offers.
+struct ModeRow {
+    mode: RunMode,
+    /// The mode Run runs the test in.
+    chosen: bool,
+    /// What Run would run in it, or why it will not.
+    runs: Result<String, String>,
+}
+
 /// What a plain Run runs at, in the popover.
 struct ReferenceRow {
     process: ProcessCorner,
@@ -711,10 +761,11 @@ struct ReferenceRow {
     processes: Vec<ProcessCorner>,
 }
 
-/// What the popover lists: the plans Run can run, the active plan's
-/// analyses in plan order, a prerequisite among them as the Analyses page
-/// lists it, and the reference a plain Run runs at.
+/// What the popover lists: the run modes, the plans Run can run, the active
+/// plan's analyses in plan order, a prerequisite among them as the Analyses
+/// page lists it, and the reference a plain Run runs at.
 struct PopoverRows {
+    modes: Vec<ModeRow>,
     plans: Vec<PlanRow>,
     analyses: Vec<AnalysisRow>,
     reference: ReferenceRow,
@@ -752,7 +803,16 @@ impl PopoverRows {
                 .collect()
         });
         let reference = setup.reference_pvt;
+        let modes = RunMode::ALL
+            .iter()
+            .map(|mode| ModeRow {
+                mode: *mode,
+                chosen: *mode == setup.run_set.mode,
+                runs: mode_runs(model, *mode),
+            })
+            .collect();
         Self {
+            modes,
             plans,
             analyses,
             reference: ReferenceRow {
@@ -823,7 +883,47 @@ impl PopoverRows {
         rows.max(empty)
             .max(footer)
             .max(self.reference_width(ui))
+            .max(self.modes_width(ui))
             .ceil()
+    }
+
+    /// The widest mode's name, and the widest of what the modes would run
+    /// or why they will not, a reason's mark included.
+    fn mode_columns(&self, ui: &Ui) -> (f32, f32) {
+        let t = Tokens::get(ui.ctx());
+        let measured = |text: &str| {
+            ui.painter()
+                .layout_no_wrap(
+                    text.to_owned(),
+                    theme::sans(tokens::FS_0, FontWeight::Regular),
+                    t.color.text,
+                )
+                .size()
+                .x
+        };
+        self.modes
+            .iter()
+            .fold((0.0_f32, 0.0_f32), |(names, runs), row| {
+                let said = match &row.runs {
+                    Ok(runs) => measured(runs),
+                    Err(why) => PROBLEM_MARK_ADVANCE + measured(why),
+                };
+                (names.max(measured(row.mode.label())), runs.max(said))
+            })
+    }
+
+    /// The width the mode rows show whole in: the check mark's column, the
+    /// names, what each would run, and Setup.
+    fn modes_width(&self, ui: &Ui) -> f32 {
+        let (names, runs) = self.mode_columns(ui);
+        2.0 * TABLE_EDGE_INSET
+            + MODE_MARK_SIDE
+            + MODE_MARK_GAP
+            + names
+            + MODE_GAP
+            + runs
+            + MODE_GAP
+            + Button::new(SET_UP).compact().measured_width(ui)
     }
 
     /// The Reference rows' labels, whole.
@@ -891,6 +991,7 @@ impl PopoverRows {
 fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let mode = mode_section(ui, rows);
     let footer_h = compact_height(&t.metrics) + 2.0 * FOOTER_PAD;
     let reference_h =
         LineHeights::grid(&t).head + t.metrics.row_h * rows.reference_labels().len() as f32;
@@ -977,7 +1078,113 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
         request = Some(asked);
     }
     let focus_add = commands.opening && rows.plans.len() <= 1 && rows.analyses.is_empty();
-    footer(ui, commands, focus_add).or(request)
+    footer(ui, commands, focus_add).or(request).or(mode)
+}
+
+/// The run mode's rows, first in the popover: each mode, a check mark on
+/// the one Run uses, what Run would run in it or why it will not, and
+/// Setup, which opens its page. A press on a row makes Run use that mode,
+/// a mode that will not run included: Run then says why. Returns what the
+/// reader asked of them.
+fn mode_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> {
+    let t = Tokens::get(ui.ctx());
+    // A table of no rows: the section's head band is the tables' own.
+    let columns = [Column::name(MODE_HEAD, 0.0).unsortable()];
+    let _ = DataTable::new("workbench.run_chip.modes", &columns, 0).show(ui, |_| Vec::new());
+    let (names, _) = rows.mode_columns(ui);
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let button_width = Button::new(SET_UP).compact().measured_width(ui);
+    let button_height = compact_height(&t.metrics);
+    let mut request = None;
+    for row in &rows.modes {
+        let name = row.mode.label();
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(ui.available_width(), t.metrics.row_h),
+            egui::Sense::click(),
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, row.chosen, name)
+        });
+        // The row's last point is its rule.
+        let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
+        if response.hovered() {
+            ui.painter().rect_filled(band, 0.0, t.color.bg_hover);
+        }
+        let mut left = band.left() + TABLE_EDGE_INSET;
+        if row.chosen {
+            WorkbenchIcon::Check.paint(
+                ui.painter(),
+                Rect::from_center_size(
+                    pos2(left + MODE_MARK_SIDE * 0.5, band.center().y),
+                    Vec2::splat(MODE_MARK_SIDE),
+                ),
+                t.color.text,
+            );
+        }
+        left += MODE_MARK_SIDE + MODE_MARK_GAP;
+        ui.painter().text(
+            pos2(left, band.center().y),
+            egui::Align2::LEFT_CENTER,
+            name,
+            font.clone(),
+            if row.chosen {
+                t.color.text
+            } else {
+                t.color.text_dim
+            },
+        );
+        left += names + MODE_GAP;
+        let said = match &row.runs {
+            Ok(runs) => (runs.as_str(), t.color.text_faint),
+            Err(why) => {
+                paint_problem_mark(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        pos2(left + PROBLEM_MARK_SIDE * 0.5, band.center().y),
+                        Vec2::splat(PROBLEM_MARK_SIDE),
+                    ),
+                    Problem::Failure,
+                );
+                left += PROBLEM_MARK_ADVANCE;
+                (why.as_str(), t.color.text_dim)
+            }
+        };
+        ui.painter().text(
+            pos2(left, band.center().y),
+            egui::Align2::LEFT_CENTER,
+            said.0,
+            font.clone(),
+            said.1,
+        );
+        let top = band.top() + ((band.height() - button_height) * 0.5).max(0.0);
+        let button = Rect::from_min_size(
+            pos2(band.right() - TABLE_EDGE_INSET - button_width, top),
+            vec2(button_width, button_height),
+        );
+        let setup = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
+                Button::new(SET_UP)
+                    .compact()
+                    .accessible_label(&format!("Set up {name}"))
+                    .show(ui)
+                    .on_hover_text(format!("Open the {name} page of Setup."))
+            })
+            .inner;
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, t.color.border),
+        );
+        if theme::focus_is_visible(ui.ctx(), &response) {
+            theme::paint_focus_ring(ui, &response, band);
+        }
+        if setup.clicked() {
+            request = Some(RunChipRequest::SetUp(row.mode));
+        } else if response.clicked() && !row.chosen {
+            request = Some(RunChipRequest::Mode(row.mode));
+        }
+    }
+    request
 }
 
 /// The Reference section, what a plain Run runs at: its temperature, and
@@ -1355,8 +1562,11 @@ pub(in crate::workbench) fn deck_chip(
 
 fn configured_pvt_count(model: &Model) -> usize {
     // The run set expands every enabled analysis, so its point count is the
-    // whole PVT count; no analysis draft adds points of its own.
-    model.sim_setup.run_set.point_count().max(1)
+    // whole PVT count; no analysis draft adds points of its own. Corners &
+    // sweeps' own points, whichever mode Run uses.
+    crate::workbench::surfaces::simulate::page_runset::swept(&model.sim_setup.run_set)
+        .point_count()
+        .max(1)
 }
 
 #[cfg(test)]
@@ -1500,17 +1710,14 @@ mod tests {
         );
     }
 
-    /// The chip counts the analyses Run runs, a sweep's own operating point
-    /// being part of the sweep, and the popover's rows name each by its kind
-    /// and main numbers.
+    /// The popover's rows name each analysis by its kind and main numbers.
     #[test]
-    fn the_chip_counts_the_analyses_run_runs() {
+    fn the_popover_names_each_analysis_by_its_kind() {
         use rspice_simulation_contract::analysis_kind::AnalysisKind;
         let lead =
             |model: &Model| analysis_name(model.sim_setup.leading_analysis_instances()[0].draft());
         let mut model =
             Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
-        assert_eq!(analysis_count(&model), "1 analysis");
         assert_eq!(lead(&model), "Transient \u{00b7} 1 ms");
 
         let plan = model.sim_setup.stable_analysis_plan_mut().unwrap();
@@ -1523,12 +1730,9 @@ mod tests {
         .unwrap();
         assert_eq!(lead(&model), "Transient \u{00b7} 20 \u{b5}s");
 
-        // The sweep's own operating point is part of the sweep; another
-        // analysis beside it is counted.
         let plan = model.sim_setup.stable_analysis_plan_mut().unwrap();
         let (ac, _) = plan.insert_at(AnalysisKind::Ac, 0).unwrap();
         plan.repair_dependencies(ac).unwrap();
-        assert_eq!(analysis_count(&model), "2 analyses");
         assert_eq!(lead(&model), "AC \u{00b7} 1 Hz to 1 GHz");
     }
 
