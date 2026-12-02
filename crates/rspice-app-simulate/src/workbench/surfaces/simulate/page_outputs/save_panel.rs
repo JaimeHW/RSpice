@@ -595,7 +595,7 @@ fn edited_field(
         vec2(width, crate::ui::widgets::control_height(ui)),
         egui::TextEdit::singleline(&mut text)
             .id(id)
-            .hint_text(hint.unwrap_or_default())
+            .hint_text(egui::RichText::new(hint.unwrap_or_default()).font(theme::field_mono()))
             .font(theme::field_mono())
             .vertical_align(egui::Align::Center)
             .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),

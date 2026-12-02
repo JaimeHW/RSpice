@@ -190,9 +190,10 @@ fn disk_per_run_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     );
 }
 
-/// The Disk per run field: a size, or empty with "No cap" faint in it. What
-/// was typed, once the reader leaves it changed or presses Enter: `""` when
-/// it was emptied. Escape leaves it as it was.
+/// The Disk per run field: a size, or empty with "No cap" faint in it, drawn
+/// as the page's dragged figures are, so it reads as one of them. What was
+/// typed, once the reader leaves it changed or presses Enter: `""` when it
+/// was emptied. Escape leaves it as it was.
 fn cap_field(ui: &mut Ui, shown: &str) -> Option<String> {
     let id = egui::Id::new("preferences.simulation.disk-per-run");
     let draft = id.with("typed");
@@ -203,20 +204,31 @@ fn cap_field(ui: &mut Ui, shown: &str) -> Option<String> {
         ui.data_mut(|data| data.remove::<String>(draft));
         shown.to_owned()
     };
+    let t = Tokens::get(ui.ctx());
     let response = ui.add_sized(
-        [
-            NUMERIC_FIELD_WIDTH.min(control_width(ui)),
-            Tokens::get(ui.ctx()).metrics.ctl_h,
-        ],
+        [NUMERIC_FIELD_WIDTH.min(control_width(ui)), t.metrics.ctl_h],
         egui::TextEdit::singleline(&mut text)
             .id(id)
-            .hint_text("No cap")
             .font(theme::field_mono())
+            .text_color(t.color.text_dim)
+            .background_color(t.color.bg_panel)
             .horizontal_align(egui::Align::Center)
             .vertical_align(egui::Align::Center),
     );
+    // The placeholder centred, as the figures above and below it are; a
+    // text field's own hint stands at its left.
+    if text.is_empty() && !response.has_focus() {
+        ui.painter().text(
+            response.rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "No cap",
+            theme::field_mono(),
+            t.color.text_faint,
+        );
+    }
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label("Disk per run");
+        node.set_placeholder("No cap");
     });
     if response.has_focus() {
         ui.data_mut(|data| data.insert_temp(draft, text.clone()));
