@@ -193,6 +193,85 @@ fn every_task_of_a_run_is_a_row_with_its_corner_and_state() {
     );
 }
 
+/// A failed task reads as the engine's sentence on the Runs tab and the
+/// Problems page, with no label of the stages and categories the failure
+/// passed through; the run's log keeps that whole account. An AC mismatch of
+/// a design with no statistics and a stability analysis whose probe is no
+/// source both fail in the engine, each through its own service.
+#[test]
+fn a_failed_task_reads_as_the_engines_sentence_and_its_log_keeps_the_account() {
+    use rspice_app_state::diagnostics::LogSeverity;
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing;
+
+    let mut host = pvt::divider();
+    let plan = host.model.sim_setup.analysis_plan.as_mut().unwrap();
+    plan.insert(AnalysisKind::AcMismatch).unwrap();
+    let (stability, _) = plan.insert(AnalysisKind::Stb).unwrap();
+    plan.edit(stability, |draft| {
+        if let AnalysisDraft::Stb(setup) = draft {
+            setup.probe_source = "VNOPE".to_owned();
+        }
+    })
+    .unwrap();
+    let app = app_after_run(host);
+
+    let sentences = [
+        (
+            "AC mismatch",
+            ".ACMATCH needs a `statistics { mismatch { vary ... } }` block; none is bound to \
+             this design. Attach a Spectre model library whose bound section declares one, or \
+             include a Spectre file that does.",
+        ),
+        (
+            "Stability",
+            "STB probe 'VNOPE' is not a voltage source in the circuit; insert a 0 V source in \
+             the loop and name it as the probe.",
+        ),
+    ];
+    let mut failed: Vec<(String, String)> = rows(&app)
+        .into_iter()
+        .filter(|row| row.state == TaskState::Failed)
+        .map(|row| (row.analysis, row.message))
+        .collect();
+    failed.sort();
+    assert_eq!(
+        failed,
+        sentences.map(|(analysis, sentence)| (analysis.to_owned(), sentence.to_owned())),
+        "each failed task reads as the engine's sentence"
+    );
+
+    let listed = listing::listing(&app.state);
+    let mut problems: Vec<&str> = (0..listed.len())
+        .filter_map(|index| listed.row(index))
+        .filter(|row| row.code == "RUN-FAILED")
+        .map(|row| row.message)
+        .collect();
+    problems.sort_unstable();
+    assert_eq!(
+        problems,
+        sentences.map(|(_, sentence)| sentence),
+        "the Problems page states each failure as the Runs tab does"
+    );
+
+    let run = &app.state.model.simulation.retained.runs[0];
+    for (analysis, sentence) in sentences {
+        let account = run
+            .log
+            .lines()
+            .iter()
+            .find(|line| {
+                line.severity == LogSeverity::Error
+                    && line.message.starts_with(&format!("{analysis} failed: "))
+            })
+            .map(|line| line.message.as_str())
+            .unwrap_or_else(|| panic!("{analysis} is in its run's log: {:?}", run.log.lines()));
+        assert!(
+            account.contains("Circuit error: ") && account.contains(sentence.trim_end_matches('.')),
+            "the log keeps the whole account of {analysis}: {account}"
+        );
+    }
+}
+
 /// The newest run's tasks come first, and the tab counts only the newest
 /// run of a test: a test run again without failures clears its count.
 #[test]

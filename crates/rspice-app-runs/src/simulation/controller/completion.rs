@@ -439,14 +439,21 @@ impl SimulationController {
                     })
                     .unwrap_or_else(|| "Analysis".to_owned());
                 // A limit the run went past is said in the reader's words,
-                // never the engine's.
-                let why = Self::limit_refusal(state, &e).unwrap_or_else(|| e.to_string());
-                let console_line = Self::refusal_console_line(&failed_label, &e)
-                    .unwrap_or_else(|| format!("{failed_label} failed: {why}"));
+                // never the engine's. Any other failure reads as the engine's
+                // sentence wherever it is shown, and the run's log keeps its
+                // whole account.
+                let limit = Self::limit_refusal(state, &e);
+                let why = limit.clone().unwrap_or_else(|| e.sentence());
+                let refusal = Self::refusal_console_line(&failed_label, &e);
+                let console_line = refusal.clone().unwrap_or_else(|| {
+                    let account = limit.unwrap_or_else(|| e.to_string());
+                    format!("{failed_label} failed: {account}")
+                });
                 Self::report_failed_analysis(
                     state,
                     &failed_label,
                     &console_line,
+                    refusal.as_deref().unwrap_or(&why),
                     &attribution,
                     self.target_run_id(),
                 );
@@ -1092,9 +1099,29 @@ mod tests {
         let published = state.model.diagnostics.published_run_failures(run_sequence);
         assert_eq!(published.len(), 1, "{published:?}");
         assert_eq!(published[0].0, format!("Transient · run {run_sequence}"));
+        // The finding and the failed task read as the engine's sentence; the
+        // run's log keeps the label of the category it fell in.
+        assert_eq!(published[0].1, "Singular matrix.", "{published:?}");
+        let run = state
+            .model
+            .simulation
+            .retained
+            .run_by_sequence(run_sequence)
+            .expect("the test run is retained");
+        assert_eq!(
+            run.analyses
+                .iter()
+                .map(|analysis| analysis.error_message.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("Singular matrix.")]
+        );
         assert!(
-            published[0].1.contains("singular matrix"),
-            "the finding states the engine's failure: {published:?}"
+            run.log
+                .lines()
+                .iter()
+                .any(|line| line.message == "Transient failed: Solver error: singular matrix"),
+            "{:?}",
+            run.log.lines()
         );
     }
 

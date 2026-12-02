@@ -1476,7 +1476,8 @@ impl SimulationController {
                 self.fill_pool(state);
             }
             Err(e) => {
-                let error_message = format!("{analysis_name} could not be started: {e}");
+                let line = format!("{analysis_name} could not be started: {e}");
+                let sentence = e.sentence();
                 // Mark run as failed but continue with remaining analyses
                 let target_run_id = self.target_run_id();
                 // An analysis the engine would not start is a failure of the
@@ -1485,7 +1486,8 @@ impl SimulationController {
                 Self::report_failed_analysis(
                     state,
                     &analysis_name,
-                    &error_message,
+                    &line,
+                    &sentence,
                     &None,
                     target_run_id,
                 );
@@ -1494,7 +1496,7 @@ impl SimulationController {
                         1,
                         self.spec_to_analysis_type(&spec),
                         analysis_name,
-                        error_message,
+                        sentence,
                     )
                     .with_provenance(provenance)
                 });
@@ -2158,24 +2160,28 @@ impl SimulationController {
 
     /// Record the failure twice, for the two readers it has.
     ///
-    /// The run's log gets what happened, in the engine's words. The
-    /// diagnostic store gets the condition: this design does not simulate,
-    /// which stands until the inputs it was measured against move, tied to
-    /// the objects the engine named for it so the Problems page can go to
-    /// them. A log line is a record of the event, not a place to jump from.
+    /// The run's log gets `line`, the whole account of what happened: the
+    /// engine's words with the label of every stage and category they passed
+    /// through, which is what whoever diagnoses the run needs. The diagnostic
+    /// store gets the condition in `sentence`, the engine's words alone: this
+    /// design does not simulate, which stands until the inputs it was
+    /// measured against move, tied to the objects the engine named for it so
+    /// the Problems page can go to them. A log line is a record of the event,
+    /// not a place to jump from.
     pub fn report_failed_analysis(
         state: &mut impl RunHost,
         analysis: &str,
-        message: &str,
+        line: &str,
+        sentence: &str,
         attribution: &Option<crate::state::ConvergenceAttribution>,
         run_sequence: Option<u64>,
     ) {
-        write_run_line(state.model_mut(), run_sequence, LogSeverity::Error, message);
+        write_run_line(state.model_mut(), run_sequence, LogSeverity::Error, line);
         if let Some(run_sequence) = run_sequence {
             let facts = state.slot_facts();
             state.model_mut().publish_run_failure(
                 analysis,
-                message,
+                sentence,
                 attribution.as_ref(),
                 run_sequence,
                 facts,

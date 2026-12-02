@@ -96,6 +96,7 @@ fn a_failed_analysis_is_written_once_in_its_runs_log_and_filed_in_problems() {
         &mut state,
         "Transient",
         "Transient failed: Convergence failed after 100 iterations",
+        "Convergence failed after 100 iterations.",
         &Some(attribution),
         Some(run_sequence),
     );
@@ -175,6 +176,7 @@ fn a_real_operating_point_refusal_is_filed_with_the_conductor_the_engine_named()
         &mut state,
         "Operating point",
         &message,
+        &error.sentence(),
         &Some(attribution),
         Some(run_sequence),
     );
@@ -204,6 +206,7 @@ fn a_failure_that_named_nothing_writes_one_line() {
         &mut state,
         "Transient",
         "Transient failed: Parse error: unterminated .subckt",
+        "Unterminated .subckt.",
         &None,
         Some(run_sequence),
     );
