@@ -908,11 +908,11 @@ fn the_rail_claims_the_arrows_only_while_it_holds_the_keyboard() {
 /// keyboard-raised one is anchored to the row it came from — on every frame it
 /// stays open, not only the frame that opened it. A rail that went on
 /// answering the arrows would scroll that row, and the menu pinned to it, out
-/// from under the reader looking at it. So the press is left alone, which is
-/// the guard the canvas already keeps over its own object traversal.
+/// from under the reader looking at it. So the rail leaves the press alone,
+/// which is the guard the canvas already keeps over its own object traversal.
 ///
-/// Where the keyboard ends up is then egui's to decide, and this says nothing
-/// about it: standing down means standing down.
+/// The press is the menu's: an open menu owns the keyboard, and Down walks to
+/// its first row.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn an_open_row_menu_takes_the_arrows_back_from_the_rail() {
@@ -949,9 +949,10 @@ fn an_open_row_menu_takes_the_arrows_back_from_the_rail() {
     );
 
     panel.press(egui::Key::ArrowDown);
-    assert!(
-        panel.survived(egui::Key::ArrowDown),
-        "and with the menu up it leaves the press alone"
+    assert_eq!(
+        panel.focused(),
+        Some("Open"),
+        "and with the menu up the rail leaves the press to the menu, which walks to its first row"
     );
 }
 
