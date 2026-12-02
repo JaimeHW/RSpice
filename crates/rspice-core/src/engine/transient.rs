@@ -7485,6 +7485,9 @@ impl Engine {
         // lifetime it shares.
         let mut nonfinite_trial_failure: Option<(String, Value, Value)> = None;
         let mut veriloga_event_refinement_count = 0_usize;
+        // The candidates cut from the latest accepted point to a model's
+        // root; see `VERILOGA_ROOT_CHORD_CUTS`.
+        let mut model_root_cuts = 0_usize;
         // The step the controller was proposing when a Verilog-A event root
         // first rejected a candidate, held until a step is accepted that is
         // not one of that chase's own landings.
@@ -9470,7 +9473,7 @@ impl Engine {
                             // that candidate's own and is accepted there, and a
                             // later root is chased on from it.
                             let (target, refinement_dt) = if model_root == Some(target)
-                                && veriloga_event_refinement_count >= VERILOGA_ROOT_CHORD_CUTS
+                                && model_root_cuts >= VERILOGA_ROOT_CHORD_CUTS
                                 && refinement_dt > timestep.hard_min_dt()
                             {
                                 let landed = landed_veriloga_event_time(
@@ -9488,6 +9491,9 @@ impl Engine {
                             } else {
                                 (target, refinement_dt)
                             };
+                            if model_root == Some(target) {
+                                model_root_cuts = model_root_cuts.saturating_add(1);
+                            }
                             veriloga_event_refinement_count =
                                 veriloga_event_refinement_count.saturating_add(1);
                             if veriloga_event_refinement_count > MAX_VERILOGA_EVENT_REFINEMENTS {
@@ -9519,6 +9525,7 @@ impl Engine {
                         // secant target with the next accepted timer target (or
                         // `None`) after it commits the Verilog-A state.
                         veriloga_event_refinement_count = 0;
+                        model_root_cuts = 0;
                         candidate_model_finish = model_candidate.finish;
                         discontinuity = model_candidate.discontinuity;
                     }
