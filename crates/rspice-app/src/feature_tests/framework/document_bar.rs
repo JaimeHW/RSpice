@@ -288,7 +288,18 @@ fn strip_frame(
     app: &mut RSpiceApp,
     events: Vec<egui::Event>,
 ) -> egui::FullOutput {
-    let size = egui::vec2(1440.0, 900.0);
+    strip_frame_across(ctx, app, events, 1440.0)
+}
+
+/// Draw the strip alone across a window `width` wide.
+#[cfg(not(target_arch = "wasm32"))]
+fn strip_frame_across(
+    ctx: &egui::Context,
+    app: &mut RSpiceApp,
+    events: Vec<egui::Event>,
+    width: f32,
+) -> egui::FullOutput {
+    let size = egui::vec2(width, 900.0);
     ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -381,10 +392,20 @@ fn an_active_tab_past_the_strips_edge_is_scrolled_into_view() {
 /// frame named for a screen reader.
 #[cfg(not(target_arch = "wasm32"))]
 fn settled_strip(ctx: &egui::Context, app: &mut RSpiceApp) -> Vec<egui::accesskit::Node> {
-    let mut output = strip_frame(ctx, app, Vec::new());
+    settled_strip_across(ctx, app, 1440.0)
+}
+
+/// [`settled_strip`] across a window `width` wide.
+#[cfg(not(target_arch = "wasm32"))]
+fn settled_strip_across(
+    ctx: &egui::Context,
+    app: &mut RSpiceApp,
+    width: f32,
+) -> Vec<egui::accesskit::Node> {
+    let mut output = strip_frame_across(ctx, app, Vec::new(), width);
     // The scroll animates; give it the frames it takes.
     for _ in 0..60 {
-        output = strip_frame(ctx, app, Vec::new());
+        output = strip_frame_across(ctx, app, Vec::new(), width);
     }
     output
         .platform_output
@@ -452,6 +473,109 @@ fn tabs_shrink_to_stay_in_view_before_the_strip_scrolls() {
         );
     }
     assert!(hidden_button(&nodes).is_none(), "nothing is hidden");
+}
+
+/// A design of seven blocks with each block's schematic and symbol open
+/// after the top schematic: fifteen documents, the top one active.
+#[cfg(not(target_arch = "wasm32"))]
+fn block_session() -> RSpiceApp {
+    use rspice_app_state::state::CellViewRef;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    let library = app
+        .state
+        .model
+        .workspace
+        .content
+        .project
+        .root_library
+        .clone();
+    let top = app.state.model.workspace.content.active_view.clone();
+    for cell in [
+        "class_ab", "opamp", "trim", "bandgap", "slice", "ldo", "refbuf",
+    ] {
+        app.state.model.workspace.open_view(
+            CellViewRef::new(&library, cell, "schematic"),
+            ViewType::Schematic,
+        );
+        app.state
+            .model
+            .workspace
+            .open_view(CellViewRef::new(&library, cell, "symbol"), ViewType::Symbol);
+    }
+    app.state.model.workspace.content.active_view = top;
+    app
+}
+
+/// Crowded, a cell view's tab shows its cell alone and is as wide as that
+/// name, not stretched to the floor a cut name keeps, so the strip holds
+/// more of them whole: across the 981 pt a 1600 pt window gives it, the
+/// fifteen documents of a design of seven blocks showed six whole tabs
+/// when every one was stretched to the floor.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = block_session();
+
+    let nodes = settled_strip_across(&ctx, &mut app, 981.0);
+    let tabs = tab_nodes(&nodes);
+    assert_eq!(tabs.len(), 15);
+    let button = hidden_button(&nodes).expect("fifteen tabs overflow 981 pt");
+    let track_end = button.bounds().expect("the button has bounds").x0;
+    let whole = tabs
+        .iter()
+        .filter_map(|tab| tab.bounds())
+        .filter(|bounds| bounds.x0 >= -0.5 && bounds.x1 <= track_end + 0.5)
+        .count();
+    assert!(whole > 6, "{whole} whole tabs in view");
+    assert_eq!(
+        name(button),
+        Some(format!("{} more open documents", 15 - whole).as_str())
+    );
+    // A block's tab shows the block's name and is that name's width: the
+    // symbol tab of a cell whose name is short is narrower than the floor.
+    let symbol = tabs
+        .iter()
+        .find(|tab| name(tab) == Some("trim \u{b7} symbol"))
+        .and_then(|tab| tab.bounds())
+        .expect("the trim symbol's tab");
+    assert!(
+        symbol.x1 - symbol.x0 < f64::from(TAB_MIN_WIDTH) - 20.0,
+        "the trim symbol's tab is {} pt",
+        symbol.x1 - symbol.x0
+    );
+}
+
+/// Every tab stands on the strip's top, the row under the toolbar's line,
+/// and runs down to its hairline: no strip shows above a tab.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_tab_stands_on_the_strips_top() {
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = design_session(2);
+    let height = LayoutSpec::resolve(1440.0, 900.0, &app.state.workbench).document_bar_height;
+
+    let nodes = settled_strip(&ctx, &mut app);
+    let tabs = tab_nodes(&nodes);
+    assert_eq!(tabs.len(), 4);
+    for tab in tabs {
+        let bounds = tab.bounds().expect("a tab has bounds");
+        assert_eq!(
+            (bounds.y0, bounds.y1),
+            (0.0, f64::from(height)),
+            "{:?} spans the strip's rows {}..{}",
+            name(tab),
+            bounds.y0,
+            bounds.y1
+        );
+    }
 }
 
 /// Past the floor, the strip scrolls and "+N" counts exactly the tabs out
@@ -609,7 +733,14 @@ fn a_strip_of_two_hundred_tabs_lists_its_documents_once_and_draws_only_what_it_s
         Workspace::ALL.len() + 4,
         "documents listed in one frame"
     );
-    let in_view = (1440.0 / TAB_MIN_WIDTH).ceil() as usize + 1;
+    // No tab is narrower than one named "stage_", its icon and its close.
+    let painter = egui::Painter::new(
+        ctx.clone(),
+        egui::LayerId::background(),
+        egui::Rect::EVERYTHING,
+    );
+    let narrowest = natural_tab_width(&painter, "stage_", false, true);
+    let in_view = (1440.0 / narrowest).ceil() as usize + 1;
     assert!(
         (1..=in_view).contains(&laid_out),
         "{laid_out} of 202 tabs laid out; at most {in_view} fit in view"

@@ -1,7 +1,7 @@
 //! Workspace-scoped document tabs. Stable project identities drive every tab;
 //! the shell never fabricates datasets, source files, or verification records.
 
-use egui::containers::menu::MenuButton;
+use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{Frame, Layout, Panel, Rect, Sense, Ui, Vec2};
 
 use crate::state::{AssemblyVariant, AssemblyVariantCatalog, AssemblyVariantId};
@@ -18,17 +18,25 @@ use crate::ui::panels::{WorkbenchIcon, elide_text};
 use crate::workbench::state::workbench_session::WorkspaceDocument;
 
 pub const TAB_MAX_WIDTH: f32 = 190.0;
-/// The narrowest a tab shrinks to before the strip scrolls instead: its icon,
-/// about eleven characters of its name, and its close button.
+/// The narrowest a tab whose name is cut shrinks to before the strip scrolls
+/// instead: its icon, about eleven characters of its name, and its close.
 pub const TAB_MIN_WIDTH: f32 = 140.0;
+/// A tab's room before its icon.
 const TAB_PADDING_X: f32 = 10.0;
 const TAB_ICON_SIZE: f32 = 16.0;
+/// The gap between a tab's icon and its name.
 const TAB_CONTENT_GAP: f32 = 7.0;
-const TAB_CLOSE_SIZE: f32 = 16.0;
+/// The gap between a tab's name and the box that holds its dot or close.
+const TAB_MARK_GAP: f32 = 8.0;
+/// The box that holds a tab's unsaved dot or its close.
+const TAB_MARK_SIZE: f32 = 16.0;
+/// A tab's room after that box.
+const TAB_MARK_PADDING: f32 = 6.0;
 const TAB_DIRTY_SIZE: f32 = 6.0;
 const TAB_ACTIVE_EDGE: f32 = 2.0;
 const STRIP_FADE_WIDTH: f32 = 24.0;
-const HIDDEN_BUTTON_WIDTH: f32 = 40.0;
+/// The width of Results' "+" button, which makes a new result document.
+const CREATE_BUTTON_WIDTH: f32 = 40.0;
 /// Past this many hidden tabs, their menu offers a filter.
 const HIDDEN_MENU_FILTER_THRESHOLD: usize = 8;
 
@@ -82,14 +90,16 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 egui::Stroke::new(1.0, t.color.border),
             );
             let closable = closable_documents(app.session(), &documents);
-            let natural = documents
+            let widths = documents
                 .iter()
                 .zip(&closable)
-                .map(|(document, closable)| {
-                    natural_tab_width(ui.painter(), &document.label, document.dirty, *closable)
-                })
+                .map(|(document, closable)| TabWidth::of(ui.painter(), document, *closable))
                 .collect::<Vec<_>>();
-            let hidden_button_width = HIDDEN_BUTTON_WIDTH.max(t.metrics.ctl_h);
+            // "+N" is as wide as the most tabs it can count, so the tabs
+            // before it stay put as the count changes, and never narrower
+            // than a control.
+            let hidden_button_width =
+                crate::ui::widgets::overflow_button_width(ui, documents.len()).max(t.metrics.ctl_h);
             let chooser = VariantChooser::read(app);
             let chooser_width = chooser
                 .as_ref()
@@ -106,23 +116,21 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                 }
             });
             let create_width = if create.is_some() {
-                hidden_button_width
+                CREATE_BUTTON_WIDTH.max(t.metrics.ctl_h)
             } else {
                 0.0
             };
             let fit = StripFit::resolve(
-                &natural,
+                &widths,
                 (rect.width() - chooser_width - create_width).max(0.0),
                 hidden_button_width,
             );
-            // The widest a tab is drawn.
-            let tab_cap = fit.cap.map_or(TAB_MAX_WIDTH, |cap| cap.min(TAB_MAX_WIDTH));
             // The tabs' track: the strip's width while tabs scroll in it, else
             // just the tabs, so the "+" stands right after the last one.
             let track = if create.is_some() && !fit.overflowing {
-                natural
+                widths
                     .iter()
-                    .map(|width| width.min(tab_cap))
+                    .map(|tab| fit.width(*tab))
                     .sum::<f32>()
                     .min(fit.tabs_width)
             } else {
@@ -133,11 +141,15 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             let mut request = StripRequest::default();
             // Whether the strip ends on a whole tab, short of its right edge.
             let mut ends_whole = false;
-            ui.horizontal(|ui| {
+            // Every row of the strip is laid out at the strip's height from
+            // its top. A row at egui's default height, a control's, was
+            // centred in the strip and stood its tabs that far below its top.
+            let row = Vec2::new(rect.width(), height);
+            ui.allocate_ui_with_layout(row, Layout::left_to_right(egui::Align::Min), |ui| {
                 let scroll = ui
                     .allocate_ui_with_layout(
                         Vec2::new(track, height),
-                        Layout::left_to_right(egui::Align::Center),
+                        Layout::left_to_right(egui::Align::Min),
                         |ui| {
                             // The track, not the content: the button after it
                             // must sit at the strip's right end.
@@ -156,7 +168,7 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                                         let clip = ui.clip_rect();
                                         let offset = clip.left() - ui.max_rect().left();
                                         if let Some(end) = whole_tabs_end(
-                                            natural.iter().map(|width| width.min(tab_cap)),
+                                            widths.iter().map(|tab| fit.width(*tab)),
                                             offset,
                                             clip.width(),
                                         ) {
@@ -164,22 +176,27 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                                             ui.set_clip_rect(clip.with_max_x(clip.left() + end));
                                         }
                                     }
-                                    let tabs = ui.horizontal(|ui| {
-                                        let tabs = document_tabs(
-                                            ui,
-                                            app.session_mut(),
-                                            StripTabs {
-                                                documents: &documents,
-                                                closable: &closable,
-                                                natural: &natural,
-                                                menu: tab_menu.as_deref(),
-                                            },
-                                            height,
-                                            fit.cap,
-                                        );
-                                        ui.add_space(trailing_room(&tabs.0, track));
-                                        tabs
-                                    });
+                                    let row = Vec2::new(ui.available_size_before_wrap().x, height);
+                                    let tabs = ui.allocate_ui_with_layout(
+                                        row,
+                                        Layout::left_to_right(egui::Align::Min),
+                                        |ui| {
+                                            let tabs = document_tabs(
+                                                ui,
+                                                app.session_mut(),
+                                                StripTabs {
+                                                    documents: &documents,
+                                                    closable: &closable,
+                                                    widths: &widths,
+                                                    fit,
+                                                    menu: tab_menu.as_deref(),
+                                                },
+                                                height,
+                                            );
+                                            ui.add_space(trailing_room(&tabs.0, track));
+                                            tabs
+                                        },
+                                    );
                                     ui.ctx().accesskit_node_builder(tabs.response.id, |node| {
                                         node.set_role(egui::accesskit::Role::TabList);
                                         node.set_label("Open documents");
@@ -215,12 +232,11 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
                         .filter(|(_, tab)| !in_view(scroll.inner_rect, **tab))
                         .map(|(document, _)| document)
                         .collect::<Vec<_>>();
-                    hidden_documents_button(
-                        ui,
-                        app.session_mut(),
-                        &hidden,
+                    let button = Rect::from_min_size(
+                        ui.cursor().min,
                         Vec2::new(hidden_button_width, height),
                     );
+                    hidden_documents_button(ui, app.session_mut(), &hidden, button);
                 }
                 if let Some(chooser) = chooser {
                     let rest = ui.available_width();
@@ -560,15 +576,39 @@ impl VariantChooser {
     }
 }
 
+/// How wide a tab is at the names it can show: its whole name, and the
+/// short name of a cell view, its cell, which its icon completes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabWidth {
+    pub full: f32,
+    pub short: Option<f32>,
+}
+
+impl TabWidth {
+    fn of(painter: &egui::Painter, document: &WorkspaceDocument, closable: bool) -> Self {
+        let width = |label: &str| natural_tab_width(painter, label, document.dirty, closable);
+        Self {
+            full: width(&document.label),
+            short: document.short_label().map(width),
+        }
+    }
+}
+
 /// How the strip's tabs share its width.
 ///
-/// Tabs keep their own widths while they fit. Past that they shrink evenly,
-/// the narrow ones keeping theirs, down to [`TAB_MIN_WIDTH`]. Only past that
+/// A tab is as wide as the name it shows. While every tab fits at its whole
+/// name, each shows it. Past that, every tab with a short name shows that,
+/// at its width. Past that, the tabs share a cap: a tab wider than the cap
+/// is cut to it and a narrower one keeps its width, and the cap never goes
+/// below [`TAB_MIN_WIDTH`], so a cut name stays readable. Only past that
 /// does the strip scroll, and only then does it give up room for the button
 /// that lists the tabs scrolled out of view.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StripFit {
-    /// The widest a tab may be, when the tabs do not fit at their own widths.
+    /// Whether tabs show their short names.
+    pub short: bool,
+    /// The widest a tab may be, when the tabs do not fit at the names they
+    /// show.
     pub cap: Option<f32>,
     /// The width the tabs scroll within.
     pub tabs_width: f32,
@@ -577,8 +617,13 @@ pub struct StripFit {
 }
 
 impl StripFit {
-    pub fn resolve(natural: &[f32], strip_width: f32, hidden_button_width: f32) -> Self {
-        let narrowest: f32 = natural.iter().map(|width| width.min(TAB_MIN_WIDTH)).sum();
+    pub fn resolve(tabs: &[TabWidth], strip_width: f32, hidden_button_width: f32) -> Self {
+        let short = tabs.iter().map(|tab| tab.full).sum::<f32>() > strip_width + 0.5;
+        let shown = tabs
+            .iter()
+            .map(|tab| Self::named(short, *tab))
+            .collect::<Vec<_>>();
+        let narrowest: f32 = shown.iter().map(|width| width.min(TAB_MIN_WIDTH)).sum();
         let overflowing = narrowest > strip_width + 0.5;
         let tabs_width = if overflowing {
             (strip_width - hidden_button_width).max(1.0)
@@ -586,21 +631,36 @@ impl StripFit {
             strip_width
         };
         Self {
-            cap: shared_width_cap(natural, tabs_width),
+            short,
+            cap: shared_width_cap(&shown, tabs_width),
             tabs_width,
             overflowing,
         }
     }
+
+    /// The width of `tab` at the name it shows, before any cap.
+    fn named(short: bool, tab: TabWidth) -> f32 {
+        match tab.short {
+            Some(width) if short => width,
+            _ => tab.full,
+        }
+    }
+
+    /// The width `tab` is drawn.
+    pub fn width(&self, tab: TabWidth) -> f32 {
+        let named = Self::named(self.short, tab);
+        self.cap.map_or(named, |cap| named.min(cap))
+    }
 }
 
-/// The widest a tab may be for the tabs to fill `available`, or `None` when
-/// they fit at their own widths. Tabs narrower than the cap keep their width,
-/// and the cap never goes below [`TAB_MIN_WIDTH`].
-pub fn shared_width_cap(natural: &[f32], available: f32) -> Option<f32> {
-    if natural.iter().sum::<f32>() <= available + 0.5 {
+/// The widest a tab may be for tabs `shown` wide at their names to fill
+/// `available`, or `None` when they fit at those widths. Tabs narrower than
+/// the cap keep their width, and the cap never goes below [`TAB_MIN_WIDTH`].
+pub fn shared_width_cap(shown: &[f32], available: f32) -> Option<f32> {
+    if shown.iter().sum::<f32>() <= available + 0.5 {
         return None;
     }
-    let mut widths = natural.to_vec();
+    let mut widths = shown.to_vec();
     widths.sort_by(f32::total_cmp);
     let mut remaining = available;
     for (index, width) in widths.iter().enumerate() {
@@ -657,14 +717,15 @@ fn paint_horizontal_fade(
     painter.add(mesh);
 }
 
-/// "+N" at the strip's right end while tabs are out of view; its menu lists
-/// those tabs and only those, and a choice opens the document, which scrolls
-/// its tab into view.
+/// "+N" at the strip's right end while tabs are out of view, the kit's
+/// overflow button as a trace legend ends in; its menu lists those tabs and
+/// only those, and a choice opens the document, which scrolls its tab into
+/// view.
 fn hidden_documents_button(
     ui: &mut Ui,
     state: &mut impl DocumentSession,
     hidden: &[&WorkspaceDocument],
-    size: Vec2,
+    rect: Rect,
 ) {
     let t = Tokens::get(ui.ctx());
     let active = active_document_id(state);
@@ -674,86 +735,61 @@ fn hidden_documents_button(
     };
     let filter_id = egui::Id::new("workbench.document_tabs.hidden_filter");
     let mut chosen = None;
-    let response = ui
-        .scope(|ui| {
-            ui.spacing_mut().button_padding = Vec2::ZERO;
-            MenuButton::from_button(egui::Button::new("").frame(false).min_size(size))
-                .ui(ui, |ui| {
-                    ui.set_min_width(240.0);
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    let mut filter = String::new();
-                    if hidden.len() > HIDDEN_MENU_FILTER_THRESHOLD {
-                        filter = ui
-                            .data(|data| data.get_temp::<String>(filter_id))
-                            .unwrap_or_default();
-                        ui.add(
-                            egui::TextEdit::singleline(&mut filter)
-                                .hint_text("Filter")
-                                .desired_width(f32::INFINITY),
-                        );
-                        ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-                        ui.add_space(4.0);
-                    }
-                    let needle = filter.trim().to_lowercase();
-                    let row_height = if size.y >= 44.0 { 44.0 } else { 29.0 };
-                    for document in hidden
-                        .iter()
-                        .filter(|document| document.label.to_lowercase().contains(&needle))
-                    {
-                        let row = ui.add_sized(
-                            [ui.available_width(), row_height],
-                            egui::Button::selectable(
-                                active.as_ref() == Some(&document.id),
-                                &document.label,
-                            ),
-                        );
-                        if row.clicked() {
-                            chosen = Some(document.id.clone());
-                            ui.close();
-                        }
-                    }
-                })
-                .0
-        })
-        .inner;
+    let response = crate::ui::widgets::overflow_button(ui, rect, hidden.len(), None, &description);
+    // The strip's hairline runs on under the button, lit or not.
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        egui::Stroke::new(1.0, t.color.border),
+    );
+    // The menu egui's menu button opens, under the button.
+    let config = MenuConfig::find(ui);
+    egui::Popup::menu(&response)
+        .close_behavior(config.close_behavior)
+        .style(config.style.clone())
+        .info(
+            egui::UiStackInfo::new(egui::UiKind::Menu)
+                .with_tag_value(MenuConfig::MENU_CONFIG_TAG, config),
+        )
+        .show(|ui| {
+            ui.set_min_width(240.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut filter = String::new();
+            if hidden.len() > HIDDEN_MENU_FILTER_THRESHOLD {
+                filter = ui
+                    .data(|data| data.get_temp::<String>(filter_id))
+                    .unwrap_or_default();
+                ui.add(
+                    egui::TextEdit::singleline(&mut filter)
+                        .hint_text("Filter")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+                ui.add_space(4.0);
+            }
+            let needle = filter.trim().to_lowercase();
+            let row_height = if rect.height() >= 44.0 { 44.0 } else { 29.0 };
+            for document in hidden
+                .iter()
+                .filter(|document| document.label.to_lowercase().contains(&needle))
+            {
+                let row = ui.add_sized(
+                    [ui.available_width(), row_height],
+                    egui::Button::selectable(
+                        active.as_ref() == Some(&document.id),
+                        &document.label,
+                    ),
+                );
+                if row.clicked() {
+                    chosen = Some(document.id.clone());
+                    ui.close();
+                }
+            }
+        });
     if let Some(document) = chosen {
         ui.data_mut(|data| data.remove::<String>(filter_id));
         activate_document(state, &document);
     }
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &description)
-    });
-    ui.painter().rect_filled(
-        response.rect,
-        0.0,
-        if response.hovered() {
-            t.color.bg_hover
-        } else {
-            t.color.bg_panel
-        },
-    );
-    ui.painter().vline(
-        response.rect.left(),
-        response.rect.y_range(),
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    ui.painter().hline(
-        response.rect.x_range(),
-        response.rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-    ui.painter().text(
-        response.rect.center(),
-        egui::Align2::CENTER_CENTER,
-        format!("+{}", hidden.len()),
-        theme::sans(tokens::FS_1, FontWeight::Medium),
-        if response.hovered() {
-            t.color.text
-        } else {
-            t.color.text_dim
-        },
-    );
-    theme::paint_focus_ring(ui, &response, response.rect);
     response.on_hover_text(description);
 }
 
@@ -1117,18 +1153,19 @@ pub fn document_strip_visible(workspace: Workspace, document_count: usize) -> bo
     }
 }
 
-/// The tabs a strip draws: its documents, whether each can be closed, and
-/// the width each takes when nothing asks it to share.
+/// The tabs a strip draws: its documents, whether each can be closed, the
+/// widths of the names each can show, and how they share the strip.
 struct StripTabs<'a> {
     documents: &'a [WorkspaceDocument],
     closable: &'a [bool],
-    natural: &'a [f32],
+    widths: &'a [TabWidth],
+    fit: StripFit,
     /// The rows of a result document's tab menu, in Results.
     menu: Option<&'a [super::title_bar::menu_entries::MenuRow]>,
 }
 
-/// Draw every tab, at most `cap` wide when the strip has asked them to
-/// share it, and return where each one went, in document order.
+/// Draw every tab as the strip's fit has them share it, and return where
+/// each one went, in document order.
 ///
 /// A tab wholly outside the strip's view is given its room and nothing
 /// else: no pointer can reach it and no key can focus it, since only the
@@ -1140,17 +1177,16 @@ fn document_tabs(
     state: &mut impl DocumentSession,
     tabs: StripTabs<'_>,
     height: f32,
-    cap: Option<f32>,
 ) -> (Vec<Rect>, Option<(WorkspaceDocumentId, TabMenuChoice)>) {
     let StripTabs {
         documents,
         closable,
-        natural,
+        widths,
+        fit,
         menu: tab_menu,
     } = tabs;
     let active = authoritative_active_document(state, documents);
     let mut menu = None;
-    let max_width = cap.map_or(TAB_MAX_WIDTH, |cap| cap.min(TAB_MAX_WIDTH));
     let listened = ui.ctx().accesskit_node_builder(ui.id(), |_| ()).is_some();
     let view = ui.clip_rect().x_range();
     let mut open = None;
@@ -1161,7 +1197,7 @@ fn document_tabs(
 
     for (index, document) in documents.iter().enumerate() {
         let selected = active.as_ref() == Some(&document.id);
-        let size = Vec2::new(natural[index].min(max_width), height);
+        let size = Vec2::new(fit.width(widths[index]), height);
         let left = ui.cursor().min.x;
         if !selected && !listened && (left + size.x < view.min || left > view.max) {
             let (rect, response) = ui
@@ -1180,12 +1216,14 @@ fn document_tabs(
                     DocumentTabPresentation {
                         icon: document.icon,
                         label: &document.label,
-                        short_label: document.short_label(),
+                        shown: match document.short_label() {
+                            Some(short) if fit.short => short,
+                            _ => &document.label,
+                        },
                         selected,
                         dirty: document.dirty,
                         closable: closable[index],
-                        height,
-                        max_width,
+                        size,
                     },
                 )
             })
@@ -1565,32 +1603,18 @@ struct DocumentTabResponse {
 struct DocumentTabPresentation<'a> {
     icon: WorkbenchIcon,
     label: &'a str,
-    short_label: Option<&'a str>,
+    /// The name the tab shows: its label, or its short name when the strip
+    /// has asked for short names.
+    shown: &'a str,
     selected: bool,
     dirty: bool,
     closable: bool,
-    height: f32,
-    max_width: f32,
+    size: Vec2,
 }
 
-/// The text a tab paints at `width`: its label while the label fits, else the
-/// short form when it has one. A squeezed tab drops what its icon already
-/// says before it cuts the name.
-pub fn tab_caption<'a>(
-    label: &'a str,
-    short: Option<&'a str>,
-    natural: f32,
-    width: f32,
-) -> &'a str {
-    match short {
-        Some(short) if natural > width + 0.5 => short,
-        _ => label,
-    }
-}
-
-/// The width a tab takes when nothing asks it to share: its whole name, up
-/// to [`TAB_MAX_WIDTH`].
-fn natural_tab_width(painter: &egui::Painter, label: &str, dirty: bool, closable: bool) -> f32 {
+/// The width a tab takes showing `label` whole, up to [`TAB_MAX_WIDTH`]:
+/// its icon, the name, and the box for its dot or close.
+pub fn natural_tab_width(painter: &egui::Painter, label: &str, dirty: bool, closable: bool) -> f32 {
     let label_width = painter
         .layout_no_wrap(
             label.to_owned(),
@@ -1599,12 +1623,7 @@ fn natural_tab_width(painter: &egui::Painter, label: &str, dirty: bool, closable
         )
         .size()
         .x;
-    (TAB_PADDING_X
-        + TAB_ICON_SIZE
-        + TAB_CONTENT_GAP
-        + label_width
-        + suffix_width(dirty, closable)
-        + TAB_PADDING_X)
+    (TAB_PADDING_X + TAB_ICON_SIZE + TAB_CONTENT_GAP + label_width + mark_width(dirty, closable))
         .min(TAB_MAX_WIDTH)
 }
 
@@ -1615,26 +1634,21 @@ fn document_tab(
     let DocumentTabPresentation {
         icon,
         label,
-        short_label,
+        shown,
         selected,
         dirty,
         closable,
-        height,
-        max_width,
+        size,
     } = presentation;
     #[cfg(any(test, feature = "test-support"))]
     TABS_LAID_OUT.with(|tabs| tabs.set(tabs.get() + 1));
     let t = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_1, FontWeight::Regular);
-    let suffix_width = suffix_width(dirty, closable);
-    let natural = natural_tab_width(ui.painter(), label, dirty, closable);
-    let width = natural.min(max_width);
-    let shown = tab_caption(label, short_label, natural, width);
     let mut sense = Sense::click();
     if !selected {
         sense = sense.difference(Sense::focusable_noninteractive());
     }
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let (rect, response) = ui.allocate_exact_size(size, sense);
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
@@ -1655,6 +1669,9 @@ fn document_tab(
         node.set_description(description);
     });
 
+    // The tab runs from the strip's top to its hairline. The active one
+    // wears the page's tone over the hairline too, so it opens onto the
+    // document beneath it; a hovered one stops at the hairline.
     if selected {
         ui.painter().rect_filled(rect, 0.0, t.color.bg_app);
         ui.painter().rect_filled(
@@ -1666,7 +1683,8 @@ fn document_tab(
             t.color.accent,
         );
     } else if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, t.color.bg_hover);
+        ui.painter()
+            .rect_filled(rect.with_max_y(rect.bottom() - 1.0), 0.0, t.color.bg_hover);
     }
     ui.painter().vline(
         rect.right(),
@@ -1674,6 +1692,12 @@ fn document_tab(
         egui::Stroke::new(1.0, t.color.border),
     );
 
+    // An inactive tab's icon and name are dim; the active one's are bright.
+    let ink = if selected {
+        t.color.text
+    } else {
+        t.color.text_dim
+    };
     let icon_center_x = rect.left() + TAB_PADDING_X + TAB_ICON_SIZE * 0.5;
     icon.paint(
         ui.painter(),
@@ -1681,56 +1705,46 @@ fn document_tab(
             egui::pos2(icon_center_x, rect.center().y),
             Vec2::splat(TAB_ICON_SIZE),
         ),
-        if selected {
-            t.color.text
-        } else {
-            t.color.text_dim
-        },
+        ink,
     );
     let label_x = rect.left() + TAB_PADDING_X + TAB_ICON_SIZE + TAB_CONTENT_GAP;
-    let suffix_left = rect.right() - TAB_PADDING_X - suffix_width;
+    let label_right = rect.right() - mark_width(dirty, closable);
     let label_clip = egui::Rect::from_min_max(
         egui::pos2(label_x, rect.top()),
-        egui::pos2(suffix_left.max(label_x), rect.bottom()),
+        egui::pos2(label_right.max(label_x), rect.bottom()),
     );
-    let painted_label = elide_text(ui, shown, &font, (suffix_left - label_x).max(0.0));
+    let painted_label = elide_text(ui, shown, &font, (label_right - label_x).max(0.0));
     let shortened = painted_label != label;
-    let galley = ui
-        .painter()
-        .layout_no_wrap(painted_label, font, t.color.text);
+    let galley = ui.painter().layout_no_wrap(painted_label, font, ink);
     ui.painter().with_clip_rect(label_clip).galley(
         egui::pos2(label_x, rect.center().y - galley.size().y * 0.5),
         galley,
-        if selected {
-            t.color.text
-        } else {
-            t.color.text_dim
-        },
+        ink,
     );
 
-    let mut suffix_x = suffix_left;
-    if suffix_width > 0.0 {
-        suffix_x += TAB_CONTENT_GAP;
-    }
+    // The box at the tab's end that holds its dot or its close.
+    let mark = egui::Rect::from_center_size(
+        egui::pos2(
+            rect.right() - TAB_MARK_PADDING - TAB_MARK_SIZE * 0.5,
+            rect.center().y,
+        ),
+        Vec2::splat(TAB_MARK_SIZE),
+    );
     // The tab's unsaved marker is a live state, not a warning, so it is
     // painted in the secondary text tone rather than in amber.
-    let paint_dirty = |center: egui::Pos2| {
+    let paint_dirty = || {
         ui.painter()
-            .circle_filled(center, TAB_DIRTY_SIZE * 0.5, t.color.text_dim);
+            .circle_filled(mark.center(), TAB_DIRTY_SIZE * 0.5, t.color.text_dim);
     };
     if dirty && !closable {
-        paint_dirty(egui::pos2(suffix_x + TAB_DIRTY_SIZE * 0.5, rect.center().y));
+        paint_dirty();
     }
     let mut close_clicked = false;
     if closable {
-        let close_rect = egui::Rect::from_min_size(
-            egui::pos2(suffix_x + 2.0, rect.center().y - TAB_CLOSE_SIZE * 0.5),
-            Vec2::splat(TAB_CLOSE_SIZE),
-        );
         // accessibility-pointer-shim: the close glyph is a pointer shortcut;
         // the semantic tab exposes the equivalent Delete-key action.
         let close_response = ui.interact(
-            close_rect,
+            mark,
             response.id.with("close"),
             Sense::click().difference(Sense::focusable_noninteractive()),
         );
@@ -1738,13 +1752,13 @@ fn document_tab(
         // the close while the pointer is over the tab, as an editor's tab
         // does, so a tab never shows both.
         if dirty && !response.contains_pointer() && !close_response.contains_pointer() {
-            paint_dirty(close_rect.center());
+            paint_dirty();
         } else {
             if close_response.hovered() {
-                ui.painter().rect_filled(close_rect, 2.0, t.color.bg_active);
+                ui.painter().rect_filled(mark, 2.0, t.color.bg_active);
             }
             ui.painter().text(
-                close_rect.center(),
+                mark.center(),
                 egui::Align2::CENTER_CENTER,
                 "×",
                 theme::sans(14.0, FontWeight::Regular),
@@ -1769,12 +1783,78 @@ fn document_tab(
     }
 }
 
-pub fn suffix_width(dirty: bool, closable: bool) -> f32 {
-    match (dirty, closable) {
-        (false, false) => 0.0,
-        (true, false) => TAB_CONTENT_GAP + TAB_DIRTY_SIZE,
-        // An unsaved tab that closes shows its marker in the close's place.
-        (_, true) => TAB_CONTENT_GAP + 2.0 + TAB_CLOSE_SIZE,
+/// The room a tab keeps after its name: the gap, the box for its dot or
+/// close and the room after it, or just its padding when it shows neither.
+fn mark_width(dirty: bool, closable: bool) -> f32 {
+    if dirty || closable {
+        TAB_MARK_GAP + TAB_MARK_SIZE + TAB_MARK_PADDING
+    } else {
+        TAB_PADDING_X
+    }
+}
+
+#[cfg(test)]
+mod strip_fit_tests {
+    use super::*;
+
+    /// A cell view's tab: 180 pt at its whole name, 100 at its cell's.
+    const CELL: TabWidth = TabWidth {
+        full: 180.0,
+        short: Some(100.0),
+    };
+    /// A tab with no short name, 180 pt.
+    const FILE: TabWidth = TabWidth {
+        full: 180.0,
+        short: None,
+    };
+
+    #[test]
+    fn tabs_that_fit_show_their_whole_names() {
+        let fit = StripFit::resolve(&[CELL; 4], 720.0, 40.0);
+        assert!(!fit.short && !fit.overflowing);
+        assert_eq!(fit.cap, None);
+        assert_eq!(fit.width(CELL), 180.0);
+    }
+
+    #[test]
+    fn a_squeezed_tab_with_a_short_name_is_that_names_width() {
+        // Short of room for the whole names, each shows its cell, at its
+        // cell's width, and the rest of the strip stays empty.
+        let fit = StripFit::resolve(&[CELL; 4], 700.0, 40.0);
+        assert!(fit.short && !fit.overflowing);
+        assert_eq!(fit.cap, None);
+        assert_eq!(fit.width(CELL), 100.0);
+        // Scrolling, it is still its cell's width, not the floor's.
+        let fit = StripFit::resolve(&[CELL; 12], 700.0, 40.0);
+        assert!(fit.overflowing);
+        assert_eq!(fit.width(CELL), 100.0);
+        assert!(fit.width(CELL) < TAB_MIN_WIDTH);
+    }
+
+    #[test]
+    fn a_name_that_must_be_cut_shares_a_cap_no_narrower_than_the_floor() {
+        // Two cut tabs share what the two cells leave.
+        let fit = StripFit::resolve(&[CELL, CELL, FILE, FILE], 520.0, 40.0);
+        assert!(fit.short && !fit.overflowing);
+        assert_eq!(fit.cap, Some(160.0));
+        assert_eq!(fit.width(FILE), 160.0);
+        assert_eq!(fit.width(CELL), 100.0);
+        // Past the floor, the strip scrolls and gives up the button's room.
+        let fit = StripFit::resolve(&[CELL, CELL, FILE, FILE], 450.0, 40.0);
+        assert!(fit.overflowing);
+        assert_eq!(fit.tabs_width, 410.0);
+        assert_eq!(fit.width(FILE), TAB_MIN_WIDTH);
+        assert_eq!(fit.width(CELL), 100.0);
+    }
+
+    #[test]
+    fn the_cap_leaves_narrower_tabs_their_widths() {
+        assert_eq!(shared_width_cap(&[100.0, 180.0, 180.0], 500.0), None);
+        assert_eq!(shared_width_cap(&[100.0, 180.0, 180.0], 420.0), Some(160.0));
+        assert_eq!(
+            shared_width_cap(&[100.0, 180.0, 180.0], 300.0),
+            Some(TAB_MIN_WIDTH)
+        );
     }
 }
 
