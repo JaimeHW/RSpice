@@ -1,7 +1,7 @@
 //! Workspace-scoped document tabs. Stable project identities drive every tab;
 //! the shell never fabricates datasets, source files, or verification records.
 
-use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::containers::menu::MenuButton;
 use egui::{Frame, Layout, Panel, Rect, Sense, Ui, Vec2};
 
 use crate::state::{AssemblyVariant, AssemblyVariantCatalog, AssemblyVariantId};
@@ -742,50 +742,38 @@ fn hidden_documents_button(
         rect.bottom() - 0.5,
         egui::Stroke::new(1.0, t.color.border),
     );
-    // The menu egui's menu button opens, under the button.
-    let config = MenuConfig::find(ui);
-    egui::Popup::menu(&response)
-        .close_behavior(config.close_behavior)
-        .style(config.style.clone())
-        .info(
-            egui::UiStackInfo::new(egui::UiKind::Menu)
-                .with_tag_value(MenuConfig::MENU_CONFIG_TAG, config),
-        )
-        .show(|ui| {
-            ui.set_min_width(240.0);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut filter = String::new();
-            if hidden.len() > HIDDEN_MENU_FILTER_THRESHOLD {
-                filter = ui
-                    .data(|data| data.get_temp::<String>(filter_id))
-                    .unwrap_or_default();
-                ui.add(
-                    egui::TextEdit::singleline(&mut filter)
-                        .hint_text("Filter")
-                        .desired_width(f32::INFINITY),
-                );
-                ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
-                ui.add_space(4.0);
+    crate::ui::widgets::menu_popup(&response).show(|ui| {
+        ui.set_min_width(240.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut filter = String::new();
+        if hidden.len() > HIDDEN_MENU_FILTER_THRESHOLD {
+            filter = ui
+                .data(|data| data.get_temp::<String>(filter_id))
+                .unwrap_or_default();
+            ui.add(
+                egui::TextEdit::singleline(&mut filter)
+                    .hint_text("Filter")
+                    .desired_width(f32::INFINITY),
+            );
+            ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
+            ui.add_space(4.0);
+        }
+        let needle = filter.trim().to_lowercase();
+        let row_height = if rect.height() >= 44.0 { 44.0 } else { 29.0 };
+        for document in hidden
+            .iter()
+            .filter(|document| document.label.to_lowercase().contains(&needle))
+        {
+            let row = ui.add_sized(
+                [ui.available_width(), row_height],
+                egui::Button::selectable(active.as_ref() == Some(&document.id), &document.label),
+            );
+            if row.clicked() {
+                chosen = Some(document.id.clone());
+                ui.close();
             }
-            let needle = filter.trim().to_lowercase();
-            let row_height = if rect.height() >= 44.0 { 44.0 } else { 29.0 };
-            for document in hidden
-                .iter()
-                .filter(|document| document.label.to_lowercase().contains(&needle))
-            {
-                let row = ui.add_sized(
-                    [ui.available_width(), row_height],
-                    egui::Button::selectable(
-                        active.as_ref() == Some(&document.id),
-                        &document.label,
-                    ),
-                );
-                if row.clicked() {
-                    chosen = Some(document.id.clone());
-                    ui.close();
-                }
-            }
-        });
+        }
+    });
     if let Some(document) = chosen {
         ui.data_mut(|data| data.remove::<String>(filter_id));
         activate_document(state, &document);
