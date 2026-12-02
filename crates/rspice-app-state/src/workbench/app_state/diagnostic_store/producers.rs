@@ -348,6 +348,9 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
         PreflightRemediation::SimulationPlan {
             analysis: Some(analysis),
         } => format!("simulation-plan:{analysis}"),
+        PreflightRemediation::AnalysisField { analysis, field } => {
+            format!("simulation-plan:{analysis}:{field}")
+        }
         PreflightRemediation::ConnectRules => "connect-rules".to_owned(),
         PreflightRemediation::ProjectTechnology => "project-technology".to_owned(),
         PreflightRemediation::Models {
@@ -465,6 +468,7 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
         }
         PreflightRemediation::DesignChecks
         | PreflightRemediation::SimulationPlan { .. }
+        | PreflightRemediation::AnalysisField { .. }
         | PreflightRemediation::RuleSetup
         | PreflightRemediation::Specification { .. }
         | PreflightRemediation::SavedOutput { .. }
@@ -477,7 +481,8 @@ const fn remediation_producer(remediation: &PreflightRemediation) -> (&'static s
 fn remediation_subject(remediation: &PreflightRemediation) -> String {
     match remediation {
         PreflightRemediation::DesignChecks => "Design checks".to_owned(),
-        PreflightRemediation::SimulationPlan { .. } => "Analyses".to_owned(),
+        PreflightRemediation::SimulationPlan { .. }
+        | PreflightRemediation::AnalysisField { .. } => "Analyses".to_owned(),
         PreflightRemediation::ConnectRules => "Connect rules".to_owned(),
         PreflightRemediation::ProjectTechnology => "Project technology".to_owned(),
         PreflightRemediation::Models {

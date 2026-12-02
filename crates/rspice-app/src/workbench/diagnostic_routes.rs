@@ -254,26 +254,11 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
         // rather than skipped: the page would otherwise settle on its first
         // analysis, which the finding is not about. A finding about the plan
         // as a whole leaves the selection where it was.
-        PreflightRemediation::SimulationPlan { analysis } => {
-            if let Some(analysis) = analysis {
-                let held = app
-                    .state
-                    .model
-                    .sim_setup
-                    .stable_analysis_plan()
-                    .is_ok_and(|plan| plan.instance(analysis).is_some());
-                if held {
-                    app.state.simulate.active_analysis_instance = Some(analysis);
-                } else {
-                    let refusal = app
-                        .state
-                        .workbench
-                        .messages()
-                        .text(MessageId::ProblemRouteAnalysisGone);
-                    app.state.prompt(refusal);
-                }
-            }
-            app.execute_command_key(SimulateCommand::Page(SimulationPage::Analyses).key());
+        PreflightRemediation::SimulationPlan { analysis } => open_analysis(app, analysis, None),
+        // A finding about one field opens its analysis the same way, and the
+        // form puts that field in view with the keyboard in it.
+        PreflightRemediation::AnalysisField { analysis, field } => {
+            open_analysis(app, Some(analysis), Some(field));
         }
         PreflightRemediation::ConnectRules => {
             app.execute_command_key(SimulateCommand::Page(SimulationPage::ConnectRules).key());
@@ -434,6 +419,36 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             }
         }
     }
+}
+
+/// The Analyses page, on `analysis` when one is named and the plan still
+/// holds it, with `field` of its form to be put in view and given the
+/// keyboard when one is named.
+fn open_analysis(
+    app: &mut RSpiceApp,
+    analysis: Option<rspice_app_state::product::AnalysisInstanceId>,
+    field: Option<String>,
+) {
+    if let Some(analysis) = analysis {
+        let held = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .is_ok_and(|plan| plan.instance(analysis).is_some());
+        if held {
+            app.state.simulate.active_analysis_instance = Some(analysis);
+            app.state.simulate.focus_field = field.map(|field| (analysis, field));
+        } else {
+            let refusal = app
+                .state
+                .workbench
+                .messages()
+                .text(MessageId::ProblemRouteAnalysisGone);
+            app.state.prompt(refusal);
+        }
+    }
+    app.execute_command_key(SimulateCommand::Page(SimulationPage::Analyses).key());
 }
 
 /// Show the SPICE directive note `id` of `cell_view` selected and centred,

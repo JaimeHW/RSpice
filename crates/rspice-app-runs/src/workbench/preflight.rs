@@ -1000,11 +1000,20 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                 .iter()
                 .filter(|instance| instance.enabled())
             {
-                if let Some(error) = model
-                    .sim_setup
-                    .analysis_draft_validation_error(instance.draft())
-                {
+                // Every field the analysis refuses is a finding of its own,
+                // and one about a field opens the page on that field.
+                for refusal in model.sim_setup.analysis_draft_refusals(instance.draft()) {
+                    let error = refusal.reason;
                     let (headline, required) = field_finding(instance.display_name(), &error);
+                    let remediation = match refusal.field {
+                        Some(field) => PreflightRemediation::AnalysisField {
+                            analysis: instance.id(),
+                            field: field.to_owned(),
+                        },
+                        None => PreflightRemediation::SimulationPlan {
+                            analysis: Some(instance.id()),
+                        },
+                    };
                     blockers.push(PreflightIssue {
                         check: "Analyses".to_owned(),
                         headline,
@@ -1016,9 +1025,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                             )
                         ),
                         required,
-                        remediation: PreflightRemediation::SimulationPlan {
-                            analysis: Some(instance.id()),
-                        },
+                        remediation,
                     });
                 }
                 // A name the analysis gives to a net, a part, a source or a
@@ -1043,8 +1050,9 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                             stale.thing,
                             design_names.design()
                         ),
-                        remediation: PreflightRemediation::SimulationPlan {
-                            analysis: Some(instance.id()),
+                        remediation: PreflightRemediation::AnalysisField {
+                            analysis: instance.id(),
+                            field: stale.label.to_owned(),
                         },
                     });
                 }

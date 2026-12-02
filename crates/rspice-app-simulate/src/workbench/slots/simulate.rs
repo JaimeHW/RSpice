@@ -43,6 +43,10 @@ pub struct SimulateState {
     pub simulation_workflow: Option<crate::workbench::state::SimulationWorkflowDialog>,
     /// The Simulate field that has the keyboard and has not committed yet.
     pub open_draft: Option<crate::workbench::state::OpenDraft>,
+    /// The field of an analysis's form a followed finding is about, by the
+    /// label the form draws it under: the form puts it in view and gives it
+    /// the keyboard the next time it draws that analysis.
+    pub focus_field: Option<(crate::product::AnalysisInstanceId, String)>,
     /// The analysis editor's advanced-option sections the reader opened, by
     /// heading. Each starts closed, and one opened stays open on every
     /// analysis that has it.
@@ -115,6 +119,7 @@ impl Default for SimulateState {
             simulation_surface_editor_anchor_y: None,
             simulation_workflow: None,
             open_draft: None,
+            focus_field: None,
             open_option_sections: Default::default(),
             form_committed: false,
             selected_specification: None,

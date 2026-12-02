@@ -48,6 +48,13 @@ pub enum PreflightRemediation {
         /// the reader left it.
         analysis: Option<crate::product::AnalysisInstanceId>,
     },
+    /// The Analyses page, open on the analysis with the field the finding is
+    /// about in view and holding the keyboard: the field by the label its
+    /// form draws it under.
+    AnalysisField {
+        analysis: crate::product::AnalysisInstanceId,
+        field: String,
+    },
     /// The Connect rules page, where the run selects the connectrules block
     /// that converts its analog/digital boundaries: a finding whose remedy is
     /// that selection and that no drawn object owns, such as a design that
@@ -167,7 +174,9 @@ impl PreflightRemediation {
     pub const fn simulate_page(&self) -> Option<crate::state::SimulationPage> {
         use crate::state::SimulationPage;
         match self {
-            Self::SimulationPlan { .. } => Some(SimulationPage::Analyses),
+            Self::SimulationPlan { .. } | Self::AnalysisField { .. } => {
+                Some(SimulationPage::Analyses)
+            }
             Self::SavedOutput { .. } => Some(SimulationPage::Outputs),
             Self::RunSet {
                 dimension: Some(_), ..
