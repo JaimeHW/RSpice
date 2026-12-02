@@ -392,7 +392,29 @@ pub(in crate::workbench::surfaces) fn choice_row(
     options: &[&str],
     value: &mut usize,
 ) -> bool {
-    field_cell(ui, label, None, |ui| {
+    choice_row_helped(ui, label, None, options, value)
+}
+
+/// [`choice_row`] whose hover says what the choices do, where the label
+/// cannot.
+pub(super) fn hinted_choice_row(
+    ui: &mut Ui,
+    label: &str,
+    options: &[&str],
+    value: &mut usize,
+    hint: &str,
+) -> bool {
+    choice_row_helped(ui, label, Some(hint), options, value)
+}
+
+fn choice_row_helped(
+    ui: &mut Ui,
+    label: &str,
+    helper: Option<&str>,
+    options: &[&str],
+    value: &mut usize,
+) -> bool {
+    field_cell(ui, label, helper, |ui| {
         let options = options
             .iter()
             .map(|option| (*option).to_owned())

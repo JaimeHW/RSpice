@@ -28,15 +28,16 @@ pub(super) fn fields(
     } else {
         Axis::Offset
     };
-    name_input_row(
+    hinted_name_input_row(
         ui,
         "Explicit frequencies (Hz, optional)",
         &mut s.explicit_frequencies,
+        "A list or a linear sweep takes signed frequencies. The other outputs share the \
+         same offset; integration reads each output's physical band, from zero up.",
     );
     ui.add_enabled_ui(s.explicit_frequencies.trim().is_empty(), |ui| {
         frequency_sweep_fields(ui, &mut s.sweep, policy, locale)
     });
-    ui.small("Lists and linear sweeps accept signed frequencies. Other outputs share the same translated offset. Integration uses each output's physical nonnegative frequency band.");
     observation_fields(
         ui,
         &mut s.current_output,
@@ -74,8 +75,13 @@ pub(super) fn fields(
             ..Default::default()
         });
     }
-    ui.small("Each tuple has one signed integer per QPSS tone. Voltage and retained branch-current outputs retain their mutual complex noise correlations.");
-    switch_row(ui, "Input-referred noise", &mut s.input_referral);
+    hinted_switch_row(
+        ui,
+        "Input-referred noise",
+        &mut s.input_referral,
+        "Refers the noise to a unit input voltage or current. Where the transfer is zero \
+         the referred value is unavailable; the output noise stands.",
+    );
     if s.input_referral {
         design_name_row(
             ui,
@@ -85,8 +91,7 @@ pub(super) fn fields(
             &mut s.input_source,
             names,
         );
-        input_row(ui, "Input signal tuple", &mut s.input_lattice);
-        ui.small("Referral uses a unit input voltage or current. A zero transfer retains an unavailable value while output noise remains valid.");
+        hinted_input_row(ui, "Input signal tuple", &mut s.input_lattice, TUPLE);
     }
     let mut lattice = match s.lattice_selection {
         Lattice::AllRetained => 0,
@@ -144,10 +149,22 @@ pub(super) fn fields(
         _ => Sources::All,
     };
     if s.source_selection != Sources::All {
-        transfer_list(ui, "Mechanism names, one per line", &mut s.source_names);
-        ui.small("Use complete contributor names, such as Rs thermal. Selection changes included noise, while the QPSS bias and circuit remain the same.");
+        hinted_transfer_list(
+            ui,
+            "Mechanism names, one per line",
+            Some(
+                "Whole contributor names, such as Rs thermal. The choice changes which noise \
+                 is counted, not the QPSS bias or the circuit.",
+            ),
+            &mut s.source_names,
+        );
     }
-    switch_row(ui, "Integrated noise", &mut s.integrated_noise);
+    hinted_switch_row(
+        ui,
+        "Integrated noise",
+        &mut s.integrated_noise,
+        AUTONOMOUS_INTEGRATION,
+    );
     if s.integrated_noise {
         let mut method = usize::from(s.integration_method == Integration::LogLog);
         choice_row(
@@ -161,15 +178,32 @@ pub(super) fn fields(
         } else {
             Integration::LogLog
         };
-        input_row(ui, "Band start (Hz, optional)", &mut s.band_start);
-        input_row(ui, "Band stop (Hz, optional)", &mut s.band_stop);
-        ui.small("Leave both limits empty for the full sweep. The sweep must cover the requested band. Undefined input samples are never bridged; log-log interpolation uses linear segments at zero frequency or density.");
+        for (label, limit) in [
+            ("Band start (Hz, optional)", &mut s.band_start),
+            ("Band stop (Hz, optional)", &mut s.band_stop),
+        ] {
+            hinted_input_row(
+                ui,
+                label,
+                limit,
+                "Both blank integrate the whole sweep, which must cover the band. An \
+                 undefined sample is never bridged; log-log interpolation is linear at zero \
+                 frequency or density.",
+            );
+        }
     }
-    switch_row(ui, "Rank noise contributors", &mut s.contributor_ranking);
-    if s.integrated_noise || s.contributor_ranking {
-        ui.small("For an autonomous oscillator, keep integration samples on one side of each oscillator spectral line. Integration across a free-phase pole is undefined.");
-    }
-    switch_row(ui, "Noise figure", &mut s.noise_figure);
+    hinted_switch_row(
+        ui,
+        "Rank noise contributors",
+        &mut s.contributor_ranking,
+        AUTONOMOUS_INTEGRATION,
+    );
+    hinted_switch_row(
+        ui,
+        "Noise figure",
+        &mut s.noise_figure,
+        "Refers the input to an ideal voltage source with its physical series resistor.",
+    );
     if s.noise_figure {
         input_row(ui, "Series source resistor", &mut s.source_resistor);
         input_row(
@@ -177,23 +211,27 @@ pub(super) fn fields(
             "Reference temperature (K)",
             &mut s.reference_temperature,
         );
-        transfer_list(
+        hinted_transfer_list(
             ui,
             "Reference tuples (optional, one per line)",
+            Some(
+                "Blank refers to the signal's single sideband; list the signal and image \
+                 tuples for a summed reference. The selected noise tuples must include them.",
+            ),
             &mut s.reference_lattices,
         );
-        ui.small("Enable input referral to an ideal voltage source with its physical series resistor. Leave reference tuples empty for the signal's single-sideband reference, or list signal and image tuples for a summed reference. The selected noise window must include them.");
     }
     let mut method = match s.linear_method {
         Method::Auto => 0,
         Method::Direct => 1,
         Method::Krylov => 2,
     };
-    choice_row(
+    hinted_choice_row(
         ui,
         "Linear solver",
         &["Automatic", "Direct", "Krylov"],
         &mut method,
+        KRYLOV_ABOVE,
     );
     s.linear_method = match method {
         1 => Method::Direct,
@@ -212,8 +250,18 @@ pub(super) fn fields(
         &mut s.krylov_cycles,
         s.linear_method != Method::Direct,
     );
-    input_row(ui, "Relative adjoint tolerance", &mut s.linear_tolerance);
+    hinted_input_row(
+        ui,
+        "Relative adjoint tolerance",
+        &mut s.linear_tolerance,
+        ADJOINT_TOLERANCE,
+    );
 }
+
+/// What integrating an autonomous oscillator's noise must keep clear of.
+const AUTONOMOUS_INTEGRATION: &str = "For an autonomous oscillator, keep the samples on one \
+                                      side of each spectral line: integrating across a \
+                                      free-phase pole is undefined.";
 fn observation_fields(
     ui: &mut Ui,
     current: &mut bool,
@@ -232,9 +280,10 @@ fn observation_fields(
     );
     *current = quantity == 1;
     if *current {
-        design_name_row(
+        hinted_design_name_row(
             ui,
             "Current branch",
+            Some(CURRENT_BRANCH),
             DesignNameKind::Instance,
             false,
             branch,
@@ -251,5 +300,11 @@ fn observation_fields(
             names,
         );
     }
-    input_row(ui, "Output tuple", lattice);
+    hinted_input_row(
+        ui,
+        "Output tuple",
+        lattice,
+        "One signed integer per QPSS tone. Voltage and branch-current outputs keep their \
+         mutual noise correlations.",
+    );
 }

@@ -15,12 +15,13 @@ use crate::simulation::plan::{
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, choice_row,
     design_name_row, design_name_row_enabled, design_name_set_row, frequency_sweep_fields,
-    full_width_field, input_row, input_row_enabled, name_input_row, sub_header, switch_row,
+    full_width_field, hinted_choice_row, hinted_design_name_row, hinted_input_row,
+    hinted_input_row_enabled, hinted_name_input_row, hinted_switch_row, input_row,
+    input_row_enabled, name_input_row, sub_header, switch_row,
 };
 
 /// Render the QPSS fields.
 pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNames<'_>) {
-    ui.small("QPSS resolves independent tones and their mixing products. Autonomous mode solves one free-running frequency while keeping the other tones fixed.");
     name_input_row(ui, "Tone frequencies", &mut setup.tones);
     name_input_row(ui, "Harmonic orders", &mut setup.harmonics);
     input_row(
@@ -33,15 +34,20 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         "Collocation points (optional)",
         &mut setup.collocation_points,
     );
-    input_row_enabled(
+    hinted_input_row_enabled(
         ui,
         "Oversampling per tone",
         &mut setup.oversample,
+        "One sampling count for every tone, or one count per tone, separated by commas.",
         setup.collocation_points.trim().is_empty(),
     );
-    ui.small("Use one sampling count for all tones, or comma-separated counts for each tone.");
-    name_input_row(ui, "AC-only source tones", &mut setup.source_tones);
-    ui.small("Assignments use V1=1, V2=2. SIN, PULSE and other waveforms use their authored frequencies.");
+    hinted_name_input_row(
+        ui,
+        "AC-only source tones",
+        &mut setup.source_tones,
+        "Each AC-only source's tone, as V1=1, V2=2. SIN, PULSE and other waveforms run at \
+         their own frequencies.",
+    );
     switch_row(
         ui,
         "Initialize from DC operating point",
@@ -65,10 +71,11 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         _ => Method::Auto,
     };
     let iterative = setup.linear_method != Method::Direct;
-    input_row_enabled(
+    hinted_input_row_enabled(
         ui,
         "Krylov restart vectors",
         &mut setup.krylov_restart,
+        "From 8 to 64: each restart cycle uses up to this many vectors.",
         iterative,
     );
     input_row_enabled(
@@ -83,7 +90,6 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         &mut setup.linear_tolerance,
         iterative,
     );
-    ui.small("Each restart cycle uses up to the requested number of vectors (8–64).");
     input_row(ui, "Max iterations", &mut setup.max_iterations);
     input_row(ui, "Relative tolerance", &mut setup.relative_tolerance);
     input_row(
@@ -97,7 +103,14 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         &mut setup.voltage_absolute_tolerance,
     );
     input_row(ui, "Maximum backtracks", &mut setup.max_backtracks);
-    switch_row(ui, "Autonomous oscillator", &mut setup.autonomous);
+    hinted_switch_row(
+        ui,
+        "Autonomous oscillator",
+        &mut setup.autonomous,
+        "Solves one free-running frequency while the other tones stay fixed. The QPAC, \
+         QPXF and QPNOISE analyses that read it need nonzero probe offsets: the \
+         oscillator's absolute phase has no finite DC response.",
+    );
     // The oscillator rows are greyed rather than hidden outside autonomous
     // mode: a row that disappears takes its reason with it, and moves every
     // row below it.
@@ -110,13 +123,14 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         names,
         autonomous,
     );
-    input_row_enabled(
+    hinted_input_row_enabled(
         ui,
         "Free tone number",
         &mut setup.oscillator_tone,
+        "Tone numbers start at 1. The tone's frequency above is the starting guess. \
+         Sources must drive only the other tones.",
         autonomous,
     );
-    ui.small("Tone numbers start at 1. Its frequency above is the starting guess. Sources must drive only the other tones.");
     input_row_enabled(
         ui,
         "Phase tuple (blank: fundamental)",
@@ -141,14 +155,14 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         &mut setup.oscillator_frequency_step,
         autonomous,
     );
-    input_row_enabled(
+    hinted_input_row_enabled(
         ui,
         "Additional startup seeds",
         &mut setup.oscillator_seeds,
+        "Each seed is node,amplitude,phase in degrees, separated by semicolons, such as \
+         quadrature,0.1,-90. Seeds start the selected tuple; they do not drive the circuit.",
         autonomous,
     );
-    ui.small("Seeds use node,amplitude,phase-degrees separated by semicolons, such as quadrature,0.1,-90. They initialize the selected tuple; they do not drive the circuit.");
-    ui.small("Autonomous QPAC, QPXF and QPNOISE require nonzero probe offsets. Absolute oscillator phase has no finite DC response.");
 }
 
 /// Render the QPAC fields.
@@ -159,15 +173,16 @@ pub(super) fn ac_fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    name_input_row(
+    hinted_name_input_row(
         ui,
         "Explicit probe offsets (optional)",
         &mut setup.explicit_offsets,
+        "Offsets in Hz, in increasing order; blank sweeps the range below. A tuple k \
+         selects the physical frequency offset + k\u{b7}tones.",
     );
     ui.add_enabled_ui(setup.explicit_offsets.trim().is_empty(), |ui| {
         frequency_sweep_fields(ui, &mut setup.sweep, policy, locale);
     });
-    ui.small("Offsets are in Hz. Enter an increasing list, or leave it blank to generate a sweep. A tuple k selects the physical frequency offset + k·tones.");
     design_name_row(
         ui,
         "Input source",
@@ -192,9 +207,18 @@ pub(super) fn ac_fields(
         &mut setup.output_ref,
         names,
     );
-    name_input_row(ui, "Input lattice", &mut setup.input_lattice);
-    name_input_row(ui, "Output lattice", &mut setup.output_lattice);
-    ui.small("Enter one signed integer per QPSS tone. Both tuples must be retained by the selected QPSS analysis.");
+    for (label, tuple) in [
+        ("Input lattice", &mut setup.input_lattice),
+        ("Output lattice", &mut setup.output_lattice),
+    ] {
+        hinted_name_input_row(
+            ui,
+            label,
+            tuple,
+            "One signed integer per QPSS tone. The selected QPSS analysis must keep both \
+             tuples.",
+        );
+    }
     input_row(ui, "Drive magnitude (V or A)", &mut setup.magnitude);
     input_row(ui, "Drive phase (degrees)", &mut setup.phase_degrees);
     use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Method;
@@ -203,11 +227,12 @@ pub(super) fn ac_fields(
         Method::Direct => 1,
         Method::Krylov => 2,
     };
-    choice_row(
+    hinted_choice_row(
         ui,
         "Linear solver",
         &["Automatic", "Direct", "Krylov"],
         &mut method,
+        KRYLOV_ABOVE,
     );
     setup.linear_method = match method {
         1 => Method::Direct,
@@ -226,10 +251,12 @@ pub(super) fn ac_fields(
         &mut setup.krylov_cycles,
         setup.linear_method != Method::Direct,
     );
-    input_row(
+    hinted_input_row(
         ui,
         "Relative equation tolerance",
         &mut setup.linear_tolerance,
+        "With the absolute tolerances below, qualifies the physical equations for either \
+         solver.",
     );
     input_row(
         ui,
@@ -241,7 +268,6 @@ pub(super) fn ac_fields(
         "Absolute voltage tolerance (V)",
         &mut setup.voltage_absolute_tolerance,
     );
-    ui.small("Automatic mode uses Krylov above 512 coupled coordinates. Relative and absolute tolerances qualify the physical equations for either solver.");
 }
 
 /// Render the QP noise fields.
@@ -280,25 +306,28 @@ pub(super) fn transfer_fields(
     } else {
         Axis::Offset
     };
-    name_input_row(
+    hinted_name_input_row(
         ui,
         "Explicit frequencies (Hz, optional)",
         &mut setup.explicit_frequencies,
+        "In increasing order; blank sweeps the range below. A list or a linear sweep \
+         takes zero and negative frequencies; a logarithmic sweep takes positive ones only.",
     );
     ui.add_enabled_ui(setup.explicit_frequencies.trim().is_empty(), |ui| {
         frequency_sweep_fields(ui, &mut setup.sweep, policy, locale)
     });
-    ui.small("Use an increasing list or generate a sweep. Linear sweeps and lists accept negative frequencies and zero. Logarithmic sweeps require positive frequencies.");
     let mut source = match setup.source_selection {
         Sources::Single => 0,
         Sources::Named => 1,
         Sources::AllIndependent => 2,
     };
-    choice_row(
+    hinted_choice_row(
         ui,
         "Input sources",
         &["One source", "Selected sources", "All independent sources"],
         &mut source,
+        "Each transfer is per unit voltage or current at its source; the source's AC \
+         magnitude and phase do not scale it.",
     );
     setup.source_selection = match source {
         1 => Sources::Named,
@@ -327,7 +356,6 @@ pub(super) fn transfer_fields(
         }
         Sources::AllIndependent => {}
     }
-    ui.small("Each transfer is per unit voltage or current at its source. Source AC magnitude and phase do not scale it.");
     let mut output = usize::from(setup.current_output);
     choice_row(
         ui,
@@ -337,15 +365,15 @@ pub(super) fn transfer_fields(
     );
     setup.current_output = output == 1;
     if setup.current_output {
-        design_name_row(
+        hinted_design_name_row(
             ui,
             "Current branch",
+            Some(CURRENT_BRANCH),
             DesignNameKind::Instance,
             false,
             &mut setup.output_branch,
             names,
         );
-        ui.small("Select a voltage source/current probe, inductor, or another retained branch current. Insert a current probe before running QPSS to measure a branch without its own current unknown.");
     } else {
         design_name_row(
             ui,
@@ -370,7 +398,7 @@ pub(super) fn transfer_fields(
         Sidebands::MaxOrders => 2,
         Sidebands::AllRetained => 3,
     };
-    choice_row(
+    hinted_choice_row(
         ui,
         "Input sidebands",
         &[
@@ -380,6 +408,8 @@ pub(super) fn transfer_fields(
             "All retained tuples",
         ],
         &mut sidebands,
+        "Input frequency = output frequency + (input tuple \u{2212} output tuple)\u{b7}tones. \
+         Tuples and order limits must fit the selected QPSS lattice.",
     );
     setup.sideband_selection = match sidebands {
         1 => Sidebands::Explicit,
@@ -399,28 +429,32 @@ pub(super) fn transfer_fields(
         }
         Sidebands::AllRetained => {}
     }
-    input_row(ui, "Output tuple", &mut setup.output_lattice);
-    ui.small("A tuple has one signed integer per QPSS tone, separated by commas. Input frequency = output frequency + (input tuple − output tuple)·tones. Tuples and order limits must fit the selected QPSS lattice.");
-    switch_row(ui, "Group delay", &mut setup.group_delay);
+    hinted_input_row(ui, "Output tuple", &mut setup.output_lattice, TUPLE);
+    hinted_switch_row(
+        ui,
+        "Group delay",
+        &mut setup.group_delay,
+        "The phase's derivative, sampled across the sweep: use enough points to resolve \
+         each phase rotation. A zero or faint transfer, or an ambiguous phase step, leaves \
+         the delay undefined there.",
+    );
     input_row_enabled(
         ui,
         "Group-delay magnitude floor",
         &mut setup.group_delay_magnitude_floor,
         setup.group_delay,
     );
-    if setup.group_delay {
-        ui.small("Delay is the phase derivative sampled across the sweep. Use enough frequency points to resolve phase rotations. Zero or low-magnitude transfers and ambiguous phase steps retain an undefined status.");
-    }
     let mut method = match setup.linear_method {
         Method::Auto => 0,
         Method::Direct => 1,
         Method::Krylov => 2,
     };
-    choice_row(
+    hinted_choice_row(
         ui,
         "Linear solver",
         &["Automatic", "Direct", "Krylov"],
         &mut method,
+        KRYLOV_ABOVE,
     );
     setup.linear_method = match method {
         1 => Method::Direct,
@@ -439,16 +473,36 @@ pub(super) fn transfer_fields(
         &mut setup.krylov_cycles,
         setup.linear_method != Method::Direct,
     );
-    input_row(
+    hinted_input_row(
         ui,
         "Relative adjoint tolerance",
         &mut setup.linear_tolerance,
+        ADJOINT_TOLERANCE,
     );
-    ui.small("Automatic mode uses Krylov above 512 coupled coordinates. The relative tolerance qualifies the adjoint equations for either solver.");
 }
 
+/// What the Linear solver's Automatic does.
+const KRYLOV_ABOVE: &str = "Automatic uses Krylov above 512 coupled coordinates, and Direct below.";
+
+/// What the relative adjoint tolerance qualifies.
+const ADJOINT_TOLERANCE: &str = "Qualifies the adjoint equations for either solver.";
+
+/// How a tuple is written.
+const TUPLE: &str = "One signed integer per QPSS tone, separated by commas.";
+
+/// Which branches a current output reads.
+const CURRENT_BRANCH: &str = "A voltage source, current probe, inductor or another branch \
+                              whose current QPSS keeps. To read a branch without one, place a \
+                              current probe on it before QPSS runs.";
+
 fn transfer_list(ui: &mut Ui, label: &str, value: &mut String) {
-    full_width_field(ui, label, None, 76.0, |ui| {
+    hinted_transfer_list(ui, label, None, value);
+}
+
+/// A list of tuples or names, one per line, whose hover says how they are
+/// written.
+fn hinted_transfer_list(ui: &mut Ui, label: &str, hint: Option<&str>, value: &mut String) {
+    full_width_field(ui, label, hint, 76.0, |ui| {
         crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
             ui.add_sized(
                 [ui.available_width(), 76.0],
