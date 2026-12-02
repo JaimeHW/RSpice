@@ -80,6 +80,7 @@ pub fn paint_x_caption_below(
 }
 
 /// An abscissa as its row draws it.
+#[derive(Clone, Copy)]
 pub struct XAxisRow<'a> {
     /// The ticks of the range the plot above shows.
     pub axis: &'a Axis,
@@ -104,41 +105,62 @@ pub fn paint_x_axis_band(painter: &Painter, rect: Rect, t: &Tokens) {
     );
 }
 
-/// Where the values of a row over `plot` stand, left to right, as
-/// [`paint_x_axis_row`] sets them with nothing to keep clear: the stretches a
-/// box sharing the row slides along to stay off.
+/// Where the values of `row` stand, left to right, as [`paint_x_axis_row`]
+/// sets them in a row spanning `span`: the stretches a box sharing the row
+/// slides along to stay off, given the row with nothing to keep clear.
 pub fn x_axis_value_spans(
     painter: &Painter,
-    axis: &Axis,
-    scale: XScale,
-    plot: Rangef,
+    span: Rangef,
+    row: XAxisRow<'_>,
     t: &Tokens,
 ) -> Vec<Rangef> {
-    row_values(painter, axis, scale, plot, &[], t)
+    row_values(painter, span, row, t)
         .into_iter()
         .map(|(left, galley, _)| Rangef::new(left, left + galley.size().x))
         .collect()
 }
 
-/// The values a row sets, each with its left edge and ink: the offset anchor
-/// first when the values are offsets from one, then the tick values, each
-/// centred on its tick.
+/// Where the gutter's caption ends: a gap short of the plot, whatever its
+/// width, as it is set right-aligned against that edge.
+fn caption_right(plot: Rangef) -> f32 {
+    plot.min - X_CAPTION_GAP
+}
+
+/// The values a row spanning `span` sets, each with its left edge and ink:
+/// the offset anchor first when the values are offsets from one, then the
+/// tick values, each centred on its tick.
 ///
-/// A value stands on its tick and says that tick's value, or is not drawn:
-/// one that would cross the plot's edge (and so reach the gutter's caption),
-/// overlap the anchor or a column in `keep_clear` is dropped, never moved.
-/// When the values would crowd one another the row names every 2nd, 5th,
-/// 10th, 20th... tick, the smallest stride whose values stand clear, counted
-/// from zero so 0 is named when it is in range: the values left keep even
-/// steps.
+/// A value stands on its tick and says that tick's value, or is not drawn.
+/// One at the plot's end hangs past its edge, as ViVA's and ADS's end values
+/// do, into the room the row has there: up to a value's gap from the
+/// gutter's caption on the left (the row's edge where the caption stands
+/// elsewhere), up to the row's edge on the right. One that would leave that
+/// room, overlap the anchor or a column in `keep_clear` is dropped, never
+/// moved. When the values would crowd one another the row names every 2nd,
+/// 5th, 10th, 20th... tick, the smallest stride whose values stand clear,
+/// counted from zero so 0 is named when it is in range: the values left keep
+/// even steps.
 fn row_values(
     painter: &Painter,
-    axis: &Axis,
-    scale: XScale,
-    plot: Rangef,
-    keep_clear: &[Rangef],
+    across: Rangef,
+    row: XAxisRow<'_>,
     t: &Tokens,
 ) -> Vec<(f32, Arc<Galley>, Color32)> {
+    let XAxisRow {
+        axis,
+        scale,
+        plot,
+        caption,
+        keep_clear,
+    } = row;
+    let room = Rangef::new(
+        if caption.is_empty() {
+            across.min + CAPTION_EDGE
+        } else {
+            (caption_right(plot) + LABEL_GAP).max(across.min + CAPTION_EDGE)
+        },
+        across.max - CAPTION_EDGE,
+    );
     let c = t.color;
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let mut values = Vec::new();
@@ -171,8 +193,8 @@ fn row_values(
         let kept_clear = keep_clear
             .iter()
             .any(|column| column.min + TOUCH < span.max && span.min + TOUCH < column.max);
-        let stands = span.min + TOUCH >= plot.min
-            && span.max <= plot.max + TOUCH
+        let stands = span.min + TOUCH >= room.min
+            && span.max <= room.max + TOUCH
             && span.min >= anchor_right + LABEL_GAP
             && !kept_clear;
         ticks.push((*value, span, galley, stands));
@@ -245,24 +267,18 @@ pub fn paint_x_axis_row(painter: &Painter, rect: Rect, row: XAxisRow<'_>, t: &To
     let top = painter.round_to_pixel_center(rect.top()) - 0.5 / ppp;
     let rect = Rect::from_min_max(pos2(rect.left(), top), rect.max);
     let c = t.color;
-    let XAxisRow {
-        axis,
-        scale,
-        plot,
-        caption,
-        keep_clear,
-    } = row;
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let label_top = rect.top() + LABEL_TOP;
-    for (left, galley, ink) in row_values(painter, axis, scale, plot, keep_clear, t) {
+    for (left, galley, ink) in row_values(painter, rect.x_range(), row, t) {
         painter.galley(pos2(left, label_top), galley, ink);
     }
+    let XAxisRow { plot, caption, .. } = row;
     // The gutter keeps its width whatever the caption, so every plot keeps
     // one left edge. A caption too long for it breaks at its unit, the
     // quantity over the unit, and a quantity too long for a line wraps
     // within it.
     let gutter_font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
-    let right = plot.min - X_CAPTION_GAP;
+    let right = caption_right(plot);
     let column = (right - rect.left() - CAPTION_EDGE).max(1.0);
     let one_line = painter.layout_no_wrap(caption.to_owned(), gutter_font.clone(), c.text_faint);
     let caption_top = label_top + font.size * 0.5 - one_line.size().y * 0.5;
@@ -292,17 +308,23 @@ pub fn paint_x_axis_row(painter: &Painter, rect: Rect, row: XAxisRow<'_>, t: &To
 mod tests {
     use super::*;
 
-    /// The values a row sets over `axis` on a plot `width` points wide:
-    /// each tick's value, where its value's centre stands and where the tick
-    /// stands.
-    fn set(axis: &Axis, width: f32) -> Vec<(f64, f32, f32)> {
+    /// The values a row spanning `across` sets over `axis` on a plot spanning
+    /// `plot`, its gutter saying `caption`: each tick's value, where its
+    /// value's centre stands and where the tick stands.
+    fn set(axis: &Axis, across: Rangef, plot: Rangef, caption: &str) -> Vec<(f64, f32, f32)> {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
         let mut set = Vec::new();
         let _ = crate::probe::pass(&ctx, egui::RawInput::default(), |ui| {
             let t = Tokens::get(ui.ctx());
-            let plot = Rangef::new(100.0, 100.0 + width);
-            for (left, galley, _) in row_values(ui.painter(), axis, XScale::Linear, plot, &[], &t) {
+            let row = XAxisRow {
+                axis,
+                scale: XScale::Linear,
+                plot,
+                caption,
+                keep_clear: &[],
+            };
+            for (left, galley, _) in row_values(ui.painter(), across, row, &t) {
                 let (value, _) = axis
                     .ticks
                     .iter()
@@ -312,17 +334,19 @@ mod tests {
                 set.push((
                     *value,
                     left + galley.size().x * 0.5,
-                    plot.min + width * fraction,
+                    plot.min + plot.span() * fraction,
                 ));
-                assert!(left + TOUCH >= plot.min && left + galley.size().x <= plot.max + TOUCH);
+                assert!(
+                    left + TOUCH >= across.min + CAPTION_EDGE
+                        && left + galley.size().x <= across.max - CAPTION_EDGE + TOUCH
+                );
             }
         });
         set
     }
 
     /// Each value stands on its tick and says that tick's value; a row too
-    /// short for every value names the ticks of one stride, 0 among them,
-    /// and an end value that would cross the plot's edge is dropped.
+    /// short for every value names the ticks of one stride, 0 among them.
     #[test]
     fn a_value_stands_on_its_tick_and_the_values_named_keep_even_steps() {
         // A threshold's draws, about ±10 mV, ticked every 2 mV as an
@@ -331,7 +355,8 @@ mod tests {
         let step = axis.tick_step;
         let mut strides = Vec::new();
         for width in [150.0, 200.0, 260.0, 400.0, 900.0] {
-            let set = set(&axis, width);
+            let plot = Rangef::new(100.0, 100.0 + width);
+            let set = set(&axis, Rangef::new(0.0, plot.max), plot, "vto · V");
             assert!(set.len() >= 2, "{width}: {set:?}");
             for (value, centre, tick) in &set {
                 assert!(
@@ -352,13 +377,31 @@ mod tests {
             strides.push(gaps[0]);
         }
         assert!(strides.first() > strides.last(), "{strides:?}");
-        // A value on the plot's very edge would cross it: it is dropped.
-        let edge = Axis::linear(0.0, 300e-9, "s");
-        let set = set(&edge, 600.0);
-        assert!(
-            set.iter()
-                .all(|(value, ..)| *value > 0.0 && *value < 300e-9),
-            "{set:?}"
-        );
+    }
+
+    /// A value on the plot's very edge hangs past it, on its tick, where the
+    /// row has room for it, and is dropped where it has none: at the row's
+    /// own edge, or into the gutter's caption.
+    #[test]
+    fn an_end_value_hangs_past_the_plot_where_the_row_has_room() {
+        let axis = Axis::linear(0.0, 300e-9, "s");
+        let plot = Rangef::new(100.0, 700.0);
+        let ends = |across: Rangef, caption: &str| {
+            let set = set(&axis, across, plot, caption);
+            for (value, centre, tick) in &set {
+                assert!(
+                    (centre - tick).abs() <= 1.0,
+                    "{value} at {centre}, its tick at {tick}"
+                );
+            }
+            (
+                set.iter().any(|(value, ..)| *value == 0.0),
+                set.iter().any(|(value, ..)| (value - 300e-9).abs() < 1e-15),
+            )
+        };
+        let wide = Rangef::new(0.0, 800.0);
+        assert_eq!(ends(wide, ""), (true, true));
+        assert_eq!(ends(wide, "TIME · s"), (false, true));
+        assert_eq!(ends(plot, ""), (false, false));
     }
 }

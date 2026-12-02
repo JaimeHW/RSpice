@@ -517,9 +517,14 @@ pub(crate) fn show_ruler(ui: &mut Ui, ruler: Ruler<'_>, input: SharedXAxis) -> S
     // values there, and a value it cannot clear gives way.
     let values = plot::x_axis_value_spans(
         &painter,
-        &axis,
-        scale,
-        egui::Rangef::new(plot_left, plot_right),
+        rect.x_range(),
+        plot::XAxisRow {
+            axis: &axis,
+            scale,
+            plot: egui::Rangef::new(plot_left, plot_right),
+            caption: &caption,
+            keep_clear: &[],
+        },
         &t,
     );
     let flags = cursor_values.map_or_else(Vec::new, |cursors| {
