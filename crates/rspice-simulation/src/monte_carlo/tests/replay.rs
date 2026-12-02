@@ -221,3 +221,64 @@ fn monte_carlo_a_trial_kept_as_a_corner_replays_a_spectre_statistics_deck_exactl
     assert_eq!(replayed.len(), 1, "{replayed:?}");
     assert_eq!(replayed[0].2, drawn, "the corner draws trial 2 to the bit");
 }
+
+/// A Spectre statistics file the deck includes, expanded as a run prepares
+/// its deck: the run's trials draw from its block, and its nominal point
+/// reads the parameter as written.
+#[test]
+fn monte_carlo_draws_the_statistics_of_an_included_spectre_file() {
+    let directory = std::env::temp_dir().join(format!(
+        "rspice_simulation_included_statistics_{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("create the deck's folder");
+    std::fs::write(
+        directory.join("process.scs"),
+        "simulator lang=spectre\n\
+         statistics {\n\
+         process {\n\
+         vary rtop dist=gauss std=100\n\
+         }\n\
+         }\n",
+    )
+    .expect("write the statistics file");
+    let deck = "Spectre statistics from an included file\n\
+                .param rtop=1k\n\
+                .include \"process.scs\"\n\
+                V1 in 0 1\n\
+                R1 in out {rtop}\n\
+                R2 out 0 1k\n\
+                .op\n\
+                .end\n";
+    let expanded =
+        crate::netlist_preparation::dependencies::expand_generated_dependencies_with_sealed_sources(
+            deck,
+            Some(&directory.join("divider.cir")),
+            &crate::netlist_preparation::IncludeSearchChain::default(),
+            None,
+        );
+    std::fs::remove_dir_all(&directory).ok();
+    let (expanded, read) = expanded.expect("the deck's include expands");
+    assert_eq!(read.len(), 1, "the deck reads its statistics file");
+
+    let setup = MonteCarloSetup {
+        variation: Variation::Process,
+        trials: 3,
+        nominal_first: true,
+        ..MonteCarloSetup::default()
+    };
+    let points = solved(&expanded, campaign(&setup), &["out"]);
+    let volts: Vec<u64> = points.iter().map(|(_, _, bits)| bits[0]).collect();
+    assert_eq!(volts.len(), 4, "{points:?}");
+    assert!(
+        (f64::from_bits(volts[0]) - 0.5).abs() < 1e-12,
+        "the nominal point is the divider as written: {points:?}"
+    );
+    for trial in &volts[1..] {
+        assert_ne!(*trial, volts[0], "each trial draws rtop: {points:?}");
+    }
+    assert!(
+        volts[1] != volts[2] && volts[2] != volts[3] && volts[1] != volts[3],
+        "the trials differ from one another: {points:?}"
+    );
+}
