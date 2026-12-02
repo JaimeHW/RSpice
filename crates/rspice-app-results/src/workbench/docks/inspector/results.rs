@@ -358,6 +358,7 @@ fn active_result_pane(
         return;
     };
     let pane_label = analysis.label.clone();
+    let analysis_type = analysis.analysis_type;
     // The unit names the pane in a unit-scoped stack; the viewer name is
     // already on the sheet tab above, so a pane with no unit carries no tag.
     let tokens = Tokens::get(ui.ctx());
@@ -367,7 +368,10 @@ fn active_result_pane(
     section_header(
         ui,
         "Active pane",
-        facts.unit.is_none().then(|| viewer.label()),
+        facts
+            .unit
+            .is_none()
+            .then(|| viewer.subject_tag(Some(analysis_type))),
     );
     // The pane names the analysis it draws, which on a sheet outside the
     // waveform stack is not the one the run's analysis selector points at,

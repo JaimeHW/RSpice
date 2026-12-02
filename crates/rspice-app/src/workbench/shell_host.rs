@@ -694,11 +694,23 @@ impl Host for RSpiceApp {
                 messages.text(MessageId::NetlistInspectorTitle)
             }
             // A result sheet's context panel is named by the sheet it is
-            // reading, the way every other workspace names its subject.
+            // reading, the way every other workspace names its subject, and
+            // a sheet that reads several analyses by the one it is reading.
             Workspace::Results => {
+                let analysis = app
+                    .state
+                    .model
+                    .simulation
+                    .active_analysis()
+                    .map(|analysis| analysis.analysis_type);
                 format!(
                     "{} details",
-                    app.state.results.results.session.viewer.tab_label()
+                    app.state
+                        .results
+                        .results
+                        .session
+                        .viewer
+                        .subject_label(analysis)
                 )
             }
             Workspace::Design => "Inspector".to_owned(),

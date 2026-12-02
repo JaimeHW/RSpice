@@ -179,6 +179,34 @@ impl ResultViewer {
         }
     }
 
+    /// The sheet's name for the analysis it reads, as a heading names it.
+    ///
+    /// The Contribution sheet reads a sensitivity and both mismatch studies;
+    /// a mismatch study is named by its analysis, never as a sensitivity.
+    /// Every other sheet, and a sensitivity, keeps [`Self::tab_label`].
+    pub const fn subject_label(self, analysis: Option<AnalysisType>) -> &'static str {
+        match (self, analysis) {
+            (ResultViewer::Contribution, Some(AnalysisType::DcMismatch)) => "DC mismatch",
+            (ResultViewer::Contribution, Some(AnalysisType::AcMismatch)) => "AC mismatch",
+            _ => self.tab_label(),
+        }
+    }
+
+    /// The tag a heading of this sheet carries for the analysis it reads.
+    ///
+    /// A mismatch study on the Contribution sheet carries the chip the data
+    /// browser shows for it; every other sheet, and a sensitivity, keeps
+    /// [`Self::label`].
+    pub fn subject_tag(self, analysis: Option<AnalysisType>) -> &'static str {
+        match (self, analysis) {
+            (
+                ResultViewer::Contribution,
+                Some(analysis @ (AnalysisType::DcMismatch | AnalysisType::AcMismatch)),
+            ) => analysis.short_label(),
+            _ => self.label(),
+        }
+    }
+
     /// The catalog viewer document this sheet renders.
     ///
     /// One owner on purpose. Three copies of this map existed — in the
@@ -776,6 +804,31 @@ pub struct SignalSetMember {
 
 #[cfg(test)]
 mod tests {
+    /// A mismatch study is named by its analysis on the Contribution sheet,
+    /// with the data browser's chip; a sensitivity keeps the sheet's names.
+    #[test]
+    fn the_contribution_sheet_names_the_analysis_it_reads() {
+        let sheet = ResultViewer::Contribution;
+        assert_eq!(
+            sheet.subject_label(Some(AnalysisType::AcMismatch)),
+            "AC mismatch"
+        );
+        assert_eq!(sheet.subject_tag(Some(AnalysisType::AcMismatch)), "AM");
+        assert_eq!(
+            sheet.subject_label(Some(AnalysisType::DcMismatch)),
+            "DC mismatch"
+        );
+        assert_eq!(sheet.subject_tag(Some(AnalysisType::DcMismatch)), "DM");
+        for analysis in [Some(AnalysisType::Sensitivity), None] {
+            assert_eq!(sheet.subject_label(analysis), "Sensitivity");
+            assert_eq!(sheet.subject_tag(analysis), "SENS");
+        }
+        assert_eq!(
+            ResultViewer::Bode.subject_label(Some(AnalysisType::AcMismatch)),
+            "Bode"
+        );
+    }
+
     /// A result document made from a sweep opens the Sweep sheet, not Waves.
     #[test]
     fn the_sweep_sheet_has_a_document_of_its_own() {
