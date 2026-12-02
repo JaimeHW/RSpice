@@ -9,7 +9,7 @@ fn mean(values: &[f64]) -> Option<f64> {
 }
 
 /// Pearson's r over paired samples; `None` where either has no spread.
-fn correlation(xs: &[f64], ys: &[f64]) -> Option<f64> {
+pub fn correlation(xs: &[f64], ys: &[f64]) -> Option<f64> {
     if xs.len() != ys.len() || xs.len() < 2 {
         return None;
     }
@@ -234,6 +234,295 @@ pub fn normal_probability_plot(sorted: &[f64]) -> Option<ProbabilityPlot> {
         points: quantiles.into_iter().zip(sorted.iter().copied()).collect(),
         correlation,
     })
+}
+
+/// Filliben's lower 5 % points of the normal probability-plot correlation
+/// (Technometrics 17, 1975, table 1), from 3 samples to 100.
+const PPCC_FIVE_PERCENT: [(usize, f64); 58] = [
+    (3, 0.879),
+    (4, 0.868),
+    (5, 0.879),
+    (6, 0.888),
+    (7, 0.898),
+    (8, 0.906),
+    (9, 0.912),
+    (10, 0.918),
+    (11, 0.923),
+    (12, 0.928),
+    (13, 0.932),
+    (14, 0.935),
+    (15, 0.939),
+    (16, 0.941),
+    (17, 0.944),
+    (18, 0.946),
+    (19, 0.949),
+    (20, 0.951),
+    (21, 0.952),
+    (22, 0.954),
+    (23, 0.956),
+    (24, 0.957),
+    (25, 0.959),
+    (26, 0.960),
+    (27, 0.961),
+    (28, 0.962),
+    (29, 0.963),
+    (30, 0.964),
+    (31, 0.965),
+    (32, 0.966),
+    (33, 0.967),
+    (34, 0.967),
+    (35, 0.968),
+    (36, 0.969),
+    (37, 0.970),
+    (38, 0.970),
+    (39, 0.971),
+    (40, 0.972),
+    (41, 0.972),
+    (42, 0.973),
+    (43, 0.973),
+    (44, 0.974),
+    (45, 0.974),
+    (46, 0.975),
+    (47, 0.975),
+    (48, 0.976),
+    (49, 0.976),
+    (50, 0.977),
+    (55, 0.979),
+    (60, 0.980),
+    (65, 0.981),
+    (70, 0.982),
+    (75, 0.983),
+    (80, 0.984),
+    (85, 0.985),
+    (90, 0.985),
+    (95, 0.986),
+    (100, 0.987),
+];
+
+/// The probability-plot correlation under which `n` samples are not normal
+/// at the 5 % level: Filliben's table to 100 samples, a count between two
+/// of its rows read on the line between them; past it, Royston's (1993)
+/// approximation for the Shapiro-Francia W', which the correlation's square
+/// is, and which meets the table at 100. `None` under 3 samples.
+#[must_use]
+pub fn ppcc_critical_value(n: usize) -> Option<f64> {
+    if n < 3 {
+        return None;
+    }
+    if let Some(at) = PPCC_FIVE_PERCENT.iter().position(|(rows, _)| *rows >= n) {
+        let (above, high) = PPCC_FIVE_PERCENT[at];
+        if above == n || at == 0 {
+            return Some(high);
+        }
+        let (below, low) = PPCC_FIVE_PERCENT[at - 1];
+        let share = (n - below) as f64 / (above - below) as f64;
+        return Some(low + (high - low) * share);
+    }
+    // ln(1 - W') is normal with this mean and spread; 1.6449 is its upper
+    // 5 % point.
+    let ln = (n as f64).ln();
+    let mu = -1.2725 + 1.0521 * (ln.ln() - ln);
+    let sigma = 1.0308 - 0.26758 * (ln.ln() + 2.0 / ln);
+    Some((1.0 - (mu + 1.644_853_626_951_472_2 * sigma).exp()).sqrt())
+}
+
+/// What the probability-plot correlation test says of a sample's normality.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NormalityTest {
+    /// The probability-plot correlation of the sample.
+    pub correlation: f64,
+    /// The correlation under which the sample is not normal at 5 %.
+    pub critical: f64,
+}
+
+impl NormalityTest {
+    /// Whether the sample is consistent with a normal population at 5 %.
+    #[must_use]
+    pub fn normal(&self) -> bool {
+        self.correlation >= self.critical
+    }
+}
+
+/// Filliben's probability-plot correlation test of normality at 5 % over the
+/// finite values of `values`, in any order; `None` under 3 of them or with
+/// no spread.
+#[must_use]
+pub fn ppcc_normality(values: &[f64]) -> Option<NormalityTest> {
+    let mut sorted = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .collect::<Vec<_>>();
+    sorted.sort_by(f64::total_cmp);
+    let critical = ppcc_critical_value(sorted.len())?;
+    let correlation = normal_probability_plot(&sorted)?.correlation?;
+    Some(NormalityTest {
+        correlation,
+        critical,
+    })
+}
+
+/// The `p` quantile of Student's t with `degrees` degrees of freedom;
+/// `None` outside 0 < p < 1 or without a degree of freedom.
+#[must_use]
+pub fn student_t_quantile(p: f64, degrees: f64) -> Option<f64> {
+    if !(p > 0.0 && p < 1.0 && degrees > 0.0) {
+        return None;
+    }
+    if p < 0.5 {
+        return student_t_quantile(1.0 - p, degrees).map(|t| -t);
+    }
+    // P(T <= t) for t >= 0.
+    let below =
+        |t: f64| 1.0 - 0.5 * regularized_beta(degrees / (degrees + t * t), degrees * 0.5, 0.5);
+    invert(below, p)
+}
+
+/// The `p` quantile of the chi-square distribution with `degrees` degrees
+/// of freedom; `None` outside 0 < p < 1 or without a degree of freedom.
+#[must_use]
+pub fn chi_square_quantile(p: f64, degrees: f64) -> Option<f64> {
+    if !(p > 0.0 && p < 1.0 && degrees > 0.0) {
+        return None;
+    }
+    invert(|x| regularized_gamma(degrees * 0.5, x * 0.5), p)
+}
+
+/// The x >= 0 at which the rising `cdf` reaches `p`, by bisection.
+fn invert(cdf: impl Fn(f64) -> f64, p: f64) -> Option<f64> {
+    let mut high = 1.0_f64;
+    while cdf(high) < p {
+        high *= 2.0;
+        if !high.is_finite() {
+            return None;
+        }
+    }
+    let mut low = 0.0_f64;
+    for _ in 0..200 {
+        let middle = 0.5 * (low + high);
+        if cdf(middle) < p {
+            low = middle;
+        } else {
+            high = middle;
+        }
+        if high - low <= 1e-15 * high.max(1.0) {
+            break;
+        }
+    }
+    Some(0.5 * (low + high))
+}
+
+/// ln Γ(x) for x > 0, by Lanczos's approximation (g = 7, nine terms).
+fn ln_gamma(x: f64) -> f64 {
+    const TERMS: [f64; 9] = [
+        0.999_999_999_999_809_9,
+        676.520_368_121_885_1,
+        -1_259.139_216_722_402_8,
+        771.323_428_777_653_1,
+        -176.615_029_162_140_6,
+        12.507_343_278_686_905,
+        -0.138_571_095_265_720_12,
+        9.984_369_578_019_572e-6,
+        1.505_632_735_149_311_6e-7,
+    ];
+    if x < 0.5 {
+        let pi = std::f64::consts::PI;
+        return (pi / (pi * x).sin()).ln() - ln_gamma(1.0 - x);
+    }
+    let x = x - 1.0;
+    let t = x + 7.5;
+    let sum = TERMS
+        .iter()
+        .enumerate()
+        .skip(1)
+        .fold(TERMS[0], |sum, (index, term)| {
+            sum + term / (x + index as f64)
+        });
+    0.5 * (2.0 * std::f64::consts::PI).ln() + (x + 0.5) * t.ln() - t + sum.ln()
+}
+
+/// The regularized incomplete beta I_x(a, b), by its continued fraction
+/// (Numerical Recipes 6.4) on whichever side it converges fast.
+fn regularized_beta(x: f64, a: f64, b: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let front =
+        (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) {
+        front * beta_fraction(x, a, b) / a
+    } else {
+        1.0 - front * beta_fraction(1.0 - x, b, a) / b
+    }
+}
+
+fn beta_fraction(x: f64, a: f64, b: f64) -> f64 {
+    const TINY: f64 = 1e-300;
+    let guard = |value: f64| if value.abs() < TINY { TINY } else { value };
+    let (sum, plus, minus) = (a + b, a + 1.0, a - 1.0);
+    let mut c = 1.0;
+    let mut d = 1.0 / guard(1.0 - sum * x / plus);
+    let mut h = d;
+    for m in 1..10_000 {
+        let m = f64::from(m);
+        let twice = 2.0 * m;
+        let even = m * (b - m) * x / ((minus + twice) * (a + twice));
+        d = 1.0 / guard(1.0 + even * d);
+        c = guard(1.0 + even / c);
+        h *= d * c;
+        let odd = -(a + m) * (sum + m) * x / ((a + twice) * (plus + twice));
+        d = 1.0 / guard(1.0 + odd * d);
+        c = guard(1.0 + odd / c);
+        let step = d * c;
+        h *= step;
+        if (step - 1.0).abs() < 1e-16 {
+            break;
+        }
+    }
+    h
+}
+
+/// The regularized lower incomplete gamma P(a, x): its series below a + 1,
+/// its continued fraction above (Numerical Recipes 6.2).
+fn regularized_gamma(a: f64, x: f64) -> f64 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let front = (-x + a * x.ln() - ln_gamma(a)).exp();
+    if x < a + 1.0 {
+        let (mut term, mut sum, mut at) = (1.0 / a, 1.0 / a, a);
+        for _ in 0..10_000 {
+            at += 1.0;
+            term *= x / at;
+            sum += term;
+            if term.abs() < sum.abs() * 1e-16 {
+                break;
+            }
+        }
+        return sum * front;
+    }
+    const TINY: f64 = 1e-300;
+    let guard = |value: f64| if value.abs() < TINY { TINY } else { value };
+    let mut b = x + 1.0 - a;
+    let mut c = 1.0 / TINY;
+    let mut d = 1.0 / b;
+    let mut h = d;
+    for i in 1..10_000 {
+        let i = f64::from(i);
+        let an = -i * (i - a);
+        b += 2.0;
+        d = 1.0 / guard(an * d + b);
+        c = guard(b + an / c);
+        let step = d * c;
+        h *= step;
+        if (step - 1.0).abs() < 1e-16 {
+            break;
+        }
+    }
+    1.0 - front * h
 }
 
 #[cfg(test)]

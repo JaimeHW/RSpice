@@ -105,3 +105,66 @@ fn capability_is_the_textbook_cp_and_cpk() {
     let none = capability(10.0, 0.0, Some(7.0), Some(16.0));
     assert_eq!(none, Capability::default());
 }
+
+/// Student's t and chi-square quantiles are scipy's `stats.t.ppf` and
+/// `stats.chi2.ppf` (scipy 1.18), the two a mean's and a spread's
+/// confidence intervals read.
+#[test]
+fn t_and_chi_square_quantiles_are_scipys() {
+    let close = |got: Option<f64>, want: f64| {
+        let got = got.expect("a quantile");
+        assert!(
+            (got - want).abs() < 1.0e-9 * want.abs().max(1.0),
+            "{got} against {want}"
+        );
+    };
+    close(student_t_quantile(0.975, 9.0), 2.262_157_162_798_205);
+    close(student_t_quantile(0.975, 39.0), 2.022_690_920_036_761);
+    close(student_t_quantile(0.995, 4.0), 4.604_094_871_349_992);
+    close(student_t_quantile(0.025, 2.0), -4.302_652_729_749_464);
+    close(chi_square_quantile(0.025, 9.0), 2.700_389_499_980_358_4);
+    close(chi_square_quantile(0.975, 9.0), 19.022_767_798_641_63);
+    close(chi_square_quantile(0.025, 39.0), 23.654_324_557_593_02);
+    close(chi_square_quantile(0.975, 39.0), 58.120_059_734_686_33);
+    close(chi_square_quantile(0.5, 1.0), 0.454_936_423_119_572);
+    close(chi_square_quantile(0.95, 100.0), 124.342_113_404_004_07);
+    assert_eq!(student_t_quantile(1.0, 3.0), None);
+    assert_eq!(chi_square_quantile(0.5, 0.0), None);
+}
+
+/// The normality test's critical correlation is Filliben's table where it
+/// lists the count, read on the line between two of its rows, and past 100
+/// samples Royston's approximation, which meets the table there (a
+/// simulation of 40,000 normal samples of 1000 puts it at 0.99845).
+#[test]
+fn the_ppcc_critical_value_is_fillibens_then_roystons() {
+    assert_eq!(ppcc_critical_value(2), None);
+    assert_eq!(ppcc_critical_value(3), Some(0.879));
+    assert_eq!(ppcc_critical_value(20), Some(0.951));
+    assert_eq!(ppcc_critical_value(100), Some(0.987));
+    let between = ppcc_critical_value(52).expect("a value");
+    assert!((between - 0.9778).abs() < 1.0e-12, "{between}");
+    let past = ppcc_critical_value(101).expect("a value");
+    assert!((past - 0.987).abs() < 5.0e-4, "{past}");
+    let thousand = ppcc_critical_value(1000).expect("a value");
+    assert!((thousand - 0.99845).abs() < 2.0e-4, "{thousand}");
+}
+
+/// A sample's probability-plot correlation is scipy's `stats.probplot` r;
+/// ten normal-looking values pass at 5 %, their exponentials do not, and
+/// the logarithms of those pass again.
+#[test]
+fn the_ppcc_test_passes_a_normal_sample_and_fails_a_skewed_one() {
+    let sample = [0.31, -1.2, 0.55, 2.1, -0.4, 0.9, 1.4, -0.75, 0.05, -1.9];
+    let normal = ppcc_normality(&sample).expect("a test");
+    assert!((normal.correlation - 0.999_252_075_906_302_2).abs() < 1.0e-12);
+    assert!(normal.normal());
+    let skewed = sample.map(|value| (value * 1.5).exp());
+    let test = ppcc_normality(&skewed).expect("a test");
+    assert!((test.correlation - 0.771_849_051_377_731_5).abs() < 1.0e-12);
+    assert!(!test.normal(), "{test:?}");
+    let logs = skewed.map(f64::ln);
+    assert!(ppcc_normality(&logs).expect("a test").normal());
+    assert_eq!(ppcc_normality(&[1.0, 2.0]), None);
+    assert_eq!(ppcc_normality(&[3.0, 3.0, 3.0, f64::NAN]), None);
+}
