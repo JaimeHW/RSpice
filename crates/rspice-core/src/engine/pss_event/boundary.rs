@@ -7,11 +7,16 @@
 //! accepted state alone.
 //!
 //! The nominal mesh is the stabilization's accepted points over the window
-//! `(t0, t0 + T]`, without the points the stabilization's state-dependent
-//! events were landed on: a traversal locates its own events and cuts the
-//! step it finds them in, so the old landings would only leave slivers
-//! beside the new ones. The period boundary `nT` inside the window is
-//! added, so the orbit has a sample at phase zero.
+//! `(t0, t0 + T]`, without the points beside its state-dependent events: the
+//! last before each change and the first after it. The stabilization's step
+//! control lands on such a change, short of a switch's by a fraction of its
+//! resolution and past a root's, and a traversal locates its own events and
+//! cuts the step it finds them in, so the old landings would only leave
+//! slivers beside the new ones. A landing kept a few picoseconds short of a
+//! switch's change put the traversal's change on one side of it or the other
+//! as the state moved, so the period map was only piecewise smooth there and
+//! its linearization could not be certified. The period boundary `nT` inside
+//! the window is added, so the orbit has a sample at phase zero.
 
 use super::basis::{Probe, ShootingBasis};
 use crate::Value;
@@ -20,7 +25,11 @@ use crate::Value;
 /// the change follows from the analog state (a crossing or a switch).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ObservedEvent {
+    /// The first instant the new value was seen.
     pub(super) time: Value,
+    /// The last instant the old value was seen: the change lies after it,
+    /// and at or before `time`.
+    pub(super) before: Value,
     /// Index of the quantity in the basis's discrete fingerprint.
     pub(super) quantity: usize,
     /// The value it changed to.
@@ -56,6 +65,7 @@ pub(super) fn events(basis: &ShootingBasis, probes: &[Probe]) -> Vec<ObservedEve
             });
             events.push(ObservedEvent {
                 time: probes[index].time,
+                before: probes[index - 1].time,
                 quantity,
                 value: *new,
                 state_dependent: basis.is_state_dependent(quantity),
@@ -144,9 +154,9 @@ pub(super) fn phase_zero_before(end: Value, period: Value) -> Value {
 /// The nominal mesh over `(t0, t0 + period]`.
 ///
 /// `accepted` are a run's accepted times, which must reach `t0 + period`;
-/// those in the window are kept except the instants in `excluded` (the run's
-/// state-dependent events). The window's end and the period boundary inside
-/// the window are always points of the mesh.
+/// those in the window are kept except the instants in `excluded` (the points
+/// beside the run's state-dependent events). The window's end and the period
+/// boundary inside the window are always points of the mesh.
 pub(super) fn nominal_mesh(
     accepted: &[Value],
     t0: Value,
@@ -248,6 +258,7 @@ mod tests {
         let candidates = [(0.1, &a), (0.5, &b), (0.9, &c)];
         let event = ObservedEvent {
             time: 0.0,
+            before: 0.0,
             quantity: 3,
             value: 1,
             state_dependent: false,

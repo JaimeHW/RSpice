@@ -539,7 +539,7 @@ impl Engine {
         let excluded: Vec<Value> = history
             .iter()
             .filter(|event| event.state_dependent)
-            .map(|event| event.time)
+            .flat_map(|event| [event.before, event.time])
             .collect();
         let mesh = boundary::nominal_mesh(&stabilization.time, boundary_time, period, &excluded);
         Ok(Prepared {
