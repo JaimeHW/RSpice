@@ -13,8 +13,8 @@
 //! not hold, carries the same mark and reason on the cell at fault, as the
 //! other Simulate tables mark a row; what the plan refuses the transient
 //! for stands once, over the form. Delete, or the row menu's Remove, removes
-//! the selected rows. With no file, a muted row says so over the Add file…
-//! row, at the rows' height and inset.
+//! the selected rows. With no file, the section says so, with an Add file…
+//! button, held tight under its header.
 
 use egui::Ui;
 use rspice_core::netlist::wave_file::WAVE_BITS;
@@ -25,20 +25,14 @@ use super::{FormNames, sub_header_words};
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, TABLE_EDGE_INSET,
-    TableState, TextRun, fitted_standard_width, reading_runs,
+    TableState, fitted_standard_width, reading_runs,
 };
 use crate::workbench::surfaces::simulate::name_field::{NOTHING_MATCHES, NameList, matching};
 
 const TABLE_ID: &str = "workbench.simulate.transient.wave-files";
 
-/// The rows standing for the table while it holds no file.
-const EMPTY_ID: &str = "workbench.simulate.transient.wave-files.none";
-
-/// The last row's words.
+/// The last row's words, and the empty section's action.
 const ADD: &str = "Add file\u{2026}";
-
-/// The muted row over the Add file… row while there is no file.
-const NONE: &str = "No WAV files. The run writes the signals it names into a WAV file.";
 
 /// The digits a rate is shown to: a WAV file holds whole hertz, up to ten
 /// digits of them, so a rate shows every digit it keeps.
@@ -288,8 +282,9 @@ fn new_cells(adding: Option<&TranWaveFile>) -> Vec<Cell> {
 }
 
 /// The transient's WAV files under their header: the table, or while there
-/// is none the rows of [`no_files`]. `sheet` is the root sheet, whose folder
-/// the files land in.
+/// is none the kit's compact empty state, which takes no more height than
+/// its words and button. `sheet` is the root sheet, whose folder the files
+/// land in.
 pub(in crate::workbench::surfaces::simulate) fn wave_files(
     ui: &mut Ui,
     files: &mut Vec<TranWaveFile>,
@@ -303,14 +298,21 @@ pub(in crate::workbench::surfaces::simulate) fn wave_files(
     sub_header_words(ui, "WAV files", &files.len().to_string());
     if files.is_empty() && grid.adding.is_none() && grid.open.is_none() {
         grid.refused = None;
-        if no_files(ui) {
-            grid.open = Some(OpenCell {
-                place: Place::New,
-                col: Col::File,
-                text: String::new(),
-                focus: true,
-            });
-        }
+        crate::workbench::design_system::compact_empty_state_with_actions(
+            ui,
+            "No WAV files",
+            "The run writes the signals it names into a WAV file.",
+            |ui| {
+                if crate::ui::widgets::Button::new(ADD).show(ui).clicked() {
+                    grid.open = Some(OpenCell {
+                        place: Place::New,
+                        col: Col::File,
+                        text: String::new(),
+                        focus: true,
+                    });
+                }
+            },
+        );
     } else {
         let problems = files
             .iter()
@@ -320,23 +322,6 @@ pub(in crate::workbench::surfaces::simulate) fn wave_files(
         row_menu(ui, &mut grid, files);
     }
     ui.data_mut(|data| data.insert_temp(id, grid));
-}
-
-/// The table with no file: a muted row saying so, then the Add file… row the
-/// table ends with, both at its rows' height, words and inset, straight under
-/// the header. No heads: with no file there is nothing for them to name, and
-/// they come with the row the reader opens. True when the reader presses Add
-/// file….
-fn no_files(ui: &mut Ui) -> bool {
-    let columns = [Column::name(Col::File.head(), 0.0)];
-    let response = DataTable::new(EMPTY_ID, &columns, 2)
-        .list()
-        .standard_rows()
-        .show(ui, |index| match index {
-            0 => vec![Cell::runs(vec![TextRun::Muted(NONE.to_owned())])],
-            _ => vec![Cell::faint(ADD).editable()],
-        });
-    response.edit.is_some_and(|(index, _)| index == 1)
 }
 
 /// What a press in the table asked for.

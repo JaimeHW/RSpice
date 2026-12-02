@@ -3457,14 +3457,57 @@ pub fn empty_state_with_actions(
     icon: WorkbenchIcon,
     title: &str,
     description: &str,
+    actions: impl FnMut(&mut Ui),
+) {
+    stated_empty(ui, EmptyLead::Glyph(icon), title, description, actions);
+}
+
+/// [`empty_state_with_actions`] held tight and without a glyph: a small
+/// fixed gap over the title and under the actions, rather than room that
+/// grows with the space given, so an empty section stands between its
+/// header and the next section without a tall blank.
+pub fn compact_empty_state_with_actions(
+    ui: &mut Ui,
+    title: &str,
+    description: &str,
+    actions: impl FnMut(&mut Ui),
+) {
+    stated_empty(ui, EmptyLead::Compact, title, description, actions);
+}
+
+/// The gap over a compact empty state's title and under its actions. Under
+/// them it leaves this less the section gap, which the next section's header
+/// adds over itself.
+const COMPACT_EMPTY_GAP: f32 = 12.0;
+
+/// What stands over an empty state's words.
+#[derive(Clone, Copy)]
+enum EmptyLead {
+    /// Its glyph, under room that grows with the space given.
+    Glyph(WorkbenchIcon),
+    /// A small fixed gap, a smaller one between its words and its actions,
+    /// and the first gap again under them.
+    Compact,
+}
+
+fn stated_empty(
+    ui: &mut Ui,
+    lead: EmptyLead,
+    title: &str,
+    description: &str,
     mut actions: impl FnMut(&mut Ui),
 ) {
     let t = Tokens::get(ui.ctx());
     ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-        ui.add_space((ui.available_height() * 0.18).min(100.0));
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
-        icon.paint(ui.painter(), rect.shrink(8.0), t.color.text_faint);
-        ui.add_space(8.0);
+        match lead {
+            EmptyLead::Glyph(icon) => {
+                ui.add_space((ui.available_height() * 0.18).min(100.0));
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                icon.paint(ui.painter(), rect.shrink(8.0), t.color.text_faint);
+                ui.add_space(8.0);
+            }
+            EmptyLead::Compact => ui.add_space(COMPACT_EMPTY_GAP),
+        }
         ui.label(
             egui::RichText::new(title)
                 .font(theme::sans(tokens::FS_4, FontWeight::SemiBold))
@@ -3475,7 +3518,10 @@ pub fn empty_state_with_actions(
                 .font(theme::sans(tokens::FS_2, FontWeight::Regular))
                 .color(t.color.text_dim),
         );
-        ui.add_space(12.0);
+        ui.add_space(match lead {
+            EmptyLead::Glyph(_) => 12.0,
+            EmptyLead::Compact => 8.0,
+        });
         let width_id = ui.id().with("empty-state-recovery-action-width");
         let last_width = ui.ctx().data(|data| data.get_temp::<f32>(width_id));
         let drawn_width = ui
@@ -3499,6 +3545,9 @@ pub fn empty_state_with_actions(
                 .data_mut(|data| data.insert_temp(width_id, drawn_width));
             ui.ctx()
                 .request_discard("the empty state's recovery actions changed width");
+        }
+        if let EmptyLead::Compact = lead {
+            ui.add_space(COMPACT_EMPTY_GAP - PANEL_SECTION_GAP);
         }
     });
 }
