@@ -1,5 +1,6 @@
 //! A popup menu's row that shows a mark: a check box that turns one thing on
-//! or off, or a radio mark that picks one of a group.
+//! or off, a radio mark that picks one of a group, or a check mark on the
+//! chosen one of a group, as the title bar menus mark it.
 //!
 //! The row is laid out on the title bar menus' columns, the mark where their
 //! check stands and the words where theirs start, so a context menu that
@@ -34,6 +35,9 @@ pub enum MenuMark {
     Check(bool),
     /// A radio mark, filled while true: the chosen one of a group.
     Radio(bool),
+    /// A check mark while true and nothing otherwise: the chosen one of a
+    /// group, where an empty mark on every other row would read as greyed.
+    Tick(bool),
 }
 
 /// One marked row of a popup menu.
@@ -57,6 +61,13 @@ impl<'a> MenuRow<'a> {
     #[must_use]
     pub const fn radio(label: &'a str, chosen: bool) -> Self {
         Self::with(label, MenuMark::Radio(chosen))
+    }
+
+    /// A row with a check mark while it is the group's `chosen` one, and
+    /// nothing in the mark's column otherwise.
+    #[must_use]
+    pub const fn tick(label: &'a str, chosen: bool) -> Self {
+        Self::with(label, MenuMark::Tick(chosen))
     }
 
     const fn with(label: &'a str, mark: MenuMark) -> Self {
@@ -128,7 +139,7 @@ impl<'a> MenuRow<'a> {
                 egui::accesskit::Role::MenuItemCheckBox,
                 on,
             ),
-            MenuMark::Radio(on) => (
+            MenuMark::Radio(on) | MenuMark::Tick(on) => (
                 egui::WidgetType::RadioButton,
                 egui::accesskit::Role::MenuItemRadio,
                 on,
@@ -165,6 +176,18 @@ impl<'a> MenuRow<'a> {
                 MenuMark::Radio(on) => {
                     paint_radio_mark(ui.painter(), mark, on, self.enabled, highlighted);
                 }
+                // Full ink at rest, so the choice reads before the row is
+                // hovered.
+                MenuMark::Tick(true) => crate::panels::WorkbenchIcon::Check.paint(
+                    ui.painter(),
+                    slot,
+                    if self.enabled {
+                        t.color.text
+                    } else {
+                        t.color.text_dim.gamma_multiply(0.4)
+                    },
+                ),
+                MenuMark::Tick(false) => {}
             }
             let ink = if !self.enabled {
                 t.color.text_dim.gamma_multiply(0.4)

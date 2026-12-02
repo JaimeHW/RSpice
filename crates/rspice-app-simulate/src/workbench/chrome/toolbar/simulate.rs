@@ -9,7 +9,7 @@ use crate::state::command_catalog::CommandKey;
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Button, MenuRow, menu_popup, menu_radio_rows, pressed_while_disabled};
+use crate::ui::widgets::{Button, MenuRow, menu_popup, pressed_while_disabled};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::framework::workbench_host::WorkbenchHost;
@@ -350,7 +350,7 @@ pub(in crate::workbench) fn run_controls(
 
 /// The run mode beside Run: the kit's bordered menu button, a control tall,
 /// named for what Run does with the test, `mode`. Its menu picks one of the
-/// three. It is as wide as its widest name, so Run and the chip stand still
+/// three, a check mark on the one Run uses. It is as wide as its widest name, so Run and the chip stand still
 /// while the mode changes. Returns the mode the reader picked.
 pub(in crate::workbench) fn run_mode_control(
     ui: &mut egui::Ui,
@@ -372,20 +372,17 @@ pub(in crate::workbench) fn run_mode_control(
             "Choose what Run does with the test: run its corners and sweeps, draw Monte Carlo \
              trials, or optimize.",
         );
-    let names = RunMode::ALL.map(RunMode::label);
     // As wide as the button, or as its widest row where that is wider.
-    let menu_width = names
+    let menu_width = RunMode::ALL
         .iter()
-        .map(|name| MenuRow::radio(name, false).width(ui))
+        .map(|each| MenuRow::tick(each.label(), false).width(ui))
         .fold(button.rect.width(), f32::max);
     let mut pressed = None;
     menu_popup(&button).width(menu_width).show(|ui| {
-        let chosen = RunMode::ALL
-            .iter()
-            .position(|held| *held == mode)
-            .unwrap_or(0);
-        if let Some(index) = menu_radio_rows(ui, &names, chosen, false) {
-            pressed = Some(RunMode::ALL[index]).filter(|picked| *picked != mode);
+        for each in RunMode::ALL {
+            if MenuRow::tick(each.label(), each == mode).show(ui).clicked() && each != mode {
+                pressed = Some(each);
+            }
         }
     });
     pressed
