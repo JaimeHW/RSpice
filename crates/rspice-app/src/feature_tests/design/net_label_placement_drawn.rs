@@ -827,3 +827,114 @@ fn a_label_a_move_leaves_behind_on_a_wire_end_reads_away_from_the_wire() {
     bench.undo();
     assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Above));
 }
+
+/// The labels on the drawing that are not among `old`, as (name, point,
+/// side), by name.
+fn new_labels(app: &RSpiceApp, old: &[u64]) -> Vec<(String, Point, NetLabelSide)> {
+    let mut labels: Vec<(String, Point, NetLabelSide)> = app
+        .state
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .filter(|label| !old.contains(&label.id))
+        .map(|label| (label.name.clone(), label.pos, label.side))
+        .collect();
+    labels.sort_by(|a, b| a.0.cmp(&b.0));
+    labels
+}
+
+/// The ends of the part that is not `old`: left first, top first.
+fn new_ends(app: &RSpiceApp, old: u64) -> [Point; 2] {
+    let id = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .map(|part| part.id)
+        .find(|id| *id != old)
+        .expect("the copy");
+    ends_of(app, id)
+}
+
+/// A pasted copy turned before it lands, and a duplicate mirrored before it
+/// lands, put their labels down reading away from the copied part, each in
+/// its one step.
+#[test]
+fn a_pasted_or_duplicated_part_turned_while_it_floats_lands_its_labels_turned() {
+    use rspice_app_design::workbench::app::dialogs::selection::commands::{
+        duplicate_schematic_selection_at, floating::place_floating_paste,
+        floating::turn_floating_paste, paste_schematic_clipboard_at,
+    };
+
+    let (mut bench, resistor, [input, output]) = labelled_resistor(Rotation::R0);
+    let select_all = |selection: &mut rspice_app_state::state::Selection| {
+        selection.select_component(resistor);
+        selection.select_net_label(input);
+        selection.select_net_label(output);
+    };
+    let land = |bench: &mut Bench, transform: SelectionTransform| {
+        let state = bench.state_mut();
+        assert!(turn_floating_paste(
+            &mut state.design.floating_paste,
+            transform
+        ));
+        assert!(place_floating_paste(
+            &mut state.design.floating_paste,
+            &mut state.model,
+            &mut state.workbench,
+        ));
+        state.sync_active_schematic_to_workspace();
+    };
+
+    bench.select(select_all);
+    bench.copy_selection();
+    let state = bench.state_mut();
+    assert_eq!(
+        paste_schematic_clipboard_at(
+            state.design.floating_copy_parts(),
+            &mut state.model,
+            &mut state.workbench,
+            Point::new(600, 400),
+        ),
+        Ok(true)
+    );
+    land(&mut bench, SelectionTransform::RotateClockwise);
+    let [top, bottom] = new_ends(&bench.app, resistor);
+    let pasted = new_labels(&bench.app, &[input, output]);
+    assert_eq!(pasted.len(), 2);
+    for (name, at, side) in pasted {
+        let expected = if at == top {
+            NetLabelSide::Above
+        } else {
+            assert_eq!(at, bottom, "{name} on an end of the copy");
+            NetLabelSide::Below
+        };
+        assert_eq!(side, expected, "{name}");
+    }
+    bench.undo();
+    assert!(new_labels(&bench.app, &[input, output]).is_empty());
+
+    bench.select(select_all);
+    let state = bench.state_mut();
+    assert!(duplicate_schematic_selection_at(
+        state.design.floating_copy_parts(),
+        &mut state.model,
+        &mut state.workbench,
+        Point::new(600, 400),
+    ));
+    land(&mut bench, SelectionTransform::MirrorHorizontal);
+    let [left, right] = new_ends(&bench.app, resistor);
+    assert_eq!(
+        new_labels(&bench.app, &[input, output]),
+        [
+            ("in".to_owned(), right, NetLabelSide::Right),
+            ("out".to_owned(), left, NetLabelSide::Left),
+        ]
+    );
+    bench.undo();
+    assert!(new_labels(&bench.app, &[input, output]).is_empty());
+}

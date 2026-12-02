@@ -12,8 +12,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::schematic::view::sheet_visibility::{
-    SchematicObjectKind, objects_of_kind_on_active_sheet, off_active_sheet,
-    selectable_objects_on_active_sheet, with_active_wire_topology, with_active_wire_topology_in,
+    SchematicObjectKind, follow_net_labels_on_active_sheet, objects_of_kind_on_active_sheet,
+    off_active_sheet, selectable_objects_on_active_sheet, with_active_wire_topology,
+    with_active_wire_topology_in,
 };
 use crate::state::{
     CellViewRef, DuplicateExternalNets, Point, SchematicSelectionFilter, SchematicState, Selection,
@@ -305,6 +306,9 @@ pub(super) fn paste_schematic_objects_at(
             schematic
                 .connect_pasted_selection(|component| symbols.terminal_points(component), scope);
         });
+        // A pasted label reads away from the pin or wire end it lands on,
+        // as a placed one does, whichever way R or M turned the copy.
+        follow_net_labels_on_active_sheet(model, &symbols);
     }
     model.schematic.end_operation();
     if matches!(pasted, Ok(true)) {
