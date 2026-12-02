@@ -28,6 +28,7 @@ use rspice_core::execution::{
 };
 use rspice_core::netlist::{
     AnalysisCommand, DcSweepSpec, ElementKind, FftFormat, FreqVariation, MonteCarloDistribution,
+    StbCarrier,
 };
 use rspice_core::{Engine, Netlist, SimulationError};
 
@@ -507,12 +508,35 @@ pub(crate) fn run_directive(
             AnalysisResultDocument::from_transfer_function(id, &result)
                 .map_err(map_result_document_error)
         }
-        AnalysisCommand::Stb { .. } => {
+        AnalysisCommand::Stb { carrier, .. } => {
             let config = StbConfig::try_from(command)
                 .map_err(|error| SimulationError::Circuit(format!("invalid .STB card: {error}")))?;
-            let result = engine.run_stb_with_abort(netlist, config, abort)?;
-            AnalysisResultDocument::from_stability(id, &result.result)
-                .map_err(map_result_document_error)
+            if *carrier == StbCarrier::OperatingPoint {
+                let result = engine.run_stb_with_abort(netlist, config, abort)?;
+                AnalysisResultDocument::from_stability(id, &result.result)
+                    .map_err(map_result_document_error)
+            } else {
+                // `FROM=HB` measures the loop around the steady state of the
+                // `.HB` the plan bound it to, which the document records as
+                // its parent.
+                let (upstream_id, upstream) = upstream_card(analysis, peers)?;
+                let AnalysisCommand::Hb(hb) = upstream else {
+                    return Err(DirectiveFailure::ResultDocument(format!(
+                        "the canonical plan bound {id} to {upstream_id}, which is not a harmonic-balance analysis"
+                    )));
+                };
+                let steady_state =
+                    engine.run_hb_with_abort(netlist, hb_config(netlist, hb)?, abort)?;
+                let result = engine.run_stb_from_hb_with_abort(
+                    netlist,
+                    config,
+                    &steady_state.operating_point,
+                    abort,
+                )?;
+                AnalysisResultDocument::from_stability(id, &result.result)
+                    .map(|builder| builder.parent_analysis(upstream_id))
+                    .map_err(map_result_document_error)
+            }
         }
         AnalysisCommand::Sensitivity { .. } => {
             // The card names its own output probe; resolving it against the

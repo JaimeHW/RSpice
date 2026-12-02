@@ -1160,6 +1160,7 @@ pub(super) fn run_stb(
         start_freq,
         stop_freq,
         probe,
+        carrier,
         ..
     } = card
     else {
@@ -1168,12 +1169,6 @@ pub(super) fn run_stb(
             analysis: Some("STB".to_string()),
         });
     };
-    if !ctx.quiet {
-        crate::console::line(format_args!(
-            "Running STB (loop stability) analysis: {} to {} Hz, probe {}...",
-            start_freq, stop_freq, probe
-        ))?;
-    }
 
     // The card is the whole request: one conversion in the engine crate, so
     // `rspice run` cannot honour a keyword the other surfaces drop.
@@ -1182,6 +1177,47 @@ pub(super) fn run_stb(
         analysis: Some("STB".to_string()),
     })?;
 
+    if *carrier == rspice_core::netlist::StbCarrier::HarmonicBalance {
+        // The loop around a `.HB` steady state: the plan names which one, and
+        // the steady state that card retained is consumed as it is.
+        let artifact = ctx.resolve_periodic_analysis("stb")?;
+        let upstream = ctx.planned_upstream(artifact.analysis, "STB")?;
+        if !ctx.quiet {
+            crate::console::line(format_args!(
+                "Running STB (loop stability) analysis around {upstream}: {start_freq} to \
+                 {stop_freq} Hz, probe {probe}..."
+            ))?;
+        }
+        let stb = {
+            let periodic = ctx.periodic();
+            let Some((operating_point, _)) = periodic.hb(upstream) else {
+                return Err(super::periodic::missing_carrier(
+                    ".STB",
+                    artifact.analysis,
+                    upstream,
+                ));
+            };
+            ctx.engine.run_stb_from_hb_with_abort(
+                ctx.netlist,
+                config,
+                operating_point,
+                &crate::abort::ProcessAbort,
+            )
+        }
+        .map_err(|source| map_frequency_error(ctx, "STB", source))?;
+        let output = artifact.path.map(|path| super::context::ResolvedOutput {
+            path,
+            analysis: Some(artifact.analysis),
+        });
+        return publish_stb_result(ctx, &stb, || output, Some(upstream));
+    }
+
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "Running STB (loop stability) analysis: {} to {} Hz, probe {}...",
+            start_freq, stop_freq, probe
+        ))?;
+    }
     let stb = ctx
         .engine
         .run_stb_with_abort(ctx.netlist, config, &crate::abort::ProcessAbort)
@@ -1193,6 +1229,17 @@ pub(super) fn run_stb(
 pub(super) fn finish_stb_result(
     ctx: &RunContext<'_>,
     stb: &rspice_core::engine::StbAnalysisResult,
+) -> Result<(), CliError> {
+    publish_stb_result(ctx, stb, || ctx.resolve_output("stb"), None)
+}
+
+/// Report a loop-gain sweep and publish it where `output` resolves, with
+/// `parent` as the steady state it was measured around, if any.
+fn publish_stb_result(
+    ctx: &RunContext<'_>,
+    stb: &rspice_core::engine::StbAnalysisResult,
+    output: impl FnOnce() -> Option<super::context::ResolvedOutput>,
+    parent: Option<rspice_core::execution::AnalysisInstanceId>,
 ) -> Result<(), CliError> {
     if !ctx.args.allow_nonfinite {
         for (freq, gain) in stb.frequencies.iter().zip(stb.loop_gains.iter()) {
@@ -1251,7 +1298,7 @@ pub(super) fn finish_stb_result(
         }
     }
 
-    if let Some(output) = ctx.resolve_output("stb") {
+    if let Some(output) = output() {
         let analysis_id = output.analysis("stb")?;
         use super::export::{ColumnData, ExportColumn, ExportTable};
 
@@ -1319,6 +1366,10 @@ pub(super) fn finish_stb_result(
                     analysis_id,
                     &stb.result,
                 )
+                .map(|builder| match parent {
+                    Some(parent) => builder.parent_analysis(parent),
+                    None => builder,
+                })
             },
             |path, format| {
                 if matches!(format, OutputFormat::Hdf5) {

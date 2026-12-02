@@ -633,6 +633,64 @@ fn the_command_line_solves_the_harmonics_an_hb_card_names() {
     assert_eq!(values[5].as_f64(), Some(5.0e3));
 }
 
+/// A loop gain measured around a `.HB` steady state names that steady state
+/// as its parent, and the operating-point `.STB` beside it names none. The
+/// steady state is at rest, so the two measure the same loop.
+#[test]
+fn a_loop_gain_around_a_harmonic_balance_steady_state_names_it_as_its_parent() {
+    let dir = test_dir("stb_from_hb");
+    let (output, requested) = run(
+        &dir,
+        Some(
+            "* three-pole inverting loop beside a tone at rest\n\
+             VLO lo 0 SIN(0 0 1meg)\n\
+             RLO lo 0 1k\n\
+             E1 eo 0 ctrl 0 -1000\n\
+             VPROBE eo x 0\n\
+             R1 x n1 1k\n\
+             C1 n1 0 159.154943091895n\n\
+             R2 n1 n2 1k\n\
+             C2 n2 0 159.154943091895n\n\
+             R3 n2 ctrl 1k\n\
+             C3 ctrl 0 159.154943091895n\n",
+        ),
+        ".HB 1meg\n\
+         .STB DEC 20 10 10meg probe=VPROBE FROM=HB\n\
+         .STB DEC 20 10 10meg probe=VPROBE\n",
+        &[],
+        "json",
+    );
+    assert!(
+        output.status.success(),
+        "the deck failed to run:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let around = read_json(&artifact_path(&requested, "stb-001"));
+    let at_bias = read_json(&artifact_path(&requested, "stb-002"));
+    assert_eq!(around["resultKind"], "stb");
+    assert_eq!(around["analysis"]["tag"], "stb-001");
+    assert_eq!(around["parentAnalysis"]["tag"], "hb-001");
+    assert!(
+        at_bias["parentAnalysis"].is_null(),
+        "an operating-point loop gain has no parent: {}",
+        at_bias["parentAnalysis"]
+    );
+    let margin = |document: &serde_json::Value| {
+        document["scalars"]
+            .as_array()
+            .expect("a loop gain has scalars")
+            .iter()
+            .find(|scalar| scalar["name"].as_str() == Some("phase_margin_degrees"))
+            .and_then(|scalar| scalar["value"]["value"].as_f64())
+            .unwrap_or_else(|| panic!("no phase margin in {document:#}"))
+    };
+    let (around, at_bias) = (margin(&around), margin(&at_bias));
+    assert!(
+        (around - at_bias).abs() <= 1e-9 * at_bias.abs(),
+        "around the steady state {around} degrees, at the operating point {at_bias}"
+    );
+}
+
 /// HDF5 keys its section group by the analysis instance, not by the result
 /// family, so two `.AC` cards in one deck cannot collide and a reader can tell
 /// which card a group came from without reading the filename.

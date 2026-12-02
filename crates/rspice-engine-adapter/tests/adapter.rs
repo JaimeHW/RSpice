@@ -1957,6 +1957,28 @@ fn a_pac_card_attached_to_a_harmonic_balance_carrier_names_that_carrier() {
     );
 }
 
+/// `.STB ... FROM=HB` measures the loop around the steady state of the `.HB`
+/// the plan bound it to, and its result names that steady state.
+#[test]
+fn a_loop_gain_around_a_harmonic_balance_steady_state_names_it() {
+    let job = Job::new("stb-hb-upstream");
+    let response = job.execute(
+        "three-pole loop beside a tone at rest\nVLO lo 0 SIN(0 0 1meg)\nRLO lo 0 1k\n\
+         E1 eo 0 ctrl 0 -1000\nVPROBE eo x 0\nR1 x n1 1k\nC1 n1 0 159.154943091895n\n\
+         R2 n1 n2 1k\nC2 n2 0 159.154943091895n\nR3 n2 ctrl 1k\nC3 ctrl 0 159.154943091895n\n\
+         .hb 1meg\n.stb dec 5 10 10meg probe=vprobe from=hb\n.end\n",
+        "stability",
+    );
+    assert_eq!(response["status"], "succeeded", "{response}");
+    let document = typed_result(&job, &response, "stb-001.result.json");
+    assert_eq!(document.result_kind(), AnalysisResultKind::Stability);
+    assert_eq!(
+        document.parent_analysis().map(|parent| parent.tag()),
+        Some("hb-001".to_owned()),
+        "a loop gain around a steady state must name it"
+    );
+}
+
 //=============================================================================
 // Launch contract
 //=============================================================================

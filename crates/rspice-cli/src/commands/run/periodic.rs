@@ -990,7 +990,7 @@ fn preflight_periodic_sweep(
 }
 
 /// The plan named a carrier this run never retained.
-fn missing_carrier(
+pub(super) fn missing_carrier(
     card: &str,
     analysis: AnalysisInstanceId,
     upstream: AnalysisInstanceId,
