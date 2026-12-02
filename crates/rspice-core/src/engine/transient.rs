@@ -7485,9 +7485,14 @@ impl Engine {
         // lifetime it shares.
         let mut nonfinite_trial_failure: Option<(String, Value, Value)> = None;
         let mut veriloga_event_refinement_count = 0_usize;
-        // The candidates cut from the latest accepted point to a model's
-        // root; see `VERILOGA_ROOT_CHORD_CUTS`.
-        let mut model_root_cuts = 0_usize;
+        // The run of consecutive cuts from the latest accepted point to a
+        // model's root that each took no less than half what the cut before
+        // took, and what the latest cut to such a root took; see
+        // `VERILOGA_ROOT_CHORD_CUTS`.
+        let mut model_root_slow_cuts = 0_usize;
+        let mut model_root_last_cut: Option<Value> = None;
+        // Where the latest floor probe landed (`VERILOGA_ROOT_CHORD_CUTS`).
+        let mut model_root_probe_landing: Option<Value> = None;
         // The step the controller was proposing when a Verilog-A event root
         // first rejected a candidate, held until a step is accepted that is
         // not one of that chase's own landings.
@@ -7540,11 +7545,25 @@ impl Engine {
         // and the bracket is halved instead of landing again.
         const VERILOGA_ROOT_STAGNATION_FRACTION: Value = 1.0e-3;
         const VERILOGA_ROOT_STAGNATION_LANDINGS: usize = 4;
-        // A chase that has cut this many candidates from one accepted point to
-        // a model's root asks, with its next, whether the crossing is that
-        // point's own. A chord across a smooth crossing puts its root within
-        // the crossing's curvature of it, so the candidate cut there holds the
-        // root at its end, or the one after does.
+        // A chase whose chords have stopped converging on a model's root asks
+        // whether the crossing is the accepted point's own. After this many
+        // consecutive cuts from one accepted point that each took no less
+        // than half what the cut before took, closing on the root no faster
+        // than halving the candidate would, its next such cut is replaced by
+        // a candidate one solver floor long. A solution that steps at the
+        // accepted point leaves the chord's root at much the same share of
+        // every shorter candidate, so the cuts shrink slowly: C4's comparator
+        // at 1.91 us cut 1.4e-16, 9.0e-17, 6.4e-17 and 4.8e-17 s. A chord
+        // across a smooth crossing closes on it at the rate the crossing's
+        // curvature over the candidate sets, and it is that rate the cuts are
+        // counted for, not their number: on `-cos` from 6 ps out each cut is
+        // a hundredth of the one before, and the chase needs five of them to
+        // reach the solver floor.
+        //
+        // The probe is not asked again from the point it landed on. A chase
+        // from there that still finds the root ahead has had its answer: the
+        // crossing is not that point's own, and asking one floor later is the
+        // same question.
         const VERILOGA_ROOT_CHORD_CUTS: usize = 4;
         const LINEARIZED_STARTUP_RECOVERY_POINTS: usize = 96;
         // Keep cancellation responsiveness tight for large transient decks where a
@@ -9465,16 +9484,25 @@ impl Engine {
                             // comparator settling onto its converter's threshold
                             // does by a few hundred nanovolts, and the chase
                             // cut ever shorter candidates until its refinements
-                            // ran out. After `VERILOGA_ROOT_CHORD_CUTS` cuts the
-                            // next candidate ends one solver floor past the
-                            // accepted point, the question a drive's step there
-                            // is asked (`first_landing_after`): a crossing the
-                            // solution stepped through at the accepted point is
-                            // that candidate's own and is accepted there, and a
-                            // later root is chased on from it.
-                            let (target, refinement_dt) = if model_root == Some(target)
-                                && model_root_cuts >= VERILOGA_ROOT_CHORD_CUTS
+                            // ran out. After `VERILOGA_ROOT_CHORD_CUTS` cuts
+                            // that close on the root no faster than halving
+                            // would, the next such candidate ends one solver
+                            // floor past the accepted point, the question a
+                            // drive's step there is asked
+                            // (`first_landing_after`): a crossing the solution
+                            // stepped through at the accepted point is that
+                            // candidate's own and is accepted there, and a
+                            // later root is chased on from it. A chord that
+                            // converges is left to land on its root.
+                            let model_cut =
+                                (model_root == Some(target)).then_some(candidate_time - target);
+                            let slow_cut = model_cut
+                                .zip(model_root_last_cut)
+                                .is_some_and(|(cut, last)| cut >= 0.5 * last);
+                            let (target, refinement_dt) = if slow_cut
+                                && model_root_slow_cuts >= VERILOGA_ROOT_CHORD_CUTS
                                 && refinement_dt > timestep.hard_min_dt()
+                                && model_root_probe_landing != Some(accepted_time)
                             {
                                 let landed = landed_veriloga_event_time(
                                     &mut veriloga_floor_grid,
@@ -9484,6 +9512,7 @@ impl Engine {
                                     tstop,
                                 )?;
                                 if landed < target {
+                                    model_root_probe_landing = Some(landed);
                                     (landed, landed - accepted_time)
                                 } else {
                                     (target, refinement_dt)
@@ -9492,7 +9521,12 @@ impl Engine {
                                 (target, refinement_dt)
                             };
                             if model_root == Some(target) {
-                                model_root_cuts = model_root_cuts.saturating_add(1);
+                                model_root_slow_cuts = if slow_cut {
+                                    model_root_slow_cuts.saturating_add(1)
+                                } else {
+                                    0
+                                };
+                                model_root_last_cut = model_cut;
                             }
                             veriloga_event_refinement_count =
                                 veriloga_event_refinement_count.saturating_add(1);
@@ -9525,7 +9559,8 @@ impl Engine {
                         // secant target with the next accepted timer target (or
                         // `None`) after it commits the Verilog-A state.
                         veriloga_event_refinement_count = 0;
-                        model_root_cuts = 0;
+                        model_root_slow_cuts = 0;
+                        model_root_last_cut = None;
                         candidate_model_finish = model_candidate.finish;
                         discontinuity = model_candidate.discontinuity;
                     }
