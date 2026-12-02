@@ -970,6 +970,69 @@ fn a_pasted_or_duplicated_part_turned_while_it_floats_lands_its_labels_turned() 
     assert!(new_labels(&bench.app, &[input, output]).is_empty());
 }
 
+/// A part pasted, and one duplicated, without a turn land their labels as
+/// they were copied: a side chosen by hand stays, and the label beside it
+/// still reads away from the part.
+#[test]
+fn a_pasted_or_duplicated_label_set_by_hand_keeps_its_side() {
+    use rspice_app_design::workbench::app::dialogs::selection::commands::{
+        duplicate_schematic_selection_at, floating::place_floating_paste,
+        paste_schematic_clipboard_at,
+    };
+
+    let (mut bench, resistor, [input, output]) = labelled_resistor(Rotation::R0);
+    stand_by_hand(&mut bench, output, NetLabelSide::Above);
+    let select_all = |selection: &mut rspice_app_state::state::Selection| {
+        selection.select_component(resistor);
+        selection.select_net_label(input);
+        selection.select_net_label(output);
+    };
+    let land = |bench: &mut Bench| {
+        let state = bench.state_mut();
+        assert!(place_floating_paste(
+            &mut state.design.floating_paste,
+            &mut state.model,
+            &mut state.workbench,
+        ));
+        state.sync_active_schematic_to_workspace();
+    };
+    let as_copied = |bench: &Bench| {
+        let [left, right] = new_ends(&bench.app, resistor);
+        vec![
+            ("in".to_owned(), left, NetLabelSide::Left),
+            ("out".to_owned(), right, NetLabelSide::Above),
+        ]
+    };
+
+    bench.select(select_all);
+    bench.copy_selection();
+    let state = bench.state_mut();
+    assert_eq!(
+        paste_schematic_clipboard_at(
+            state.design.floating_copy_parts(),
+            &mut state.model,
+            &mut state.workbench,
+            Point::new(600, 400),
+        ),
+        Ok(true)
+    );
+    land(&mut bench);
+    assert_eq!(new_labels(&bench.app, &[input, output]), as_copied(&bench));
+    bench.undo();
+    assert!(new_labels(&bench.app, &[input, output]).is_empty());
+
+    bench.select(select_all);
+    let state = bench.state_mut();
+    assert!(duplicate_schematic_selection_at(
+        state.design.floating_copy_parts(),
+        &mut state.model,
+        &mut state.workbench,
+        Point::new(600, 400),
+    ));
+    land(&mut bench);
+    assert_eq!(new_labels(&bench.app, &[input, output]), as_copied(&bench));
+}
+
 /// Snap to Grid lands an off-grid part's pin on a label standing on open
 /// sheet: the label reads away from the part in the snap's one step, and
 /// an undo puts back the part and the side together.

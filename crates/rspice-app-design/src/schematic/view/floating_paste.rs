@@ -4,7 +4,10 @@
 
 use super::super::symbols::SymbolLibrary;
 use super::preview::{preview_view, transform_preview_style};
-use super::sheet_visibility::{off_active_sheet, with_active_wire_topology_in};
+use super::sheet_visibility::{
+    off_active_sheet, pasted_labels, settle_pasted_labels_on_active_sheet,
+    with_active_wire_topology_in,
+};
 use super::snap_resolution::resolve_grid_pointer;
 use super::{SchematicSymbolContext, parts::CanvasParts, viewport::Viewport};
 use crate::state::Point;
@@ -97,12 +100,14 @@ pub(super) fn draw_floating_paste_preview(
     if floating.current_preview(content_version).is_none() {
         let at = floating.at();
         let mut candidate = state.model.schematic.clone();
+        let labels_before = candidate.document().net_labels.len();
         let result = candidate.paste_at_checked(
             &floating.objects,
             at,
             off_active_sheet(&state.model.workspace),
         );
         if matches!(result, Ok(true)) {
+            let laid = pasted_labels(&floating.objects, &candidate, labels_before);
             with_active_wire_topology_in(
                 &state.model.workspace,
                 &mut candidate,
@@ -119,6 +124,13 @@ pub(super) fn draw_floating_paste_preview(
                 state.model.schematic.document(),
                 off_active_sheet(&state.model.workspace),
                 |part| symbol_context.resolved_symbol(part),
+            );
+            settle_pasted_labels_on_active_sheet(
+                &state.model.workspace,
+                &mut candidate,
+                &floating.copied,
+                &laid,
+                symbol_context,
             );
         }
         let diff = preview::TransformCandidateDiff::between(

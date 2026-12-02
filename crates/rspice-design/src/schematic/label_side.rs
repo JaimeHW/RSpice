@@ -12,12 +12,14 @@
 //! An edit that turns a pin under a label, or carries a label onto a pin or
 //! a wire end, settles the side again ([`followed_label_sides`]). A label
 //! whose ground the edit left reading the same way keeps the side it has,
-//! whoever chose it.
+//! whoever chose it. A pasted label is judged against the copy it came
+//! from ([`pasted_label_sides`]), so an untouched copy reads as it did.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{
     bus::Bus,
+    clipboard::ClipboardData,
     component::Component,
     document::SchematicDocument,
     net_label::{NetLabel, NetLabelSide},
@@ -146,10 +148,79 @@ pub fn follow_label_sides<'s>(
     before: LabelGround<'_>,
     symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 ) -> bool {
-    let sides: HashMap<u64, NetLabelSide> =
-        followed_label_sides(before, LabelGround::of(document, before.hidden), symbol)
-            .into_iter()
-            .collect();
+    let sides = followed_label_sides(before, LabelGround::of(document, before.hidden), symbol);
+    stand_labels(document, sides)
+}
+
+/// A copy has no other sheets: nothing in it is hidden.
+fn nothing_hidden(_: u64) -> bool {
+    false
+}
+
+/// The labels a paste laid down that read on another side than they have,
+/// each with that side. `copied` is the copy as it was taken, before R or M
+/// turned it while it floated, and `pasted` pairs each copied label's id
+/// with the id of the label laid down for it in `landed`.
+///
+/// A label whose pin or wire end reads the same way where it landed as at
+/// its point in the copy keeps the side it was copied with, one chosen in
+/// the Inspector included. One the rule reads another way now, because the
+/// copy turned or landed on something, takes the rule's side.
+pub fn pasted_label_sides<'s>(
+    copied: &ClipboardData,
+    landed: LabelGround<'_>,
+    pasted: &[(u64, u64)],
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> Vec<(u64, NetLabelSide)> {
+    if pasted.is_empty() {
+        return Vec::new();
+    }
+    let source = LabelGround {
+        components: &copied.components,
+        wires: &copied.wires,
+        buses: &copied.buses,
+        net_labels: &copied.net_labels,
+        hidden: &nothing_hidden,
+    };
+    let copies: HashMap<u64, &NetLabel> = source.labels().map(|label| (label.id, label)).collect();
+    let laid: HashMap<u64, &NetLabel> = landed.labels().map(|label| (label.id, label)).collect();
+    let (pins_then, pins_now) = (PinIndex::of(source, &symbol), PinIndex::of(landed, &symbol));
+    pasted
+        .iter()
+        .filter_map(|(from, to)| {
+            let (was, now) = (copies.get(from)?, laid.get(to)?);
+            if now.kind.supply_glyph().is_some() {
+                return None;
+            }
+            let then = side_among(pins_then.at(was.pos), source, was.pos, &symbol);
+            let rule = side_among(pins_now.at(now.pos), landed, now.pos, &symbol);
+            let side = if then == rule {
+                was.side
+            } else {
+                rule.unwrap_or(was.side)
+            };
+            (side != now.side).then_some((*to, side))
+        })
+        .collect()
+}
+
+/// Stand each label a paste laid down in `document` on the side
+/// [`pasted_label_sides`] reads for it, judging the drawing without the
+/// objects `hidden` names. Says whether any label turned.
+pub fn settle_pasted_label_sides<'s>(
+    document: &mut SchematicDocument,
+    copied: &ClipboardData,
+    pasted: &[(u64, u64)],
+    hidden: &dyn Fn(u64) -> bool,
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> bool {
+    let sides = pasted_label_sides(copied, LabelGround::of(document, hidden), pasted, symbol);
+    stand_labels(document, sides)
+}
+
+/// Stand each label `sides` names on its side. Says whether any did.
+fn stand_labels(document: &mut SchematicDocument, sides: Vec<(u64, NetLabelSide)>) -> bool {
+    let sides: HashMap<u64, NetLabelSide> = sides.into_iter().collect();
     if sides.is_empty() {
         return false;
     }

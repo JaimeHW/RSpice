@@ -31,6 +31,10 @@ use crate::workbench::state::WorkbenchSession;
 #[derive(Debug, Clone)]
 pub struct FloatingPaste {
     pub objects: rspice_design::schematic::clipboard::ClipboardData,
+    /// The copy as it was taken, before R and M turned it: a label lands
+    /// with the side it was copied with unless where it lands reads another
+    /// way.
+    pub copied: rspice_design::schematic::clipboard::ClipboardData,
     /// Where the copy's middle sat when the pointer took hold of it.
     pub start: crate::state::Point,
     /// The grid point the pointer took hold at; until the pointer is over
@@ -139,6 +143,7 @@ pub(super) fn float_schematic_objects(
     let grid = model.schematic.document().grid_size;
     let count = objects.count();
     *design.floating_paste = Some(FloatingPaste {
+        copied: objects.clone(),
         objects,
         start: on_grid(anchor, grid),
         grab: design
@@ -171,7 +176,13 @@ pub fn place_floating_paste(
         wb.prompt(format!("{} cancelled: {reason}.", floating.origin.verb()));
         return false;
     }
-    let pasted = super::paste_schematic_objects_at(model, wb, &floating.objects, floating.at());
+    let pasted = super::paste_schematic_objects_at(
+        model,
+        wb,
+        &floating.objects,
+        &floating.copied,
+        floating.at(),
+    );
     let placed = matches!(pasted, Ok(true));
     wb.prompt(match (pasted, floating.origin) {
         (Ok(true), FloatingPasteOrigin::Paste) => {

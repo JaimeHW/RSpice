@@ -114,6 +114,28 @@ impl SchematicState {
     ) -> bool {
         self.design.follow_net_labels_from(before, hidden, symbol)
     }
+
+    /// Stand each label a paste laid down as the copy it came from read,
+    /// unless its pin or wire end reads another way where it landed.
+    /// `copied` is the copy as it was taken, before R or M turned it while
+    /// it floated, and `pasted` pairs each copied label's id with the id of
+    /// the label laid down for it. `hidden` names the cell view's other
+    /// sheets' objects. Says whether any name moved.
+    pub fn settle_pasted_label_sides<'s>(
+        &mut self,
+        copied: &rspice_design::schematic::clipboard::ClipboardData,
+        pasted: &[(u64, u64)],
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
+    ) -> bool {
+        let turned = self
+            .design
+            .settle_pasted_label_sides(copied, pasted, hidden, symbol);
+        if turned {
+            self.session.is_dirty = true;
+        }
+        turned
+    }
 }
 
 #[cfg(test)]

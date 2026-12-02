@@ -1,11 +1,12 @@
 //! Typed placement and orientation changes on the live schematic owner.
 use super::super::{
+    clipboard::ClipboardData,
     component::{Component, LibraryCellInstance},
     component_edit::{self, ComponentModelOverride, ComponentPlacement, SelectionTransform},
     component_type::ComponentType,
     document::SchematicDocument,
     junction_edit,
-    label_side::{LabelGround, follow_label_sides, net_label_side_at},
+    label_side::{self, LabelGround, follow_label_sides, net_label_side_at},
     net_label::{NetLabelKind, NetLabelSide},
     selection::Selection,
 };
@@ -177,6 +178,32 @@ impl Schematic {
     ) -> bool {
         let turned =
             follow_label_sides(&mut self.document, LabelGround::of(before, &hidden), symbol);
+        if turned {
+            self.invalidate_topology();
+        }
+        turned
+    }
+    /// Stand each label a paste laid down as the copy it came from read,
+    /// unless its pin or wire end reads another way where it landed
+    /// ([`label_side::pasted_label_sides`]). `copied` is the copy as it was
+    /// taken, before R or M turned it while it floated, and `pasted` pairs
+    /// each copied label's id with the id of the label laid down for it.
+    /// `hidden` names the cell view's other sheets' objects. Says whether
+    /// any name moved.
+    pub fn settle_pasted_label_sides<'s>(
+        &mut self,
+        copied: &ClipboardData,
+        pasted: &[(u64, u64)],
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> bool {
+        let turned = label_side::settle_pasted_label_sides(
+            &mut self.document,
+            copied,
+            pasted,
+            &hidden,
+            symbol,
+        );
         if turned {
             self.invalidate_topology();
         }

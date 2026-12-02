@@ -548,6 +548,7 @@ const OUTSIDE_THE_DIALOG_GATE: &[DialogRow] = &[
     ("floating_paste", |dialogs| {
         dialogs.design.floating_paste = Some(FloatingPaste {
             objects: rspice_design::schematic::clipboard::ClipboardData::default(),
+            copied: rspice_design::schematic::clipboard::ClipboardData::default(),
             start: rspice_app_state::state::Point::origin(),
             grab: None,
             delta: rspice_app_state::state::Point::origin(),

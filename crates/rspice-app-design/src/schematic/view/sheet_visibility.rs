@@ -440,6 +440,43 @@ pub(crate) fn follow_net_labels_on_active_sheet(
         })
 }
 
+/// The labels a paste of `objects` laid down on `schematic`, which held
+/// `before` labels until then, each paired with the copied label it came
+/// from: a paste lays its labels down after the ones there, in the copy's
+/// order.
+pub(crate) fn pasted_labels(
+    objects: &rspice_design::schematic::clipboard::ClipboardData,
+    schematic: &SchematicState,
+    before: usize,
+) -> Vec<(u64, u64)> {
+    let laid = schematic.document().net_labels.get(before..);
+    objects
+        .net_labels
+        .iter()
+        .zip(laid.unwrap_or_default())
+        .map(|(copied, laid)| (copied.id, laid.id))
+        .collect()
+}
+
+/// Stand each label a paste laid down, `pasted` ([`pasted_labels`]), as the
+/// copy it came from read, unless its pin or wire end on the active sheet
+/// reads another way where it landed: an untouched copy of a label whose
+/// side was chosen by hand keeps that side, and one that turned with its
+/// part reads away from the turned pin. `copied` is the copy as it was
+/// taken, before R or M turned it while it floated. Says whether any name
+/// moved.
+pub(crate) fn settle_pasted_labels_on_active_sheet(
+    workspace: &crate::state::ProjectWorkspace,
+    schematic: &mut SchematicState,
+    copied: &rspice_design::schematic::clipboard::ClipboardData,
+    pasted: &[(u64, u64)],
+    symbols: &SchematicSymbolContext,
+) -> bool {
+    schematic.settle_pasted_label_sides(copied, pasted, off_active_sheet(workspace), |part| {
+        symbols.resolved_symbol(part)
+    })
+}
+
 /// Finish the route being drawn on the active sheet. Conductors on the cell
 /// view's other sheets share its coordinates; they are kept out of reach so
 /// the route can neither split nor dot them.

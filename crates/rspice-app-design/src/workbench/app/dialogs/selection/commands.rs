@@ -13,8 +13,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::schematic::view::sheet_visibility::{
     SchematicObjectKind, follow_net_labels_on_active_sheet, objects_of_kind_on_active_sheet,
-    off_active_sheet, selectable_objects_on_active_sheet, with_active_wire_topology,
-    with_active_wire_topology_in,
+    off_active_sheet, pasted_labels, selectable_objects_on_active_sheet,
+    settle_pasted_labels_on_active_sheet, with_active_wire_topology, with_active_wire_topology_in,
 };
 use crate::state::{
     CellViewRef, DuplicateExternalNets, Point, SchematicSelectionFilter, SchematicState, Selection,
@@ -280,11 +280,13 @@ pub fn select_all_schematic_objects(
 
 /// Paste `objects` at `anchor` into the active cell view as one undo step,
 /// joined to the wiring they land on. The pasted objects become the
-/// selection.
+/// selection. `copied` is the copy as it was taken, before R or M turned
+/// `objects` while they floated.
 pub(super) fn paste_schematic_objects_at(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     objects: &ClipboardData,
+    copied: &ClipboardData,
     anchor: Point,
 ) -> Result<bool, String> {
     if model.schematic_edit_read_only() {
@@ -297,18 +299,28 @@ pub(super) fn paste_schematic_objects_at(
     // the pasted wires and pins are joined to this one. The paste itself
     // names its parts against every sheet and places its dots on this one.
     model.schematic.begin_operation("paste");
+    let labels_before = model.schematic.document().net_labels.len();
     let pasted =
         model
             .schematic
             .paste_at_checked(&objects, anchor, off_active_sheet(&model.workspace));
     if matches!(pasted, Ok(true)) {
+        let laid = pasted_labels(&objects, &model.schematic, labels_before);
         with_active_wire_topology(model, |schematic, scope| {
             schematic
                 .connect_pasted_selection(|component| symbols.terminal_points(component), scope);
         });
-        // A pasted label reads away from the pin or wire end it lands on,
-        // as a placed one does, whichever way R or M turned the copy.
+        // A label already on the sheet turns where a pasted pin lands on
+        // it. A pasted label reads as the copy it came from did, unless R or
+        // M turned its pin or it landed on something that reads another way.
         follow_net_labels_on_active_sheet(model, &symbols);
+        settle_pasted_labels_on_active_sheet(
+            &model.workspace,
+            &mut model.schematic,
+            copied,
+            &laid,
+            &symbols,
+        );
     }
     model.schematic.end_operation();
     if matches!(pasted, Ok(true)) {
