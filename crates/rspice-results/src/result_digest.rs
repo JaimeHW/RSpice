@@ -1177,7 +1177,11 @@ fn encode_result_payload(writer: &mut ResultDigestWriter, payload: &AnalysisResu
                     DcMismatchScopeEvidence::Process => 1,
                 });
                 writer.f64(row.sigma_parameter);
-                for series in [&row.contribution_real, &row.contribution_imaginary, &row.shares] {
+                for series in [
+                    &row.contribution_real,
+                    &row.contribution_imaginary,
+                    &row.shares,
+                ] {
                     writer.sequence(series.len());
                     for value in series {
                         writer.f64(*value);

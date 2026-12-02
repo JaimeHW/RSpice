@@ -115,7 +115,10 @@ mod tests {
     #[test]
     fn an_acmatch_card_without_a_sweep_or_an_output_is_refused() {
         let no_sweep = refusal(".ACMATCH OUT=V(out)");
-        assert!(no_sweep.contains(".ACMATCH starts with its sweep"), "{no_sweep}");
+        assert!(
+            no_sweep.contains(".ACMATCH starts with its sweep"),
+            "{no_sweep}"
+        );
         let no_output = refusal(".ACMATCH DEC 10 1 1k");
         assert!(
             no_output.contains("missing required field OUT"),

@@ -3602,8 +3602,12 @@ mod tests {
                 "dot spelling\nVV1 in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n{card}\n.end\n"
             ))
             .unwrap();
-            let [crate::netlist::AnalysisCommand::AcMatch(spectre)] = spectre.analyses.as_slice() else {
-                panic!("{statement} lowers to one .ACMATCH card: {:?}", spectre.analyses);
+            let [crate::netlist::AnalysisCommand::AcMatch(spectre)] = spectre.analyses.as_slice()
+            else {
+                panic!(
+                    "{statement} lowers to one .ACMATCH card: {:?}",
+                    spectre.analyses
+                );
             };
             let [crate::netlist::AnalysisCommand::AcMatch(dot)] = dot.analyses.as_slice() else {
                 panic!("{card} is one .ACMATCH card");
@@ -3615,10 +3619,7 @@ mod tests {
     #[test]
     fn a_spectre_acmatch_without_one_clear_output_is_refused() {
         for (statement, expected) in [
-            (
-                "match1 acmatch start=1 stop=1k dec=2",
-                "names no output",
-            ),
+            ("match1 acmatch start=1 stop=1k dec=2", "names no output"),
             (
                 "match1 (out 0) acmatch start=1 stop=1k dec=2 oprobe=V1",
                 "names both a node list and oprobe=",
@@ -3631,10 +3632,7 @@ mod tests {
                 "match1 acmatch start=1 stop=1k dec=2 oprobe=R1",
                 "oprobe='R1', which is not an independent source",
             ),
-            (
-                "match1 (out) acmatch stop=1k dec=2",
-                "requires start=",
-            ),
+            ("match1 (out) acmatch stop=1k dec=2", "requires start="),
             (
                 "match1 (out) acmatch start=1 stop=1k",
                 "requires dec= or lin=",
