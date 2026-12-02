@@ -259,3 +259,38 @@ fn monte_carlo_a_trial_draws_the_same_values_at_every_temperature() {
         );
     }
 }
+
+/// A trial draws by its number alone, but its expressions are solved at the
+/// deck's own temperature: a resistor whose value scales the drawn parameter
+/// by temperature reads 1.98 times its 27-degree value at 125 degrees.
+#[test]
+fn monte_carlo_a_trial_solves_its_expressions_at_the_deck_temperature() {
+    let deck = DECK.replace("R3 c 0 {rt}", "R3 c 0 {rt*(1+0.01*(temper-27))}");
+    let solve_c = |extra: &str| {
+        let deck = deck.replace(".end\n", &format!("{extra}\n.end\n"));
+        let netlist = rspice_core::Netlist::parse(&deck).expect("the trial deck parses");
+        let result = rspice_core::Engine::default()
+            .resolved_for_netlist(&netlist)
+            .run_dc_op(&netlist)
+            .expect("the trial solves");
+        let index = result
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("c"))
+            .expect("the node");
+        result.node_voltages[index]
+    };
+    let nominal_typical = solve_c("");
+    let nominal_hot = solve_c(".temp 125");
+    let lines = trial_lines(&setup(Variation::Process), 4).expect("the trial's lines");
+    let typical = solve_c(&lines);
+    let hot = solve_c(&format!(".temp 125\n{lines}"));
+    assert!(
+        (nominal_hot / nominal_typical - 1.98).abs() < 1e-9,
+        "the nominal deck scales"
+    );
+    assert!(
+        (hot / typical - 1.98).abs() < 1e-9,
+        "the trial scales by the deck's temperature"
+    );
+}

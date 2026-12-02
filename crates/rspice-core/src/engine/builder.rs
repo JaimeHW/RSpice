@@ -7098,12 +7098,20 @@ impl Engine {
                 .models
                 .extend(flattened.scoped_models);
             if requires_statistical_materialization {
-                let temperature_kelvin =
-                    statistical_coordinate
-                        .as_ref()
-                        .map_or(self.config.temperature, |coordinate| {
-                            crate::constants::celsius_to_kelvin(coordinate.temperature_celsius)
-                        });
+                // A coordinate the deck stamps for its own sweep is solved at
+                // its temperature. A trial the deck names is drawn at one
+                // fixed temperature but solved at the deck's own, so an
+                // expression that reads `temper` sees the corner it runs at.
+                let temperature_kelvin = match statistical_coordinate.as_ref() {
+                    Some(coordinate) if netlist.spectre_statistical_coordinate.is_some() => {
+                        crate::constants::celsius_to_kelvin(coordinate.temperature_celsius)
+                    }
+                    Some(_) => netlist
+                        .options
+                        .temp
+                        .map_or(self.config.temperature, crate::constants::celsius_to_kelvin),
+                    None => self.config.temperature,
+                };
                 materialize_spectre_statistics_after_flattening(
                     &mut effective_model_netlist,
                     &mut flat_elements,
