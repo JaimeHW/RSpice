@@ -39,12 +39,12 @@ const STRIP_FADE_WIDTH: f32 = 24.0;
 const CREATE_BUTTON_WIDTH: f32 = 40.0;
 /// Past this many hidden tabs, their menu offers a filter.
 const HIDDEN_MENU_FILTER_THRESHOLD: usize = 8;
-/// A hidden tab's menu row stands on the kit menu rows' columns: its icon
-/// on whole points in the slot their mark takes (7 to 24 pt), its name where
-/// their words start, and its unsaved dot where their shortcut ends.
-const MENU_ICON_LEFT: f32 = 8.0;
-const MENU_WORDS_LEFT: f32 = 31.0;
-const MENU_TRAILING_INSET: f32 = 7.0;
+/// A hidden tab's menu row: its padding, its view icon, the gap, its name,
+/// the gap, the slot for its unsaved dot, and its padding again. The name
+/// starts where the kit menu rows' words start.
+const MENU_ROW_PADDING: f32 = 8.0;
+const MENU_WORDS_LEFT: f32 = MENU_ROW_PADDING + TAB_ICON_SIZE + TAB_CONTENT_GAP;
+const MENU_ROW_END: f32 = TAB_MARK_GAP + TAB_MARK_SIZE + MENU_ROW_PADDING;
 
 /// The session the bar and its commands are handed: the workbench session's
 /// record of the open documents, and the shell's answers for the documents
@@ -749,7 +749,9 @@ fn hidden_documents_button(
         egui::Stroke::new(1.0, t.color.border),
     );
     crate::ui::widgets::menu_popup(&response).show(|ui| {
-        // The menu is as wide as its widest row, so every name shows whole.
+        // The menu is as wide as its widest row, measured from the hidden
+        // documents' names, so every name shows whole. The filter spans the
+        // same width: it neither widens the menu nor holds it wider.
         let font = theme::sans(tokens::FS_0, FontWeight::Regular);
         let widest = hidden
             .iter()
@@ -763,10 +765,10 @@ fn hidden_documents_button(
                     )
                     .size()
                     .x;
-                MENU_WORDS_LEFT + words + menu_row_mark_width(document.dirty)
+                MENU_WORDS_LEFT + words + MENU_ROW_END
             })
-            .fold(240.0, f32::max);
-        ui.set_min_width(widest);
+            .fold(0.0, f32::max);
+        ui.set_width(widest.ceil());
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut filter = String::new();
         if hidden.len() > HIDDEN_MENU_FILTER_THRESHOLD {
@@ -798,16 +800,6 @@ fn hidden_documents_button(
         activate_document(state, &document);
     }
     response.on_hover_text(description);
-}
-
-/// The room a hidden tab's menu row keeps after its name: the dot's box and
-/// the gap before it when the document is unsaved, then the row's inset.
-fn menu_row_mark_width(dirty: bool) -> f32 {
-    if dirty {
-        TAB_MARK_GAP + TAB_MARK_SIZE + MENU_TRAILING_INSET
-    } else {
-        MENU_TRAILING_INSET
-    }
 }
 
 /// One hidden tab in the "+N" menu, laid out as the kit lays a menu row: at
@@ -850,7 +842,7 @@ fn hidden_document_row(
             ui.painter(),
             Rect::from_min_size(
                 egui::pos2(
-                    rect.left() + MENU_ICON_LEFT,
+                    rect.left() + MENU_ROW_PADDING,
                     (rect.center().y - TAB_ICON_SIZE * 0.5).round(),
                 ),
                 Vec2::splat(TAB_ICON_SIZE),
@@ -858,7 +850,7 @@ fn hidden_document_row(
             t.color.text_dim,
         );
         let words_left = rect.left() + MENU_WORDS_LEFT;
-        let words_right = rect.right() - menu_row_mark_width(document.dirty);
+        let words_right = rect.right() - MENU_ROW_END;
         let font = theme::sans(tokens::FS_0, FontWeight::Regular);
         let shown = elide_text(
             ui,
@@ -882,7 +874,7 @@ fn hidden_document_row(
             paint_unsaved_dot(
                 ui,
                 egui::pos2(
-                    rect.right() - MENU_TRAILING_INSET - TAB_MARK_SIZE * 0.5,
+                    rect.right() - MENU_ROW_PADDING - TAB_MARK_SIZE * 0.5,
                     rect.center().y,
                 ),
             );
