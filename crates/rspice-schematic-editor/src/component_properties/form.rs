@@ -473,9 +473,7 @@ fn parameters_contents(
             // half of its target under its boxes; that counts towards it.
             ui.add_space((FORM_BOTTOM_AIR - trailing_slack).max(0.0));
         });
-    let primary = rspice_design::properties::component::get_primary_property_name(
-        component_type,
-    );
+    let primary = rspice_design::properties::component::get_primary_property_name(component_type);
     controls
         .iter()
         .find(|(name, _)| name == primary)
