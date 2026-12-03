@@ -879,7 +879,7 @@ fn a_pressed_console_tab_opens_its_page_without_taking_keyboard_focus() {
     assert!(ctx.memory(|memory| memory.focused()).is_some());
     frame(vec![key(egui::Key::ArrowRight)]);
     let (_, page) = frame(Vec::new());
-    assert_eq!(page, ConsolePage::Measurements);
+    assert_eq!(page, ConsolePage::Runs);
     assert!(ctx.memory(|memory| memory.focused()).is_some());
 }
 
