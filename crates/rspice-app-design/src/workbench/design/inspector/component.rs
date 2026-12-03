@@ -64,11 +64,7 @@ pub fn component_panel(
     let contract = inline_parameter_contract(cx.state, cx.model, &component, &declared);
     // One label column down the whole panel, at the x every part's panel
     // puts it, so the fields start on one edge whichever part is selected.
-    let labels = super::inspector_label_width(
-        ui,
-        &cx.state.property_registry,
-        contract.iter().map(|row| row.label.as_str()),
-    );
+    let labels = super::inspector_label_width(ui, contract.iter().map(|row| row.label.as_str()));
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         super::variant::variant_section(ui, cx, &component);
         identity_section_with(ui, cx, &component, &contract);

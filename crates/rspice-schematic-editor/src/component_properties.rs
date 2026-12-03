@@ -14,8 +14,8 @@ pub use dialog::{
 pub use evidence::provenance_colour;
 pub use form::{
     InstanceIdentity, ParametersPane, PropertyBrowseRequest, PropertyForm, PropertyGroup,
-    advanced_fold_id, fold_id, folds_when_unset, is_identity_category, property_form,
-    render_component_parameters, section_band,
+    advanced_fold_id, fold_id, folds_when_unset, inspector_label_width, is_identity_category,
+    property_form, render_component_parameters, section_band,
 };
 
 use rspice_design::schematic::component_type::ComponentType;

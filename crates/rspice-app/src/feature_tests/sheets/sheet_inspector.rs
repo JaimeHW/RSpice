@@ -1554,3 +1554,62 @@ fn an_imported_logo_stands_in_every_forms_owner_cell_until_it_is_removed() {
     assert_eq!(canvas_pictures(&panel.app.state).0.len(), 1);
     assert!(printed_logo(&panel.app.state).is_some());
 }
+
+/// With nothing selected the sheet's fields start where a part's fields do
+/// in the same width, so the field column stays put as a part is selected
+/// and let go.
+#[test]
+fn the_sheet_fields_start_where_a_parts_fields_do() {
+    let mut panel = SheetPanel::new();
+    panel.pass(Vec::new());
+    panel.pass(Vec::new());
+    let sheet = panel.controls["Size"].left();
+
+    let resistor = panel.app.state.model.schematic.add_component(
+        rspice_app_state::state::ComponentType::Resistor,
+        rspice_app_state::state::Point::origin(),
+    );
+    panel
+        .app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_component(resistor);
+    let mut part = None;
+    for _ in 0..2 {
+        let app = &mut panel.app;
+        let output = panel.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 1_400.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        rspice_app_design::workbench::design::inspector::show(
+                            ui,
+                            &mut app.design_cx(),
+                        );
+                    });
+            },
+        );
+        part = output
+            .platform_output
+            .accesskit_update
+            .into_iter()
+            .flat_map(|update| update.nodes)
+            .find(|(_, node)| {
+                node.role() == egui::accesskit::Role::TextInput && node.label() == Some("Name")
+            })
+            .and_then(|(_, node)| node.bounds())
+            .map(|bounds| bounds.x0 as f32);
+    }
+    assert_eq!(part, Some(sheet), "the sheet's Size and a part's Name");
+}

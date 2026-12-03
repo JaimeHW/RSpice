@@ -138,6 +138,63 @@ pub fn advanced_fold_id(kind: rspice_design::schematic::component_type::Componen
     Id::new(("property-form-advanced", kind))
 }
 
+/// The labels the design inspector sets beside a part's parameters on its
+/// own: the identity rows and the binding's rows.
+const INSPECTOR_LABELS: &[&str] = &[
+    "Name",
+    "Value",
+    "Library cell",
+    "View",
+    "Sheet",
+    "Function",
+    "Model",
+    "Module",
+    "Section",
+];
+
+/// How wide the design inspector's label column is: as wide as the widest
+/// label any built-in part's form shows, or one of the inspector's own rows,
+/// or one of `own` where the panel names something wider. Every panel the
+/// inspector shows (a part, a net, a selection, the sheet with nothing
+/// selected) states it, so its fields start at one x for a given panel
+/// width whatever is selected.
+///
+/// The catalog's widest is measured once for the row label's face at the
+/// screen's pixel density, which the interface scale sets, so a change to
+/// either is measured anew.
+pub fn inspector_label_width<'a>(ui: &Ui, own: impl IntoIterator<Item = &'a str>) -> f32 {
+    let font = panels::property_label_font();
+    let key = Id::new((
+        "design-inspector-label-column",
+        font.size.to_bits(),
+        ui.ctx().pixels_per_point().to_bits(),
+    ));
+    let catalog = ui
+        .data(|data| data.get_temp::<f32>(key))
+        .unwrap_or_else(|| {
+            let catalog = rspice_design::properties::PropertyCatalog::new();
+            let labels = rspice_design::schematic::component_type::ComponentType::ALL
+                .iter()
+                .filter_map(|kind| catalog.get(*kind))
+                .flat_map(|sheet| {
+                    sheet
+                        .iter()
+                        .filter(|definition| {
+                            definition.name != "name"
+                                && definition.display_mode != DisplayMode::Hidden
+                        })
+                        .map(|definition| definition.display_name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .chain(INSPECTOR_LABELS.iter().map(|label| (*label).to_owned()))
+                .collect::<Vec<_>>();
+            let width = panels::property_label_width(ui, labels.iter().map(String::as_str));
+            ui.data_mut(|data| data.insert_temp(key, width));
+            width
+        });
+    catalog.max(panels::property_label_width(ui, own))
+}
+
 /// The property form of an instance of `kind`, over its `values` (what the
 /// instance sets, as the property bridge collects them, or the draft an
 /// editor holds).

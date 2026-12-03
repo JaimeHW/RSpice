@@ -840,7 +840,7 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
 
     // One label column down the whole panel, at the x a part's panel puts
     // it, so selecting a net after a part moves no field.
-    let labels = super::inspector_label_width(ui, &cx.state.property_registry, std::iter::empty());
+    let labels = super::inspector_label_width(ui, std::iter::empty());
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         // The net's own rows stand under the title band with no heading.
         section_block_gap(ui);

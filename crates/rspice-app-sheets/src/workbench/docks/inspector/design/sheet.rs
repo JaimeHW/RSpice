@@ -95,27 +95,36 @@ pub fn sheet_panel(ui: &mut Ui, mut panel: SheetInspector<'_>) {
     let cut = cut_fields(panel.model, &sheet);
     let mut edit = None;
     let mut schematic_edit = None;
-    format::sheet_section(ui, &mut panel, &sheet, &identity, editable, &mut edit);
-    title_block_section(
+    // The column a part's panel states, so the fields stay on one x as the
+    // selection comes and goes; the sheet's own labels widen it only where
+    // one of them is wider.
+    let labels = rspice_schematic_editor::component_properties::inspector_label_width(
         ui,
-        panel.model,
-        &sheet,
-        &identity,
-        editable,
-        &cut,
-        &mut edit,
+        std::iter::empty(),
     );
-    document_section(
-        ui,
-        panel.model,
-        &sheet,
-        &identity,
-        editable,
-        &cut,
-        &mut edit,
-    );
-    schematic_section(ui, panel.model, editable, &mut schematic_edit);
-    checks_section(ui, panel.model);
+    rspice_ui_kit::panels::label_column_at_least(ui, "design-sheet-inspector", labels, |ui| {
+        format::sheet_section(ui, &mut panel, &sheet, &identity, editable, &mut edit);
+        title_block_section(
+            ui,
+            panel.model,
+            &sheet,
+            &identity,
+            editable,
+            &cut,
+            &mut edit,
+        );
+        document_section(
+            ui,
+            panel.model,
+            &sheet,
+            &identity,
+            editable,
+            &cut,
+            &mut edit,
+        );
+        schematic_section(ui, panel.model, editable, &mut schematic_edit);
+        checks_section(ui, panel.model);
+    });
     // A field asked for and not drawn, locked or left off the form, takes
     // nothing later.
     ui.data_mut(|data| data.remove::<SheetText>(focus_request_id()));

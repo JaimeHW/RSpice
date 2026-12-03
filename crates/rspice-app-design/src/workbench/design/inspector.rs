@@ -619,60 +619,9 @@ fn object_title_with(
 // Shared section pieces
 // =============================================================================
 
-/// The labels the inspector sets beside a part's parameters on its own: the
-/// identity rows and the binding's rows.
-const IDENTITY_LABELS: &[&str] = &[
-    "Name",
-    "Value",
-    "Library cell",
-    "View",
-    "Sheet",
-    "Function",
-    "Model",
-    "Module",
-    "Section",
-];
-
-/// How wide the inspector's label column is: as wide as the widest label any
-/// built-in part's form shows, measured once in the row's face, or as wide as
-/// one of `own` where the inspected part names something wider. A panel's
-/// fields therefore start on one x whichever part it shows, in a given panel
-/// width, and no label is cut short to get there.
-pub(super) fn inspector_label_width<'a>(
-    ui: &Ui,
-    registry: &crate::properties::PropertyEditorSchema,
-    own: impl IntoIterator<Item = &'a str>,
-) -> f32 {
-    let key = egui::Id::new("design-inspector-label-column");
-    let catalog = ui
-        .data(|data| data.get_temp::<f32>(key))
-        .unwrap_or_else(|| {
-            let labels = ComponentType::ALL
-                .iter()
-                .filter_map(|kind| registry.get(*kind))
-                .flat_map(|sheet| {
-                    sheet
-                        .iter()
-                        .filter(|definition| {
-                            definition.name != "name"
-                                && definition.display_mode != DisplayMode::Hidden
-                        })
-                        .map(|definition| definition.display_name.clone())
-                        .collect::<Vec<_>>()
-                })
-                .chain(IDENTITY_LABELS.iter().map(|label| (*label).to_owned()))
-                .collect::<Vec<_>>();
-            let width = crate::workbench::design_system::property_label_width(
-                ui,
-                labels.iter().map(String::as_str),
-            );
-            ui.data_mut(|data| data.insert_temp(key, width));
-            width
-        });
-    catalog.max(crate::workbench::design_system::property_label_width(
-        ui, own,
-    ))
-}
+/// How wide the inspector's label column is, shared with the sheet's panel:
+/// see [`inspector_label_width`].
+pub(super) use rspice_schematic_editor::component_properties::inspector_label_width;
 
 /// The sheet one inspected object lives on, stated where the object's own
 /// identity is.
@@ -770,7 +719,7 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
     // The label column stands where a single part's does, so the fields do
     // not move as the selection grows or shrinks.
-    let labels = inspector_label_width(ui, &cx.state.property_registry, std::iter::empty());
+    let labels = inspector_label_width(ui, std::iter::empty());
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         variant::variant_set_rows(
             ui,
