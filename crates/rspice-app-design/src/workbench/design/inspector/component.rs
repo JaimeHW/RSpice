@@ -30,19 +30,46 @@ pub fn component_panel(
     let evidence = component_model_evidence(cx.model, &component);
     // The design root is implicit: on the top sheet the path says nothing.
     let occurrence = containing_occurrence_path(cx.model);
-    object_title(
+    let routes = component_routes(cx, &component);
+    let mut buttons = vec![Button::new("Properties\u{2026}")];
+    if !routes.is_empty() {
+        buttons.push(crate::workbench::design_system::title_menu_button());
+    }
+    let pressed = object_title_with(
         ui,
         &component.name,
         Some(&component_title_kind(&component)),
         (occurrence != "/").then_some(occurrence.as_str()),
+        buttons,
     );
+    // On a read-only document the editor opens with every field read-only.
+    let mut action = pressed
+        .first()
+        .is_some_and(egui::Response::clicked)
+        .then_some(ComponentAction::Properties);
+    if let Some(more) = pressed.get(1) {
+        let rows = routes
+            .iter()
+            .map(|(label, _)| (label.as_str(), true))
+            .collect::<Vec<_>>();
+        if let Some(index) = crate::workbench::design_system::title_menu(more, &rows) {
+            action = Some(routes[index].1.clone());
+        }
+    }
+    if let Some(action) = action {
+        take_component_action(cx, &component, action);
+    }
 
-    super::variant::variant_section(ui, cx, &component);
-    identity_section(ui, cx, &component);
-    terminals_section(ui, cx, &component, sheet);
-    parameters_section(ui, cx, &component, &evidence);
-    operating_point(ui, cx, &component);
-    component_checks(ui, cx, &component);
+    // One label column down the whole panel, as wide as its widest label, so
+    // every value and field in it starts on one edge.
+    crate::workbench::design_system::fitted_label_column(ui, "design-inspector-component", |ui| {
+        super::variant::variant_section(ui, cx, &component);
+        identity_section(ui, cx, &component);
+        terminals_section(ui, cx, &component, sheet);
+        parameters_section(ui, cx, &component, &evidence);
+        operating_point(ui, cx, &component);
+        component_checks(ui, cx, &component);
+    });
 }
 
 /// The occurrence the inspected component sits in.
@@ -92,17 +119,12 @@ pub(super) fn instance_view(component: &Component) -> Option<&str> {
         .filter(|view| !view.is_empty())
 }
 
+/// The instance's own rows, under the title band with no heading of their
+/// own: its name, its value where the value is not a parameter, and what it
+/// is an instance of.
 pub fn identity_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: &Component) {
-    // On a read-only document the editor opens with every field read-only.
-    if section_header_action(ui, "Identity", "Properties…", true).clicked() {
-        crate::workbench::app::actions::property_edit::open_property_editor_in(
-            &mut cx.state.property_form_parts(),
-            cx.model,
-            cx.wb,
-            component.id,
-        );
-    }
-    let instance_rejection = edit_row(ui, cx, component, InlineEditField::Instance, "Instance");
+    crate::workbench::design_system::section_block_gap(ui);
+    let instance_rejection = edit_row(ui, cx, component, InlineEditField::Instance, "Name");
     field_rejection_slot(
         ui,
         cx.wb,
@@ -139,11 +161,25 @@ pub fn identity_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: 
         property_row(ui, "View", view);
     }
     sheet_row(ui, cx.model, component.id);
+}
 
-    // Identity actions exist only when the design can actually perform
-    // them: the editable-properties transaction always, the symbol
-    // cellview when the instance is bound to one, and the exact catalog
-    // model when its source identity resolves.
+/// What the title band's buttons and menu can do for one instance.
+#[derive(Debug, Clone)]
+pub(super) enum ComponentAction {
+    Properties,
+    OpenSymbol(CellViewRef),
+    Descend,
+    ShowInNetlist,
+    OpenModelSource(ComponentModelSourceTarget),
+}
+
+/// The routes the design can take from one instance, for the title band's
+/// menu beside Properties: its symbol, its master, its netlist card and its
+/// model's source, each listed only where the design can follow it.
+pub(super) fn component_routes(
+    cx: &Cx<'_, DesignFeature>,
+    component: &Component,
+) -> Vec<(String, ComponentAction)> {
     let symbol_view = component
         .library_cell
         .as_ref()
@@ -172,71 +208,87 @@ pub fn identity_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: 
     let hierarchy_master =
         crate::workbench::app::hierarchy_master_for_component(cx.model, component.id)
             .map(|(_, reference)| reference);
-    // The deck the instance emits is part of its identity, so the jump to it
-    // belongs beside the symbol, master and model routes rather than in a
-    // section of its own. It appears wherever the command can be taken: the
-    // jump generates the deck first and says so when it states no card.
-    let netlist_card = cx.foreign_available(ids::SHOW_IN_NETLIST);
-    if symbol_view.is_some() || hierarchy_master.is_some() || model_source.is_some() || netlist_card
-    {
-        action_stack(ui, |ui| {
-            if let Some(reference) = symbol_view {
-                let response = Button::new(if symbol_writable {
-                    "Edit symbol…"
-                } else {
-                    "Open symbol…"
-                })
-                .ghost()
-                .show(ui);
-                if response.clicked() {
+    let mut routes: Vec<(String, ComponentAction)> = Vec::new();
+    if let Some(reference) = symbol_view {
+        let label = if symbol_writable {
+            "Edit symbol\u{2026}"
+        } else {
+            "Open symbol\u{2026}"
+        };
+        routes.push((label.to_owned(), ComponentAction::OpenSymbol(reference)));
+    }
+    if let Some(reference) = hierarchy_master.as_ref() {
+        routes.push((
+            format!("Descend into {}", reference.cell),
+            ComponentAction::Descend,
+        ));
+    }
+    // The deck the instance emits is part of its identity; the jump
+    // generates the deck first and says so when it states no card.
+    if cx.foreign_available(ids::SHOW_IN_NETLIST) {
+        routes.push(("Show in netlist".to_owned(), ComponentAction::ShowInNetlist));
+    }
+    if let Some(target) = model_source {
+        // A module's source is its cell view, which opens as a tab, so the
+        // row says so in the canvas menu's words.
+        let label = match &target {
+            ComponentModelSourceTarget::Catalog { .. } => "Open model source\u{2026}",
+            ComponentModelSourceTarget::VerilogA(_) => "Open Verilog-A view",
+        };
+        routes.push((label.to_owned(), ComponentAction::OpenModelSource(target)));
+    }
+    routes
+}
+
+/// What the title band's menu offers for one instance, in its words.
+pub fn component_route_labels(cx: &Cx<'_, DesignFeature>, component: &Component) -> Vec<String> {
+    component_routes(cx, component)
+        .into_iter()
+        .map(|(label, _)| label)
+        .collect()
+}
+
+fn take_component_action(
+    cx: &mut Cx<'_, DesignFeature>,
+    component: &Component,
+    action: ComponentAction,
+) {
+    match action {
+        ComponentAction::Properties => {
+            crate::workbench::app::actions::property_edit::open_property_editor_in(
+                &mut cx.state.property_form_parts(),
+                cx.model,
+                cx.wb,
+                component.id,
+            );
+        }
+        ComponentAction::OpenSymbol(reference) => {
+            cx.state
+                .navigation_parts(cx.model, cx.wb, cx.runs)
+                .open_workspace_view(reference);
+        }
+        ComponentAction::Descend => {
+            cx.state
+                .navigation_parts(cx.model, cx.wb, cx.runs)
+                .open_selected_instance_master();
+        }
+        ComponentAction::ShowInNetlist => cx.execute(ids::SHOW_IN_NETLIST),
+        ComponentAction::OpenModelSource(target) => {
+            if !commit_pending_inspector_edit(cx.model, cx.wb) {
+                return;
+            }
+            match target {
+                ComponentModelSourceTarget::Catalog { library, model } => {
+                    cx.wb.outbox.push(RevealModel { library, model });
+                }
+                ComponentModelSourceTarget::VerilogA(reference) => {
                     cx.state
                         .navigation_parts(cx.model, cx.wb, cx.runs)
                         .open_workspace_view(reference);
+                    cx.wb.activate(Workspace::Design);
                 }
             }
-
-            if let Some(reference) = hierarchy_master.as_ref() {
-                let label = format!("Descend into {}", reference.cell);
-                if Button::new(&label).ghost().show(ui).clicked() {
-                    cx.state
-                        .navigation_parts(cx.model, cx.wb, cx.runs)
-                        .open_selected_instance_master();
-                }
-            }
-
-            if netlist_card && Button::new("Show in netlist").ghost().show(ui).clicked() {
-                cx.execute(ids::SHOW_IN_NETLIST);
-            }
-
-            if let Some(target) = model_source.as_ref() {
-                // A module's source is its cell view, which opens as a tab, so
-                // the button says so in the canvas menu's words.
-                let label = match target {
-                    ComponentModelSourceTarget::Catalog { .. } => "Open model source…",
-                    ComponentModelSourceTarget::VerilogA(_) => "Open Verilog-A view",
-                };
-                let response = Button::new(label).ghost().show(ui);
-                if response.clicked() {
-                    if !commit_pending_inspector_edit(cx.model, cx.wb) {
-                        return;
-                    }
-                    match target {
-                        ComponentModelSourceTarget::Catalog { library, model } => {
-                            cx.wb.outbox.push(RevealModel {
-                                library: library.clone(),
-                                model: model.clone(),
-                            });
-                        }
-                        ComponentModelSourceTarget::VerilogA(reference) => {
-                            cx.state
-                                .navigation_parts(cx.model, cx.wb, cx.runs)
-                                .open_workspace_view(reference.clone());
-                            cx.wb.activate(Workspace::Design);
-                        }
-                    }
-                }
-            }
-        });
+        }
     }
 }
 
@@ -730,7 +782,8 @@ pub fn parameters_section(
 
     // The open groups and the values beside them, then the fold, as the
     // component editor lays them out: opening the fold moves nothing above
-    // it.
+    // it. Each headed group folds; a group a part rarely sets is folded while
+    // the instance sets none of it, and the reader's choice is remembered.
     let (open, folded): (Vec<_>, Vec<_>) = parameter_contract
         .iter()
         .enumerate()
@@ -738,14 +791,29 @@ pub fn parameters_section(
     let mut removed = None;
     let mut rows = |ui: &mut Ui,
                     cx: &mut Cx<'_, DesignFeature>,
-                    rows: &[(usize, &InlineParameterContract)]| {
+                    rows: &[(usize, &InlineParameterContract)],
+                    headed: bool| {
         let mut group = None;
+        let mut shown = true;
         for (index, row) in rows {
             if group != Some(row.group.as_str()) {
                 group = Some(row.group.as_str());
+                shown = true;
                 if !row.group.is_empty() {
-                    crate::workbench::design_system::subsection_header(ui, &row.group);
+                    let members = rows
+                        .iter()
+                        .filter(|(_, member)| member.group == row.group)
+                        .map(|(_, member)| *member)
+                        .collect::<Vec<_>>();
+                    if headed {
+                        shown = group_fold_row(ui, cx, component, &row.group, &members);
+                    } else {
+                        crate::workbench::design_system::subsection_header(ui, &row.group);
+                    }
                 }
+            }
+            if !shown {
+                continue;
             }
             if model_row == Some(*index) {
                 model_binding(ui, cx, component, evidence, Some(row));
@@ -754,9 +822,9 @@ pub fn parameters_section(
             }
         }
     };
-    rows(ui, cx, &open);
+    rows(ui, cx, &open, true);
     if !folded.is_empty() && advanced_fold(ui, cx, component, &folded) {
-        rows(ui, cx, &folded);
+        rows(ui, cx, &folded, false);
     }
 
     if let Some(key) = removed
@@ -1235,33 +1303,17 @@ fn check_row(
     let on = switch_is_on(&field_value(component, &field))
         .or_else(|| switch_is_on(&row.hint))
         .unwrap_or(false);
-    let definition = PropertyDefinition::new(row.key.clone())
-        .with_display_name(row.label.clone())
-        .with_type(PropertyType::Boolean);
-    let quantity_policy = cx.model.preferences.quantity_presentation_policy();
-    let number_locale = cx.wb.number_locale;
-    let output = ui
+    let response = ui
         .push_id((component.id, &field), |ui| {
-            crate::workbench::design_system::property_row_control(ui, &row.label, |ui| {
-                let width = ui.available_width();
-                rspice_schematic_editor::property_values::render_value_editor(
-                    ui,
-                    &definition,
-                    &PropertyValue::Boolean(on),
-                    None,
-                    width,
-                    quantity_policy,
-                    number_locale,
-                )
-            })
+            crate::workbench::design_system::property_row_switch(ui, &row.label, on, true)
         })
         .inner;
-    if let Some(PropertyValue::Boolean(chosen)) = output.changed {
+    if response.changed() {
         commit_field_now(
             cx,
             component.id,
             field.clone(),
-            if chosen { "1" } else { "0" }.to_owned(),
+            if on { "0" } else { "1" }.to_owned(),
         );
     }
     cx.wb
@@ -1331,33 +1383,61 @@ fn advanced_fold(
         cx.wb.inline_edit.is_editing(component.id, &field)
             || cx.wb.inline_edit.error_for(component.id, &field).is_some()
     });
-    let shown = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false) || needs_open;
-    let mut open = shown;
-    crate::workbench::design_system::section_block_gap(ui);
-    // The disclosure's triangle starts on the column the group headings
-    // start on, as a heading that opens.
-    let inset = crate::workbench::design_system::panel_inset(ui);
-    let indent = (inset - 1.0).max(0.0);
-    let width = (ui.available_width() - indent - inset).max(1.0);
-    let height = Tokens::get(ui.ctx()).metrics.row_h;
-    let rect = egui::Rect::from_min_size(
-        ui.cursor().min + egui::vec2(indent, 0.0),
-        egui::vec2(width, height),
+    let open = crate::workbench::design_system::fold_is_open(ui, id, false) || needs_open;
+    let count = folded.len().to_string();
+    let response = crate::workbench::design_system::group_fold(
+        ui,
+        "Advanced",
+        (!open).then_some(count.as_str()),
+        open,
     );
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        rspice_schematic_editor::component_properties::advanced_disclosure(
-            ui,
-            folded.len(),
-            &mut open,
-        );
-    });
-    if open != shown {
-        ui.data_mut(|data| data.insert_temp(id, open));
+    if crate::workbench::design_system::fold_pressed(&response) && !needs_open {
+        crate::workbench::design_system::remember_fold(ui, id, !open);
+        return !open;
     }
     open
 }
 
-/// The strip under one editable row that says why its value is refused:
+/// One group's fold row, and whether its rows show. The group is open
+/// unless the part rarely sets it and the instance sets none of it; a
+/// reader's press is remembered per kind of part, and a group holding a
+/// field being typed into or a refused value is always open.
+fn group_fold_row(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    component: &Component,
+    group: &str,
+    members: &[&InlineParameterContract],
+) -> bool {
+    let set = members
+        .iter()
+        .filter(|row| !field_value(component, &row.field()).trim().is_empty())
+        .count();
+    let needs_open = members.iter().any(|row| {
+        let field = row.field();
+        cx.wb.inline_edit.is_editing(component.id, &field)
+            || cx.wb.inline_edit.error_for(component.id, &field).is_some()
+    });
+    let rarely = rspice_schematic_editor::component_properties::folds_when_unset(group);
+    let id = egui::Id::new(("design-inspector-group", component.kind, group));
+    let open =
+        crate::workbench::design_system::fold_is_open(ui, id, !rarely || set > 0) || needs_open;
+    let meta = (!open).then(|| {
+        if set > 0 {
+            format!("{set} of {} set", members.len())
+        } else {
+            members.len().to_string()
+        }
+    });
+    let response = crate::workbench::design_system::group_fold(ui, group, meta.as_deref(), open);
+    if crate::workbench::design_system::fold_pressed(&response) && !needs_open {
+        crate::workbench::design_system::remember_fold(ui, id, !open);
+        return !open;
+    }
+    open
+}
+
+/// The strip under one editable row that says why its value is refused:/// The strip under one editable row that says why its value is refused:
 /// while the row is being typed into, the reason the text is refused, and
 /// after, the reason the value set aside in the row was. It is under the row
 /// it speaks of, not at the foot of the section, and takes no room while
@@ -1374,7 +1454,7 @@ fn field_rejection_slot(
         .session()
         .filter(|_| wb.inline_edit.is_editing(component, field))
         .and_then(|session| session.error.as_deref());
-    rejection_slot(ui, false, live.or(rejection));
+    crate::workbench::design_system::field_refusal(ui, live.or(rejection));
 }
 
 /// What an undeclared parameter's row says after its value.
@@ -1720,116 +1800,6 @@ pub fn inline_parameter_contract(
     rows
 }
 
-/// Icon box, then the gap before the pin name. The icon box starts on the
-/// panel inset, with the section header's title and the property rows' label
-/// column.
-pub(super) const TERMINAL_ROW_ICON_W: f32 = 15.0;
-pub(super) const TERMINAL_ROW_ICON_GAP: f32 = 6.0;
-
-/// Per-pin terminal table: every declared terminal with the net it binds,
-/// clickable to select that conductor. Unbound pins read `open` and are
-/// not clickable, because there is no net to select.
-/// One pin of the part and the net it is on: "open" where nothing meets
-/// it, or "no connect" where the pin is marked to stay open.
-pub(super) fn terminal_row(
-    ui: &mut Ui,
-    pin: &str,
-    net: Option<&str>,
-    no_connect: bool,
-) -> TreeRowResult {
-    ui.add_enabled_ui(net.is_some(), |ui| {
-        let t = Tokens::get(ui.ctx());
-        let meta = net.unwrap_or(if no_connect { "no connect" } else { "open" });
-        let accessible_label = format!("{pin}, {meta}");
-        let inset = panel_inset(ui);
-        let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(
-                ui.available_width(),
-                crate::workbench::design_system::property_row_height(ui),
-            ),
-            egui::Sense::click(),
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(
-                egui::WidgetType::SelectableLabel,
-                ui.is_enabled(),
-                &accessible_label,
-            )
-        });
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::TreeItem);
-            // The pins are a flat list under the section heading; no row of
-            // this table has a parent row to be nested beneath.
-            node.set_level(1);
-        });
-
-        if ui.is_rect_visible(rect) {
-            if response.hovered() && ui.is_enabled() {
-                ui.painter()
-                    .rect_filled(panel_bleed(ui, rect), 0.0, t.color.bg_hover);
-            }
-
-            // The list has no parent row and no pin ever expands, so the
-            // mockup's nesting inset and blank caret column would only push
-            // the whole table away from the panel edge. The status icon takes
-            // the panel inset instead.
-            let icon_center = egui::pos2(
-                rect.left() + inset + TERMINAL_ROW_ICON_W * 0.5,
-                rect.center().y,
-            );
-            if net.is_some() {
-                ui.painter().hline(
-                    egui::Rangef::new(icon_center.x - 5.5, icon_center.x + 5.5),
-                    icon_center.y,
-                    egui::Stroke::new(1.25, t.color.wire),
-                );
-            } else {
-                ui.painter().circle_stroke(
-                    icon_center,
-                    4.0,
-                    egui::Stroke::new(1.0, t.color.text_dim),
-                );
-            }
-
-            let meta_galley = ui.painter().layout_no_wrap(
-                meta.to_owned(),
-                theme::mono(tokens::FS_0, FontWeight::Regular),
-                t.color.text_faint,
-            );
-            let meta_left = rect.right() - inset - meta_galley.size().x;
-            let label_left = rect.left() + inset + TERMINAL_ROW_ICON_W + TERMINAL_ROW_ICON_GAP;
-            ui.painter()
-                .with_clip_rect(egui::Rect::from_x_y_ranges(
-                    label_left..=(meta_left - 8.0).max(label_left),
-                    rect.y_range(),
-                ))
-                .text(
-                    egui::pos2(label_left, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    pin,
-                    theme::mono(tokens::FS_1, FontWeight::Regular),
-                    if net.is_some() {
-                        t.color.text_dim
-                    } else {
-                        t.color.text_faint
-                    },
-                );
-            ui.painter().galley(
-                egui::pos2(meta_left, rect.center().y - meta_galley.size().y * 0.5),
-                meta_galley,
-                t.color.text_faint,
-            );
-            theme::paint_focus_ring(ui, &response, rect);
-        }
-
-        TreeRowResult {
-            response,
-            switch_changed: false,
-        }
-    })
-    .inner
-}
-
 pub fn terminals_section(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -1852,22 +1822,21 @@ pub fn terminals_section(
     let mut select: Option<&str> = None;
     for (pin, net) in bindings {
         let no_connect = component.is_no_connect(pin);
-        let row = terminal_row(ui, pin, net.as_deref(), no_connect);
+        let absent = if no_connect { "no connect" } else { "open" };
+        let row =
+            crate::workbench::design_system::property_row_link(ui, pin, net.as_deref(), absent);
         match net {
             Some(name) => {
-                if row.response.clicked() {
+                if row.clicked() {
                     select = Some(name.as_str());
                 }
-                row.response
-                    .on_hover_text(format!("Select net {name} on the sheet"));
+                row.on_hover_text(format!("Select net {name} on the sheet"));
             }
             None if no_connect => {
-                row.response
-                    .on_disabled_hover_text("Marked no-connect · meant to stay open");
+                row.on_hover_text("Marked no-connect, meant to stay open");
             }
             None => {
-                row.response
-                    .on_disabled_hover_text("Unconnected pin · wire it or run connectivity checks");
+                row.on_hover_text("Unconnected pin: wire it, or mark it no-connect");
             }
         }
     }

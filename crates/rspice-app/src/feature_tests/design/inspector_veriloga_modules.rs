@@ -6,7 +6,8 @@ use crate::feature_tests::design::inspector_veriloga_modules_drawn::{
 use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::inspector::component::{
     MODEL_CARD_PARAMETER_NOTE, REMOVE_UNDECLARED_PARAMETER, UNDECLARED_PARAMETER_NOTE,
-    identity_section, inline_parameter_contract, model_cards_of_module, parameters_section,
+    component_route_labels, identity_section, inline_parameter_contract, model_cards_of_module,
+    parameters_section,
 };
 use rspice_app_design::workbench::design::inspector::inline_instance::{
     begin_edit, field_value, update_edit,
@@ -411,10 +412,13 @@ fn a_module_instance_states_its_view_and_module_and_no_model_library_rows() {
         "{identity}"
     );
     assert!(!identity.contains("spice"), "{identity}");
+    // The title band's menu routes to the module's view, not to a model
+    // source.
+    let routes = component_route_labels(&app.design_cx(), &component);
     assert!(
-        identity.lines().any(|line| line == "Open Verilog-A view")
-            && !identity.contains("model source"),
-        "{identity}"
+        routes.iter().any(|route| route == "Open Verilog-A view")
+            && !routes.iter().any(|route| route.contains("model source")),
+        "{routes:?}"
     );
     let parameters =
         painted_panel(|ui| parameters_section(ui, &mut app.design_cx(), &component, &evidence));

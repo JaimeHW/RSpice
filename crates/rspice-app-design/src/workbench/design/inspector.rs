@@ -31,9 +31,7 @@ use crate::state::{
     PropertyType, PropertyValue,
 };
 use crate::ui::icons::Icon;
-use crate::ui::theme::{self, FontWeight};
-use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Button, TreeRow, TreeRowResult};
+use crate::ui::widgets::Button;
 use crate::workbench::app::actions::workspace::{
     commit_inline_component_edit, commit_inline_session, commit_pending_inspector_edit,
     inline_edit_authority, leave_inline_field, sync_active_schematic,
@@ -60,8 +58,7 @@ use crate::workbench::docks::inspector::shared::{
 use crate::workbench::docks::inspector::soa::{ComponentSoaDisplay, component_soa_display};
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
 use rspice_ui_kit::panels::{
-    panel_bleed, panel_inset, section_block_gap, section_header, section_header_action,
-    section_header_explained, section_header_words,
+    section_block_gap, section_header, section_header_explained, section_header_words,
 };
 
 // =============================================================================
@@ -561,74 +558,23 @@ fn unresolved_projection_note(ui: &mut Ui, reason: &str) {
 // Title
 // =============================================================================
 
-/// Space between the title's name, its kind and its occurrence.
-const TITLE_GAP: f32 = 8.0;
-
 /// The inspected object, named on one row: its name, then what it is, then —
 /// below the design root — the occurrence it sits in. A line too long for the
 /// panel is cut at its end, so the name always stays readable.
 fn object_title(ui: &mut Ui, name: &str, kind: Option<&str>, occurrence: Option<&str>) {
-    let t = Tokens::get(ui.ctx());
-    let inset = panel_inset(ui);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(
-            ui.available_width(),
-            crate::workbench::design_system::property_row_height(ui),
-        ),
-        egui::Sense::hover(),
-    );
-    let spoken = [Some(name), kind, occurrence]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ");
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &spoken)
-    });
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Heading);
-        node.set_label(spoken.as_str());
-        node.set_level(3);
-    });
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        name,
-        0.0,
-        egui::TextFormat::simple(
-            theme::sans(tokens::FS_2, FontWeight::SemiBold),
-            t.color.text,
-        ),
-    );
-    if let Some(kind) = kind {
-        job.append(
-            kind,
-            TITLE_GAP,
-            egui::TextFormat::simple(
-                theme::sans(tokens::FS_1, FontWeight::Regular),
-                t.color.text_dim,
-            ),
-        );
-    }
-    if let Some(occurrence) = occurrence {
-        job.append(
-            occurrence,
-            TITLE_GAP,
-            egui::TextFormat::simple(
-                theme::mono(tokens::FS_0, FontWeight::Regular),
-                t.color.text_faint,
-            ),
-        );
-    }
-    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 2.0 * inset).max(1.0));
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    ui.painter().galley(
-        egui::pos2(rect.left() + inset, rect.center().y - galley.size().y * 0.5),
-        galley,
-        t.color.text,
-    );
+    let _ = object_title_with(ui, name, kind, occurrence, Vec::new());
+}
+
+/// [`object_title`] as the panel's title band, with the object's actions at
+/// its trailing edge. Returns each button's response, in the order given.
+fn object_title_with(
+    ui: &mut Ui,
+    name: &str,
+    kind: Option<&str>,
+    occurrence: Option<&str>,
+    buttons: Vec<Button<'_>>,
+) -> Vec<egui::Response> {
+    crate::workbench::design_system::inspector_title(ui, name, kind, occurrence, buttons)
 }
 
 // =============================================================================
@@ -718,45 +664,49 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             if selected.len() == 1 { "" } else { "s" }
         )
     });
-    object_title(ui, &format!("{total} selected"), instances.as_deref(), None);
-    variant::variant_set_rows(
-        ui,
+    // The set's own action, the form Q opens for what its instances share,
+    // stands in the title band; the toolbar, the context menu and the keys
+    // act on the set too.
+    let properties_available = crate::workbench::design::own_command_available(
         cx,
-        &selected.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+        crate::workbench::design::commands::DesignCommand::ObjectProperties,
     );
-
-    // The set's instances, one row each: a click picks that one out of the
-    // set. The toolbar, the context menu and the keys act on the set itself,
-    // and so does the header's Properties, the form Q opens for what they
-    // share.
-    let properties = section_header_action(
+    let properties = object_title_with(
         ui,
-        "Instances",
-        "Properties\u{2026}",
-        crate::workbench::design::own_command_available(
-            cx,
-            crate::workbench::design::commands::DesignCommand::ObjectProperties,
-        ),
+        &format!("{total} selected"),
+        instances.as_deref(),
+        None,
+        vec![Button::new("Properties\u{2026}").enabled(properties_available)],
     );
-    if properties.clicked() {
+    if properties.first().is_some_and(egui::Response::clicked) {
         cx.execute(crate::workbench::design::commands::DesignCommand::ObjectProperties.key());
     }
-    if selected.is_empty() {
-        muted_inspector_copy(ui, "No instances selected.");
-        return;
-    }
-    let mut reduce: Option<u64> = None;
-    for (id, name, value) in &selected {
-        let row = TreeRow::new(name).mono().indent(1).meta(value).show(ui);
-        if row.response.clicked() {
-            reduce = Some(*id);
+    crate::workbench::design_system::fitted_label_column(ui, "design-inspector-set", |ui| {
+        variant::variant_set_rows(
+            ui,
+            cx,
+            &selected.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+        );
+
+        // The set's instances, one row each: a press picks that one out of
+        // the set.
+        section_header(ui, "Instances", Some(&selected.len().to_string()));
+        if selected.is_empty() {
+            muted_inspector_copy(ui, "No instances selected.");
+            return;
         }
-        row.response
-            .on_hover_text(format!("Reduce the selection to {name}"));
-    }
-    if let Some(id) = reduce {
-        select_component(cx, id);
-    }
+        let mut reduce: Option<u64> = None;
+        for (id, name, value) in &selected {
+            let row = crate::workbench::design_system::property_row_select(ui, name, value);
+            if row.clicked() {
+                reduce = Some(*id);
+            }
+            row.on_hover_text(format!("Reduce the selection to {name}"));
+        }
+        if let Some(id) = reduce {
+            select_component(cx, id);
+        }
+    });
 }
 
 // =============================================================================

@@ -207,7 +207,7 @@ fn joined(first: Vec<String>, second: Vec<String>) -> Vec<String> {
 /// The inspector shows a MOSFET in the component editor's groups, in its
 /// order, with the same fields folded under Advanced: one function builds
 /// both, over the same values and the same account of what the bound card
-/// reads.
+/// reads. The inspector's groups fold; opened, they hold the editor's rows.
 #[test]
 fn the_inspector_shows_a_mosfet_in_the_component_editors_groups() {
     let mut app = RSpiceApp::test_instance();
@@ -289,14 +289,25 @@ fn the_inspector_shows_a_mosfet_in_the_component_editors_groups() {
     }
     app.state.design.tabbed_property_dialog.close();
 
-    // The inspector, with its fold open.
+    // The inspector, every fold open: a shut fold is named for its group
+    // and what it holds.
     let mut panel = Panel::new(app, mn);
-    if let Some(fold) = panel
+    let groups: std::collections::HashSet<String> = sheet
+        .iter()
+        .map(|definition| definition.category.clone())
+        .chain(["Advanced".to_owned()])
+        .collect();
+    let mut shut = panel
         .controls
         .keys()
-        .find(|name| name.starts_with("Advanced"))
+        .filter(|name| {
+            name.split_once(", ")
+                .is_some_and(|(group, _)| groups.contains(group))
+        })
         .cloned()
-    {
+        .collect::<Vec<_>>();
+    shut.sort();
+    for fold in shut {
         panel.click(&fold);
     }
     let inspector = named(panel.texts());

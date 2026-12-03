@@ -696,57 +696,6 @@ fn edit_row_in(
     (rejection, acted)
 }
 
-pub(super) const INLINE_VALIDATION_SLOT_H: f32 = 18.0;
-
-/// Stable validation slot for an editable property group.
-///
-/// The slot belongs to the open edit session: while one of the group's fields
-/// holds focus it owns the same height whether or not the typed text was
-/// rejected, so intermediate invalid input cannot push the terminal,
-/// parameter, or operating-point sections up and down as it is typed. With no
-/// session open there is nothing to report, and reserving the strip would only
-/// leave every editable section framed by more space below its last row than
-/// above its first.
-pub(super) fn rejection_slot(ui: &mut Ui, editing: bool, reason: Option<&str>) -> egui::Rect {
-    let t = Tokens::get(ui.ctx());
-    if !editing && reason.is_none() {
-        return egui::Rect::from_min_size(ui.cursor().min, egui::Vec2::ZERO);
-    }
-    let inset = crate::workbench::design_system::panel_inset(ui);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), INLINE_VALIDATION_SLOT_H),
-        egui::Sense::hover(),
-    );
-    if let Some(reason) = reason {
-        let label_rect = rect.shrink2(egui::vec2(inset, 0.0));
-        // `Ui::put` centres what it places; a message reads from the panel's
-        // left edge, under the row labels.
-        let mut strip = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(label_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        );
-        let label = strip.add(
-            egui::Label::new(
-                egui::RichText::new(reason)
-                    .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-                    .color(t.color.err),
-            )
-            .truncate(),
-        );
-        let _ = label.on_hover_text(reason);
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), reason)
-        });
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(egui::accesskit::Role::Status);
-            node.set_label(reason);
-            node.set_live(egui::accesskit::Live::Polite);
-        });
-    }
-    rect
-}
-
 /// What a net's off-sheet connectors declare, for the identity section.
 ///
 /// The canvas paints a connector's direction but never says where its partner
@@ -870,106 +819,6 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
     let off_sheet = off_sheet_declaration(cx.model, &net_name);
     let scope = net_scope(cx.model, net, off_sheet.is_some());
 
-    object_title(ui, &net_name, Some("Net"), None);
-
-    section_header(ui, "Net identity", None);
-    property_row(ui, "Scope", &scope);
-    property_row(ui, "Kind", &net.kind_label());
-    if let Some(declaration) = &off_sheet {
-        property_row(
-            ui,
-            "Direction",
-            &format!("Off-sheet · {}", declaration.direction),
-        );
-        property_row(ui, "Partners", &declaration.partners);
-    }
-    super::annotation::net_label_rows(ui, cx);
-
-    section_header(
-        ui,
-        "Connected terminals",
-        Some(&terminals.len().to_string()),
-    );
-    if terminals.is_empty() {
-        muted_inspector_copy(ui, "No pins on this net.");
-    } else {
-        let mut select: Option<u64> = None;
-        for terminal in &terminals {
-            let value = cx
-                .model
-                .schematic
-                .document()
-                .components
-                .iter()
-                .find(|component| component.id == terminal.component_id)
-                .map_or_else(String::new, |component| component.value.clone());
-            let label = format!("{}.{}", terminal.reference, terminal.pin);
-            let row = TreeRow::new(&label).mono().indent(1).meta(&value).show(ui);
-            if row.response.clicked() {
-                select = Some(terminal.component_id);
-            }
-            row.response
-                .on_hover_text(format!("Select {} on the sheet", terminal.reference));
-        }
-        if let Some(id) = select {
-            select_component(cx, id);
-        }
-    }
-
-    // The node voltage the active run solved for this net, when it solved
-    // one; with none the section is absent.
-    if let Some(annotation) = net_operating_point(cx.model, &net_name) {
-        if annotation.current {
-            section_header(ui, "Operating point", None);
-        } else {
-            section_header_explained(
-                ui,
-                "Operating point",
-                "stale, rerun",
-                &format!(
-                    "Run {} solved an earlier version of this schematic.",
-                    annotation.run_id
-                ),
-            );
-        }
-        property_row(
-            ui,
-            "Node voltage",
-            &crate::workbench::docks::inspector::compact_readout(
-                annotation.voltage,
-                &annotation.unit,
-            ),
-        );
-    }
-
-    // Only this net's own findings, and only from a check of the drawing as it
-    // stands. A clean or unchecked net is the normal state.
-    let findings = current_findings(cx.model, |violation| violation_targets_net(violation, net));
-    let collisions = if checks_current(cx.model) {
-        net_name_collision_count(cx.model, net)
-    } else {
-        0
-    };
-    if !findings.is_empty() || collisions > 0 {
-        section_header(ui, "Checks", None);
-        if !findings.is_empty() {
-            property_row_problem(
-                ui,
-                "Connectivity",
-                &count_label(findings.len(), "finding"),
-                Some(findings_problem(&findings)),
-            );
-        }
-        if collisions > 0 {
-            property_row_problem(
-                ui,
-                "Name collisions",
-                &count_label(collisions, "conflicting name"),
-                Some(Problem::Failure),
-            );
-        }
-    }
-
     // What a run publishes for this net, by its kind: a logic net has no
     // voltage to plot, and a net with a converter on it has both sides.
     let probes = if class == NetClass::Ground {
@@ -981,93 +830,262 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
         .iter()
         .map(|terminal| terminal.component_id)
         .collect();
-    if !probes.is_empty() || !connected.is_empty() {
-        action_stack(ui, |ui| {
-            for &quantity in probes {
-                let display = format!("{quantity}({net_name})");
-                // The button says whether the trace is on the plot; a press
-                // puts it there or takes it off.
-                let plotted = quantity == 'V'
-                    && crate::schematic::view::probe_trace_plotted(
-                        cx.model,
-                        cx.peers.results(),
-                        &net_name,
-                        &display,
-                    );
-                let label = if plotted {
-                    format!("Plotted: {display}")
-                } else {
-                    format!("Plot {display}")
-                };
-                if !Button::new(&label).icon(Icon::Results).show(ui).clicked() {
-                    continue;
-                }
-                if quantity != 'V' {
-                    plot_event_net(cx, &net_name, quantity);
-                    continue;
-                }
-                let configuration_changed = crate::schematic::view::toggle_probe_with_feedback(
-                    &mut crate::schematic::view::canvas_parts_in(cx),
-                    &net_name,
-                    &display,
-                );
-                if configuration_changed {
-                    rspice_app_runs::workbench::preflight::invalidate(
-                        &mut cx.runs.preflight,
-                        &mut *cx.handles.run_controller,
-                    );
-                }
-            }
-            // Keeping a voltage saves it on every run, with a flag on the
-            // net that says so; looking at it saves nothing.
-            if probes.contains(&'V') && !cx.model.schematic_edit_read_only() {
-                let display = format!("V({net_name})");
-                let kept = crate::schematic::view::probe_is_kept(cx.model, &net_name, &display);
-                let label = if kept {
-                    format!("Kept: {display}")
-                } else {
-                    format!("Keep {display}")
-                };
-                let hover = if kept {
-                    "Saved on every run. Press to stop saving it and take its flag off."
-                } else {
-                    "Save this voltage on every run, for measurements and specifications, and flag the net"
-                };
-                if Button::new(&label)
-                    .ghost()
-                    .show(ui)
-                    .on_hover_text(hover)
-                    .clicked()
-                    && crate::schematic::view::toggle_kept_net_with_feedback(
-                        &mut crate::schematic::view::canvas_parts_in(cx),
-                        &net_name,
-                        &display,
+    let action = net_title(ui, cx, &net_name, probes, !connected.is_empty());
+
+    // One label column down the whole panel, as wide as its widest label.
+    crate::workbench::design_system::fitted_label_column(ui, "design-inspector-net", |ui| {
+        // The net's own rows stand under the title band with no heading.
+        section_block_gap(ui);
+        property_row(ui, "Scope", &scope);
+        property_row(ui, "Kind", &net.kind_label());
+        if let Some(declaration) = &off_sheet {
+            property_row(
+                ui,
+                "Direction",
+                &format!("Off-sheet \u{b7} {}", declaration.direction),
+            );
+            property_row(ui, "Partners", &declaration.partners);
+        }
+        super::annotation::net_label_rows(ui, cx);
+
+        // The pins on the net, one row each, named the way the canvas names
+        // them, with the part's value beside; a press selects the part.
+        section_header(
+            ui,
+            "Connected terminals",
+            Some(&terminals.len().to_string()),
+        );
+        if terminals.is_empty() {
+            muted_inspector_copy(ui, "No pins on this net.");
+        } else {
+            let mut select: Option<u64> = None;
+            for terminal in &terminals {
+                let value = cx
+                    .model
+                    .schematic
+                    .document()
+                    .components
+                    .iter()
+                    .find(|component| component.id == terminal.component_id)
+                    .map_or_else(String::new, |component| component.value.clone());
+                let label = format!("{}.{}", terminal.reference, terminal.pin);
+                let row = ui
+                    .push_id(
+                        ("net-terminal", terminal.component_id, &terminal.pin),
+                        |ui| {
+                            crate::workbench::design_system::property_row_select(ui, &label, &value)
+                        },
                     )
-                {
-                    rspice_app_runs::workbench::preflight::invalidate(
-                        &mut cx.runs.preflight,
-                        &mut *cx.handles.run_controller,
-                    );
+                    .inner;
+                if row.clicked() {
+                    select = Some(terminal.component_id);
                 }
+                row.on_hover_text(format!("Select {} on the sheet", terminal.reference));
             }
-            if !connected.is_empty()
-                && Button::new("Select connected instances")
-                    .ghost()
-                    .show(ui)
-                    .clicked()
-            {
-                cx.model.schematic.session.editor.selection.clear();
-                cx.model.schematic.session.editor.net_highlight.clear();
-                for id in &connected {
-                    cx.model
-                        .schematic
-                        .session
-                        .editor
-                        .selection
-                        .select_component(*id);
-                }
+            if let Some(id) = select {
+                select_component(cx, id);
             }
-        });
+        }
+
+        // The node voltage the active run solved for this net, when it
+        // solved one; with none the section is absent.
+        if let Some(annotation) = net_operating_point(cx.model, &net_name) {
+            if annotation.current {
+                section_header(ui, "Operating point", None);
+            } else {
+                section_header_explained(
+                    ui,
+                    "Operating point",
+                    "stale, rerun",
+                    &format!(
+                        "Run {} solved an earlier version of this schematic.",
+                        annotation.run_id
+                    ),
+                );
+            }
+            property_row(
+                ui,
+                "Node voltage",
+                &crate::workbench::docks::inspector::compact_readout(
+                    annotation.voltage,
+                    &annotation.unit,
+                ),
+            );
+        }
+
+        // Only this net's own findings, and only from a check of the drawing
+        // as it stands. A clean or unchecked net is the normal state.
+        let findings =
+            current_findings(cx.model, |violation| violation_targets_net(violation, net));
+        let collisions = if checks_current(cx.model) {
+            net_name_collision_count(cx.model, net)
+        } else {
+            0
+        };
+        if !findings.is_empty() || collisions > 0 {
+            section_header(ui, "Checks", None);
+            if !findings.is_empty() {
+                property_row_problem(
+                    ui,
+                    "Connectivity",
+                    &count_label(findings.len(), "finding"),
+                    Some(findings_problem(&findings)),
+                );
+            }
+            if collisions > 0 {
+                property_row_problem(
+                    ui,
+                    "Name collisions",
+                    &count_label(collisions, "conflicting name"),
+                    Some(Problem::Failure),
+                );
+            }
+        }
+    });
+
+    if let Some(action) = action {
+        take_net_action(cx, &net_name, &connected, action);
+    }
+}
+
+/// What the net panel's title band can do for its net.
+enum NetAction {
+    /// Put a trace of the net on the plot, or take it off.
+    Plot(char),
+    /// Save the net's voltage on every run, or stop saving it.
+    Keep,
+    /// Select every instance with a pin on the net.
+    SelectConnected,
+}
+
+/// The net's title band: its name, with a bordered button for each trace the
+/// run publishes for it, the voltage's showing whether it is on the plot, and
+/// the net's further actions in the menu beside them. Returns the action
+/// taken.
+fn net_title(
+    ui: &mut Ui,
+    cx: &Cx<'_, DesignFeature>,
+    net_name: &str,
+    probes: &[char],
+    has_connected: bool,
+) -> Option<NetAction> {
+    let plotted = probes.contains(&'V')
+        && crate::schematic::view::probe_trace_plotted(
+            cx.model,
+            cx.peers.results(),
+            net_name,
+            &format!("V({net_name})"),
+        );
+    let keeps = probes.contains(&'V') && !cx.model.schematic_edit_read_only();
+    let kept = keeps
+        && crate::schematic::view::probe_is_kept(cx.model, net_name, &format!("V({net_name})"));
+    let mut routes: Vec<(String, NetAction)> = Vec::new();
+    // Keeping a voltage saves it on every run, with a flag on the net that
+    // says so; looking at it saves nothing.
+    if keeps {
+        let label = if kept {
+            format!("Stop keeping V({net_name})")
+        } else {
+            format!("Keep V({net_name}) on every run")
+        };
+        routes.push((label, NetAction::Keep));
+    }
+    if has_connected {
+        routes.push((
+            "Select connected instances".to_owned(),
+            NetAction::SelectConnected,
+        ));
+    }
+    // Each trace the run publishes for the net is a button, V first; the
+    // voltage's button is filled while that trace is on the plot.
+    let mut buttons = probes
+        .iter()
+        .map(|&quantity| {
+            Button::new(match quantity {
+                'V' => "Plot V",
+                'D' => "Plot D",
+                'E' => "Plot E",
+                _ => "Plot",
+            })
+            .icon(Icon::Results)
+            .selected(quantity == 'V' && plotted)
+        })
+        .collect::<Vec<_>>();
+    if !routes.is_empty() {
+        buttons.push(crate::workbench::design_system::title_menu_button());
+    }
+    let pressed = object_title_with(ui, net_name, Some("Net"), None, buttons);
+    let mut taken = None;
+    for (&quantity, response) in probes.iter().zip(&pressed) {
+        let display = format!("{quantity}({net_name})");
+        let hover = if quantity == 'V' && plotted {
+            format!("{display} is on the plot. Press to take it off.")
+        } else {
+            format!("Plot {display} from the active run")
+        };
+        if response.clone().on_hover_text(hover).clicked() {
+            taken = Some(NetAction::Plot(quantity));
+        }
+    }
+    if let Some(more) = pressed.get(probes.len()) {
+        let rows = routes
+            .iter()
+            .map(|(label, _)| (label.as_str(), true))
+            .collect::<Vec<_>>();
+        if let Some(index) = crate::workbench::design_system::title_menu(more, &rows) {
+            taken = routes.into_iter().nth(index).map(|(_, action)| action);
+        }
+    }
+    taken
+}
+
+fn take_net_action(
+    cx: &mut Cx<'_, DesignFeature>,
+    net_name: &str,
+    connected: &[u64],
+    action: NetAction,
+) {
+    match action {
+        NetAction::Plot(quantity) if quantity != 'V' => plot_event_net(cx, net_name, quantity),
+        NetAction::Plot(quantity) => {
+            let display = format!("{quantity}({net_name})");
+            let configuration_changed = crate::schematic::view::toggle_probe_with_feedback(
+                &mut crate::schematic::view::canvas_parts_in(cx),
+                net_name,
+                &display,
+            );
+            if configuration_changed {
+                rspice_app_runs::workbench::preflight::invalidate(
+                    &mut cx.runs.preflight,
+                    &mut *cx.handles.run_controller,
+                );
+            }
+        }
+        NetAction::Keep => {
+            let display = format!("V({net_name})");
+            if crate::schematic::view::toggle_kept_net_with_feedback(
+                &mut crate::schematic::view::canvas_parts_in(cx),
+                net_name,
+                &display,
+            ) {
+                rspice_app_runs::workbench::preflight::invalidate(
+                    &mut cx.runs.preflight,
+                    &mut *cx.handles.run_controller,
+                );
+            }
+        }
+        NetAction::SelectConnected => {
+            cx.model.schematic.session.editor.selection.clear();
+            cx.model.schematic.session.editor.net_highlight.clear();
+            for id in connected {
+                cx.model
+                    .schematic
+                    .session
+                    .editor
+                    .selection
+                    .select_component(*id);
+            }
+        }
     }
 }
 

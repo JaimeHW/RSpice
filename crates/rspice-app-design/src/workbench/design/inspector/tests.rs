@@ -430,9 +430,9 @@ fn isolated_instance_terminals_are_open_not_bound_to_synthetic_nodes() {
 #[test]
 fn open_terminal_rows_are_disabled_while_bound_rows_remain_actionable() {
     let nodes = accesskit_nodes(|ui| {
-        terminal_row(ui, "1", None, false);
-        terminal_row(ui, "2", Some("VOUT"), false);
-        terminal_row(ui, "3", None, true);
+        crate::workbench::design_system::property_row_link(ui, "1", None, "open");
+        crate::workbench::design_system::property_row_link(ui, "2", Some("VOUT"), "open");
+        crate::workbench::design_system::property_row_link(ui, "3", None, "no connect");
     });
 
     let open = nodes

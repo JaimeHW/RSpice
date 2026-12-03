@@ -68,18 +68,18 @@ fn state_with_two_components() -> AppState {
 fn a_net_offers_the_probe_its_kind_publishes() {
     use rspice_design::connectivity::summary::{DesignNet, EventOnlyNetKind, NetClass, NetDomain};
     let mut app = RSpiceApp::test_instance();
-    let all = ["Plot V(en)", "Plot D(en)", "Plot E(en)"];
+    let all = ["Plot V", "Plot D", "Plot E"];
     for (domain, offered) in [
-        (NetDomain::Electrical, &["Plot V(en)"][..]),
-        (NetDomain::Logic, &["Plot D(en)"]),
-        (NetDomain::Real, &["Plot E(en)"]),
+        (NetDomain::Electrical, &["Plot V"][..]),
+        (NetDomain::Logic, &["Plot D"]),
+        (NetDomain::Real, &["Plot E"]),
         (
             NetDomain::Mixed(EventOnlyNetKind::Digital),
-            &["Plot V(en)", "Plot D(en)"],
+            &["Plot V", "Plot D"],
         ),
         (
             NetDomain::Mixed(EventOnlyNetKind::Real),
-            &["Plot V(en)", "Plot E(en)"],
+            &["Plot V", "Plot E"],
         ),
         (NetDomain::LogicAndReal, &[]),
     ] {
