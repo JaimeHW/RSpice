@@ -80,10 +80,10 @@ fn undo_once_restores(e: &mut Engineer, before: &[(String, String)]) {
     assert_eq!(outputs(e), before, "one step of Undo takes it back");
 }
 
-/// A phase margin added over a run in Results is an output of the test that
-/// made the run, read on that run at once: the single pole's 95.74°. No view
-/// keeps it, the status bar names the test, and one step of Undo takes it
-/// back.
+/// A phase margin added over a run is an output of the test that made the
+/// run, read on that run at once: the single pole's 95.74°. No view keeps
+/// it, the status bar names the test and says what it reads, since over
+/// the Plot page nothing else does, and one step of Undo takes it back.
 #[test]
 fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
     let mut engineer = Engineer::new_project("margin");
@@ -116,7 +116,10 @@ fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
     );
     assert_eq!(
         status(e),
-        format!("Added {MARGIN_NAME} to the outputs of {}.", test_name(e))
+        format!(
+            "Added {MARGIN_NAME} to the outputs of {}. It reads {margin:.2}\u{b0} on Run 1.",
+            test_name(e)
+        )
     );
     // Results lists it where it listed a measurement, under the test.
     let workbench = &mut e.replay.app.state.workbench;
@@ -248,9 +251,12 @@ fn the_docks_add_measurement_adds_to_the_open_test_with_no_run() {
         e.replay.app.state.simulate.selected_saved_output.as_deref(),
         Some(MARGIN_NAME)
     );
+    let test = test_name(e);
     assert_eq!(
         status(e),
-        format!("Added {MARGIN_NAME} to the outputs of {}.", test_name(e))
+        format!(
+            "Added {MARGIN_NAME} to the outputs of {test}. It is read on the next run of {test}."
+        )
     );
     undo_once_restores(e, &before);
 
