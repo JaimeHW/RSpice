@@ -883,6 +883,69 @@ fn a_pressed_console_tab_opens_its_page_without_taking_keyboard_focus() {
     assert!(ctx.memory(|memory| memory.focused()).is_some());
 }
 
+/// The Measurements tab stands in the strip only while Results is in front,
+/// with Cursors and Calculator after it. Under Simulate, Design and Project
+/// the Outputs page, the overview and Verify list what it would, and a dock
+/// the reader left on Measurements shows the console's page there, keeping
+/// the choice for Results.
+#[test]
+fn the_measurements_tab_shows_only_while_results_is_in_front() {
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::framework::workbench_host::ConsoleHost;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let mut run = SimulationRun::new(1);
+    run.add_analysis(
+        AnalysisResult::new(1, AnalysisType::Ac, "AC")
+            .with_measurements(vec![rspice_core::MeasureResult::success("gain", 42.0)]),
+    );
+    app.state.model.simulation.retained.runs.push(run);
+    assert!(app.state.model.simulation.select_run(0));
+    // The strip's tabs by page name, and the page the dock shows.
+    let strip = |app: &mut RSpiceApp, workspace: Workspace| {
+        app.state.workbench.activate(workspace);
+        app.state.workbench.open_console();
+        let nodes = labelled_bounds(&console_dock_output(app, 1_200.0));
+        let mut tabs = nodes
+            .iter()
+            .filter(|(role, _, _)| *role == egui::accesskit::Role::Tab)
+            .collect::<Vec<_>>();
+        tabs.sort_by(|(_, _, a), (_, _, b)| a.min.x.total_cmp(&b.min.x));
+        let tabs = tabs
+            .into_iter()
+            .map(|(_, label, _)| label.split(',').next().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>();
+        let shown = nodes
+            .iter()
+            .find(|(role, _, _)| *role == egui::accesskit::Role::TabPanel)
+            .map(|(_, label, _)| label.clone())
+            .expect("the dock's page");
+        (tabs, shown)
+    };
+
+    app.state.workbench.console_page = ConsolePage::Measurements;
+    for workspace in [Workspace::Simulate, Workspace::Design, Workspace::Project] {
+        let (tabs, shown) = strip(&mut app, workspace);
+        assert!(
+            !tabs.iter().any(|tab| tab == "Measurements"),
+            "{workspace:?}: {tabs:?}"
+        );
+        assert_eq!(shown, "Console", "{workspace:?} shows the console's page");
+        assert_eq!(app.state.workbench.console_page, ConsolePage::Measurements);
+    }
+
+    let (tabs, shown) = strip(&mut app, Workspace::Results);
+    assert_eq!(shown, "Measurements", "Results shows the page left open");
+    let cursors = app.state.offers_cursors().then_some("Cursors");
+    let expected = ["Console", "Problems", "Measurements"]
+        .into_iter()
+        .chain(cursors)
+        .chain(["Calculator", "Runs"])
+        .collect::<Vec<_>>();
+    assert_eq!(tabs, expected);
+}
+
 /// A press on a tab opens its page when the frame between the press and the
 /// release laid out a different number of widgets before the strip, as the
 /// frame a run finishes does. The tabs took their ids from that count: a
