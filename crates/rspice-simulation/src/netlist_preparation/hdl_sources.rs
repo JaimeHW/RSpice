@@ -170,8 +170,8 @@ impl std::fmt::Display for DeckHdlRefusal {
 
 impl std::error::Error for DeckHdlRefusal {}
 
-impl From<DeckHdlRefusal> for PreparationError {
-    fn from(refusal: DeckHdlRefusal) -> Self {
+impl From<Box<DeckHdlRefusal>> for PreparationError {
+    fn from(refusal: Box<DeckHdlRefusal>) -> Self {
         // A line of an included file is no line of the deck; the message
         // names its file.
         let line = refusal.file.is_none().then_some(refusal.line);
@@ -208,7 +208,7 @@ pub fn seal_deck_hdl_sources(
     origin: Option<&Path>,
     include_search: &IncludeSearchChain,
     limits: ResourceLimits,
-) -> Result<SealedDeckHdl, DeckHdlRefusal> {
+) -> Result<SealedDeckHdl, Box<DeckHdlRefusal>> {
     let own = deck_hdl_sites(source);
     if own.is_empty() && !includes_name_hdl_sources(source, origin, include_search, limits) {
         return Ok(SealedDeckHdl {
@@ -560,20 +560,20 @@ fn read_source(
     processor: &mut IncludeProcessor,
     owner: Option<&Path>,
     site: &Site,
-) -> Result<ResolvedIncludeDependency, DeckHdlRefusal> {
+) -> Result<ResolvedIncludeDependency, Box<DeckHdlRefusal>> {
     let directive = &site.directive;
     let spelling = directive.file_path.to_string_lossy().into_owned();
     let owner = match owner {
         Some(owner) => owner.to_path_buf(),
         None if directive.file_path.is_absolute() => directive.file_path.clone(),
         None => {
-            return Err(site.refusal(
+            return Err(Box::new(site.refusal(
                 ElaborationErrorKind::MissingSource,
                 &directive.file_path,
                 None,
                 "the deck has not been saved to a file, so a relative path has no folder to \
                  resolve from; save the deck or name the source by its full path",
-            ));
+            )));
         }
     };
     processor
@@ -583,12 +583,12 @@ fn read_source(
                 ParseWithAbortError::Parse(ParseError::Syntax { message, .. }) => message,
                 other => other.to_string(),
             };
-            site.refusal(
+            Box::new(site.refusal(
                 ElaborationErrorKind::MissingSource,
                 &directive.file_path,
                 None,
                 detail,
-            )
+            ))
         })
 }
 
@@ -660,7 +660,7 @@ impl Sealer<'_> {
         processor: &mut IncludeProcessor,
         sites: &[Site],
         reads: &[ResolvedIncludeDependency],
-    ) -> Result<(), DeckHdlRefusal> {
+    ) -> Result<(), Box<DeckHdlRefusal>> {
         let mut groups: Vec<(SourceUnderMacros, usize)> = Vec::new();
         for (index, (site, read)) in sites.iter().zip(reads).enumerate() {
             let key = (
@@ -676,7 +676,7 @@ impl Sealer<'_> {
         });
         if let (Some(map), Some((_, at))) = (&self.deck.library_map, unit.first()) {
             let site = &sites[*at];
-            return Err(site.refusal(
+            return Err(Box::new(site.refusal(
                 ElaborationErrorKind::CompileRefusal,
                 reads[*at].resolved_path(),
                 None,
@@ -685,7 +685,7 @@ impl Sealer<'_> {
                      libraries, which a run's sealed sources do not carry; run the deck from the \
                      command line"
                 ),
-            ));
+            )));
         }
         let (unit, mut alone) = if unit.len() > 1 {
             (unit, alone)
@@ -710,7 +710,7 @@ impl Sealer<'_> {
         members: &[(SourceUnderMacros, usize)],
         sites: &[Site],
         reads: &[ResolvedIncludeDependency],
-    ) -> Result<(), DeckHdlRefusal> {
+    ) -> Result<(), Box<DeckHdlRefusal>> {
         let (first_key, first) = &members[0];
         let site = &sites[*first];
         let defines = &first_key.1;
@@ -795,7 +795,7 @@ impl Sealer<'_> {
         &mut self,
         site: &Site,
         read: &ResolvedIncludeDependency,
-    ) -> Result<(), DeckHdlRefusal> {
+    ) -> Result<(), Box<DeckHdlRefusal>> {
         let path = read.resolved_path().to_path_buf();
         let directive = &site.directive;
         let file_name = path
@@ -814,13 +814,13 @@ impl Sealer<'_> {
             // `timescale` the files after it read. It has no model, and its
             // line stays a line.
             if let Some(module) = &directive.selected_module {
-                return Err(refusal(
+                return Err(Box::new(refusal(
                     ElaborationErrorKind::UnknownModule,
                     None,
                     format!(
                         "this source declares no device module, so module '{module}' cannot be selected"
                     ),
-                ));
+                )));
             }
             self.rewrite(site, format!("* {}", directive_text(site)));
             return Ok(());
@@ -934,17 +934,17 @@ impl Sealer<'_> {
         artifact: ContentDigest,
         site: &Site,
         path: &Path,
-    ) -> Result<(), DeckHdlRefusal> {
+    ) -> Result<(), Box<DeckHdlRefusal>> {
         match self.aliases.get(&alias.to_ascii_uppercase()) {
             Some((bound, _)) if *bound == artifact => Ok(()),
-            Some((_, first)) => Err(site.refusal(
+            Some((_, first)) => Err(Box::new(site.refusal(
                 ElaborationErrorKind::ModuleNotSelected,
                 path,
                 None,
                 format!(
                     "the name '{alias}' already names a different Verilog-A master, read from line {first}"
                 ),
-            )),
+            ))),
             None => {
                 self.aliases
                     .insert(alias.to_ascii_uppercase(), (artifact, site.line));

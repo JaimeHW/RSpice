@@ -57,7 +57,7 @@ fn refuse(source: &str, origin: &Path) -> super::DeckHdlRefusal {
         shipped(),
     ) {
         Ok(sealed) => panic!("the deck must be refused, sealed:\n{}", sealed.source),
-        Err(refusal) => refusal,
+        Err(refusal) => *refusal,
     }
 }
 
@@ -300,7 +300,7 @@ fn a_missing_source_is_refused_naming_the_line_and_the_file() {
         text.starts_with("line 4: the Verilog-A source 'absent.va' cannot be read"),
         "{text}"
     );
-    let error = PreparationError::from(refusal);
+    let error = PreparationError::from(Box::new(refusal));
     assert_eq!(error.line(), Some(4));
 }
 
@@ -484,7 +484,7 @@ fn a_source_line_of_an_included_file_is_sealed_where_it_stands() {
         refusal.to_string().starts_with("line 2 of '") && refusal.to_string().contains("leaf.inc'"),
         "{refusal}"
     );
-    assert_eq!(PreparationError::from(refusal).line(), None);
+    assert_eq!(PreparationError::from(Box::new(refusal)).line(), None);
 }
 
 /// A library map places a unit's files in libraries, which no sealed run
