@@ -1038,12 +1038,18 @@ fn pick_rows(
         }
         // The row's last point is its rule.
         let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
-        let focused =
-            response.has_focus() && (keys.arrowed || theme::focus_is_visible(ui.ctx(), &response));
+        // Read every frame, so it sees what moved the focus.
+        let visible = theme::focus_is_visible(ui.ctx(), &response);
+        let focused = response.has_focus() && (keys.arrowed || visible);
         if focused {
             ui.painter().rect_filled(band, 0.0, t.color.accent_dim);
         } else if response.hovered() {
             ui.painter().rect_filled(band, 0.0, t.color.bg_hover);
+        }
+        // Tab brings the ring as well: the rows are one stop among the
+        // popover's controls.
+        if visible {
+            theme::paint_focus_ring(ui, &response, band);
         }
         let mut left = band.left() + TABLE_EDGE_INSET;
         paint_accent_radio_mark(
