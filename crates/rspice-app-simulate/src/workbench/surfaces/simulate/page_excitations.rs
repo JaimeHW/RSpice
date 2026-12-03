@@ -140,7 +140,8 @@ pub(super) fn show(
             let width =
                 fitted_standard_width(ui, head, cells.iter().filter_map(|row| row.get(index)))
                     + edge;
-            // The definition takes what the other columns leave.
+            // The definition is a name column: as wide as its longest
+            // name, and the one that narrows where the table is short of room.
             let column = if index == LAST {
                 Column::name(*head, width)
             } else {

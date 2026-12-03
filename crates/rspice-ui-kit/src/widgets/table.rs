@@ -194,6 +194,12 @@ pub struct Column {
     width: f32,
     /// Share of the spare width; zero for a fixed column.
     flex: f32,
+    /// The column is the table's reading column: it takes the width the
+    /// others leave instead of stopping at its fitted width.
+    reading: bool,
+    /// The widest a flexible column that is not the reading column grows:
+    /// its fitted width, which the table measures from its rows.
+    fit: Option<f32>,
     align: Align,
     /// Where the head's words sit when not on the column's own edge.
     head_align: Option<Align>,
@@ -216,6 +222,8 @@ impl Column {
             tooltip: None,
             width,
             flex,
+            reading: false,
+            fit: None,
             align,
             head_align: None,
             sortable: true,
@@ -241,9 +249,22 @@ impl Column {
         }
     }
 
-    /// A column of names that takes the width the fixed columns leave.
+    /// A column of names: in a grid, as wide as its head and its widest name,
+    /// never wider, and narrower down to `min_width` where the table is short
+    /// of room, the width the columns leave staying after the last column.
+    /// A list's or a tree's names take its pane's width.
     pub fn name(head: impl Into<String>, min_width: f32) -> Self {
         Self::with(head, min_width, 1.0, Align::Left)
+    }
+
+    /// The table's reading column: free text read along its line, such as a
+    /// message, a description or a long path. It takes the width the other
+    /// columns leave, at least `min_width`. A table has one at most.
+    pub fn reading(head: impl Into<String>, min_width: f32) -> Self {
+        Self {
+            reading: true,
+            ..Self::with(head, min_width, 1.0, Align::Left)
+        }
     }
 
     /// A fixed-width column of right-aligned numbers, and of limits, which
@@ -434,31 +455,62 @@ fn tree_room(ui: &Ui, cell: &Cell) -> f32 {
     f32::from(cell.indent) * crate::widgets::tree::TREE_INDENT + twist
 }
 
-/// The widths `columns` take across `available` points: fixed columns at their
-/// width, the spare shared among the flexible ones by their share. When the
-/// fixed widths and the flexible minimums exceed `available`, every column
-/// keeps its least width and the table scrolls sideways.
-fn column_widths(columns: &[Column], available: f32) -> Vec<f32> {
+/// The widths `columns` take across `available` points, and the room left
+/// after the last of them. Fixed columns stand at their width. The flexible
+/// columns share the spare by their share, each growing to its fitted width
+/// and no further; the reading column, where the page names one, takes what
+/// they leave, and otherwise it stays after the last column, where the head's
+/// band and the row rules run on to the table's edge. When the least widths
+/// exceed `available`, every column keeps its least width and the table
+/// scrolls sideways.
+fn column_widths(columns: &[Column], available: f32) -> (Vec<f32>, f32) {
     let least: f32 = columns.iter().map(|column| column.width).sum();
-    let shares: f32 = columns.iter().map(|column| column.flex).sum();
-    let spare = (available - least).max(0.0);
+    let mut spare = (available - least).max(0.0);
     let mut widths = columns
         .iter()
-        .map(|column| {
-            column.width
-                + if shares > 0.0 {
-                    spare * column.flex / shares
-                } else {
-                    0.0
-                }
-        })
+        .map(|column| column.width)
         .collect::<Vec<_>>();
-    if shares <= 0.0
-        && let Some(last) = widths.last_mut()
-    {
-        *last += spare;
+    // A flexible column the table has no fit for reads as a reading column.
+    let capped = |column: &Column| column.flex > 0.0 && !column.reading && column.fit.is_some();
+    let room = |index: usize, widths: &[f32]| {
+        let column = &columns[index];
+        (column.fit.unwrap_or(0.0).max(column.width) - widths[index]).max(0.0)
+    };
+    // Each round shares what is left among the columns still short of their
+    // fit; a column that reaches its fit hands the rest of its share on.
+    loop {
+        let open = (0..columns.len())
+            .filter(|index| capped(&columns[*index]) && room(*index, &widths) > 0.01)
+            .collect::<Vec<_>>();
+        let shares: f32 = open.iter().map(|index| columns[*index].flex).sum();
+        if open.is_empty() || spare <= 0.01 || shares <= 0.0 {
+            break;
+        }
+        let mut given = 0.0;
+        for index in open {
+            let give = (spare * columns[index].flex / shares).min(room(index, &widths));
+            widths[index] += give;
+            given += give;
+        }
+        spare -= given;
+        if given <= 0.01 {
+            break;
+        }
     }
-    widths
+    let readers = columns
+        .iter()
+        .filter(|column| column.flex > 0.0 && !capped(column))
+        .map(|column| column.flex)
+        .sum::<f32>();
+    if readers > 0.0 {
+        for (width, column) in widths.iter_mut().zip(columns) {
+            if column.flex > 0.0 && !capped(column) {
+                *width += spare * column.flex / readers;
+            }
+        }
+        spare = 0.0;
+    }
+    (widths, spare.max(0.0))
 }
 
 /// The tone a judged cell's words are inked in, which is also what a sort by
@@ -1155,12 +1207,23 @@ pub struct DataTable<'a> {
 #[derive(Debug, Clone)]
 struct Continued {
     widths: Vec<f32>,
+    /// The room after its last column.
+    trail: f32,
     frozen: usize,
     scrolls_x: bool,
     offset: f32,
     /// Its group bands carry fold marks, so their labels stand after a
     /// mark's room.
     folds: bool,
+}
+
+/// The fitted widths a table measured, under the key of what they were
+/// measured from, and the rows it drew last.
+#[derive(Debug, Clone)]
+struct FitMemory {
+    key: u64,
+    widths: Vec<f32>,
+    drawn: Vec<usize>,
 }
 
 /// Where the table built as `DataTable::new(table, ..)` leaves its columns.
@@ -1918,40 +1981,31 @@ impl<'a> DataTable<'a> {
             self.lead_gutter = t.metrics.touch_target();
             self.columns.to_mut()[0].width += self.lead_gutter - TABLE_EDGE_INSET;
         }
-        // A table whose rows scroll keeps its last column's words clear of
-        // the bar that floats over its right edge, at the bar's widest and
-        // its margin, whether or not it shows: a value never moves as rows
-        // come and go, and the bar never covers one. The last column grows
-        // by that room, so its words keep theirs, and a table that fitted its
-        // width still does: the widest flexible column gives the room back,
-        // or, with none, the spare the last column was to take. A table in a
-        // pane that scrolls shows every row and its words keep the pane's
-        // inset.
-        if self.panel != PanelFit::EveryRow && !self.columns.is_empty() {
-            let wanted = scroll_room(ui);
+        let order = self.order.clone();
+        let mut shown_row = move |row: usize| {
+            let cells = row_at(row);
+            match &order {
+                Some(order) => in_order(cells, order),
+                None => cells,
+            }
+        };
+        let mut rows = Rows::new(self.rows, &mut shown_row);
+        // Each flexible column of a grid but the reading one grows to its
+        // fitted width and no further. A list or a tree is its pane's one
+        // column of names, which pushes nothing aside, so it keeps the pane's
+        // width; a table that continues another stands on its columns.
+        let fit_memory = if self.kind == Kind::Grid && self.continues.is_none() {
+            let view = ui.clip_rect().height().min(self.max_height);
+            let first_view = (view / row_h.max(1.0)).ceil() as usize + 1;
+            let memory = self.fits(ui, &mut rows, first_view);
             let columns = self.columns.to_mut();
-            let least = columns.iter().map(|column| column.width).sum::<f32>();
-            let fitted = least <= available + 0.5;
-            let flexible = columns.iter().any(|column| column.flex > 0.0);
-            let grant = if fitted && !flexible {
-                wanted.min((available - least).max(0.0))
-            } else {
-                wanted
-            };
-            self.trailing = TABLE_EDGE_INSET + grant;
-            if let Some(last) = columns.last_mut() {
-                last.width += grant;
+            for (column, fit) in columns.iter_mut().zip(&memory.widths) {
+                column.fit = (column.flex > 0.0 && !column.reading).then_some(*fit);
             }
-            if fitted
-                && least + grant > available + 0.5
-                && let Some(widest) = columns
-                    .iter_mut()
-                    .filter(|column| column.flex > 0.0)
-                    .max_by(|left, right| left.width.total_cmp(&right.width))
-            {
-                widest.width = (widest.width - grant).max(MIN_COLUMN_W);
-            }
-        }
+            Some(memory)
+        } else {
+            None
+        };
         // A column the reader sized keeps that width, whatever share of the
         // spare it was given: the flexible columns left share what is over.
         if let Some(state) = state.as_deref()
@@ -1966,6 +2020,45 @@ impl<'a> DataTable<'a> {
                 columns[shown].flex = 0.0;
             }
         }
+        // A table whose rows scroll keeps its last column's words clear of
+        // the bar that floats over its right edge, at the bar's widest and
+        // its margin, whether or not it shows: a value never moves as rows
+        // come and go, and the bar never covers one. Where the columns leave
+        // that much room after the last of them the bar floats over it.
+        // Otherwise the last column grows by the bar's room, so its words
+        // keep theirs, and a table that fitted its width still does: the
+        // widest flexible column gives the room back, or, with none, the
+        // room the columns left. A table in a pane that scrolls shows every
+        // row and its words keep the pane's inset.
+        if self.panel != PanelFit::EveryRow && !self.columns.is_empty() {
+            let wanted = scroll_room(ui);
+            let (_, trail) = column_widths(&self.columns, available);
+            let columns = self.columns.to_mut();
+            let least = columns.iter().map(|column| column.width).sum::<f32>();
+            let fitted = least <= available + 0.5;
+            let flexible = columns.iter().any(|column| column.flex > 0.0);
+            let grant = if trail + 0.5 >= wanted {
+                0.0
+            } else if fitted && !flexible {
+                wanted.min((available - least).max(0.0))
+            } else {
+                wanted
+            };
+            self.trailing = TABLE_EDGE_INSET + grant;
+            if let Some(last) = columns.last_mut() {
+                last.width += grant;
+                last.fit = last.fit.map(|fit| fit + grant);
+            }
+            if fitted
+                && least + grant > available + 0.5
+                && let Some(widest) = columns
+                    .iter_mut()
+                    .filter(|column| column.flex > 0.0)
+                    .max_by(|left, right| left.width.total_cmp(&right.width))
+            {
+                widest.width = (widest.width - grant).max(MIN_COLUMN_W);
+            }
+        }
         // Heads that wrap stand a line taller when one of them needs the
         // second line.
         self.two_line_heads = self.wrap_heads && head_h > 0.0 && self.a_head_wraps(ui, available);
@@ -1974,15 +2067,6 @@ impl<'a> DataTable<'a> {
         } else {
             head_h
         };
-        let order = self.order.clone();
-        let mut shown_row = move |row: usize| {
-            let cells = row_at(row);
-            match &order {
-                Some(order) => in_order(cells, order),
-                None => cells,
-            }
-        };
-        let mut rows = Rows::new(self.rows, &mut shown_row);
 
         // Which rows show, in what order. The order is kept between frames
         // under what it was made from, so reading every row to sort or filter
@@ -2156,17 +2240,16 @@ impl<'a> DataTable<'a> {
             .filter(|first| first.widths.len() == self.columns.len());
         let (geometry, scrolls_x) = match &continued {
             Some(first) => (
-                Columns::new(first.widths.clone(), first.frozen, viewport_w),
+                Columns::new(first.widths.clone(), first.frozen, viewport_w).trail(first.trail),
                 first.scrolls_x,
             ),
-            None => (
-                Columns::new(
-                    column_widths(&self.columns, viewport_w.max(least)),
-                    frozen,
-                    viewport_w,
-                ),
-                scrolls_x,
-            ),
+            None => {
+                let (widths, trail) = column_widths(&self.columns, viewport_w.max(least));
+                (
+                    Columns::new(widths, frozen, viewport_w).trail(trail),
+                    scrolls_x,
+                )
+            }
         };
 
         // The keyboard, before anything is painted, so a move shows at once.
@@ -2432,6 +2515,8 @@ impl<'a> DataTable<'a> {
         if state.is_some() {
             ui.ctx().accesskit_node_builder(table_id, |_| ());
         }
+        // The rows drawn this frame, which are measured again for the fits.
+        let mut drawn = Vec::new();
         let output = scroll.show_viewport(ui, |ui, viewport| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             ui.set_min_width(geometry.content_width());
@@ -2495,6 +2580,7 @@ impl<'a> DataTable<'a> {
                             }
                         }
                         Line::Row(index) => {
+                            drawn.push(index);
                             let cells = rows.get(index);
                             let open = editor.as_mut().filter(|editor| editor.row == index);
                             let marked =
@@ -2601,6 +2687,7 @@ impl<'a> DataTable<'a> {
                         }
                     }
                     Line::Row(index) => {
+                        drawn.push(index);
                         let marked = selected.as_ref().filter(|selection| selection.row == index);
                         let row = self.row(
                             &mut pinned_ui,
@@ -2631,6 +2718,9 @@ impl<'a> DataTable<'a> {
                 }
             }
         }
+        if let Some(memory) = fit_memory {
+            self.refit(ui, &rows, &drawn, memory);
+        }
         if let Some(state) = state.as_deref_mut() {
             state.scroll_x = view.offset;
             for label in &folds {
@@ -2646,6 +2736,7 @@ impl<'a> DataTable<'a> {
                         widths: (0..geometry.len())
                             .map(|column| geometry.width(column))
                             .collect(),
+                        trail: geometry.trailing_room(),
                         frozen: geometry.frozen(),
                         scrolls_x,
                         offset: view.offset,
@@ -2940,6 +3031,154 @@ impl<'a> DataTable<'a> {
             .unwrap_or(column)
     }
 
+    /// Every column's fitted width: its head's words with a sort mark's room
+    /// and the widest cell it has drawn, each with the kit's padding, and
+    /// never less than its least. Only the rows a view shows are measured,
+    /// so a table costs what its viewport shows. Before it lays a frame out,
+    /// a table measures the rows it drew last, so a cell that grew in place
+    /// stands whole on the frame it grew; drawn for the first time, or since
+    /// its heads or its rows' revision changed, it measures its first
+    /// `first_view` rows instead. The rows each frame draws widen the fits
+    /// for the next ([`Self::refit`]), as a wider name scrolls into view.
+    fn fits(&self, ui: &Ui, rows: &mut Rows<'_>, first_view: usize) -> FitMemory {
+        let key = self.fit_key(ui);
+        let kept = ui
+            .ctx()
+            .data(|data| data.get_temp::<std::sync::Arc<FitMemory>>(self.fit_id(ui)))
+            .filter(|kept| kept.key == key && kept.widths.len() == self.columns.len());
+        let (mut memory, view) = match kept {
+            Some(kept) => {
+                let view = kept.drawn.clone();
+                ((*kept).clone(), view)
+            }
+            None => (
+                FitMemory {
+                    key,
+                    widths: self.head_fits(ui),
+                    drawn: Vec::new(),
+                },
+                (0..first_view.min(self.rows)).collect(),
+            ),
+        };
+        if self
+            .columns
+            .iter()
+            .any(|column| column.flex > 0.0 && !column.reading)
+        {
+            for row in view.into_iter().filter(|row| *row < self.rows) {
+                self.widen(ui, &mut memory.widths, rows.get(row));
+            }
+        }
+        memory
+    }
+
+    /// Measure the rows this frame drew, and keep any fit they widen for the
+    /// next frame, which is asked for.
+    fn refit(&self, ui: &Ui, rows: &Rows<'_>, drawn: &[usize], mut memory: FitMemory) {
+        let before = memory.widths.clone();
+        for row in drawn {
+            if let Some(cells) = rows.known(*row) {
+                self.widen(ui, &mut memory.widths, cells);
+            }
+        }
+        let widened = memory.widths != before;
+        memory.drawn = drawn.to_vec();
+        let id = self.fit_id(ui);
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, std::sync::Arc::new(memory)));
+        if widened {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn fit_id(&self, ui: &Ui) -> egui::Id {
+        ui.id().with((self.id, "fit"))
+    }
+
+    /// What a table's fits are measured under: its heads, the size its rows
+    /// are set at, the rows' revision and the display's scale.
+    fn fit_key(&self, ui: &Ui) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for column in self.columns.iter() {
+            column.head_words().hash(&mut hasher);
+            column.sortable.hash(&mut hasher);
+        }
+        self.order.hash(&mut hasher);
+        (self.kind == Kind::Grid, self.kind == Kind::Tree).hash(&mut hasher);
+        (self.plain_rows, self.standard, self.wrap_heads).hash(&mut hasher);
+        self.lead_gutter.to_bits().hash(&mut hasher);
+        self.revision.hash(&mut hasher);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Each column's fit from its head alone, and its least width: the
+    /// widths the rows then widen.
+    fn head_fits(&self, ui: &Ui) -> Vec<f32> {
+        let heads = self.kind == Kind::Grid && !self.plain_rows;
+        self.columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                let words = if !heads {
+                    0.0
+                } else if self.wrap_heads {
+                    column
+                        .head
+                        .split_whitespace()
+                        .map(|word| head_width(ui, word))
+                        .fold(0.0, f32::max)
+                } else {
+                    head_width(ui, &column.head_words())
+                };
+                let mark = if heads && column.sortable {
+                    SORT_MARK_ROOM
+                } else {
+                    0.0
+                };
+                let fit = if words > 0.0 {
+                    words.ceil() + mark + 2.0 * CELL_PAD + self.edge_room(index)
+                } else {
+                    0.0
+                };
+                fit.max(column.width)
+            })
+            .collect()
+    }
+
+    /// The room an outer column keeps past a cell's padding: the first
+    /// column's words start on the table's edge inset, or after the
+    /// selection marks.
+    fn edge_room(&self, column: usize) -> f32 {
+        if column == 0 {
+            (TABLE_EDGE_INSET.max(self.lead_gutter) - CELL_PAD).max(0.0)
+        } else if column + 1 == self.columns.len() {
+            (TABLE_EDGE_INSET - CELL_PAD).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Widen each flexible column's fit in `widths` to show `cells` whole.
+    fn widen(&self, ui: &Ui, widths: &mut [f32], cells: &[Cell]) {
+        let size = if self.plain_rows || self.standard {
+            crate::tokens::FS_1
+        } else {
+            crate::tokens::FS_0
+        };
+        for (index, (column, width)) in self.columns.iter().zip(widths.iter_mut()).enumerate() {
+            if column.flex <= 0.0 || column.reading {
+                continue;
+            }
+            if let Some(cell) = cells.get(index) {
+                let whole =
+                    body::whole_width(ui, cell, size) + tree_room(ui, cell) + self.edge_room(index);
+                *width = width.max(whole.ceil());
+            }
+        }
+    }
+
     /// The horizontal span a column's words may occupy: the cell less its
     /// padding, with the table's outer columns held to the panel inset, and
     /// the first column's words after the selection marks when it has them.
@@ -2949,7 +3188,7 @@ impl<'a> DataTable<'a> {
     /// height.
     fn a_head_wraps(&self, ui: &Ui, available: f32) -> bool {
         let least: f32 = self.columns.iter().map(|column| column.width).sum();
-        let widths = column_widths(&self.columns, available.max(least));
+        let (widths, _) = column_widths(&self.columns, available.max(least));
         self.columns
             .iter()
             .zip(&widths)

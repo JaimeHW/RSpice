@@ -300,8 +300,10 @@ impl DataTable<'_> {
                     egui::Stroke::new(1.0, t.color.border),
                 );
             }
-            // Every edge but the table's last can be dragged, where it shows.
-            if sortable && index + 1 < self.columns.len() && clip.x_range().contains(cell.right()) {
+            // Every edge but the table's own can be dragged, where it shows:
+            // the last column's too, where room stands after it.
+            let inner = index + 1 < self.columns.len() || geometry.trailing_room() > 0.5;
+            if sortable && inner && clip.x_range().contains(cell.right()) {
                 edges.push((index, cell));
             }
         }

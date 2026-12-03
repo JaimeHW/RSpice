@@ -1380,7 +1380,9 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
                 fitted_standard_width(&page, head, table_rows.iter().map(|row| &row[column]));
             match column {
                 0 | 5 => Column::number(*head, width).align(ColumnAlign::Right),
-                column if column == last => Column::name(*head, width),
+                // The message is what a reader reads a run's line for: it
+                // takes the room the other columns leave.
+                column if column == last => Column::reading(*head, width),
                 _ => Column::words(*head, width),
             }
         })

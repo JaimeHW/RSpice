@@ -1013,7 +1013,7 @@ fn drag(table: &mut Keyed, from: Pos2, to: Pos2) {
 }
 
 #[test]
-fn a_dragged_edge_sizes_its_column_and_the_name_column_gives_the_room() {
+fn a_dragged_edge_sizes_its_column_and_the_room_after_the_columns_gives_way() {
     let mut table = Keyed::new(4);
     let (_, geometry) = table.frame(Vec::new());
     let name = head(&geometry, 0);
@@ -1022,10 +1022,9 @@ fn a_dragged_edge_sizes_its_column_and_the_name_column_gives_the_room() {
         .one("table.edge.1")
         .expect("the value column's edge");
     assert!(edge.contains(value.right_center()));
-    assert_eq!(
-        geometry.one("table.edge.2"),
-        None,
-        "the last column's edge is the table's own"
+    assert!(
+        geometry.one("table.edge.2").is_some(),
+        "room stands after the last column, so its edge drags too"
     );
 
     drag(
@@ -1036,7 +1035,11 @@ fn a_dragged_edge_sizes_its_column_and_the_name_column_gives_the_room() {
     let (_, geometry) = table.frame(Vec::new());
     assert_eq!(table.state.widths.get(&1), Some(&(value.width() + 40.0)));
     assert_eq!(head(&geometry, 1).width(), value.width() + 40.0);
-    assert_eq!(head(&geometry, 0).width(), name.width() - 40.0);
+    assert_eq!(
+        head(&geometry, 0).width(),
+        name.width(),
+        "the name column keeps its width; the room after the columns gives"
+    );
     assert_eq!(
         cell(&geometry, 1).width(),
         head(&geometry, 1).width(),
@@ -1482,7 +1485,12 @@ fn painted_at(output: &egui::FullOutput, words: &str) -> Option<Rect> {
 #[test]
 fn the_last_columns_words_clear_the_scroll_bar_and_stay_put() {
     let ctx = context();
-    let columns = vec![Column::name("Output", 160.0), Column::number("Value", 96.0)];
+    // A reading column takes the room, so the last column meets the edge
+    // the bar floats over.
+    let columns = vec![
+        Column::reading("Output", 160.0),
+        Column::number("Value", 96.0),
+    ];
     let row = |row: usize| {
         vec![
             Cell::text(format!("Row {row}")),
@@ -1519,6 +1527,42 @@ fn the_last_columns_words_clear_the_scroll_bar_and_stay_put() {
     assert!(
         (fits - scrolled).abs() < 0.5,
         "a table that fits puts its value at {fits}, one that scrolls at {scrolled}"
+    );
+}
+
+/// A name column is as wide as its head and its widest name, no wider: the
+/// room the columns leave stands after the last of them.
+#[test]
+fn a_name_column_stops_at_its_widest_name_and_the_room_stays_after_the_columns() {
+    let ctx = context();
+    let columns = named_columns();
+    let long = "a name far longer than its column's least width";
+    let row = |row: usize| {
+        let mut cells = named_row(row);
+        if row == 1 {
+            cells[0] = Cell::text(long);
+        }
+        cells
+    };
+    let mut drawn = None;
+    for _ in 0..2 {
+        drawn = Some(frame(&ctx, WIDTH, Vec::new(), |ui| {
+            DataTable::new("fits", &columns, 4).show(ui, row)
+        }));
+    }
+    let (_, geometry, output) = drawn.expect("two frames");
+    let name = cell(&geometry, 0);
+    let words = painted_at(&output, long).expect("the long name is painted whole");
+    let after = name.right() - words.right();
+    assert!(
+        (CELL_PAD - 0.5..=CELL_PAD + 1.5).contains(&after),
+        "the name ends {after} short of its column's edge"
+    );
+    let last = head(&geometry, 2);
+    assert!(
+        WIDTH - last.right() > 200.0,
+        "the room stays after the last column, which ends at {}",
+        last.right()
     );
 }
 

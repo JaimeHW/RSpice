@@ -46,13 +46,15 @@ impl Span {
     }
 }
 
-/// The columns' laid-out edges and how many of them are frozen.
+/// The columns' laid-out edges, how many of them are frozen, and the room
+/// after the last, where the head's band and the row rules run on.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Columns {
     lefts: Vec<f32>,
     rights: Vec<f32>,
     widths: Vec<f32>,
     frozen: usize,
+    trail: f32,
 }
 
 impl Columns {
@@ -80,7 +82,19 @@ impl Columns {
             rights,
             widths,
             frozen,
+            trail: 0.0,
         }
+    }
+
+    /// The same columns with `trail` points of room after the last.
+    pub(super) fn trail(mut self, trail: f32) -> Self {
+        self.trail = trail.max(0.0);
+        self
+    }
+
+    /// The room after the last column.
+    pub(super) fn trailing_room(&self) -> f32 {
+        self.trail
     }
 
     pub(super) fn len(&self) -> usize {
@@ -100,11 +114,12 @@ impl Columns {
         self.lefts
             .get(self.frozen)
             .copied()
-            .unwrap_or_else(|| self.content_width())
+            .unwrap_or_else(|| self.rights.last().copied().unwrap_or(0.0))
     }
 
+    /// The columns' width and the room after them.
     pub(super) fn content_width(&self) -> f32 {
-        self.rights.last().copied().unwrap_or(0.0)
+        self.rights.last().copied().unwrap_or(0.0) + self.trail
     }
 
     /// Column `column`'s left edge at `offset`.
