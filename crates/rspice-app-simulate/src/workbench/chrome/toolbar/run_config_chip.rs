@@ -7,11 +7,10 @@
 //! changes. Otherwise a press opens a popover that picks what Run runs where
 //! the reader is, without a trip to the Simulate workspace: the run mode,
 //! each with what it would run, or why it will not and a press that opens
-//! where that is fixed; which of the project's tests is active, where it has
-//! more than one; which of its analyses take part; and the nominal point a
-//! plain Run runs at. It never changes what an analysis is: a row opens the
-//! analysis on the Analyses page, where it is edited, and the analysis
-//! catalogue stands under a rule at its foot.
+//! where that is fixed; which of the project's tests is open; and the
+//! nominal point a plain Run runs at. Its foot makes a new test or opens the
+//! test's setup. Which analyses a test runs is the setup's to say: Design's
+//! Setup tab and Simulate's Analyses page.
 //!
 //! The chip is measured, painted, and announced from one derivation of its
 //! copy, because its width, its two clipped lines, and its accessibility label
@@ -23,16 +22,14 @@ use egui::{Rect, Ui, Vec2, pos2, vec2};
 use rspice_simulation_contract::run_set::{RunMode, RunSetDimensionKind};
 
 use super::{pvt_temperature_label, reference_processes};
-use crate::product::{AnalysisInstanceId, ProcessCorner, SimulationPlanId};
+use crate::product::{ProcessCorner, SimulationPlanId};
 use crate::state::{PreflightIssue, PreflightRemediation, TaskProgress};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::{
-    Cell, Column, DataTable, LineHeights, RowKey, TABLE_EDGE_INSET, TableState,
-};
+use crate::ui::widgets::table::{Column, DataTable, LineHeights, TABLE_EDGE_INSET};
 use crate::ui::widgets::{
     Button, CHECK_BOX_SIDE, PROBLEM_MARK_SIDE, Problem, compact_height,
-    compact_mono_input_with_unit, compact_select_with_response, menu_popup_at,
+    compact_mono_input_with_unit, compact_select_with_response, menu_popup_at, menu_scroll_area,
     paint_accent_radio_mark, paint_busy_mark, paint_problem_mark,
 };
 use crate::workbench::app_state::Model;
@@ -41,7 +38,7 @@ use crate::workbench::framework::command_registry::CommandAvailability;
 use crate::workbench::layout::RUN_CONFIG_CHIP_MAX_WIDTH;
 
 /// What the reader asked of the run chip this frame. None of it changes what
-/// an analysis is or whether the plan holds it.
+/// a test runs.
 #[derive(Debug, Clone)]
 pub(in crate::workbench) enum RunChipRequest {
     /// Make this the mode Run runs the test in.
@@ -51,18 +48,14 @@ pub(in crate::workbench) enum RunChipRequest {
     /// Open the place that fixes why this mode will not run: a press on
     /// why, on its row.
     Fix(RunMode),
-    /// Open the analysis catalogue, the Analyses page's add flow.
-    AddAnalysis,
+    /// Make a new test, open it and name it, as the tests list's New test
+    /// does.
+    NewTest,
     /// Open the test's setup: Simulate's Setup pages, or in Design the
     /// Setup tab beside the drawing.
     EditSetup,
     /// Make this plan the one Run runs.
     ActivatePlan(SimulationPlanId),
-    /// Run includes this analysis (true) or leaves it out (false).
-    Include(AnalysisInstanceId, bool),
-    /// Open this analysis where it is edited: on Design's Setup tab in
-    /// Design, on Simulate › Analyses elsewhere.
-    Open(AnalysisInstanceId),
     /// Make (process, temperature in °C) the reference a plain Run runs at.
     Reference(ProcessCorner, f64),
     /// What the reader typed for the reference temperature is not one: why.
@@ -116,7 +109,6 @@ enum ChipLead {
 /// The popover's heads and its words.
 const MODE_HEAD: &str = "Run mode";
 const PLAN_HEAD: &str = "Test";
-const ANALYSIS_HEAD: &str = "Analysis";
 /// The point a plain Run runs at, as ADE names it.
 const NOMINAL_HEAD: &str = "Nominal";
 /// What the Nominal head adds while Run uses Monte Carlo: every trial loads
@@ -129,19 +121,21 @@ const PROCESS: &str = "Process";
 const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{00b0}C";
 const PROCESS_FIELD: &str = "Nominal process";
 const CELSIUS: &str = "\u{00b0}C";
-const NO_ANALYSIS: &str = "This test runs no analysis.";
 /// The chip's line where Run would run no analysis.
 const NO_ANALYSIS_INCLUDED: &str = "No analysis included";
-const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
+/// The foot's button that makes a new test, as the tests list's does.
+const NEW_TEST: &str = "New test";
 /// The foot's button to the test's setup: Simulate's Setup pages, or in
 /// Design the Setup tab beside the drawing.
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
-const CHOOSE: &str = "choose the run mode, the test, the analyses and the nominal point Run runs";
+const CHOOSE: &str = "choose the run mode, the test and the nominal point Run runs";
 /// The chip's width, whatever it says, so the toolbar never moves.
 const CHIP_WIDTH: f32 = 236.0;
-/// The popover's width, as the approved design draws it.
+/// The popover's width, and the air between it and the chip over it, as the
+/// approved design draws them.
 const POPOVER_WIDTH: f32 = 340.0;
+const POPOVER_GAP: f32 = 6.0;
 /// Air between the footer's buttons, and over and under them.
 const FOOTER_GAP: f32 = 8.0;
 const FOOTER_PAD: f32 = 8.0;
@@ -151,9 +145,8 @@ const LABEL_WIDTH: f32 = 84.0;
 const LABEL_GAP: f32 = 8.0;
 /// What the popover keeps clear of the screen's edges.
 const SCREEN_MARGIN: f32 = 8.0;
-/// A mode row's radio mark, where an analysis row's check box stands, and
-/// the air from it to the mode's name: the table's own, so a mode's name
-/// stands over an analysis's.
+/// A pick-one row's radio mark, a check box's size, and the air from it to
+/// the row's name: a table's own, so the names stand where a table's do.
 const MODE_MARK_SIDE: f32 = CHECK_BOX_SIDE;
 const MODE_MARK_GAP: f32 = 6.0;
 /// The mode names' column, and the air between a name and what it would
@@ -553,9 +546,10 @@ fn run_config_chip_width(title_width: f32, summary_width: f32, chevron: bool) ->
 
 /// Draw the run chip over `model` as `state` has it, enabled as `add`, the
 /// dispatcher's answer for Add analysis, says: both need an open test. A
-/// press opens the popover that picks the test and the analyses Run runs,
-/// or, on a finding, the row it is about; a press on the greyed chip asks
-/// for why it is greyed. Returns what the reader asked of it.
+/// press opens the popover that picks the run mode, the test and the
+/// nominal point, or, on a finding, the row it is about; a press on the
+/// greyed chip asks for why it is greyed. Returns what the reader asked of
+/// it.
 pub(in crate::workbench) fn run_config_selector(
     ui: &mut egui::Ui,
     model: &Model,
@@ -675,7 +669,13 @@ pub(in crate::workbench) fn run_config_selector(
         paint_summary(ui, &copy, summary_font, room, rect);
     }
     if copy.opens_popover {
-        WorkbenchIcon::ChevronDown.paint(
+        // Up while the popover hangs open under the chip.
+        let chevron = if open {
+            WorkbenchIcon::ChevronUp
+        } else {
+            WorkbenchIcon::ChevronDown
+        };
+        chevron.paint(
             ui.painter(),
             egui::Rect::from_center_size(
                 egui::Pos2::new(rect.right() - 10.0, rect.center().y),
@@ -701,10 +701,7 @@ pub(in crate::workbench) fn run_config_selector(
         // Within the room left of the chip's right edge, which the
         // popover's right edge stands under.
         let room = rect.right() - ui.ctx().content_rect().left() - SCREEN_MARGIN;
-        let commands = Commands {
-            add: add == CommandAvailability::Available,
-            opening: !open,
-        };
+        let opening = !open;
         // The design's width is the popover's outside, its frame's line
         // included.
         let frame = egui::Frame::popup(ui.style()).inner_margin(0.0);
@@ -715,18 +712,18 @@ pub(in crate::workbench) fn run_config_selector(
             .id(popover)
             .open_memory(None)
             .align(egui::RectAlign::BOTTOM_END)
+            .gap(POPOVER_GAP)
             .width(width)
             .frame(frame)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(width);
-                request = popover_body(ui, &rows, commands);
+                request = popover_body(ui, &rows, opening);
                 if matches!(
                     request,
                     Some(
-                        RunChipRequest::AddAnalysis
+                        RunChipRequest::NewTest
                             | RunChipRequest::EditSetup
-                            | RunChipRequest::Open(_)
                             | RunChipRequest::SetUp(_)
                             | RunChipRequest::Fix(_)
                     )
@@ -749,28 +746,11 @@ pub(in crate::workbench) fn run_config_selector(
     request
 }
 
-/// What the popover's foot can do, and whether it opened this frame.
-#[derive(Clone, Copy)]
-struct Commands {
-    add: bool,
-    /// The popover opened this frame: the keyboard goes into it, and its
-    /// tables start from the active plan.
-    opening: bool,
-}
-
 /// A plan the popover offers.
 struct PlanRow {
     id: SimulationPlanId,
     name: String,
     active: bool,
-}
-
-/// One analysis of the active plan, in the popover: its name, as every
-/// surface names it, and whether Run includes it.
-struct AnalysisRow {
-    id: AnalysisInstanceId,
-    name: String,
-    included: bool,
 }
 
 /// A run mode the popover offers.
@@ -793,48 +773,33 @@ struct ReferenceRow {
     processes: Vec<ProcessCorner>,
 }
 
-/// What the popover lists: the run modes, the plans Run can run, the active
-/// plan's analyses in plan order, a prerequisite among them as the Analyses
-/// page lists it, and the nominal point a plain Run runs at.
+/// What the popover lists: the run modes, the plans Run can run, and the
+/// nominal point a plain Run runs at.
 struct PopoverRows {
     modes: Vec<ModeRow>,
     plans: Vec<PlanRow>,
-    analyses: Vec<AnalysisRow>,
     reference: ReferenceRow,
     /// Run uses Monte Carlo, whose trials vary around the nominal point.
     monte_carlo: bool,
 }
 
 impl PopoverRows {
-    /// The open test and every other test of the project, by name, so
-    /// picking one leaves every row where it was.
+    /// Every test of the project in the tests list's order, so picking one
+    /// leaves every row where it was.
     fn of(model: &Model, modes: &ModeRuns) -> Self {
         let setup = &model.sim_setup;
-        let plan = setup.stable_analysis_plan().ok();
-        let mut plans: Vec<PlanRow> = plan
-            .map(|plan| PlanRow {
-                id: plan.id(),
-                name: setup.active_plan_name().to_string(),
-                active: true,
-            })
+        let open = setup.stable_analysis_plan().ok().map(|plan| plan.id());
+        let plans: Vec<PlanRow> = setup
+            .plan_order()
             .into_iter()
-            .chain(setup.inactive_plans().iter().map(|stored| PlanRow {
-                id: stored.id(),
-                name: stored.name().to_string(),
-                active: false,
-            }))
-            .collect();
-        plans.sort_by_cached_key(|row| row.name.to_lowercase());
-        let analyses = plan.map_or_else(Vec::new, |plan| {
-            plan.instances()
-                .iter()
-                .map(|instance| AnalysisRow {
-                    id: instance.id(),
-                    name: instance.display_name().to_owned(),
-                    included: instance.enabled(),
+            .filter_map(|id| {
+                Some(PlanRow {
+                    id,
+                    name: setup.plan_name(id)?.to_string(),
+                    active: open == Some(id),
                 })
-                .collect()
-        });
+            })
+            .collect();
         let reference = setup.reference_pvt;
         let modes = modes
             .iter()
@@ -853,7 +818,6 @@ impl PopoverRows {
         Self {
             modes,
             plans,
-            analyses,
             reference: ReferenceRow {
                 process: reference.process,
                 celsius: reference.temperature_celsius,
@@ -863,60 +827,15 @@ impl PopoverRows {
         }
     }
 
-    /// The Test section shows only where there is another test to pick.
-    fn picks_plan(&self) -> bool {
-        self.plans.len() > 1
-    }
-
-    /// A plan's row: its name, and which plan is active.
-    fn plan_cell(&self, row: usize) -> Cell {
-        let plan = &self.plans[row];
-        let cell = Cell::text(plan.name.as_str());
-        if plan.active {
-            cell.state("Active", None)
+    /// The Nominal section's head: in Monte Carlo it says that the trials
+    /// vary around the point.
+    fn nominal_column(&self) -> Column {
+        let column = Column::name(NOMINAL_HEAD, 0.0).unsortable();
+        if self.monte_carlo {
+            column.end_text(NOMINAL_NOTE)
         } else {
-            cell
+            column
         }
-    }
-
-    /// An analysis's row: whether Run includes it, and its name, faint
-    /// while Run leaves it out.
-    fn analysis_cell(&self, row: usize) -> Cell {
-        let analysis = &self.analyses[row];
-        let cell = Cell::text(analysis.name.as_str()).check(analysis.included);
-        if analysis.included {
-            cell
-        } else {
-            cell.dimmed()
-        }
-    }
-
-    /// The Analysis head, saying at its end how many of them Run includes.
-    fn analysis_column(&self) -> Column {
-        let column = Column::name(ANALYSIS_HEAD, 0.0).unsortable();
-        if self.analyses.is_empty() {
-            return column;
-        }
-        let on = self
-            .analyses
-            .iter()
-            .filter(|analysis| analysis.included)
-            .count();
-        column.end_number(format!("{on} of {} on", self.analyses.len()))
-    }
-
-    /// The Nominal section's head, where the section holds a process as
-    /// well as the temperature; a temperature alone stands on one row
-    /// without a head.
-    fn nominal_column(&self) -> Option<Column> {
-        (!self.reference.processes.is_empty()).then(|| {
-            let column = Column::name(NOMINAL_HEAD, 0.0).unsortable();
-            if self.monte_carlo {
-                column.end_text(NOMINAL_NOTE)
-            } else {
-                column
-            }
-        })
     }
 
     /// The mode names' column: the design's, or the widest name where the
@@ -966,8 +885,8 @@ fn row_font() -> egui::FontId {
     theme::sans(tokens::FS_1, FontWeight::Regular)
 }
 
-/// A section's head band, the popover's tables' own: a table of no rows
-/// under `column`.
+/// A section's head band, a table's own: a table of no rows under
+/// `column`.
 fn section_head(ui: &mut Ui, id: &str, column: Column) {
     let columns = [column];
     let _ = DataTable::new(id, &columns, 0)
@@ -976,145 +895,89 @@ fn section_head(ui: &mut Ui, id: &str, column: Column) {
         .show(ui, |_| Vec::new());
 }
 
-/// The popover's tables and foot. Returns what the reader asked of them.
-fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<RunChipRequest> {
+/// The popover's sections and foot. Returns what the reader asked of them.
+fn popover_body(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let lines = LineHeights::standard(&t);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    let mode = mode_section(ui, rows, commands.opening);
+    let mode = mode_section(ui, rows, opening);
     let footer_h = compact_height(&t.metrics) + 2.0 * FOOTER_PAD;
-    let nominal_head = if rows.nominal_column().is_some() {
-        lines.head
-    } else {
-        0.0
-    };
-    let reference_h = nominal_head + lines.row * rows.reference_labels().len() as f32;
-    // Below the chip the tables have the rest of the screen, less the
-    // Nominal rows and the foot: the plans up to half of it, the analyses
-    // what the plans leave.
+    let reference_h = lines.head + lines.row * rows.reference_labels().len() as f32;
+    // Below the chip the tests have the rest of the screen, less their head,
+    // the Nominal section and the foot.
     let room = (ui.ctx().content_rect().bottom()
         - ui.cursor().top()
+        - lines.head
         - reference_h
         - footer_h
         - SCREEN_MARGIN)
-        .max(lines.row * 4.0);
-    let top = ui.cursor().top();
-    let mut request = None;
-
-    // One test has nothing to pick, and the chip names it.
-    if rows.picks_plan() {
-        let plan_columns = [Column::name(PLAN_HEAD, 0.0).unsortable()];
-        // A plan is picked by a click, or by Enter on the row the arrows reached.
-        let keys: Vec<RowKey> = rows
-            .plans
-            .iter()
-            .map(|plan| RowKey::from(format!("{:?}", plan.id)))
-            .collect();
-        let memory = ui.id().with("workbench.run_chip.plans");
-        let active = rows.plans.iter().position(|plan| plan.active);
-        let mut state = table_state(ui, memory, commands.opening, active, &keys);
-        let response = DataTable::new("workbench.run_chip.plans", &plan_columns, rows.plans.len())
-            .standard_rows()
-            .in_popover()
-            .max_height(room * 0.5)
-            .state(&mut state)
-            .keys(&keys)
-            .show(ui, |row| vec![rows.plan_cell(row)]);
-        ui.data_mut(|data| data.insert_temp(memory, state));
-        if let Some(plan) = response
-            .activate
-            .or(response.clicked)
-            .and_then(|row| rows.plans.get(row))
-            .filter(|plan| !plan.active)
-        {
-            request = Some(RunChipRequest::ActivatePlan(plan.id));
-        }
-    }
-
-    let analysis_columns = [rows.analysis_column()];
-    let keys: Vec<RowKey> = rows
-        .analyses
-        .iter()
-        .map(|analysis| RowKey::from(analysis.id.to_string()))
-        .collect();
-    let memory = ui.id().with("workbench.run_chip.analyses");
-    let mut state = table_state(ui, memory, commands.opening, None, &keys);
-    let response = DataTable::new(
-        "workbench.run_chip.analyses",
-        &analysis_columns,
-        rows.analyses.len(),
-    )
-    .standard_rows()
-    .in_popover()
-    .state(&mut state)
-    .keys(&keys)
-    .max_height((room - (ui.cursor().top() - top)).max(lines.row * 2.0))
-    .show(ui, |row| vec![rows.analysis_cell(row)]);
-    ui.data_mut(|data| data.insert_temp(memory, state));
-    // A row's check box is whether Run includes it; the rest of the row opens
-    // it where it is edited.
-    if let Some((row, included)) = response.checked
-        && let Some(analysis) = rows.analyses.get(row)
-    {
-        request = Some(RunChipRequest::Include(analysis.id, included));
-    } else if let Some(analysis) = response
-        .activate
-        .or(response.clicked)
-        .and_then(|row| rows.analyses.get(row))
-    {
-        request = Some(RunChipRequest::Open(analysis.id));
-    }
-    if rows.analyses.is_empty() {
-        empty_line(ui, NO_ANALYSIS);
-    }
-    if let Some(asked) = reference_section(ui, rows, commands.opening) {
-        request = Some(asked);
-    }
-    footer(ui, commands).or(request).or(mode)
+        .max(lines.row * 3.0);
+    let test = test_section(ui, rows, room, opening);
+    let reference = reference_section(ui, rows, opening);
+    footer(ui).or(reference).or(test).or(mode)
 }
 
-/// What the run mode's rows keep while the popover stays open: the row the
-/// keyboard is on, whether the arrows moved it there, and the row whose
-/// menu is up, and where.
+/// What a section of pick-one rows keeps while the popover stays open: the
+/// row the keyboard is on, and whether the arrows moved it there.
 #[derive(Debug, Clone, Copy, Default)]
-struct ModeKeys {
+struct PickKeys {
     row: usize,
     arrowed: bool,
+}
+
+/// One row of a pick-one section: its name, what it says to a screen
+/// reader, and whether it is the one picked.
+struct Pick<'a> {
+    name: &'a str,
+    label: String,
+    chosen: bool,
+}
+
+/// What the reader did to a section of pick-one rows this frame: the row
+/// they picked, and where they asked for a row's menu.
+#[derive(Default)]
+struct Picked {
+    pressed: Option<usize>,
     menu: Option<(usize, egui::Pos2)>,
 }
 
-/// The run mode's rows, first in the popover: each mode with a radio mark,
-/// filled on the one Run uses, and what Run would run in it, or why it will
-/// not. A press on a row makes Run use that mode, a mode that will not run
-/// included, which Run then refuses with its reason; a press on the reason
-/// opens where it is fixed, and the row's menu opens the mode's page. The
-/// rows are one stop for the keyboard, which the popover opens on: Up and
-/// Down move along them and Enter chooses. Returns what the reader asked of
-/// them.
-fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
+/// Pick-one rows, the run modes' or the tests': on each a radio mark,
+/// filled amber on the chosen row, then its name in a column `names` wide,
+/// or as wide as the row leaves where `names` is `None`. `after` paints the
+/// rest of a row from where that column ends, given the row's id and its
+/// band. No row is washed for being chosen: the wash is the pointer's or
+/// the keyboard's. The rows are one stop for the keyboard, which `keyboard`
+/// takes there when the popover opens: Up and Down move along them and
+/// Enter picks.
+fn pick_rows(
+    ui: &mut Ui,
+    salt: &str,
+    picks: &[Pick<'_>],
+    names: Option<f32>,
+    (keyboard, opening): (bool, bool),
+    mut after: impl FnMut(&mut Ui, egui::Id, Rect, f32),
+) -> Picked {
     let t = Tokens::get(ui.ctx());
-    section_head(
-        ui,
-        "workbench.run_chip.modes",
-        Column::name(MODE_HEAD, 0.0).unsortable(),
-    );
-    let ids: Vec<egui::Id> = (0..rows.modes.len())
-        .map(|row| ui.id().with(("workbench.run_chip.mode", row)))
+    let ids: Vec<egui::Id> = (0..picks.len())
+        .map(|row| ui.id().with((salt, row)))
         .collect();
-    let memory = ui.id().with("workbench.run_chip.mode_keys");
-    let chosen = rows.modes.iter().position(|row| row.chosen).unwrap_or(0);
-    let start = ModeKeys {
+    let memory = ui.id().with((salt, "keys"));
+    let chosen = picks.iter().position(|pick| pick.chosen).unwrap_or(0);
+    let start = PickKeys {
         row: chosen,
-        ..ModeKeys::default()
+        ..PickKeys::default()
     };
     let mut keys = if opening {
-        ui.memory_mut(|memory| memory.request_focus(ids[chosen]));
+        if keyboard && let Some(id) = ids.get(chosen) {
+            ui.memory_mut(|memory| memory.request_focus(*id));
+        }
         start
     } else {
-        ui.data(|data| data.get_temp::<ModeKeys>(memory))
+        ui.data(|data| data.get_temp::<PickKeys>(memory))
             .unwrap_or(start)
     };
     // Up and Down move the keyboard along the rows and stop at their ends.
+    let mut moved = false;
     if let Some(at) = ids
         .iter()
         .position(|id| ui.memory(|memory| memory.has_focus(*id)))
@@ -1146,16 +1009,13 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
         };
         if let Some(next) = next {
             keys.row = next;
+            moved = true;
             ui.memory_mut(|memory| memory.request_focus(ids[next]));
         }
     }
-    let names = rows.mode_names_width(ui);
-    let sans = row_font();
-    let mono = theme::mono(tokens::FS_1, FontWeight::Regular);
     let height = LineHeights::standard(&t).row;
-    let mut request = None;
-    for (index, row) in rows.modes.iter().enumerate() {
-        let name = row.mode.label();
+    let mut picked = Picked::default();
+    for (index, pick) in picks.iter().enumerate() {
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
         // One stop for Tab: only the row the keyboard is on takes it.
@@ -1165,29 +1025,26 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
             egui::Sense::CLICK
         };
         let response = ui.interact(rect, ids[index], sense);
-        let said = match &row.runs {
-            Ok(runs) => runs.clone(),
-            Err(why) => capitalised(why),
-        };
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::RadioButton,
                 true,
-                row.chosen,
-                format!("{name}: {said}"),
+                pick.chosen,
+                &pick.label,
             )
         });
+        if moved && index == keys.row {
+            response.scroll_to_me(None);
+        }
         // The row's last point is its rule.
         let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
-        // The wash is the keyboard's; the radio mark says which mode Run uses.
-        let keyboard =
+        let focused =
             response.has_focus() && (keys.arrowed || theme::focus_is_visible(ui.ctx(), &response));
-        if keyboard {
+        if focused {
             ui.painter().rect_filled(band, 0.0, t.color.accent_dim);
         } else if response.hovered() {
             ui.painter().rect_filled(band, 0.0, t.color.bg_hover);
         }
-        // A pick of one: every row's radio mark, the chosen mode's amber.
         let mut left = band.left() + TABLE_EDGE_INSET;
         paint_accent_radio_mark(
             ui.painter(),
@@ -1195,34 +1052,21 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
                 pos2(left + MODE_MARK_SIDE * 0.5, band.center().y),
                 Vec2::splat(MODE_MARK_SIDE),
             ),
-            row.chosen,
+            pick.chosen,
             response.hovered(),
         );
         left += MODE_MARK_SIDE + MODE_MARK_GAP;
+        let room = (band.right() - TABLE_EDGE_INSET - left).max(1.0);
+        let font = row_font();
         ui.painter().text(
             pos2(left, band.center().y),
             egui::Align2::LEFT_CENTER,
-            name,
-            sans.clone(),
+            elide_words(ui, pick.name, &font, names.unwrap_or(room).min(room)),
+            font,
             t.color.text,
         );
-        left += names + MODE_GAP;
-        let room = (band.right() - TABLE_EDGE_INSET - left).max(1.0);
-        match &row.fix {
-            Some(fix) if row.runs.is_err() => {
-                if mode_fix(ui, ids[index], band, (left, room), &said, fix) {
-                    request = Some(RunChipRequest::Fix(row.mode));
-                }
-            }
-            _ => {
-                ui.painter().text(
-                    pos2(left, band.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    elide_words(ui, &said, &mono, room),
-                    mono.clone(),
-                    t.color.text_faint,
-                );
-            }
+        if let Some(names) = names {
+            after(ui, ids[index], band, left + names + MODE_GAP);
         }
         ui.painter().hline(
             rect.x_range(),
@@ -1236,19 +1080,96 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
                 response.request_focus();
             }
             keys.row = index;
-            if !row.chosen {
-                request = Some(RunChipRequest::Mode(row.mode));
+            if !pick.chosen {
+                picked.pressed = Some(index);
             }
         }
         if response.secondary_clicked() {
-            keys.menu = response.interact_pointer_pos().map(|at| (index, at));
+            picked.menu = response.interact_pointer_pos().map(|at| (index, at));
         }
     }
-    if let Some((index, at)) = keys.menu
+    ui.data_mut(|data| data.insert_temp(memory, keys));
+    picked
+}
+
+/// The run mode's rows, first in the popover: each mode with its radio
+/// mark, and what Run would run in it, or why it will not. A press on a row
+/// makes Run use that mode, a mode that will not run included, which Run
+/// then refuses with its reason; a press on the reason opens where it is
+/// fixed, and the row's menu opens the mode's page. The keyboard goes to
+/// these rows when the popover opens. Returns what the reader asked of
+/// them.
+fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
+    let t = Tokens::get(ui.ctx());
+    section_head(
+        ui,
+        "workbench.run_chip.modes",
+        Column::name(MODE_HEAD, 0.0).unsortable(),
+    );
+    let said: Vec<String> = rows
+        .modes
+        .iter()
+        .map(|row| match &row.runs {
+            Ok(runs) => runs.clone(),
+            Err(why) => capitalised(why),
+        })
+        .collect();
+    let picks: Vec<Pick<'_>> = rows
+        .modes
+        .iter()
+        .zip(&said)
+        .map(|(row, said)| Pick {
+            name: row.mode.label(),
+            label: format!("{}: {said}", row.mode.label()),
+            chosen: row.chosen,
+        })
+        .collect();
+    let mono = theme::mono(tokens::FS_1, FontWeight::Regular);
+    let mut request = None;
+    let mut index = 0;
+    let picked = pick_rows(
+        ui,
+        "workbench.run_chip.mode",
+        &picks,
+        Some(rows.mode_names_width(ui)),
+        (true, opening),
+        |ui, id, band, left| {
+            let (row, said) = (&rows.modes[index], &said[index]);
+            index += 1;
+            let room = (band.right() - TABLE_EDGE_INSET - left).max(1.0);
+            match &row.fix {
+                Some(fix) if row.runs.is_err() => {
+                    if mode_fix(ui, id, band, (left, room), said, fix) {
+                        request = Some(RunChipRequest::Fix(row.mode));
+                    }
+                }
+                _ => {
+                    ui.painter().text(
+                        pos2(left, band.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        elide_words(ui, said, &mono, room),
+                        mono.clone(),
+                        t.color.text_faint,
+                    );
+                }
+            }
+        },
+    );
+    if let Some(row) = picked.pressed.and_then(|row| rows.modes.get(row)) {
+        request = Some(RunChipRequest::Mode(row.mode));
+    }
+    // The menu keeps its own open state in a flag, so opening it leaves the
+    // popover open.
+    let menu_at = ui.id().with("workbench.run_chip.mode_menu_at");
+    let mut menu = picked
+        .menu
+        .or_else(|| ui.data(|data| data.get_temp::<(usize, egui::Pos2)>(menu_at)));
+    if opening {
+        menu = None;
+    }
+    if let Some((index, at)) = menu
         && let Some(row) = rows.modes.get(index)
     {
-        // The popover keeps its own open state; the menu keeps its in a
-        // flag, so opening it leaves the popover open.
         let id = ui.id().with(("workbench.run_chip.mode_menu", index));
         let mut open = true;
         let label = format!("Open {} setup", row.mode.label());
@@ -1267,11 +1188,64 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
             }
         });
         if !open || matches!(request, Some(RunChipRequest::SetUp(_))) {
-            keys.menu = None;
+            menu = None;
         }
     }
-    ui.data_mut(|data| data.insert_temp(memory, keys));
+    ui.data_mut(|data| match menu {
+        Some(menu) => {
+            data.insert_temp(menu_at, menu);
+        }
+        None => data.remove::<(usize, egui::Pos2)>(menu_at),
+    });
     request
+}
+
+/// The project's tests, under the Test head that counts them: each with its
+/// radio mark, filled on the open test, by name. A press on another opens
+/// it, where the reader is. The rows scroll within `room` where there are more than
+/// it holds. Returns the test the reader picked.
+fn test_section(
+    ui: &mut Ui,
+    rows: &PopoverRows,
+    room: f32,
+    opening: bool,
+) -> Option<RunChipRequest> {
+    let t = Tokens::get(ui.ctx());
+    section_head(
+        ui,
+        "workbench.run_chip.tests",
+        Column::name(PLAN_HEAD, 0.0)
+            .unsortable()
+            .end_number(rows.plans.len().to_string()),
+    );
+    let picks: Vec<Pick<'_>> = rows
+        .plans
+        .iter()
+        .map(|plan| Pick {
+            name: plan.name.as_str(),
+            label: plan.name.clone(),
+            chosen: plan.active,
+        })
+        .collect();
+    let height = LineHeights::standard(&t).row * picks.len() as f32;
+    let picked = menu_scroll_area(height, room)
+        .id_salt("workbench.run_chip.tests")
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            pick_rows(
+                ui,
+                "workbench.run_chip.test",
+                &picks,
+                None,
+                (false, opening),
+                |_, _, _, _| {},
+            )
+        })
+        .inner;
+    picked
+        .pressed
+        .and_then(|row| rows.plans.get(row))
+        .map(|plan| RunChipRequest::ActivatePlan(plan.id))
 }
 
 /// Why a mode will not run, `said` from `left` on its row's `band` within
@@ -1322,16 +1296,13 @@ fn mode_fix(
         .clicked()
 }
 
-/// The Nominal section, what a plain Run runs at: its temperature, and its
-/// process where a model library defines corners to pick among, under the
-/// Nominal head; a temperature alone stands on one row with no head over
-/// it. Returns the nominal the reader asked for, or why what they typed is
-/// not one.
+/// The Nominal section, what a plain Run runs at, under the Nominal head:
+/// its temperature, and its process where a model library defines corners
+/// to pick among. Returns the nominal the reader asked for, or why what
+/// they typed is not one.
 fn reference_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
     let reference = &rows.reference;
-    if let Some(column) = rows.nominal_column() {
-        section_head(ui, "workbench.run_chip.reference", column);
-    }
+    section_head(ui, "workbench.run_chip.reference", rows.nominal_column());
     let label_width = rows.reference_label_width(ui);
     let field = reference_row(ui, TEMPERATURE, label_width);
     let typed = temperature_field(ui, field, reference.celsius, opening);
@@ -1495,60 +1466,16 @@ fn process_choice(ui: &mut Ui, rect: Rect, reference: &ReferenceRow) -> Option<P
         .filter(|process| *process != reference.process)
 }
 
-/// A popover table's memory while the popover stays open. Each opening
-/// starts afresh, its selection on row `selected`.
-fn table_state(
-    ui: &Ui,
-    memory: egui::Id,
-    opening: bool,
-    selected: Option<usize>,
-    keys: &[RowKey],
-) -> TableState {
-    if opening {
-        let mut state = TableState::default();
-        if let Some(row) = selected {
-            state.select(row, keys.get(row).cloned());
-        }
-        state
-    } else {
-        ui.data(|data| data.get_temp::<TableState>(memory))
-            .unwrap_or_default()
-    }
-}
-
-/// One faint line where a table has no rows, a row tall and ruled as a row.
-fn empty_line(ui: &mut Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), LineHeights::standard(&t).row),
-        egui::Sense::hover(),
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
-    ui.painter().text(
-        pos2(rect.left() + TABLE_EDGE_INSET, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        text,
-        row_font(),
-        t.color.text_faint,
-    );
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom() - 0.5,
-        egui::Stroke::new(1.0, t.color.border),
-    );
-}
-
-/// The foot under the tables' last rule: Edit setup, then Add analysis…,
-/// each as wide as its words, at the popover's right. Returns which was
-/// pressed.
-fn footer(ui: &mut Ui, commands: Commands) -> Option<RunChipRequest> {
+/// The foot under the sections' last rule: New test, then Edit setup, each
+/// as wide as its words, at the popover's right. Returns which was pressed.
+fn footer(ui: &mut Ui) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let height = compact_height(&t.metrics);
     let (band, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), height + 2.0 * FOOTER_PAD),
         egui::Sense::hover(),
     );
-    // Laid from the right edge leftwards: Add analysis… last in the row.
+    // Laid from the right edge leftwards: Edit setup last in the row.
     let mut right = band.right() - TABLE_EDGE_INSET;
     let mut place = |ui: &Ui, label: &str| {
         let width = Button::new(label).compact().measured_width(ui);
@@ -1557,24 +1484,23 @@ fn footer(ui: &mut Ui, commands: Commands) -> Option<RunChipRequest> {
         right -= FOOTER_GAP;
         rect
     };
-    let add_rect = place(ui, ADD_ANALYSIS);
     let setup_rect = place(ui, EDIT_SETUP);
-    let button = |ui: &mut Ui, rect: Rect, label: &str, enabled: bool| {
+    let new_rect = place(ui, NEW_TEST);
+    let button = |ui: &mut Ui, rect: Rect, label: &str| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             Button::new(label)
                 .compact()
                 .min_width(rect.width())
-                .enabled(enabled)
                 .show(ui)
         })
         .inner
     };
-    let setup = button(ui, setup_rect, EDIT_SETUP, true);
-    let add = button(ui, add_rect, ADD_ANALYSIS, commands.add);
-    if setup.clicked() {
-        Some(RunChipRequest::EditSetup)
+    let new = button(ui, new_rect, NEW_TEST);
+    let setup = button(ui, setup_rect, EDIT_SETUP);
+    if new.clicked() {
+        Some(RunChipRequest::NewTest)
     } else {
-        add.clicked().then_some(RunChipRequest::AddAnalysis)
+        setup.clicked().then_some(RunChipRequest::EditSetup)
     }
 }
 
@@ -1705,7 +1631,7 @@ mod tests {
         assert_eq!(
             copy.accessibility,
             "Test Automotive temperature sweep, Single run \u{00b7} 27 \u{00b0}C; \
-             choose the run mode, the test, the analyses and the nominal point Run runs"
+             choose the run mode, the test and the nominal point Run runs"
         );
         assert!(!copy.accessibility.contains("Default plan"));
     }

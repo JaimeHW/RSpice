@@ -126,16 +126,10 @@ enum Act {
     Menu(SetupRow, Pos2),
 }
 
-/// Open Design's Setup page, with `analysis`'s fields open under its row
-/// when one is named.
-pub(crate) fn open(cx: &mut Cx<'_, SimulateFeature>, analysis: Option<AnalysisInstanceId>) {
+/// Open Design's Setup page beside the drawing.
+pub(crate) fn open(cx: &mut Cx<'_, SimulateFeature>) {
     cx.wb.design_dock_page = DesignDockPage::Setup;
     cx.wb.inspector_visible = true;
-    if let Some(id) = analysis {
-        let panel = &mut cx.state.setup_panel;
-        panel.open_analysis = Some(id);
-        panel.selected = Some(SetupRow::Analysis(id));
-    }
 }
 
 /// Draw the Setup page in the dock's body.

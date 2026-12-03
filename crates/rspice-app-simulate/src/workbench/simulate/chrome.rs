@@ -73,10 +73,8 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
 
 /// Do what the reader asked of the run chip, each through the path the
 /// Simulate pages take: choose the run mode as the palette does, open a
-/// mode's Setup page, open the analysis catalogue, open a test as the
-/// tests list does, include an analysis or leave it
-/// out as the Analyses page does, open an analysis there, or set the
-/// reference PVT.
+/// mode's Setup page, make a new test or open one as the tests list does,
+/// open the setup, or set the reference PVT.
 fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequest) {
     match request {
         RunChipRequest::Mode(mode) => cx.execute(SimulateCommand::RunMode(mode).key()),
@@ -87,33 +85,17 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
             let page = crate::workbench::surfaces::simulate::page_runset::fix_page(cx, mode);
             cx.execute(SimulateCommand::Page(page).key());
         }
-        RunChipRequest::AddAnalysis => cx.execute(SimulateCommand::AddAnalysis.key()),
+        RunChipRequest::NewTest => cx.execute(SimulateCommand::NewTest.key()),
         // In Design the setup opens beside the drawing; elsewhere on
         // Simulate's Setup, at the page last open there.
         RunChipRequest::EditSetup if cx.wb.workspace == Workspace::Design => {
-            setup_panel::open(cx, None);
+            setup_panel::open(cx);
         }
         RunChipRequest::EditSetup => {
             cx.execute(SimulateCommand::Page(cx.state.simulation_page).key());
         }
         RunChipRequest::ActivatePlan(id) => {
             crate::workbench::surfaces::simulate::tests_list::open_test(cx, id);
-        }
-        RunChipRequest::Include(id, included) => {
-            crate::workbench::surfaces::simulate::lifecycle::apply_analysis_action(
-                cx,
-                id,
-                crate::workbench::surfaces::simulate::AnalysisAction::SetEnabled(included),
-            );
-        }
-        // In Design the analysis opens beside the drawing, so a changed
-        // field runs without leaving it.
-        RunChipRequest::Open(id) if cx.wb.workspace == Workspace::Design => {
-            setup_panel::open(cx, Some(id));
-        }
-        RunChipRequest::Open(id) => {
-            SimulateFeature::select_analysis_instance(cx, Some(id));
-            cx.execute(ids::SIMULATION_ANALYSES);
         }
         RunChipRequest::Reference(process, celsius) => {
             match commit_reference_pvt(cx, process, celsius) {

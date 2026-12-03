@@ -1,5 +1,5 @@
 //! Design's Setup tab, in whole frames of the application: the active
-//! test's transient opened beside the drawing from the Run popup, its stop
+//! test's transient opened beside the drawing on the tab itself, its stop
 //! time typed there under the Analyses page's commit rule, Undo and Redo
 //! taking the newest step across the drawing and the setup, and Run pressed
 //! without leaving Design.
@@ -32,19 +32,14 @@ fn design() -> Replay {
     replay
 }
 
-/// The Run control's popup opened and its transient's row pressed.
-fn open_transient_from_the_run_popup(replay: &mut Replay) {
-    let chip = replay
-        .frames(Vec::new())
-        .into_iter()
-        .find(|control| control.label.starts_with("Test ") && control.role == Role::Button)
-        .unwrap_or_else(|| panic!("the toolbar draws the run chip"));
-    replay.click(&chip.label, chip.role);
+/// The dock's Setup tab opened and its transient's row pressed.
+fn open_transient_on_the_setup_tab(replay: &mut Replay) {
+    replay.click("Setup", Role::Tab);
     let row = replay
         .frames(Vec::new())
         .into_iter()
-        .find(|control| control.label.starts_with("Analysis: Transient"))
-        .unwrap_or_else(|| panic!("the popup lists the transient"));
+        .find(|control| control.label.starts_with("Analyses: Transient"))
+        .unwrap_or_else(|| panic!("the Setup tab lists the transient"));
     replay.click(&row.label, row.role);
 }
 
@@ -77,10 +72,10 @@ fn card_stop(app: &RSpiceApp) -> String {
 }
 
 #[test]
-fn the_run_popup_in_design_opens_the_transient_on_the_setup_tab() {
+fn the_setup_tab_opens_the_transient_beside_the_drawing() {
     let mut replay = design();
 
-    open_transient_from_the_run_popup(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
 
     let workbench = &replay.app.state.workbench;
     assert_eq!(workbench.workspace, Workspace::Design, "Design stays open");
@@ -93,7 +88,7 @@ fn the_run_popup_in_design_opens_the_transient_on_the_setup_tab() {
 #[test]
 fn a_stop_time_typed_on_the_setup_tab_reaches_the_plan_and_the_deck_as_one_step_of_undo() {
     let mut replay = design();
-    open_transient_from_the_run_popup(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
     let planned_card = card_stop(&replay.app);
 
     type_into(&mut replay, "Stop time", "100n");
@@ -141,7 +136,7 @@ fn wire_stands(app: &RSpiceApp, wire: u64) -> bool {
 fn undo_and_redo_in_design_take_the_newest_step_across_the_drawing_and_the_setup() {
     let mut replay = design();
     let wire = draw_a_wire(&mut replay);
-    open_transient_from_the_run_popup(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
     type_into(&mut replay, "Stop time", "100n");
     replay.key(Key::Enter, Modifiers::NONE);
     assert_eq!(planned_stop(&replay.app), "100n");
@@ -234,7 +229,7 @@ fn undo_in_design_takes_a_newer_tests_list_step_before_the_drawing() {
 #[test]
 fn escape_puts_the_open_field_back_as_the_test_holds_it() {
     let mut replay = design();
-    open_transient_from_the_run_popup(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
 
     type_into(&mut replay, "Stop time", "100n");
     replay.key(Key::Escape, Modifiers::NONE);
@@ -250,7 +245,7 @@ fn escape_puts_the_open_field_back_as_the_test_holds_it() {
 #[test]
 fn run_from_design_with_the_caret_in_stop_time_runs_what_the_field_shows() {
     let mut replay = design();
-    open_transient_from_the_run_popup(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
     type_into(&mut replay, "Stop time", "100n");
 
     press_run_control(&mut replay);

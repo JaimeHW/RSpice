@@ -1,10 +1,11 @@
 //! The toolbar's run chip: what Run runs, and the popover that picks it.
 //!
 //! The chip raises the plan manager through the simulate feature's command
-//! and owns no dialog of its own. Its popover picks the run mode, the active
-//! plan, which of its analyses Run includes, and the nominal point a plain
-//! Run runs at, each through the path the Simulate pages take. The tests drive it as a reader
-//! does, frame by frame, and read what it did from the store.
+//! and owns no dialog of its own. Its popover picks the run mode, the open
+//! test and the nominal point a plain Run runs at, each through the path the
+//! Simulate pages take, and its foot makes a new test or opens the setup.
+//! The tests drive it as a reader does, frame by frame, and read what it did
+//! from the store.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::User;
@@ -16,13 +17,12 @@ use rspice_app_state::product::{AnalysisInstanceId, ProcessCorner};
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::DesignDockPage;
-use rspice_simulation_contract::analysis_kind::AnalysisKind;
 use rspice_simulation_contract::run_set::RunMode;
 
 /// The chip's name ends so, whatever it names.
-const CHIP_TAIL: &str =
-    "; choose the run mode, the test, the analyses and the nominal point Run runs";
-const TRANSIENT: &str = "Transient";
+const CHIP_TAIL: &str = "; choose the run mode, the test and the nominal point Run runs";
+/// The popover's foot, there while it is open.
+const EDIT_SETUP: &str = "Edit setup";
 const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{b0}C";
 const PROCESS_FIELD: &str = "Nominal process";
 
@@ -43,8 +43,7 @@ fn press_chip(user: &mut User) {
 }
 
 /// Where the last frame drew `name` in the popover: between its first
-/// head's ends and under it. `None` while it is closed. The navigator's own
-/// Add analysis… and the Analyses page's stand elsewhere.
+/// head's ends and under it. `None` while it is closed.
 fn in_popover(user: &User, name: &str) -> Option<egui::Rect> {
     let head = user
         .named
@@ -95,42 +94,6 @@ fn key(user: &mut User, key: egui::Key, modifiers: egui::Modifiers) {
         modifiers,
     }]);
     user.settle();
-}
-
-/// Each analysis of the active plan: its identity, what it is, and whether
-/// Run includes it.
-fn analyses(app: &RSpiceApp) -> Vec<(AnalysisInstanceId, String, bool)> {
-    app.state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("an active plan")
-        .instances()
-        .iter()
-        .map(|instance| {
-            (
-                instance.id(),
-                format!("{:?}", instance.draft()),
-                instance.enabled(),
-            )
-        })
-        .collect()
-}
-
-/// A plan of three analyses: the 1 ms transient, then an AC sweep and the
-/// operating point it linearises about.
-fn three_analyses() -> RSpiceApp {
-    let mut app = RSpiceApp::test_instance();
-    let plan = app
-        .state
-        .model
-        .sim_setup
-        .stable_analysis_plan_mut()
-        .expect("the default plan");
-    plan.insert(AnalysisKind::OperatingPoint)
-        .expect("an operating point");
-    plan.insert(AnalysisKind::Ac).expect("an AC sweep");
-    app
 }
 
 /// A project whose active plan, Bench, runs no analysis.
@@ -294,10 +257,34 @@ fn follow_the_reference(app: &mut RSpiceApp) {
     );
 }
 
-/// A plan picked in the popover is the one Run runs, and the chip names it.
+/// The Test section shows with the project's one test, its radio mark on.
+#[test]
+fn the_test_section_shows_with_one_test() {
+    let mut user = User::new(RSpiceApp::test_instance());
+    let name = user
+        .app
+        .state
+        .model
+        .sim_setup
+        .active_plan_name()
+        .to_string();
+    assert_eq!(user.app.state.model.sim_setup.plan_order().len(), 1);
+
+    press_chip(&mut user);
+    assert!(
+        in_popover(&user, &name).is_some(),
+        "the popover lists {name:?}: {:?}",
+        user.named
+    );
+    assert_eq!(user.ticked(&name), Some(true));
+}
+
+/// A test picked in the popover is the one Run runs, and the chip names it.
+/// The reader stays where they are, the popover open on the choice.
 #[test]
 fn picking_another_plan_makes_it_the_one_run_runs() {
     let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
     let setup = &mut app.state.model.sim_setup;
     let first = setup.stable_analysis_plan().expect("default plan").id();
     let first_name = setup.active_plan_name().to_string();
@@ -310,8 +297,9 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
     );
 
     press_chip(&mut user);
-    user.expect("Test: Corner sweep, Active");
-    click_in_popover(&mut user, &format!("Test: {first_name}"));
+    assert_eq!(user.ticked("Corner sweep"), Some(true));
+    assert_eq!(user.ticked(&first_name), Some(false));
+    click_in_popover(&mut user, &first_name);
 
     let setup = &user.app.state.model.sim_setup;
     assert_eq!(
@@ -323,110 +311,71 @@ fn picking_another_plan_makes_it_the_one_run_runs() {
         "{}",
         chip(&user).0
     );
-    user.expect(&format!("Test: {first_name}, Active"));
-    user.expect("Test: Corner sweep");
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+    assert!(
+        in_popover(&user, EDIT_SETUP).is_some(),
+        "the popover stays open"
+    );
+    assert_eq!(user.ticked(&first_name), Some(true));
+    assert_eq!(user.ticked("Corner sweep"), Some(false));
 }
 
-/// Unticking an analysis leaves it in the plan, disabled, and Run leaves it
-/// out; ticking it again puts it back as it was. Its settings never move.
+/// New test in the popover's foot, from Design, makes a test and opens it
+/// on Simulate, its name open for typing in the tests list.
 #[test]
-fn unticking_an_analysis_keeps_it_in_the_plan_and_out_of_the_run() {
-    let mut user = User::new(three_analyses());
-    let before = analyses(&user.app);
-    let transient = before[0].0;
+fn new_test_from_design_opens_it_on_simulate_to_be_named() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    let earlier = app.state.model.sim_setup.plan_order();
+    let mut user = User::new(app);
 
     press_chip(&mut user);
-    assert_eq!(user.ticked(TRANSIENT), Some(true));
-    click_in_popover(&mut user, TRANSIENT);
+    click_in_popover(&mut user, "New test");
 
-    let after = analyses(&user.app);
-    assert_eq!(after.len(), before.len(), "the plan still holds it");
-    for ((id, draft, enabled), (was_id, was_draft, was_enabled)) in after.iter().zip(&before) {
-        assert_eq!(id, was_id);
-        assert_eq!(draft, was_draft, "settings untouched");
-        assert_eq!(*enabled, *was_enabled && *id != transient);
-    }
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Simulate);
+    let setup = &user.app.state.model.sim_setup;
+    assert_eq!(setup.plan_order().len(), earlier.len() + 1);
+    let open = setup
+        .stable_analysis_plan()
+        .map(|plan| plan.id())
+        .expect("a test is open");
+    assert!(!earlier.contains(&open), "the new test is the open one");
     assert!(
-        !user
-            .app
+        in_popover(&user, EDIT_SETUP).is_none(),
+        "the popover closed"
+    );
+
+    // Its name is selected in its row, so what the reader types replaces it.
+    user.frame(vec![egui::Event::Text("Load step".to_owned())]);
+    key(&mut user, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(
+        user.app
             .state
             .model
             .sim_setup
-            .enabled_analysis_instances()
-            .any(|instance| instance.id() == transient),
-        "Run leaves it out"
-    );
-    assert_eq!(user.ticked(TRANSIENT), Some(false));
-
-    click_in_popover(&mut user, TRANSIENT);
-    assert_eq!(analyses(&user.app), before);
-    assert_eq!(user.ticked(TRANSIENT), Some(true));
-}
-
-/// Outside Design, a click on an analysis row's words opens it on
-/// Simulate › Analyses, selected there, and closes the popover.
-#[test]
-fn a_rows_words_open_the_analysis_on_the_analyses_page() {
-    let mut app = three_analyses();
-    app.state.workbench.activate(Workspace::Simulate);
-    app.state.simulate.simulation_page = SimulationPage::Outputs;
-    let ac = analyses(&app)
-        .into_iter()
-        .find(|(_, draft, _)| draft.starts_with("Ac("))
-        .expect("the sweep")
-        .0;
-    let mut user = User::new(app);
-
-    press_chip(&mut user);
-    let row = starting(&user, "Analysis: AC");
-    click_at(&mut user, row);
-
-    let app = &user.app;
-    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
-    assert_eq!(app.state.simulate.simulation_page, SimulationPage::Analyses);
-    assert_eq!(app.state.simulate.active_analysis_instance, Some(ac));
-    assert!(
-        in_popover(&user, "Add analysis\u{2026}").is_none(),
-        "the popover closed"
+            .active_plan_name()
+            .to_string(),
+        "Load step"
     );
 }
 
-/// In Design, a click on an analysis row's words opens its fields on the
-/// Setup tab beside the drawing, and Edit setup opens the tab.
+/// In Design, Edit setup in the popover's foot opens the Setup tab beside
+/// the drawing, and closes the popover.
 #[test]
-fn in_design_the_popup_opens_the_setup_tab() {
-    let mut app = three_analyses();
+fn in_design_edit_setup_opens_the_setup_tab() {
+    let mut app = RSpiceApp::test_instance();
     app.state.workbench.activate(Workspace::Design);
+    app.state.workbench.design_dock_page = DesignDockPage::Inspector;
     let mut user = User::new(app);
 
     press_chip(&mut user);
-    let row = starting(&user, "Analysis: AC");
-    click_at(&mut user, row);
+    click_in_popover(&mut user, EDIT_SETUP);
 
     let workbench = &user.app.state.workbench;
     assert_eq!(workbench.workspace, Workspace::Design, "Design stays open");
     assert_eq!(workbench.design_dock_page, DesignDockPage::Setup);
     assert!(
-        in_popover(&user, "Add analysis\u{2026}").is_none(),
-        "the popover closed"
-    );
-    assert!(
-        user.find("All AC options\u{2026}").is_some(),
-        "the sweep's fields are open on the tab: {:?}",
-        user.named
-    );
-
-    user.app.state.workbench.design_dock_page = DesignDockPage::Inspector;
-    user.settle();
-    press_chip(&mut user);
-    click_in_popover(&mut user, "Edit setup");
-
-    assert_eq!(
-        user.app.state.workbench.design_dock_page,
-        DesignDockPage::Setup
-    );
-    assert!(
-        in_popover(&user, "Edit setup").is_none(),
+        in_popover(&user, EDIT_SETUP).is_none(),
         "the popover closed"
     );
 }
@@ -435,13 +384,13 @@ fn in_design_the_popup_opens_the_setup_tab() {
 /// Setup page last open there, and closes the popover.
 #[test]
 fn edit_setup_opens_simulates_setup() {
-    let mut app = three_analyses();
+    let mut app = RSpiceApp::test_instance();
     app.state.workbench.activate(Workspace::Netlist);
     app.state.simulate.simulation_page = SimulationPage::Variables;
     let mut user = User::new(app);
 
     press_chip(&mut user);
-    click_in_popover(&mut user, "Edit setup");
+    click_in_popover(&mut user, EDIT_SETUP);
 
     assert_eq!(user.app.state.workbench.workspace, Workspace::Simulate);
     assert_eq!(
@@ -449,16 +398,16 @@ fn edit_setup_opens_simulates_setup() {
         SimulationPage::Variables
     );
     assert!(
-        in_popover(&user, "Edit setup").is_none(),
+        in_popover(&user, EDIT_SETUP).is_none(),
         "the popover closed"
     );
 }
 
-/// A plan with no analysis opens its popover on one line saying so, and
-/// Add analysis… there opens the analysis catalogue.
+/// A test with no analysis switched on says so on the chip, in place of
+/// what Run would run.
 #[test]
-fn an_empty_plan_says_so_and_adds_from_the_catalogue() {
-    let mut user = User::new(empty_plan());
+fn an_empty_plan_says_so_on_the_chip() {
+    let user = User::new(empty_plan());
     assert!(
         chip(&user)
             .0
@@ -466,46 +415,6 @@ fn an_empty_plan_says_so_and_adds_from_the_catalogue() {
         "{}",
         chip(&user).0
     );
-
-    press_chip(&mut user);
-    assert!(in_popover(&user, "This test runs no analysis.").is_some());
-    let add = in_popover(&user, "Add analysis\u{2026}").expect("the popover offers Add analysis…");
-    click_at(&mut user, add);
-
-    assert!(user.app.state.model.sim_setup.session.palette_open);
-    assert!(in_popover(&user, "This test runs no analysis.").is_none());
-}
-
-/// Nothing the popover answers replaces an analysis or removes one: every
-/// key its list takes, on every row, and every tick box, twice.
-#[test]
-fn no_popover_path_replaces_or_removes_an_analysis() {
-    let mut user = User::new(three_analyses());
-    let before = analyses(&user.app);
-
-    press_chip(&mut user);
-    // The popover opens on the run mode; Tab takes the keyboard on to the
-    // analyses.
-    key(&mut user, egui::Key::Tab, egui::Modifiers::NONE);
-    for _ in 0..before.len() {
-        for pressed in [
-            egui::Key::Space,
-            egui::Key::Space,
-            egui::Key::Delete,
-            egui::Key::Backspace,
-            egui::Key::F2,
-        ] {
-            key(&mut user, pressed, egui::Modifiers::NONE);
-        }
-        key(&mut user, egui::Key::ArrowDown, egui::Modifiers::NONE);
-    }
-    for name in [TRANSIENT, "Operating point", "AC"] {
-        click_in_popover(&mut user, name);
-        click_in_popover(&mut user, name);
-    }
-    key(&mut user, egui::Key::Enter, egui::Modifiers::NONE);
-
-    assert_eq!(analyses(&user.app), before);
 }
 
 /// A temperature typed into the popover is the reference the next Run runs
@@ -548,6 +457,11 @@ fn the_process_shows_only_where_it_changes_what_the_run_binds() {
     assert!(
         in_popover(&user, PROCESS_FIELD).is_none(),
         "no process to pick"
+    );
+    assert!(
+        in_popover(&user, "Table columns: Nominal").is_some(),
+        "the Nominal head stands over the temperature alone: {:?}",
+        user.named
     );
     press_chip(&mut user);
 
@@ -646,7 +560,7 @@ fn choosing_a_mode_in_the_popover_makes_run_use_it() {
         chip(&user).0
     );
     assert!(
-        in_popover(&user, "Add analysis\u{2026}").is_some(),
+        in_popover(&user, EDIT_SETUP).is_some(),
         "the popover stays open"
     );
 
@@ -719,7 +633,7 @@ fn the_mode_rows_open_their_setup_pages() {
         RunMode::SweepsAndCorners,
         "opening a page chooses nothing"
     );
-    assert!(in_popover(&user, "Add analysis\u{2026}").is_none());
+    assert!(in_popover(&user, EDIT_SETUP).is_none());
 
     press_chip(&mut user);
     let row = starting(&user, "Monte Carlo: ");
@@ -732,7 +646,7 @@ fn the_mode_rows_open_their_setup_pages() {
         SimulationPage::MonteCarlo
     );
     assert_eq!(run_mode(&user), RunMode::SweepsAndCorners);
-    assert!(in_popover(&user, "Add analysis\u{2026}").is_none());
+    assert!(in_popover(&user, EDIT_SETUP).is_none());
 }
 
 /// Paired rows of different lengths make no points: the chip and the
