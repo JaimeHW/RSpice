@@ -5,7 +5,7 @@
 //! control track tall, so the fields after a boolean or a small enum stay on
 //! the rows of the mono inputs beside it.
 
-use egui::{Sense, Stroke, Ui, pos2, vec2};
+use egui::{Sense, Ui, pos2, vec2};
 
 use rspice_design::properties::value::{
     parse_expression_source, parse_number_source, property_quantity_kind,
@@ -524,17 +524,12 @@ fn chips_fit(ui: &Ui, options: &[String], width: f32) -> bool {
 /// Horizontal padding `chip` adds around its label.
 const CHIP_WIDTH_PADDING: f32 = 18.0;
 
-/// Side of a check box, as the kit's forms draw theirs.
-const CHECK_SIDE: f32 = 14.0;
-
-/// Boolean editor: a check box at the start of the control track, as the
-/// kit's forms draw theirs, under the caption that names it.
+/// Boolean editor: the kit's switch at the start of the control track, under
+/// the caption that names it, as every yes/no value in the product is drawn.
 ///
-/// It used to be drawn inside an inset well the width of the cell, with the
-/// words `yes` or `no` after the box, which made a flag read as a text field
-/// holding a check box. The box states the value; the caption names it. The
-/// press target is the control track's height square, so the box is as easy
-/// to reach as the wells beside it.
+/// The switch states the value; the caption names it. The press target is the
+/// switch on the control track's height, so it is as easy to reach as the
+/// fields beside it.
 fn render_boolean_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
@@ -543,11 +538,15 @@ fn render_boolean_editor(
 ) -> ValueEditorOutput {
     let value = matches!(current, PropertyValue::Boolean(true));
     let t = Tokens::get(ui.ctx());
-    let c = t.color;
 
     let (track, _) = ui.allocate_exact_size(vec2(width, t.metrics.ctl_h), Sense::hover());
-    let target =
-        egui::Rect::from_min_size(track.min, vec2(t.metrics.ctl_h.min(width), t.metrics.ctl_h));
+    let target = egui::Rect::from_min_size(
+        track.min,
+        vec2(
+            rspice_ui_kit::widgets::SWITCH_WIDTH.min(width),
+            t.metrics.ctl_h,
+        ),
+    );
     let response = ui.interact(
         target,
         ui.id().with(("property-check", &def.name)),
@@ -573,35 +572,16 @@ fn render_boolean_editor(
             &def.display_name,
         )
     });
-
-    let mark = egui::Rect::from_center_size(
-        pos2(track.left() + CHECK_SIDE * 0.5, track.center().y),
-        egui::Vec2::splat(CHECK_SIDE),
-    );
     if ui.is_rect_visible(track) {
-        let border = if ui.is_enabled() && response.hovered() {
-            c.border_strong
-        } else {
-            c.border
-        };
-        let painter = ui.painter();
-        painter.rect(
-            mark,
-            3.0,
-            c.bg_inset,
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
+        rspice_ui_kit::widgets::paint_switch(
+            ui,
+            target.center(),
+            new_value,
+            ui.is_enabled() && response.hovered(),
+            target,
         );
-        if new_value {
-            // A tick on the 14-unit box: down to the base, then up and out.
-            let at = |x: f32, y: f32| pos2(mark.left() + x, mark.top() + y);
-            painter.add(egui::Shape::line(
-                vec![at(3.5, 7.2), at(6.0, 9.8), at(10.6, 4.4)],
-                Stroke::new(1.6, c.text),
-            ));
-        }
     }
-    theme::paint_focus_ring_outset(ui, &response, mark);
+    theme::paint_focus_ring_outset(ui, &response, target);
 
     ValueEditorOutput::control(
         response.id,
