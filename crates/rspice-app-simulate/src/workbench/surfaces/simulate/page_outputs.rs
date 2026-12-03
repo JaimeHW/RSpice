@@ -51,6 +51,8 @@ use rspice_simulation_contract::output_policy::{SavedCurrents, SimulationSavePol
 
 use super::name_field;
 
+pub(super) use cells::reading_sentence;
+
 pub use check::{OutputCheck, materialized_traces, open_materialized_traces, output_check};
 #[cfg(any(test, feature = "test-support"))]
 pub use check::{forget_output_check, take_output_checks_built};

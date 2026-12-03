@@ -268,6 +268,22 @@ fn unread_by_run(run: &SimulationRun, output: &SavedOutput) -> Option<String> {
     })
 }
 
+/// What this page reads for `output` of test `test`, said as a sentence for
+/// the status bar, from the run the page shows: "It reads 95.74° on Run 1.",
+/// or why that run gives it no value, in the words its Status column uses.
+/// Where the page shows no run of the test, when it is read. `None` for an
+/// output that reads no one number, such as a waveform.
+pub(crate) fn reading_sentence(model: &Model, output: &SavedOutput, test: &str) -> Option<String> {
+    let Some(run) = super::super::output_evidence::selected_plan_dataset(model) else {
+        return Some(format!("It is read on the next run of {test}."));
+    };
+    if let Some(value) = nominal_value(&model.simulation, run, output.id) {
+        let reading = reading_text(value, &output.value_unit(), significant_digits(model));
+        return Some(format!("It reads {reading} on Run {}.", run.id));
+    }
+    unmeasured(&model.simulation, run, output).map(|reason| format!("{reason}."))
+}
+
 /// The Value cell of a row the run gives no number: an em dash, saying
 /// under the pointer why, where the row knows.
 fn absent_value(wrong: Option<&Wrong>) -> Cell {

@@ -16,7 +16,8 @@ const NAME_LIMIT: usize = 256;
 /// Add `expression` to the open test's outputs, named by what it reads
 /// ([`default_name`]), as one step of Undo, and select its row on the Outputs page; or select the
 /// output that already reads it and say so. The status bar names the test
-/// either way.
+/// either way, and says what a new output reads on the run the Outputs page
+/// shows.
 pub(crate) fn add_to_outputs(cx: &mut Cx<'_, SimulateFeature>, expression: &str) {
     let expression = expression.trim();
     if expression.is_empty() {
@@ -84,8 +85,24 @@ pub(crate) fn add_to_outputs(cx: &mut Cx<'_, SimulateFeature>, expression: &str)
         .simulation
         .refresh_verification(&model.sim_setup, &model.workspace.content);
     show_row(cx, name.clone());
-    cx.wb
-        .prompt(format!("Added {name} to the outputs of {test}."));
+    // Outside Simulate the status bar is where the reader learns what it
+    // reads, in the Outputs page's own words.
+    let model = &*cx.model;
+    let reading = model
+        .workspace
+        .content
+        .plan_data(plan_id)
+        .and_then(|payload| {
+            payload
+                .saved_outputs
+                .iter()
+                .find(|output| output.name == name)
+        })
+        .and_then(|output| super::page_outputs::reading_sentence(model, output, &test));
+    cx.wb.prompt(match reading {
+        Some(reading) => format!("Added {name} to the outputs of {test}. {reading}"),
+        None => format!("Added {name} to the outputs of {test}."),
+    });
 }
 
 /// Select output `name` on the Outputs page, and bring the page in front
