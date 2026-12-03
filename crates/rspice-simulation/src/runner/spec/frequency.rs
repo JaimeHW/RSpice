@@ -697,7 +697,7 @@ fn run_pnoise(
         })?
     };
 
-    pnoise_result(data, pnoise_cfg.noise_ref, abort)
+    pnoise_result(data, abort)
 }
 
 fn frequency_measurement_units(symbol: &str) -> rspice_core::analysis::MeasurementUnits {
@@ -721,7 +721,6 @@ pub(super) fn frequency_measurement(
 
 fn pnoise_result(
     data: svc_runner::PnoiseData,
-    reference: crate::periodic::PnoiseReference,
     abort: &dyn AbortSignal,
 ) -> Result<SimulationResult, SimulationError> {
     let timing = data
@@ -786,19 +785,15 @@ fn pnoise_result(
     if let Some(value) = data.timing_jitter_rms_s {
         measurements.push(frequency_measurement("timing_jitter_rms_s", value, "s"));
     }
+    // An oscillator's phase noise travels beside its output noise, which is
+    // in V²/Hz like a driven run's.
     Ok(SimulationResult::Noise {
         output_unit: Some(rspice_core::analysis::MeasurementUnit::Known(
-            if reference == crate::periodic::PnoiseReference::Phase {
-                "dBc/Hz"
-            } else if timing {
-                "s²/Hz"
-            } else {
-                "V²/Hz"
-            }
-            .into(),
+            if timing { "s²/Hz" } else { "V²/Hz" }.into(),
         )),
         frequencies: data.frequencies,
         output_noise: data.output_noise,
+        phase_noise: data.phase_noise,
         input_noise: data.input_noise,
         contributors,
         summary,
@@ -868,7 +863,7 @@ fn sampled_pnoise_studio_runs_retained_hb_and_reports_timing_and_input_units() {
             ctx(&rspice_core::NoAbort),
         )
         .unwrap();
-        let result = pnoise_result(data, config.noise_ref, &rspice_core::NoAbort).unwrap();
+        let result = pnoise_result(data, &rspice_core::NoAbort).unwrap();
         let SimulationResult::Noise {
             output_unit,
             output_noise,
@@ -901,6 +896,93 @@ fn sampled_pnoise_studio_runs_retained_hb_and_reports_timing_and_input_units() {
     }
 }
 
+/// An oscillator's studio run publishes its output noise under the name and
+/// unit a driven run gives it, beside its phase noise, and at every offset the
+/// two differ by the output's carrier power `A^2 / 2`.
+#[cfg(test)]
+#[test]
+fn an_oscillator_pnoise_publishes_its_output_noise_beside_its_phase_noise() {
+    use crate::periodic::{PnoiseReference, PnoiseRunConfig};
+    use rspice_core::NoAbort;
+    use svc_runner::test_entry::{ctx, parse};
+    let netlist = parse(
+        "LC output noise\nl1 osc 0 1u\nc1 osc 0 1u\n\
+         b1 osc 0 i=-0.051*v(osc)+0.025*v(osc)*v(osc)*v(osc)\n\
+         i1 0 osc pulse(0 1 10u 10n 10n 1u 1)\n.options rshunt=1k temp=127\n.end\n",
+    );
+    let config = PnoiseRunConfig {
+        noise_ref: PnoiseReference::Phase,
+        output_node: "osc".into(),
+        start_freq: 1e3,
+        stop_freq: 1e5,
+        points_per_unit: 1,
+        noise_summary: false,
+        ..Default::default()
+    };
+    let pss = ctx(&NoAbort)
+        .periodic_engine(&netlist, config.pss_tolerance, "fixture")
+        .unwrap()
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            rspice_core::analysis::PssConfig::autonomous()
+                .with_period_guess(6.3e-6)
+                .with_tstab_periods(30)
+                .with_tolerance(1e-6)
+                .with_max_iterations(60),
+            &NoAbort,
+        )
+        .unwrap();
+    let data = svc_runner::run_pnoise_analysis_on_materialized_with_context(
+        &netlist,
+        &config,
+        svc_runner::PeriodicCarrierState::Shooting(&pss),
+        ctx(&NoAbort),
+    )
+    .unwrap();
+    let mut retained = crate::result_conversion::convert(
+        pnoise_result(data, &NoAbort).unwrap(),
+        rspice_results::analysis_type::AnalysisType::Pnoise,
+        "PNOISE",
+        || 0.0,
+    );
+    let orbit = &pss.analysis().result;
+    crate::result_conversion::retain_periodic_noise_metadata(
+        &mut retained,
+        Some(&config),
+        Some(orbit.frequency),
+    );
+    let trace = |name: &str| {
+        let [wave] = retained
+            .waveforms
+            .iter()
+            .filter(|wave| wave.name == name)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("one {name} trace");
+        };
+        (wave.unit.clone(), wave.y.read_whole().unwrap().to_vec())
+    };
+    let (output_unit, output) = trace("onoise");
+    let (phase_unit, phase) = trace("phase_noise");
+    assert_eq!(output_unit.as_deref(), Some("V²/Hz"));
+    assert_eq!(phase_unit.as_deref(), Some("dBc/Hz"));
+    let node = orbit
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("osc"))
+        .unwrap();
+    let amplitude = orbit.harmonics(node + 1, 1)[1].magnitude;
+    let carrier_power = 0.5 * amplitude * amplitude;
+    assert_eq!(output.len(), 3);
+    for (density, level) in output.iter().zip(&phase) {
+        let ratio = density / 10.0_f64.powf(level / 10.0);
+        assert!(
+            (ratio / carrier_power - 1.0).abs() < 1e-9,
+            "onoise / L is {ratio} V², the carrier power is {carrier_power} V²"
+        );
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn pnoise_phase_contributor_shares_are_measurements_not_density_curves() {
@@ -908,7 +990,8 @@ fn pnoise_phase_contributor_shares_are_measurements_not_density_curves() {
         input_quantity: None,
         conversion: None,
         frequencies: vec![1e3, 1e4],
-        output_noise: vec![-80.0, -100.0],
+        output_noise: vec![1e-8, 1e-10],
+        phase_noise: Some(vec![-80.0, -100.0]),
         input_noise: None,
         contributors: vec![("R1".into(), 80.0), ("M1".into(), 20.0)],
         contributor_spectra: Vec::new(),
@@ -922,24 +1005,21 @@ fn pnoise_phase_contributor_shares_are_measurements_not_density_curves() {
         contributors,
         measurements,
         output_noise,
+        phase_noise,
         summary,
         ..
-    } = pnoise_result(
-        data,
-        crate::periodic::PnoiseReference::Phase,
-        &rspice_core::abort_signal::NoAbort,
-    )
-    .unwrap()
+    } = pnoise_result(data, &rspice_core::abort_signal::NoAbort).unwrap()
     else {
         panic!("noise");
     };
     assert!(contributors.is_empty());
     assert_eq!(
         output_unit.as_ref().and_then(|unit| unit.symbol()),
-        Some("dBc/Hz")
+        Some("V²/Hz")
     );
     assert!(summary.is_none());
-    assert_eq!(output_noise, vec![-80.0, -100.0]);
+    assert_eq!(output_noise, vec![1e-8, 1e-10]);
+    assert_eq!(phase_noise, Some(vec![-80.0, -100.0]));
     for (name, value) in [
         ("noise_share_percent(R1)", 80.0),
         ("noise_share_percent(M1)", 20.0),

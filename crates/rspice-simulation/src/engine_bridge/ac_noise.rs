@@ -361,6 +361,7 @@ impl EngineBridge {
             )),
             frequencies,
             output_noise,
+            phase_noise: None,
             input_noise,
             contributors,
             summary: Some(summary),

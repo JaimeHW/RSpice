@@ -2214,6 +2214,7 @@ fn worker_transport_round_trips_ac_and_noise_buffers() {
             output_unit: None,
             frequencies: vec![1.0, 10.0],
             output_noise: vec![1.0e-18, 2.0e-18],
+            phase_noise: Some(vec![-80.0, -100.0]),
             input_noise: Some(vec![3.0e-18, 4.0e-18]),
             contributors: HashMap::from([
                 ("R1".to_string(), vec![0.5e-18, 1.0e-18]),
@@ -2225,7 +2226,7 @@ fn worker_transport_round_trips_ac_and_noise_buffers() {
         hdl_run_files: None,
     };
     let noise_transport = WorkerResponseTransport::from_response(noise.clone()).unwrap();
-    assert_eq!(noise_transport.buffers.len(), 5);
+    assert_eq!(noise_transport.buffers.len(), 6);
     assert_eq!(
         noise_transport.into_response().expect("noise reconstructs"),
         noise
@@ -2742,6 +2743,7 @@ fn study_measurement_units_preserve_noise_spectrum_identity() {
             output_unit: Some(MeasurementUnit::known(symbol).unwrap()),
             frequencies: vec![100.0, 200.0],
             output_noise: vec![1e-12, 2e-12],
+            phase_noise: None,
             input_noise: Some(vec![1e-18, 2e-18]),
             contributors: HashMap::new(),
             summary: Some(NoiseSummary {
@@ -2807,6 +2809,7 @@ fn study_measurement_units_preserve_noise_spectrum_identity() {
         output_unit: Some(MeasurementUnit::Known("invalid unit".into())),
         frequencies: vec![],
         output_noise: vec![],
+        phase_noise: None,
         input_noise: None,
         contributors: HashMap::new(),
         summary: None,

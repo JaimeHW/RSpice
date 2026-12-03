@@ -267,6 +267,7 @@ fn noise_result_conversion_drops_traces_with_mismatched_frequency_shapes() {
             output_unit: None,
             frequencies: vec![1.0, 10.0, 100.0],
             output_noise: vec![2.0e-18, 3.0e-18],
+            phase_noise: None,
             input_noise: Some(vec![1.0e-18, 1.5e-18, 2.0e-18]),
             contributors,
             summary: None,

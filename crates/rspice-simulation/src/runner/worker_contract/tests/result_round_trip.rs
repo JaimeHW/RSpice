@@ -584,6 +584,7 @@ fn worker_result_round_trip() {
         output_unit: None,
         frequencies: vec![1.0, 10.0],
         output_noise: vec![1.0e-18, 2.0e-18],
+        phase_noise: Some(vec![-80.0, -100.0]),
         input_noise: Some(vec![3.0e-18, 4.0e-18]),
         contributors: HashMap::from([("R1".to_string(), vec![0.7e-18, 1.4e-18])]),
         summary: Some(noise_summary.clone()),
@@ -595,6 +596,7 @@ fn worker_result_round_trip() {
             output_unit,
             frequencies,
             output_noise,
+            phase_noise,
             input_noise,
             contributors,
             summary,
@@ -603,6 +605,7 @@ fn worker_result_round_trip() {
             assert!(output_unit.is_none());
             assert_eq!(frequencies, vec![1.0, 10.0]);
             assert_eq!(output_noise, vec![1.0e-18, 2.0e-18]);
+            assert_eq!(phase_noise, Some(vec![-80.0, -100.0]));
             assert_eq!(input_noise, Some(vec![3.0e-18, 4.0e-18]));
             assert_eq!(contributors["R1"], vec![0.7e-18, 1.4e-18]);
             assert_eq!(summary, Some(noise_summary));

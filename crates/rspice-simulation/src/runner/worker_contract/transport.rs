@@ -1059,6 +1059,8 @@ pub(crate) enum WorkerSimulationResultTransport {
         output_unit: Option<rspice_core::analysis::MeasurementUnit>,
         frequencies: WorkerF64Series,
         output_noise: WorkerF64Series,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phase_noise: Option<WorkerF64Series>,
         input_noise: Option<WorkerF64Series>,
         contributors: HashMap<String, WorkerF64Series>,
         #[serde(default)]

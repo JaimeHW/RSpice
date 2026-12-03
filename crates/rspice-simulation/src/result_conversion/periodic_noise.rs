@@ -33,7 +33,14 @@ pub fn retain_periodic_noise_metadata<W: AsMut<rspice_results::waveform::Retaine
             }
         }
     };
+    // A result that carries its phase noise by name keeps `onoise` as the
+    // output noise in V²/Hz; only one that put dBc/Hz there is renamed.
     if output_quantity == PeriodicNoiseOutputQuantity::PhaseNoiseDbcPerHz
+        && !result
+            .waveforms
+            .iter_mut()
+            .map(AsMut::as_mut)
+            .any(|waveform| waveform.name.eq_ignore_ascii_case("phase_noise"))
         && let Some(waveform) = result
             .waveforms
             .iter_mut()

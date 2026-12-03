@@ -9,6 +9,7 @@ type OrderedNoiseSeries = (
     Vec<f64>,
     Vec<f64>,
     Option<Vec<f64>>,
+    Option<Vec<f64>>,
     HashMap<String, Vec<f64>>,
 );
 
@@ -80,14 +81,16 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
         &self,
         frequencies: Vec<f64>,
         output_noise: Vec<f64>,
+        phase_noise: Option<Vec<f64>>,
         input_noise: Option<Vec<f64>>,
         contributors: HashMap<String, Vec<f64>>,
         input_quantity: Option<rspice_core::analysis::noise::NoiseInputQuantity>,
     ) -> Vec<rspice_results::waveform::RetainedWaveform> {
-        let (frequencies, output_noise, input_noise, contributors) =
+        let (frequencies, output_noise, phase_noise, input_noise, contributors) =
             Self::order_noise_series_for_retention(
                 frequencies,
                 output_noise,
+                phase_noise,
                 input_noise,
                 contributors,
             );
@@ -95,8 +98,23 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
         let freq_len = shared_freqs.len();
         let mut results = Vec::new();
 
+        // An oscillator's phase noise leads, as the quantity its run is for;
+        // its output noise follows under the name a driven run gives it.
+        if let Some(levels) = phase_noise
+            && Self::samples_match_shared_axis(levels.len(), freq_len)
+        {
+            results.push(
+                rspice_results::waveform::RetainedWaveform::new(
+                    "phase_noise".to_string(),
+                    shared_freqs.clone(),
+                    levels,
+                )
+                .with_unit("dBc/Hz"),
+            );
+        }
+
         // The caller attaches the producer's explicit output unit. Historical
-        // data may lack it because this vector also carries dBc/Hz phase noise.
+        // data may lack it because this vector once carried dBc/Hz phase noise.
         if Self::samples_match_shared_axis(output_noise.len(), freq_len) {
             results.push(rspice_results::waveform::RetainedWaveform::new(
                 "onoise".to_string(),
@@ -138,6 +156,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
     fn order_noise_series_for_retention(
         frequencies: Vec<f64>,
         output_noise: Vec<f64>,
+        phase_noise: Option<Vec<f64>>,
         input_noise: Option<Vec<f64>>,
         contributors: HashMap<String, Vec<f64>>,
     ) -> OrderedNoiseSeries {
@@ -145,7 +164,13 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
             .windows(2)
             .all(|pair| pair[0].total_cmp(&pair[1]) != std::cmp::Ordering::Greater)
         {
-            return (frequencies, output_noise, input_noise, contributors);
+            return (
+                frequencies,
+                output_noise,
+                phase_noise,
+                input_noise,
+                contributors,
+            );
         }
 
         let mut order = (0..frequencies.len()).collect::<Vec<_>>();
@@ -156,6 +181,8 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
         });
         let frequencies = Self::permute_noise_samples(frequencies, &order);
         let output_noise = Self::permute_noise_samples_if_aligned(output_noise, &order);
+        let phase_noise =
+            phase_noise.map(|samples| Self::permute_noise_samples_if_aligned(samples, &order));
         let input_noise =
             input_noise.map(|samples| Self::permute_noise_samples_if_aligned(samples, &order));
         let contributors = contributors
@@ -168,7 +195,13 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
             })
             .collect();
 
-        (frequencies, output_noise, input_noise, contributors)
+        (
+            frequencies,
+            output_noise,
+            phase_noise,
+            input_noise,
+            contributors,
+        )
     }
 
     fn permute_noise_samples(samples: Vec<f64>, order: &[usize]) -> Vec<f64> {

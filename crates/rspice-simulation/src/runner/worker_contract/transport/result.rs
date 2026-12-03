@@ -226,6 +226,7 @@ impl WorkerSimulationResultTransport {
                 output_unit,
                 frequencies,
                 output_noise,
+                phase_noise,
                 input_noise,
                 contributors,
                 summary,
@@ -234,6 +235,7 @@ impl WorkerSimulationResultTransport {
                 output_unit,
                 frequencies: WorkerF64Series::from_vec(frequencies, buffers),
                 output_noise: WorkerF64Series::from_vec(output_noise, buffers),
+                phase_noise: phase_noise.map(|values| WorkerF64Series::from_vec(values, buffers)),
                 input_noise: input_noise.map(|values| WorkerF64Series::from_vec(values, buffers)),
                 contributors: contributors
                     .into_iter()
@@ -575,6 +577,7 @@ impl WorkerSimulationResultTransport {
                 output_unit,
                 frequencies,
                 output_noise,
+                phase_noise,
                 input_noise,
                 contributors,
                 summary,
@@ -583,6 +586,9 @@ impl WorkerSimulationResultTransport {
                 output_unit,
                 frequencies: frequencies.into_vec(buffers)?,
                 output_noise: output_noise.into_vec(buffers)?,
+                phase_noise: phase_noise
+                    .map(|values| values.into_vec(buffers))
+                    .transpose()?,
                 input_noise: input_noise
                     .map(|values| values.into_vec(buffers))
                     .transpose()?,

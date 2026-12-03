@@ -381,6 +381,7 @@ fn run_hbnoise(
         )),
         frequencies: data.frequencies,
         output_noise: data.output_noise,
+        phase_noise: None,
         input_noise: Some(data.input_noise),
         contributors,
         summary,

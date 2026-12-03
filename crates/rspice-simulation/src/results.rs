@@ -256,6 +256,11 @@ pub enum SimulationResult {
         frequencies: Vec<f64>,
         /// Output noise spectral density (V²/Hz or A²/Hz)
         output_noise: Vec<f64>,
+        /// An oscillator's carrier-normalized single-sideband phase noise
+        /// L(f) in dBc/Hz, on `frequencies`; `output_noise` is then the PM
+        /// noise that phase noise puts on the output. `None` for every other
+        /// noise run.
+        phase_noise: Option<Vec<f64>>,
         /// Input-referred noise (optional)
         input_noise: Option<Vec<f64>>,
         /// Noise contributors by source

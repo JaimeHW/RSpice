@@ -24,10 +24,13 @@ pub struct PnoiseData {
     pub conversion: Option<rspice_results::noise::PeriodicNoiseConversionEvidence>,
     /// Offset frequencies (Hz).
     pub frequencies: Vec<Value>,
-    /// Noise values. Units depend on `reference`:
-    /// - Output/Input: V^2/Hz
-    /// - Phase: dBc/Hz
+    /// Output noise density in V^2/Hz, or s^2/Hz for sampled timing. About an
+    /// oscillator this is the single-sideband PM noise its phase noise puts on
+    /// the output.
     pub output_noise: Vec<Value>,
+    /// An oscillator's carrier-normalized phase noise L(f) in dBc/Hz; `None`
+    /// for driven noise.
+    pub phase_noise: Option<Vec<Value>>,
     /// Optional input-referred noise vector (V²/Hz or A²/Hz, per `input_quantity`).
     pub input_noise: Option<Vec<Value>>,
     /// Device contributors (name, percentage) at the measured output port.
@@ -140,6 +143,10 @@ fn run_pnoise_from_retained_state(
                 netlist,
                 operating_point.config().clone(),
                 &frequencies,
+                rspice_core::engine::PnoiseOutputVoltage {
+                    node: config.output_node.trim(),
+                    reference: output_ref,
+                },
                 operating_point,
                 abort,
             )
@@ -173,7 +180,8 @@ fn run_pnoise_from_retained_state(
             contributor_spectra: Vec::new(),
             conversion: None,
             frequencies,
-            output_noise: oscillator.phase_noise_dbc,
+            output_noise: oscillator.output_noise,
+            phase_noise: Some(oscillator.phase_noise_dbc),
             input_noise: None,
             contributors,
             phase_rms_rad,
@@ -274,6 +282,7 @@ fn run_pnoise_from_retained_state(
         }),
         frequencies,
         output_noise: exact.output_noise,
+        phase_noise: None,
         input_noise,
         contributors,
         output_rms: if timing { None } else { output_rms },
@@ -821,7 +830,9 @@ mod tests {
         let voltage_equivalent = integrate_psd_power_with_abort(
             &offsets,
             &reported
-                .output_noise
+                .phase_noise
+                .as_ref()
+                .expect("an oscillator run reports its phase noise")
                 .iter()
                 .map(|value| 2.0 * 10.0_f64.powf(*value / 10.0))
                 .collect::<Vec<_>>(),
@@ -865,6 +876,7 @@ mod tests {
         assert_eq!(plain.phase_rms_rad, None);
         assert_eq!(plain.timing_jitter_rms_s, None);
         assert!(plain.contributors.is_empty());
+        assert_eq!(plain.phase_noise, reported.phase_noise);
         assert_eq!(plain.output_noise, reported.output_noise);
     }
 

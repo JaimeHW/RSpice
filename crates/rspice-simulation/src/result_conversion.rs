@@ -184,6 +184,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                 output_unit,
                 frequencies,
                 output_noise,
+                phase_noise,
                 input_noise,
                 contributors,
                 summary,
@@ -194,6 +195,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                         .with_waveforms(self.build_noise_waveforms_owned(
                             frequencies,
                             output_noise,
+                            phase_noise,
                             input_noise,
                             contributors,
                             summary.as_ref().and_then(|summary| summary.input_quantity),
@@ -1151,6 +1153,7 @@ mod waveform_unit_conversion_tests {
             output_unit: None,
             frequencies: vec![1.0e3, 1.0e6],
             output_noise: vec![-90.0, -130.0],
+            phase_noise: None,
             input_noise: None,
             contributors: HashMap::new(),
             summary: None,
