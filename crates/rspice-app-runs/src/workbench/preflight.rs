@@ -295,7 +295,26 @@ fn checks_the_design_as_it_stands(
 /// past said in `state`'s words, never the engine's.
 pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) -> PreflightIssue {
     use rspice_simulation::preparation::PreparationSubject;
+    let mode = state.model().sim_setup.run_set.mode;
     let (check, required) = match error.subject() {
+        // A finding that names no dimension is about the setup of the mode
+        // Run uses.
+        Some(PreparationSubject::RunSet { dimension_id: None })
+            if mode == rspice_simulation_contract::run_set::RunMode::MonteCarlo =>
+        {
+            (
+                mode.label(),
+                "Change the Monte Carlo setup so it draws trials to run",
+            )
+        }
+        Some(PreparationSubject::RunSet { dimension_id: None })
+            if mode == rspice_simulation_contract::run_set::RunMode::Optimization =>
+        {
+            (
+                mode.label(),
+                "Change the optimization setup so it has candidates to run",
+            )
+        }
         Some(PreparationSubject::RunSet { .. }) => (
             "Corners & sweeps",
             "Give every corner and sweep values that make points to run",
@@ -336,6 +355,7 @@ pub(crate) fn preparation_issue(state: &impl RunHost, error: &PreparationError) 
             (_, Some(PreparationSubject::RunSet { dimension_id })) => {
                 PreflightRemediation::RunSet {
                     dimension: dimension_id.clone(),
+                    mode,
                 }
             }
             (_, Some(PreparationSubject::Outputs)) => {
@@ -1430,15 +1450,17 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
             });
         }
     }
-    // Corners & sweeps in Monte Carlo mode judges the gate over its trials.
+    // Only a Monte Carlo run draws the trials the gate is judged over.
+    let mode = model.sim_setup.run_set.mode;
     if let MonteCarloSpecificationGate::YieldAtLeast { percent } =
         payload.specification_policy.monte_carlo
-        && model.sim_setup.run_set.mode != rspice_simulation_contract::run_set::RunMode::MonteCarlo
+        && mode != rspice_simulation_contract::run_set::RunMode::MonteCarlo
     {
         advisories.push(PreflightAdvisory {
             message: format!(
-                "The plan accepts a Monte Carlo yield of at least {percent}%, and Corners & \
-                 sweeps does not run Monte Carlo to judge it"
+                "The plan accepts a Monte Carlo yield of at least {percent}%, but Run uses {}, \
+                 which draws no trials to judge it",
+                mode.label()
             ),
             // With no row selected, the view's inspector is the plan's
             // acceptance, where the gate is set.

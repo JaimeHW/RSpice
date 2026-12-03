@@ -1879,7 +1879,8 @@ fn a_corners_and_sweeps_finding_opens_the_sweep_it_names() {
     assert_eq!(
         finding.remediation,
         PreflightRemediation::RunSet {
-            dimension: Some("sweep-rload".to_owned())
+            dimension: Some("sweep-rload".to_owned()),
+            mode: rspice_simulation_contract::run_set::RunMode::SweepsAndCorners,
         },
         "{finding:?}"
     );

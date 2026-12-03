@@ -366,14 +366,14 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Outputs).key());
         }
         // The dimension's row, the same way.
-        PreflightRemediation::RunSet { dimension } => {
+        // A finding about the run set as a whole, on the page of the mode
+        // the check ran in.
+        PreflightRemediation::RunSet { dimension, mode } => {
             let page = if dimension.is_some() {
                 app.state.simulate.selected_run_set_dimension = dimension;
                 SimulationPage::RunSet
             } else {
-                rspice_app_simulate::workbench::surfaces::simulate::page_runset::mode_page(
-                    app.state.model.sim_setup.run_set.mode,
-                )
+                SimulationPage::of_run_mode(mode)
             };
             app.execute_command_key(SimulateCommand::Page(page).key());
         }

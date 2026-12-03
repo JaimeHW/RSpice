@@ -371,7 +371,7 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
             "saved-output:{}",
             name.as_deref().unwrap_or_default().to_ascii_lowercase()
         ),
-        PreflightRemediation::RunSet { dimension } => {
+        PreflightRemediation::RunSet { dimension, .. } => {
             format!("run-set:{}", dimension.as_deref().unwrap_or_default())
         }
         PreflightRemediation::PlanModels { library } => format!(
@@ -512,7 +512,10 @@ fn remediation_subject(remediation: &PreflightRemediation) -> String {
         }
         PreflightRemediation::SavedOutput { name: Some(name) } => format!("Output {name}"),
         PreflightRemediation::SavedOutput { name: None } => "Outputs".to_owned(),
-        PreflightRemediation::RunSet { .. } => "Corners & sweeps".to_owned(),
+        PreflightRemediation::RunSet {
+            dimension: Some(_), ..
+        } => "Corners & sweeps".to_owned(),
+        PreflightRemediation::RunSet { mode, .. } => mode.label().to_owned(),
         PreflightRemediation::PlanModels {
             library: Some(library),
         } => library.clone(),

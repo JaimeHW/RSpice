@@ -3,6 +3,7 @@
 //! session reopens on. The session keeps them by name, so they sit in the
 //! shared model with the Models workspace's pages.
 
+use rspice_simulation_contract::run_set::RunMode;
 use serde::{Deserialize, Serialize};
 
 /// A view of the Verify workspace. Each has one name, [`Self::label`],
@@ -100,6 +101,25 @@ impl SimulationPage {
             Self::Models => "Models",
             Self::ConnectRules => "Connect rules",
             Self::Solver => "Options",
+        }
+    }
+
+    /// The page that sets `mode` up.
+    pub const fn of_run_mode(mode: RunMode) -> Self {
+        match mode {
+            RunMode::SweepsAndCorners => Self::RunSet,
+            RunMode::MonteCarlo => Self::MonteCarlo,
+            RunMode::Optimization => Self::Optimization,
+        }
+    }
+
+    /// The run mode this page sets up, on the three pages that set one up.
+    pub const fn run_mode(self) -> Option<RunMode> {
+        match self {
+            Self::RunSet => Some(RunMode::SweepsAndCorners),
+            Self::MonteCarlo => Some(RunMode::MonteCarlo),
+            Self::Optimization => Some(RunMode::Optimization),
+            _ => None,
         }
     }
 }

@@ -823,8 +823,8 @@ mod tests {
         assert_eq!(stepping, ["tran", "pss", "envelope"]);
     }
 
-    /// An optimization is a run mode on Corners & sweeps, not an analysis of
-    /// the test: the catalogue offers no such kind, and a plan saved with one
+    /// An optimization is a run mode, set up on its own page, not an analysis
+    /// of the test: the catalogue offers no such kind, and a plan saved with one
     /// is refused rather than read as some other kind.
     #[test]
     fn an_optimization_is_not_an_analysis_kind() {

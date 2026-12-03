@@ -66,7 +66,7 @@ fn analysis_card<R, A>(
             build_fourier_command(draft)
         }
         AnalysisSpec::Optimization { .. } => Err(
-            "An optimization is a run mode on Corners & sweeps, not an analysis of the test."
+            "An optimization is a run mode, set up on its own page, not an analysis of the test."
                 .into(),
         ),
         AnalysisSpec::Disto { .. } => build_disto_command(spec),

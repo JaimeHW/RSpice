@@ -116,9 +116,12 @@ pub enum PreflightRemediation {
         name: Option<String>,
     },
     /// The Corners & sweeps page, with the dimension a finding names
-    /// selected, by the identity that selects its row.
+    /// selected, by the identity that selects its row; or, for a finding
+    /// that names no dimension, the page of `mode`, the run mode the check
+    /// ran in.
     RunSet {
         dimension: Option<String>,
+        mode: rspice_simulation_contract::run_set::RunMode,
     },
     /// The test's Models page, where it picks the section each library
     /// resolves to: a finding about what the test binds, on the library it
@@ -166,7 +169,10 @@ impl PreflightRemediation {
         match self {
             Self::SimulationPlan { .. } => Some(SimulationPage::Analyses),
             Self::SavedOutput { .. } => Some(SimulationPage::Outputs),
-            Self::RunSet { .. } => Some(SimulationPage::RunSet),
+            Self::RunSet {
+                dimension: Some(_), ..
+            } => Some(SimulationPage::RunSet),
+            Self::RunSet { mode, .. } => Some(SimulationPage::of_run_mode(*mode)),
             Self::PlanModels { .. } => Some(SimulationPage::Models),
             Self::ConnectRules => Some(SimulationPage::ConnectRules),
             _ => None,
