@@ -12227,33 +12227,17 @@ impl Engine {
         }
         circuit.couplings = couplings;
 
-        let junction_gmin =
-            self.effective_device_junction_gmin(self.config.convergence_config.gmin_target);
-        for mos in &mut circuit.mosfets.devices {
-            mos.set_junction_gmin(junction_gmin);
-        }
-        for vdmos in &mut circuit.vdmoses.devices {
-            vdmos.set_junction_gmin(junction_gmin);
-        }
+        // Every SPICE tool loads its junction GMIN beside each junction in
+        // every analysis. Each family starts from the value the accepted
+        // operating point reads, so harmonic balance, the periodic analyses
+        // and a shooting orbit from a bound operating point solve the
+        // equations DC solves, whether or not a DC solve runs first. The
+        // continuation ladders raise it and set it back.
+        circuit.set_semiconductor_junction_gmin(
+            self.effective_device_junction_gmin(self.config.convergence_config.gmin_target),
+        );
         for jfet in &mut circuit.jfets {
-            jfet.set_junction_gmin(junction_gmin);
             jfet.set_voltage_limiting_enabled(self.config.device_voltage_limiting);
-        }
-        for dev in &mut circuit.bsim3v3.devices {
-            dev.set_eval_gmin(junction_gmin);
-        }
-        for dev in &mut circuit.bsim4v8.devices {
-            dev.set_eval_gmin(junction_gmin);
-        }
-        let b3soi_gmin = junction_gmin * circuit.b3soi_gmin_scale.max(0.0);
-        for dev in &mut circuit.b3soi.devices {
-            dev.set_eval_gmin(b3soi_gmin);
-        }
-        for dev in &mut circuit.b3soi_fd.devices {
-            dev.set_eval_gmin(b3soi_gmin);
-        }
-        for dev in &mut circuit.b3soi_pd.devices {
-            dev.set_eval_gmin(b3soi_gmin);
         }
 
         // `.OPTIONS BYPASS`. The bypass predicate wants ngspice's
