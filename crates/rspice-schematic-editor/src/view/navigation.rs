@@ -425,7 +425,7 @@ pub fn apply_edge_pan(
 struct WheelTravel {
     /// A wheel's notches.
     delta: Vec2,
-    /// What scrolls by the point, as a trackpad's two fingers do.
+    /// A trackpad's two fingers, which drag the drawing.
     glide: Vec2,
     /// A trackpad pinch, as a zoom factor: 1 for none.
     pinch: f32,
@@ -434,40 +434,101 @@ struct WheelTravel {
     zoom_modifier: bool,
 }
 
-fn raw_wheel_navigation_delta(ui: &Ui) -> WheelTravel {
-    ui.input(|input| {
-        let mut travel = WheelTravel {
-            delta: Vec2::ZERO,
-            glide: Vec2::ZERO,
-            pinch: 1.0,
-            shift: input.modifiers.shift,
-            zoom_modifier: input.modifiers.command || input.modifiers.ctrl,
-        };
-        for event in &input.raw.events {
-            let (unit, delta, modifiers) = match event {
-                Event::MouseWheel {
-                    unit,
-                    delta,
-                    phase: TouchPhase::Move,
-                    modifiers,
-                } => (unit, delta, modifiers),
-                Event::Zoom(factor) => {
-                    travel.pinch *= factor;
-                    continue;
-                }
-                _ => continue,
-            };
-            travel.shift |= modifiers.shift;
-            travel.zoom_modifier |= modifiers.command || modifiers.ctrl;
-            if *unit == MouseWheelUnit::Point {
-                travel.glide += *delta;
-            } else {
-                travel.delta.x += canonical_wheel_points(*unit, delta.x);
-                travel.delta.y += canonical_wheel_points(*unit, delta.y);
+/// Reports further apart than this, in seconds, begin a new scroll stroke.
+const SCROLL_STROKE_GAP: f64 = 0.3;
+/// The least travel, in points, that a browser reports for one mouse wheel
+/// notch: 100 a notch at Windows' three lines, 33 at one line.
+const WHEEL_NOTCH_MIN_POINTS: f32 = 30.0;
+
+/// Whether the scroll stroke under way is two fingers on a touch surface or
+/// a mouse wheel. A browser reports a mouse's notches by the point, just as
+/// it reports a trackpad, and without the start and end of a gesture, so the
+/// unit alone cannot tell them apart. A stroke is judged by how it begins: a
+/// wheel's first report is a whole notch along one axis, while fingers set
+/// off from rest. A native trackpad also reports when a gesture starts and
+/// ends, which settles it.
+#[derive(Debug, Clone, Copy, Default)]
+struct ScrollStroke {
+    glide: bool,
+    /// Between a touch surface's start and end reports.
+    touching: bool,
+    last: Option<f64>,
+}
+
+impl ScrollStroke {
+    /// Whether a by-the-point report at `time` glides rather than turns the
+    /// wheel.
+    fn glides(&mut self, phase: TouchPhase, delta: Vec2, time: f64) -> bool {
+        let fresh = self.last.is_none_or(|last| time - last > SCROLL_STROKE_GAP);
+        self.last = Some(time);
+        match phase {
+            TouchPhase::Start => {
+                self.touching = true;
+                self.glide = true;
             }
+            TouchPhase::End | TouchPhase::Cancel => {
+                self.touching = false;
+                self.glide = true;
+            }
+            TouchPhase::Move if fresh && !self.touching => self.glide = !is_wheel_notch(delta),
+            TouchPhase::Move => {}
         }
-        travel
-    })
+        self.glide
+    }
+}
+
+fn is_wheel_notch(delta: Vec2) -> bool {
+    let (x, y) = (delta.x.abs(), delta.y.abs());
+    (x == 0.0) != (y == 0.0) && x.max(y) >= WHEEL_NOTCH_MIN_POINTS
+}
+
+fn raw_wheel_navigation_delta(ui: &Ui) -> WheelTravel {
+    let id = egui::Id::new("rspice-canvas-scroll-stroke");
+    let mut stroke = ui
+        .ctx()
+        .data(|data| data.get_temp::<ScrollStroke>(id))
+        .unwrap_or_default();
+    let travel = ui.input(|input| wheel_travel(input, &mut stroke));
+    ui.ctx().data_mut(|data| data.insert_temp(id, stroke));
+    travel
+}
+
+fn wheel_travel(input: &egui::InputState, stroke: &mut ScrollStroke) -> WheelTravel {
+    let mut travel = WheelTravel {
+        delta: Vec2::ZERO,
+        glide: Vec2::ZERO,
+        pinch: 1.0,
+        shift: input.modifiers.shift,
+        zoom_modifier: input.modifiers.command || input.modifiers.ctrl,
+    };
+    for event in &input.raw.events {
+        let (unit, delta, phase, modifiers) = match event {
+            Event::MouseWheel {
+                unit,
+                delta,
+                phase,
+                modifiers,
+            } => (*unit, *delta, *phase, modifiers),
+            Event::Zoom(factor) => {
+                travel.pinch *= factor;
+                continue;
+            }
+            _ => continue,
+        };
+        let glides = unit == MouseWheelUnit::Point && stroke.glides(phase, delta, input.time);
+        if phase != TouchPhase::Move {
+            continue;
+        }
+        travel.shift |= modifiers.shift;
+        travel.zoom_modifier |= modifiers.command || modifiers.ctrl;
+        if glides {
+            travel.glide += delta;
+        } else {
+            travel.delta.x += canonical_wheel_points(unit, delta.x);
+            travel.delta.y += canonical_wheel_points(unit, delta.y);
+        }
+    }
+    travel
 }
 
 fn canonical_wheel_points(unit: MouseWheelUnit, delta: f32) -> f32 {
@@ -899,6 +960,66 @@ mod tests {
         assert!((zoom - 1.25).abs() < 1e-6, "{zoom}");
     }
 
+    /// A browser reports a mouse wheel's notches by the point, as it does a
+    /// trackpad. A notch still zooms, as it ships, and a stroke that set off
+    /// as a notch stays a wheel; one that set off small stays a glide, even
+    /// when the fingers speed up to a notch's size.
+    #[test]
+    fn a_browser_wheel_notch_zooms_and_a_trackpad_stroke_still_pans() {
+        let point = |x: f32, y: f32| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: egui::vec2(x, y),
+            phase: TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let shipped = CanvasNavigation::default();
+        let (zoom, pan) = navigate_frames(shipped, vec![(0.0, point(0.0, -100.0))]);
+        assert!(zoom < 1.0, "a notch zooms out, got {zoom}");
+        assert!(pan != (0.0, -100.0), "a notch does not pan");
+        let (zoom, _) = navigate_frames(
+            shipped,
+            vec![(0.0, point(0.0, -100.0)), (0.05, point(0.0, -100.0))],
+        );
+        assert!(zoom < 0.95, "two notches zoom twice, got {zoom}");
+
+        let (zoom, pan) = navigate_frames(
+            shipped,
+            vec![(0.0, point(0.0, -4.0)), (0.02, point(0.0, -100.0))],
+        );
+        assert_eq!(
+            (zoom, pan),
+            (1.0, (0.0, -104.0)),
+            "a stroke that set off small glides"
+        );
+
+        // After a pause, a notch is a wheel again.
+        let (zoom, _) = navigate_frames(
+            shipped,
+            vec![(0.0, point(0.0, -4.0)), (1.0, point(0.0, -100.0))],
+        );
+        assert!(zoom < 1.0, "{zoom}");
+    }
+
+    /// A native trackpad reports when a gesture starts; everything until its
+    /// end glides, a notch-sized flick included.
+    #[test]
+    fn a_native_trackpad_gesture_glides_from_its_start_to_its_end() {
+        let report = |phase: TouchPhase, y: f32| Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, y),
+            phase,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (zoom, pan) = navigate_frames(
+            CanvasNavigation::default(),
+            vec![
+                (0.0, report(TouchPhase::Start, 0.0)),
+                (0.5, report(TouchPhase::Move, -120.0)),
+                (0.52, report(TouchPhase::End, 0.0)),
+            ],
+        );
+        assert_eq!((zoom, pan), (1.0, (0.0, -120.0)));
+    }
     /// One notch of wheel-down over the middle of a canvas, returning the
     /// zoom and pan it leaves behind.
     fn wheel_once(navigation: CanvasNavigation, modifiers: egui::Modifiers) -> (f64, (f64, f64)) {
@@ -918,16 +1039,34 @@ mod tests {
         modifiers: egui::Modifiers,
         event: Event,
     ) -> (f64, (f64, f64)) {
+        navigate(navigation, modifiers, vec![(0.0, event)])
+    }
+
+    /// Each `(time, event)` in its own frame over the middle of a canvas.
+    fn navigate_frames(
+        navigation: CanvasNavigation,
+        frames: Vec<(f64, Event)>,
+    ) -> (f64, (f64, f64)) {
+        navigate(navigation, egui::Modifiers::NONE, frames)
+    }
+
+    fn navigate(
+        navigation: CanvasNavigation,
+        modifiers: egui::Modifiers,
+        frames: Vec<(f64, Event)>,
+    ) -> (f64, (f64, f64)) {
         let ctx = egui::Context::default();
         let canvas = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0));
         let mut zoom = 1.0;
         let mut pan = (0.0, 0.0);
-        for events in [vec![Event::PointerMoved(canvas.center())], vec![event]] {
+        let hover = (-1.0, Event::PointerMoved(canvas.center()));
+        for (time, event) in std::iter::once(hover).chain(frames) {
             let _ = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(canvas),
                     modifiers,
-                    events,
+                    events: vec![event],
+                    time: Some(10.0 + time),
                     ..Default::default()
                 },
                 |ui| {
