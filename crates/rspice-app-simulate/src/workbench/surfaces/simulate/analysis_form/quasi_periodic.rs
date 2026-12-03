@@ -282,22 +282,23 @@ pub(super) fn sparameter_fields(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    name_input_row(
+    hinted_name_input_row(
         ui,
-        "Explicit offsets (optional)",
+        "Explicit offsets (Hz, optional)",
         &mut setup.explicit_offsets,
+        "In increasing order; blank sweeps the range below. A wave at sideband k has the \
+         frequency offset + k\u{b7}tones.",
     );
     ui.add_enabled_ui(setup.explicit_offsets.trim().is_empty(), |ui| {
         frequency_sweep_fields(ui, &mut setup.sweep, policy, locale);
     });
-    ui.small("Offsets are in Hz. Enter an increasing list, or leave it blank to generate a sweep. A wave at sideband k has the frequency offset + k·tones.");
     placed_port_row(ui, "Ports", &mut setup.ports, placed_rf_ports);
     let mut sidebands = match setup.sideband_selection {
         QpspSidebandSelection::Zero => 0,
         QpspSidebandSelection::Listed => 1,
         QpspSidebandSelection::All => 2,
     };
-    choice_row(
+    hinted_choice_row(
         ui,
         "Sidebands",
         &[
@@ -306,6 +307,7 @@ pub(super) fn sparameter_fields(
             "Every retained sideband",
         ],
         &mut sidebands,
+        "Every reported sideband is scattered to every other, at every port.",
     );
     setup.sideband_selection = match sidebands {
         1 => QpspSidebandSelection::Listed,
@@ -313,21 +315,28 @@ pub(super) fn sparameter_fields(
         _ => QpspSidebandSelection::Zero,
     };
     if setup.sideband_selection == QpspSidebandSelection::Listed {
-        transfer_list(ui, "Sidebands, one per line", &mut setup.lattices);
-        ui.small("Give each sideband one signed integer per QPSS tone.");
+        hinted_transfer_list(
+            ui,
+            "Sidebands, one per line",
+            Some(TUPLE),
+            &mut setup.lattices,
+        );
     }
-    ui.small("Every reported sideband is scattered to every other, at every port.");
     use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Method;
     let mut method = match setup.linear_method {
         Method::Auto => 0,
         Method::Direct => 1,
         Method::Krylov => 2,
     };
-    choice_row(
+    hinted_choice_row(
         ui,
         "Linear solver",
         &["Automatic", "Direct", "Krylov"],
         &mut method,
+        &format!(
+            "{KRYLOV_ABOVE} Every port and sideband at one offset is solved against one \
+             factored matrix."
+        ),
     );
     setup.linear_method = match method {
         1 => Method::Direct,
@@ -346,10 +355,12 @@ pub(super) fn sparameter_fields(
         &mut setup.krylov_cycles,
         setup.linear_method != Method::Direct,
     );
-    input_row(
+    hinted_input_row(
         ui,
         "Relative equation tolerance",
         &mut setup.linear_tolerance,
+        "With the absolute tolerances below, qualifies the physical equations for either \
+         solver.",
     );
     input_row(
         ui,
@@ -361,7 +372,6 @@ pub(super) fn sparameter_fields(
         "Absolute voltage tolerance (V)",
         &mut setup.voltage_absolute_tolerance,
     );
-    ui.small("Automatic mode uses Krylov above 512 coupled coordinates. Every port and sideband at one offset is solved against one factored matrix.");
 }
 
 /// Render the QP noise fields.
