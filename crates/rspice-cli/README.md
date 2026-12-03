@@ -411,7 +411,7 @@ coordinate-set manifest below carries missingness for them.
 | `.HB`, `--hb-freq` | Complex spectrum per node over the harmonic frequencies |
 | `.PAC` | Complex node and branch columns per retained sideband (`V(out):sb0`), scaled by `PACMAG`, over the offset frequency, then the fundamental and each sideband's frequency in Hz; `INCLUDEDC=NO` omits sideband zero |
 | `.PXF` | Complex transfer columns `<signal>:sb<in>->sb<out>` over the offset frequency |
-| `.PNOISE` | Real densities over the offset frequency: `output_noise` (V²/Hz) and each source's `contribution:<label>` around a driven carrier, `phase_noise` (dBc/Hz) around an autonomous one |
+| `.PNOISE` | Real densities over the offset frequency: `output_noise` (V²/Hz) and each source's `contribution:<label>` around a driven carrier; `phase_noise` (dBc/Hz) and the `output_noise` (V²/Hz) it puts on the probe around an autonomous one |
 | `.PSTB` | One row per Floquet mode: multiplier magnitude and phase, stability margin, damping, frequency and probe participation |
 | `.ENVELOPE` | The continued slow-time trajectory, shaped like a transient table |
 | `.QPSS`, `.QPAC`, `.QPXF`, `.QPNOISE` | The primary result series; selecting an unavailable sample fails, and JSON keeps the full evidence |
