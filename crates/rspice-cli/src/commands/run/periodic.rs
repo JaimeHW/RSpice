@@ -884,9 +884,10 @@ type OptionalPhaseNoiseColumn = (
 /// The real density columns of one periodic-noise result.
 ///
 /// The three forms measure different physical quantities — an absolute output
-/// PSD, a carrier-relative phase-noise density, and the standalone analyzer's
-/// spectral decomposition — so each publishes the columns it actually has
-/// rather than a common shape padded with invented values.
+/// PSD, a carrier-relative phase-noise density beside the output PSD it puts
+/// on the probe, and the standalone analyzer's spectral decomposition — so
+/// each publishes the columns it actually has rather than a common shape
+/// padded with invented values.
 fn pnoise_columns(result: &rspice_core::engine::PeriodicNoiseResult) -> Vec<ExportColumn> {
     use rspice_core::engine::PeriodicNoiseResult;
 
@@ -911,7 +912,10 @@ fn pnoise_columns(result: &rspice_core::engine::PeriodicNoiseResult) -> Vec<Expo
             columns
         }
         PeriodicNoiseResult::Oscillator { result, .. } => {
-            vec![real("phase_noise", result.phase_noise_dbc.clone())]
+            vec![
+                real("phase_noise", result.phase_noise_dbc.clone()),
+                real("output_noise", result.output_noise.clone()),
+            ]
         }
         PeriodicNoiseResult::Spectral(result) => {
             let mut columns = vec![real(
