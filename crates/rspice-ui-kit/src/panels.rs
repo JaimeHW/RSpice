@@ -19,9 +19,9 @@ pub use captioned::{
     PropertyRowCaption, property_row_captioned, property_row_flagged, property_row_input_captioned,
 };
 pub use form_rows::{
-    field_refusal, fold_is_open, fold_pressed, group_fold, inspector_title, property_row_actions,
-    property_row_link, property_row_select, property_row_switch, remember_fold, title_menu,
-    title_menu_button,
+    field_refusal, fold_band_fill, fold_is_open, fold_pressed, group_fold, group_fold_across,
+    inspector_title, property_row_actions, property_row_switch, property_row_switch_noted,
+    remember_fold, title_menu, title_menu_button,
 };
 pub use section::{
     code_inspector_section, section_band_fill, section_header, section_header_action,
@@ -1602,6 +1602,60 @@ pub fn fitted_label_column<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -
     inner
 }
 
+/// How wide a property row's label column has to be for the widest of
+/// `labels`, in the face a row sets its label in.
+pub fn property_label_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
+    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    labels
+        .into_iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+                .ceil()
+        })
+        .fold(0.0, f32::max)
+}
+
+/// How far in from the panel's left edge a field's text starts, in a row
+/// laid out in `ui` now: where a table read as part of the form starts its
+/// second column's words, so they stand under the fields' text.
+pub fn field_text_offset(ui: &Ui) -> f32 {
+    let columns = RowColumns::of(ui, None);
+    // In a panel body the row starts on the body's inset, which a table
+    // bleeds back out of.
+    let bleed = if columns.pad == 0.0 { PANEL_INSET } else { 0.0 };
+    bleed + columns.pad + columns.label + columns.gap + tokens::FIELD_TEXT_INSET
+}
+
+/// Draw `add`'s property rows on a label column `width` wide, as long as that
+/// leaves the value column its narrowest width: a panel that states its
+/// column from something other than the rows it holds, so that every value
+/// in it starts on one x whatever it shows.
+pub fn label_column<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let outer = ui.data(|data| data.get_temp::<FittedLabels>(fitted_labels_id()));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            fitted_labels_id(),
+            FittedLabels {
+                stated: Some(width.max(0.0)),
+                widest: 0.0,
+            },
+        );
+    });
+    let inner = add(ui);
+    ui.data_mut(|data| match outer {
+        Some(outer) => {
+            data.insert_temp(fitted_labels_id(), outer);
+        }
+        None => {
+            data.remove::<FittedLabels>(fitted_labels_id());
+        }
+    });
+    inner
+}
+
 /// Draw `add`'s property rows with their value column starting `value_left`
 /// in from each row's left edge, as long as that leaves the value column its
 /// narrowest width: rows opened inside a table, their fields on the rule of
@@ -2158,7 +2212,22 @@ pub fn property_row_input_action(
     action: PropertyRowAction<'_>,
     shorter: &[String],
 ) -> (Response, Response) {
-    input_action_row(ui, label, value, None, invalid, action, shorter)
+    input_action_row(ui, label, value, None, None, invalid, action, shorter)
+}
+
+/// [`property_row_input_action`] that states `note` after its value at rest,
+/// muted, where the value leaves room for it: what the value is drawn from,
+/// such as the library a model comes from. The note is not part of the value
+/// and editing the field does not show it.
+pub fn property_row_input_action_noted(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    note: Option<&str>,
+    invalid: bool,
+    action: PropertyRowAction<'_>,
+) -> (Response, Response) {
+    input_action_row(ui, label, value, None, note, invalid, action, &[])
 }
 
 /// [`property_row_input_action`] whose empty value shows `hint`, the form a
@@ -2177,6 +2246,7 @@ pub fn property_row_input_action_with_hint(
         label,
         value,
         Some((hint, StandIn::Form)),
+        None,
         invalid,
         action,
         &[],
@@ -2199,17 +2269,23 @@ pub fn property_row_input_action_with_default(
         label,
         value,
         Some((default, StandIn::Default)),
+        None,
         invalid,
         action,
         &[],
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's label and value, what stands in for an empty value, the note after it, its state, its action and its shorter spellings"
+)]
 fn input_action_row(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
     stand_in: Option<(&str, StandIn)>,
+    note: Option<&str>,
     invalid: bool,
     action: PropertyRowAction<'_>,
     shorter: &[String],
@@ -2250,10 +2326,11 @@ fn input_action_row(
         Some((hint, StandIn::Form)) => (hint, t.color.text_faint),
         None => ("", t.color.text_faint),
     };
+    let margin = field_margin(ui, value_rect, 7);
     let edit = hinted_edit(value, hint)
         .font(theme::field_mono())
         .desired_width(value_rect.width())
-        .margin(field_margin(ui, value_rect, 7));
+        .margin(margin);
     let restored = ui.visuals_mut().weak_text_color.replace(stand_in_tone);
     let (edit_response, elided) = ui
         .scope_builder(
@@ -2280,13 +2357,38 @@ fn input_action_row(
                 // An empty field paints nothing of its own: the form a value
                 // is written in, when there is one, stands in its place.
                 if !shown.is_empty() {
-                    ui.painter().with_clip_rect(output.text_clip_rect).text(
+                    let painter = ui.painter().with_clip_rect(output.text_clip_rect);
+                    let drawn = painter.text(
                         output.galley_pos,
                         Align2::LEFT_TOP,
-                        shown,
-                        font,
+                        &shown,
+                        font.clone(),
                         text_color,
                     );
+                    // The note follows a value shown whole, and only where
+                    // all of it fits: a cut note would read as part of it.
+                    // It is set in the label face, which also says it is
+                    // not part of what is typed.
+                    if let Some(note) = note.filter(|note| !note.is_empty() && shown == full) {
+                        let note = painter.layout_no_wrap(
+                            format!(" \u{b7} {note}"),
+                            theme::sans(tokens::FS_0, FontWeight::Regular),
+                            t.color.text_faint,
+                        );
+                        // The value's clip hugs its own text, so the room is
+                        // measured to the field's inner edge, and the note is
+                        // painted outside that clip.
+                        let room = output.response.response.rect.right()
+                            - f32::from(margin.right)
+                            - drawn.right();
+                        if note.size().x <= room {
+                            ui.painter().galley(
+                                Pos2::new(drawn.right(), drawn.center().y - note.size().y / 2.0),
+                                note,
+                                t.color.text_faint,
+                            );
+                        }
+                    }
                 }
                 (output.response.response, elided)
             },

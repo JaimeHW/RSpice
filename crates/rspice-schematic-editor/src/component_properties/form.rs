@@ -2,6 +2,7 @@
 
 use egui::{Align, Id, Layout, Margin, Sense, Stroke, Ui, pos2, vec2};
 use rspice_design::properties::SourceContractFinding;
+use rspice_ui_kit::panels;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_vocabulary::property::{
@@ -83,6 +84,10 @@ pub struct PropertyGroup {
 /// are folded away.
 #[derive(Debug, Clone, Default)]
 pub struct PropertyForm {
+    /// The rows that say what the instance is rather than how it behaves,
+    /// the symbol it is drawn with: they stand with its name, before any
+    /// parameter.
+    pub identity: Vec<PropertyDefinition>,
     pub groups: Vec<PropertyGroup>,
     pub advanced: Vec<PropertyGroup>,
 }
@@ -94,13 +99,43 @@ impl PropertyForm {
         self.advanced.iter().map(|group| group.rows.len()).sum()
     }
 
-    /// Every row, open groups first.
+    /// Every row, the identity's first, then the open groups'.
     pub fn rows(&self) -> impl Iterator<Item = &PropertyDefinition> {
-        self.groups
-            .iter()
-            .chain(&self.advanced)
-            .flat_map(|group| &group.rows)
+        self.identity.iter().chain(
+            self.groups
+                .iter()
+                .chain(&self.advanced)
+                .flat_map(|group| &group.rows),
+        )
     }
+}
+
+/// The categories whose rows say what an instance is, not how it behaves.
+const IDENTITY_CATEGORIES: &[&str] = &["Appearance", "Identity"];
+
+/// Whether a row of `category` stands with the instance's name.
+#[must_use]
+pub fn is_identity_category(category: &str) -> bool {
+    IDENTITY_CATEGORIES
+        .iter()
+        .any(|identity| identity.eq_ignore_ascii_case(category))
+}
+
+/// Where whether a group of a part's form is open is remembered: by the kind
+/// of part and the group, so the inspector and the component editor open and
+/// shut a group together, and every part of the kind shows it the same way.
+#[must_use]
+pub fn fold_id(
+    kind: rspice_design::schematic::component_type::ComponentType,
+    category: &str,
+) -> Id {
+    Id::new(("property-form-group", kind, category))
+}
+
+/// Where whether a part's Advanced fold is open is remembered.
+#[must_use]
+pub fn advanced_fold_id(kind: rspice_design::schematic::component_type::ComponentType) -> Id {
+    Id::new(("property-form-advanced", kind))
 }
 
 /// The property form of an instance of `kind`, over its `values` (what the
@@ -133,7 +168,11 @@ pub fn property_form(
         .filter(|definition| read_by_the_model(&definition.name))
         .cloned()
         .partition(|definition| definition.display_mode == DisplayMode::Advanced);
+    let (identity, open): (Vec<_>, Vec<_>) = open
+        .into_iter()
+        .partition(|definition| is_identity_category(&definition.category));
     PropertyForm {
+        identity,
         groups: lead_with_lone_rows(group_by_category(&open)),
         advanced: lead_with_lone_rows(group_by_category(&advanced)),
     }
@@ -185,7 +224,9 @@ fn lead_with_lone_rows(groups: Vec<PropertyGroup>) -> Vec<PropertyGroup> {
     std::iter::once(lead).chain(headed).collect()
 }
 
-/// Render the parameter form and return its first keyboard-focus target.
+/// Render the parameter form and return its first keyboard-focus target: the
+/// field of the part's own value, such as a resistor's resistance or a
+/// transistor's model, wherever its group stands, else the first control.
 ///
 /// The host handles browse requests synchronously so file selection and model
 /// routing retain their position between draft edits and validation-hint painting.
@@ -271,11 +312,15 @@ fn parameters_contents(
     let form = property_form(sheet, component_type, &draft.values, pane.model_reads);
     let advanced_count = form.advanced_count();
     let PropertyForm {
+        identity: identity_rows,
         groups,
         advanced: advanced_groups,
     } = form;
 
-    let mut first_control = None;
+    // Every control the form draws, by property, in order: the form opens on
+    // the part's own value (a resistor's resistance, a transistor's model)
+    // wherever its group stands, else on the first control.
+    let mut controls: Vec<(String, Id)> = Vec::new();
     // What of the last row's height lies below what it draws: a row of checks
     // alone is a control-high target with a smaller box in its middle.
     let mut trailing_slack = 0.0_f32;
@@ -297,10 +342,41 @@ fn parameters_contents(
             // it; every group of parameters after it is headed, so a single
             // group is never left for the title alone to stand over.
             identity_row(ui, draft, pane.identity);
+            // What the instance is drawn as stands with what it is, before
+            // any parameter.
+            if !identity_rows.is_empty() {
+                ui.add_space(ROW_GAP);
+                let (drawn, slack) = property_grid(
+                    ui,
+                    &identity_rows,
+                    draft,
+                    advisories,
+                    quantity_policy,
+                    number_locale,
+                    browse,
+                );
+                controls.extend(drawn);
+                trailing_slack = slack;
+            }
+            // A group's band reaches the pane's edges, past the form's inset,
+            // as the section band above it does.
+            let reach = ui.max_rect().x_range().expand(f32::from(inset));
+            // Whether the last thing drawn is a shut group's band: the next
+            // band stands right on it, so shut groups stack as one list.
+            let mut on_shut_band = false;
             for group in &groups {
-                ui.add_space(GROUP_GAP);
-                property_group_heading(ui, &group.category);
-                let (control, slack) = property_grid(
+                ui.add_space(if on_shut_band { 0.0 } else { GROUP_GAP });
+                let open = group.category.is_empty()
+                    || form_group_fold(ui, draft, component_type, group, reach);
+                on_shut_band = !open;
+                if !open {
+                    trailing_slack = 0.0;
+                    continue;
+                }
+                if !group.category.is_empty() {
+                    ui.add_space(FOLD_ROWS_GAP);
+                }
+                let (drawn, slack) = property_grid(
                     ui,
                     &group.rows,
                     draft,
@@ -309,11 +385,12 @@ fn parameters_contents(
                     number_locale,
                     browse,
                 );
-                first_control = first_control.or(control);
+                controls.extend(drawn);
                 trailing_slack = slack;
             }
 
             if component_type.is_pwl_source() {
+                on_shut_band = false;
                 trailing_slack = 0.0;
                 // No heading here: the point table heads itself, and two
                 // stacked headings over one table read as two tables.
@@ -338,16 +415,23 @@ fn parameters_contents(
             // join their categories in schema order, which reflowed the grid
             // and put whole groups between the switch and what it sat under.
             if advanced_count > 0 {
-                ui.add_space(GROUP_GAP);
-                advanced_disclosure(ui, advanced_count, &mut draft.show_advanced);
+                ui.add_space(if on_shut_band { 0.0 } else { GROUP_GAP });
+                let open = advanced_fold(
+                    ui,
+                    draft,
+                    component_type,
+                    &advanced_groups,
+                    advanced_count,
+                    reach,
+                );
                 trailing_slack = 0.0;
-                if draft.show_advanced {
+                if open {
                     for (index, group) in advanced_groups.iter().enumerate() {
-                        // The disclosure row carries its own air; the groups
-                        // after the first are spaced as the ones above it are.
-                        ui.add_space(if index == 0 { 4.0 } else { GROUP_GAP });
+                        // The band's rows start clear of it; the groups after
+                        // the first are spaced as the ones above it are.
+                        ui.add_space(if index == 0 { FOLD_ROWS_GAP } else { GROUP_GAP });
                         property_group_heading(ui, &group.category);
-                        let (control, slack) = property_grid(
+                        let (drawn, slack) = property_grid(
                             ui,
                             &group.rows,
                             draft,
@@ -356,7 +440,7 @@ fn parameters_contents(
                             number_locale,
                             browse,
                         );
-                        first_control = first_control.or(control);
+                        controls.extend(drawn);
                         trailing_slack = slack;
                     }
                 }
@@ -389,7 +473,14 @@ fn parameters_contents(
             // half of its target under its boxes; that counts towards it.
             ui.add_space((FORM_BOTTOM_AIR - trailing_slack).max(0.0));
         });
-    first_control
+    let primary = rspice_design::properties::component::get_primary_property_name(
+        component_type,
+    );
+    controls
+        .iter()
+        .find(|(name, _)| name == primary)
+        .or(controls.first())
+        .map(|(_, id)| *id)
 }
 
 /// The form's inset above its first row. The first row is captions, whose
@@ -543,8 +634,9 @@ fn group_by_category(properties: &[PropertyDefinition]) -> Vec<PropertyGroup> {
 }
 
 /// Lay one category out on the two-column field grid, from its first row's
-/// top to its last row's bottom. Returns the first control, and how much of
-/// the last row's height lies under what it draws: half a control's height
+/// top to its last row's bottom. Returns each control it drew, by property,
+/// and how much of the last row's height lies under what it draws: half a
+/// control's height
 /// less half a box, for a row of checks alone, and nothing otherwise.
 ///
 /// Rows are packed first, then measured, so every field block on a row shares
@@ -558,7 +650,7 @@ fn property_grid(
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
     browse: &mut impl FnMut(PropertyBrowseRequest<'_>, &mut ComponentPropertyDraft),
-) -> (Option<Id>, f32) {
+) -> (Vec<(String, Id)>, f32) {
     let control_h = Tokens::get(ui.ctx()).metrics.ctl_h;
     let mut slack = 0.0;
     let available = ui.available_width();
@@ -570,7 +662,7 @@ fn property_grid(
     let single_width = available.max(MIN_CELL_WIDTH);
     let column_width = ((available - CELL_GAP) * 0.5).max(MIN_CELL_WIDTH);
 
-    let mut first_control = None;
+    let mut controls = Vec::new();
     for (index, row) in pack_rows(definitions, columns).into_iter().enumerate() {
         // Between rows, and not after the last: the space after a group is
         // its caller's, so the form ends on its last field.
@@ -623,11 +715,11 @@ fn property_grid(
                         .inner
                     })
                     .inner;
-                first_control = first_control.or(control);
+                controls.extend(control.map(|id| (definition.name.clone(), id)));
             }
         });
     }
-    (first_control, slack)
+    (controls, slack)
 }
 
 /// Pack definitions into grid rows, honoring each field's column span.
@@ -1135,98 +1227,84 @@ const GROUP_HEADING_H: f32 = 16.0;
 /// Air between a group's heading and its first row of fields.
 const GROUP_HEADING_GAP: f32 = 5.0;
 
-/// The head of the advanced section: a group heading that opens and closes
-/// the fields under it, with how many it holds.
-///
-/// It was a switch row reading "Show advanced properties" at the foot of the
-/// form, which turned on fields scattered through the categories above it.
-pub fn advanced_disclosure(ui: &mut Ui, count: usize, open: &mut bool) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    let (rect, mut response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), t.metrics.row_h), Sense::click());
-    if response.clicked() {
-        *open = !*open;
-        response.mark_changed();
-        if *open {
-            // The fields open below the row, and a row near the foot of the
-            // pane would open them out of sight.
+/// Air between a group's band and its first row of fields.
+const FOLD_ROWS_GAP: f32 = ROW_GAP;
+
+/// One headed group's band, and whether its rows show: the inspector's fold,
+/// remembered under the same key so the two open and shut a group together.
+/// The group is open unless the part rarely sets it and the draft sets none
+/// of it; a group holding a refused value is always open.
+fn form_group_fold(
+    ui: &mut Ui,
+    draft: &ComponentPropertyDraft,
+    kind: rspice_design::schematic::component_type::ComponentType,
+    group: &PropertyGroup,
+    reach: egui::Rangef,
+) -> bool {
+    let set = group
+        .rows
+        .iter()
+        .filter(|row| {
+            draft
+                .values
+                .get(&row.name)
+                .is_some_and(|value| !value.display_string().trim().is_empty())
+        })
+        .count();
+    let needs_open = group
+        .rows
+        .iter()
+        .any(|row| draft.validation_errors.contains_key(&row.name));
+    let id = fold_id(kind, &group.category);
+    let rarely = folds_when_unset(&group.category);
+    let open = panels::fold_is_open(ui, id, !rarely || set > 0) || needs_open;
+    let meta = (!open).then(|| {
+        if set > 0 {
+            format!("{set} of {} set", group.rows.len())
+        } else {
+            group.rows.len().to_string()
+        }
+    });
+    let response = panels::group_fold_across(ui, &group.category, meta.as_deref(), open, reach);
+    if panels::fold_pressed(&response) && !needs_open {
+        panels::remember_fold(ui, id, !open);
+        return !open;
+    }
+    open
+}
+
+/// The band over the advanced fields, and whether they show: shut until
+/// opened, remembered per kind of part as the inspector's Advanced fold is,
+/// and open while the draft holds a refused advanced value. Opening it brings
+/// the band to the pane's top, since the fields open below it and a band near
+/// the pane's foot would open them out of sight.
+fn advanced_fold(
+    ui: &mut Ui,
+    draft: &mut ComponentPropertyDraft,
+    kind: rspice_design::schematic::component_type::ComponentType,
+    groups: &[PropertyGroup],
+    count: usize,
+    reach: egui::Rangef,
+) -> bool {
+    let id = advanced_fold_id(kind);
+    let needs_open = groups
+        .iter()
+        .flat_map(|group| &group.rows)
+        .any(|row| draft.validation_errors.contains_key(&row.name));
+    let open = panels::fold_is_open(ui, id, false) || draft.show_advanced || needs_open;
+    let meta = (!open).then(|| count.to_string());
+    let response = panels::group_fold_across(ui, "Advanced", meta.as_deref(), open, reach);
+    let open = if panels::fold_pressed(&response) && !needs_open {
+        panels::remember_fold(ui, id, !open);
+        if !open {
             response.scroll_to_me(Some(Align::Min));
         }
-    }
-    let label = if count == 1 {
-        "Advanced, 1 parameter".to_owned()
+        !open
     } else {
-        format!("Advanced, {count} parameters")
+        open
     };
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::CollapsingHeader, ui.is_enabled(), &label)
-    });
-    ui.ctx()
-        .accesskit_node_builder(response.id, |node| node.set_expanded(*open));
-    let focus_visible = theme::focus_is_visible(ui.ctx(), &response);
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-
-    let hover =
-        ui.ctx()
-            .animate_bool_with_time(response.id, response.hovered(), ui.style().animation_time);
-    let painter = ui.painter();
-    if hover > 0.0 {
-        painter.rect_filled(
-            rect,
-            t.radius,
-            theme::mix(egui::Color32::TRANSPARENT, c.bg_hover, hover),
-        );
-    }
-    // Painted: the bundled faces have no disclosure triangles.
-    let cy = rect.center().y;
-    let center = pos2(rect.left() + 4.0, cy);
-    let r = 3.2;
-    let points = if *open {
-        vec![
-            center + vec2(-r, -r * 0.5),
-            center + vec2(r, -r * 0.5),
-            center + vec2(0.0, r * 0.9),
-        ]
-    } else {
-        vec![
-            center + vec2(-r * 0.5, -r),
-            center + vec2(r * 0.9, 0.0),
-            center + vec2(-r * 0.5, r),
-        ]
-    };
-    let ink = theme::mix(c.text_dim, c.text, hover);
-    painter.add(egui::Shape::convex_polygon(points, ink, Stroke::NONE));
-
-    let title = ui.fonts_mut(|fonts| {
-        fonts.layout_no_wrap(
-            "Advanced".to_owned(),
-            theme::sans(tokens::FS_0, FontWeight::SemiBold),
-            ink,
-        )
-    });
-    let title_left = rect.left() + 14.0;
-    let title_right = title_left + title.size().x;
-    painter.galley(pos2(title_left, cy - title.size().y * 0.5), title, ink);
-    let tally = ui.fonts_mut(|fonts| {
-        fonts.layout_no_wrap(
-            count.to_string(),
-            theme::sans(tokens::FS_0, FontWeight::Regular),
-            c.text_faint,
-        )
-    });
-    let tally_left = title_right + 6.0;
-    painter.galley(
-        pos2(tally_left, cy - tally.size().y * 0.5),
-        tally,
-        c.text_faint,
-    );
-    if focus_visible {
-        theme::paint_focus_ring(ui, &response, rect);
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    draft.show_advanced = open;
+    open
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1446,6 +1524,152 @@ mod tests {
         assert!(
             position_of(&bound, "Advanced").is_some(),
             "a resistor bound to a model has self-heating fields to offer"
+        );
+    }
+
+    /// A sheet of two groups of two rows, a group of one row, and a group a
+    /// part rarely sets.
+    fn grouped_sheet() -> PropertySheet {
+        let mut sheet = PropertySheet::new();
+        // Each row states its place, as a catalog sheet's do: rows of one
+        // order have no order among themselves.
+        for (order, (name, label, category)) in (10..).zip([
+            ("a", "Alpha", "Electrical"),
+            ("b", "Beta", "Electrical"),
+            ("lone", "Lone", "Solo"),
+            ("rs", "Series resistance", "Parasitics"),
+            ("cp", "Parallel capacitance", "Parasitics"),
+        ]) {
+            sheet.add(
+                PropertyDefinition::new(name)
+                    .with_display_name(label)
+                    .with_type(PropertyType::Expression)
+                    .with_default(PropertyValue::Expression(String::new()))
+                    .with_order(order)
+                    .with_category(category),
+            );
+        }
+        sheet
+    }
+
+    /// A draft open on `sheet`, with `values` set.
+    fn draft_on(sheet: &PropertySheet, values: &[(&str, &str)]) -> ComponentPropertyDraft {
+        let mut draft = ComponentPropertyDraft::default();
+        draft.reset(
+            ComponentType::Resistor,
+            sheet,
+            values
+                .iter()
+                .map(|(key, value)| {
+                    (
+                        (*key).to_owned(),
+                        PropertyValue::Expression((*value).to_owned()),
+                    )
+                })
+                .collect(),
+        );
+        draft
+    }
+
+    /// The texts the form paints over `draft` once its rows are measured.
+    fn settled(
+        ctx: &egui::Context,
+        sheet: &PropertySheet,
+        draft: &mut ComponentPropertyDraft,
+    ) -> Vec<(String, egui::Rect)> {
+        drop(form_frame(ctx, sheet, draft, true, Vec::new()));
+        texts(form_frame(ctx, sheet, draft, true, Vec::new()))
+    }
+
+    fn painted(texts: &[(String, egui::Rect)], wanted: &str) -> bool {
+        position_of(texts, wanted).is_some()
+    }
+
+    /// A group of one row gives up its heading: its row leads the form,
+    /// before every headed group, and the heading over one row is not drawn.
+    #[test]
+    fn a_one_row_group_leads_the_form_without_a_heading() {
+        let sheet = grouped_sheet();
+        let form = property_form(
+            &sheet,
+            ComponentType::Resistor,
+            &std::collections::HashMap::new(),
+            None,
+        );
+        let categories = form
+            .groups
+            .iter()
+            .map(|group| group.category.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(categories, ["", "Electrical", "Parasitics"]);
+        assert_eq!(form.groups[0].rows[0].name, "lone");
+
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let mut draft = draft_on(&sheet, &[]);
+        let texts = settled(&ctx, &sheet, &mut draft);
+        assert!(!painted(&texts, "Solo"), "{texts:?}");
+        let lone = position_of(&texts, "Lone").expect("the lone row");
+        let electrical = position_of(&texts, "Electrical").expect("the headed group");
+        assert!(lone.y < electrical.y, "the lone row leads: {texts:?}");
+    }
+
+    /// A group a part rarely sets is shut while the draft sets none of it,
+    /// saying how many rows it holds, and open once one of them is set.
+    #[test]
+    fn a_rarely_set_group_is_shut_until_one_of_its_rows_is_set() {
+        let sheet = grouped_sheet();
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let mut draft = draft_on(&sheet, &[]);
+        let texts = settled(&ctx, &sheet, &mut draft);
+        assert!(painted(&texts, "Parasitics"), "{texts:?}");
+        assert!(painted(&texts, "2"), "the shut group counts its rows");
+        assert!(!painted(&texts, "Series resistance"), "{texts:?}");
+        assert!(painted(&texts, "Alpha"), "a common group is open");
+
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let mut draft = draft_on(&sheet, &[("rs", "10")]);
+        let texts = settled(&ctx, &sheet, &mut draft);
+        assert!(painted(&texts, "Series resistance"), "{texts:?}");
+        assert!(painted(&texts, "Parallel capacitance"), "{texts:?}");
+    }
+
+    /// A press on a group's band shuts it, and the group stays shut when the
+    /// part is opened again: the reader's choice is remembered by the kind of
+    /// part and the group, under the key the inspector reads too.
+    #[test]
+    fn a_shut_group_stays_shut_when_the_part_is_opened_again() {
+        let sheet = grouped_sheet();
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let mut draft = draft_on(&sheet, &[]);
+        let texts = settled(&ctx, &sheet, &mut draft);
+        let band = position_of(&texts, "Electrical").expect("the band") + vec2(2.0, 4.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: band,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        drop(form_frame(
+            &ctx,
+            &sheet,
+            &mut draft,
+            true,
+            vec![egui::Event::PointerMoved(band), button(true), button(false)],
+        ));
+        assert!(!painted(&settled(&ctx, &sheet, &mut draft), "Alpha"));
+
+        let mut reopened = draft_on(&sheet, &[]);
+        let texts = settled(&ctx, &sheet, &mut reopened);
+        assert!(!painted(&texts, "Alpha"), "still shut: {texts:?}");
+        assert_eq!(
+            ctx.data_mut(|data| {
+                data.get_persisted::<bool>(fold_id(ComponentType::Resistor, "Electrical"))
+            }),
+            Some(false)
         );
     }
 }

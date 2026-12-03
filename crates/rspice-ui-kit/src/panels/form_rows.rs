@@ -1,8 +1,8 @@
 //! The rows a property form is made of beyond the typed field: the title
 //! band that names what the form is for and holds its actions, the fold a
 //! group of rows opens and closes under, a yes/no value as the kit's switch,
-//! a link-like value that selects what it names, a value with the buttons
-//! that change it, and the line that says why a field's value is refused.
+//! a value with the buttons that change it, and the line that says why a
+//! field's value is refused.
 //!
 //! Every one of them stands on the same label and value columns as
 //! [`super::property_row`], so a form read down its length has one label
@@ -10,8 +10,8 @@
 
 use egui::{Align2, Id, Pos2, Rect, Response, Sense, Stroke, Ui, Vec2};
 
-use super::body::{panel_bleed, panel_inset, property_row_height, section_block_gap};
-use super::{elide_text, field_slot, row_label, row_slot};
+use super::body::{panel_bleed, panel_inset, property_row_height};
+use super::{elide_text, field_slot, row_label};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 use crate::widgets::{
@@ -205,24 +205,84 @@ pub fn remember_fold(ui: &Ui, id: Id, open: bool) {
     ui.data_mut(|data| data.insert_persisted(id, open));
 }
 
-/// A group of a form's rows that opens and closes: its title after a fold
-/// mark, on the label column, and `meta` muted at the trailing edge, which is
-/// what a closed group says it holds. A press anywhere on the row, or Space
-/// or Enter on it, asks for the other state; the caller keeps the state and
-/// reads the press off the returned response.
+/// The tint of a group's fold band: the section band's grey at half its
+/// strength, so a fold reads as a heading over its rows and as a level under
+/// the section band it stands in.
+#[must_use]
+pub fn fold_band_fill(t: &Tokens) -> egui::Color32 {
+    let fill = t.color.bg_panel_2;
+    egui::Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 112)
+}
+
+/// A group of a form's rows that opens and closes: a band in the section
+/// band's tint at half its strength, reaching the panel's edges, with the
+/// group's title after a fold mark in the section heading's face and `meta`
+/// muted at the trailing edge, which is what a closed group says it holds. A
+/// press anywhere on the band, or Space or Enter on it, asks for the other
+/// state; the caller keeps the state and reads the press off the returned
+/// response.
 ///
-/// It is the second header level, under a section's band: one section gap
-/// above it unless it is the first thing under the band, and no band of its
-/// own.
+/// It is the second header level, under a section's band, and keeps a
+/// section header's rhythm: one section gap above it unless it opens the
+/// body or stands right under another band, which it then sits on, and the
+/// first row under it clear of its band.
 pub fn group_fold(ui: &mut Ui, title: &str, meta: Option<&str>, open: bool) -> Response {
-    let t = Tokens::get(ui.ctx());
-    section_block_gap(ui);
+    super::body::before_header(ui);
     let inset = panel_inset(ui);
-    let height = property_row_height(ui);
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width().max(1.0), height),
-        Sense::click(),
+    let width = ui.available_width().max(1.0);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, super::PANEL_SECTION_H), Sense::click());
+    let band = panel_bleed(ui, rect);
+    let text = (rect.left() + inset)..=(rect.right() - inset).max(rect.left() + inset);
+    let response = paint_fold(
+        ui,
+        rect,
+        band.x_range(),
+        text.into(),
+        title,
+        meta,
+        open,
+        response,
     );
+    super::body::after_header(ui);
+    response
+}
+
+/// [`group_fold`] in a form that is not a panel body, such as a dialog's:
+/// its band reaches across `reach` and its title starts at the left of the
+/// room it is given, where the form's own fields start. The caller spaces it
+/// from what stands above and below it.
+pub fn group_fold_across(
+    ui: &mut Ui,
+    title: &str,
+    meta: Option<&str>,
+    open: bool,
+    reach: egui::Rangef,
+) -> Response {
+    let width = ui.available_width().max(1.0);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width, super::PANEL_SECTION_H), Sense::click());
+    let text = egui::Rangef::new(rect.left(), rect.right());
+    paint_fold(ui, rect, reach, text, title, meta, open, response)
+}
+
+/// Paint one fold band over `rect`, its tint across `reach` and its words
+/// across `text`, and answer Space and Enter on it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the band's place, its reach, its words' room, what it says and its response"
+)]
+fn paint_fold(
+    ui: &Ui,
+    rect: Rect,
+    reach: egui::Rangef,
+    text: egui::Rangef,
+    title: &str,
+    meta: Option<&str>,
+    open: bool,
+    response: Response,
+) -> Response {
+    let t = Tokens::get(ui.ctx());
     let spoken = meta.map_or_else(|| title.to_owned(), |meta| format!("{title}, {meta}"));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -238,12 +298,19 @@ pub fn group_fold(ui: &mut Ui, title: &str, meta: Option<&str>, open: bool) -> R
         node.set_expanded(open);
     });
     if ui.is_rect_visible(rect) {
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(panel_bleed(ui, rect), 0.0, t.color.bg_hover);
-        }
-        let left = rect.left() + inset;
-        let right = rect.right() - inset;
+        let band = Rect::from_x_y_ranges(reach, rect.y_range());
+        let fill = if response.hovered() {
+            t.color.bg_hover
+        } else {
+            fold_band_fill(&t)
+        };
+        ui.painter().rect_filled(band, 0.0, fill);
+        ui.painter().hline(
+            band.x_range(),
+            band.top() - 0.5,
+            Stroke::new(1.0, t.color.border),
+        );
+        let (left, right) = (text.min, text.max.max(text.min));
         let mark = Rect::from_center_size(
             Pos2::new(left + FOLD_MARK_SIDE * 0.5, rect.center().y),
             Vec2::splat(FOLD_MARK_SIDE),
@@ -253,7 +320,7 @@ pub fn group_fold(ui: &mut Ui, title: &str, meta: Option<&str>, open: bool) -> R
         } else {
             crate::icons::Icon::ChevronRight
         };
-        icon.paint(ui.painter(), mark, t.color.text_faint);
+        icon.paint(ui.painter(), mark, t.color.text_dim);
         let meta_font = theme::mono(tokens::FS_0, FontWeight::Regular);
         let meta_galley = meta.map(|meta| {
             ui.painter()
@@ -278,7 +345,7 @@ pub fn group_fold(ui: &mut Ui, title: &str, meta: Option<&str>, open: bool) -> R
                 t.color.text_faint,
             );
         }
-        theme::paint_focus_ring(ui, &response, panel_bleed(ui, rect));
+        theme::paint_focus_ring(ui, &response, band);
     }
     if response.has_focus()
         && ui.input_mut(|input| {
@@ -305,6 +372,19 @@ pub fn fold_pressed(response: &Response) -> bool {
 /// Returns the switch's response; it has `changed()` when it was flipped, and
 /// the new value is then `!on`.
 pub fn property_row_switch(ui: &mut Ui, label: &str, on: bool, enabled: bool) -> Response {
+    property_row_switch_noted(ui, label, on, enabled, None)
+}
+
+/// [`property_row_switch`] with `note` muted after the switch: what the
+/// switch cannot show by its position, such as "Mixed" over several parts
+/// that disagree.
+pub fn property_row_switch_noted(
+    ui: &mut Ui,
+    label: &str,
+    on: bool,
+    enabled: bool,
+    note: Option<&str>,
+) -> Response {
     let (slot, _) = field_slot(ui, None, Sense::hover());
     row_label(ui, slot.label, label);
     let field = slot.field();
@@ -344,6 +424,19 @@ pub fn property_row_switch(ui: &mut Ui, label: &str, on: bool, enabled: bool) ->
             target,
         );
         theme::paint_focus_ring(ui, &response, target);
+        if let Some(note) = note {
+            let t = Tokens::get(ui.ctx());
+            let left = target.right() + SWITCH_NOTE_GAP;
+            let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+            let shown = elide_text(ui, note, &font, (field.right() - left).max(0.0));
+            ui.painter().text(
+                Pos2::new(left, field.center().y),
+                Align2::LEFT_CENTER,
+                shown,
+                font,
+                t.color.text_faint,
+            );
+        }
     }
     slot.close(ui);
     if flipped {
@@ -352,73 +445,8 @@ pub fn property_row_switch(ui: &mut Ui, label: &str, on: bool, enabled: bool) ->
     response
 }
 
-/// A property row whose value names something a press selects elsewhere, a
-/// pin's net: the label in the label column, the name in the value column in
-/// the code face, underlined under the pointer. `None` states `absent`
-/// faintly and takes no press.
-pub fn property_row_link(ui: &mut Ui, label: &str, name: Option<&str>, absent: &str) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let (slot, _) = row_slot(ui, None, Sense::hover());
-    row_label(ui, slot.label, label);
-    let font = theme::mono(tokens::FS_1, FontWeight::Regular);
-    let text = name.unwrap_or(absent);
-    let shown = elide_text(ui, text, &font, slot.value.width());
-    let galley = ui.painter().layout_no_wrap(shown, font, t.color.text);
-    let text_rect = Rect::from_min_size(
-        Pos2::new(
-            slot.value.left(),
-            slot.value.center().y - galley.size().y * 0.5,
-        ),
-        galley.size(),
-    );
-    let target = Rect::from_x_y_ranges(
-        slot.value.left() - 3.0..=(text_rect.right() + 3.0).min(slot.value.right()),
-        slot.rect.y_range(),
-    )
-    .shrink2(Vec2::new(0.0, 2.0));
-    let response = ui.interact(
-        target,
-        ui.id().with(("property-row-link", label)),
-        if name.is_some() {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Link,
-            name.is_some(),
-            format!("{label}, {text}"),
-        )
-    });
-    if ui.is_rect_visible(slot.rect) {
-        let lit = name.is_some() && response.hovered();
-        if lit {
-            ui.painter().rect_filled(target, t.radius, t.color.bg_hover);
-        }
-        let tone = if name.is_some() {
-            t.color.text
-        } else {
-            t.color.text_faint
-        };
-        ui.painter().galley(text_rect.min, galley, tone);
-        if lit {
-            ui.painter().hline(
-                text_rect.x_range(),
-                text_rect.bottom() + 0.5,
-                Stroke::new(1.0, t.color.text_dim),
-            );
-        }
-        theme::paint_focus_ring(ui, &response, target);
-    }
-    slot.close(ui);
-    if name.is_some() {
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        response
-    }
-}
+/// Air between a switch and the note after it.
+const SWITCH_NOTE_GAP: f32 = 8.0;
 
 /// A read-only value with the actions that change it on its own row: the
 /// value at the value column's edge, as [`super::property_row`] sets it, and
@@ -470,48 +498,6 @@ pub fn property_row_actions(
 
 /// Space between two of a row's buttons.
 const ROW_ACTION_GAP: f32 = 6.0;
-
-/// A row of a list that names one thing a press picks out, an instance of a
-/// selection or a pin on a net: `name` in the label column in the code face,
-/// `value` muted in the value column, and the whole row lit under the
-/// pointer.
-pub fn property_row_select(ui: &mut Ui, name: &str, value: &str) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let (slot, response) = row_slot(ui, None, Sense::click());
-    let mono = theme::mono(tokens::FS_1, FontWeight::Regular);
-    super::fit_label(ui, name, &mono);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::SelectableLabel,
-            ui.is_enabled(),
-            format!("{name}, {value}"),
-        )
-    });
-    if ui.is_rect_visible(slot.rect) {
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(panel_bleed(ui, slot.rect), 0.0, t.color.bg_hover);
-        }
-        let shown = elide_text(ui, name, &mono, slot.label.width());
-        ui.painter().with_clip_rect(slot.label).text(
-            Pos2::new(slot.label.left(), slot.rect.center().y),
-            Align2::LEFT_CENTER,
-            shown,
-            mono.clone(),
-            t.color.text,
-        );
-        let shown = elide_text(ui, value, &mono, slot.value.width());
-        ui.painter().with_clip_rect(slot.value).text(
-            Pos2::new(slot.value.left(), slot.rect.center().y),
-            Align2::LEFT_CENTER,
-            shown,
-            mono,
-            t.color.text_dim,
-        );
-        theme::paint_focus_ring(ui, &response, panel_bleed(ui, slot.rect));
-    }
-    response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
 
 /// The line under a refused field that says why: the problem's mark, then the
 /// reason, both from the field's left edge, in the problem's colour. A

@@ -553,3 +553,41 @@ fn a_title_field_holding_arabic_is_edited_in_the_order_it_is_typed() {
     pass(vec![egui::Event::Text("x".to_owned())], &mut value);
     assert_eq!(value, "عدد 123 مرxحبا");
 }
+
+/// A field's note follows its value at rest, muted, where the field has room
+/// for both; a field too narrow for the note leaves it out rather than cut.
+#[test]
+fn a_field_states_its_note_after_its_value_where_it_fits() {
+    let painted = |width: f32| {
+        let ctx = egui::Context::default();
+        crate::Theme::default().apply(&ctx);
+        let mut value = "nch".to_owned();
+        let screen = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 200.0))),
+            ..Default::default()
+        };
+        let output = ctx.run_ui(screen, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = property_row_input_action_noted(
+                    ui,
+                    "Model",
+                    &mut value,
+                    Some("cmos180"),
+                    false,
+                    PropertyRowAction {
+                        icon: WorkbenchIcon::Models,
+                        label: "Browse models",
+                        enabled: true,
+                        disabled_reason: None,
+                    },
+                );
+            });
+        });
+        output
+            .shapes
+            .iter()
+            .any(|clipped| painted_text_rect(&clipped.shape, " \u{b7} cmos180").is_some())
+    };
+    assert!(painted(320.0), "a docked inspector's field has room");
+    assert!(!painted(150.0), "a narrow field leaves the note out");
+}

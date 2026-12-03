@@ -253,6 +253,14 @@ fn the_inspector_shows_a_mosfet_in_the_component_editors_groups() {
     app.state.design.tabbed_property_dialog.draft.show_advanced = true;
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    // Every group open, as a reader who opened each would leave them.
+    for definition in sheet.iter() {
+        let fold = rspice_schematic_editor::component_properties::fold_id(
+            ComponentType::Nmos,
+            &definition.category,
+        );
+        ctx.data_mut(|data| data.insert_persisted(fold, true));
+    }
     let mut view = |events: Vec<egui::Event>| {
         let mut painted = Vec::new();
         for events in [events, Vec::new(), Vec::new()] {
