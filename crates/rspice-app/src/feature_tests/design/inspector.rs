@@ -203,7 +203,155 @@ fn terminals_head_only_open_pins_and_vanish_without_terminals() {
     );
     let painted =
         painted_panel(|ui| terminals_section(ui, &mut app.design_cx(), &component, &sheet));
-    assert!(painted.lines().any(|line| line == "1 open"), "{painted}");
+    assert!(
+        painted.lines().any(|line| line == "1 unconnected"),
+        "{painted}"
+    );
+}
+
+/// Terminals is a table of each pin and the net it is on. An unconnected
+/// pin says so in the net's place, a pin marked no-connect says that, and a
+/// source's negative pin is written with a minus sign, as its symbol is.
+/// A press on a pin's row selects its net on the sheet; a press on an
+/// unconnected pin's row selects nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn terminals_list_each_pin_and_a_press_selects_its_net() {
+    use rspice_design::connectivity::summary::{DesignNet, NetClass, NetDomain, NetTerminal};
+    let mut app = RSpiceApp::test_instance();
+    let component = Component::new(42, ComponentType::VoltageSource, Point::origin());
+    let sheet = SheetConnectivity {
+        nets: std::sync::Arc::new(vec![DesignNet {
+            name: "in".to_owned(),
+            authored_name: true,
+            class: NetClass::Signal,
+            terminals: vec![NetTerminal {
+                component_id: 7,
+                reference: "R7".to_owned(),
+                pin: "1".to_owned(),
+            }],
+            port: None,
+            wire_ids: Vec::new(),
+            domain: NetDomain::Electrical,
+        }]),
+        terminals: HashMap::from([(
+            42,
+            vec![
+                ("+".to_owned(), Some("in".to_owned())),
+                ("-".to_owned(), None),
+            ],
+        )]),
+        unresolved: None,
+    };
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(312.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        terminals_section(ui, &mut app.design_cx(), &component, &sheet);
+                    });
+            },
+        );
+        painted_texts(&output)
+    };
+    frame(&mut app, Vec::new());
+    let painted = frame(&mut app, Vec::new());
+    let texts = painted
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>();
+    for expected in ["Pin", "Net", "+", "\u{2212}", "in", "unconnected"] {
+        assert!(texts.contains(&expected), "{expected:?}: {texts:?}");
+    }
+    assert!(!texts.contains(&"-"), "no hyphen for a minus: {texts:?}");
+
+    let press = |at: egui::Pos2| {
+        vec![
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ]
+    };
+    let at = |text: &str| {
+        painted
+            .iter()
+            .find(|(painted, _)| painted == text)
+            .map(|(_, rect)| rect.center())
+            .expect("the row is painted")
+    };
+    for events in press(at("unconnected")) {
+        frame(&mut app, events);
+    }
+    assert!(
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .is_empty(),
+        "an unconnected pin has no net to select"
+    );
+    for events in press(at("in")) {
+        frame(&mut app, events);
+    }
+    assert!(
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .has_component(7),
+        "the net's pins are selected"
+    );
+}
+
+/// Every run of text a frame painted, and where.
+fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    fn walk(shape: &egui::epaint::Shape, into: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::epaint::Shape::Text(text) => into.push((
+                text.galley.text().to_owned(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            egui::epaint::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, into);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut painted = Vec::new();
+    for clipped in &output.shapes {
+        walk(&clipped.shape, &mut painted);
+    }
+    painted
 }
 
 /// An instance's Checks section lists only what is wrong with it. A clean

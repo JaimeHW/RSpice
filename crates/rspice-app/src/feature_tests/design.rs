@@ -39,6 +39,7 @@ mod inline_instance_drawn;
 mod inspector;
 mod inspector_drawn;
 mod inspector_form_drawn;
+mod inspector_selection;
 mod inspector_veriloga_modules;
 mod inspector_veriloga_modules_drawn;
 mod instance_text_drawn;

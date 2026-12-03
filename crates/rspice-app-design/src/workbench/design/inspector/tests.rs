@@ -427,33 +427,39 @@ fn isolated_instance_terminals_are_open_not_bound_to_synthetic_nodes() {
     );
 }
 
+/// A pin is written as its symbol writes it: a negative pin ends in a minus
+/// sign, not the hyphen its netlist name is spelled with.
 #[test]
-fn open_terminal_rows_are_disabled_while_bound_rows_remain_actionable() {
-    let nodes = accesskit_nodes(|ui| {
-        crate::workbench::design_system::property_row_link(ui, "1", None, "open");
-        crate::workbench::design_system::property_row_link(ui, "2", Some("VOUT"), "open");
-        crate::workbench::design_system::property_row_link(ui, "3", None, "no connect");
-    });
+fn a_negative_pin_is_written_with_a_minus_sign() {
+    assert_eq!(pin_as_drawn("-"), "\u{2212}");
+    assert_eq!(pin_as_drawn("c-"), "c\u{2212}");
+    assert_eq!(pin_as_drawn("+"), "+");
+    assert_eq!(pin_as_drawn("D"), "D");
+}
 
-    let open = nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some("1, open"))
-        .map(|(_, node)| node)
-        .expect("open terminal accessibility node");
-    let bound = nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some("2, VOUT"))
-        .map(|(_, node)| node)
-        .expect("bound terminal accessibility node");
-
-    assert!(open.is_disabled());
-    assert!(!bound.is_disabled());
-    let marked = nodes
-        .iter()
-        .find(|(_, node)| node.label() == Some("3, no connect"))
-        .map(|(_, node)| node)
-        .expect("a pin marked no-connect reads so");
-    assert!(marked.is_disabled());
+/// A part beside one of its pins reads as its kind and its value in its
+/// unit: a resistor's card letter, a source's letter and function.
+#[test]
+fn a_part_reads_as_its_kind_and_value() {
+    use rspice_ui_kit::widgets::table::TextRun;
+    let state = DesignTestHost::default();
+    let words = |kind, value: &str| {
+        let component =
+            Component::new(1, kind, Point::origin()).with_name_value("X1", value.to_owned());
+        part_summary(&state.design, &component)
+            .iter()
+            .map(TextRun::text)
+            .collect::<String>()
+    };
+    assert_eq!(
+        words(ComponentType::Resistor, "100k"),
+        "R \u{b7} 100 k\u{3a9}"
+    );
+    assert_eq!(
+        words(ComponentType::VoltageSource, "3.3"),
+        "V DC \u{b7} 3.3 V"
+    );
+    assert_eq!(words(ComponentType::Nmos, "nch"), "M \u{b7} nch");
 }
 
 /// A net below the design root is read under its instance path, as the run

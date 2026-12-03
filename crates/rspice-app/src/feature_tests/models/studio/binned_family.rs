@@ -57,7 +57,7 @@ fn binding_from_the_catalog_binds_the_family_with_its_library() {
     );
 
     studio.click(|label| label == "Bind to M1…");
-    let params = &studio
+    let m1 = studio
         .app
         .state
         .model
@@ -66,10 +66,10 @@ fn binding_from_the_catalog_binds_the_family_with_its_library() {
         .components
         .iter()
         .find(|component| component.id == 1)
-        .expect("M1")
-        .params;
-    assert!(
-        params.ends_with("model=nch model_library=kit"),
-        "Bind gives the instance the family, not the bin on show: {params}"
+        .expect("M1");
+    assert_eq!(
+        m1.value, "nch",
+        "Bind gives the instance the family, not the bin on show"
     );
+    assert_eq!(m1.params, "model_library=kit");
 }

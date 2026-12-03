@@ -9,6 +9,7 @@
 mod annotation;
 pub mod component;
 pub mod model_evidence;
+mod selection;
 /// Visible to the workbench so the library browser's own gate can render this
 /// pane beside it: the two panels state the same counts about the same design,
 /// and a review that only ever opened one of them would not see them disagree.
@@ -502,7 +503,7 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
                 .library_cell
                 .as_ref()
                 .and_then(|binding| hierarchy.resolved_symbol_for(binding));
-            let pins = component
+            let mut pins: Vec<(String, Option<String>)> = component
                 .terminal_positions_resolved(resolved.as_ref())
                 .into_iter()
                 .map(|(pin, _position)| {
@@ -512,6 +513,20 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
                     (pin, net)
                 })
                 .collect();
+            if let Some(order) = component
+                .library_cell
+                .as_ref()
+                .and_then(|binding| port_order(&hierarchy, binding))
+            {
+                // A pin the order does not name keeps its place after the
+                // ones it does.
+                pins.sort_by_key(|(pin, _)| {
+                    order
+                        .iter()
+                        .position(|port| port.eq_ignore_ascii_case(pin))
+                        .unwrap_or(order.len())
+                });
+            }
             (component.id, pins)
         })
         .collect();
@@ -521,6 +536,29 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
         terminals,
         unresolved: None,
     }
+}
+
+/// The order a cell instance's ports are read in, as its card lists its
+/// nodes: the order a module or a template-bound cell states, else its
+/// master's interface; `None` where neither says, and the symbol's order
+/// stands.
+fn port_order(
+    hierarchy: &HierarchySource<'_>,
+    binding: &crate::state::LibraryCellInstance,
+) -> Option<Vec<String>> {
+    if !binding.terminal_order.is_empty() {
+        return Some(binding.terminal_order.clone());
+    }
+    hierarchy
+        .schematic_master_for_binding(binding)
+        .map(|master| {
+            master
+                .interface_ports()
+                .into_iter()
+                .map(|port| port.name)
+                .collect::<Vec<_>>()
+        })
+        .filter(|ports| !ports.is_empty())
 }
 
 /// The open sheet's nets as the occurrence it is open at joins them: below
@@ -581,6 +619,61 @@ fn object_title_with(
 // Shared section pieces
 // =============================================================================
 
+/// The labels the inspector sets beside a part's parameters on its own: the
+/// identity rows and the binding's rows.
+const IDENTITY_LABELS: &[&str] = &[
+    "Name",
+    "Value",
+    "Library cell",
+    "View",
+    "Sheet",
+    "Function",
+    "Model",
+    "Module",
+    "Section",
+];
+
+/// How wide the inspector's label column is: as wide as the widest label any
+/// built-in part's form shows, measured once in the row's face, or as wide as
+/// one of `own` where the inspected part names something wider. A panel's
+/// fields therefore start on one x whichever part it shows, in a given panel
+/// width, and no label is cut short to get there.
+pub(super) fn inspector_label_width<'a>(
+    ui: &Ui,
+    registry: &crate::properties::PropertyEditorSchema,
+    own: impl IntoIterator<Item = &'a str>,
+) -> f32 {
+    let key = egui::Id::new("design-inspector-label-column");
+    let catalog = ui
+        .data(|data| data.get_temp::<f32>(key))
+        .unwrap_or_else(|| {
+            let labels = ComponentType::ALL
+                .iter()
+                .filter_map(|kind| registry.get(*kind))
+                .flat_map(|sheet| {
+                    sheet
+                        .iter()
+                        .filter(|definition| {
+                            definition.name != "name"
+                                && definition.display_mode != DisplayMode::Hidden
+                        })
+                        .map(|definition| definition.display_name.clone())
+                        .collect::<Vec<_>>()
+                })
+                .chain(IDENTITY_LABELS.iter().map(|label| (*label).to_owned()))
+                .collect::<Vec<_>>();
+            let width = crate::workbench::design_system::property_label_width(
+                ui,
+                labels.iter().map(String::as_str),
+            );
+            ui.data_mut(|data| data.insert_temp(key, width));
+            width
+        });
+    catalog.max(crate::workbench::design_system::property_label_width(
+        ui, own,
+    ))
+}
+
 /// The sheet one inspected object lives on, stated where the object's own
 /// identity is.
 ///
@@ -625,7 +718,7 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     // sheet boundary — which a navigator net row can produce — is reported
     // here exactly as the navigator lists it.
     let scope = sheet_visibility::sheet_scope(ui.ctx());
-    let selected: Vec<(u64, String, String)> = cx
+    let selected: Vec<Component> = cx
         .model
         .schematic
         .document()
@@ -640,13 +733,7 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 .has_component(component.id)
         })
         .filter(|component| sheet_visibility::object_is_in_scope(cx.model, scope, component.id))
-        .map(|component| {
-            (
-                component.id,
-                component.name.clone(),
-                component.value.clone(),
-            )
-        })
+        .cloned()
         .collect();
     let total = match scope {
         SheetScope::AllSheets => cx.model.schematic.session.editor.selection.count(),
@@ -681,11 +768,17 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     if properties.first().is_some_and(egui::Response::clicked) {
         cx.execute(crate::workbench::design::commands::DesignCommand::ObjectProperties.key());
     }
-    crate::workbench::design_system::fitted_label_column(ui, "design-inspector-set", |ui| {
+    // The label column stands where a single part's does, so the fields do
+    // not move as the selection grows or shrinks.
+    let labels = inspector_label_width(ui, &cx.state.property_registry, std::iter::empty());
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
         variant::variant_set_rows(
             ui,
             cx,
-            &selected.iter().map(|(id, ..)| *id).collect::<Vec<_>>(),
+            &selected
+                .iter()
+                .map(|component| component.id)
+                .collect::<Vec<_>>(),
         );
 
         // The set's instances, one row each: a press picks that one out of
@@ -695,17 +788,9 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             muted_inspector_copy(ui, "No instances selected.");
             return;
         }
-        let mut reduce: Option<u64> = None;
-        for (id, name, value) in &selected {
-            let row = crate::workbench::design_system::property_row_select(ui, name, value);
-            if row.clicked() {
-                reduce = Some(*id);
-            }
-            row.on_hover_text(format!("Reduce the selection to {name}"));
-        }
-        if let Some(id) = reduce {
-            select_component(cx, id);
-        }
+        selection::instance_table(ui, cx, &selected.iter().collect::<Vec<_>>());
+        // Then what they all have, edited for every one at once.
+        selection::shared_form(ui, cx);
     });
 }
 

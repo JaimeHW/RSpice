@@ -67,7 +67,7 @@ fn catalog_binding_binds_a_binned_family_whose_every_bin_suits_the_instance() {
     assert!(!refusal.contains("no longer present"), "{refusal}");
     bind_component_model_from_catalog(&mut app.design_cx(), nmos, "kit", "nch")
         .expect("bind the family");
-    let params = &app
+    let bound = app
         .state
         .model
         .schematic
@@ -75,24 +75,95 @@ fn catalog_binding_binds_a_binned_family_whose_every_bin_suits_the_instance() {
         .components
         .iter()
         .find(|component| component.id == nmos)
-        .expect("nmos")
-        .params;
-    assert!(params.ends_with("model=nch model_library=kit"), "{params}");
+        .expect("nmos");
+    // A transistor's value is its model: the Model row, the component
+    // editor and the netlist card all read it there.
+    assert_eq!(bound.value, "nch");
+    assert!(
+        bound.params.ends_with("model_library=kit"),
+        "{}",
+        bound.params
+    );
+    assert!(!bound.params.contains("model="), "{}", bound.params);
+}
+
+/// A transistor bound from the Models workspace shows its model in the
+/// inspector's Model row, with the library it came from muted after it, and
+/// draws no raw row for the library the binding records.
+#[test]
+fn a_part_bound_from_models_shows_its_model_in_the_model_row() {
+    use rspice_app_design::workbench::design::inspector::component::parameters_section;
+    use rspice_app_design::workbench::design::inspector::model_evidence::component_model_evidence;
+    use rspice_app_design::workbench::design::inspector::tests::painted_panel;
+    use rspice_app_state::state::model_library::{DeviceModel, ModelLibrary, ModelType};
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.model_library_manager.clear();
+    let mut kit = ModelLibrary::new("kit");
+    let mut card = DeviceModel::new("nch", ModelType::Nmos);
+    card.spice_type = Some("NMOS".to_owned());
+    kit.add_model(card);
+    app.state.model.model_library_manager.add_library(kit);
+    let nmos = app.state.model.schematic.add_component(
+        ComponentType::Nmos,
+        rspice_app_state::state::Point::origin(),
+    );
+    bind_component_model_from_catalog(&mut app.design_cx(), nmos, "kit", "nch")
+        .expect("bind the model");
+    let component = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == nmos)
+        .cloned()
+        .expect("nmos");
+    let evidence = component_model_evidence(&app.state.model, &component);
+    let painted =
+        painted_panel(|ui| parameters_section(ui, &mut app.design_cx(), &component, &evidence));
+    let lines = painted.lines().collect::<Vec<_>>();
+    let model = lines
+        .iter()
+        .position(|line| *line == "Model")
+        .expect("a Model row");
+    let row = &lines[model..(model + 5).min(lines.len())];
+    assert!(
+        row.contains(&"nch") && row.contains(&" \u{b7} kit"),
+        "the row reads nch \u{b7} kit: {painted}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("model_library") || *line == "Other parameters"),
+        "{painted}"
+    );
 }
 
 #[test]
 fn catalog_binding_preserves_raw_parameters_and_refuses_malformed_text_atomically() {
     let original = r#"off note="a  b" expr={a + f(b,c)}"#;
     let (mut app, id) = catalog_test_diode(original);
+    let value = app.state.model.schematic.document().components[0]
+        .value
+        .clone();
     bind_component_model_from_catalog(&mut app.design_cx(), id, "models", "junction").unwrap();
     assert_eq!(
         app.state.model.schematic.document().components[0].params,
-        format!("{original} model=junction model_library=models")
+        format!("{original} model_library=models")
+    );
+    assert_eq!(
+        app.state.model.schematic.document().components[0].value,
+        "junction"
     );
     assert!(app.state.model.schematic.undo());
     assert_eq!(
         app.state.model.schematic.document().components[0].params,
         original
+    );
+    assert_eq!(
+        app.state.model.schematic.document().components[0].value,
+        value
     );
     assert!(!app.state.model.schematic.can_undo());
 
@@ -189,21 +260,18 @@ fn catalog_binding_uses_the_resolved_project_global_provider() {
 
     bind_component_model_from_catalog(&mut app.design_cx(), component_id, "beta", "shared_diode")
         .expect("resolved provider binds");
-    let params = rspice_app_state::state::parse_params_string(
-        &app.state
-            .model
-            .schematic
-            .document()
-            .components
-            .iter()
-            .find(|component| component.id == component_id)
-            .expect("component")
-            .params,
-    );
-    assert_eq!(
-        params.get("model").map(String::as_str),
-        Some("shared_diode")
-    );
+    let bound = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == component_id)
+        .expect("component");
+    assert_eq!(bound.value, "shared_diode");
+    let params = rspice_app_state::state::parse_params_string(&bound.params);
+    assert_eq!(params.get("model"), None);
     assert_eq!(
         params.get("model_library").map(String::as_str),
         Some("beta")

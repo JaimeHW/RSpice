@@ -543,14 +543,16 @@ pub fn edit_row_with_hint(
 }
 
 /// An editable row with one action beside its field, such as Browse beside a
-/// model's name. Returns the row's refusal and whether the action was taken;
-/// a read-only document shows the value alone.
+/// model's name, and `note` muted after its value at rest, such as the
+/// library the model is bound from. Returns the row's refusal and whether the
+/// action was taken; a read-only document shows the value alone.
 pub fn edit_row_with_action(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
     component: &Component,
     field: InlineEditField,
     label: &str,
+    note: Option<&str>,
     action: crate::workbench::design_system::PropertyRowAction<'_>,
 ) -> (Option<String>, bool) {
     edit_row_in(
@@ -561,7 +563,7 @@ pub fn edit_row_with_action(
         label,
         "",
         PropertyRowCaption::default(),
-        Some(action),
+        Some((action, note)),
     )
 }
 
@@ -573,7 +575,10 @@ fn edit_row_in(
     label: &str,
     hint: &str,
     caption: PropertyRowCaption<'_>,
-    action: Option<crate::workbench::design_system::PropertyRowAction<'_>>,
+    action: Option<(
+        crate::workbench::design_system::PropertyRowAction<'_>,
+        Option<&str>,
+    )>,
 ) -> (Option<String>, bool) {
     let captioned = caption.unit.is_some() || caption.description.is_some();
     let editable = !cx.model.schematic_edit_read_only();
@@ -608,15 +613,16 @@ fn edit_row_in(
 
     let (response, acted) = ui
         .push_id((component.id, &field), |ui| {
-            if let Some(action) = action {
-                let (response, action) = crate::workbench::design_system::property_row_input_action(
-                    ui,
-                    label,
-                    &mut buffer,
-                    rejection.is_some(),
-                    action,
-                    &[],
-                );
+            if let Some((action, note)) = action {
+                let (response, action) =
+                    crate::workbench::design_system::property_row_input_action_noted(
+                        ui,
+                        label,
+                        &mut buffer,
+                        note,
+                        rejection.is_some(),
+                        action,
+                    );
                 (response, action.clicked())
             } else if captioned {
                 let response = property_row_input_captioned(
@@ -832,8 +838,10 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
         .collect();
     let action = net_title(ui, cx, &net_name, probes, !connected.is_empty());
 
-    // One label column down the whole panel, as wide as its widest label.
-    crate::workbench::design_system::fitted_label_column(ui, "design-inspector-net", |ui| {
+    // One label column down the whole panel, at the x a part's panel puts
+    // it, so selecting a net after a part moves no field.
+    let labels = super::inspector_label_width(ui, &cx.state.property_registry, std::iter::empty());
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
         // The net's own rows stand under the title band with no heading.
         section_block_gap(ui);
         property_row(ui, "Scope", &scope);
@@ -848,8 +856,9 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
         }
         super::annotation::net_label_rows(ui, cx);
 
-        // The pins on the net, one row each, named the way the canvas names
-        // them, with the part's value beside; a press selects the part.
+        // The pins on the net, one row each: the pin as the canvas names it,
+        // and the part it belongs to, by its kind and value. A press selects
+        // the part.
         section_header(
             ui,
             "Connected terminals",
@@ -858,33 +867,7 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
         if terminals.is_empty() {
             muted_inspector_copy(ui, "No pins on this net.");
         } else {
-            let mut select: Option<u64> = None;
-            for terminal in &terminals {
-                let value = cx
-                    .model
-                    .schematic
-                    .document()
-                    .components
-                    .iter()
-                    .find(|component| component.id == terminal.component_id)
-                    .map_or_else(String::new, |component| component.value.clone());
-                let label = format!("{}.{}", terminal.reference, terminal.pin);
-                let row = ui
-                    .push_id(
-                        ("net-terminal", terminal.component_id, &terminal.pin),
-                        |ui| {
-                            crate::workbench::design_system::property_row_select(ui, &label, &value)
-                        },
-                    )
-                    .inner;
-                if row.clicked() {
-                    select = Some(terminal.component_id);
-                }
-                row.on_hover_text(format!("Select {} on the sheet", terminal.reference));
-            }
-            if let Some(id) = select {
-                select_component(cx, id);
-            }
+            connected_terminals_table(ui, cx, &terminals);
         }
 
         // The node voltage the active run solved for this net, when it
@@ -945,6 +928,121 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
 
     if let Some(action) = action {
         take_net_action(cx, &net_name, &connected, action);
+    }
+}
+
+/// The pins on a net as a table: each pin as the canvas names it ("VDD +"),
+/// and the part it belongs to by its kind and value ("V DC · 3.3 V"). A
+/// press on a row selects that part.
+fn connected_terminals_table(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    terminals: &[rspice_design::connectivity::summary::NetTerminal],
+) {
+    use rspice_ui_kit::widgets::table::{CELL_PAD, Cell, Column, DataTable, TableState};
+    // The parts start where a form's fields start, so the table and the rows
+    // above it read down one edge.
+    let terminal_width =
+        (crate::workbench::design_system::field_text_offset(ui) - CELL_PAD).max(NET_TERMINAL_MIN_W);
+    let columns = [
+        Column::words("Terminal", terminal_width).unsortable(),
+        Column::name("Part", 0.0).unsortable(),
+    ];
+    let rows = terminals
+        .iter()
+        .map(|terminal| {
+            let part = cx
+                .model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .find(|component| component.id == terminal.component_id)
+                .map_or_else(Cell::empty, |component| {
+                    Cell::runs(part_summary(cx.state, component))
+                });
+            vec![
+                Cell::text(format!(
+                    "{} {}",
+                    terminal.reference,
+                    pin_as_drawn(&terminal.pin)
+                ))
+                .hint(format!("Select {} on the sheet", terminal.reference)),
+                part,
+            ]
+        })
+        .collect::<Vec<_>>();
+    // A press picks a part, not a row: the table keeps no selection of its
+    // own between frames.
+    let mut state = TableState::default();
+    let response = DataTable::new("design-inspector-net-terminals", &columns, rows.len())
+        .state(&mut state)
+        .standard_rows()
+        .without_head_rules()
+        .show(ui, |index| rows[index].clone());
+    if let Some(terminal) = response.clicked.and_then(|index| terminals.get(index)) {
+        select_component(cx, terminal.component_id);
+    }
+}
+
+/// The narrowest the Terminal column is drawn, for a panel too narrow to
+/// align its parts with the form's fields.
+const NET_TERMINAL_MIN_W: f32 = 64.0;
+
+/// A part by its kind and value, for a row that names it beside one of its
+/// pins: "R · 100 kΩ", "V DC · 3.3 V", "M · nch", by [`part_kind`] and
+/// [`part_value`]. A cell instance is its cell alone.
+pub fn part_summary(
+    design: &DesignState,
+    component: &Component,
+) -> Vec<rspice_ui_kit::widgets::table::TextRun> {
+    use rspice_ui_kit::widgets::table::TextRun;
+    let kind = part_kind(component);
+    let value = part_value(design, component);
+    if value.is_empty() || component.kind == ComponentType::CellInstance {
+        return vec![TextRun::Value(kind)];
+    }
+    vec![
+        TextRun::Value(kind),
+        TextRun::Muted(" \u{b7} ".to_owned()),
+        TextRun::Value(value),
+    ]
+}
+
+/// A part's value in its unit, to four significant figures, when it is a
+/// number ("100 kΩ", "3.3 V"), and as written otherwise ("nch").
+pub fn part_value(design: &DesignState, component: &Component) -> String {
+    let value = component.value.trim();
+    let unit = design
+        .property_registry
+        .get(component.kind)
+        .and_then(|sheet| {
+            sheet.get(crate::properties::property_bridge::get_primary_property_name(component.kind))
+        })
+        .and_then(|definition| definition.unit.clone())
+        .unwrap_or_default();
+    match rspice_vocabulary::quantity::parse_engineering_value(value) {
+        Ok(number) if !unit.is_empty() => {
+            crate::workbench::docks::inspector::compact_readout(number, &unit)
+        }
+        _ => value.to_owned(),
+    }
+}
+
+/// What kind of part `component` is, in the fewest words a schematic reader
+/// knows it by: the letter its netlist card starts with, with a source's
+/// function after it ("R", "V DC"), or the cell a cell instance places.
+pub fn part_kind(component: &Component) -> String {
+    if component.library_cell.is_some() {
+        return component_title_kind(component);
+    }
+    let letter = component.kind.spice_prefix();
+    if letter.is_empty() {
+        return component.kind.display_name().to_owned();
+    }
+    match rspice_design::stimulus_library::definition::StimulusFamily::of(component.kind) {
+        Some(family) => format!("{letter} {}", family.label()),
+        None => letter.to_owned(),
     }
 }
 

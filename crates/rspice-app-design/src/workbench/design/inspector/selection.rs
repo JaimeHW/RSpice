@@ -1,0 +1,377 @@
+//! The inspector over several selected instances: the instances, one row
+//! each, then the properties every one of them has, edited for all at once.
+//!
+//! KiCad, Altium and Virtuoso edit what a selection shares the same way. A
+//! property is offered only where every selected part's sheet gives it the
+//! same name, unit and type; one the parts disagree on reads "Mixed" until
+//! something is typed there, and what is typed goes to every part as one
+//! undo step.
+
+use super::*;
+use crate::workbench::app::dialogs::selection::shared_properties::{
+    SharedField, SharedPropertiesDialogState, apply_shared_properties, selected_instances,
+    shared_fields,
+};
+
+/// What a field shows while the selected parts hold different values.
+pub const MIXED: &str = "Mixed";
+
+/// The selected instances as a table: each one's name, kind and value. A
+/// press on a row narrows the selection to that instance.
+pub(super) fn instance_table(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, selected: &[&Component]) {
+    use rspice_ui_kit::widgets::table::{CELL_PAD, Cell, Column, DataTable, TableState};
+    // The kinds start where a form's fields start, so the table and the form
+    // under it read down one edge.
+    let name_width = (crate::workbench::design_system::field_text_offset(ui) - CELL_PAD)
+        .max(INSTANCE_NAME_MIN_W);
+    let columns = [
+        Column::words("Instance", name_width).unsortable(),
+        Column::words("Kind", INSTANCE_KIND_W).unsortable(),
+        Column::name("Value", 0.0).unsortable(),
+    ];
+    let rows = selected
+        .iter()
+        .map(|component| {
+            vec![
+                Cell::text(component.name.clone())
+                    .hint(format!("Reduce the selection to {}", component.name)),
+                Cell::text(part_kind(component)),
+                Cell::text(part_value(cx.state, component)),
+            ]
+        })
+        .collect::<Vec<_>>();
+    // A press narrows the selection, not the table's: it keeps none of its
+    // own between frames.
+    let mut state = TableState::default();
+    let response = DataTable::new("design-inspector-instances", &columns, rows.len())
+        .state(&mut state)
+        .standard_rows()
+        .without_head_rules()
+        .show(ui, |index| rows[index].clone());
+    if let Some(component) = response.clicked.and_then(|index| selected.get(index)) {
+        select_component(cx, component.id);
+    }
+}
+
+/// The narrowest the Instance column is drawn, for a panel too narrow to
+/// align the kinds with the form's fields.
+const INSTANCE_NAME_MIN_W: f32 = 64.0;
+/// The Kind column's width: a card letter and a source's function.
+const INSTANCE_KIND_W: f32 = 72.0;
+
+/// The properties the selected instances share, on the same form rows a
+/// single part's panel draws, grouped and folded as its are. Nothing is
+/// drawn unless every selected object is an instance the form can edit and
+/// they share a property.
+pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+    let Some(ids) = selected_instances(&cx.state.property_registry, cx.model) else {
+        return;
+    };
+    let fields = shared_fields(&cx.state.property_registry, cx.model, &ids);
+    let parts = ids
+        .iter()
+        .filter_map(|id| {
+            cx.model
+                .schematic
+                .document()
+                .components
+                .iter()
+                .find(|component| component.id == *id)
+                .cloned()
+        })
+        .collect::<Vec<_>>();
+    let Some(first) = parts.first() else {
+        return;
+    };
+    let Some(sheet) = cx.state.property_registry.get(first.kind) else {
+        return;
+    };
+    let mut shared = crate::state::PropertySheet::new();
+    for field in &fields {
+        if let Some(definition) = sheet.get(&field.key) {
+            shared.add(definition.clone());
+        }
+    }
+    let values =
+        rspice_design::properties::component::collect_properties_with_sheet(first, Some(sheet));
+    let form = rspice_schematic_editor::component_properties::property_form(
+        &shared, first.kind, &values, None,
+    );
+    if form.rows().next().is_none() {
+        return;
+    }
+    let same_kind = parts.iter().all(|part| part.kind == first.kind);
+    let editable = !cx.model.schematic_edit_read_only();
+    section_header_words(
+        ui,
+        "Parameters",
+        (!same_kind)
+            .then_some("shared")
+            .or((!editable).then_some("read-only")),
+    );
+    let field_of = |key: &str| fields.iter().find(|field| field.key == key);
+    let fold_id = |category: &str| {
+        if same_kind {
+            rspice_schematic_editor::component_properties::fold_id(first.kind, category)
+        } else {
+            egui::Id::new(("design-inspector-shared-group", category))
+        }
+    };
+    // What the parts are drawn as leads, unheaded, as it stands with the
+    // name on a single part's panel.
+    let groups = std::iter::once((String::new(), form.identity.clone()))
+        .chain(
+            form.groups
+                .iter()
+                .map(|group| (group.category.clone(), group.rows.clone())),
+        )
+        .collect::<Vec<_>>();
+    for (category, rows) in &groups {
+        let open = category.is_empty() || {
+            let set = rows
+                .iter()
+                .filter_map(|row| field_of(&row.name))
+                .filter(|field| field.common.as_deref().is_none_or(|text| !text.is_empty()))
+                .count();
+            shared_fold(ui, fold_id(category), category, set, rows.len())
+        };
+        if !open {
+            continue;
+        }
+        for row in rows {
+            if let Some(field) = field_of(&row.name) {
+                shared_row(ui, cx, &ids, field, row, editable);
+            }
+        }
+    }
+    let advanced = form.advanced_count();
+    if advanced > 0 {
+        let id = if same_kind {
+            rspice_schematic_editor::component_properties::advanced_fold_id(first.kind)
+        } else {
+            egui::Id::new("design-inspector-shared-advanced")
+        };
+        let open = crate::workbench::design_system::fold_is_open(ui, id, false);
+        let count = advanced.to_string();
+        let response = crate::workbench::design_system::group_fold(
+            ui,
+            "Advanced",
+            (!open).then_some(count.as_str()),
+            open,
+        );
+        let open = if crate::workbench::design_system::fold_pressed(&response) {
+            crate::workbench::design_system::remember_fold(ui, id, !open);
+            !open
+        } else {
+            open
+        };
+        if open {
+            for group in &form.advanced {
+                if !group.category.is_empty() {
+                    crate::workbench::design_system::subsection_header(ui, &group.category);
+                }
+                for row in &group.rows {
+                    if let Some(field) = field_of(&row.name) {
+                        shared_row(ui, cx, &ids, field, row, editable);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One shared group's fold, and whether its rows show: open unless the
+/// group is one a part rarely sets and no selected part sets any of it, and
+/// remembered as a single part's fold is.
+fn shared_fold(ui: &mut Ui, id: egui::Id, category: &str, set: usize, count: usize) -> bool {
+    let rarely = rspice_schematic_editor::component_properties::folds_when_unset(category);
+    let open = crate::workbench::design_system::fold_is_open(ui, id, !rarely || set > 0);
+    let meta = (!open).then(|| {
+        if set > 0 {
+            format!("{set} of {count} set")
+        } else {
+            count.to_string()
+        }
+    });
+    let response = crate::workbench::design_system::group_fold(ui, category, meta.as_deref(), open);
+    if crate::workbench::design_system::fold_pressed(&response) {
+        crate::workbench::design_system::remember_fold(ui, id, !open);
+        return !open;
+    }
+    open
+}
+
+/// One shared property's row, edited as a single part's row is: a switch, a
+/// drop-down or typed text. A value the parts disagree on reads "Mixed". A
+/// change goes to every part in `ids` at once, as one undo step, when the
+/// switch is pressed, an option is chosen, or the typed text is entered or
+/// left; text the parts refuse stays in the field, outlined, with the reason
+/// under it.
+fn shared_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    ids: &[u64],
+    field: &SharedField,
+    definition: &PropertyDefinition,
+    editable: bool,
+) {
+    let label = if definition.display_name.is_empty() {
+        definition.name.as_str()
+    } else {
+        definition.display_name.as_str()
+    };
+    let mixed = field.common.is_none();
+    if !editable || definition.read_only || definition.display_mode == DisplayMode::Readonly {
+        let value = field.common.as_deref().unwrap_or(MIXED);
+        property_row(ui, label, value);
+        return;
+    }
+    let id = ui.id().with(("design-inspector-shared", &field.key));
+    let refused_id = id.with("refused");
+    let refused = ui.data(|data| data.get_temp::<String>(refused_id));
+    match inline_editor(definition) {
+        InlineEditor::Check => {
+            let on = field
+                .common
+                .as_deref()
+                .and_then(switch_is_on)
+                .or_else(|| switch_is_on(&definition.default_value.display_string()))
+                .unwrap_or(false);
+            let response = ui
+                .push_id(id, |ui| {
+                    crate::workbench::design_system::property_row_switch_noted(
+                        ui,
+                        label,
+                        on && !mixed,
+                        true,
+                        mixed.then_some(MIXED),
+                    )
+                })
+                .inner;
+            if response.changed() {
+                // A mixed switch turns every part on, as its first press would
+                // turn one part on that was off.
+                let text = if on && !mixed { "0" } else { "1" };
+                apply_to_all(ui, cx, ids, field, text, refused_id);
+            }
+        }
+        InlineEditor::Choice(options) => {
+            let mut selected = field.common.clone().unwrap_or_default();
+            let mut choices = options
+                .iter()
+                .map(|option| (option.clone(), option.clone()))
+                .collect::<Vec<_>>();
+            if mixed {
+                choices.insert(0, (String::new(), MIXED.to_owned()));
+            }
+            if crate::workbench::design_system::property_row_combo(
+                ui,
+                label,
+                id,
+                &mut selected,
+                &choices,
+                true,
+            ) && !selected.is_empty()
+            {
+                apply_to_all(ui, cx, ids, field, &selected, refused_id);
+            }
+        }
+        InlineEditor::Text => {
+            let draft = ui.data(|data| data.get_temp::<String>(id));
+            let mut text = draft
+                .clone()
+                .unwrap_or_else(|| field.common.clone().unwrap_or_default());
+            let hint = if mixed {
+                MIXED.to_owned()
+            } else {
+                definition
+                    .default_hint
+                    .clone()
+                    .unwrap_or_else(|| match &definition.default_value {
+                        PropertyValue::Expression(source) => source.clone(),
+                        value => value.display_string(),
+                    })
+            };
+            let caption = PropertyRowCaption {
+                unit: definition.unit.as_deref().filter(|unit| !unit.is_empty()),
+                description: Some(definition.description.as_str())
+                    .filter(|description| !description.trim().is_empty()),
+            };
+            let response = ui
+                .push_id(id, |ui| {
+                    property_row_input_captioned(
+                        ui,
+                        label,
+                        &mut text,
+                        &hint,
+                        refused.is_some(),
+                        caption,
+                    )
+                })
+                .inner;
+            if response.changed() {
+                ui.data_mut(|data| data.insert_temp(id, text.clone()));
+            }
+            if response.lost_focus() {
+                let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                let edited = SharedField {
+                    text: text.clone(),
+                    ..field.clone()
+                }
+                .edited();
+                if escaped || !edited {
+                    ui.data_mut(|data| {
+                        data.remove::<String>(id);
+                        data.remove::<String>(refused_id);
+                    });
+                } else if apply_to_all(ui, cx, ids, field, &text, refused_id) {
+                    ui.data_mut(|data| data.remove::<String>(id));
+                }
+            }
+        }
+    }
+    let refused = ui.data(|data| data.get_temp::<String>(refused_id));
+    crate::workbench::design_system::field_refusal(ui, refused.as_deref());
+}
+
+/// Write `text` to `field` on every part in `ids`, as one undo step, and say
+/// under the row why the parts refused it if they did. Returns whether it
+/// was written.
+fn apply_to_all(
+    ui: &Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    ids: &[u64],
+    field: &SharedField,
+    text: &str,
+    refused_id: egui::Id,
+) -> bool {
+    if !commit_pending_inspector_edit(cx.model, cx.wb) {
+        return false;
+    }
+    let form = SharedPropertiesDialogState {
+        open: false,
+        ids: ids.to_vec(),
+        fields: vec![SharedField {
+            text: text.to_owned(),
+            ..field.clone()
+        }],
+        content_version: cx.model.schematic.content_version(),
+        error: None,
+    };
+    match apply_shared_properties(&form, &cx.state.property_registry, cx.model, cx.wb) {
+        Ok(changed) => {
+            ui.data_mut(|data| data.remove::<String>(refused_id));
+            if changed > 0 {
+                rspice_app_runs::workbench::preflight::invalidate(
+                    &mut cx.runs.preflight,
+                    &mut *cx.handles.run_controller,
+                );
+            }
+            true
+        }
+        Err(error) => {
+            ui.data_mut(|data| data.insert_temp(refused_id, error));
+            false
+        }
+    }
+}

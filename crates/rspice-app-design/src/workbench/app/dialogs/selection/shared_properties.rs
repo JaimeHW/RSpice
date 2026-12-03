@@ -63,7 +63,10 @@ pub struct SharedPropertiesDialogState {
 /// The selected instances, when there are several the form can edit: every
 /// selected object an instance, and every one of a kind with a property
 /// schema.
-fn selected_instances(registry: &PropertyEditorSchema, model: &Model) -> Option<Vec<u64>> {
+pub(crate) fn selected_instances(
+    registry: &PropertyEditorSchema,
+    model: &Model,
+) -> Option<Vec<u64>> {
     let selection = &model.schematic.session.editor.selection;
     let ids: Vec<u64> = model
         .schematic
@@ -133,7 +136,11 @@ fn instances<'a>(model: &'a Model, ids: &[u64]) -> Vec<&'a Component> {
 /// instance's sheet gives the key the same name, unit and type, and it is
 /// the primary value on all of them or on none, as KiCad and Altium share
 /// only fields of the same name and meaning.
-fn shared_fields(registry: &PropertyEditorSchema, model: &Model, ids: &[u64]) -> Vec<SharedField> {
+pub(crate) fn shared_fields(
+    registry: &PropertyEditorSchema,
+    model: &Model,
+    ids: &[u64],
+) -> Vec<SharedField> {
     let components = instances(model, ids);
     let Some(sheet) = components
         .first()

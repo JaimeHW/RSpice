@@ -244,20 +244,20 @@ fn a_new_level_one_nmos_is_created_bound_run_and_kept() {
 
     replay.choose_command_under("Models", "Tools");
     replay.click("Bind to MN…", Role::Button);
-    // The binding names the card and the library that holds it.
+    // The binding names the card, as the transistor's value, and the
+    // library that holds it.
     let bound = |state: &AppState| {
-        let params = &state
+        let component = state
             .model
             .schematic
             .document()
             .components
             .iter()
             .find(|component| component.name == "MN")
-            .expect("the pull-down")
-            .params;
-        let params = rspice_app_state::state::parse_params_string(params);
+            .expect("the pull-down");
+        let params = rspice_app_state::state::parse_params_string(&component.params);
         (
-            params.get("model").cloned().unwrap_or_default(),
+            component.value.clone(),
             params.get("model_library").cloned().unwrap_or_default(),
         )
     };

@@ -60,13 +60,20 @@ pub fn component_panel(
         take_component_action(cx, &component, action);
     }
 
-    // One label column down the whole panel, as wide as its widest label, so
-    // every value and field in it starts on one edge.
-    crate::workbench::design_system::fitted_label_column(ui, "design-inspector-component", |ui| {
+    let declared = crate::state::parse_params_string(&component.params);
+    let contract = inline_parameter_contract(cx.state, cx.model, &component, &declared);
+    // One label column down the whole panel, at the x every part's panel
+    // puts it, so the fields start on one edge whichever part is selected.
+    let labels = super::inspector_label_width(
+        ui,
+        &cx.state.property_registry,
+        contract.iter().map(|row| row.label.as_str()),
+    );
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
         super::variant::variant_section(ui, cx, &component);
-        identity_section(ui, cx, &component);
+        identity_section_with(ui, cx, &component, &contract);
         terminals_section(ui, cx, &component, sheet);
-        parameters_section(ui, cx, &component, &evidence);
+        parameters_section_with(ui, cx, &component, &evidence, &contract);
         operating_point(ui, cx, &component);
         component_checks(ui, cx, &component);
     });
@@ -120,9 +127,22 @@ pub(super) fn instance_view(component: &Component) -> Option<&str> {
 }
 
 /// The instance's own rows, under the title band with no heading of their
-/// own: its name, its value where the value is not a parameter, and what it
-/// is an instance of.
+/// own: its name, its value where the value is not a parameter, what it is
+/// an instance of, and what it is drawn as.
 pub fn identity_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: &Component) {
+    let declared = crate::state::parse_params_string(&component.params);
+    let contract = inline_parameter_contract(cx.state, cx.model, component, &declared);
+    identity_section_with(ui, cx, component, &contract);
+}
+
+/// [`identity_section`] over the part's parameter rows, read once for the
+/// whole panel.
+fn identity_section_with(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    component: &Component,
+    contract: &[InlineParameterContract],
+) {
     crate::workbench::design_system::section_block_gap(ui);
     let instance_rejection = edit_row(ui, cx, component, InlineEditField::Instance, "Name");
     field_rejection_slot(
@@ -161,6 +181,12 @@ pub fn identity_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: 
         property_row(ui, "View", view);
     }
     sheet_row(ui, cx.model, component.id);
+    // The symbol it is drawn with says what the part is, not how it
+    // behaves, and stands with its name rather than among its parameters.
+    // Its rows are the sheet's own, never an undeclared value to remove.
+    for row in contract.iter().filter(|row| row.is_identity()) {
+        parameter_row(ui, cx, component, row);
+    }
 }
 
 /// What the title band's buttons and menu can do for one instance.
@@ -609,8 +635,15 @@ pub fn bind_component_model_from_catalog(
         ));
     }
 
+    // A part whose value is its model (a transistor, a diode) holds the model
+    // there, where its Model row, its component editor and its netlist card
+    // read it; any other part names it as its `model` parameter. Either way
+    // the library it came from is kept beside it for the editor.
+    let value_is_model =
+        crate::properties::property_bridge::get_primary_property_name(component.kind) == "model";
+    let parameter = if value_is_model { "" } else { model_name };
     let params =
-        crate::state::params_string::set_parameter_value(&component.params, "model", model_name)
+        crate::state::params_string::set_parameter_value(&component.params, "model", parameter)
             .and_then(|text| {
                 crate::state::params_string::set_parameter_value(
                     &text,
@@ -620,6 +653,9 @@ pub fn bind_component_model_from_catalog(
             })?;
     let mut candidate = component.clone();
     candidate.params = params;
+    if value_is_model {
+        model_name.clone_into(&mut candidate.value);
+    }
     cx.model
         .edit_component_transaction(&component, candidate, "bind instance model")?;
     rspice_app_runs::workbench::preflight::invalidate(
@@ -738,14 +774,32 @@ pub fn parameters_section(
     component: &Component,
     evidence: &ComponentModelEvidence,
 ) {
+    let declared = crate::state::parse_params_string(&component.params);
+    let contract = inline_parameter_contract(cx.state, cx.model, component, &declared);
+    parameters_section_with(ui, cx, component, evidence, &contract);
+}
+
+/// [`parameters_section`] over the part's parameter rows, read once for the
+/// whole panel.
+fn parameters_section_with(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    component: &Component,
+    evidence: &ComponentModelEvidence,
+    contract: &[InlineParameterContract],
+) {
     let editable = !cx.model.schematic_edit_read_only();
     section_header_words(ui, "Parameters", (!editable).then_some("read-only"));
     source_function_row(ui, cx, component, editable);
     // Every parameter the component editor offers is present, in its groups,
     // even on a freshly placed instance whose parameter string is still
     // empty. Values the sheet does not declare follow, and are never hidden.
-    let declared = crate::state::parse_params_string(&component.params);
-    let parameter_contract = inline_parameter_contract(cx.state, cx.model, component, &declared);
+    // The rows that say what the part is drawn as stand with its name.
+    let parameter_contract = contract
+        .iter()
+        .filter(|row| !row.is_identity())
+        .cloned()
+        .collect::<Vec<_>>();
     // Where the sheet has a model row, it binds the model in its group, with
     // Browse beside it as in the component editor; otherwise the binding is
     // stated above the rows.
@@ -1148,12 +1202,19 @@ fn model_binding(
         }
     } else if let Some(row) = row {
         let field = row.field();
+        // The library the model is bound from stands muted after its name,
+        // as the binding recorded it, else the one a run would read it from;
+        // the picker beside the row changes both.
+        let library = crate::state::parse_params_string(&component.params)
+            .remove("model_library")
+            .or_else(|| catalog_model_location(cx.model, component).map(|(library, _)| library));
         let (rejection, browse) = edit_row_with_action(
             ui,
             cx,
             component,
             field.clone(),
             &row.label,
+            library.as_deref(),
             crate::workbench::design_system::PropertyRowAction {
                 icon: crate::workbench::design_system::WorkbenchIcon::Models,
                 label: BROWSE_MODELS,
@@ -1283,7 +1344,7 @@ fn parameter_row(
 }
 
 /// Whether a yes/no value's text says yes, in any spelling the gate takes.
-fn switch_is_on(text: &str) -> Option<bool> {
+pub(super) fn switch_is_on(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),
@@ -1377,7 +1438,7 @@ fn advanced_fold(
     component: &Component,
     folded: &[(usize, &InlineParameterContract)],
 ) -> bool {
-    let id = egui::Id::new(("design-inspector-advanced", component.kind));
+    let id = rspice_schematic_editor::component_properties::advanced_fold_id(component.kind);
     let needs_open = folded.iter().any(|(_, row)| {
         let field = row.field();
         cx.wb.inline_edit.is_editing(component.id, &field)
@@ -1419,7 +1480,7 @@ fn group_fold_row(
             || cx.wb.inline_edit.error_for(component.id, &field).is_some()
     });
     let rarely = rspice_schematic_editor::component_properties::folds_when_unset(group);
-    let id = egui::Id::new(("design-inspector-group", component.kind, group));
+    let id = rspice_schematic_editor::component_properties::fold_id(component.kind, group);
     let open =
         crate::workbench::design_system::fold_is_open(ui, id, !rarely || set > 0) || needs_open;
     let meta = (!open).then(|| {
@@ -1437,7 +1498,7 @@ fn group_fold_row(
     open
 }
 
-/// The strip under one editable row that says why its value is refused:/// The strip under one editable row that says why its value is refused:
+/// The strip under one editable row that says why its value is refused:
 /// while the row is being typed into, the reason the text is refused, and
 /// after, the reason the value set aside in the row was. It is under the row
 /// it speaks of, not at the foot of the section, and takes no room while
@@ -1492,6 +1553,15 @@ pub const TEMPERATURE_PARAM: &str = "temp";
 /// declare.
 pub const OTHER_PARAMETERS: &str = "Other parameters";
 
+/// Whether `key` is the editor's record of where a bound model came from,
+/// which the netlist never writes: the Model row states the library beside
+/// the model, and the model picker changes it, so it is not a row of its own.
+fn is_binding_record(key: &str) -> bool {
+    ["model_library", "model_corner"]
+        .iter()
+        .any(|record| key.eq_ignore_ascii_case(record))
+}
+
 /// How a parameter row is edited: as the component editor edits the same
 /// property.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1531,6 +1601,14 @@ pub struct InlineParameterContract {
 }
 
 impl InlineParameterContract {
+    /// Whether the row says what the part is drawn as rather than how it
+    /// behaves, and so stands with its name.
+    #[must_use]
+    pub fn is_identity(&self) -> bool {
+        !self.advanced
+            && rspice_schematic_editor::component_properties::is_identity_category(&self.group)
+    }
+
     /// The inline field the row edits.
     #[must_use]
     pub fn field(&self) -> InlineEditField {
@@ -1600,7 +1678,7 @@ pub fn value_is_a_parameter(design: &DesignState, model: &Model, component: &Com
 }
 
 /// How the component editor edits `definition`.
-fn inline_editor(definition: &PropertyDefinition) -> InlineEditor {
+pub(super) fn inline_editor(definition: &PropertyDefinition) -> InlineEditor {
     match (&definition.prop_type, &definition.default_value) {
         (PropertyType::Boolean, _) => InlineEditor::Check,
         (PropertyType::Enum, PropertyValue::Enum { options, .. }) if !options.is_empty() => {
@@ -1693,6 +1771,10 @@ pub fn inline_parameter_contract(
         // of their group.
         let mut value_pending =
             value_definition.filter(|value| !form.rows().any(|row| row.name == value.name));
+        for definition in &form.identity {
+            seen.insert(definition.name.to_ascii_lowercase());
+            rows.push(row(definition, &definition.category, false));
+        }
         for (groups, advanced) in [(&form.groups, false), (&form.advanced, true)] {
             for group in groups {
                 if let Some(value) =
@@ -1756,7 +1838,9 @@ pub fn inline_parameter_contract(
     let mut extensions = declared
         .keys()
         .filter(|key| {
-            !key.eq_ignore_ascii_case(primary) && !seen.contains(&key.to_ascii_lowercase())
+            !key.eq_ignore_ascii_case(primary)
+                && !seen.contains(&key.to_ascii_lowercase())
+                && !is_binding_record(key)
         })
         .cloned()
         .collect::<Vec<_>>();
@@ -1806,44 +1890,74 @@ pub fn terminals_section(
     component: &Component,
     sheet: &SheetConnectivity,
 ) {
+    use rspice_ui_kit::widgets::table::{CELL_PAD, Cell, Column, DataTable, TableState, Tone};
     let empty = Vec::new();
     let bindings = sheet.terminals.get(&component.id).unwrap_or(&empty);
     if bindings.is_empty() {
         return;
     }
     // A pin marked no-connect is open on purpose, and not one to count.
-    let open_pins = bindings
+    let unconnected = bindings
         .iter()
         .filter(|(pin, net)| net.is_none() && !component.is_no_connect(pin))
         .count();
-    // The rows count themselves; the header speaks only for the open ones.
-    let open = (open_pins > 0).then(|| format!("{open_pins} open"));
-    section_header(ui, "Terminals", open.as_deref());
-    let mut select: Option<&str> = None;
-    for (pin, net) in bindings {
-        let no_connect = component.is_no_connect(pin);
-        let absent = if no_connect { "no connect" } else { "open" };
-        let row =
-            crate::workbench::design_system::property_row_link(ui, pin, net.as_deref(), absent);
-        match net {
-            Some(name) => {
-                if row.clicked() {
-                    select = Some(name.as_str());
+    // The rows say which pins; the header counts the ones to fix.
+    let count = (unconnected > 0).then(|| format!("{unconnected} unconnected"));
+    section_header(ui, "Terminals", count.as_deref());
+    // The nets start where the fields of the rows below start, so the table
+    // and the form read down one edge.
+    let pin_width =
+        (crate::workbench::design_system::field_text_offset(ui) - CELL_PAD).max(TERMINAL_PIN_MIN_W);
+    let columns = [
+        Column::words("Pin", pin_width).unsortable(),
+        Column::name("Net", 0.0).unsortable(),
+    ];
+    let rows = bindings
+        .iter()
+        .map(|(pin, net)| {
+            let pin_cell = Cell::text(pin_as_drawn(pin));
+            let net_cell = match net {
+                Some(name) => Cell::code(name).hint(format!("Select net {name} on the sheet")),
+                None if component.is_no_connect(pin) => {
+                    Cell::faint("no connect").hint("Marked no-connect, meant to stay open")
                 }
-                row.on_hover_text(format!("Select net {name} on the sheet"));
-            }
-            None if no_connect => {
-                row.on_hover_text("Marked no-connect, meant to stay open");
-            }
-            None => {
-                row.on_hover_text("Unconnected pin: wire it, or mark it no-connect");
-            }
-        }
-    }
-    if let Some(name) = select
+                None => Cell::text("unconnected")
+                    .toned(Tone::Caution)
+                    .hint("Unconnected pin: wire it, or mark it no-connect"),
+            };
+            vec![pin_cell, net_cell]
+        })
+        .collect::<Vec<_>>();
+    // A press picks a net, not a row: the table keeps no selection of its
+    // own between frames.
+    let mut state = TableState::default();
+    let response = DataTable::new("design-inspector-terminals", &columns, rows.len())
+        .state(&mut state)
+        .standard_rows()
+        .without_head_rules()
+        .show(ui, |index| rows[index].clone());
+    if let Some(name) = response
+        .clicked
+        .and_then(|index| bindings.get(index))
+        .and_then(|(_, net)| net.as_deref())
         && let Some(net) = sheet.nets.iter().find(|net| net.name == name)
     {
         select_net(cx, net);
+    }
+}
+
+/// The narrowest the Pin column is drawn, for a panel too narrow to align
+/// its nets with the form's fields.
+const TERMINAL_PIN_MIN_W: f32 = 48.0;
+
+/// A pin's name as the part's symbol writes it: a negative pin, such as a
+/// source's, ends in a minus sign, not the hyphen its netlist name is spelled
+/// with.
+#[must_use]
+pub fn pin_as_drawn(pin: &str) -> String {
+    match pin.strip_suffix('-') {
+        Some(stem) => format!("{stem}\u{2212}"),
+        None => pin.to_owned(),
     }
 }
 
