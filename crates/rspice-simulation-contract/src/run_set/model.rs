@@ -196,6 +196,22 @@ impl RunSetState {
         self.dimensions.iter().filter(|dimension| dimension.enabled)
     }
 
+    /// The rows a paired composition steps together, in the run set's
+    /// order: every row switched on that has more than one value. A row of
+    /// one value holds it at every point, so it pairs with nothing; a lone
+    /// row of several has nothing to pair with, and a full grid pairs none.
+    #[must_use]
+    pub fn paired_rows(&self) -> Vec<&RunSetDimension> {
+        if self.composition.mode != super::RunSetCompositionMode::Zipped {
+            return Vec::new();
+        }
+        let rows = self
+            .enabled_dimensions()
+            .filter(|row| row.values().len() > 1)
+            .collect::<Vec<_>>();
+        if rows.len() > 1 { rows } else { Vec::new() }
+    }
+
     /// Whether the run set runs its analyses at points of its own: an
     /// enabled axis, or Monte Carlo's trials, which need none.
     #[must_use]

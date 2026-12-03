@@ -191,6 +191,58 @@ fn a_zipped_space_refuses_unequal_non_scalar_lengths_instead_of_cycling() {
     assert_eq!(points[1].coordinates[2].1.lexical, "25");
 }
 
+/// A paired row shorter than the rows it steps with is refused at that row,
+/// naming both rows and their counts, with short words for a line that has
+/// room for no more; the longer rows and a row of one value are not.
+#[test]
+fn a_shorter_paired_row_is_refused_at_itself_naming_the_row_it_must_match() {
+    let mut state = bound_default();
+    state.composition = state.composition.with_mode(RunSetCompositionMode::Zipped);
+    set_values(&mut state, RunSetDimensionKind::ProcessSection, "TT\nSS");
+    set_values(&mut state, RunSetDimensionKind::Supply, "1.0");
+    let temperature = state
+        .enabled_dimension_of(RunSetDimensionKind::Temperature)
+        .expect("the fixture declares a temperature axis")
+        .name
+        .clone();
+    let process = state
+        .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
+        .expect("the fixture declares a process axis");
+    let (process_id, process_name) = (process.id.clone(), process.name.clone());
+
+    let paired = state
+        .paired_rows()
+        .iter()
+        .map(|row| row.name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(paired, [process_name.clone(), temperature.clone()]);
+    let refusals = validate(&state, 1)
+        .errors
+        .into_iter()
+        .filter(|error| error.id == "RUNSET-ZIP-LENGTH")
+        .collect::<Vec<_>>();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(
+        refusals[0].dimension_id.as_deref(),
+        Some(process_id.as_str())
+    );
+    assert_eq!(
+        refusals[0].message,
+        format!(
+            "2 values, but {process_name} is paired with {temperature}, which has 3. Paired \
+             rows step together, so give both the same number of values."
+        )
+    );
+    assert_eq!(refusals[0].short, Some("paired rows don't match"));
+
+    set_values(
+        &mut state,
+        RunSetDimensionKind::ProcessSection,
+        "TT\nSS\nFF",
+    );
+    assert!(validate(&state, 1).is_ready());
+}
+
 #[test]
 fn a_value_that_does_not_read_is_refused_and_one_already_held_blocks_the_run_set() {
     let mut state = RunSetState::pvt_fixture();

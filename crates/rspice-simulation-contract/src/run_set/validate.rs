@@ -23,6 +23,10 @@ pub struct RunSetError {
     pub corner_id: Option<String>,
     /// What is wrong, in the words the user needs to fix it.
     pub message: String,
+    /// The same refusal in a few words, for a line with room for no more:
+    /// `paired rows don't match`. `None` where the message's first clause is
+    /// short enough to say it.
+    pub short: Option<&'static str>,
 }
 
 impl RunSetError {
@@ -32,7 +36,15 @@ impl RunSetError {
             dimension_id: None,
             corner_id: None,
             message: message.into(),
+            short: None,
         }
+    }
+
+    /// The same refusal, said in `words` where a line has room for no more.
+    #[must_use]
+    pub(super) fn in_short(mut self, words: &'static str) -> Self {
+        self.short = Some(words);
+        self
     }
 
     pub(super) fn about(id: &'static str, dimension_id: &str, message: impl Into<String>) -> Self {
@@ -322,23 +334,30 @@ pub fn validate_with_task_count(
 
     let lengths: Vec<usize> = axis_lengths(state);
 
-    if state.composition.mode == RunSetCompositionMode::Zipped {
-        let mut non_scalar: Vec<usize> = lengths.iter().copied().filter(|len| *len != 1).collect();
-        non_scalar.sort_unstable();
-        non_scalar.dedup();
-        if non_scalar.len() > 1 {
-            errors.push(RunSetError::global(
-                "RUNSET-ZIP-LENGTH",
-                format!(
-                    "Paired rows need the same number of values; these rows have {}. A shorter \
-                     row is not repeated to fill the gap.",
-                    non_scalar
-                        .iter()
-                        .map(usize::to_string)
-                        .collect::<Vec<_>>()
-                        .join(" and ")
-                ),
-            ));
+    // Paired rows step together and a shorter one is not repeated to fill
+    // the gap, so each row shorter than the longest it is paired with is
+    // refused at that row, naming the row it must match.
+    let paired = state.paired_rows();
+    if let Some(longest) = paired
+        .iter()
+        .min_by_key(|row| std::cmp::Reverse(row.values().len()))
+    {
+        let most = longest.values().len();
+        for row in paired.iter().filter(|row| row.values().len() < most) {
+            errors.push(
+                RunSetError::about(
+                    "RUNSET-ZIP-LENGTH",
+                    &row.id,
+                    format!(
+                        "{} values, but {} is paired with {}, which has {most}. Paired rows \
+                         step together, so give both the same number of values.",
+                        row.values().len(),
+                        row.name,
+                        longest.name
+                    ),
+                )
+                .in_short("paired rows don't match"),
+            );
         }
     }
 
