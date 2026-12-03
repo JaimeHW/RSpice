@@ -1310,10 +1310,10 @@ mod tests {
         }
     }
 
-    /// Off Results the dock's Plot and Measurements pages show the run the
-    /// page plots. Add measurement there keeps the measurement with that
-    /// run's working view, the one the Measurements page reads; it was
-    /// refused with "Open a result in Results".
+    /// Off Results the dock's Plot page shows the run it plots. Add
+    /// measurement there keeps the measurement with that run's working view,
+    /// the one Results' Measurements page reads while it shows the run; it
+    /// was refused with "Open a result in Results".
     #[test]
     fn over_the_drawing_the_dock_keeps_a_measurement_with_the_runs_view() {
         let mut run = SimulationRun::new(1);

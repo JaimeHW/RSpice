@@ -137,11 +137,15 @@ pub fn show(ui: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
 
 /// The page the dock shows: the one chosen, unless it is a page the dock
 /// does not offer now (Plot away from the pages that plot in the dock, or
-/// with nothing to plot; Cursors with no sheet that has them), when it is
-/// the console's.
+/// with nothing to plot; Measurements and Calculator away from Results;
+/// Cursors with no sheet that has them), when it is the console's. The
+/// choice itself is kept, so Results shows it again.
 fn shown_page(app: &impl WorkbenchHost) -> ConsolePage {
     match app.workbench().console_page {
         ConsolePage::Plot if !plot_offered(app) => ConsolePage::Console,
+        ConsolePage::Measurements if !app.workbench().offers_measurements_page() => {
+            ConsolePage::Console
+        }
         ConsolePage::Cursors if !app.session().offers_cursors() => ConsolePage::Console,
         ConsolePage::Calculator if !app.session().offers_calculator() => ConsolePage::Console,
         page => page,
@@ -335,25 +339,37 @@ pub fn console_tabs(
     let mut expand = false;
     let mut focus = None;
     // The Plot tab leads while there is a result to plot on a page that plots
-    // in the dock; the References tab stands for a list, and goes when the
-    // list does; the Cursors tab stands beside Measurements while a sheet
-    // with cursors is shown.
+    // in the dock; Results' own pages stand after Problems while Results is
+    // in front: Measurements, Cursors while a sheet with cursors is shown,
+    // and Calculator; the References tab stands for a list, and goes when the
+    // list does.
     let plot = plot_offered(app);
     let plot_status = if plot {
         app.session_mut().plot_status()
     } else {
         None
     };
-    let cursors = app.session().offers_cursors();
-    let calculator = app.session().offers_calculator();
+    let results_pages = [
+        (
+            ConsolePage::Measurements,
+            app.workbench().offers_measurements_page(),
+        ),
+        (ConsolePage::Cursors, app.session().offers_cursors()),
+        (ConsolePage::Calculator, app.session().offers_calculator()),
+    ]
+    .into_iter()
+    .filter_map(|(page, offered)| offered.then_some(page))
+    .collect::<Vec<_>>();
     let pages = plot
         .then_some(ConsolePage::Plot)
         .into_iter()
         .chain(ConsolePage::ALL.into_iter().flat_map(|page| {
-            let measured = page == ConsolePage::Measurements;
-            std::iter::once(page)
-                .chain((measured && cursors).then_some(ConsolePage::Cursors))
-                .chain((measured && calculator).then_some(ConsolePage::Calculator))
+            let after = if page == ConsolePage::Problems {
+                results_pages.as_slice()
+            } else {
+                &[]
+            };
+            std::iter::once(page).chain(after.iter().copied())
         }))
         .chain(
             app.workbench()

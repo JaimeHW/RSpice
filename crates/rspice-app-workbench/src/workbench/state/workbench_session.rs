@@ -287,6 +287,10 @@ pub enum ConsolePage {
     #[default]
     Console,
     Problems,
+    /// What the shown result measures: the measurements its view keeps, the
+    /// outputs of the test that made it and the netlist's `.MEAS` results.
+    /// Its tab shows while Results is in front; elsewhere Simulate's Outputs
+    /// page, the Project overview and Verify's specifications list them.
     Measurements,
     /// What the cursors and markers of the shown sheet read. Its tab shows
     /// while Results shows a sheet that has them.
@@ -301,14 +305,10 @@ pub enum ConsolePage {
 }
 
 impl ConsolePage {
-    /// The pages the dock always has. References joins them while there is
-    /// a list.
-    pub const ALL: [Self; 4] = [
-        Self::Console,
-        Self::Problems,
-        Self::Measurements,
-        Self::Runs,
-    ];
+    /// The pages the dock always has. Measurements, Cursors and Calculator
+    /// join them while Results is in front, and References while there is a
+    /// list.
+    pub const ALL: [Self; 3] = [Self::Console, Self::Problems, Self::Runs];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -1009,9 +1009,9 @@ impl WorkbenchSession {
 
     /// Whether the dock's pages read the run its Plot page draws: under the
     /// drawing, the netlist or the plan, the command palette over them
-    /// included. Its Plot, Measurements and Cursors pages then read one
-    /// view, that run's working view, never a document open in Results; in
-    /// Results they read the document shown.
+    /// included. Its Plot page, and a measurement added over it, then read
+    /// one view, that run's working view, never a document open in Results;
+    /// in Results the dock reads the document shown.
     #[must_use]
     pub fn dock_reads_plotted_run(&self) -> bool {
         self.route_plots_in_dock(self.working_route().surface_id())
@@ -1040,6 +1040,14 @@ impl WorkbenchSession {
     #[must_use]
     pub fn offers_plot_page(&self, project_open: bool, has_retained_result: bool) -> bool {
         project_open && has_retained_result && self.plots_in_dock()
+    }
+
+    /// Whether the dock offers its Measurements page: while Results is in
+    /// front. Under the other workspaces Simulate's Outputs page, the
+    /// Project overview and Verify's specifications list what it would.
+    #[must_use]
+    pub fn offers_measurements_page(&self) -> bool {
+        self.workspace == Workspace::Results
     }
 
     /// Whether the dock shows `page` now: open, out of focus mode, on it.

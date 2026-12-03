@@ -629,9 +629,10 @@ fn a_measurement_added_to_a_document_is_kept_with_its_pane() {
 
 /// Under a drawing the dock reads one view: the one its Plot page draws.
 /// With a saved document open in Results, a measurement added over Design's
-/// Plot page is kept with the shown run's working view and is listed on
-/// Design's Measurements page. That page read the saved document instead,
-/// and listed nothing.
+/// Plot page is kept with the shown run's working view, not with the saved
+/// document, and Results' Measurements page lists it while Results shows
+/// the run. Design's own Measurements page, before only Results had one,
+/// read the saved document instead, and listed nothing.
 #[test]
 fn a_measurement_added_over_the_plot_page_is_on_the_measurements_page() {
     use crate::feature_tests::replay::{Control, Replay};
@@ -663,6 +664,20 @@ fn a_measurement_added_over_the_plot_page_is_on_the_measurements_page() {
         "the saved document is not what the reader measured"
     );
 
+    // Results shows the run the Plot page drew.
+    let dataset = replay
+        .app
+        .state
+        .model
+        .simulation
+        .active_run()
+        .expect("the plotted run")
+        .dataset_id;
+    let workbench = &mut replay.app.state.workbench;
+    workbench.activate(Workspace::Results);
+    workbench
+        .documents
+        .activate(WorkspaceDocumentId::ResultDataset(dataset));
     let tab = |controls: &[Control]| {
         controls
             .iter()

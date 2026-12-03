@@ -5,7 +5,6 @@
 //! reads an expression rather than adding it twice.
 
 use egui::accesskit::Role;
-use rspice_app_state::state::SimulationPage;
 use rspice_app_workbench::workbench::state::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
 
@@ -121,6 +120,7 @@ fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
     );
     // Results lists it where it listed a measurement, under the test.
     let workbench = &mut e.replay.app.state.workbench;
+    workbench.activate(Workspace::Results);
     workbench.open_console();
     workbench.choose_dock_page(ConsolePage::Measurements, false);
     e.step(Vec::new());
@@ -175,16 +175,17 @@ fn an_added_output_leaves_its_run_current_and_a_save_tick_does_not() {
     );
 }
 
-/// The dock's Add measurement over Simulate, before any run, adds to the
-/// open test and stays on Simulate, which shows the row on its Outputs page.
+/// The dock's Add measurement over Results, before any run, adds to the
+/// open test and stays on Results; Simulate's Outputs page has the row
+/// selected.
 #[test]
 fn the_docks_add_measurement_adds_to_the_open_test_with_no_run() {
     let mut engineer = Engineer::new_project("margin");
     let e = &mut engineer;
     one_pole_amplifier(e, &["1000"]);
-    e.setup_page("Analyses");
     let before = outputs(e);
     let workbench = &mut e.replay.app.state.workbench;
+    workbench.activate(Workspace::Results);
     workbench.open_console();
     workbench.choose_dock_page(ConsolePage::Measurements, false);
 
@@ -196,15 +197,11 @@ fn the_docks_add_measurement_adds_to_the_open_test_with_no_run() {
 
     let app = &e.replay.app;
     assert!(app.state.model.simulation.retained.runs.is_empty());
-    assert_eq!(app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(app.state.workbench.workspace, Workspace::Results);
     assert!(app.state.results.result_document_dialog.is_none());
     let mut added = before.clone();
     added.push((MARGIN_NAME.to_owned(), PHASE_MARGIN.to_owned()));
     assert_eq!(outputs(e), added);
-    assert_eq!(
-        e.replay.app.state.simulate.simulation_page,
-        SimulationPage::Outputs
-    );
     assert_eq!(
         e.replay.app.state.simulate.selected_saved_output.as_deref(),
         Some(MARGIN_NAME)
@@ -310,8 +307,8 @@ fn an_output_edited_after_a_run_is_read_again_on_it() {
     let mut engineer = Engineer::new_project("margin");
     let e = &mut engineer;
     one_pole_amplifier(e, &["1000"]);
-    e.setup_page("Analyses");
     let workbench = &mut e.replay.app.state.workbench;
+    workbench.activate(Workspace::Results);
     workbench.open_console();
     workbench.choose_dock_page(ConsolePage::Measurements, false);
     e.press("+ Add measurement\u{2026}", Role::Button);
