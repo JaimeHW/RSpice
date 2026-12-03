@@ -209,7 +209,8 @@ fn recognized_but_unsupported_constructs_say_why() {
 
 /// A Spectre deck's periodic statements reach the engine as the SPICE cards
 /// that state them: `pss` and `hb` as `.PSS` and `.HB`, `pac` and `hbac` as
-/// `.PAC` around them, and `pnoise` and `hbnoise` as `.PNOISE`.
+/// `.PAC` around them, `pnoise` and `hbnoise` as `.PNOISE`, and `hbxf` as the
+/// every-source `.PXF`.
 #[test]
 fn periodic_analyses_lower_to_the_spice_cards_that_state_them() {
     let netlist = adapt(
@@ -223,7 +224,8 @@ fn periodic_analyses_lower_to_the_spice_cards_that_state_them() {
          pn1 (out 0) pnoise start=1k stop=100k dec=5\n\
          hb1 hb funds=[\"frf\"] maxharms=[8]\n\
          hbac1 hbac start=1k stop=100k dec=5 maxsideband=4\n\
-         hn1 (out 0) hbnoise start=1k stop=100k dec=5 maxsideband=4\n",
+         hn1 (out 0) hbnoise start=1k stop=100k dec=5 maxsideband=4\n\
+         hx1 (out 0) hbxf start=1k stop=100k dec=5 maxsideband=4\n",
     );
     let kinds = netlist
         .analyses
@@ -241,6 +243,7 @@ fn periodic_analyses_lower_to_the_spice_cards_that_state_them() {
                 rspice_core::netlist::PeriodicSourceSelector::Hb => ".PNOISE FROM=HB",
                 _ => ".PNOISE",
             },
+            AnalysisCommand::Hbxf(_) => ".PXF SOURCES=ALL",
             other => panic!("a periodic statement lowered to {other:?}"),
         })
         .collect::<Vec<_>>();
@@ -252,33 +255,32 @@ fn periodic_analyses_lower_to_the_spice_cards_that_state_them() {
             ".PNOISE FROM=PSS",
             ".HB",
             ".PAC FROM=HB",
-            ".PNOISE FROM=HB"
+            ".PNOISE FROM=HB",
+            ".PXF SOURCES=ALL"
         ]
     );
     rspice_core::execution::DeckPlan::from_netlist(&netlist, &Default::default())
         .expect("each small-signal analysis binds to the steady state before it");
 }
 
-const EVERY_SOURCE_TRANSFER_REFUSAL: &str = "Spectre's pxf and hbxf analyses report the \
-     transfer from every source into one output and are not lowered yet; state hbxf as a .PXF \
-     card with SOURCES=ALL and FROM=HB after an .HB, and pxf one path at a time as a .PXF card \
-     with INPUT= and FROM=PSS";
+const SHOOTING_EVERY_SOURCE_TRANSFER_REFUSAL: &str = "Spectre's pxf analysis reports the \
+     transfer from every source into one output around a pss, and RSpice reads every source's \
+     transfer only around a harmonic-balance steady state; solve the steady state with hb and \
+     read the transfers with hbxf, or state each path as a .PXF card with INPUT= and FROM=PSS";
 
 #[test]
-fn every_source_transfers_are_refused_with_the_spice_cards_that_state_them() {
-    for (name, statement) in [
-        ("pxf", "pxf1 (out 0) pxf start=1k stop=1M dec=10"),
-        ("hbxf", "hbxf1 (out 0) hbxf start=1k stop=1M dec=10"),
-    ] {
-        let message = refuse(name, &format!("simulator lang=spectre\n{statement}\n"));
-        assert!(
-            message.contains(&format!(
-                "unsupported native Spectre instance master '{name}': \
-                 {EVERY_SOURCE_TRANSFER_REFUSAL}"
-            )),
-            "{message}"
-        );
-    }
+fn every_source_transfers_around_a_pss_are_refused_with_what_to_write() {
+    let message = refuse(
+        "pxf",
+        "simulator lang=spectre\npxf1 (out 0) pxf start=1k stop=1M dec=10\n",
+    );
+    assert!(
+        message.contains(&format!(
+            "unsupported native Spectre instance master 'pxf': \
+             {SHOOTING_EVERY_SOURCE_TRANSFER_REFUSAL}"
+        )),
+        "{message}"
+    );
 }
 
 const HARMONIC_BALANCE_LOOP_GAIN_REFUSAL: &str = "hbstb is a harmonic-balance loop-gain \

@@ -549,13 +549,15 @@ fn record_instance_names(names: &mut SpectreNames, instance: &SpectreInstance, l
     }
     for parameter in &instance.parameters {
         match parameter.name.as_str() {
-            "dev" | "iprobe" | "oprobe" if analysis => {
+            "dev" | "iprobe" | "oprobe" | "probe" if analysis => {
                 names.instance(&parameter.value, line, false)
             }
             "param" if analysis => names.parameter(&parameter.value, line, false),
-            // These select a keyword (`relative`, `timeaverage`), not a
-            // parameter.
-            "sweeptype" | "noisetype" if analysis => {}
+            // These select a keyword (`relative`, `timeaverage`, `usb`), not
+            // a parameter.
+            "sweeptype" | "noisetype" | "noiseout" | "refsidebandoption" | "stimuli"
+            | "freqaxis"
+                if analysis => {}
             // A primitive's `type=` selects a keyword (`sine`, `pulse`), not
             // a parameter.
             "type" if primitive => {}
@@ -1419,15 +1421,16 @@ spectre_constructs! {
     MasterHb => (SpectreNamespace::Master, SpectreSupport::Lowered, ["hb"]),
     MasterHbac => (SpectreNamespace::Master, SpectreSupport::Lowered, ["hbac"]),
     MasterHbnoise => (SpectreNamespace::Master, SpectreSupport::Lowered, ["hbnoise"]),
+    MasterHbxf => (SpectreNamespace::Master, SpectreSupport::Lowered, ["hbxf"]),
     MasterPeriodicTransfer => (
         SpectreNamespace::Master,
         SpectreSupport::Unsupported(
-            "Spectre's pxf and hbxf analyses report the transfer from every source into one \
-             output and are not lowered yet; state hbxf as a .PXF card with SOURCES=ALL and \
-             FROM=HB after an .HB, and pxf one path at a time as a .PXF card with INPUT= and \
-             FROM=PSS",
+            "Spectre's pxf analysis reports the transfer from every source into one output \
+             around a pss, and RSpice reads every source's transfer only around a harmonic-balance \
+             steady state; solve the steady state with hb and read the transfers with hbxf, or \
+             state each path as a .PXF card with INPUT= and FROM=PSS",
         ),
-        ["pxf", "hbxf"],
+        ["pxf"],
     ),
     MasterHarmonicBalanceStability => (
         SpectreNamespace::Master,
@@ -2074,6 +2077,7 @@ fn lower_spectre_analysis(
             line,
             Carrier::HarmonicBalance,
         )?,
+        "hbxf" => periodic::lower_spectre_hbxf(instance, symbols, &mut parameters, line)?,
         _ => {
             return Err(unsupported_construct(
                 SpectreNamespace::Master,
@@ -2094,7 +2098,7 @@ const ANALYSIS_TOOL_CONTROLS: &[&str] = &["write", "writefinal", "annotate", "ti
 /// The Spectre analyses this adapter lowers to a canonical card.
 const LOWERED_ANALYSES: &[&str] = &[
     "tran", "dc", "ac", "noise", "sweep", "acmatch", "pss", "hb", "pac", "hbac", "pnoise",
-    "hbnoise",
+    "hbnoise", "hbxf",
 ];
 
 fn lower_spectre_transient(

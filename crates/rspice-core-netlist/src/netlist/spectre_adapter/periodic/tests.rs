@@ -175,6 +175,33 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
              .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=6 INPUT=VVRF INPUTSIDEBAND=0 \
              FROM=HB",
         ),
+        // Every source's transfer into one output, at each input sideband
+        // the hb keeps harmonics for.
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[6]\nhx1 (out 0) hbxf start=1k stop=100k dec=5",
+            ".HB 1Meg HARMS=12 SOURCE1=VVRF\n\
+             .PXF DEC 5 1k 100k OUT=V(out) SOURCES=ALL MAXSIDEBAND=6 FROM=HB",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[6]\n\
+             hx1 (out vdd) hbxf start=1k stop=100k dec=5 sidevec=[1 -1 0] stimuli=sources",
+            ".HB 1Meg HARMS=6 SOURCE1=VVRF\n\
+             .PXF DEC 5 1k 100k OUT=V(out,vdd) SOURCES=ALL SIDEBANDS=(1,-1,0) FROM=HB",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\n\
+             hx1 hbxf start=1k stop=100k dec=5 probe=VDD maxsideband=2 sweeptype=relative \
+             relharmvec=[1] freqaxis=out",
+            ".HB 1Meg HARMS=10 SOURCE1=VVRF\n\
+             .PXF DEC 5 1k 100k OUT=I(VVDD) SOURCES=ALL MAXSIDEBAND=2 SWEEPTYPE=RELATIVE \
+             RELHARMNUM=1 FREQAXIS=OUT FROM=HB",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[3]\n\
+             hx1 (out 0) hbxf start=1k stop=100k dec=5 maxsideband=7 freqaxis=absin",
+            ".HB 1Meg HARMS=6 SOURCE1=VVRF\n\
+             .PXF DEC 5 1k 100k OUT=V(out) SOURCES=ALL MAXSIDEBAND=3 FROM=HB",
+        ),
     ] {
         assert_eq!(
             format!("{:?}", analyses(statements)),
@@ -321,6 +348,29 @@ fn a_several_tone_hb_solves_each_tone_apart_and_reads_sidebands_as_tone_vectors(
              .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) SOURCE=VVRF INLATTICE=(0,0) \
              FROM=QPSS",
         ),
+        // Every source's transfer, from each input sideband Spectre reads.
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             hx1 (out 0) hbxf start=1k stop=100k dec=5",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPXF DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) SOURCES=ALL INLATTICES=ALL \
+             FROM=QPSS",
+        ),
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             hx1 hbxf start=1k stop=100k dec=5 probe=VLO maxsideband=1 freqaxis=out",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPXF DEC 5 1k 100k OUT=I(VVLO) OUTLATTICE=(0,0) SOURCES=ALL MAXORDERS=(1,2) \
+             FROM=QPSS",
+        ),
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[2 1]\n\
+             hx1 (out 0) hbxf start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1 1] \
+             maxsideband=1",
+            ".QPSS 1.1Meg 1Meg HARMS=(2,1)\n\
+             .QPXF DEC 5 1k 100k OUT=V(out) OUTLATTICE=(1,1) AXIS=OFFSET SOURCES=ALL \
+             INLATTICES=((0,0),(0,1),(1,0),(1,1),(2,0),(2,1)) FROM=QPSS",
+        ),
     ] {
         let lowered = spectre(TWO_TONE, statements)
             .unwrap_or_else(|error| panic!("{statements}: {error}"))
@@ -360,6 +410,23 @@ fn a_several_tone_hb_solves_each_tone_apart_and_reads_sidebands_as_tone_vectors(
              hn1 (out 0) hbnoise start=1k stop=100k dec=5 iprobe=VRF refsideband=[1]",
             "gives refsideband=[1], 1 harmonic; the hb before it solves 2 tones, so give one \
              harmonic for each",
+        ),
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]\n\
+             hx1 (out 0) hbxf start=1k stop=100k dec=5 freqaxis=in",
+            "gives freqaxis=in; RSpice states a several-tone transfer against its output \
+             frequency, which is Spectre's freqaxis=out",
+        ),
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]\n\
+             hx1 (out 0) hbxf start=1k stop=100k dec=5 sidevec=[1]",
+            "gives sidevec=[1], sidebands of one tone, and the hb before it solves 2 tones",
+        ),
+        (
+            "parameters hh=2\nhb1 hb funds=[\"flo\" \"frf\"] maxharms=[hh 1]\n\
+             hx1 (out 0) hbxf start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1 1] \
+             maxsideband=1",
+            "sweeps relative to a harmonic vector around an hb whose counts are not numbers",
         ),
     ] {
         let message = refusal(TWO_TONE, statements);
@@ -476,15 +543,45 @@ fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
              pn1 (out 0) pnoise start=1k stop=1M dec=5 sweeptype=relative relharmnum=2",
             "sweeps relative to harmonic 2 of an oscillator",
         ),
-        // Every source's transfer is not one .PXF path.
+        // RSpice reads every source's transfer around harmonic balance only.
         (
             "pss1 pss fund=1M\npx1 (out 0) pxf start=1k stop=1M dec=5",
-            "unsupported native Spectre instance master 'pxf': Spectre's pxf and hbxf analyses report \
-             the transfer from every source",
+            "unsupported native Spectre instance master 'pxf': Spectre's pxf analysis reports the \
+             transfer from every source into one output around a pss",
         ),
         (
-            "hb1 hb funds=[\"frf\"]\nhx1 (out 0) hbxf start=1k stop=1M dec=5",
-            "unsupported native Spectre instance master 'hbxf'",
+            "hb1 hb funds=[\"frf\"]\nhx1 hbxf start=1k stop=1M dec=5",
+            "Spectre hbxf analysis 'hx1' names no output",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\nhx1 hbxf start=1k stop=1M dec=5 probe=R1",
+            "reads its transfers into probe='R1', which is not a voltage source declared in this \
+             file",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\nhx1 (out 0) hbxf start=1k stop=1M dec=5 probe=VDD",
+            "names both a node list and probe=",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\n\
+             hx1 (out 0) hbxf start=1k stop=1M dec=5 stimuli=nodes_and_terminals",
+            "gives stimuli=nodes_and_terminals; RSpice reads the transfer from every independent \
+             source",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\n\
+             hx1 (out 0) hbxf start=1k stop=1M dec=5 maxsideband=2 sidevec=[1]",
+            "gives both maxsideband= and sidevec=",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[2]\n\
+             hx1 (out 0) hbxf start=1k stop=1M dec=5 sidevec=[-3 0]",
+            "gives sidevec=[-3 0], which names sideband -3, beyond the 2 harmonics the hb before \
+             it keeps; RSpice reads no sideband past them, so give that hb maxharms=[3] or more",
+        ),
+        (
+            "hb1 hb funds=[\"frf\"]\nhx1 (out 0) hbxf start=1k stop=1M dec=5 freqaxis=sideways",
+            "gives freqaxis=sideways; RSpice reads absin, in or out",
         ),
     ] {
         let message = refusal(CIRCUIT, statements);
