@@ -1166,6 +1166,9 @@ fn signals_picked_on_the_schematic_are_outputs_one_undo_step_each() {
         Workspace::Design,
         "the schematic takes the clicks"
     );
+    // The pick's bar takes its row over the drawing on the schematic's first
+    // frame, so the taps aim at where the drawing stands under it.
+    e.step(Vec::new());
     e.tap(out);
     e.tap(body);
     assert_eq!(
@@ -1194,4 +1197,73 @@ fn signals_picked_on_the_schematic_are_outputs_one_undo_step_each() {
         ["V(out)"],
         "one step of Undo each"
     );
+}
+
+/// While Outputs picks on the schematic, a bar over the drawing says what to
+/// click and how many it has picked, and its Done ends the pick back on
+/// Outputs, as Escape does, with what was picked added.
+#[test]
+fn done_on_the_pick_bar_ends_the_pick_back_on_outputs() {
+    use rspice_app_state::state::SimulationPage;
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut engineer = Engineer::new_project("picked-done");
+    let e = &mut engineer;
+    divider(e);
+    let r2 = e
+        .replay
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|part| part.spice_instance_name().eq_ignore_ascii_case("r2"))
+        .cloned()
+        .expect("R2 is drawn");
+    let out = e.pins_of(&r2)[0].1;
+    e.setup_page("Outputs");
+    e.press("Pick on schematic", Role::Button);
+    e.step(Vec::new());
+    assert!(
+        e.painted()
+            .contains("as many as you need. None picked yet."),
+        "the bar says what to click"
+    );
+    e.tap(out);
+    assert!(
+        e.painted().contains("1 picked."),
+        "the bar counts the picks"
+    );
+    e.press("Done", Role::Button);
+    let app = &e.replay.app.state;
+    assert_eq!(app.workbench.workspace, Workspace::Simulate);
+    assert_eq!(app.simulate.simulation_page, SimulationPage::Outputs);
+    assert!(app.workbench.schematic_pick.armed().is_none());
+    e.step(Vec::new());
+    let plan = e
+        .replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .expect("a plan")
+        .id();
+    let picked = e
+        .replay
+        .app
+        .state
+        .model
+        .workspace
+        .content
+        .plan_data(plan)
+        .is_some_and(|data| {
+            data.saved_outputs
+                .iter()
+                .any(|output| output.source_expression == "V(out)")
+        });
+    assert!(picked, "the picked pin's voltage is an output");
 }

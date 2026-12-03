@@ -68,18 +68,27 @@ pub struct PickAnswer {
 pub struct SchematicPick {
     armed: Option<PickRequest>,
     answers: Vec<PickAnswer>,
+    /// How many names the armed pick has given.
+    picked: usize,
 }
 
 impl SchematicPick {
     /// Arm `request`, replacing any pick armed before it.
     pub fn arm(&mut self, request: PickRequest) {
         self.armed = Some(request);
+        self.picked = 0;
     }
 
     /// The armed pick.
     #[must_use]
     pub fn armed(&self) -> Option<&PickRequest> {
         self.armed.as_ref()
+    }
+
+    /// How many names the armed pick has given so far.
+    #[must_use]
+    pub const fn picked(&self) -> usize {
+        self.picked
     }
 
     /// Give up the armed pick; returns it.
@@ -97,6 +106,7 @@ impl SchematicPick {
             field: request.field,
             name: name.into(),
         });
+        self.picked += 1;
         if request.repeat {
             return None;
         }

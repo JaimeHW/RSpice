@@ -32,24 +32,12 @@ const LIST_MIN_ROWS: f32 = 4.0;
 
 /// Arm a pick on the schematic for `request` and show the drawing: its next
 /// click names what is under it for `request.owner`'s field, and Escape
-/// gives the pick up. The names come back through [`take_picked_names`].
+/// gives the pick up. The bar over the drawing says what to click, so the
+/// status line says nothing of its own. The names come back through
+/// [`take_picked_names`].
 pub(crate) fn pick_on_schematic(wb: &mut WorkbenchSession, request: PickRequest) {
-    let prompt = if request.repeat {
-        format!(
-            "Click {} on the schematic for {}, as many as you need, then press Escape.",
-            request.kind.what(),
-            request.label
-        )
-    } else {
-        format!(
-            "Click {} on the schematic for {}, or press Escape to cancel.",
-            request.kind.what(),
-            request.label
-        )
-    };
     wb.schematic_pick.arm(request);
     wb.activate(Workspace::Design);
-    wb.prompt(prompt);
 }
 
 /// The names picked on the schematic for `owner` that it has not taken yet,

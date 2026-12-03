@@ -44,6 +44,7 @@ fn show_document(
         read_only_banner(ui, cx.model, cx.wb);
     }
     occurrence_scope_banner(ui, cx.model);
+    pick_banner(ui, cx.wb);
     tool_options::show(ui, cx.model, cx.state);
     let content_rect = ui.available_rect_before_wrap();
     let symbols = cx.handles.symbols;
@@ -537,7 +538,8 @@ fn read_only_banner(
         ),
     };
     let action = (cause == ReadOnlyCause::HierarchyReference).then_some("Make editable");
-    let (_, clicked) = canvas_banner_with_action(ui, Problem::Warning, &message, action);
+    let (_, clicked) =
+        canvas_banner_with_action(ui, BannerMark::Problem(Problem::Warning), &message, action);
     if clicked {
         model
             .workspace
@@ -550,18 +552,61 @@ fn read_only_banner(
     }
 }
 
+/// While a field in another workspace waits for a name from the drawing,
+/// say what to click and for what, and how many names the pick has given
+/// while it keeps taking clicks. Its button ends the pick as Escape does,
+/// back where the field stands: Done for a pick that keeps taking clicks,
+/// Cancel for one that ends at its answer.
+fn pick_banner(ui: &mut Ui, wb: &mut crate::workbench::state::WorkbenchSession) {
+    let Some(request) = wb.schematic_pick.armed() else {
+        return;
+    };
+    let what = request.kind.what();
+    let (message, action) = if request.repeat {
+        let picked = match wb.schematic_pick.picked() {
+            0 => "None picked yet.".to_owned(),
+            count => format!("{count} picked."),
+        };
+        (
+            format!(
+                "Click {what} on the schematic for {}, as many as you need. {picked}",
+                request.label
+            ),
+            "Done",
+        )
+    } else {
+        (
+            format!("Click {what} on the schematic for {}.", request.label),
+            "Cancel",
+        )
+    };
+    let (_, pressed) = canvas_banner_with_action(ui, BannerMark::Pick, &message, Some(action));
+    if pressed && let Some(pick) = wb.schematic_pick.cancel() {
+        wb.activate(pick.return_to);
+    }
+}
+
+/// What leads a canvas banner.
+#[derive(Debug, Clone, Copy)]
+enum BannerMark {
+    /// A problem's mark, in its colour.
+    Problem(Problem),
+    /// A pick's, the mark on the button that armed it.
+    Pick,
+}
+
 /// One banner over the canvas: a problem's mark, then the words in the
 /// ordinary tone on the panel's own inset, which runs the page's whole
 /// width however short the words are.
 fn canvas_banner(ui: &mut Ui, problem: Problem, message: &str) -> egui::Response {
-    canvas_banner_with_action(ui, problem, message, None).0
+    canvas_banner_with_action(ui, BannerMark::Problem(problem), message, None).0
 }
 
 /// [`canvas_banner`] with a button after the words that lifts what it
 /// reports, and whether that button was pressed.
 fn canvas_banner_with_action(
     ui: &mut Ui,
-    problem: Problem,
+    lead: BannerMark,
     message: &str,
     action: Option<&str>,
 ) -> (egui::Response, bool) {
@@ -579,7 +624,12 @@ fn canvas_banner_with_action(
                     egui::vec2(CANVAS_BANNER_MARK_SIDE, CANVAS_BANNER_MARK_SIDE),
                     egui::Sense::hover(),
                 );
-                paint_problem_mark(ui.painter(), mark, problem);
+                match lead {
+                    BannerMark::Problem(problem) => paint_problem_mark(ui.painter(), mark, problem),
+                    BannerMark::Pick => {
+                        crate::ui::icons::Icon::Select.paint(ui.painter(), mark, t.color.text_dim)
+                    }
+                }
                 let words = ui.label(message);
                 let pressed = action.is_some_and(|action| ui.button(action).clicked());
                 (words, pressed)
