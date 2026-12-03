@@ -58,10 +58,11 @@ fn consumers() -> Vec<AnalysisSpec> {
             points_per_unit: 3,
             sweep: FrequencySweep::Linear,
             input_source: "V1".into(),
-            output_node: "out".into(),
+            output_node: Some("out".into()),
             output_ref: "0".into(),
             input_lattice: vec![0, 0],
             output_lattice: vec![1, -1],
+            lattice_bounds: None,
             controls: Default::default(),
         },
         AnalysisSpec::Qpxf {

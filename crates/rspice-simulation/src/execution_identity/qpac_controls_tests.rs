@@ -89,3 +89,45 @@ fn qpac_controls_identity_preserves_legacy_bytes_and_covers_every_active_option(
         "inactive generated sweep does not change an explicit-list request"
     );
 }
+
+/// A run that names no output digests apart from every run that names one,
+/// and its lattice bounds are part of what it digests.
+#[test]
+fn a_qpac_without_an_output_has_an_identity_of_its_own() {
+    let named = QuasiPeriodicAcDraft::default().to_spec().unwrap();
+    let mut unnamed = named.clone();
+    if let AnalysisSpec::Qpac {
+        output_node,
+        output_ref,
+        output_lattice,
+        ..
+    } = &mut unnamed
+    {
+        *output_node = None;
+        output_ref.clear();
+        output_lattice.clear();
+    }
+    unnamed.validate().unwrap();
+    let mut bounded = unnamed.clone();
+    if let AnalysisSpec::Qpac { lattice_bounds, .. } = &mut bounded {
+        *lattice_bounds = Some(rspice_core::netlist::QpacLatticeBounds {
+            minimum: vec![-1, -1],
+            maximum: vec![1, 1],
+        });
+    }
+    bounded.validate().unwrap();
+    let mut wider = bounded.clone();
+    if let AnalysisSpec::Qpac {
+        lattice_bounds: Some(bounds),
+        ..
+    } = &mut wider
+    {
+        bounds.maximum = vec![2, 1];
+    }
+    let digests = [&named, &unnamed, &bounded, &wider].map(digest);
+    for (i, a) in digests.iter().enumerate() {
+        for b in &digests[i + 1..] {
+            assert_ne!(a, b);
+        }
+    }
+}

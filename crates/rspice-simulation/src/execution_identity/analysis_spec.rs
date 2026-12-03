@@ -1086,7 +1086,12 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
                 writer.i32(*output_sideband);
             }
         }
-        AnalysisSpec::Qpac { controls, .. } => {
+        AnalysisSpec::Qpac {
+            output_node,
+            lattice_bounds,
+            controls,
+            ..
+        } => {
             encode_quasi_periodic_transfer(writer, spec);
             if controls != &rspice_simulation_contract::analysis_spec::QpacControls::default() {
                 writer.string("qpac-controls-v1");
@@ -1105,6 +1110,18 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
                 writer.f64(controls.solver.linear.relative_tolerance);
                 writer.f64(controls.solver.current_absolute_tolerance);
                 writer.f64(controls.solver.voltage_absolute_tolerance);
+            }
+            // A run that names its output digests the bytes it always did.
+            if output_node.is_none() {
+                writer.string("qpac-every-sideband-v1");
+                writer.option(lattice_bounds.as_ref(), |w, bounds| {
+                    for tuple in [&bounds.minimum, &bounds.maximum] {
+                        w.sequence(tuple.len());
+                        for value in tuple {
+                            w.i32(*value);
+                        }
+                    }
+                });
             }
         }
         AnalysisSpec::Qpnoise {
@@ -1361,6 +1378,8 @@ fn encode_quasi_periodic_transfer(writer: &mut CanonicalWriter, spec: &AnalysisS
         input_lattice,
         output_lattice,
     ) = match spec {
+        // A QPAC that names no output writes an empty node here, and its
+        // own block after the controls says so.
         AnalysisSpec::Qpac {
             start_freq,
             stop_freq,
@@ -1372,8 +1391,18 @@ fn encode_quasi_periodic_transfer(writer: &mut CanonicalWriter, spec: &AnalysisS
             input_lattice,
             output_lattice,
             ..
-        }
-        | AnalysisSpec::Qpxf {
+        } => (
+            *start_freq,
+            *stop_freq,
+            *points_per_unit,
+            *sweep,
+            input_source.as_str(),
+            output_node.as_deref().unwrap_or_default(),
+            output_ref.as_str(),
+            input_lattice.as_slice(),
+            output_lattice.as_slice(),
+        ),
+        AnalysisSpec::Qpxf {
             start_freq,
             stop_freq,
             points_per_unit,

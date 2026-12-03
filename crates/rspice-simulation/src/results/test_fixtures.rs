@@ -3,6 +3,19 @@ use super::SimulationResult;
 use std::sync::Arc;
 
 pub(crate) fn qpac_test_fixture() -> SimulationResult {
+    qpac_fixture_reporting(rspice_core::engine::QpacOutput::Named {
+        node: "out".into(),
+        reference: "0".into(),
+        lattice: vec![1, -1],
+    })
+}
+
+/// The fixture's run with no output: every node and branch at every tuple.
+pub(crate) fn qpac_every_sideband_test_fixture() -> SimulationResult {
+    qpac_fixture_reporting(rspice_core::engine::QpacOutput::EverySideband { bounds: None })
+}
+
+fn qpac_fixture_reporting(output: rspice_core::engine::QpacOutput) -> SimulationResult {
     let deck = "QPAC retained response\nV1 in 0 DC 1\nIprobe 0 out DC 0\nR1 in out 1k\nC1 out 0 100n\n.end\n";
     let netlist = rspice_core::Netlist::parse(deck).unwrap();
     let engine = rspice_core::engine::Engine::new(Default::default());
@@ -16,11 +29,7 @@ pub(crate) fn qpac_test_fixture() -> SimulationResult {
         offsets_hz: vec![-37.0, 0.0, 127.0],
         input_source: "Iprobe".into(),
         input_lattice: vec![1, -1],
-        output: rspice_core::engine::QpacOutput::Named {
-            node: "out".into(),
-            reference: "0".into(),
-            lattice: vec![1, -1],
-        },
+        output,
         magnitude: 0.002,
         phase_degrees: 73.0,
         solver: Default::default(),

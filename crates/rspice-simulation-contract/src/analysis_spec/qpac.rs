@@ -19,10 +19,37 @@ impl AnalysisSpec {
             output_ref,
             input_lattice,
             output_lattice,
+            lattice_bounds,
             controls,
         } = self
         else {
             return Err("QPAC configuration requested for another analysis".into());
+        };
+        let output = match output_node {
+            Some(node) => {
+                if lattice_bounds.is_some() {
+                    return Err(
+                        "QPAC lattice bounds apply only to a run that names no output, \
+                                and this run names its output node"
+                            .into(),
+                    );
+                }
+                QpacOutput::Named {
+                    node: node.clone(),
+                    reference: output_ref.clone(),
+                    lattice: output_lattice.clone(),
+                }
+            }
+            None => {
+                if !output_ref.is_empty() || !output_lattice.is_empty() {
+                    return Err("a QPAC run that names no output node takes no output \
+                                reference or output tuple"
+                        .into());
+                }
+                QpacOutput::EverySideband {
+                    bounds: lattice_bounds.clone(),
+                }
+            }
         };
         let card = QpacCard {
             sweep: match &controls.explicit_offsets {
@@ -40,11 +67,7 @@ impl AnalysisSpec {
             },
             input_source: input_source.clone(),
             input_lattice: input_lattice.clone(),
-            output: QpacOutput::Named {
-                node: output_node.clone(),
-                reference: output_ref.clone(),
-                lattice: output_lattice.clone(),
-            },
+            output,
             magnitude: Some(controls.magnitude),
             phase_degrees: Some(controls.phase_degrees),
             linear_solver: Some(
@@ -68,13 +91,13 @@ impl AnalysisSpec {
 
     pub fn from_qpac_card(card: &QpacCard) -> Result<Self, String> {
         let request = QpacRequest::from_qpac_card(card).map_err(|e| e.to_string())?;
-        let QpacOutput::Named {
-            node: output_node,
-            reference: output_ref,
-            lattice: output_lattice,
-        } = request.output
-        else {
-            return Err("the studio runs a .QPAC only when it names OUT and OUTLATTICE".into());
+        let (output_node, output_ref, output_lattice, lattice_bounds) = match request.output {
+            QpacOutput::Named {
+                node,
+                reference,
+                lattice,
+            } => (Some(node), reference, lattice, None),
+            QpacOutput::EverySideband { bounds } => (None, String::new(), Vec::new(), bounds),
         };
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_offsets) = match &card.sweep {
             QpacSweep::Generated(s) => (
@@ -102,6 +125,7 @@ impl AnalysisSpec {
             output_ref,
             input_lattice: request.input_lattice,
             output_lattice,
+            lattice_bounds,
             controls: QpacControls {
                 magnitude: request.magnitude,
                 phase_degrees: request.phase_degrees,

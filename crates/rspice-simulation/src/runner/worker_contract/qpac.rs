@@ -97,4 +97,44 @@ mod tests {
         waveforms[0].y_values[0] += 1.0;
         assert!(worker.into_result().is_err());
     }
+
+    /// A run that names no output crosses the worker boundary and is stored
+    /// as the same response, with every node at every tuple and no transfer.
+    #[test]
+    fn a_qpac_without_an_output_crosses_the_worker_and_is_stored_whole() {
+        let original = crate::results::test_fixtures::qpac_every_sideband_test_fixture();
+        let SimulationResult::Qpac { response, .. } = &original else {
+            unreachable!()
+        };
+        let expected = Arc::clone(response);
+        let restored = WorkerResponseTransport::from_response(
+            WorkerResponse::from_result_for_transfer(73, Ok(original)),
+        )
+        .unwrap()
+        .into_response()
+        .unwrap()
+        .into_result()
+        .unwrap();
+        let SimulationResult::Qpac {
+            response,
+            waveforms,
+            ..
+        } = &restored
+        else {
+            panic!("wrong family")
+        };
+        assert_eq!(response, &expected);
+        let rows = response.metadata.node_names.len() + response.metadata.branch_names.len();
+        assert_eq!(waveforms.len(), rows * response.metadata.tuples.len());
+        assert!(waveforms.contains_key("V(OUT)[sb=(1,-1)]"));
+        assert!(!waveforms.keys().any(|name| name.starts_with("H(")));
+        let retained = crate::result_conversion::convert(
+            restored,
+            rspice_results::analysis_type::AnalysisType::Qpac,
+            "QPAC",
+            || 0.0,
+        );
+        assert!(retained.success, "{:?}", retained.error_message);
+        retained.validate_retained_evidence().unwrap();
+    }
 }

@@ -559,10 +559,19 @@ pub enum AnalysisSpec {
         points_per_unit: usize,
         sweep: FrequencySweep,
         input_source: String,
-        output_node: String,
+        /// `None` when the deck's `.QPAC` names no output: the run reports
+        /// every node and branch at every sideband tuple, and `output_ref`
+        /// and `output_lattice` are empty. The QPAC form always names one, and
+        /// a request that names one writes it as the bare string it always did.
+        #[serde(default)]
+        output_node: Option<String>,
         output_ref: String,
         input_lattice: Vec<i32>,
         output_lattice: Vec<i32>,
+        /// The per-tone bounds a run without an output reports between, from
+        /// the card's `MINLATTICE=` and `MAXLATTICE=`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lattice_bounds: Option<rspice_core::netlist::QpacLatticeBounds>,
         #[serde(default)]
         controls: super::qpac::QpacControls,
     },

@@ -121,10 +121,11 @@ impl QuasiPeriodicAcDraft {
             points_per_unit,
             sweep,
             input_source: self.input_source.trim().into(),
-            output_node: self.output_node.trim().into(),
+            output_node: Some(self.output_node.trim().into()),
             output_ref: self.output_ref.trim().into(),
             input_lattice: parse_i32_tuple(&self.input_lattice, "QPAC input tuple")?,
             output_lattice: parse_i32_tuple(&self.output_lattice, "QPAC output tuple")?,
+            lattice_bounds: None,
             controls,
         };
         spec.validate()?;
