@@ -174,9 +174,9 @@ const TRANSCONDUCTANCE_AMPLIFIER: &str = "* two-stage transconductance amplifier
 
 /// The same amplifier in level-1 transistors: an NMOS pair into a PMOS
 /// mirror, a PMOS common-source second stage, unity feedback. Harmonic
-/// balance solves its steady state with no GMIN beside the devices, so the
-/// operating point is solved with none either: 1e-12 S beside a 2 MOhm
-/// output resistance moves the loop gain by a few parts in a million.
+/// balance and the operating point both load the deck's GMIN beside every
+/// junction, so their loops agree though GMIN moves each by a few parts in a
+/// million.
 const CMOS_AMPLIFIER: &str = "* two-stage CMOS amplifier\n\
      vdd vdd 0 dc 3\nvin in 0 sin(1.5 {drive} 1meg)\nitail tail 0 dc 20u\n\
      m1 d1 fb tail 0 nm w=10u l=1u\nm2 n1 in tail 0 nm w=10u l=1u\n\
@@ -187,8 +187,7 @@ const CMOS_AMPLIFIER: &str = "* two-stage CMOS amplifier\n\
      .model nm nmos level=1 vto=0.6 kp=100u lambda=0.05 cgso=1e-10 cgdo=1e-10 \
      cbd=10f cbs=10f\n\
      .model pm pmos level=1 vto=-0.6 kp=40u lambda=0.05 cgso=1e-10 cgdo=1e-10 \
-     cbd=10f cbs=10f\n\
-     .options gmin=0\n";
+     cbd=10f cbs=10f\n";
 
 fn amplifier(template: &str, drive: f64) -> Netlist {
     deck(&template.replace("{drive}", &drive.to_string()))
