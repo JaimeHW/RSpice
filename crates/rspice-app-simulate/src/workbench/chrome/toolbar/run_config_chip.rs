@@ -32,8 +32,8 @@ use crate::ui::widgets::table::{
 };
 use crate::ui::widgets::{
     Button, CHECK_BOX_SIDE, PROBLEM_MARK_SIDE, Problem, compact_height,
-    compact_mono_input_with_unit, compact_select_with_response, menu_popup_at, paint_busy_mark,
-    paint_problem_mark,
+    compact_mono_input_with_unit, compact_select_with_response, menu_popup_at,
+    paint_accent_radio_mark, paint_busy_mark, paint_problem_mark,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{WorkbenchIcon, elide_middle, elide_text};
@@ -151,7 +151,7 @@ const LABEL_WIDTH: f32 = 84.0;
 const LABEL_GAP: f32 = 8.0;
 /// What the popover keeps clear of the screen's edges.
 const SCREEN_MARGIN: f32 = 8.0;
-/// A mode row's check mark, where an analysis row's check box stands, and
+/// A mode row's radio mark, where an analysis row's check box stands, and
 /// the air from it to the mode's name: the table's own, so a mode's name
 /// stands over an analysis's.
 const MODE_MARK_SIDE: f32 = CHECK_BOX_SIDE;
@@ -1078,9 +1078,9 @@ struct ModeKeys {
     menu: Option<(usize, egui::Pos2)>,
 }
 
-/// The run mode's rows, first in the popover: each mode, a check mark on
-/// the one Run uses, and what Run would run in it, or why it will not. A
-/// press on a row makes Run use that mode, a mode that will not run
+/// The run mode's rows, first in the popover: each mode with a radio mark,
+/// filled on the one Run uses, and what Run would run in it, or why it will
+/// not. A press on a row makes Run use that mode, a mode that will not run
 /// included, which Run then refuses with its reason; a press on the reason
 /// opens where it is fixed, and the row's menu opens the mode's page. The
 /// rows are one stop for the keyboard, which the popover opens on: Up and
@@ -1174,7 +1174,7 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
         });
         // The row's last point is its rule.
         let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
-        // The wash is the keyboard's; the check mark says which mode Run uses.
+        // The wash is the keyboard's; the radio mark says which mode Run uses.
         let keyboard =
             response.has_focus() && (keys.arrowed || theme::focus_is_visible(ui.ctx(), &response));
         if keyboard {
@@ -1182,17 +1182,17 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
         } else if response.hovered() {
             ui.painter().rect_filled(band, 0.0, t.color.bg_hover);
         }
+        // A pick of one: every row's radio mark, the chosen mode's amber.
         let mut left = band.left() + TABLE_EDGE_INSET;
-        if row.chosen {
-            WorkbenchIcon::Check.paint(
-                ui.painter(),
-                Rect::from_center_size(
-                    pos2(left + MODE_MARK_SIDE * 0.5, band.center().y),
-                    Vec2::splat(MODE_MARK_SIDE),
-                ),
-                t.color.accent,
-            );
-        }
+        paint_accent_radio_mark(
+            ui.painter(),
+            Rect::from_center_size(
+                pos2(left + MODE_MARK_SIDE * 0.5, band.center().y),
+                Vec2::splat(MODE_MARK_SIDE),
+            ),
+            row.chosen,
+            response.hovered(),
+        );
         left += MODE_MARK_SIDE + MODE_MARK_GAP;
         ui.painter().text(
             pos2(left, band.center().y),
