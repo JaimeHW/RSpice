@@ -107,8 +107,18 @@ fn resolve_derived_with<W: OutputWaveform>(
         .map_err(|error| format!("expression parse failed: {error}"))?;
     // A measure that finds no value says why in its own words
     // ("phaseMargin finds no frequency …"); that sentence is the reason.
+    // A name the run's data lacks reads as plainly: a bare name, a signal
+    // the run did not save or a misspelt one, becomes "the run saved no
+    // signal named I(rload)", and a sentence ("@baseline names another
+    // run, …") already says why.
     let value = calculator::evaluator::evaluate(&parsed, context).map_err(|error| match error {
         calculator::evaluator::EvaluationError::MathError(reason) => reason,
+        calculator::evaluator::EvaluationError::IdentifierNotFound(name)
+            if !name.contains(char::is_whitespace) =>
+        {
+            format!("the run saved no signal named {name}")
+        }
+        calculator::evaluator::EvaluationError::IdentifierNotFound(reason) => reason,
         error => format!("expression evaluation failed: {error}"),
     })?;
     let scalar = match value {
