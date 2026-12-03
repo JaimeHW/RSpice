@@ -45,6 +45,24 @@ fn component_bridge_preserves_high_precision_primary_values() {
     );
 }
 
+/// A transistor's value is its model's name: the form reads it as the text
+/// it is, not as an expression in braces, and writes it back unchanged.
+#[test]
+fn a_model_held_as_the_value_reads_as_text() {
+    let registry = PropertyCatalog::new();
+    let mut component = Component::new(1, ComponentType::Nmos, Point::origin());
+    component.value = "nch".to_owned();
+    let sheet = registry.get(component.kind);
+
+    let properties = collect_properties_with_sheet(&component, sheet);
+    assert_eq!(
+        properties.get("model"),
+        Some(&PropertyValue::String("nch".to_owned()))
+    );
+    apply_properties_with_sheet(&mut component, &properties, sheet).unwrap();
+    assert_eq!(component.value, "nch");
+}
+
 #[test]
 fn component_bridge_persists_the_normalized_reference_identity() {
     let registry = PropertyCatalog::new();

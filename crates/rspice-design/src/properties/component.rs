@@ -130,8 +130,13 @@ pub fn collect_properties_with_sheet(
     } else if !component.value.is_empty() {
         // A file path is text, never a quantity: routing one through the
         // expression editor would have it parsed for units and a drive letter
-        // read as an exponent.
-        let value = if component.kind.is_pwl_source()
+        // read as an exponent. A model name is text as well, which the form
+        // would otherwise show in an expression's braces.
+        let text_property = sheet
+            .and_then(|sheet| sheet.iter().find(|def| def.name == primary_prop))
+            .is_some_and(|def| matches!(def.default_value, PropertyValue::String(_)));
+        let value = if text_property
+            || component.kind.is_pwl_source()
             || component.kind.is_pwl_file_source()
             || component.kind == ComponentType::Port
         {
