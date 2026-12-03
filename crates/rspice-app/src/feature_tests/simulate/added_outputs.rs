@@ -164,7 +164,10 @@ fn an_output_added_after_a_run_reads_its_value_on_the_outputs_page() {
     assert!(margin.contains(&expected), "{expected} in {margin}");
     let load = row("load");
     assert!(load.contains("Value: \u{2014}"), "{load}");
-    assert!(load.contains("Status: "), "the row says why: {load}");
+    assert!(
+        load.contains("Status: The run saved no signal named I(rload)"),
+        "the row says why in plain words: {load}"
+    );
     assert_eq!(
         e.replay.app.state.model.simulation.retained.runs.len(),
         runs,
