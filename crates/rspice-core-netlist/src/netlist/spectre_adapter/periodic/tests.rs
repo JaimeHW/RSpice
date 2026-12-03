@@ -348,6 +348,31 @@ fn a_several_tone_hb_solves_each_tone_apart_and_reads_sidebands_as_tone_vectors(
              .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) SOURCE=VVRF INLATTICE=(0,0) \
              FROM=QPSS",
         ),
+        // The drive is the source carrying pacmag=, at the swept frequency,
+        // and every node is reported at each sideband the hb keeps.
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             ha1 hbac start=1k stop=100k dec=5",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MAG=1 FROM=QPSS",
+        ),
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             ha1 hbac start=1k stop=100k dec=5 maxsideband=1",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-1,-2) \
+             MAXLATTICE=(1,2) MAG=1 FROM=QPSS",
+        ),
+        // A relative sweep drives at its offset from a harmonic vector, and
+        // the sidebands are counted from the drive's.
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             ha1 hbac start=1k stop=100k dec=5 sweeptype=relative relharmvec=[0 1] \
+             maxsideband=1",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,1) MINLATTICE=(-1,-1) \
+             MAXLATTICE=(1,3) MAG=1 FROM=QPSS",
+        ),
         // Every source's transfer, from each input sideband Spectre reads.
         (
             "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
@@ -380,6 +405,20 @@ fn a_several_tone_hb_solves_each_tone_apart_and_reads_sidebands_as_tone_vectors(
             .analyses;
         assert_eq!(format!("{lowered:?}"), format!("{dot:?}"), "{statements}");
     }
+
+    // A drive at a phase keeps it, in degrees as Spectre's pacphase= is.
+    let phased = TWO_TONE.replace("pacmag=1", "pacmag=0.5 pacphase=30");
+    let statements = "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+                      ha1 hbac start=1k stop=100k dec=5";
+    let cards = ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+                 .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MAG=0.5 PHASE=30 FROM=QPSS";
+    let lowered = spectre(&phased, statements)
+        .unwrap_or_else(|error| panic!("{statements}: {error}"))
+        .analyses;
+    let dot = Netlist::parse(&format!("{DOT_TWO_TONE}{cards}\n.end\n"))
+        .unwrap_or_else(|error| panic!("{cards}: {error}"))
+        .analyses;
+    assert_eq!(format!("{lowered:?}"), format!("{dot:?}"), "{statements}");
 
     for (statements, expected) in [
         (

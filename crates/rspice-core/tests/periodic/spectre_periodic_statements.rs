@@ -9,7 +9,7 @@
 //! The `hbxf` reads every source's transfer, which around a linear circuit
 //! is the drive's own transfer at its own frequency and nothing converted
 //! from another sideband. An `hb` of several tones runs quasi-periodic, and
-//! the `hbnoise` and `hbxf` after it read where Spectre reads.
+//! the `hbac`, `hbnoise` and `hbxf` after it read where Spectre reads.
 
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -238,7 +238,8 @@ const TWO_TONE_DECK: &str = "simulator lang=spectre\n\
     hn1 (out 0) hbnoise start=10k stop=1M dec=3\n\
     hn2 (out 0) hbnoise start=10k stop=100k dec=3 sweeptype=relative relharmvec=[1 0] \
     maxsideband=1\n\
-    hx1 (out 0) hbxf start=10k stop=1M dec=3 maxsideband=1\n";
+    hx1 (out 0) hbxf start=10k stop=1M dec=3 maxsideband=1\n\
+    ha1 hbac start=10k stop=1M dec=3 maxsideband=1\n";
 
 #[test]
 fn a_several_tone_spectre_hb_runs_quasi_periodic_with_its_noise_at_the_output_frequency() {
@@ -328,6 +329,54 @@ fn a_several_tone_spectre_hb_runs_quasi_periodic_with_its_noise_at_the_output_fr
                 }
                 read_from.sort();
                 assert_eq!(read_from, expected);
+            }
+            AnalysisCommand::Qpac(card) => {
+                let result = engine
+                    .run_qpac_card_from_qpss_with_abort(
+                        &netlist,
+                        card,
+                        steady_state.as_ref().expect("a qpss precedes the qpac"),
+                        &NoAbort,
+                    )
+                    .expect("quasi-periodic small-signal solves");
+                let metadata = &result.metadata;
+                let out = metadata
+                    .node_names
+                    .iter()
+                    .position(|node| node.eq_ignore_ascii_case("out"))
+                    .expect("out is a node");
+                let drive = metadata.drive();
+                // `out` follows the drive at its own frequency, through the
+                // resistors and the capacitor, and at no other sideband.
+                let mut reported = Vec::new();
+                for index in metadata.sideband_tuples() {
+                    let tuple = &metadata.tuples[index];
+                    let own = tuple.iter().all(|&harmonic| harmonic == 0);
+                    for solution in &result.unit_solutions {
+                        let frequency = solution.offset_hz;
+                        let value = solution.spectra[out][index] * drive;
+                        let expected = if own {
+                            PACMAG * 0.5 / Complex64::new(1.0, TAU * frequency * parallel * C)
+                        } else {
+                            Complex64::new(0.0, 0.0)
+                        };
+                        assert!(
+                            (value - expected).norm() <= 1e-6 * PACMAG * 0.5,
+                            "{tuple:?} at {frequency} Hz: {value} against {expected}"
+                        );
+                    }
+                    reported.push(tuple.clone());
+                }
+                // The first tone's sidebands within maxsideband of the
+                // drive's, every other tone's within its harmonics.
+                let mut expected = Vec::new();
+                for first in -1..=1 {
+                    for second in -2..=2 {
+                        expected.push(vec![first, second]);
+                    }
+                }
+                reported.sort();
+                assert_eq!(reported, expected);
             }
             other => panic!("the deck holds quasi-periodic analyses only, not {other:?}"),
         }
