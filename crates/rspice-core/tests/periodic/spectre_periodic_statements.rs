@@ -6,8 +6,10 @@
 //! `pnoise` and `hbnoise` output is the resistor's thermal noise, shaped by
 //! the capacitor. The `hbac` and `hbnoise` take Spectre's default sideband
 //! bound, the `hb`'s harmonics, which the `hb` keeps enough harmonics for.
-//! An `hb` of several tones runs quasi-periodic, and the `hbnoise` after it
-//! reads the noise where Spectre reads it.
+//! The `hbxf` reads every source's transfer, which around a linear circuit
+//! is the drive's own transfer at its own frequency and nothing converted
+//! from another sideband. An `hb` of several tones runs quasi-periodic, and
+//! the `hbnoise` and `hbxf` after it read where Spectre reads.
 
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -37,7 +39,8 @@ const DECK: &str = "simulator lang=spectre\n\
     pn1 (out 0) pnoise start=10k stop=1M dec=3 maxsideband=2\n\
     hb1 hb funds=[\"frf\"] maxharms=[8]\n\
     hbac1 hbac start=10k stop=1M dec=3\n\
-    hn1 (out 0) hbnoise start=10k stop=1M dec=3\n";
+    hn1 (out 0) hbnoise start=10k stop=1M dec=3\n\
+    hx1 (out 0) hbxf start=10k stop=1M dec=3\n";
 
 /// The RC's transfer from the drive to `out`.
 fn transfer(frequency: f64) -> Complex64 {
@@ -168,6 +171,44 @@ fn spectre_periodic_statements_run_around_the_steady_state_before_them() {
                 }
                 ran.push(format!(".PNOISE FROM={:?}", card.source));
             }
+            AnalysisCommand::Hbxf(card) => {
+                let result = engine
+                    .run_hbxf_card_from_hb_with_abort(
+                        &netlist,
+                        card,
+                        &harmonic_balance
+                            .as_ref()
+                            .expect("an hb precedes the hbxf")
+                            .operating_point,
+                        &NoAbort,
+                    )
+                    .expect("every-source transfer solves");
+                let drive = result
+                    .sources
+                    .iter()
+                    .position(|source| source.name.eq_ignore_ascii_case("VVRF"))
+                    .expect("every source is reported");
+                assert_eq!(
+                    result.sidebands,
+                    (-8..=8).collect::<Vec<_>>(),
+                    "Spectre's default reads as many sidebands as the hb keeps harmonics"
+                );
+                for (point, &frequency) in result.output_frequencies_hz.iter().enumerate() {
+                    for (index, &sideband) in result.sidebands.iter().enumerate() {
+                        let gain = result.transfer(point, drive, index).expect("reported");
+                        let expected = if sideband == 0 {
+                            transfer(frequency)
+                        } else {
+                            Complex64::new(0.0, 0.0)
+                        };
+                        assert!(
+                            (gain - expected).norm() <= 1e-6 * transfer(frequency).norm(),
+                            "sideband {sideband} at {frequency} Hz: {gain} against {expected}"
+                        );
+                    }
+                }
+                ran.push(".PXF SOURCES=ALL".to_owned());
+            }
             other => panic!("the deck holds periodic analyses only, not {other:?}"),
         }
     }
@@ -177,7 +218,8 @@ fn spectre_periodic_statements_run_around_the_steady_state_before_them() {
             ".PAC FROM=Pss",
             ".PNOISE FROM=Pss",
             ".PAC FROM=Hb",
-            ".PNOISE FROM=Hb"
+            ".PNOISE FROM=Hb",
+            ".PXF SOURCES=ALL"
         ]
     );
 }
@@ -195,7 +237,8 @@ const TWO_TONE_DECK: &str = "simulator lang=spectre\n\
     hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
     hn1 (out 0) hbnoise start=10k stop=1M dec=3\n\
     hn2 (out 0) hbnoise start=10k stop=100k dec=3 sweeptype=relative relharmvec=[1 0] \
-    maxsideband=1\n";
+    maxsideband=1\n\
+    hx1 (out 0) hbxf start=10k stop=1M dec=3 maxsideband=1\n";
 
 #[test]
 fn a_several_tone_spectre_hb_runs_quasi_periodic_with_its_noise_at_the_output_frequency() {
@@ -240,6 +283,51 @@ fn a_several_tone_spectre_hb_runs_quasi_periodic_with_its_noise_at_the_output_fr
                     );
                 }
                 read.push((frequencies[0], frequencies[frequencies.len() - 1]));
+            }
+            AnalysisCommand::Qpxf(card) => {
+                let result = engine
+                    .run_qpxf_card_from_qpss_with_abort(
+                        &netlist,
+                        card,
+                        steady_state.as_ref().expect("a qpss precedes the qpxf"),
+                        &NoAbort,
+                    )
+                    .expect("quasi-periodic transfer solves");
+                // Each drive reaches `out` through its resistor against the
+                // other and the capacitor, at its own frequency only.
+                let gain =
+                    |frequency: f64| 0.5 / Complex64::new(1.0, TAU * frequency * parallel * C);
+                let frequencies = &result.metadata.output_frequencies_hz;
+                let mut read_from = Vec::new();
+                for transfer in &result.transfers {
+                    let source = &result.metadata.input_sources[transfer.input_source].name;
+                    let direct = transfer.input_lattice.iter().all(|&harmonic| harmonic == 0);
+                    for (&frequency, &value) in frequencies.iter().zip(&transfer.values) {
+                        let expected = if direct {
+                            gain(frequency)
+                        } else {
+                            Complex64::new(0.0, 0.0)
+                        };
+                        assert!(
+                            (value - expected).norm() <= 1e-6 * gain(frequency).norm(),
+                            "{source} at {:?}, {frequency} Hz: {value} against {expected}",
+                            transfer.input_lattice
+                        );
+                    }
+                    read_from.push((source.to_ascii_uppercase(), transfer.input_lattice.clone()));
+                }
+                // The first tone's sidebands within maxsideband, every other
+                // tone's within its harmonics, from both sources.
+                let mut expected = Vec::new();
+                for source in ["VVLO", "VVRF"] {
+                    for first in -1..=1 {
+                        for second in -2..=2 {
+                            expected.push((source.to_owned(), vec![first, second]));
+                        }
+                    }
+                }
+                read_from.sort();
+                assert_eq!(read_from, expected);
             }
             other => panic!("the deck holds quasi-periodic analyses only, not {other:?}"),
         }
