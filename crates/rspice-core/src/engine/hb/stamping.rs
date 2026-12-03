@@ -151,11 +151,14 @@ impl Engine {
             };
             let vt_jfet = crate::constants::K_BOLTZMANN * jfet.resolved_instance_temperature()
                 / crate::constants::Q_ELECTRON;
-            let instance = instance.with_thermal_voltage(vt_jfet).with_junction_caps(
-                DepletionCap::new(jfet.params.cgs, jfet.params.pb, jfet.params.m, 0.5),
-                DepletionCap::new(jfet.params.cgd, jfet.params.pb, jfet.params.m, 0.5),
-                0.0,
-            );
+            let instance = instance
+                .with_thermal_voltage(vt_jfet)
+                .with_junction_gmin(jfet.stamped_junction_gmin())
+                .with_junction_caps(
+                    DepletionCap::new(jfet.params.cgs, jfet.params.pb, jfet.params.m, 0.5),
+                    DepletionCap::new(jfet.params.cgd, jfet.params.pb, jfet.params.m, 0.5),
+                    0.0,
+                );
             if let Some(temp_k) = jfet.noise_absolute_temperature() {
                 solver.add_named_nonlinear_device_with_absolute_noise_temperature(
                     jfet.name.clone(),

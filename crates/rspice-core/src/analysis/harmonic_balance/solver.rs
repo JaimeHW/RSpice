@@ -1337,6 +1337,8 @@ pub struct NonlinearDeviceParams {
     pub cox_wl: Value,
     /// Diode transit time (diffusion charge `TT * Id`)
     pub tt_f: Value,
+    /// Junction GMIN beside each JFET gate junction (zero disables it)
+    pub junction_gmin: Value,
 }
 
 impl Default for NonlinearDeviceParams {
@@ -1361,6 +1363,7 @@ impl Default for NonlinearDeviceParams {
             is2: 1e-14,
             cox_wl: 0.0,
             tt_f: 0.0,
+            junction_gmin: 0.0,
         }
     }
 }

@@ -729,6 +729,14 @@ impl Jfet {
         }
     }
 
+    /// The conductance loaded beside each gate junction: the junction GMIN
+    /// times the instance multiplier, as the Level-1 gate law stamps it.
+    #[inline]
+    #[doc(hidden)]
+    pub fn stamped_junction_gmin(&self) -> Value {
+        self.junction_gmin * self.m
+    }
+
     #[inline]
     #[doc(hidden)]
     pub fn has_gate_generation_branch(&self) -> bool {

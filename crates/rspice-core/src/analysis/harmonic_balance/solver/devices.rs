@@ -371,7 +371,7 @@ impl NonlinearDeviceInstance {
             NonlinearDeviceType::Diode => {
                 let v_a = self.get_terminal_voltage(node_voltages, 0);
                 let v_c = self.get_terminal_voltage(node_voltages, 1);
-                let (id, _) = self.diode_current_and_conductance(v_a - v_c, diode_junction);
+                let id = self.diode_conduction_current(v_a - v_c, diode_junction);
                 Ok(vec![ScaledNonnegative::checked_product(&[
                     2.0,
                     q_e,
@@ -535,6 +535,17 @@ impl NonlinearDeviceInstance {
         if vt.is_finite() && vt > 0.0 {
             self.params.vt = vt;
         }
+        self
+    }
+
+    /// Set the junction GMIN the device loads beside its gate junctions, the
+    /// value the engine resolved onto the device it was built from.
+    pub(crate) fn with_junction_gmin(mut self, gmin: Value) -> Self {
+        self.params.junction_gmin = if gmin.is_finite() && gmin > 0.0 {
+            gmin
+        } else {
+            0.0
+        };
         self
     }
 
@@ -785,14 +796,32 @@ impl NonlinearDeviceInstance {
         node_voltages.get(node).copied().unwrap_or(0.0)
     }
 
+    /// The diode's stamped current and conductance: an engine-resolved
+    /// junction carries the junction GMIN the diode loads beside it in every
+    /// analysis.
     fn diode_current_and_conductance(
         &self,
         vd: Value,
         diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
     ) -> (Value, Value) {
         diode_junction
-            .map(|junction| junction.current_and_conductance(vd))
+            .map(|junction| junction.stamped_current_and_conductance(vd))
             .unwrap_or_else(|| junction_current(self.params.is, vd, self.params.n * self.params.vt))
+    }
+
+    /// The junction's own conduction current, which carries its shot noise.
+    /// GMIN is a conductance laid beside the junction, not a barrier carriers
+    /// cross, so it carries none, as in the native diode's noise.
+    fn diode_conduction_current(
+        &self,
+        vd: Value,
+        diode_junction: Option<crate::device::semiconductor::ResolvedDiodeJunction>,
+    ) -> Value {
+        diode_junction
+            .map(|junction| junction.current_and_conductance(vd).0)
+            .unwrap_or_else(|| {
+                junction_current(self.params.is, vd, self.params.n * self.params.vt).0
+            })
     }
 
     fn eval_diode(
@@ -1086,9 +1115,34 @@ impl NonlinearDeviceInstance {
         (igs, ggs, igd, ggd)
     }
 
+    /// [`Self::jfet_gate_junctions`] with the junction GMIN beside each gate
+    /// junction, as the JFET loads it in every analysis (ngspice jfetload.c
+    /// `cg = csat*(evgs-1) + CKTgmin*vgs`). The noise reads the junctions
+    /// alone: GMIN carries no shot noise.
+    fn jfet_stamped_gate_junctions(
+        &self,
+        node_voltages: &[Value],
+        polarity: Value,
+    ) -> (Value, Value, Value, Value) {
+        let (igs, ggs, igd, ggd) = self.jfet_gate_junctions(node_voltages, polarity);
+        let gmin = self.params.junction_gmin;
+        if gmin == 0.0 {
+            return (igs, ggs, igd, ggd);
+        }
+        let v_d = self.get_terminal_voltage(node_voltages, 0);
+        let v_g = self.get_terminal_voltage(node_voltages, 1);
+        let v_s = self.get_terminal_voltage(node_voltages, 2);
+        (
+            igs + gmin * polarity * (v_g - v_s),
+            ggs + gmin,
+            igd + gmin * polarity * (v_g - v_d),
+            ggd + gmin,
+        )
+    }
+
     fn eval_jfet(&self, polarity: Value, node_voltages: &[Value]) -> Vec<(usize, Value)> {
         let (id, _, _) = self.jfet_ids_gm_gds(node_voltages, polarity);
-        let (igs, _, igd, _) = self.jfet_gate_junctions(node_voltages, polarity);
+        let (igs, _, igd, _) = self.jfet_stamped_gate_junctions(node_voltages, polarity);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
         let injections = crate::device::Jfet::terminal_current_injections(
             nodes,
@@ -1101,7 +1155,7 @@ impl NonlinearDeviceInstance {
 
     fn jac_jfet(&self, polarity: Value, node_voltages: &[Value]) -> Vec<((usize, usize), Value)> {
         let (_, gm, gds) = self.jfet_ids_gm_gds(node_voltages, polarity);
-        let (_, ggs, _, ggd) = self.jfet_gate_junctions(node_voltages, polarity);
+        let (_, ggs, _, ggd) = self.jfet_stamped_gate_junctions(node_voltages, polarity);
         let nodes = [self.terminals[0], self.terminals[1], self.terminals[2]];
         let jacobian = crate::device::Jfet::terminal_jacobian(nodes, gm, gds, ggs, ggd, 0.0, 0.0);
         let mut entries = Vec::with_capacity(9);

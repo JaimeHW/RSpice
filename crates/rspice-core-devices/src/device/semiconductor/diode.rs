@@ -219,6 +219,9 @@ pub struct ResolvedDiodeJunction {
     /// LTspice's breakdown knee current (IBV scaled by AREA*M), which the
     /// default dialect follows; `None` is the ngspice and Xyce law.
     ltspice_breakdown_current: Option<Value>,
+    /// The junction GMIN the diode stamps beside this law in every analysis
+    /// ([`Diode::stamped_current_and_conductance`]); zero for the bare law.
+    gmin: Value,
 }
 
 impl ResolvedDiodeJunction {
@@ -235,6 +238,21 @@ impl ResolvedDiodeJunction {
             idealized: None,
             conductance_limit: Value::INFINITY,
             ltspice_breakdown_current: None,
+            gmin: 0.0,
+        }
+    }
+
+    /// The current and conductance the diode stamps: the law of
+    /// [`Self::current_and_conductance`] with the junction GMIN beside it, as
+    /// DC and transient load it (Xyce's N_DEV_Diode.C adds `gmin*Vd` in every
+    /// region; ngspice's dioload.c adds `CKTgmin*vd`).
+    #[doc(hidden)]
+    pub fn stamped_current_and_conductance(self, voltage: Value) -> (Value, Value) {
+        let (current, conductance) = self.current_and_conductance(voltage);
+        if self.gmin == 0.0 {
+            (current, conductance)
+        } else {
+            (current + self.gmin * voltage, conductance + self.gmin)
         }
     }
 
@@ -585,9 +603,10 @@ pub struct Diode {
     /// `NonlinearDevice::update`.  A separate validity bit prevents the
     /// all-zero construction state from masquerading as an evaluated diode.
     candidate_eval_valid: bool,
-    /// Engine-supplied junction shunt conductance (ngspice `CKTgmin`):
-    /// zero in plain solves, raised by gmin-stepping/rescue ladders so the
-    /// continuation can deform the diode system like every other junction.
+    /// Engine-supplied junction shunt conductance (ngspice `CKTgmin`): the
+    /// deck's GMIN in every analysis, raised by gmin-stepping/rescue ladders
+    /// so the continuation can deform the diode system like every other
+    /// junction.
     junction_gmin: Value,
     /// The deck marked this instance `OFF`.
     initial_off: bool,
@@ -2770,7 +2789,8 @@ impl Diode {
         junction
     }
 
-    /// Temperature-resolved bottom-junction law used by exact HB.
+    /// Temperature-resolved bottom-junction law used by exact HB, carrying
+    /// the junction GMIN the diode stamps beside it.
     ///
     /// High injection, recombination, sidewall, and tunneling mechanisms are
     /// deliberately outside this base characteristic and remain guarded by
@@ -2783,6 +2803,7 @@ impl Diode {
             .idealized
             .map(|idealized| idealized.resolved(self.junction_gmin));
         junction.conductance_limit = self.junction_conductance_limit();
+        junction.gmin = self.stamped_junction_gmin();
         junction
     }
 
@@ -3254,6 +3275,45 @@ mod tests {
         }
     }
     use super::*;
+
+    /// The resolved law harmonic balance samples stamps the junction GMIN
+    /// the diode loads in DC and transient: forward, reverse, past the
+    /// default dialect's conductance limit and into breakdown, in each
+    /// dialect, its stamped current and conductance are the diode's own.
+    #[test]
+    fn the_resolved_junction_stamps_the_gmin_the_diode_loads() {
+        let params: std::collections::HashMap<String, Value> =
+            [("IS", 1e-14), ("N", 1.2), ("BV", 6.0), ("IBV", 1e-6)]
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect();
+        for dialect in ["default", "ngspice", "xyce"] {
+            let mut diode = Diode::spice_defaults("d1".into(), 1, 0).with_model_params(&params);
+            diode.set_ngspice_compatibility(dialect == "ngspice");
+            diode.set_xyce_compatibility(dialect == "xyce");
+            diode.set_temperature(REFTEMP, REFTEMP);
+            diode.set_junction_gmin(1e-9);
+            let junction = diode.resolved_level_one_junction();
+            for voltage in [-8.0, -6.5, -1.0, -0.01, 0.0, 0.3, 0.7, 1.5, 3.0] {
+                let (current, conductance) = junction.stamped_current_and_conductance(voltage);
+                let (expected, slope) = diode.stamped_current_and_conductance(voltage);
+                assert!(
+                    (current - expected).abs() <= 1e-12 * expected.abs() + 1e-24,
+                    "{dialect} I({voltage}) = {current:e}, the diode stamps {expected:e}"
+                );
+                assert!(
+                    (conductance - slope).abs() <= 1e-12 * slope.abs(),
+                    "{dialect} G({voltage}) = {conductance:e}, the diode stamps {slope:e}"
+                );
+            }
+            // In deep reverse, below breakdown's reach, GMIN is the junction.
+            let (_, conductance) = junction.stamped_current_and_conductance(-1.0);
+            assert!(
+                (conductance - 1e-9).abs() < 1e-12,
+                "{dialect}: {conductance:e}"
+            );
+        }
+    }
 
     #[test]
     fn a_law_past_its_conductance_limit_runs_on_its_tangent_at_the_knee() {
