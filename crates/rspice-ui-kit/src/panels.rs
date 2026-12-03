@@ -6,6 +6,7 @@
 
 mod body;
 mod captioned;
+mod form_rows;
 pub mod inspector;
 mod section;
 
@@ -16,6 +17,11 @@ pub use body::{
 };
 pub use captioned::{
     PropertyRowCaption, property_row_captioned, property_row_flagged, property_row_input_captioned,
+};
+pub use form_rows::{
+    field_refusal, fold_is_open, fold_pressed, group_fold, inspector_title, property_row_actions,
+    property_row_link, property_row_select, property_row_switch, remember_fold, title_menu,
+    title_menu_button,
 };
 pub use section::{
     code_inspector_section, section_band_fill, section_header, section_header_action,
