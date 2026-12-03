@@ -31,6 +31,7 @@ use crate::ui::widgets::{Button, Dialog, DialogChoice, DialogSize, Problem, pain
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::commands::ProjectRequest;
+use rspice_ui_kit::widgets::{DockStrip, StripTab};
 
 use super::super::design_system::{WorkbenchIcon, elide_text, property_card, property_row};
 use super::super::framework::command_registry::ids;
@@ -41,21 +42,6 @@ use technology::poll_browser_recovery_completions;
 use technology::poll_technology_change;
 pub use technology::show_technology_attachment_dialog;
 use technology::{open_technology_attachment_dialog, open_technology_detach_dialog};
-
-/// The height of a page tab and of a chip beside the tabs: a dense grid's row
-/// under a fine pointer, the touch target under a coarse one.
-fn project_tab_height(tokens: &Tokens) -> f32 {
-    if tokens.metrics.is_touch() {
-        tokens.metrics.touch_target()
-    } else {
-        tokens.metrics.grid_row_h
-    }
-}
-
-/// The unsaved mark a tab or row carries, the document bar's dot, and the
-/// room it takes after the label.
-const DIRTY_MARK_SIZE: f32 = 6.0;
-const DIRTY_MARK_ADVANCE: f32 = 12.0;
 
 /// Height of one ledger row.
 ///
@@ -150,22 +136,48 @@ pub fn poll_completions(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
 
 /// The open project's chrome: the section tabs and nothing else. The band
 /// carries no page's actions and no status: each page offers its own, and
-/// the status bar states the checks and the run.
+/// the status bar states the checks and the run. The tabs are the kit's strip
+/// tabs, flush on the strip's rule from the page's left edge. Edits to a
+/// configuration survive leaving its page, so its tab carries a document
+/// tab's unsaved mark until they are applied.
 pub fn chrome(cx: &mut Cx<'_, ProjectFeature>, ui: &mut Ui) {
     let tokens = Tokens::get(ui.ctx());
-    let shown = egui::Frame::new()
-        .fill(tokens.color.bg_panel)
-        .inner_margin(Margin {
-            left: 8,
-            right: 8,
-            top: 0,
-            bottom: 0,
+    let configuration_dirty = cx
+        .state
+        .configuration
+        .is_dirty(&cx.model.workspace.content.configuration_sets);
+    let hints = ProjectPage::ALL.map(|page| format!("Open project {}", page.label()));
+    let tabs = ProjectPage::ALL
+        .iter()
+        .zip(&hints)
+        .map(|(page, hint)| {
+            StripTab::new(page.label())
+                .unsaved(*page == ProjectPage::Configuration && configuration_dirty)
+                .hint(hint)
         })
+        .collect::<Vec<_>>();
+    let current = ProjectPage::ALL
+        .iter()
+        .position(|page| *page == cx.state.project_page)
+        .unwrap_or(0);
+    // The page the strip last brought into view: a strip that scrolls brings
+    // the page in front into view when it changes, however it was changed,
+    // and leaves the strip where a finger put it otherwise.
+    let shown_id = ui.id().with("project-section-tab-shown");
+    let brought = ui.data(|data| data.get_temp::<ProjectPage>(shown_id));
+    let reveal = brought != Some(cx.state.project_page);
+    if reveal {
+        ui.data_mut(|data| data.insert_temp(shown_id, cx.state.project_page));
+    }
+    let strip = DockStrip::new("workbench.project.sections", "Project sections", &tabs)
+        .current(current, true)
+        .reveal_current(reveal);
+    let asked = egui::Frame::new()
+        .fill(tokens.color.bg_panel)
         .show(ui, |ui| {
-            // A `Frame` shrinks to its content: the band spans the page.
-            ui.set_min_width(ui.available_width());
-            if ui.available_width() >= project_tabs_desired_width(ui) {
-                project_tabs(ui, cx);
+            let wanted = strip.tabs_width(ui);
+            if ui.available_width() >= wanted {
+                strip.show(ui).tab
             } else {
                 // Too narrow for every tab: they scroll under a finger, with
                 // no bar under them, and the page in front is kept in view.
@@ -174,150 +186,17 @@ pub fn chrome(cx: &mut Cx<'_, ProjectFeature>, ui: &mut Ui) {
                     .auto_shrink([false, true])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
-                        project_tabs(ui, cx);
-                    });
+                        let height = rspice_ui_kit::widgets::dock_strip_height(ui);
+                        ui.allocate_ui(vec2(wanted, height), |ui| strip.show(ui).tab)
+                            .inner
+                    })
+                    .inner
             }
-        });
-    ui.painter().hline(
-        shown.response.rect.x_range(),
-        shown.response.rect.bottom() - 0.5,
-        Stroke::new(1.0, tokens.color.border),
-    );
-}
-
-fn project_tabs_desired_width(ui: &Ui) -> f32 {
-    let tokens = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_1, FontWeight::Medium);
-    let labels = ProjectPage::ALL
-        .iter()
-        .map(|page| {
-            ui.painter()
-                .layout_no_wrap(page.label().to_owned(), font.clone(), tokens.color.text)
-                .size()
-                .x
-                + 20.0
         })
-        .sum::<f32>();
-    labels + 2.0 * (ProjectPage::ALL.len().saturating_sub(1) as f32)
-}
-
-fn project_tabs(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
-    let tokens = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_1, FontWeight::Medium);
-    let tab_ids = ProjectPage::ALL.map(|page| ui.id().with(("project-section-tab", page)));
-    // Edits to a configuration survive leaving its page, so its tab carries
-    // the unsaved mark a document tab does until they are applied.
-    let configuration_dirty = cx
-        .state
-        .configuration
-        .is_dirty(&cx.model.workspace.content.configuration_sets);
-    let height = project_tab_height(&tokens);
-    // The page the strip last brought into view: a strip that scrolls brings
-    // the page in front into view when it changes, however it was changed,
-    // and leaves the strip where a finger put it otherwise.
-    let shown_id = ui.id().with("project-section-tab-shown");
-    let brought = ui.data(|data| data.get_temp::<ProjectPage>(shown_id));
-    let bring_into_view = brought != Some(cx.state.project_page);
-    if bring_into_view {
-        ui.data_mut(|data| data.insert_temp(shown_id, cx.state.project_page));
+        .inner;
+    if let Some(page) = asked.and_then(|index| ProjectPage::ALL.get(index)) {
+        cx.state.project_page = *page;
     }
-    let shown = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (index, page) in ProjectPage::ALL.into_iter().enumerate() {
-            let text_width = ui
-                .painter()
-                .layout_no_wrap(page.label().to_owned(), font.clone(), tokens.color.text)
-                .size()
-                .x;
-            let dirty = page == ProjectPage::Configuration && configuration_dirty;
-            let mark_width = if dirty { DIRTY_MARK_ADVANCE } else { 0.0 };
-            let (_, rect) = ui.allocate_space(vec2(text_width + 20.0 + mark_width, height));
-            let response = ui.interact(rect, tab_ids[index], Sense::click());
-            let selected = cx.state.project_page == page;
-            if selected && bring_into_view {
-                response.scroll_to_me(None);
-            }
-            response.widget_info(|| {
-                WidgetInfo::selected(
-                    WidgetType::SelectableLabel,
-                    ui.is_enabled(),
-                    selected,
-                    page.label(),
-                )
-            });
-            ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_role(egui::accesskit::Role::Tab);
-                node.set_label(page.label());
-                node.set_selected(selected);
-                if dirty {
-                    node.set_description("Unsaved changes.");
-                }
-            });
-            if response.hovered() {
-                ui.painter().rect_filled(rect, 0.0, tokens.color.bg_hover);
-            }
-            ui.painter().text(
-                rect.center() - vec2(mark_width * 0.5, 0.0),
-                Align2::CENTER_CENTER,
-                page.label(),
-                font.clone(),
-                if selected {
-                    tokens.color.text
-                } else {
-                    tokens.color.text_dim
-                },
-            );
-            if dirty {
-                // A live state, not a warning: the secondary text tone.
-                ui.painter().circle_filled(
-                    pos2(
-                        rect.center().x + text_width * 0.5 + DIRTY_MARK_ADVANCE * 0.5,
-                        rect.center().y,
-                    ),
-                    DIRTY_MARK_SIZE * 0.5,
-                    tokens.color.text_dim,
-                );
-            }
-            if selected {
-                ui.painter().rect_filled(
-                    Rect::from_min_max(
-                        pos2(rect.left(), rect.bottom() - 2.0),
-                        pos2(rect.right(), rect.bottom()),
-                    ),
-                    0.0,
-                    tokens.color.accent,
-                );
-            }
-            theme::paint_focus_ring(ui, &response, rect);
-            if response.clicked() {
-                cx.state.project_page = page;
-            }
-            if response.has_focus() {
-                let target = ui.input_mut(|input| {
-                    if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
-                        Some((index + 1) % ProjectPage::ALL.len())
-                    } else if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-                        Some((index + ProjectPage::ALL.len() - 1) % ProjectPage::ALL.len())
-                    } else if input.consume_key(Modifiers::NONE, Key::Home) {
-                        Some(0)
-                    } else if input.consume_key(Modifiers::NONE, Key::End) {
-                        Some(ProjectPage::ALL.len() - 1)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(target) = target {
-                    cx.state.project_page = ProjectPage::ALL[target];
-                    ui.memory_mut(|memory| memory.request_focus(tab_ids[target]));
-                }
-            }
-            response.on_hover_text(format!("Open project {}", page.label()));
-        }
-    });
-    ui.ctx().accesskit_node_builder(shown.response.id, |node| {
-        node.set_role(egui::accesskit::Role::TabList);
-        node.set_label("Project sections");
-    });
 }
 
 fn workspace_empty_table_row(ui: &mut Ui, width: f32, text: &str) {

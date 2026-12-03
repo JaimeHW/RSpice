@@ -31,6 +31,11 @@ const PILL_H: f32 = 15.0;
 const PILL_MIN_W: f32 = 15.0;
 const PILL_DIGIT_W: f32 = 6.5;
 const PILL_GAP: f32 = 4.0;
+/// The unsaved mark after a tab's words, a document tab's dot, its gap from
+/// the words, and the room the two take: a table cell's dot.
+const UNSAVED_DOT: f32 = 6.0;
+const UNSAVED_GAP: f32 = 5.0;
+const UNSAVED_ROOM: f32 = UNSAVED_GAP + UNSAVED_DOT;
 /// A dock action's side under a fine pointer, its icon's, and the gap after
 /// each action.
 const ACTION_SIDE: f32 = 27.0;
@@ -54,6 +59,8 @@ pub struct StripTab<'a> {
     label: &'a str,
     count: usize,
     detail: Option<&'a str>,
+    unsaved: bool,
+    hint: Option<&'a str>,
 }
 
 impl<'a> StripTab<'a> {
@@ -63,7 +70,17 @@ impl<'a> StripTab<'a> {
             label,
             count: 0,
             detail: None,
+            unsaved: false,
+            hint: None,
         }
+    }
+
+    /// The page holds edits not applied yet: the tab carries a document
+    /// tab's unsaved mark after its words, and says so.
+    #[must_use]
+    pub const fn unsaved(mut self, unsaved: bool) -> Self {
+        self.unsaved = unsaved;
+        self
     }
 
     /// The count in the tab's pill; none shows no pill.
@@ -78,6 +95,14 @@ impl<'a> StripTab<'a> {
     #[must_use]
     pub const fn detail(mut self, detail: &'a str) -> Self {
         self.detail = Some(detail);
+        self
+    }
+
+    /// Words under the pointer only, such as what pressing the tab does. A
+    /// tab with a [`Self::detail`] shows that instead.
+    #[must_use]
+    pub const fn hint(mut self, hint: &'a str) -> Self {
+        self.hint = Some(hint);
         self
     }
 }
@@ -129,6 +154,7 @@ pub struct DockStrip<'a> {
     open: bool,
     actions: &'a [DockAction<'a>],
     height: Option<f32>,
+    reveal: bool,
 }
 
 impl<'a> DockStrip<'a> {
@@ -148,7 +174,40 @@ impl<'a> DockStrip<'a> {
             open: true,
             actions: &[],
             height: None,
+            reveal: false,
         }
+    }
+
+    /// Bring the current tab into view this frame, in a strip that scrolls
+    /// sideways because it is wider than its window.
+    #[must_use]
+    pub const fn reveal_current(mut self, reveal: bool) -> Self {
+        self.reveal = reveal;
+        self
+    }
+
+    /// How wide the tabs stand, before the dock's actions: a strip given
+    /// less is cut at its right end, so a page that may be that narrow lets
+    /// it scroll sideways.
+    #[must_use]
+    pub fn tabs_width(&self, ui: &Ui) -> f32 {
+        self.tabs
+            .iter()
+            .map(|tab| self.tab_width(ui, tab))
+            .sum::<f32>()
+            + self.actions.len() as f32 * (ACTION_SIDE + ACTION_GAP)
+    }
+
+    /// One tab's width: its words between its pads, then its pill or its
+    /// unsaved mark.
+    fn tab_width(&self, ui: &Ui, tab: &StripTab<'_>) -> f32 {
+        let t = Tokens::get(ui.ctx());
+        let words = ui
+            .painter()
+            .layout_no_wrap(tab.label.to_owned(), tab_font(), t.color.text_dim)
+            .size()
+            .x;
+        2.0 * TAB_PAD + words + pill_room(tab.count) + if tab.unsaved { UNSAVED_ROOM } else { 0.0 }
     }
 
     /// The strip spans `height` instead of a dock strip's own: a strip that
@@ -227,7 +286,7 @@ impl<'a> DockStrip<'a> {
     /// tab the reader asked for.
     fn tabs(&self, ui: &Ui, room: Rect) -> Option<usize> {
         let t = Tokens::get(ui.ctx());
-        let font = theme::sans(tokens::FS_1, FontWeight::Regular);
+        let font = tab_font();
         let painter = ui.painter().with_clip_rect(room.intersect(ui.clip_rect()));
         let mut asked = None;
         let mut moved = None;
@@ -237,13 +296,9 @@ impl<'a> DockStrip<'a> {
                 ui.painter()
                     .layout_no_wrap(tab.label.to_owned(), font.clone(), t.color.text_dim);
             let digits = tab.count.to_string();
-            let pill_w = (digits.len() as f32 * PILL_DIGIT_W + 2.0 * PILL_GAP).max(PILL_MIN_W);
-            let pill_room = if tab.count > 0 {
-                pill_w + PILL_GAP
-            } else {
-                0.0
-            };
-            let width = 2.0 * TAB_PAD + galley.size().x + pill_room;
+            let pill_w = pill_width(tab.count);
+            let width = self.tab_width(ui, tab);
+            let words_width = galley.size().x;
             let rect = Rect::from_min_size(pos2(left, room.top()), vec2(width, room.height()));
             left += width;
             let current = index == self.current;
@@ -271,7 +326,13 @@ impl<'a> DockStrip<'a> {
             ui.ctx().accesskit_node_builder(id, |node| {
                 node.set_role(egui::accesskit::Role::Tab);
                 node.set_selected(selected);
+                if tab.unsaved {
+                    node.set_description("Unsaved changes.");
+                }
             });
+            if current && self.reveal {
+                tab_response.scroll_to_me(None);
+            }
             if tab_response.hovered() {
                 // The hover runs the strip's height and stops short of its
                 // rule.
@@ -309,6 +370,17 @@ impl<'a> DockStrip<'a> {
                     t.color.text_dim,
                 );
             }
+            if tab.unsaved {
+                // A live state, not a warning: the secondary text tone.
+                painter.circle_filled(
+                    pos2(
+                        rect.left() + TAB_PAD + words_width + UNSAVED_GAP + UNSAVED_DOT * 0.5,
+                        rect.center().y,
+                    ),
+                    UNSAVED_DOT * 0.5,
+                    t.color.text_dim,
+                );
+            }
             if selected {
                 painter.rect_filled(
                     rect.with_min_y(rect.bottom() - UNDERLINE),
@@ -323,8 +395,8 @@ impl<'a> DockStrip<'a> {
             if tab_response.has_focus() {
                 moved = self.step(ui, index).or(moved);
             }
-            if let Some(detail) = tab.detail {
-                let _ = tab_response.on_hover_text(detail);
+            if let Some(words) = tab.detail.or(tab.hint) {
+                let _ = tab_response.on_hover_text(words);
             }
         }
         if let Some(index) = moved {
@@ -381,5 +453,24 @@ impl<'a> DockStrip<'a> {
         );
         theme::paint_focus_ring(ui, &response, rect);
         response.on_hover_text(action.label).clicked()
+    }
+}
+
+/// The font a tab's words are set in.
+fn tab_font() -> egui::FontId {
+    theme::sans(tokens::FS_1, FontWeight::Regular)
+}
+
+/// A count's pill width.
+fn pill_width(count: usize) -> f32 {
+    (count.to_string().len() as f32 * PILL_DIGIT_W + 2.0 * PILL_GAP).max(PILL_MIN_W)
+}
+
+/// The room a count's pill takes after a tab's words; none without a count.
+fn pill_room(count: usize) -> f32 {
+    if count > 0 {
+        pill_width(count) + PILL_GAP
+    } else {
+        0.0
     }
 }

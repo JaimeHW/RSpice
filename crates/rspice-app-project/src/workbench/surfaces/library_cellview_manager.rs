@@ -10,8 +10,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Align, Frame, Grid, Key, Layout, Margin, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke,
-    Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align, Frame, Grid, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui, Vec2, WidgetInfo,
+    WidgetType, vec2,
 };
 
 use crate::state::{
@@ -30,13 +30,13 @@ use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::commands::ProjectRequest;
 use crate::workbench::project::workspace_state::LibraryCellviewPage;
 use crate::workbench::surfaces::project::library;
+use rspice_ui_kit::widgets::{DockStrip, StripTab};
 
 const COMPACT_BREAKPOINT: f32 = 820.0;
 const SPLIT_BREAKPOINT: f32 = 960.0;
 /// Side of a header chip's problem mark: the kit's own, so it matches every
 /// other marked line in the product.
 use crate::ui::widgets::PROBLEM_MARK_SIDE as HEADER_CHIP_MARK_SIDE;
-const TAB_HEIGHT: f32 = 34.0;
 const PIN_TABLE_MIN_WIDTH: f32 = 690.0;
 const FORM_TABLE_MIN_WIDTH: f32 = 900.0;
 
@@ -232,108 +232,27 @@ fn header_chip(ui: &mut Ui, label: &str, value: &str, problem: Option<Problem>, 
         });
 }
 
+/// The manager's pages as the kit's strip tabs, flush on the strip's rule.
 fn page_tabs(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     let tokens = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_0, FontWeight::Medium);
-    let tab_ids =
-        LibraryCellviewPage::ALL.map(|page| ui.id().with(("library-cellview-page", page)));
-    let shown = Frame::new()
+    let tabs = LibraryCellviewPage::ALL.map(|page| StripTab::new(page.label()));
+    let current = LibraryCellviewPage::ALL
+        .iter()
+        .position(|page| *page == cx.state.library_cellview_page)
+        .unwrap_or(0);
+    let label = format!("{SURFACE_TITLE} pages");
+    let asked = Frame::new()
         .fill(tokens.color.bg_panel)
-        .inner_margin(Margin {
-            left: 10,
-            right: 10,
-            top: 0,
-            bottom: 0,
-        })
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (index, page) in LibraryCellviewPage::ALL.into_iter().enumerate() {
-                    let width = ui
-                        .painter()
-                        .layout_no_wrap(page.label().to_owned(), font.clone(), tokens.color.text)
-                        .size()
-                        .x
-                        + 24.0;
-                    let (_, rect) = ui.allocate_space(vec2(width, TAB_HEIGHT));
-                    let response = ui.interact(rect, tab_ids[index], Sense::click());
-                    let selected = cx.state.library_cellview_page == page;
-                    response.widget_info(|| {
-                        WidgetInfo::selected(
-                            WidgetType::SelectableLabel,
-                            ui.is_enabled(),
-                            selected,
-                            page.label(),
-                        )
-                    });
-                    ui.ctx().accesskit_node_builder(response.id, |node| {
-                        node.set_role(egui::accesskit::Role::Tab);
-                        node.set_label(page.label());
-                        node.set_selected(selected);
-                    });
-                    if response.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, tokens.color.bg_hover);
-                    }
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        page.label(),
-                        font.clone(),
-                        if selected {
-                            tokens.color.text
-                        } else {
-                            tokens.color.text_dim
-                        },
-                    );
-                    if selected {
-                        ui.painter().rect_filled(
-                            Rect::from_min_max(
-                                pos2(rect.left() + 7.0, rect.bottom() - 2.0),
-                                pos2(rect.right() - 7.0, rect.bottom()),
-                            ),
-                            0.0,
-                            tokens.color.accent,
-                        );
-                    }
-                    theme::paint_focus_ring(ui, &response, rect);
-                    if response.clicked() {
-                        cx.state.library_cellview_page = page;
-                    }
-                    if response.has_focus() {
-                        let target = ui.input_mut(|input| {
-                            if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
-                                Some((index + 1) % LibraryCellviewPage::ALL.len())
-                            } else if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-                                Some(
-                                    (index + LibraryCellviewPage::ALL.len() - 1)
-                                        % LibraryCellviewPage::ALL.len(),
-                                )
-                            } else if input.consume_key(Modifiers::NONE, Key::Home) {
-                                Some(0)
-                            } else if input.consume_key(Modifiers::NONE, Key::End) {
-                                Some(LibraryCellviewPage::ALL.len() - 1)
-                            } else {
-                                None
-                            }
-                        });
-                        if let Some(target) = target {
-                            cx.state.library_cellview_page = LibraryCellviewPage::ALL[target];
-                            ui.memory_mut(|memory| memory.request_focus(tab_ids[target]));
-                        }
-                    }
-                }
-            });
-        });
-    ui.painter().hline(
-        shown.response.rect.x_range(),
-        shown.response.rect.bottom() - 0.5,
-        Stroke::new(1.0, tokens.color.border_strong),
-    );
-    ui.ctx().accesskit_node_builder(shown.response.id, |node| {
-        node.set_role(egui::accesskit::Role::TabList);
-        node.set_label(format!("{SURFACE_TITLE} pages"));
-    });
+            DockStrip::new("workbench.library-cellview.pages", &label, &tabs)
+                .current(current, true)
+                .show(ui)
+                .tab
+        })
+        .inner;
+    if let Some(page) = asked.and_then(|index| LibraryCellviewPage::ALL.get(index)) {
+        cx.state.library_cellview_page = *page;
+    }
 }
 
 fn symbol_form_page(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
@@ -1154,6 +1073,8 @@ pub mod tests {
     use crate::workbench::framework::feature::harness::FeatureHarness;
     #[cfg(test)]
     use crate::workbench::project::tests::harness;
+    #[cfg(test)]
+    use egui::Rect;
 
     pub fn typed_symbol() -> ModelBoundSymbolDefinition {
         let pins = vec![
