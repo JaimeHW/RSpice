@@ -810,7 +810,7 @@ fn a_custom_size_is_typed_in_the_panel_and_saved_to_custom_sizes() {
     assert!(
         painted.contains(
             "Size\nCustom size\nWidth (mm)\n297\nHeight (mm)\n210\n\
-             Size name\nOne-off custom size\nSave as project size\nSave as personal size\n"
+             Size name\nOne-off custom size\nSave size\nProject\nPersonal\n"
         ),
         "{painted}"
     );
@@ -1491,9 +1491,7 @@ fn an_imported_logo_stands_in_every_forms_owner_cell_until_it_is_removed() {
     assert_eq!(logo.png(), bytes.as_slice());
     panel.pass(Vec::new());
     assert!(
-        panel
-            .words()
-            .contains("Logo\n6 \u{d7} 2 px\nImport\u{2026}\nRemove\n"),
+        panel.words().contains("Logo\nImport\u{2026}\nRemove\n"),
         "{}",
         panel.words()
     );

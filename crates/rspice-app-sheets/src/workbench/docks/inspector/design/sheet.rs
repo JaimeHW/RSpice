@@ -20,8 +20,8 @@ mod format;
 use egui::Ui;
 
 use super::super::shared::{
-    action_stack, checks_current, checks_status, count_label, findings_problem,
-    sheet_floating_net_findings, sheet_open_pin_findings,
+    checks_current, checks_status, count_label, findings_problem, sheet_floating_net_findings,
+    sheet_open_pin_findings,
 };
 use crate::io::file_exchange::{self, FileKind};
 use crate::state::policy_labels::grid_pitch_label;
@@ -432,34 +432,51 @@ fn logo_rows(
             format!("{width} \u{00d7} {height} px")
         },
     );
-    property_row(ui, "Logo", &shown);
     if !editable {
+        property_row(ui, "Logo", &shown);
         return;
     }
-    action_stack(ui, |ui| {
-        if Button::new("Import\u{2026}")
-            .show(ui)
-            .on_hover_text(
-                "Puts a PNG picture in the owner's cell of every title block in the project.",
-            )
-            .clicked()
-        {
-            match file_exchange::open_binary_file(
-                ui.ctx(),
-                logo_import_id(),
-                LOGO_FILE,
-                DRAWING_SHEET_OWNER_LOGO_MAX_BYTES,
-            ) {
-                Ok(()) => ui.data_mut(|data| {
-                    data.insert_temp(logo_import_owner_id(), model.workspace.content.project.id());
-                }),
-                Err(error) => *edit = Some(Err(error)),
-            }
+    let mut buttons = vec![Button::new("Import\u{2026}").compact()];
+    if logo.is_some() {
+        buttons.push(Button::new("Remove").compact());
+    }
+    // With a picture set, its two buttons say so and its size is in their
+    // hover, so neither the size nor a button is cut short.
+    let (value, import_hover) = if logo.is_some() {
+        (
+            "",
+            format!(
+                "Replaces the {shown} picture in the owner's cell of every title block in the project."
+            ),
+        )
+    } else {
+        (
+            shown.as_str(),
+            "Puts a PNG picture in the owner's cell of every title block in the project."
+                .to_owned(),
+        )
+    };
+    let pressed = rspice_ui_kit::panels::property_row_actions(ui, "Logo", value, buttons);
+    if pressed
+        .first()
+        .cloned()
+        .is_some_and(|import| import.on_hover_text(import_hover).clicked())
+    {
+        match file_exchange::open_binary_file(
+            ui.ctx(),
+            logo_import_id(),
+            LOGO_FILE,
+            DRAWING_SHEET_OWNER_LOGO_MAX_BYTES,
+        ) {
+            Ok(()) => ui.data_mut(|data| {
+                data.insert_temp(logo_import_owner_id(), model.workspace.content.project.id());
+            }),
+            Err(error) => *edit = Some(Err(error)),
         }
-        if logo.is_some() && Button::new("Remove").show(ui).clicked() {
-            *edit = Some(Ok(DrawingSheetEdit::OwnerLogo(None)));
-        }
-    });
+    }
+    if pressed.get(1).is_some_and(egui::Response::clicked) {
+        *edit = Some(Ok(DrawingSheetEdit::OwnerLogo(None)));
+    }
 }
 
 /// The logo the picker has read, once it has: the picture as the project

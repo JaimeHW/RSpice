@@ -5,7 +5,6 @@
 
 use egui::Ui;
 
-use super::super::super::shared::action_stack;
 use super::{
     Empty, PanelEdit, SheetIdentity, SheetInspector, SheetText, choice_row, choice_row_showing,
     text_row,
@@ -250,28 +249,38 @@ fn size_rows(
             *edit = Some(text.edit(format, typed));
         }
     }
-    action_stack(ui, |ui| {
-        if Button::new("Save as project size")
-            .show(ui)
+    // The size saved for reuse: on the project's list, or on the person's
+    // own, from one row.
+    let pressed = rspice_ui_kit::panels::property_row_actions(
+        ui,
+        "Save size",
+        "",
+        vec![
+            Button::new("Project").compact(),
+            Button::new("Personal").compact(),
+        ],
+    );
+    let mut pressed = pressed.into_iter();
+    if pressed.next().is_some_and(|project| {
+        project
             .on_hover_text("Adds this size to the project's list, for every sheet in the project.")
             .clicked()
-        {
-            *edit = Some(Ok(DrawingSheetEdit::SaveCustomSize(
-                DrawingSheetPresetScope::Project,
-            )));
-        }
-        if Button::new("Save as personal size")
-            .show(ui)
+    }) {
+        *edit = Some(Ok(DrawingSheetEdit::SaveCustomSize(
+            DrawingSheetPresetScope::Project,
+        )));
+    }
+    if pressed.next().is_some_and(|personal| {
+        personal
             .on_hover_text(
                 "Adds this size to your own list, for any project. This sheet keeps it as its own size.",
             )
             .clicked()
-        {
-            *edit = Some(Ok(DrawingSheetEdit::SaveCustomSize(
-                DrawingSheetPresetScope::User,
-            )));
-        }
-    });
+    }) {
+        *edit = Some(Ok(DrawingSheetEdit::SaveCustomSize(
+            DrawingSheetPresetScope::User,
+        )));
+    }
 }
 
 /// The saved custom sizes the Size menu offers: the project's, and the
