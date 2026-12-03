@@ -132,6 +132,16 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
              .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 INPUT=VVRF INPUTSIDEBAND=0 \
              OUTSIDEBAND=1 FROM=PSS",
         ),
+        // Unsaid, the input sideband is the output's: an amplifier's input
+        // is at the frequency its output is read at.
+        (
+            "pss1 pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=100k dec=5 sweeptype=relative relharmnum=1 \
+             iprobe=VRF refsidebandoption=individual noiseout=[usb]",
+            ".PSS FUND=1Meg\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 INPUT=VVRF INPUTSIDEBAND=1 \
+             OUTSIDEBAND=1 FROM=PSS",
+        ),
         // Around an oscillator Spectre sweeps relative to the first harmonic
         // when it is not told; RSpice reads an oscillator's noise there.
         (
@@ -151,6 +161,13 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
             ".PSS FUND=1Meg OSCNODE=out\n\
              .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 FROM=PSS",
         ),
+        // Phase noise puts the same noise on both sidebands of a harmonic.
+        (
+            "pss1 (out 0) pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=100k dec=5 noiseout=[pm lsb]",
+            ".PSS FUND=1Meg OSCNODE=out\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=7 FROM=PSS",
+        ),
         (
             "hb1 hb funds=[\"frf\"] maxharms=[6]\n\
              hn1 (out 0) hbnoise start=1k stop=100k dec=5 iprobe=VRF refsideband=[0]",
@@ -167,31 +184,187 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
     }
 }
 
+/// Counts Spectre gives as parameters hold for whatever value the parameter
+/// takes: the harmonics an `hb` keeps for the sidebands after it, and the
+/// sidebands no more than those harmonics.
 #[test]
-fn a_several_tone_hb_binds_each_fundamental_to_the_source_that_names_it() {
-    let circuit = "simulator lang=spectre\n\
-        VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\"\n\
-        VLO (lo 0) vsource type=sine ampl=1 freq=1.1M fundname=\"flo\"\n\
-        R1 (in lo) resistor r=1k\n";
-    let lowered = spectre(circuit, "hb1 hb funds=[\"frf\" \"flo\"] maxharms=[3 2]")
-        .unwrap_or_else(|error| panic!("{error}"))
-        .analyses;
-    let dot = Netlist::parse(
-        "dot spelling\nVVRF in 0 SIN(0 0.1 1Meg)\nVVLO lo 0 SIN(0 1 1.1Meg)\nR1 in lo 1k\n\
-         .HB 1Meg 1.1Meg HARMS=3,2 SOURCE1=VVRF SOURCE2=VVLO\n.end\n",
-    )
-    .unwrap()
-    .analyses;
-    assert_eq!(format!("{lowered:?}"), format!("{dot:?}"));
+fn a_harmonic_count_given_as_a_parameter_is_doubled_and_bounded_as_a_number_is() {
+    for (statements, cards) in [
+        (
+            "parameters hh=8 sb=3\n\
+             hb1 hb funds=[\"frf\"] maxharms=[hh]\n\
+             hbac1 hbac start=1k stop=100k dec=5 maxsideband=sb",
+            ".HB 1Meg HARMS=8 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=3 FROM=HB",
+        ),
+        (
+            "parameters hh=8 sb=6\n\
+             hb1 hb funds=[\"frf\"] maxharms=[hh]\n\
+             hbac1 hbac start=1k stop=100k dec=5 maxsideband=sb",
+            ".HB 1Meg HARMS=12 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=6 FROM=HB",
+        ),
+        (
+            "parameters hh=4 sb=9\n\
+             hb1 hb funds=[\"frf\"] maxharms=[hh]\n\
+             hbac1 hbac start=1k stop=100k dec=5 maxsideband=sb",
+            ".HB 1Meg HARMS=8 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=4 FROM=HB",
+        ),
+        (
+            "parameters hh=5\n\
+             hb1 hb funds=[\"frf\"] maxharms=[hh]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5",
+            ".HB 1Meg HARMS=10 SOURCE1=VVRF\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=5 FROM=HB",
+        ),
+        // The widest of the analyses after it sets what the `hb` keeps.
+        (
+            "parameters sb=2\n\
+             hb1 hb funds=[\"frf\"] maxharms=[6]\n\
+             hbac1 hbac start=1k stop=100k dec=5 maxsideband=sb\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 maxsideband=4",
+            ".HB 1Meg HARMS=8 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=2 FROM=HB\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=4 FROM=HB",
+        ),
+        (
+            "parameters sb=7\n\
+             hb1 hb funds=[\"frf\"] maxharms=[6]\n\
+             hbac1 hbac start=1k stop=100k dec=5 maxsideband=sb\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 maxsideband=4",
+            ".HB 1Meg HARMS=12 SOURCE1=VVRF\n\
+             .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=6 FROM=HB\n\
+             .PNOISE DEC 5 1k 100k OUT=V(out) MAXSIDEBAND=4 FROM=HB",
+        ),
+    ] {
+        assert_eq!(
+            format!("{:?}", analyses(statements)),
+            format!("{:?}", dot_analyses(cards)),
+            "{statements}"
+        );
+    }
+}
 
-    // Unsaid, Spectre keeps one harmonic of each of several tones.
-    let lowered = spectre(circuit, "hb1 hb funds=[\"frf\" \"flo\"]")
-        .unwrap_or_else(|error| panic!("{error}"))
-        .analyses;
-    let [AnalysisCommand::Hb(card)] = lowered.as_slice() else {
-        panic!("one .HB card: {lowered:?}");
-    };
-    assert_eq!(card.harmonics, vec![1, 1]);
+/// Two tones, each named by the source that drives it; the first also
+/// carries the periodic small-signal drive.
+const TWO_TONE: &str = "simulator lang=spectre\n\
+    VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=1\n\
+    VLO (lo 0) vsource type=sine ampl=1 freq=1.1M fundname=\"flo\"\n\
+    R1 (in out) resistor r=1k\n\
+    R2 (lo out) resistor r=1k\n\
+    C1 (out 0) capacitor c=1n\n";
+
+/// The same circuit in SPICE, named as the Spectre one lowers.
+const DOT_TWO_TONE: &str = "dot spelling\n\
+    VVRF in 0 SIN(0 0.1 1Meg)\n\
+    VVLO lo 0 SIN(0 1 1.1Meg)\n\
+    R1 in out 1k\n\
+    R2 lo out 1k\n\
+    C1 out 0 1n\n";
+
+#[test]
+fn a_several_tone_hb_solves_each_tone_apart_and_reads_sidebands_as_tone_vectors() {
+    for (statements, cards) in [
+        // Each tone keeps its own harmonics and its own phase; each source
+        // runs at its own frequency, so the card names none.
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"] maxharms=[3 2]",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)",
+        ),
+        // Unsaid, Spectre keeps one harmonic of each of several tones.
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]",
+            ".QPSS 1Meg 1.1Meg HARMS=(1,1)",
+        ),
+        (
+            "parameters hh=4\nhb1 hb funds=[\"flo\" \"frf\"] maxharms=[hh 2]",
+            ".QPSS 1.1Meg 1Meg HARMS=(4,2)",
+        ),
+        // Noise at the swept frequency folds in from every sideband the
+        // `hb` keeps, the first tone's within maxsideband.
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) FROM=QPSS",
+        ),
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 maxsideband=9 noiseout=[usb]",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) FROM=QPSS",
+        ),
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 maxsideband=1",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) MINLATTICE=(-1,-2) \
+             MAXLATTICE=(1,2) FROM=QPSS",
+        ),
+        // A relative sweep reads the output at its offset from a harmonic
+        // vector, and refers the noise to the input sideband counted from
+        // the output.
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1 0] \
+             maxsideband=1 iprobe=VRF refsideband=[-1 1]",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(1,0) AXIS=OFFSET SOURCE=VVRF \
+             INLATTICE=(0,1) MINLATTICE=(0,-2) MAXLATTICE=(2,2) FROM=QPSS",
+        ),
+        // Unsaid, the input sideband is the output's.
+        (
+            "hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 iprobe=VRF",
+            ".QPSS 1.1Meg 1Meg HARMS=(3,2)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) SOURCE=VVRF INLATTICE=(0,0) \
+             FROM=QPSS",
+        ),
+    ] {
+        let lowered = spectre(TWO_TONE, statements)
+            .unwrap_or_else(|error| panic!("{statements}: {error}"))
+            .analyses;
+        let dot = Netlist::parse(&format!("{DOT_TWO_TONE}{cards}\n.end\n"))
+            .unwrap_or_else(|error| panic!("{cards}: {error}"))
+            .analyses;
+        assert_eq!(format!("{lowered:?}"), format!("{dot:?}"), "{statements}");
+    }
+
+    for (statements, expected) in [
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 sweeptype=relative relharmnum=1",
+            "gives relharmnum=1, a harmonic of one tone, and the hb before it solves 2 tones; \
+             name the harmonic of each as relharmvec=[...]",
+        ),
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 sweeptype=relative",
+            "sweeps relative to a harmonic it does not name; give relharmvec=[...] with one \
+             harmonic for each of the 2 tones",
+        ),
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1]",
+            "gives relharmvec=[1], 1 harmonic; the hb before it solves 2 tones, so give one \
+             harmonic for each",
+        ),
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 relharmvec=[1 0]",
+            "names the harmonic of a relative sweep for an absolute one",
+        ),
+        (
+            "hb1 hb funds=[\"frf\" \"flo\"]\n\
+             hn1 (out 0) hbnoise start=1k stop=100k dec=5 iprobe=VRF refsideband=[1]",
+            "gives refsideband=[1], 1 harmonic; the hb before it solves 2 tones, so give one \
+             harmonic for each",
+        ),
+    ] {
+        let message = refusal(TWO_TONE, statements);
+        assert!(message.contains(expected), "{statements}: {message}");
+    }
 }
 
 #[test]
@@ -269,11 +442,34 @@ fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
             "pss1 pss fund=1M\npn1 (out 0) pnoise start=1k stop=1M dec=5 iprobe=R1",
             "names iprobe='R1', which is not an independent source",
         ),
-        // An oscillator's noise is read at offsets from its first harmonic.
+        (
+            "pss1 pss fund=1M\npn1 (out 0) pnoise start=1k stop=1M dec=5 noiseout=lsb",
+            "asks for noiseout=lsb; RSpice reports a driven circuit's noise at the output \
+             frequency, which is Spectre's usb, so give noiseout=usb",
+        ),
+        (
+            "pss1 pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=1M dec=5 iprobe=VRF refsidebandoption=freq",
+            "gives refsidebandoption=freq; RSpice reads refsideband= as one sideband, which is \
+             Spectre's individual",
+        ),
+        // An oscillator's noise is its phase noise, read at offsets from its
+        // first harmonic; it has no input to refer it to.
         (
             "pss1 (out 0) pss fund=1M\n\
              pn1 (out 0) pnoise start=1k stop=1M dec=5 sweeptype=absolute",
             "sweeps absolute frequencies around an oscillator",
+        ),
+        (
+            "pss1 (out 0) pss fund=1M\npn1 (out 0) pnoise start=1k stop=1M dec=5 iprobe=VRF",
+            "names iprobe='VRF' around an oscillator; an oscillator has no input to refer its \
+             noise to, so remove iprobe= and read its phase noise",
+        ),
+        (
+            "pss1 (out 0) pss fund=1M\n\
+             pn1 (out 0) pnoise start=1k stop=1M dec=5 noiseout=[usb am]",
+            "asks for noiseout=am; RSpice reports an oscillator's phase noise and the output \
+             noise it causes, not its amplitude noise, so give noiseout=pm",
         ),
         (
             "pss1 (out 0) pss fund=1M\n\
@@ -351,7 +547,7 @@ fn an_hb_reads_one_frequency_from_every_source_naming_a_fundamental() {
             ),
             "hb1 hb funds=[\"frf\"]",
         )
-        .contains("sources 'VA' and 'VB' declare fundamental 'frf' at freq=1e6 and freq=2e6")
+        .contains("sources 'VA' and 'VB' declare fundamental 'frf' at freq=1M and freq=2M")
     );
     assert!(
         refusal(
@@ -366,11 +562,12 @@ fn an_hb_reads_one_frequency_from_every_source_naming_a_fundamental() {
         )
     );
 
-    // Two sources at one frequency share the tone, which then names neither.
+    // Two sources at one frequency, however each writes it, share the tone,
+    // which then names neither.
     let lowered = spectre(
         &circuit(
             "VA (in 0) vsource type=sine ampl=1 freq=1M fundname=\"frf\"\n\
-             VB (out 0) vsource type=sine ampl=1 freq=1M fundname=\"frf\"\n",
+             VB (out 0) vsource type=sine ampl=1 freq=1000k fundname=\"frf\"\n",
         ),
         "hb1 hb funds=[\"frf\"]",
     )

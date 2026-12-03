@@ -2563,6 +2563,7 @@ fn lower_independent_source(
             } else {
                 card_value(&assignment.value).into_owned()
             },
+            written: assignment.written.clone(),
         })
         .collect::<Vec<_>>();
     let source_type = take_assignment(&mut parameters, "type")
@@ -2817,7 +2818,10 @@ fn render_model(
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SpectreModelAssignment {
     name: String,
+    /// The value lowered for a card: Spectre's scale factors become SPICE's.
     value: String,
+    /// The value as the deck writes it, which a refusal quotes.
+    written: String,
 }
 
 fn parse_spectre_model_assignments(
@@ -2919,6 +2923,7 @@ fn parse_spectre_model_assignments(
         assignments.push(SpectreModelAssignment {
             name: name.to_owned(),
             value,
+            written: written.to_owned(),
         });
     }
     Ok(assignments)
@@ -3159,6 +3164,7 @@ fn ensure_model_level(
             SpectreModelAssignment {
                 name: "level".to_owned(),
                 value: expected.to_string(),
+                written: expected.to_string(),
             },
         );
     }
