@@ -548,6 +548,8 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("Variables", 2),
     ("Outputs", 2),
     ("RunSet", 24),
+    ("MonteCarlo", 16),
+    ("Optimization", 4),
     ("Models", 0),
     ("ConnectRules", 2),
     ("Solver", 33),
@@ -556,6 +558,8 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
     ("analysis catalogue · Variables", 0),
     ("analysis catalogue · Outputs", 0),
     ("analysis catalogue · RunSet", 0),
+    ("analysis catalogue · MonteCarlo", 0),
+    ("analysis catalogue · Optimization", 0),
     ("analysis catalogue · Models", 0),
     ("analysis catalogue · ConnectRules", 0),
     ("analysis catalogue · Solver", 0),
@@ -710,7 +714,11 @@ const PRESSED_PER_SURFACE: &[(&str, usize)] = &[
 /// place, and Compare came (196).
 ///
 /// Setup of this run came with its nine controls (205).
-const PRESSED_FLOOR: usize = 205;
+///
+/// Monte Carlo and Optimization became pages of their own after Corners &
+/// sweeps, with sixteen and four controls, and a catalogue fixture over each
+/// that opens the window the Analyses one contributed (225).
+const PRESSED_FLOOR: usize = 225;
 
 /// Controls that are wired to nothing.
 ///
@@ -755,7 +763,11 @@ const DEAD_CONTROLS: &[&str] = &[];
 ///
 /// Six since Setup of this run: its fixture shows every setting, and its
 /// selected "All" holds its selection the same way.
-const HELD_SELECTION_CEILING: usize = 6;
+///
+/// Eight since each run mode has its page: Corners & sweeps no longer
+/// chooses the mode, and Monte Carlo's selected "Random" sampling and "Both"
+/// variation and Optimization's selected "Local" search hold theirs.
+const HELD_SELECTION_CEILING: usize = 8;
 
 /// Presses whose whole product leaves this process.
 ///
@@ -824,7 +836,8 @@ const MODAL_OPENERS_FLOOR: usize = 1;
 /// neither total can be quietly re-cut.
 const SEGMENTS_AND_MODALS_PER_SURFACE: &[(&str, usize, usize)] = &[
     ("Analyses/Transient", 1, 1),
-    ("RunSet", 1, 0),
+    ("MonteCarlo", 2, 0),
+    ("Optimization", 1, 0),
     ("Solver", 1, 0),
     ("analysis options · Operating point", 2, 0),
     ("setup of this run", 1, 0),
@@ -1130,32 +1143,38 @@ surface_press_cases! {
     (7, "Variables", every_control_on_the_variables_route_answers_its_press),
     (8, "Outputs", every_control_on_the_outputs_route_answers_its_press),
     (9, "RunSet", every_control_on_the_run_set_route_answers_its_press),
-    (10, "Models", every_control_on_the_models_route_answers_its_press),
-    (11, "ConnectRules", every_control_on_the_connect_rules_route_answers_its_press),
-    (12, "Solver", every_control_on_the_solver_route_answers_its_press),
-    (13, "analysis catalogue · Analyses",
+    (10, "MonteCarlo", every_control_on_the_monte_carlo_route_answers_its_press),
+    (11, "Optimization", every_control_on_the_optimization_route_answers_its_press),
+    (12, "Models", every_control_on_the_models_route_answers_its_press),
+    (13, "ConnectRules", every_control_on_the_connect_rules_route_answers_its_press),
+    (14, "Solver", every_control_on_the_solver_route_answers_its_press),
+    (15, "analysis catalogue · Analyses",
         every_control_on_the_catalogue_over_analyses_answers_its_press),
-    (14, "analysis catalogue · Excitations",
+    (16, "analysis catalogue · Excitations",
         every_control_on_the_catalogue_over_excitations_answers_its_press),
-    (15, "analysis catalogue · Variables",
+    (17, "analysis catalogue · Variables",
         every_control_on_the_catalogue_over_variables_answers_its_press),
-    (16, "analysis catalogue · Outputs",
+    (18, "analysis catalogue · Outputs",
         every_control_on_the_catalogue_over_outputs_answers_its_press),
-    (17, "analysis catalogue · RunSet",
+    (19, "analysis catalogue · RunSet",
         every_control_on_the_catalogue_over_the_run_set_answers_its_press),
-    (18, "analysis catalogue · Models",
+    (20, "analysis catalogue · MonteCarlo",
+        every_control_on_the_catalogue_over_monte_carlo_answers_its_press),
+    (21, "analysis catalogue · Optimization",
+        every_control_on_the_catalogue_over_optimization_answers_its_press),
+    (22, "analysis catalogue · Models",
         every_control_on_the_catalogue_over_models_answers_its_press),
-    (19, "analysis catalogue · ConnectRules",
+    (23, "analysis catalogue · ConnectRules",
         every_control_on_the_catalogue_over_connect_rules_answers_its_press),
-    (20, "analysis catalogue · Solver",
+    (24, "analysis catalogue · Solver",
         every_control_on_the_catalogue_over_the_solver_answers_its_press),
-    (21, "analysis catalogue · Results workspace",
+    (25, "analysis catalogue · Results workspace",
         every_control_on_the_catalogue_over_the_results_workspace_answers_its_press),
-    (22, "analysis options · Operating point",
+    (26, "analysis options · Operating point",
         every_control_on_the_operating_point_options_answers_its_press),
-    (23, "compare tests", every_control_on_the_compare_dialog_answers_its_press),
-    (24, "setup of this run", every_control_on_the_setup_of_this_run_answers_its_press),
-    (25, "design variable import",
+    (27, "compare tests", every_control_on_the_compare_dialog_answers_its_press),
+    (28, "setup of this run", every_control_on_the_setup_of_this_run_answers_its_press),
+    (29, "design variable import",
         every_control_on_the_design_variable_import_dialog_answers_its_press),
 }
 

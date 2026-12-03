@@ -66,8 +66,9 @@ fn rail(app: &mut RSpiceApp) -> Vec<String> {
 
 /// The open test over the pages it is set up on, in the order a test is
 /// set up, under Tests as the rail's first header and with no title above
-/// it. The pages carry no counts and the rail no filter, creating slab or
-/// run-set summary: what a page holds is the page's to say.
+/// it. Each run mode has its page, Monte Carlo and Optimization after
+/// Corners & sweeps. The pages carry no counts and the rail no filter,
+/// creating slab or run-set summary: what a page holds is the page's to say.
 #[test]
 fn the_rail_lists_the_tests_over_the_pages_of_the_open_one() {
     let mut app = simulate_app();
@@ -83,6 +84,8 @@ fn the_rail_lists_the_tests_over_the_pages_of_the_open_one() {
             "Variables",
             "Outputs",
             "Corners & sweeps",
+            "Monte Carlo",
+            "Optimization",
             "Models",
             "Stimuli",
             "Options",
