@@ -361,7 +361,78 @@ fn drag_chip(ui: &Ui, cells: &[Cell]) {
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
 }
 
+/// Where a row's note stands: the noted cell, where its words were painted,
+/// and whether its column is the table's last.
+#[derive(Clone, Copy)]
+struct Noted {
+    cell: Rect,
+    words: Rect,
+    last: bool,
+}
+
 impl DataTable<'_> {
+    /// A row's note about one of its cells, on the row's own line: the
+    /// cell's words ringed in the error's colour, as a refused field is,
+    /// then past them the error's mark and the sentence in the interface's
+    /// own font, centred on the line as the words are. The sentence runs to
+    /// the cell's right edge where a column follows it, and from the last
+    /// column on to the table's right edge, past the column's own width;
+    /// where it does not fit it is cut, and its hover says it whole.
+    fn paint_note(&self, ui: &mut Ui, index: usize, rect: Rect, noted: Noted, sentence: &str) {
+        let t = Tokens::get(ui.ctx());
+        let side = crate::widgets::PROBLEM_MARK_SIDE;
+        let advance = crate::widgets::PROBLEM_MARK_ADVANCE;
+        let Noted { cell, words, last } = noted;
+        let ring = Rect::from_min_max(
+            pos2(words.left() - CELL_PAD * 0.5, cell.top() + 3.0),
+            pos2(words.right() + CELL_PAD * 0.5, cell.bottom() - 3.0),
+        );
+        ui.painter().rect_stroke(
+            ring,
+            t.radius,
+            egui::Stroke::new(1.0, t.color.err),
+            egui::StrokeKind::Inside,
+        );
+        let left = ring.right() + CELL_PAD;
+        let end = if last { rect.right() } else { cell.right() } - CELL_PAD;
+        let line = Rect::from_x_y_ranges(left..=end.max(left), cell.y_range());
+        let mut job = egui::text::LayoutJob::simple(
+            sentence.to_owned(),
+            theme::sans(tokens::FS_0, FontWeight::Regular),
+            t.color.text_dim,
+            (line.width() - advance).max(1.0),
+        );
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('\u{2026}');
+        let galley = ui.painter().layout_job(job);
+        let response = ui.interact(
+            line.intersect(ui.clip_rect()),
+            ui.id().with((self.id, "note", index)),
+            Sense::hover(),
+        );
+        let announced = crate::widgets::Problem::Failure.announce(sentence);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), &announced)
+        });
+        if galley.elided || line.width() < advance {
+            response.on_hover_text(sentence);
+        }
+        if line.width() < side {
+            return;
+        }
+        // The row's whole width, so the last column's note runs on past the
+        // column into the room after it.
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        let middle = cell.center().y;
+        crate::widgets::paint_problem_mark(
+            &painter,
+            Rect::from_center_size(pos2(left + side * 0.5, middle), vec2(side, side)),
+            crate::widgets::Problem::Failure,
+        );
+        let top = (middle - galley.size().y * 0.5).round();
+        painter.galley(pos2(left + advance, top), galley, t.color.text_dim);
+    }
+
     /// Paint one row and report what the reader did to it.
     pub(super) fn row(
         &self,
@@ -535,6 +606,17 @@ impl DataTable<'_> {
             );
         }
         let y = rect.y_range();
+        // The row's note, if it has one: the column it is about, by the
+        // page's order, and the sentence; and where that cell's words stand.
+        let note = self
+            .notes
+            .iter()
+            .find(|(row, _, _)| *row == index)
+            .map(|(_, column, sentence)| (*column, sentence.as_str()));
+        let mut noted: Option<Noted> = None;
+        // The marks that join the row to the rows beside it, drawn after its
+        // rule: each with its room and the cell's clip.
+        let mut across = Vec::new();
         // The open cell stays drawn, clipped away, while it is scrolled out
         // of view, so its field keeps the keyboard.
         let open_column = editor
@@ -573,7 +655,11 @@ impl DataTable<'_> {
                     span,
                     cell_rect.top() + PAINTING_INSET..=cell_rect.bottom() - PAINTING_INSET,
                 );
-                (painting.0)(&ui.painter().with_clip_rect(clip), room);
+                if painting.1 {
+                    across.push((painting, room, clip));
+                } else {
+                    (painting.0)(&ui.painter().with_clip_rect(clip), room);
+                }
             }
             let words_start = span.min;
             if cell.unsaved {
@@ -774,6 +860,15 @@ impl DataTable<'_> {
             } else {
                 paint_runs(ui, cell_rect, clip, span, words, &cell.runs, muted)
             };
+            if let (Some((about, _)), Some(words)) = (note, painted)
+                && about == self.page_column(column_index)
+            {
+                noted = Some(Noted {
+                    cell: cell_rect,
+                    words: words.landed,
+                    last: column_index + 1 == self.columns.len(),
+                });
+            }
             if let Some(meter) = cell.meter.filter(|_| painted.is_some()) {
                 paint_meter(ui, (cell_rect, clip), span, meter);
             }
@@ -898,6 +993,11 @@ impl DataTable<'_> {
                 name,
             );
         }
+        // A cell open for entry, or with no words, has its field or nothing
+        // to follow: its note waits until it shows its words again.
+        if let (Some((_, sentence)), Some(noted)) = (note, noted) {
+            self.paint_note(ui, index, rect, noted, sentence);
+        }
         // A right-click on what takes a press of its own, an editable cell, a
         // check box, a twist or the selection mark, still asks for the row's
         // menu: the press is the cell's, and the menu is the row's.
@@ -926,6 +1026,10 @@ impl DataTable<'_> {
                 rect.bottom() - 0.5,
                 egui::Stroke::new(1.0, t.color.border),
             );
+        }
+        // Over the rule, so a mark that joins rows reads as one line.
+        for (painting, room, whole) in across {
+            (painting.0)(&ui.painter().with_clip_rect(whole), room);
         }
         if !stateful && theme::focus_is_visible(ui.ctx(), &response) {
             theme::paint_focus_ring(ui, &response, rect);

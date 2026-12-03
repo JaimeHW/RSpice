@@ -1373,6 +1373,91 @@ fn rows_take_the_height_asked_and_bands_keep_theirs() {
     );
 }
 
+/// A row's note about one of its cells stands on the row's own line, after
+/// the cell's words and past the error's mark, centred as the words are, and
+/// the row keeps its height. From the last column it runs on to the table's
+/// edge whole; where a column follows, it stops at the cell's edge, cut. It
+/// is read out whole as an error either way.
+#[test]
+fn a_rows_note_follows_its_cells_words_on_the_rows_line() {
+    let ctx = context();
+    ctx.enable_accesskit();
+    let sentence = "2 values, but Row 1 is paired with Row 2, which has 3.";
+    let row_h = 28.0;
+    let notes = [(1, 1, sentence.to_owned())];
+    for last in [true, false] {
+        let mut columns = vec![
+            Column::words("Output", 100.0),
+            Column::words("Values", 160.0),
+        ];
+        if !last {
+            columns.push(Column::name("Rest", 160.0));
+        }
+        let draw = |ui: &mut egui::Ui| {
+            DataTable::new("noted", &columns, 3)
+                .row_height(row_h)
+                .row_notes(&notes)
+                .show(ui, |row| {
+                    vec![
+                        Cell::text(format!("Row {row}")),
+                        Cell::text(format!("{row}, {row}")),
+                        Cell::empty(),
+                    ]
+                })
+        };
+        let _ = frame(&ctx, WIDTH, Vec::new(), draw);
+        let (_, geometry, output) = frame(&ctx, WIDTH, Vec::new(), draw);
+        let line = geometry.one("table.line.1").expect("row 1");
+        assert_eq!(line.height(), row_h, "the row keeps its height");
+        let (note, cut) = note_at(&output, sentence).expect("the note is painted");
+        let values = painted_at(&output, "1, 1").expect("the noted cell's words");
+        assert!(
+            (note.center().y - values.center().y).abs() <= 1.0,
+            "the note is centred on the row's line: {note:?}, {values:?}"
+        );
+        let from = values.right() + CELL_PAD * 1.5 + crate::widgets::PROBLEM_MARK_ADVANCE;
+        assert!(
+            (note.left() - from).abs() < 1.0,
+            "the note follows the words past the mark: {note:?}, {values:?}"
+        );
+        if last {
+            assert!(!cut, "from the last column the note runs on whole");
+            assert!(note.right() <= line.right() - CELL_PAD + 0.5, "{note:?}");
+        } else {
+            let edge = cell(&geometry, 1).right() - CELL_PAD;
+            assert!(cut, "a column follows: the note is cut");
+            assert!(note.right() <= edge + 0.5, "{note:?} ends by {edge}");
+        }
+        let spoken = output
+            .platform_output
+            .accesskit_update
+            .expect("the frame publishes its tree")
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned))
+            .collect::<Vec<_>>();
+        assert!(spoken.contains(&format!("Error: {sentence}")), "{spoken:?}");
+    }
+}
+
+/// Where the note saying `sentence` was painted, and whether it was cut.
+fn note_at(output: &egui::FullOutput, sentence: &str) -> Option<(Rect, bool)> {
+    fn find(shape: &egui::Shape, sentence: &str) -> Option<(Rect, bool)> {
+        match shape {
+            egui::Shape::Text(text) if text.galley.job.text == sentence => Some((
+                Rect::from_min_size(text.pos, text.galley.size()),
+                text.galley.elided,
+            )),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, sentence)),
+            _ => None,
+        }
+    }
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, sentence))
+}
+
 /// Where `words` were painted, the first time.
 fn painted_at(output: &egui::FullOutput, words: &str) -> Option<Rect> {
     fn find(shape: &egui::Shape, words: &str) -> Option<Rect> {

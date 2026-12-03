@@ -591,9 +591,10 @@ pub struct Cell {
 
 /// A drawing a page paints in a cell itself, a small plot of the values the
 /// row stands for: given a painter clipped to the cell and the room between
-/// the cell's pads, a little short of the row's height.
+/// the cell's pads, a little short of the row's height. True while it joins
+/// its row to the rows beside it, drawn over the row's rule.
 #[derive(Clone)]
-pub struct CellPainting(std::sync::Arc<PaintCell>);
+pub struct CellPainting(std::sync::Arc<PaintCell>, bool);
 
 /// What a [`CellPainting`] runs: the painter and the room it draws in.
 type PaintCell = dyn Fn(&egui::Painter, Rect) + Send + Sync;
@@ -902,7 +903,19 @@ impl Cell {
     /// painter clipped to the cell and the room it may fill. The words say
     /// what the drawing shows, for a reader, a copy and the filter.
     pub fn painted(mut self, paint: impl Fn(&egui::Painter, Rect) + Send + Sync + 'static) -> Self {
-        self.painting = Some(CellPainting(std::sync::Arc::new(paint)));
+        self.painting = Some(CellPainting(std::sync::Arc::new(paint), false));
+        self
+    }
+
+    /// The cell drawn by the page as a mark that joins its row to the rows
+    /// beside it, such as the bracket that pairs rows: as [`Self::painted`],
+    /// but drawn over the row's rule, so the mark runs on unbroken from row
+    /// to row.
+    pub fn painted_across(
+        mut self,
+        paint: impl Fn(&egui::Painter, Rect) + Send + Sync + 'static,
+    ) -> Self {
+        self.painting = Some(CellPainting(std::sync::Arc::new(paint), true));
         self
     }
 
@@ -1129,6 +1142,9 @@ pub struct DataTable<'a> {
     row_height: Option<f32>,
     /// Rows taller than the rest, by their place in the page's order.
     tall_rows: &'a [(usize, f32)],
+    /// A line under a row about one of its cells: the row, the column, in
+    /// the page's order, and the sentence.
+    notes: &'a [(usize, usize, String)],
     /// The first group's band and rows stay under the head while the rest
     /// scroll.
     pin_first_group: bool,
@@ -1543,6 +1559,7 @@ impl<'a> DataTable<'a> {
             head_editor: None,
             row_height: None,
             tall_rows: &[],
+            notes: &[],
             pin_first_group: false,
         }
     }
@@ -1558,6 +1575,18 @@ impl<'a> DataTable<'a> {
     /// place in the page's order.
     pub fn tall_rows(mut self, rows: &'a [(usize, f32)]) -> Self {
         self.tall_rows = rows;
+        self
+    }
+
+    /// A note in each of these rows about one of its cells, `(row, column,
+    /// sentence)` by the page's order, on the row's own line: the cell's
+    /// words ringed in the error's colour, then the problem mark and the
+    /// sentence after them, to the cell's right edge where a column follows
+    /// it and to the table's right edge from the last column. A sentence
+    /// that does not fit is cut, and its hover says it whole; the note is
+    /// read out whole as an error. The row keeps its height.
+    pub fn row_notes(mut self, notes: &'a [(usize, usize, String)]) -> Self {
+        self.notes = notes;
         self
     }
 
