@@ -1,17 +1,22 @@
 //! What each row of the Outputs table says: its words, its ticks, its limit,
 //! its value in the last run and, where something is wrong, its mark and
 //! why.
+//!
+//! An output the test gained after the run is read from the run's own data,
+//! as Results' Measurements page reads it, through the one path the
+//! simulation state keeps for both.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
+use rspice_results::calculator::domain::ExpressionDomain;
 use rspice_results::specification::{SpecificationComparison, SpecificationDefinition};
 use rspice_results::verification::{CellStatus, Row as SheetRow, RowStatus, Sheet};
 use rspice_simulation::output_contract::SavedOutputSemanticStatus;
 use rspice_simulation_contract::saved_output::SavedOutputDisplayIntent;
 
 use crate::product::{AnalysisInstanceId, SavedOutputId};
-use crate::state::{SavedOutput, SavedOutputCompatibility, SimulationRun};
+use crate::state::{SavedOutput, SavedOutputCompatibility, SimulationRun, SimulationState};
 use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{Cell, SortKey, TextRun, Tone, reading_runs};
 use crate::ui::widgets::{Outcome, Problem};
@@ -28,6 +33,9 @@ pub(super) struct Facts<'a> {
     limits: HashMap<SavedOutputId, &'a SpecificationDefinition>,
     /// The last run judged, when it is this test's.
     judged: Option<(&'a Sheet, &'a SimulationRun)>,
+    /// What the run gives each output, readings taken since it ran
+    /// included.
+    simulation: &'a SimulationState,
     digits: usize,
     wash: egui::Color32,
 }
@@ -66,6 +74,7 @@ impl<'a> Facts<'a> {
             labels,
             limits,
             judged,
+            simulation: &model.simulation,
             digits: significant_digits(model),
             wash,
         }
@@ -149,11 +158,15 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
     let value = nominal.and_then(|cell| cell.value).or_else(|| {
         facts
             .judged
-            .and_then(|(_, run)| nominal_value(run, output.id))
+            .and_then(|(_, run)| nominal_value(facts.simulation, run, output.id))
     });
     let unmeasured = value
         .is_none()
-        .then(|| facts.judged.and_then(|(_, run)| unmeasured(run, output.id)))
+        .then(|| {
+            facts
+                .judged
+                .and_then(|(_, run)| unmeasured(facts.simulation, run, output))
+        })
         .flatten();
     let wrong = wrong(index, facts, judged).or(unmeasured.map(Wrong::NotMeasured));
 
@@ -172,30 +185,33 @@ pub(super) fn row_cells(output: &SavedOutput, index: usize, facts: &Facts<'_>) -
         .check(output.save)
         .sort_by(SortKey::Number(f64::from(u8::from(output.save))));
     cells[Col::Limit.index()] = limit_cell(limit, &unit);
-    cells[Col::Value.index()] = value.map_or_else(Cell::absent, |value| {
-        value_cell(value, &unit, limit, nominal.map(|cell| cell.status), facts)
-    });
+    cells[Col::Value.index()] = value.map_or_else(
+        || absent_value(wrong.as_ref()),
+        |value| value_cell(value, &unit, limit, nominal.map(|cell| cell.status), facts),
+    );
     cells[Col::Status.index()] = wrong.as_ref().map_or_else(Cell::empty, |wrong| {
         Cell::text(status_words(wrong, &unit, facts.digits))
     });
     cells
 }
 
-/// The one number the run kept for `output` at its nominal point: where an
-/// analysis of the run's own reference point holds one, else the first.
-fn nominal_value(run: &SimulationRun, output: SavedOutputId) -> Option<f64> {
+/// The one number the run gives `output` at its nominal point: where an
+/// analysis of the run's own reference point holds one, else the first. An
+/// output the test gained since the run reads what the run's data gives it.
+fn nominal_value(
+    simulation: &SimulationState,
+    run: &SimulationRun,
+    output: SavedOutputId,
+) -> Option<f64> {
     let mut first = None;
-    for analysis in &run.analyses {
-        let Some(value) = analysis
-            .saved_output_receipts
-            .iter()
-            .filter(|receipt| receipt.output_id == output)
-            .find_map(|receipt| receipt.value())
-        else {
+    for (position, receipt) in simulation.output_receipts(run, output) {
+        let Some(value) = receipt.value() else {
             continue;
         };
-        let nominal = analysis
-            .provenance()
+        let nominal = run
+            .analyses
+            .get(position)
+            .and_then(|analysis| analysis.provenance())
             .and_then(|provenance| provenance.pvt_point())
             .is_none_or(|point| point.is_nominal());
         if nominal {
@@ -206,16 +222,20 @@ fn nominal_value(run: &SimulationRun, output: SavedOutputId) -> Option<f64> {
     first
 }
 
-/// Why the run kept no value or trace of `output`, in its own words, when
-/// it says so and kept nothing of it anywhere else.
-fn unmeasured(run: &SimulationRun, output: SavedOutputId) -> Option<String> {
+/// Why the run gives `output` no value or trace, in its own words, when it
+/// says so and gives it nothing anywhere else; for an output it holds
+/// nothing of, that it ran no analysis the output reads.
+fn unmeasured(
+    simulation: &SimulationState,
+    run: &SimulationRun,
+    output: &SavedOutput,
+) -> Option<String> {
+    let receipts = simulation.output_receipts(run, output.id);
+    if receipts.is_empty() {
+        return unread_by_run(run, output);
+    }
     let mut reason = None;
-    for receipt in run
-        .analyses
-        .iter()
-        .flat_map(|analysis| &analysis.saved_output_receipts)
-        .filter(|receipt| receipt.output_id == output)
-    {
+    for (_, receipt) in receipts {
         match &receipt.status {
             crate::state::SavedOutputMaterializationStatus::Unavailable { reason: why } => {
                 reason.get_or_insert_with(|| sentence(why));
@@ -224,6 +244,39 @@ fn unmeasured(run: &SimulationRun, output: SavedOutputId) -> Option<String> {
         }
     }
     reason
+}
+
+/// That `run` ran no analysis `output`'s measurement reads, for an output
+/// the test gained since: "bandwidth needs an AC analysis, which Run 1 did
+/// not run".
+fn unread_by_run(run: &SimulationRun, output: &SavedOutput) -> Option<String> {
+    let domain = output.expression_domain();
+    let ExpressionDomain::Only(needed) = domain else {
+        return None;
+    };
+    (!run
+        .analyses
+        .iter()
+        .any(|analysis| domain.reads(analysis.analysis_type)))
+    .then(|| {
+        format!(
+            "{} needs {}, which Run {} did not run",
+            output.name,
+            needed.analysis_needed(),
+            run.id
+        )
+    })
+}
+
+/// The Value cell of a row the run gives no number: an em dash, saying
+/// under the pointer why, where the row knows.
+fn absent_value(wrong: Option<&Wrong>) -> Cell {
+    match wrong {
+        Some(Wrong::Invalid(reason) | Wrong::Unknown(reason) | Wrong::NotMeasured(reason)) => {
+            Cell::absent().hint(reason.clone())
+        }
+        Some(Wrong::Fails { .. }) | None => Cell::absent(),
+    }
 }
 
 fn wrong(index: usize, facts: &Facts<'_>, judged: Option<(&Sheet, &SheetRow)>) -> Option<Wrong> {
