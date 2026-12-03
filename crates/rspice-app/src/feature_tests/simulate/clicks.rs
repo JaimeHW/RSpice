@@ -919,18 +919,18 @@ fn a_readoption_is_drawn_by_the_frame_after_the_press() {
         right(true),
         right(false),
     ]);
-    let in_menu = |studio: &Studio, matches: &dyn Fn(&str) -> bool| {
-        studio
-            .controls
-            .iter()
-            .any(|(label, rect)| matches(label) && rect.top() >= row.y - 1.0)
-    };
+    let menu = studio
+        .controls
+        .iter()
+        .filter(|(_, rect)| rect.top() >= row.y - 1.0)
+        .map(|(label, _)| label.as_str())
+        .collect::<Vec<_>>();
     assert!(
-        in_menu(&studio, &|announced| announced == "Open in Stimulus Library"),
+        menu.contains(&"Open in Stimulus Library"),
         "the next frame's row still offers the definition it adopted"
     );
     assert!(
-        !in_menu(&studio, &|announced| announced.starts_with("Re-adopt")),
+        !menu.iter().any(|label| label.starts_with("Re-adopt")),
         "the next frame's row holds the library's revision, so it offers no re-adoption"
     );
 

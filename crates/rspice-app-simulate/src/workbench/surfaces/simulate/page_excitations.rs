@@ -30,11 +30,11 @@ use crate::simulation::placed_sources::{
 };
 use crate::state::InstancePath;
 use crate::state::stimulus_library::provenance::ProvenanceState;
-use crate::ui::widgets::{Button, Problem};
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, Group, RowKey, TABLE_EDGE_INSET, TableState, TextRun,
     Tone as Ink, fitted_standard_width,
 };
+use crate::ui::widgets::{Button, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::{OpenPropertyEditor, OpenStimulusDefinition};
