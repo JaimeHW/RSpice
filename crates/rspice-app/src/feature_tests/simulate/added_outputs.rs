@@ -8,7 +8,7 @@ use egui::accesskit::Role;
 use rspice_app_workbench::workbench::state::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
 
-use super::saved_outputs::one_pole_amplifier;
+use super::saved_outputs::{add_output, one_pole_amplifier};
 use crate::feature_tests::engineer::{Engineer, output_value};
 
 /// The amplifier's phase margin, as a catalogue call.
@@ -131,6 +131,45 @@ fn a_measurement_added_over_a_run_is_an_output_of_its_test_read_on_the_run() {
         "the Measurements page lists the output with its value: {painted}"
     );
     undo_once_restores(e, &before);
+}
+
+/// An output added on the Outputs page after a run reads its value there
+/// from that run's data, with no new run: the single pole's 95.74°, where
+/// the row read a dash. One the run's data cannot answer, a current the run
+/// did not save, keeps the dash and says why.
+#[test]
+fn an_output_added_after_a_run_reads_its_value_on_the_outputs_page() {
+    let mut engineer = Engineer::new_project("margin");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    e.run();
+    let runs = e.replay.app.state.model.simulation.retained.runs.len();
+
+    add_output(e, MARGIN_NAME, PHASE_MARGIN, true);
+    add_output(e, "load", "max(I(rload))", true);
+    let rows = e
+        .step(Vec::new())
+        .iter()
+        .filter(|control| control.role == Role::Row)
+        .map(|control| control.label.clone())
+        .collect::<Vec<_>>();
+    let row = |name: &str| {
+        rows.iter()
+            .find(|label| label.starts_with(&format!("Name: {name},")))
+            .cloned()
+            .unwrap_or_else(|| panic!("the {name} row: {rows:?}"))
+    };
+    let margin = row(MARGIN_NAME);
+    let expected = format!("Value: {:.2}", margin_at_one_kilohm());
+    assert!(margin.contains(&expected), "{expected} in {margin}");
+    let load = row("load");
+    assert!(load.contains("Value: \u{2014}"), "{load}");
+    assert!(load.contains("Status: "), "the row says why: {load}");
+    assert_eq!(
+        e.replay.app.state.model.simulation.retained.runs.len(),
+        runs,
+        "no run was started"
+    );
 }
 
 /// Whether Results, in front, says the shown run is out of date.
