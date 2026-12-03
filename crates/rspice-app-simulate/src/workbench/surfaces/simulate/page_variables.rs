@@ -1682,6 +1682,13 @@ fn add_new(
     Ok(())
 }
 
+/// Select the variable `name`, as every surface selects it, and scroll its
+/// row into view when the page is next drawn.
+pub(crate) fn reveal(cx: &mut Cx<'_, SimulateFeature>, name: String) {
+    cx.state.selected_design_variable = Some(name);
+    cx.state.variables.reveal = true;
+}
+
 /// Give the design's name at `at` among those no variable defines the value
 /// `text`, which makes it a variable as one step of Undo, and select it.
 /// Nothing typed leaves it waiting.

@@ -42,8 +42,6 @@ mod points;
 mod tests;
 
 pub(super) use bar::{BarPresses, bar, hold_presses, mode_note};
-pub use bar::{mode_page, page_mode};
-pub(crate) use optimization::not_ready as optimization_not_ready;
 
 /// What the page keeps between frames. Runtime-only: a half-typed cell, a
 /// filter or a menu is never plan data.
@@ -111,6 +109,125 @@ fn show_page(
 pub fn set_run_mode(cx: &mut Cx<'_, SimulateFeature>, mode: RunMode) {
     if cx.model.sim_setup.run_set.mode != mode {
         let _ = commit_one(cx, RunSetAction::SetMode(mode));
+    }
+}
+
+/// Why Run will not run the test in `mode`, in a few words, where that is
+/// known before a run is prepared: corners and sweeps that make no points,
+/// and an optimization's setup. A Monte Carlo set-up with no statistical
+/// parameter of its own still draws the model files' own statistics.
+pub(crate) fn not_ready(model: &Model, mode: RunMode) -> Option<String> {
+    match mode {
+        RunMode::SweepsAndCorners => corners_refusal(model).map(|(why, _)| why),
+        RunMode::Optimization => optimization::not_ready(model).map(|why| why.words()),
+        RunMode::MonteCarlo => None,
+    }
+}
+
+/// Where a press on why `mode` will not run opens, as the press says it:
+/// `Open Variables at rload`. Nothing where it runs.
+pub(crate) fn fix_words(model: &Model, mode: RunMode) -> Option<String> {
+    match mode {
+        RunMode::SweepsAndCorners => corners_refusal(model).map(|(_, row)| {
+            let page = SimulationPage::RunSet.label();
+            match row.and_then(|id| {
+                model
+                    .sim_setup
+                    .run_set
+                    .dimension(&id)
+                    .map(|row| row.name.clone())
+            }) {
+                Some(name) => format!("Open {page} at {name}"),
+                None => format!("Open {page} at its rows"),
+            }
+        }),
+        RunMode::Optimization => optimization::not_ready(model).map(|why| why.fix_words()),
+        RunMode::MonteCarlo => None,
+    }
+}
+
+/// Make ready the place that fixes why `mode` will not run, and return the
+/// page it is on: the mode's own page where it runs.
+pub(crate) fn fix_page(cx: &mut Cx<'_, SimulateFeature>, mode: RunMode) -> SimulationPage {
+    match mode {
+        RunMode::SweepsAndCorners => {
+            if let Some((_, Some(row))) = corners_refusal(cx.model) {
+                cx.state.selected_run_set_dimension = Some(row);
+            }
+            SimulationPage::RunSet
+        }
+        RunMode::Optimization => optimization::fix_page(cx),
+        RunMode::MonteCarlo => SimulationPage::of_run_mode(mode),
+    }
+}
+
+/// Why the rows of Corners & sweeps make no points to run, as the run set's
+/// own check of them says it, to the end of its first clause: `paired rows
+/// need the same number of values`; with the row it is about, where it
+/// names one. The check reads the rows alone, not the design's sources and
+/// variables they name, which the check before a run reads: that walks the
+/// whole design, too much for a line the toolbar draws on every frame.
+fn corners_refusal(model: &Model) -> Option<(String, Option<String>)> {
+    let state = swept(&model.sim_setup.run_set);
+    let validation = run_set::validate_for_plan(
+        &state,
+        &enabled_analysis_kinds(model),
+        None,
+        &run_set::RunSetTargets {
+            machine: machine_here(),
+            ..run_set::RunSetTargets::unchecked()
+        },
+    );
+    let error = validation.errors.into_iter().next()?;
+    Some((first_clause(&error.message), error.dimension_id))
+}
+
+/// A refusal's first clause as a line goes on after a mode's name: without
+/// what follows its first stop, and with a small first letter where its
+/// first word is an ordinary one, not a name such as `W1` or `AC`.
+fn first_clause(message: &str) -> String {
+    let end = ["; ", ". "]
+        .iter()
+        .filter_map(|stop| message.find(stop))
+        .min()
+        .unwrap_or(message.len());
+    let clause = message[..end].trim().trim_end_matches(['.', ';']);
+    let mut letters = clause.chars();
+    let Some(first) = letters.next() else {
+        return String::new();
+    };
+    let rest = letters.as_str();
+    let word = rest.split(' ').next().unwrap_or_default();
+    if word.chars().all(|letter| letter.is_ascii_lowercase()) {
+        first.to_lowercase().chain(rest.chars()).collect()
+    } else {
+        clause.to_owned()
+    }
+}
+
+/// Run's refusal of the mode it uses, where [`not_ready`] says why: the
+/// same words the run chip's popover shows on that mode's row. Corners &
+/// sweeps that make no points are refused by the check Run makes before a
+/// run, in the same refusal whole, whose press opens the row it is about.
+pub(crate) fn run_refusal(model: &Model) -> Option<String> {
+    let mode = model.sim_setup.run_set.mode;
+    if mode == RunMode::SweepsAndCorners {
+        return None;
+    }
+    not_ready(model, mode).map(|why| format!("{} will not run: {why}.", mode.label()))
+}
+
+/// The page an edit of the run set from `before` to `after` changed, as the
+/// setup's history names its step: `None` for a change of run mode.
+fn edited_page(before: &RunSetState, after: &RunSetState) -> Option<SimulationPage> {
+    if before.mode != after.mode {
+        None
+    } else if before.monte_carlo != after.monte_carlo {
+        Some(SimulationPage::MonteCarlo)
+    } else if before.optimization != after.optimization {
+        Some(SimulationPage::Optimization)
+    } else {
+        Some(SimulationPage::RunSet)
     }
 }
 
@@ -303,7 +420,7 @@ impl RunSetExpansion {
             .and_then(|points| run_set::retained(state, points))
             .unwrap_or_default();
         let participation = PlanParticipation::from_points(model, &retained);
-        let workload = super::workload::PlanWorkload::resolve_with(model, &participation);
+        let workload = super::workload::PlanWorkload::resolve_with(model, state, &participation);
         Self {
             points: composed
                 .as_deref()
@@ -377,6 +494,7 @@ pub(super) fn commit_edit(
         .model
         .setup_snapshot(SetupParts::RUN_SET.and(SetupParts::ANALYSES));
     let before = std::mem::replace(&mut cx.model.sim_setup.run_set, space.state);
+    let page = edited_page(&before, &cx.model.sim_setup.run_set);
     // Judged against the edited space, then applied — the decision reads the
     // whole plan before any instance changes, so a refusal on the fourth
     // analysis cannot leave the first three already pruned.
@@ -384,7 +502,10 @@ pub(super) fn commit_edit(
         Ok(prunes) => prunes,
         Err(reason) => {
             cx.model.sim_setup.run_set = before;
-            let reason = format!("{reason} Nothing on Corners & sweeps changed.");
+            let reason = match page {
+                Some(page) => format!("{reason} Nothing on {} changed.", page.label()),
+                None => format!("{reason} The run mode did not change."),
+            };
             record_plan_refusal(cx, reason.clone());
             return Err(reason);
         }
@@ -402,7 +523,7 @@ pub(super) fn commit_edit(
     {
         Ok(receipt) => {
             cx.model
-                .record_setup_change(SimulationPage::RunSet.label(), step);
+                .record_setup_change(page.map_or("Run mode", SimulationPage::label), step);
             invalidate_preflight(cx);
             let mut line = receipt.status_line();
             if !pruned.is_empty() {
@@ -650,7 +771,12 @@ pub fn exact_plan_task_count(model: &Model) -> Result<Option<usize>, String> {
 #[cfg(any(test, feature = "test-support"))]
 pub fn worst_point_task_cost(model: &Model) -> Option<usize> {
     let participation = super::participation::PlanParticipation::resolve(model);
-    let workload = super::workload::PlanWorkload::resolve_with(model, &participation).ok()?;
+    let workload = super::workload::PlanWorkload::resolve_with(
+        model,
+        &model.sim_setup.run_set,
+        &participation,
+    )
+    .ok()?;
     participation
         .point_keys
         .iter()

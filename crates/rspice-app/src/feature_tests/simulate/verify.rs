@@ -707,3 +707,24 @@ fn a_netlist_tests_measurement_is_kept_on_its_run() {
         Some("active dataset is a manual deck, owned by no plan")
     );
 }
+
+/// Verify's Monte Carlo view, with no trials to judge, offers Set up Monte
+/// Carlo, which opens Simulate's Monte Carlo page.
+#[test]
+fn set_up_monte_carlo_opens_the_monte_carlo_page() {
+    use crate::workbench::app::veriloga_flow_tests::User;
+    use rspice_app_state::state::SimulationPage;
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Verify);
+    app.state.simulate.verification_page = VerificationPage::MonteCarlo;
+    let mut user = User::new(app);
+    user.click("Set up Monte Carlo");
+
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(
+        user.app.state.simulate.simulation_page,
+        SimulationPage::MonteCarlo
+    );
+}

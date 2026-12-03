@@ -194,9 +194,21 @@ impl CommandSet for SimulateCommand {
             // The open field commits first; text there that does not read
             // starts nothing.
             Self::Run => {
-                if drafts::commit_open_drafts(cx).is_ok() {
-                    cx.runs.preflight.request_run_and_queue();
+                if drafts::commit_open_drafts(cx).is_err() {
+                    return;
                 }
+                // A mode the run chip already says will not run is refused
+                // in its words, before anything is prepared.
+                if let Some(why) =
+                    crate::workbench::surfaces::simulate::page_runset::run_refusal(cx.model)
+                {
+                    cx.model
+                        .record(LogSeverity::Error, LogSource::Run, why.clone());
+                    cx.model.simulation.execution.status = "Run blocked".to_owned();
+                    cx.wb.prompt(why);
+                    return;
+                }
+                cx.runs.preflight.request_run_and_queue();
             }
             // Stop is disabled, and names why, while the run cannot take it.
             Self::Stop => {

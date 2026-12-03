@@ -191,10 +191,15 @@ impl PlanWorkload {
     /// that report back is not a second derivation: it is
     /// [`rspice_simulation_contract::run_set::participating_point_keys`] applied to the
     /// same expansion, which is the one call [`Self::resolve_for`] makes too.
-    pub fn resolve_with(model: &Model, participation: &PlanParticipation) -> Result<Self, String> {
+    /// `run_set` is the space the participation was reported over.
+    pub fn resolve_with(
+        model: &Model,
+        run_set: &run_set::RunSetState,
+        participation: &PlanParticipation,
+    ) -> Result<Self, String> {
         Self::priced(
             model.sim_setup.enabled_analysis_instances(),
-            &model.sim_setup.run_set,
+            run_set,
             model.sim_setup.reference_pvt,
             &ResolvedParticipation::Reported(participation),
         )

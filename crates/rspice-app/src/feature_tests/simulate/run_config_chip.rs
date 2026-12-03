@@ -1,13 +1,14 @@
 //! The toolbar's run chip: what Run runs, and the popover that picks it.
 //!
 //! The chip raises the plan manager through the simulate feature's command
-//! and owns no dialog of its own. Its popover picks the active plan, which of
-//! its analyses Run includes, and the reference PVT a plain Run runs at, each
-//! through the path the Simulate pages take. The tests drive it as a reader
+//! and owns no dialog of its own. Its popover picks the run mode, the active
+//! plan, which of its analyses Run includes, and the nominal point a plain
+//! Run runs at, each through the path the Simulate pages take. The tests drive it as a reader
 //! does, frame by frame, and read what it did from the store.
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::User;
+use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_simulate::workbench::surfaces::simulate::page_models::{
     ModelBindingAction, apply_model_binding_action,
 };
@@ -16,11 +17,13 @@ use rspice_app_state::state::SimulationPage;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::DesignDockPage;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
+use rspice_simulation_contract::run_set::RunMode;
 
 /// The chip's name ends so, whatever it names.
-const CHIP_TAIL: &str = "; choose the test, the analyses and the reference PVT Run runs";
+const CHIP_TAIL: &str =
+    "; choose the run mode, the test, the analyses and the nominal point Run runs";
 const TRANSIENT: &str = "Transient \u{b7} 1 ms";
-const TEMPERATURE_FIELD: &str = "Reference temperature in \u{b0}C";
+const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{b0}C";
 
 /// The chip's name in the last frame, and where it was drawn.
 fn chip(user: &User) -> (String, egui::Rect) {
@@ -45,7 +48,7 @@ fn in_popover(user: &User, name: &str) -> Option<egui::Rect> {
     let head = user
         .named
         .iter()
-        .find(|(candidate, _)| candidate == "Table columns: Test")?
+        .find(|(candidate, _)| candidate == "Table columns: Run mode")?
         .1;
     user.named
         .iter()
@@ -173,18 +176,17 @@ fn type_temperature(user: &mut User, text: &str) {
     key(user, egui::Key::Enter, egui::Modifiers::NONE);
 }
 
-/// The chip's line and the Run control name the reference alike, as
-/// `reference`: the process only where the reference offers one.
+/// The chip's line and the Run control name the nominal point alike, Run
+/// as `reference`, `TT · 27 °C`, and the chip's single run as
+/// `27 °C TT`: the process only where the nominal offers one.
 fn assert_names_reference(user: &User, reference: &str) {
-    // "Test <name>, <count> · <reference>; choose …": what follows the
-    // count is the reference and nothing else.
+    let point = match reference.split_once(" \u{b7} ") {
+        Some((process, temperature)) => format!("{temperature} {process}"),
+        None => reference.to_owned(),
+    };
     let named = chip(user).0;
-    let after_count = named
-        .split_once(", ")
-        .and_then(|(_, line)| line.split_once(" \u{b7} "))
-        .map(|(_, rest)| rest);
     assert!(
-        after_count.is_some_and(|rest| rest.starts_with(&format!("{reference};"))),
+        named.contains(&format!(", Single run \u{b7} {point};")),
         "{named}"
     );
     let run = format!("Run the test at {reference} (F5)");
@@ -310,11 +312,6 @@ fn unticking_an_analysis_keeps_it_in_the_plan_and_out_of_the_run() {
         "Run leaves it out"
     );
     assert_eq!(user.ticked(TRANSIENT), Some(false));
-    assert!(
-        chip(&user).0.contains(", 2 analyses \u{b7} "),
-        "{}",
-        chip(&user).0
-    );
 
     click_in_popover(&mut user, TRANSIENT);
     assert_eq!(analyses(&user.app), before);
@@ -395,7 +392,9 @@ fn in_design_the_popup_opens_the_setup_tab() {
 fn an_empty_plan_says_so_and_adds_from_the_catalogue() {
     let mut user = User::new(empty_plan());
     assert!(
-        chip(&user).0.starts_with("Test Bench, No analysis \u{b7} "),
+        chip(&user)
+            .0
+            .starts_with("Test Bench, No analysis included;"),
         "{}",
         chip(&user).0
     );
@@ -417,6 +416,9 @@ fn no_popover_path_replaces_or_removes_an_analysis() {
     let before = analyses(&user.app);
 
     press_chip(&mut user);
+    // The popover opens on the run mode; Tab takes the keyboard on to the
+    // analyses.
+    key(&mut user, egui::Key::Tab, egui::Modifiers::NONE);
     for _ in 0..before.len() {
         for pressed in [
             egui::Key::Space,
@@ -452,7 +454,7 @@ fn a_temperature_typed_in_the_popover_is_the_one_the_next_run_uses() {
         setup.options_block().contains("+ TEMP=85"),
         "the temperature the run states"
     );
-    assert!(prompt(&user).starts_with("Reference PVT changed to "));
+    assert!(prompt(&user).starts_with("Nominal point changed to "));
     assert!(prompt(&user).ends_with("85 \u{b0}C."), "{}", prompt(&user));
     assert!(
         user.named.iter().any(|(name, _)| {
@@ -544,7 +546,7 @@ fn a_refused_temperature_leaves_the_reference_as_it_was() {
     type_temperature(&mut user, "-300");
     assert_eq!(user.app.state.model.sim_setup.reference_pvt, before);
     assert!(
-        prompt(&user).starts_with("Reference PVT was not changed: ")
+        prompt(&user).starts_with("Nominal point was not changed: ")
             && prompt(&user).contains("absolute zero"),
         "{}",
         prompt(&user)
@@ -557,4 +559,152 @@ fn a_refused_temperature_leaves_the_reference_as_it_was() {
         "{}",
         prompt(&user)
     );
+}
+
+/// The run mode Run uses, as the store holds it.
+fn run_mode(user: &User) -> RunMode {
+    user.app.state.model.sim_setup.run_set.mode
+}
+
+/// A press on a mode's row in the popover makes Run use that mode, and the
+/// chip's line names it; the arrows and Enter choose as a press does, and
+/// the palette's command as well. The popover stays open on the choice.
+#[test]
+fn choosing_a_mode_in_the_popover_makes_run_use_it() {
+    let mut user = User::new(RSpiceApp::test_instance());
+    assert_eq!(run_mode(&user), RunMode::SweepsAndCorners);
+    press_chip(&mut user);
+    user.expect("Corners & sweeps: single run");
+
+    let monte_carlo = starting(&user, "Monte Carlo: ");
+    click_at(&mut user, monte_carlo);
+    assert_eq!(run_mode(&user), RunMode::MonteCarlo);
+    assert!(
+        chip(&user).0.contains(", Monte Carlo \u{b7} "),
+        "{}",
+        chip(&user).0
+    );
+    assert!(
+        in_popover(&user, "Add analysis\u{2026}").is_some(),
+        "the popover stays open"
+    );
+
+    key(&mut user, egui::Key::ArrowDown, egui::Modifiers::NONE);
+    key(&mut user, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(run_mode(&user), RunMode::Optimization);
+    key(&mut user, egui::Key::ArrowUp, egui::Modifiers::NONE);
+    key(&mut user, egui::Key::ArrowUp, egui::Modifiers::NONE);
+    key(&mut user, egui::Key::Enter, egui::Modifiers::NONE);
+    assert_eq!(run_mode(&user), RunMode::SweepsAndCorners);
+
+    user.app
+        .execute_command_key(SimulateCommand::RunMode(RunMode::MonteCarlo).key());
+    user.settle();
+    assert_eq!(run_mode(&user), RunMode::MonteCarlo);
+}
+
+/// An optimization with no goal will not run: its row says so, and Run
+/// refuses it in the same words before anything is prepared.
+#[test]
+fn run_refuses_a_mode_that_is_not_ready_with_its_rows_reason() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.sim_setup.run_set.mode = RunMode::Optimization;
+    app.state.model.sim_setup.run_set.optimization.goals.clear();
+    let mut user = User::new(app);
+    assert!(
+        chip(&user)
+            .0
+            .contains(", Optimization \u{b7} no goals set;"),
+        "{}",
+        chip(&user).0
+    );
+    press_chip(&mut user);
+    user.expect("Optimization: No goals set");
+    press_chip(&mut user);
+
+    let runs = user.app.state.model.simulation.retained.runs.len();
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    user.settle();
+    assert_eq!(prompt(&user), "Optimization will not run: no goals set.");
+    assert_eq!(
+        user.app.state.model.simulation.execution.status,
+        "Run blocked"
+    );
+    assert_eq!(
+        user.app.state.model.simulation.retained.runs.len(),
+        runs,
+        "nothing ran"
+    );
+}
+
+/// A press on why a mode will not run opens the page that fixes it, and a
+/// mode row's menu opens its page; both close the popover.
+#[test]
+fn the_mode_rows_open_their_setup_pages() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.sim_setup.run_set.optimization.goals.clear();
+    let mut user = User::new(app);
+
+    press_chip(&mut user);
+    let reason = user.expect("Open Optimization at its goals");
+    click_at(&mut user, reason);
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(
+        user.app.state.simulate.simulation_page,
+        SimulationPage::Optimization
+    );
+    assert_eq!(
+        run_mode(&user),
+        RunMode::SweepsAndCorners,
+        "opening a page chooses nothing"
+    );
+    assert!(in_popover(&user, "Add analysis\u{2026}").is_none());
+
+    press_chip(&mut user);
+    let row = starting(&user, "Monte Carlo: ");
+    user.press(row.center(), egui::PointerButton::Secondary);
+    user.settle();
+    let open = user.expect("Open Monte Carlo setup");
+    click_at(&mut user, open);
+    assert_eq!(
+        user.app.state.simulate.simulation_page,
+        SimulationPage::MonteCarlo
+    );
+    assert_eq!(run_mode(&user), RunMode::SweepsAndCorners);
+    assert!(in_popover(&user, "Add analysis\u{2026}").is_none());
+}
+
+/// Paired rows of different lengths make no points: the chip and the
+/// Corners & sweeps row say why in the run set's own words, not a count.
+#[test]
+fn corners_that_make_no_points_say_why_instead_of_a_count() {
+    use rspice_simulation_contract::run_set::{
+        RunSetCompositionMode, RunSetDimension, RunSetDimensionKind,
+    };
+    let mut app = RSpiceApp::test_instance();
+    let run_set = &mut app.state.model.sim_setup.run_set;
+    for dimension in &mut run_set.dimensions {
+        dimension.enabled = false;
+    }
+    run_set.composition.mode = RunSetCompositionMode::Zipped;
+    run_set.dimensions.push(RunSetDimension::new(
+        "paired-temperature",
+        RunSetDimensionKind::Temperature,
+        &["-40", "27", "125"],
+    ));
+    run_set.dimensions.push(RunSetDimension::new(
+        "paired-process",
+        RunSetDimensionKind::ProcessSection,
+        &["SS", "TT"],
+    ));
+    let mut user = User::new(app);
+    assert!(
+        chip(&user)
+            .0
+            .contains(", Corners & sweeps \u{b7} paired rows need the same number of values;"),
+        "{}",
+        chip(&user).0
+    );
+    press_chip(&mut user);
+    user.expect("Corners & sweeps: Paired rows need the same number of values");
 }

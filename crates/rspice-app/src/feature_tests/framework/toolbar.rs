@@ -438,8 +438,8 @@ impl Desk {
     }
 
     /// The run chip draws what the model holds: the last frame named it over
-    /// the open test, and, at rest or checking, the reference temperature
-    /// the model now holds.
+    /// the open test, and, at rest or checking a single run, the nominal
+    /// temperature the model now holds.
     fn assert_chips_paint_the_model(&self) {
         let model = &self.app.state.model;
         let reference = model.sim_setup.reference_pvt;
@@ -453,15 +453,18 @@ impl Desk {
             .iter()
             .map(|(name, _)| name.as_str())
             .find(|name| {
-                name.ends_with("; choose the test, the analyses and the reference PVT Run runs")
-                    || name.ends_with("; open what to change")
+                name.ends_with(
+                    "; choose the run mode, the test, the analyses and the nominal point Run runs",
+                ) || name.ends_with("; open what to change")
             })
             .unwrap_or_else(|| panic!("the frame names the run chip: {:?}", self.named));
         if chip.ends_with("; open what to change") {
             return;
         }
         assert!(chip.contains(&test), "the chip names {test:?}: {chip:?}");
-        if chip.starts_with("Test ") || chip.starts_with("Checking ") {
+        if (chip.starts_with("Test ") || chip.starts_with("Checking "))
+            && chip.contains("Single run")
+        {
             assert!(
                 chip.contains(&temperature),
                 "the chip names {temperature:?}: {chip:?}"

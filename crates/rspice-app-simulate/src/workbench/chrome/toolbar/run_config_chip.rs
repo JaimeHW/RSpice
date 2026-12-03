@@ -4,11 +4,12 @@
 //! analyses it runs and where. While a check or a run goes it says how far
 //! it has got; a check's finding says what to change, and pressing it opens
 //! that row; once a run ends it says how, until the test or the project
-//! changes. Otherwise a press opens a popover that picks
-//! what Run runs where the reader is, without a trip to the Simulate
-//! workspace: the run mode, each with what it would run or why it will not
-//! and the way to its Setup page; which of the project's plans is active;
-//! and which of its analyses take part. It never changes what an analysis is: a row opens the
+//! changes. Otherwise a press opens a popover that picks what Run runs where
+//! the reader is, without a trip to the Simulate workspace: the run mode,
+//! each with what it would run, or why it will not and a press that opens
+//! where that is fixed; which of the project's tests is active, where it has
+//! more than one; which of its analyses take part; and the nominal point a
+//! plain Run runs at. It never changes what an analysis is: a row opens the
 //! analysis on the Analyses page, where it is edited, and the analysis
 //! catalogue stands under a rule at its foot.
 //!
@@ -22,7 +23,7 @@ use egui::{Rect, Ui, Vec2, pos2, vec2};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::run_set::{RunMode, RunSetDimensionKind};
 
-use super::{reference_processes, reference_pvt_label};
+use super::{pvt_temperature_label, reference_processes};
 use crate::product::{AnalysisInstanceId, ProcessCorner, SimulationPlanId};
 use crate::state::{PreflightIssue, PreflightRemediation, TaskProgress};
 use crate::ui::theme::{self, FontWeight};
@@ -32,7 +33,7 @@ use crate::ui::widgets::table::{
     fitted_width, scroll_room,
 };
 use crate::ui::widgets::{
-    Button, PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, compact_height,
+    Button, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, compact_height, menu_popup_at,
     name_control, paint_busy_mark, paint_problem_mark, segmented,
 };
 use crate::workbench::app_state::Model;
@@ -46,8 +47,11 @@ use crate::workbench::layout::RUN_CONFIG_CHIP_MAX_WIDTH;
 pub(in crate::workbench) enum RunChipRequest {
     /// Make this the mode Run runs the test in.
     Mode(RunMode),
-    /// Open the Setup page of this mode.
+    /// Open the Setup page of this mode: its row's menu.
     SetUp(RunMode),
+    /// Open the place that fixes why this mode will not run: a press on
+    /// why, on its row.
+    Fix(RunMode),
     /// Open the analysis catalogue, the Analyses page's add flow.
     AddAnalysis,
     /// Open the test's setup beside the drawing, on Design's Setup tab.
@@ -111,19 +115,25 @@ enum ChipLead {
 
 /// The popover's heads and its words.
 const MODE_HEAD: &str = "Run mode";
-const SET_UP: &str = "Setup";
 const PLAN_HEAD: &str = "Test";
 const ANALYSIS_HEAD: &str = "Analysis";
-const REFERENCE_HEAD: &str = "Reference";
+/// The point a plain Run runs at, as ADE names it.
+const NOMINAL_HEAD: &str = "Nominal";
+/// What the Nominal head adds while Run uses Monte Carlo: every trial loads
+/// the nominal process's models at the nominal temperature and draws its
+/// statistics there.
+const NOMINAL_NOTE: &str = "trials vary around it";
 const TEMPERATURE: &str = "Temperature";
 const PROCESS: &str = "Process";
 const CELSIUS: &str = "\u{00b0}C";
 const NO_ANALYSIS: &str = "This test runs no analysis.";
+/// The chip's line where Run would run no analysis.
+const NO_ANALYSIS_INCLUDED: &str = "No analysis included";
 const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
 /// Design's foot button to the test's setup beside the drawing.
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
-const CHOOSE: &str = "choose the run mode, the test, the analyses and the reference PVT Run runs";
+const CHOOSE: &str = "choose the run mode, the test, the analyses and the nominal point Run runs";
 /// Air between the footer's buttons, and over and under them.
 const FOOTER_GAP: f32 = 8.0;
 const FOOTER_PAD: f32 = 6.0;
@@ -139,14 +149,19 @@ const SCREEN_MARGIN: f32 = 8.0;
 /// the air from it to the mode's name.
 const MODE_MARK_SIDE: f32 = 14.0;
 const MODE_MARK_GAP: f32 = 6.0;
-/// Air between a mode's name, what it would run, and its Setup button.
+/// Air between a mode's name and what it would run.
 const MODE_GAP: f32 = 12.0;
+/// The chevron after why a mode will not run, and the air before it.
+const CHEVRON_SIDE: f32 = 11.0;
+const CHEVRON_GAP: f32 = 4.0;
 /// Every string the run chip measures, paints, and announces, and what it
 /// leads with.
 struct RunConfigChipCopy {
     lead: ChipLead,
     title: String,
     summary: String,
+    /// The second line says why Run will not run: in the warning tone.
+    warns: bool,
     accessibility: String,
     /// A press opens the popover, which the chevron says; a finding's press
     /// opens its row instead.
@@ -164,10 +179,16 @@ struct RunConfigChipCopy {
 /// Where a failed run's chip sends the reader for the whole error.
 const SEE_RUNS: &str = " \u{00b7} Runs tab";
 
-fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCopy {
+fn run_config_chip_copy(
+    model: &Model,
+    modes: &ModeRuns,
+    state: &ChipState<'_>,
+) -> RunConfigChipCopy {
     let test = model.sim_setup.active_plan_name().as_str().to_owned();
-    let runs = || mode_line(model, model.sim_setup.run_set.mode);
-    let (lead, title, summary) = match state {
+    let runs = || idle_line(model, modes);
+    // A line that says nothing is wrong.
+    let plain = |line: String| (line, false);
+    let (lead, title, (summary, warns)) = match state {
         ChipState::Idle => (ChipLead::Icon(WorkbenchIcon::Sliders), test.clone(), runs()),
         // The busy mark says it goes on; an ellipsis after the name would
         // read as a name cut short.
@@ -175,17 +196,17 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         ChipState::Finding(issue) => (
             ChipLead::Problem(Problem::Failure),
             sentence_words(issue.headline.as_deref().unwrap_or(&issue.observed)),
-            sentence_words(&issue.required),
+            plain(sentence_words(&issue.required)),
         ),
         ChipState::Running(progress) => (
             ChipLead::Busy,
             progress.map_or_else(|| format!("Running {test}"), TaskProgress::line),
             match (progress, progress.and_then(TaskProgress::time_left)) {
-                (_, Some(left)) => format!("{test} \u{00b7} {left}"),
+                (_, Some(left)) => plain(format!("{test} \u{00b7} {left}")),
                 // Before its first task the title names the test; under it,
                 // what the run runs.
                 (None, None) => runs(),
-                (Some(_), None) => test.clone(),
+                (Some(_), None) => plain(test.clone()),
             },
         ),
         ChipState::Finished {
@@ -198,14 +219,14 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
             ChipLead::Icon(WorkbenchIcon::Check),
             // A run with a name of its own is named by it, not its test's.
             format!("Run {run} \u{00b7} {}", name.unwrap_or(&test)),
-            format!(
+            plain(format!(
                 "{} \u{00b7} {}",
                 known_after.map_or_else(
                     || counted(*tasks, "task", "tasks"),
                     |(ran, trials)| format!("Yield known after {ran} of {trials} trials"),
                 ),
                 rspice_vocabulary::quantity::format_elapsed(*seconds)
-            ),
+            )),
         ),
         ChipState::Failed {
             run,
@@ -220,10 +241,10 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
             } else {
                 format!("Run {run} failed")
             },
-            why.as_deref().map_or_else(
+            plain(why.as_deref().map_or_else(
                 || "See the Runs tab".to_owned(),
                 |why| format!("{}{SEE_RUNS}", sentence_words(why)),
-            ),
+            )),
         ),
     };
     let opens_popover = !matches!(state, ChipState::Finding(_));
@@ -242,6 +263,7 @@ fn run_config_chip_copy(model: &Model, state: &ChipState<'_>) -> RunConfigChipCo
         lead,
         title,
         summary,
+        warns,
         accessibility,
         opens_popover,
         kept_tail,
@@ -287,7 +309,8 @@ fn elide_words(ui: &egui::Ui, text: &str, font: &egui::FontId, room: f32) -> Str
 }
 
 /// The chip's second line, shortened at a word to `room`, keeping whole the
-/// tail that says where a failed run's error is read.
+/// tail that says where a failed run's error is read; in the warning tone
+/// where it says why Run will not run.
 fn paint_summary(
     ui: &egui::Ui,
     copy: &RunConfigChipCopy,
@@ -295,7 +318,12 @@ fn paint_summary(
     room: f32,
     rect: egui::Rect,
 ) {
-    let faint = Tokens::get(ui.ctx()).color.text_faint;
+    let t = Tokens::get(ui.ctx());
+    let ink = if copy.warns {
+        t.color.warn
+    } else {
+        t.color.text_faint
+    };
     let line = match copy
         .kept_tail
         .and_then(|tail| Some((copy.summary.strip_suffix(tail)?, tail)))
@@ -304,7 +332,7 @@ fn paint_summary(
         Some((head, tail)) => {
             let tail_width = ui
                 .painter()
-                .layout_no_wrap(tail.to_owned(), font.clone(), faint)
+                .layout_no_wrap(tail.to_owned(), font.clone(), ink)
                 .size()
                 .x;
             format!("{}{tail}", elide_words(ui, head, &font, room - tail_width))
@@ -316,7 +344,7 @@ fn paint_summary(
         egui::Align2::LEFT_CENTER,
         line,
         font,
-        faint,
+        ink,
     );
 }
 
@@ -382,62 +410,110 @@ fn resumes_at(model: &Model) -> Option<u64> {
         .filter(|at| *at > first)
 }
 
-/// The chip's second line for `mode`: the mode, then what Run would run in
-/// it or why it will not.
-fn mode_line(model: &Model, mode: RunMode) -> String {
-    let runs = mode_runs(model, mode).unwrap_or_else(|why| why);
-    format!("{} \u{00b7} {runs}", mode.label())
+/// The chip's second line while nothing goes, and whether it says why Run
+/// will not run, which it says in the warning tone. Where Run would run no
+/// analysis, that is all it says.
+fn idle_line(model: &Model, modes: &ModeRuns) -> (String, bool) {
+    if model
+        .sim_setup
+        .enabled_analysis_instances()
+        .next()
+        .is_none()
+    {
+        return (NO_ANALYSIS_INCLUDED.to_owned(), true);
+    }
+    let mode = model.sim_setup.run_set.mode;
+    modes.iter().find(|(each, _)| *each == mode).map_or_else(
+        || (mode.label().to_owned(), false),
+        |(mode, runs)| mode_line(model, *mode, runs),
+    )
+}
+
+/// What Run would run in each mode, or why it will not, in the order the
+/// popover lists them: read once a frame, for the chip's line, its width
+/// and the popover's rows.
+type ModeRuns = [(RunMode, Result<String, String>)];
+
+fn modes_runs(model: &Model) -> Vec<(RunMode, Result<String, String>)> {
+    RunMode::ALL
+        .iter()
+        .map(|mode| (*mode, mode_runs(model, *mode)))
+        .collect()
+}
+
+/// The chip's second line for `mode`, and whether it says why Run will not
+/// run in it: the mode, then what Run would run in it or why it will not,
+/// `runs`. A corners-and-sweeps Run of one point is a single run, which the
+/// line says rather than name a sweep.
+fn mode_line(model: &Model, mode: RunMode, runs: &Result<String, String>) -> (String, bool) {
+    match runs {
+        Ok(_) if mode == RunMode::SweepsAndCorners && single_run(model) => (
+            format!("Single run \u{00b7} {}", nominal_point(model)),
+            false,
+        ),
+        Ok(runs) => (format!("{} \u{00b7} {runs}", mode.label()), false),
+        Err(why) => (format!("{} \u{00b7} {why}", mode.label()), true),
+    }
 }
 
 /// What Run would run in `mode`, said short: an optimization by its steps;
 /// Monte Carlo by its trials, or the trial a kept campaign resumes at;
-/// corners and sweeps by their points, or by the reference, as every
-/// control names it, where a plain Run runs at that one point. Or why Run
-/// will not run the test in that mode, where that is known before a run is
+/// corners and sweeps by their points, or as a single run. Or why Run will
+/// not run the test in that mode, where that is known before a run is
 /// prepared.
 fn mode_runs(model: &Model, mode: RunMode) -> Result<String, String> {
+    if let Some(why) = crate::workbench::surfaces::simulate::page_runset::not_ready(model, mode) {
+        return Err(why);
+    }
     let run_set = &model.sim_setup.run_set;
-    match mode {
-        RunMode::Optimization => {
-            crate::workbench::surfaces::simulate::page_runset::optimization_not_ready(model)
-                .map_or_else(
-                    || {
-                        Ok(counted(
-                            run_set.optimization.steps as usize,
-                            "step",
-                            "steps",
-                        ))
-                    },
-                    Err,
-                )
-        }
+    Ok(match mode {
+        RunMode::Optimization => counted(run_set.optimization.steps as usize, "step", "steps"),
         RunMode::MonteCarlo => {
             let setup = &run_set.monte_carlo;
-            Ok(match resumes_at(model) {
+            match resumes_at(model) {
                 Some(at) => format!("resuming at trial {at} of {}", setup.trials),
                 None => counted(setup.trials as usize, "trial", "trials"),
-            })
+            }
         }
-        RunMode::SweepsAndCorners => Ok(corners_runs(model)),
-    }
+        RunMode::SweepsAndCorners if single_run(model) => "single run".to_owned(),
+        RunMode::SweepsAndCorners => counted(configured_pvt_count(model), "point", "points"),
+    })
 }
 
-/// What a corners-and-sweeps Run runs at: the reference where it runs at
-/// that one point, how many points otherwise.
-fn corners_runs(model: &Model) -> String {
+/// Whether a corners-and-sweeps Run runs one point, on no process or
+/// temperature axis: the nominal point.
+fn single_run(model: &Model) -> bool {
     let run_set = &model.sim_setup.run_set;
-    let points = configured_pvt_count(model);
-    let at_reference = points == 1
+    configured_pvt_count(model) == 1
         && run_set
             .enabled_dimension_of(RunSetDimensionKind::ProcessSection)
             .is_none()
         && run_set
             .enabled_dimension_of(RunSetDimensionKind::Temperature)
-            .is_none();
-    if !at_reference {
-        return counted(points, "point", "points");
+            .is_none()
+}
+
+/// The nominal point as the chip's line says it: its temperature, then its
+/// process where the nominal offers one, `27 \u{00b0}C TT`.
+fn nominal_point(model: &Model) -> String {
+    let nominal = model.sim_setup.reference_pvt;
+    let temperature = pvt_temperature_label(
+        nominal.temperature_celsius,
+        model.preferences.quantity_presentation_policy(),
+    );
+    if reference_processes(model).is_empty() {
+        temperature
+    } else {
+        format!("{temperature} {}", nominal.process.short_name())
     }
-    reference_pvt_label(model)
+}
+
+/// `words` with a capital first letter, as a row's sentence starts.
+fn capitalised(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// `Transient · 1 ms`, `AC · 1 Hz to 1 GHz`, `Operating point`: a kind with
@@ -506,7 +582,8 @@ pub(in crate::workbench) fn run_config_selector(
     height: f32,
 ) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
-    let copy = run_config_chip_copy(model, state);
+    let modes = modes_runs(model);
+    let copy = run_config_chip_copy(model, &modes, state);
     let availability = add;
     let repair = match state {
         ChipState::Finding(issue) => Some(issue.remediation.clone()),
@@ -534,12 +611,12 @@ pub(in crate::workbench) fn run_config_selector(
         .x;
     // As wide as the second line says any of the modes, so choosing another
     // leaves the toolbar where it stands.
-    let modes_width = RunMode::ALL
+    let modes_width = modes
         .iter()
-        .map(|mode| {
+        .map(|(mode, runs)| {
             ui.painter()
                 .layout_no_wrap(
-                    mode_line(model, *mode),
+                    mode_line(model, *mode, runs).0,
                     theme::mono(tokens::FS_0, FontWeight::Regular),
                     t.color.text_faint,
                 )
@@ -670,7 +747,7 @@ pub(in crate::workbench) fn run_config_selector(
         }
     }
     if egui::Popup::is_id_open(ui.ctx(), popover) {
-        let rows = PopoverRows::of(model);
+        let rows = PopoverRows::of(model, &modes);
         // As wide as its rows, within the room left of the chip's right edge,
         // which the popover's right edge stands under.
         let room = rect.right() - ui.ctx().content_rect().left() - SCREEN_MARGIN;
@@ -697,6 +774,7 @@ pub(in crate::workbench) fn run_config_selector(
                             | RunChipRequest::EditSetup
                             | RunChipRequest::Open(_)
                             | RunChipRequest::SetUp(_)
+                            | RunChipRequest::Fix(_)
                     )
                 ) {
                     ui.close();
@@ -750,6 +828,8 @@ struct ModeRow {
     chosen: bool,
     /// What Run would run in it, or why it will not.
     runs: Result<String, String>,
+    /// Where a press on why it will not run opens, as the press says it.
+    fix: Option<String>,
 }
 
 /// What a plain Run runs at, in the popover.
@@ -763,18 +843,20 @@ struct ReferenceRow {
 
 /// What the popover lists: the run modes, the plans Run can run, the active
 /// plan's analyses in plan order, a prerequisite among them as the Analyses
-/// page lists it, and the reference a plain Run runs at.
+/// page lists it, and the nominal point a plain Run runs at.
 struct PopoverRows {
     modes: Vec<ModeRow>,
     plans: Vec<PlanRow>,
     analyses: Vec<AnalysisRow>,
     reference: ReferenceRow,
+    /// Run uses Monte Carlo, whose trials vary around the nominal point.
+    monte_carlo: bool,
 }
 
 impl PopoverRows {
     /// The open test and every other test of the project, by name, so
     /// picking one leaves every row where it was.
-    fn of(model: &Model) -> Self {
+    fn of(model: &Model, modes: &ModeRuns) -> Self {
         let setup = &model.sim_setup;
         let plan = setup.stable_analysis_plan().ok();
         let mut plans: Vec<PlanRow> = plan
@@ -803,12 +885,18 @@ impl PopoverRows {
                 .collect()
         });
         let reference = setup.reference_pvt;
-        let modes = RunMode::ALL
+        let modes = modes
             .iter()
-            .map(|mode| ModeRow {
+            .map(|(mode, runs)| ModeRow {
                 mode: *mode,
                 chosen: *mode == setup.run_set.mode,
-                runs: mode_runs(model, *mode),
+                runs: runs.clone(),
+                fix: runs
+                    .is_err()
+                    .then(|| {
+                        crate::workbench::surfaces::simulate::page_runset::fix_words(model, *mode)
+                    })
+                    .flatten(),
             })
             .collect();
         Self {
@@ -820,15 +908,20 @@ impl PopoverRows {
                 celsius: reference.temperature_celsius,
                 processes: reference_processes(model),
             },
+            monte_carlo: setup.run_set.mode == RunMode::MonteCarlo,
         }
     }
 
-    /// A plan's row: its name, and which plan is active where there is more
-    /// than one to tell it from.
+    /// The Test section shows only where there is another test to pick.
+    fn picks_plan(&self) -> bool {
+        self.plans.len() > 1
+    }
+
+    /// A plan's row: its name, and which plan is active.
     fn plan_cell(&self, row: usize) -> Cell {
         let plan = &self.plans[row];
         let cell = Cell::text(plan.name.as_str());
-        if plan.active && self.plans.len() > 1 {
+        if plan.active {
             cell.state("Active", None)
         } else {
             cell
@@ -845,24 +938,53 @@ impl PopoverRows {
         }
     }
 
+    /// The Analysis column, its head saying how many of them Run includes.
+    fn analysis_column(&self) -> Column {
+        let column = Column::name(ANALYSIS_HEAD, 0.0).unsortable();
+        if self.analyses.is_empty() {
+            return column;
+        }
+        let on = self
+            .analyses
+            .iter()
+            .filter(|analysis| analysis.included)
+            .count();
+        column.note(format!("{on} of {} on", self.analyses.len()))
+    }
+
+    /// The Nominal section's head, where the section holds a process as
+    /// well as the temperature; a temperature alone stands on one row
+    /// without a head.
+    fn nominal_column(&self) -> Option<Column> {
+        (!self.reference.processes.is_empty()).then(|| {
+            let column = Column::name(NOMINAL_HEAD, 0.0).unsortable();
+            if self.monte_carlo {
+                column.note(NOMINAL_NOTE)
+            } else {
+                column
+            }
+        })
+    }
+
     /// The width every row, head, line and button shows whole in.
     fn width(&self, ui: &mut Ui, commands: Commands) -> f32 {
         let t = Tokens::get(ui.ctx());
         // A table's only column has the table's edge inset on both sides of
         // its words where a column has its pads.
         let edges = 2.0 * (TABLE_EDGE_INSET - CELL_PAD);
-        let plans: Vec<Cell> = (0..self.plans.len())
-            .map(|row| self.plan_cell(row))
-            .collect();
         let analyses: Vec<Cell> = (0..self.analyses.len())
             .map(|row| self.analysis_cell(row))
             .collect();
+        let mut rows = fitted_width(ui, &self.analysis_column().head_words(), &analyses);
+        if self.picks_plan() {
+            let plans: Vec<Cell> = (0..self.plans.len())
+                .map(|row| self.plan_cell(row))
+                .collect();
+            rows = rows.max(fitted_width(ui, PLAN_HEAD, &plans));
+        }
         // The tables keep their words clear of the scroll bar's room, which
         // the popover adds rather than take it from the words.
-        let rows =
-            fitted_width(ui, PLAN_HEAD, &plans).max(fitted_width(ui, ANALYSIS_HEAD, &analyses))
-                + edges
-                + scroll_room(ui);
+        let rows = rows + edges + scroll_room(ui);
         let empty = ui
             .painter()
             .layout_no_wrap(
@@ -874,12 +996,11 @@ impl PopoverRows {
             .x
             + 2.0 * TABLE_EDGE_INSET;
         let labels = footer_labels(commands);
-        let button = labels
+        let buttons: f32 = labels
             .iter()
             .map(|label| Button::new(label).compact().measured_width(ui))
-            .fold(0.0_f32, f32::max);
-        let count = labels.len() as f32;
-        let footer = count * button + (count - 1.0) * FOOTER_GAP + 2.0 * TABLE_EDGE_INSET;
+            .sum();
+        let footer = buttons + (labels.len() as f32 - 1.0) * FOOTER_GAP + 2.0 * TABLE_EDGE_INSET;
         rows.max(empty)
             .max(footer)
             .max(self.reference_width(ui))
@@ -888,45 +1009,41 @@ impl PopoverRows {
     }
 
     /// The widest mode's name, and the widest of what the modes would run
-    /// or why they will not, a reason's mark included.
+    /// or why they will not, a reason's chevron included.
     fn mode_columns(&self, ui: &Ui) -> (f32, f32) {
         let t = Tokens::get(ui.ctx());
-        let measured = |text: &str| {
+        let measured = |text: &str, font: egui::FontId| {
             ui.painter()
-                .layout_no_wrap(
-                    text.to_owned(),
-                    theme::sans(tokens::FS_0, FontWeight::Regular),
-                    t.color.text,
-                )
+                .layout_no_wrap(text.to_owned(), font, t.color.text)
                 .size()
                 .x
         };
+        let sans = theme::sans(tokens::FS_0, FontWeight::Regular);
+        let mono = theme::mono(tokens::FS_0, FontWeight::Regular);
         self.modes
             .iter()
             .fold((0.0_f32, 0.0_f32), |(names, runs), row| {
                 let said = match &row.runs {
-                    Ok(runs) => measured(runs),
-                    Err(why) => PROBLEM_MARK_ADVANCE + measured(why),
+                    Ok(runs) => measured(runs, mono.clone()),
+                    Err(why) => {
+                        measured(&capitalised(why), sans.clone()) + CHEVRON_GAP + CHEVRON_SIDE
+                    }
                 };
-                (names.max(measured(row.mode.label())), runs.max(said))
+                (
+                    names.max(measured(row.mode.label(), sans.clone())),
+                    runs.max(said),
+                )
             })
     }
 
     /// The width the mode rows show whole in: the check mark's column, the
-    /// names, what each would run, and Setup.
+    /// names, and what each would run or why it will not.
     fn modes_width(&self, ui: &Ui) -> f32 {
         let (names, runs) = self.mode_columns(ui);
-        2.0 * TABLE_EDGE_INSET
-            + MODE_MARK_SIDE
-            + MODE_MARK_GAP
-            + names
-            + MODE_GAP
-            + runs
-            + MODE_GAP
-            + Button::new(SET_UP).compact().measured_width(ui)
+        2.0 * TABLE_EDGE_INSET + MODE_MARK_SIDE + MODE_MARK_GAP + names + MODE_GAP + runs
     }
 
-    /// The Reference rows' labels, whole.
+    /// The Nominal rows' labels, whole.
     fn reference_labels(&self) -> &'static [&'static str] {
         if self.reference.processes.is_empty() {
             &[TEMPERATURE]
@@ -935,7 +1052,7 @@ impl PopoverRows {
         }
     }
 
-    /// The width the Reference rows' labels show whole in.
+    /// The width the Nominal rows' labels show whole in.
     fn reference_label_width(&self, ui: &Ui) -> f32 {
         let t = Tokens::get(ui.ctx());
         self.reference_labels()
@@ -954,8 +1071,8 @@ impl PopoverRows {
             .ceil()
     }
 
-    /// The width the Reference section shows whole in: its labels, then the
-    /// coldest temperature the reference takes and its unit, or every
+    /// The width the Nominal section shows whole in: its head, its labels,
+    /// then the coldest temperature the nominal takes and its unit, or every
     /// process with its padding, whichever is wider.
     fn reference_width(&self, ui: &Ui) -> f32 {
         let t = Tokens::get(ui.ctx());
@@ -981,7 +1098,9 @@ impl PopoverRows {
                     )
             })
             .sum();
-        let head = fitted_width(ui, REFERENCE_HEAD, &[]) + 2.0 * (TABLE_EDGE_INSET - CELL_PAD);
+        let head = self.nominal_column().map_or(0.0, |column| {
+            fitted_width(ui, &column.head_words(), &[]) + 2.0 * (TABLE_EDGE_INSET - CELL_PAD)
+        });
         (2.0 * TABLE_EDGE_INSET + self.reference_label_width(ui) + LABEL_GAP + field.max(processes))
             .max(head)
     }
@@ -991,12 +1110,16 @@ impl PopoverRows {
 fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    let mode = mode_section(ui, rows);
+    let mode = mode_section(ui, rows, commands.opening);
     let footer_h = compact_height(&t.metrics) + 2.0 * FOOTER_PAD;
-    let reference_h =
-        LineHeights::grid(&t).head + t.metrics.row_h * rows.reference_labels().len() as f32;
+    let nominal_head = if rows.nominal_column().is_some() {
+        LineHeights::grid(&t).head
+    } else {
+        0.0
+    };
+    let reference_h = nominal_head + t.metrics.row_h * rows.reference_labels().len() as f32;
     // Below the chip the tables have the rest of the screen, less the
-    // Reference rows and the foot: the plans up to half of it, the analyses
+    // Nominal rows and the foot: the plans up to half of it, the analyses
     // what the plans leave.
     let room = (ui.ctx().content_rect().bottom()
         - ui.cursor().top()
@@ -1007,10 +1130,9 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
     let top = ui.cursor().top();
     let mut request = None;
 
-    let plan_columns = [Column::name(PLAN_HEAD, 0.0).unsortable()];
-    let plans = DataTable::new("workbench.run_chip.plans", &plan_columns, rows.plans.len())
-        .max_height(room * 0.5);
-    if rows.plans.len() > 1 {
+    // One test has nothing to pick, and the chip names it.
+    if rows.picks_plan() {
+        let plan_columns = [Column::name(PLAN_HEAD, 0.0).unsortable()];
         // A plan is picked by a click, or by Enter on the row the arrows reached.
         let keys: Vec<RowKey> = rows
             .plans
@@ -1020,10 +1142,10 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
         let memory = ui.id().with("workbench.run_chip.plans");
         let active = rows.plans.iter().position(|plan| plan.active);
         let mut state = table_state(ui, memory, commands.opening, active, &keys);
-        let response = plans
+        let response = DataTable::new("workbench.run_chip.plans", &plan_columns, rows.plans.len())
+            .max_height(room * 0.5)
             .state(&mut state)
             .keys(&keys)
-            .focus(commands.opening)
             .show(ui, |row| vec![rows.plan_cell(row)]);
         ui.data_mut(|data| data.insert_temp(memory, state));
         if let Some(plan) = response
@@ -1034,12 +1156,9 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
         {
             request = Some(RunChipRequest::ActivatePlan(plan.id));
         }
-    } else {
-        // One plan: its name, and nothing to pick.
-        let _ = plans.show(ui, |row| vec![rows.plan_cell(row)]);
     }
 
-    let analysis_columns = [Column::name(ANALYSIS_HEAD, 0.0).unsortable()];
+    let analysis_columns = [rows.analysis_column()];
     let keys: Vec<RowKey> = rows
         .analyses
         .iter()
@@ -1054,7 +1173,6 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
     )
     .state(&mut state)
     .keys(&keys)
-    .focus(commands.opening && rows.plans.len() <= 1 && !rows.analyses.is_empty())
     .max_height((room - (ui.cursor().top() - top)).max(LineHeights::grid(&t).row * 2.0))
     .show(ui, |row| vec![rows.analysis_cell(row)]);
     ui.data_mut(|data| data.insert_temp(memory, state));
@@ -1077,37 +1195,119 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
     if let Some(asked) = reference_section(ui, rows) {
         request = Some(asked);
     }
-    let focus_add = commands.opening && rows.plans.len() <= 1 && rows.analyses.is_empty();
-    footer(ui, commands, focus_add).or(request).or(mode)
+    footer(ui, commands).or(request).or(mode)
+}
+
+/// What the run mode's rows keep while the popover stays open: the row the
+/// keyboard is on, whether the arrows moved it there, and the row whose
+/// menu is up, and where.
+#[derive(Debug, Clone, Copy, Default)]
+struct ModeKeys {
+    row: usize,
+    arrowed: bool,
+    menu: Option<(usize, egui::Pos2)>,
 }
 
 /// The run mode's rows, first in the popover: each mode, a check mark on
-/// the one Run uses, what Run would run in it or why it will not, and
-/// Setup, which opens its page. A press on a row makes Run use that mode,
-/// a mode that will not run included: Run then says why. Returns what the
-/// reader asked of them.
-fn mode_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> {
+/// the one Run uses, and what Run would run in it, or why it will not. A
+/// press on a row makes Run use that mode, a mode that will not run
+/// included, which Run then refuses with its reason; a press on the reason
+/// opens where it is fixed, and the row's menu opens the mode's page. The
+/// rows are one stop for the keyboard, which the popover opens on: Up and
+/// Down move along them and Enter chooses. Returns what the reader asked of
+/// them.
+fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     // A table of no rows: the section's head band is the tables' own.
     let columns = [Column::name(MODE_HEAD, 0.0).unsortable()];
     let _ = DataTable::new("workbench.run_chip.modes", &columns, 0).show(ui, |_| Vec::new());
+    let ids: Vec<egui::Id> = (0..rows.modes.len())
+        .map(|row| ui.id().with(("workbench.run_chip.mode", row)))
+        .collect();
+    let memory = ui.id().with("workbench.run_chip.mode_keys");
+    let chosen = rows.modes.iter().position(|row| row.chosen).unwrap_or(0);
+    let start = ModeKeys {
+        row: chosen,
+        ..ModeKeys::default()
+    };
+    let mut keys = if opening {
+        ui.memory_mut(|memory| memory.request_focus(ids[chosen]));
+        start
+    } else {
+        ui.data(|data| data.get_temp::<ModeKeys>(memory))
+            .unwrap_or(start)
+    };
+    // Up and Down move the keyboard along the rows and stop at their ends.
+    if let Some(at) = ids
+        .iter()
+        .position(|id| ui.memory(|memory| memory.has_focus(*id)))
+    {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                ids[at],
+                egui::EventFilter {
+                    horizontal_arrows: false,
+                    vertical_arrows: true,
+                    tab: false,
+                    escape: false,
+                },
+            );
+        });
+        let (up, down) = ui.input_mut(|input| {
+            (
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+            )
+        });
+        keys.arrowed |= up || down;
+        let next = if up {
+            at.checked_sub(1)
+        } else if down {
+            Some(at + 1).filter(|next| *next < ids.len())
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            keys.row = next;
+            ui.memory_mut(|memory| memory.request_focus(ids[next]));
+        }
+    }
     let (names, _) = rows.mode_columns(ui);
-    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let button_width = Button::new(SET_UP).compact().measured_width(ui);
-    let button_height = compact_height(&t.metrics);
+    let sans = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let mono = theme::mono(tokens::FS_0, FontWeight::Regular);
+    let height = LineHeights::grid(&t).row;
     let mut request = None;
-    for row in &rows.modes {
+    for (index, row) in rows.modes.iter().enumerate() {
         let name = row.mode.label();
-        let (rect, response) = ui.allocate_exact_size(
-            vec2(ui.available_width(), t.metrics.row_h),
-            egui::Sense::click(),
-        );
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+        // One stop for Tab: only the row the keyboard is on takes it.
+        let sense = if index == keys.row {
+            egui::Sense::click()
+        } else {
+            egui::Sense::CLICK
+        };
+        let response = ui.interact(rect, ids[index], sense);
+        let said = match &row.runs {
+            Ok(runs) => runs.clone(),
+            Err(why) => capitalised(why),
+        };
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, row.chosen, name)
+            egui::WidgetInfo::selected(
+                egui::WidgetType::RadioButton,
+                true,
+                row.chosen,
+                format!("{name}: {said}"),
+            )
         });
         // The row's last point is its rule.
         let band = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 1.0));
-        if response.hovered() {
+        // The wash is the keyboard's; the check mark says which mode Run uses.
+        let keyboard =
+            response.has_focus() && (keys.arrowed || theme::focus_is_visible(ui.ctx(), &response));
+        if keyboard {
+            ui.painter().rect_filled(band, 0.0, t.color.accent_dim);
+        } else if response.hovered() {
             ui.painter().rect_filled(band, 0.0, t.color.bg_hover);
         }
         let mut left = band.left() + TABLE_EDGE_INSET;
@@ -1118,7 +1318,7 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> {
                     pos2(left + MODE_MARK_SIDE * 0.5, band.center().y),
                     Vec2::splat(MODE_MARK_SIDE),
                 ),
-                t.color.text,
+                t.color.accent,
             );
         }
         left += MODE_MARK_SIDE + MODE_MARK_GAP;
@@ -1126,75 +1326,131 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> {
             pos2(left, band.center().y),
             egui::Align2::LEFT_CENTER,
             name,
-            font.clone(),
-            if row.chosen {
-                t.color.text
-            } else {
-                t.color.text_dim
-            },
+            sans.clone(),
+            t.color.text,
         );
         left += names + MODE_GAP;
-        let said = match &row.runs {
-            Ok(runs) => (runs.as_str(), t.color.text_faint),
-            Err(why) => {
-                paint_problem_mark(
-                    ui.painter(),
-                    Rect::from_center_size(
-                        pos2(left + PROBLEM_MARK_SIDE * 0.5, band.center().y),
-                        Vec2::splat(PROBLEM_MARK_SIDE),
-                    ),
-                    Problem::Failure,
-                );
-                left += PROBLEM_MARK_ADVANCE;
-                (why.as_str(), t.color.text_dim)
+        match &row.fix {
+            Some(fix) if row.runs.is_err() => {
+                if mode_fix(ui, ids[index], band, left, &said, fix) {
+                    request = Some(RunChipRequest::Fix(row.mode));
+                }
             }
-        };
-        ui.painter().text(
-            pos2(left, band.center().y),
-            egui::Align2::LEFT_CENTER,
-            said.0,
-            font.clone(),
-            said.1,
-        );
-        let top = band.top() + ((band.height() - button_height) * 0.5).max(0.0);
-        let button = Rect::from_min_size(
-            pos2(band.right() - TABLE_EDGE_INSET - button_width, top),
-            vec2(button_width, button_height),
-        );
-        let setup = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
-                Button::new(SET_UP)
-                    .compact()
-                    .accessible_label(&format!("Set up {name}"))
-                    .show(ui)
-                    .on_hover_text(format!("Open the {name} page of Setup."))
-            })
-            .inner;
+            _ => {
+                ui.painter().text(
+                    pos2(left, band.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    &said,
+                    mono.clone(),
+                    t.color.text_faint,
+                );
+            }
+        }
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
             egui::Stroke::new(1.0, t.color.border),
         );
-        if theme::focus_is_visible(ui.ctx(), &response) {
-            theme::paint_focus_ring(ui, &response, band);
+        if response.clicked() {
+            // A press takes the keyboard to the row, without its wash.
+            if ui.input(|input| input.pointer.any_click()) {
+                keys.arrowed = false;
+                response.request_focus();
+            }
+            keys.row = index;
+            if !row.chosen {
+                request = Some(RunChipRequest::Mode(row.mode));
+            }
         }
-        if setup.clicked() {
-            request = Some(RunChipRequest::SetUp(row.mode));
-        } else if response.clicked() && !row.chosen {
-            request = Some(RunChipRequest::Mode(row.mode));
+        if response.secondary_clicked() {
+            keys.menu = response.interact_pointer_pos().map(|at| (index, at));
         }
     }
+    if let Some((index, at)) = keys.menu
+        && let Some(row) = rows.modes.get(index)
+    {
+        // The popover keeps its own open state; the menu keeps its in a
+        // flag, so opening it leaves the popover open.
+        let id = ui.id().with(("workbench.run_chip.mode_menu", index));
+        let mut open = true;
+        let label = format!("Open {} setup", row.mode.label());
+        let _ = menu_popup_at(
+            id,
+            ui.ctx().clone(),
+            egui::PopupAnchor::Position(at),
+            egui::LayerId::new(egui::Order::Foreground, id),
+        )
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if ui.button(&label).clicked() {
+                request = Some(RunChipRequest::SetUp(row.mode));
+                ui.close();
+            }
+        });
+        if !open || matches!(request, Some(RunChipRequest::SetUp(_))) {
+            keys.menu = None;
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(memory, keys));
     request
 }
 
-/// The Reference section, what a plain Run runs at: its temperature, and
-/// its process where a model library defines corners to pick among. Returns
-/// the reference the reader asked for, or why what they typed is not one.
+/// Why a mode will not run, `said` from `left` on its row's `band`, in the
+/// warning tone and with a chevron after it: a press on it opens where it
+/// is fixed, which `fix` says. Returns whether it was pressed.
+fn mode_fix(ui: &mut Ui, row: egui::Id, band: Rect, left: f32, said: &str, fix: &str) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let words = ui.painter().layout_no_wrap(
+        said.to_owned(),
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        t.color.warn,
+    );
+    let size = words.size();
+    let reach = Rect::from_min_max(
+        pos2(left, band.top()),
+        pos2(left + size.x + CHEVRON_GAP + CHEVRON_SIDE, band.bottom()),
+    );
+    // Over the row, which a press on the rest of it chooses.
+    let response = ui.interact(reach, row.with("fix"), egui::Sense::CLICK);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, fix));
+    let words_top = band.center().y - size.y * 0.5;
+    ui.painter()
+        .galley(pos2(left, words_top), words, t.color.warn);
+    WorkbenchIcon::ChevronRight.paint(
+        ui.painter(),
+        Rect::from_center_size(
+            pos2(reach.right() - CHEVRON_SIDE * 0.5, band.center().y),
+            Vec2::splat(CHEVRON_SIDE),
+        ),
+        t.color.warn,
+    );
+    if response.hovered() {
+        ui.painter().hline(
+            left..=left + size.x,
+            words_top + size.y - 1.0,
+            egui::Stroke::new(1.0, t.color.warn),
+        );
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{fix}."))
+        .clicked()
+}
+
+/// The Nominal section, what a plain Run runs at: its temperature, and its
+/// process where a model library defines corners to pick among, under the
+/// Nominal head; a temperature alone stands on one row with no head over
+/// it. Returns the nominal the reader asked for, or why what they typed is
+/// not one.
 fn reference_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> {
     let reference = &rows.reference;
-    // A table of no rows: the section's head band is the tables' own.
-    let columns = [Column::name(REFERENCE_HEAD, 0.0).unsortable()];
-    let _ = DataTable::new("workbench.run_chip.reference", &columns, 0).show(ui, |_| Vec::new());
+    if let Some(column) = rows.nominal_column() {
+        // A table of no rows: the section's head band is the tables' own.
+        let columns = [column];
+        let _ =
+            DataTable::new("workbench.run_chip.reference", &columns, 0).show(ui, |_| Vec::new());
+    }
     let label_width = rows.reference_label_width(ui);
     let field = reference_row(ui, TEMPERATURE, label_width);
     let typed = temperature_field(ui, field, reference.celsius);
@@ -1214,7 +1470,7 @@ fn reference_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> 
     }
 }
 
-/// One Reference row, a row tall: `label` in the label column `label_width`
+/// One Nominal row, a row tall: `label` in the label column `label_width`
 /// wide, ruled at its foot as a table's row is. Returns where its control
 /// goes: the rest of the row, at a compact control's height.
 fn reference_row(ui: &mut Ui, label: &str, label_width: f32) -> Rect {
@@ -1250,7 +1506,7 @@ fn reference_row(ui: &mut Ui, label: &str, label_width: f32) -> Rect {
     field
 }
 
-/// The reference temperature's field, in °C, filling `rect`. It holds what
+/// The nominal temperature's field, in °C, filling `rect`. It holds what
 /// the reader types while they type; Enter, Tab or a click away asks for it,
 /// and Escape leaves the reference as it was. Returns the temperature asked
 /// for, or why the words are not one.
@@ -1301,7 +1557,7 @@ fn temperature_field(ui: &mut Ui, rect: Rect, celsius: f64) -> Option<Result<f64
         unit,
         t.color.text_dim,
     );
-    name_control(ui, &response, "Reference temperature in \u{00b0}C");
+    name_control(ui, &response, "Nominal temperature in \u{00b0}C");
     if response.has_focus() {
         ui.data_mut(|data| data.insert_temp(draft, text.clone()));
     } else if !response.lost_focus() {
@@ -1430,28 +1686,26 @@ fn footer_labels(commands: Commands) -> &'static [&'static str] {
 }
 
 /// The foot under the tables' last rule: Add analysis…, and in Design Edit
-/// setup before it, equal shares of the popover's width. Returns which was
-/// pressed.
-fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipRequest> {
+/// setup before it, each as wide as its words, at the popover's right.
+/// Returns which was pressed.
+fn footer(ui: &mut Ui, commands: Commands) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let height = compact_height(&t.metrics);
     let (band, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), height + 2.0 * FOOTER_PAD),
         egui::Sense::hover(),
     );
-    let count = footer_labels(commands).len() as f32;
-    let width =
-        ((band.width() - 2.0 * TABLE_EDGE_INSET - (count - 1.0) * FOOTER_GAP) / count).max(1.0);
-    let lead = Rect::from_min_size(
-        pos2(band.left() + TABLE_EDGE_INSET, band.top() + FOOTER_PAD),
-        vec2(width, height),
-    );
-    let step = vec2(width + FOOTER_GAP, 0.0);
-    let (setup, first) = if commands.setup {
-        (Some(lead), lead.translate(step))
-    } else {
-        (None, lead)
+    // Laid from the right edge leftwards: Add analysis… last in the row.
+    let mut right = band.right() - TABLE_EDGE_INSET;
+    let mut place = |ui: &Ui, label: &str| {
+        let width = Button::new(label).compact().measured_width(ui);
+        right -= width;
+        let rect = Rect::from_min_size(pos2(right, band.top() + FOOTER_PAD), vec2(width, height));
+        right -= FOOTER_GAP;
+        rect
     };
+    let add_rect = place(ui, ADD_ANALYSIS);
+    let setup_rect = commands.setup.then(|| place(ui, EDIT_SETUP));
     let button = |ui: &mut Ui, rect: Rect, label: &str, enabled: bool| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             Button::new(label)
@@ -1462,11 +1716,8 @@ fn footer(ui: &mut Ui, commands: Commands, focus_add: bool) -> Option<RunChipReq
         })
         .inner
     };
-    let setup = setup.map(|rect| button(ui, rect, EDIT_SETUP, true));
-    let add = button(ui, first, ADD_ANALYSIS, commands.add);
-    if focus_add {
-        add.request_focus();
-    }
+    let setup = setup_rect.map(|rect| button(ui, rect, EDIT_SETUP, true));
+    let add = button(ui, add_rect, ADD_ANALYSIS, commands.add);
     if setup.is_some_and(|setup| setup.clicked()) {
         Some(RunChipRequest::EditSetup)
     } else {
@@ -1594,14 +1845,14 @@ mod tests {
             .sim_setup
             .rename_plan(plan_id, "Automotive temperature sweep")
             .expect("rename the active plan");
-        let copy = run_config_chip_copy(&model, &ChipState::Idle);
+        let copy = run_config_chip_copy(&model, &modes_runs(&model), &ChipState::Idle);
 
         assert_eq!(copy.title, "Automotive temperature sweep");
-        assert_eq!(copy.summary, "1 analysis \u{00b7} 27 \u{00b0}C");
+        assert_eq!(copy.summary, "Single run \u{00b7} 27 \u{00b0}C");
         assert_eq!(
             copy.accessibility,
-            "Test Automotive temperature sweep, 1 analysis \u{00b7} 27 \u{00b0}C; \
-             choose the test, the analyses and the reference PVT Run runs"
+            "Test Automotive temperature sweep, Single run \u{00b7} 27 \u{00b0}C; \
+             choose the run mode, the test, the analyses and the nominal point Run runs"
         );
         assert!(!copy.accessibility.contains("Default plan"));
     }
@@ -1614,7 +1865,7 @@ mod tests {
         let model = Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
         let test = model.sim_setup.active_plan_name().as_str().to_owned();
 
-        let checking = run_config_chip_copy(&model, &ChipState::Checking);
+        let checking = run_config_chip_copy(&model, &modes_runs(&model), &ChipState::Checking);
         assert_eq!(checking.title, format!("Checking {test}"));
         assert!(matches!(checking.lead, ChipLead::Busy));
 
@@ -1625,7 +1876,8 @@ mod tests {
             required: "Choose the loop's probe to run".to_owned(),
             remediation: PreflightRemediation::SavedOutput { name: None },
         };
-        let finding = run_config_chip_copy(&model, &ChipState::Finding(&issue));
+        let finding =
+            run_config_chip_copy(&model, &modes_runs(&model), &ChipState::Finding(&issue));
         assert_eq!(finding.title, "stb1 has no probe");
         assert_eq!(finding.summary, "Choose the loop's probe to run");
         assert!(!finding.opens_popover, "its press opens the row instead");
@@ -1635,7 +1887,7 @@ mod tests {
             observed: "No analysis in this test is switched on.".to_owned(),
             ..issue.clone()
         };
-        let plain = run_config_chip_copy(&model, &ChipState::Finding(&plain));
+        let plain = run_config_chip_copy(&model, &modes_runs(&model), &ChipState::Finding(&plain));
         assert_eq!(plain.title, "No analysis in this test is switched on");
 
         let progress = TaskProgress {
@@ -1645,7 +1897,11 @@ mod tests {
             point: Some("SS, 0.9 V, 125 \u{00b0}C".to_owned()),
             left: Some(std::time::Duration::from_secs(170)),
         };
-        let running = run_config_chip_copy(&model, &ChipState::Running(Some(&progress)));
+        let running = run_config_chip_copy(
+            &model,
+            &modes_runs(&model),
+            &ChipState::Running(Some(&progress)),
+        );
         assert_eq!(
             running.title,
             "17/90 \u{00b7} tran1 \u{00b7} SS, 0.9 V, 125 \u{00b0}C"
@@ -1654,6 +1910,7 @@ mod tests {
 
         let finished = run_config_chip_copy(
             &model,
+            &modes_runs(&model),
             &ChipState::Finished {
                 run: 6,
                 name: None,
@@ -1667,6 +1924,7 @@ mod tests {
 
         let failed = run_config_chip_copy(
             &model,
+            &modes_runs(&model),
             &ChipState::Failed {
                 run: 6,
                 name: None,
@@ -1683,6 +1941,7 @@ mod tests {
         let rerun = "Rerun of Run 5: TT, 27 \u{00b0}C, r = 1k";
         let finished = run_config_chip_copy(
             &model,
+            &modes_runs(&model),
             &ChipState::Finished {
                 run: 6,
                 name: Some(rerun),
@@ -1695,6 +1954,7 @@ mod tests {
         assert!(finished.accessibility.starts_with(&finished.title));
         let failed = run_config_chip_copy(
             &model,
+            &modes_runs(&model),
             &ChipState::Failed {
                 run: 6,
                 name: Some(rerun),

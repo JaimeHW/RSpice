@@ -204,7 +204,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             if page == SimulationPage::Outputs {
                 outputs = Some(page_outputs::bar(ui, cx));
             }
-            if page_runset::page_mode(page).is_some() {
+            if page.run_mode().is_some() {
                 run_set = Some(page_runset::bar(ui, cx, page));
             }
             if page == SimulationPage::Models {
@@ -242,7 +242,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
             }
         },
     );
-    if use_mode && let Some(mode) = page_runset::page_mode(page) {
+    if use_mode && let Some(mode) = page.run_mode() {
         cx.execute(SimulateCommand::RunMode(mode).key());
     }
     if let Some(design) = picked

@@ -81,12 +81,13 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
 fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequest) {
     match request {
         RunChipRequest::Mode(mode) => cx.execute(SimulateCommand::RunMode(mode).key()),
-        RunChipRequest::SetUp(mode) => cx.execute(
-            SimulateCommand::Page(
-                crate::workbench::surfaces::simulate::page_runset::mode_page(mode),
-            )
-            .key(),
-        ),
+        RunChipRequest::SetUp(mode) => {
+            cx.execute(SimulateCommand::Page(SimulationPage::of_run_mode(mode)).key());
+        }
+        RunChipRequest::Fix(mode) => {
+            let page = crate::workbench::surfaces::simulate::page_runset::fix_page(cx, mode);
+            cx.execute(SimulateCommand::Page(page).key());
+        }
         RunChipRequest::AddAnalysis => cx.execute(SimulateCommand::AddAnalysis.key()),
         RunChipRequest::EditSetup => setup_panel::open(cx, None),
         RunChipRequest::ActivatePlan(id) => {
@@ -112,12 +113,12 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
             match commit_reference_pvt(cx, process, celsius) {
                 Ok(true) => {
                     let label = reference_pvt_label(cx.model);
-                    cx.wb.prompt(format!("Reference PVT changed to {label}."));
+                    cx.wb.prompt(format!("Nominal point changed to {label}."));
                 }
                 Ok(false) => {}
                 Err(error) => cx
                     .wb
-                    .prompt(format!("Reference PVT was not changed: {error}")),
+                    .prompt(format!("Nominal point was not changed: {error}")),
             }
         }
         RunChipRequest::Repair(remediation) => cx.model.diagnostics.request_route(
@@ -127,7 +128,7 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
         ),
         RunChipRequest::Unreadable(why) => cx
             .wb
-            .prompt(format!("Reference PVT was not changed: {why}")),
+            .prompt(format!("Nominal point was not changed: {why}")),
         RunChipRequest::Refused(why) => cx.wb.prompt(sentence(&why)),
     }
 }

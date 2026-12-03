@@ -1,6 +1,6 @@
-//! Corners & sweeps in Optimization mode: how the run searches, the test's
-//! tunable variables with their bounds, and the goals set on its outputs,
-//! each with the best value the last optimization found.
+//! The Optimization page: how the run searches, the test's tunable
+//! variables with their bounds, and the goals set on its outputs, each with
+//! the best value the last optimization found.
 //!
 //! The variables are the ones ticked Tunable on the Variables page, with
 //! their value as the start and their Min and Max as the bounds; nothing
@@ -20,7 +20,7 @@ use rspice_ui_kit::panels::{
 use crate::product::{DesignVariableId, SavedOutputId, SimulationPlanId};
 use crate::state::{
     AnalysisResultFamilyMetadata, AnalysisType, DesignVariable, DesignVariableQuantity,
-    PreparedRunReceipt,
+    PreparedRunReceipt, SimulationPage,
 };
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, RowKey, SortKey, TABLE_EDGE_INSET,
@@ -50,6 +50,9 @@ pub(crate) struct OptimizationPage {
     picker: Option<Picker>,
     /// What Steps holds while it is typed in, and why it was refused.
     steps: Option<(String, Option<String>)>,
+    /// Add goal takes the keyboard when the bar is next drawn: where a
+    /// press on "no goals set" lands.
+    pub(super) focus_add_goal: bool,
 }
 
 /// A goal's number cell open for entry.
@@ -976,11 +979,40 @@ fn own_value(shared: &DesignVariable, value: String) -> Result<DesignVariable, S
     )
 }
 
-/// Why Run will not optimize the active test, in a few words, where that is
-/// known before a run is prepared: a tunable variable without its Min and
-/// Max, no goal, or no tunable variable, asked in the order the run asks.
-/// Nothing where the test is ready, or none is open.
-pub(crate) fn not_ready(model: &Model) -> Option<String> {
+/// Why Run will not optimize the active test, where that is known before a
+/// run is prepared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotReady {
+    /// The tunable variable of this name has no Min and Max.
+    Unbounded(String),
+    NoGoals,
+    NoTunable,
+}
+
+impl NotReady {
+    /// In a few words, as the run chip's line says it: `no goals set`.
+    pub(crate) fn words(&self) -> String {
+        match self {
+            Self::Unbounded(name) => format!("no Min and Max on {name}"),
+            Self::NoGoals => "no goals set".to_owned(),
+            Self::NoTunable => "no tunable variables".to_owned(),
+        }
+    }
+
+    /// Where a press on it opens: `Open Variables at rload`.
+    pub(crate) fn fix_words(&self) -> String {
+        match self {
+            Self::Unbounded(name) => format!("Open Variables at {name}"),
+            Self::NoGoals => "Open Optimization at its goals".to_owned(),
+            Self::NoTunable => "Open Variables to tick one Tunable".to_owned(),
+        }
+    }
+}
+
+/// Why Run will not optimize the active test: a tunable variable without
+/// its Min and Max, no goal, or no tunable variable, asked in the order the
+/// run asks. Nothing where the test is ready, or none is open.
+pub(crate) fn not_ready(model: &Model) -> Option<NotReady> {
     let plan = page_variables::plan_id(model)?;
     let tunable: Vec<_> = page_variables::listed_variables(model, plan)
         .into_iter()
@@ -990,14 +1022,31 @@ pub(crate) fn not_ready(model: &Model) -> Option<String> {
         .iter()
         .find(|variable| variable.allowed_range.is_none())
     {
-        return Some(format!("{} has no Min and Max", variable.name));
+        return Some(NotReady::Unbounded(variable.name.clone()));
     }
     if model.sim_setup.run_set.optimization.goals.is_empty() {
-        return Some("No goals set".to_owned());
+        return Some(NotReady::NoGoals);
     }
-    tunable
-        .is_empty()
-        .then(|| "No tunable variables".to_owned())
+    tunable.is_empty().then_some(NotReady::NoTunable)
+}
+
+/// Make ready the place that fixes why Run will not optimize the active
+/// test, and return its page: the variable without its Min and Max
+/// selected on Variables, Variables where no variable is tunable, and Add
+/// goal on this page where there is no goal.
+pub(super) fn fix_page(cx: &mut Cx<'_, SimulateFeature>) -> SimulationPage {
+    match not_ready(cx.model) {
+        Some(NotReady::Unbounded(name)) => {
+            page_variables::reveal(cx, name);
+            SimulationPage::Variables
+        }
+        Some(NotReady::NoTunable) => SimulationPage::Variables,
+        Some(NotReady::NoGoals) => {
+            cx.state.run_set.optimization.focus_add_goal = true;
+            SimulationPage::Optimization
+        }
+        None => SimulationPage::Optimization,
+    }
 }
 
 /// Whether the last optimization of the active test has best values to use.

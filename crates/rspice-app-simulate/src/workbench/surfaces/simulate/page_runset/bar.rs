@@ -89,30 +89,11 @@ const COMBINATIONS: [(&str, RunSetCompositionMode); 2] = [
     ("Paired", RunSetCompositionMode::Zipped),
 ];
 
-/// The mode whose setup `page` is.
-pub const fn page_mode(page: SimulationPage) -> Option<RunMode> {
-    match page {
-        SimulationPage::RunSet => Some(RunMode::SweepsAndCorners),
-        SimulationPage::MonteCarlo => Some(RunMode::MonteCarlo),
-        SimulationPage::Optimization => Some(RunMode::Optimization),
-        _ => None,
-    }
-}
-
-/// The page that sets `mode` up.
-pub const fn mode_page(mode: RunMode) -> SimulationPage {
-    match mode {
-        RunMode::SweepsAndCorners => SimulationPage::RunSet,
-        RunMode::MonteCarlo => SimulationPage::MonteCarlo,
-        RunMode::Optimization => SimulationPage::Optimization,
-    }
-}
-
 /// What a page of the run set reports at its bar's end while Run uses
 /// another mode, and the control that makes Run use this page's: "Run uses
 /// Corners & sweeps" beside Use Monte Carlo. Nothing while Run uses it.
 pub(crate) fn mode_note(page: SimulationPage, held: RunMode) -> Option<(String, String)> {
-    let mode = page_mode(page)?;
+    let mode = page.run_mode()?;
     (mode != held).then(|| {
         (
             format!("Run uses {}", held.label()),
@@ -130,6 +111,9 @@ pub(crate) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, page: SimulationPag
             let add = Button::new("Add goal")
                 .show(ui)
                 .on_hover_text("Add a goal on one of the test's outputs.");
+            if cx.state.run_set.optimization.focus_add_goal {
+                add.request_focus();
+            }
             if add.clicked() {
                 presses.add_goal = Some(add.rect.left_bottom());
             }
@@ -358,6 +342,7 @@ fn sources(cx: &Cx<'_, SimulateFeature>) -> Vec<(String, bool)> {
 /// this frame.
 pub(crate) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, presses: BarPresses) {
     cx.state.run_set.pressed = presses;
+    cx.state.run_set.optimization.focus_add_goal = false;
 }
 
 /// A command row of the Row and Corner menus. Greyed, it says why on its
