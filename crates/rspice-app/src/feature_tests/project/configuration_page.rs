@@ -198,14 +198,16 @@ fn the_default_states_the_built_in_lists() {
         "Configuration: Default",
         "More configuration actions",
         top.as_str(),
-        "\u{2014}",
-        "the instance's own view, then extracted, then spice",
+        "Not set",
+        "View list 1: instance's own view",
+        "View list 2: extracted",
+        "View list 3: spice",
         "Stop list 1: spice",
         "Stop list 2: verilog",
         "Stop list 3: veriloga",
         "Stop list 4: verilogams",
         "Stop list 5: extracted",
-        "Stop the netlist",
+        "Stop netlisting",
     ] {
         assert!(shown.says(fact), "Default must state {fact:?}");
     }

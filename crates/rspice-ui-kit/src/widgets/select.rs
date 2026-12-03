@@ -218,6 +218,34 @@ pub fn compact_select_mono_with_response(
     .0
 }
 
+/// [`compact_select_mono_with_response`] whose value stands in the faint
+/// tone while `muted`: a choice not yet made, said in words in its place.
+pub fn compact_select_mono_with_response_muted(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    selected: &str,
+    options: &[String],
+    width: f32,
+    muted: bool,
+) -> SelectOutput {
+    select_with_font(
+        ui,
+        id_salt,
+        accessible_label,
+        selected,
+        options,
+        width,
+        theme::chip_mono(),
+        true,
+        &[],
+        &[],
+        None,
+        muted,
+    )
+    .0
+}
+
 /// [`select_with_response`] whose choices each carry a detail set dim at the
 /// row's end, as a version beside the name it qualifies: `details[i]` goes
 /// with `options[i]`, and an empty one leaves its row plain. The chosen

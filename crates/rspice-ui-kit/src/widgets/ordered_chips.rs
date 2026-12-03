@@ -16,6 +16,8 @@ use crate::tokens::{self, Tokens};
 const CONTROL_W: f32 = 16.0;
 const CHIP_PAD_X: f32 = 7.0;
 const ADD_WIDTH: f32 = 86.0;
+/// The gap between a numbered chip's place and its name.
+const ORDINAL_GAP: f32 = 5.0;
 
 /// What the reader did to the list this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +82,8 @@ pub fn ordered_chips(
             addable,
             enabled,
             keep_one: false,
+            numbered: false,
+            lead: None,
         },
     )
 }
@@ -105,8 +109,95 @@ pub fn required_ordered_chips(
             addable,
             enabled,
             keep_one: true,
+            numbered: false,
+            lead: None,
         },
     )
+}
+
+/// A search order: [`required_ordered_chips`] with each chip's place in the
+/// order before its name, so the order reads at a glance. `lead`, when
+/// given, stands first, in words in the secondary tone, for what the order
+/// tries before its names (the instance's own view); it is not one of the
+/// values and has no controls.
+#[expect(clippy::too_many_arguments)]
+pub fn search_order_chips(
+    ui: &mut Ui,
+    id_salt: &str,
+    accessible_label: &str,
+    add_label: &str,
+    lead: Option<&str>,
+    values: &[String],
+    addable: &[String],
+    enabled: bool,
+) -> Option<OrderedChipsEdit> {
+    chip_list(
+        ui,
+        ChipList {
+            id_salt,
+            accessible_label,
+            add_label,
+            values,
+            addable,
+            enabled,
+            keep_one: true,
+            numbered: true,
+            lead,
+        },
+    )
+}
+
+/// How wide [`search_order_chips`] draws on one line.
+pub fn search_order_chips_width(
+    ui: &Ui,
+    lead: Option<&str>,
+    values: &[String],
+    addable: bool,
+    enabled: bool,
+) -> f32 {
+    let t = Tokens::get(ui.ctx());
+    let controls = enabled.then_some(values.len() > 1);
+    let first = usize::from(lead.is_some());
+    let lead_width = lead.map(|lead| {
+        let words = ui
+            .painter()
+            .layout_no_wrap(lead.to_owned(), lead_font(), t.color.text)
+            .size()
+            .x;
+        chip_width(&t, words + ordinal_room(ui, 1), None)
+    });
+    let widths = lead_width
+        .into_iter()
+        .chain(values.iter().enumerate().map(|(index, value)| {
+            let words = ui
+                .painter()
+                .layout_no_wrap(value.clone(), name_font(), t.color.text)
+                .size()
+                .x;
+            chip_width(&t, words + ordinal_room(ui, first + index + 1), controls)
+        }))
+        .chain((enabled && addable).then_some(ADD_WIDTH))
+        .collect::<Vec<_>>();
+    widths.iter().sum::<f32>() + tokens::SP_3 * widths.len().saturating_sub(1) as f32
+}
+
+/// The face a chip's name is set in.
+fn name_font() -> egui::FontId {
+    theme::mono(tokens::FS_0, FontWeight::Regular)
+}
+
+/// The face a lead chip's words are set in: words, not a name.
+fn lead_font() -> egui::FontId {
+    theme::sans(tokens::FS_0, FontWeight::Regular)
+}
+
+/// The room a chip's place in the order takes before its name.
+fn ordinal_room(ui: &Ui, place: usize) -> f32 {
+    ui.painter()
+        .layout_no_wrap(place.to_string(), name_font(), egui::Color32::WHITE)
+        .size()
+        .x
+        + ORDINAL_GAP
 }
 
 struct ChipList<'a> {
@@ -117,6 +208,10 @@ struct ChipList<'a> {
     addable: &'a [String],
     enabled: bool,
     keep_one: bool,
+    /// Each chip shows its place in the order before its name.
+    numbered: bool,
+    /// Words standing first for what the order tries before its names.
+    lead: Option<&'a str>,
 }
 
 fn chip_list(ui: &mut Ui, list: ChipList<'_>) -> Option<OrderedChipsEdit> {
@@ -128,15 +223,34 @@ fn chip_list(ui: &mut Ui, list: ChipList<'_>) -> Option<OrderedChipsEdit> {
         addable,
         enabled,
         keep_one,
+        numbered,
+        lead,
     } = list;
     let removable = !(keep_one && values.len() == 1);
     let id = ui.id().with(("ordered-chips", id_salt));
     let mut edit = None;
+    let first = usize::from(lead.is_some());
     ui.horizontal_wrapped(|ui| {
         // The chips and the add dropdown stand apart by the kit's control
         // gap, as any controls on a row do.
         ui.spacing_mut().item_spacing = vec2(tokens::SP_3, 4.0);
+        if let Some(lead) = lead {
+            let _ = chip(
+                ui,
+                id.with("lead"),
+                accessible_label,
+                (0, values.len()),
+                lead,
+                None,
+                Face::Lead,
+            );
+        }
         for (index, value) in values.iter().enumerate() {
+            let face = if numbered {
+                Face::Numbered(first + index + 1)
+            } else {
+                Face::Name
+            };
             if let Some(chosen) = chip(
                 ui,
                 id.with(index),
@@ -144,20 +258,25 @@ fn chip_list(ui: &mut Ui, list: ChipList<'_>) -> Option<OrderedChipsEdit> {
                 (index, values.len()),
                 value,
                 enabled.then_some(removable),
+                face,
             ) {
                 edit = Some(chosen);
             }
         }
         if enabled && !addable.is_empty() {
+            // A control on a line of chips is a compact one in the chips'
+            // face: the line keeps one height and one size of type.
             let width = ADD_WIDTH.min(ui.available_width().max(60.0));
-            if let Some(picked) = crate::widgets::select(
+            if let Some(picked) = crate::widgets::compact_select_mono_with_response(
                 ui,
                 &format!("{id_salt}.add"),
                 &format!("Add to {accessible_label}"),
                 &format!("+ {add_label}"),
                 addable,
                 width,
-            ) {
+            )
+            .picked
+            {
                 edit = Some(OrderedChipsEdit::Add(addable[picked].clone()));
             }
         }
@@ -226,6 +345,17 @@ fn chip_width(t: &Tokens, words: f32, controls: Option<bool>) -> f32 {
     words + 2.0 * CHIP_PAD_X + controls_width
 }
 
+/// How a chip sets its words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Face {
+    /// A name.
+    Name,
+    /// A name after its place in the order.
+    Numbered(usize),
+    /// Words standing first in a search order, in the secondary tone.
+    Lead,
+}
+
 /// One chip. `controls` is `None` for a read-only chip, otherwise whether it
 /// offers Remove.
 fn chip(
@@ -235,23 +365,39 @@ fn chip(
     (index, count): (usize, usize),
     value: &str,
     controls: Option<bool>,
+    face: Face,
 ) -> Option<OrderedChipsEdit> {
     let t = Tokens::get(ui.ctx());
     let c = &t.color;
-    let galley = ui.painter().layout_no_wrap(
-        value.to_owned(),
-        theme::mono(tokens::FS_0, FontWeight::Regular),
-        c.text,
-    );
+    let (font, ink) = match face {
+        Face::Lead => (lead_font(), c.text_dim),
+        Face::Name | Face::Numbered(_) => (name_font(), c.text),
+    };
+    let galley = ui.painter().layout_no_wrap(value.to_owned(), font, ink);
+    let place = match face {
+        Face::Numbered(place) => Some(place),
+        Face::Lead => Some(1),
+        Face::Name => None,
+    };
+    let ordinal = place.map(|place| {
+        ui.painter()
+            .layout_no_wrap(place.to_string(), name_font(), c.text_faint)
+    });
+    let ordinal_w = ordinal
+        .as_ref()
+        .map_or(0.0, |ordinal| ordinal.size().x + ORDINAL_GAP);
     let control_count = control_count(controls);
     let (control_w, height) = control_size(&t);
-    let size = vec2(chip_width(&t, galley.size().x, controls), height);
+    let size = vec2(
+        chip_width(&t, galley.size().x + ordinal_w, controls),
+        height,
+    );
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| {
         WidgetInfo::labeled(
             WidgetType::Label,
             ui.is_enabled(),
-            format!("{list} {}: {value}", index + 1),
+            format!("{list} {}: {value}", place.unwrap_or(index + 1)),
         )
     });
     if !ui.is_rect_visible(rect) {
@@ -264,13 +410,23 @@ fn chip(
         Stroke::new(1.0, c.border),
         egui::StrokeKind::Inside,
     );
+    if let Some(ordinal) = ordinal {
+        ui.painter().galley(
+            pos2(
+                rect.left() + CHIP_PAD_X,
+                rect.center().y - ordinal.size().y * 0.5,
+            ),
+            ordinal,
+            c.text_faint,
+        );
+    }
     ui.painter().galley(
         pos2(
-            rect.left() + CHIP_PAD_X,
+            rect.left() + CHIP_PAD_X + ordinal_w,
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
-        c.text,
+        ink,
     );
     let removable = controls?;
     let mut left = rect.right() - CHIP_PAD_X * 0.5 - control_count * control_w;
