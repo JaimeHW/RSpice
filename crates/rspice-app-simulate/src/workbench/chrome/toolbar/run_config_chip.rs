@@ -705,13 +705,18 @@ pub(in crate::workbench) fn run_config_selector(
             add: add == CommandAvailability::Available,
             opening: !open,
         };
-        let width = POPOVER_WIDTH.min(room).max(1.0);
+        // The design's width is the popover's outside, its frame's line
+        // included.
+        let frame = egui::Frame::popup(ui.style()).inner_margin(0.0);
+        let width = (POPOVER_WIDTH - 2.0 * frame.stroke.width)
+            .min(room)
+            .max(1.0);
         egui::Popup::from_response(&response)
             .id(popover)
             .open_memory(None)
             .align(egui::RectAlign::BOTTOM_END)
             .width(width)
-            .frame(egui::Frame::popup(ui.style()).inner_margin(0.0))
+            .frame(frame)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 ui.set_width(width);
