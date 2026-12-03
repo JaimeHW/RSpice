@@ -6,6 +6,8 @@
 //! `pnoise` and `hbnoise` output is the resistor's thermal noise, shaped by
 //! the capacitor. The `hbac` and `hbnoise` take Spectre's default sideband
 //! bound, the `hb`'s harmonics, which the `hb` keeps enough harmonics for.
+//! An `hb` of several tones runs quasi-periodic, and the `hbnoise` after it
+//! reads the noise where Spectre reads it.
 
 use std::f64::consts::TAU;
 use std::path::Path;
@@ -16,7 +18,7 @@ use rspice_core::abort_signal::NoAbort;
 use rspice_core::analysis::harmonic_balance::HbConfig;
 use rspice_core::analysis::pac::{PacConfig, PacResult};
 use rspice_core::analysis::pss::PssConfig;
-use rspice_core::engine::{Engine, PeriodicNoiseResult};
+use rspice_core::engine::{Engine, PeriodicNoiseResult, QpssConfig};
 use rspice_core::execution::DeckPlan;
 use rspice_core::netlist::{AnalysisCommand, Netlist, PeriodicSourceSelector};
 
@@ -177,5 +179,78 @@ fn spectre_periodic_statements_run_around_the_steady_state_before_them() {
             ".PAC FROM=Hb",
             ".PNOISE FROM=Hb"
         ]
+    );
+}
+
+/// Two tones driving one RC through equal resistors: the noise at `out` is
+/// the thermal noise of the two in parallel, at whatever frequency the
+/// output is read, and a linear circuit folds in nothing from the other
+/// sidebands.
+const TWO_TONE_DECK: &str = "simulator lang=spectre\n\
+    VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=0.5\n\
+    VLO (lo 0) vsource type=sine ampl=0.2 freq=1.1M fundname=\"flo\"\n\
+    R1 (in out) resistor r=1k\n\
+    R2 (lo out) resistor r=1k\n\
+    C1 (out 0) capacitor c=1n\n\
+    hb1 hb funds=[\"flo\" \"frf\"] maxharms=[3 2]\n\
+    hn1 (out 0) hbnoise start=10k stop=1M dec=3\n\
+    hn2 (out 0) hbnoise start=10k stop=100k dec=3 sweeptype=relative relharmvec=[1 0] \
+    maxsideband=1\n";
+
+#[test]
+fn a_several_tone_spectre_hb_runs_quasi_periodic_with_its_noise_at_the_output_frequency() {
+    let netlist = Netlist::parse_with_path(TWO_TONE_DECK, Path::new("two_tone.scs"))
+        .unwrap_or_else(|error| panic!("the Spectre deck lowers: {error}"));
+    DeckPlan::from_netlist(&netlist, &ResourceLimits::default())
+        .expect("each small-signal analysis binds to the steady state before it");
+
+    let parallel = R / 2.0;
+    let thermal = |frequency: f64| {
+        4.0 * K_B * T_REF * parallel / (1.0 + (TAU * frequency * parallel * C).powi(2))
+    };
+    let engine = Engine::default();
+    let mut steady_state = None;
+    let mut read = Vec::new();
+    for analysis in &netlist.analyses {
+        match analysis {
+            AnalysisCommand::Qpss(card) => {
+                let config = QpssConfig::from_qpss_card(card).expect("qpss configures");
+                steady_state = Some(
+                    engine
+                        .run_qpss_with_abort(&netlist, config, &NoAbort)
+                        .expect("qpss solves"),
+                );
+            }
+            AnalysisCommand::Qpnoise(card) => {
+                let result = engine
+                    .run_qpnoise_card_from_qpss_with_abort(
+                        &netlist,
+                        card,
+                        steady_state.as_ref().expect("a qpss precedes the qpnoise"),
+                        &NoAbort,
+                    )
+                    .expect("quasi-periodic noise solves");
+                let frequencies = &result.outputs[0].frequencies_hz;
+                for (index, &frequency) in frequencies.iter().enumerate() {
+                    let expected = thermal(frequency);
+                    let noise = result.total_covariances[index].values[0].re;
+                    assert!(
+                        (noise / expected - 1.0).abs() <= 1e-6,
+                        "at {frequency} Hz: {noise:e} against {expected:e} V²/Hz"
+                    );
+                }
+                read.push((frequencies[0], frequencies[frequencies.len() - 1]));
+            }
+            other => panic!("the deck holds quasi-periodic analyses only, not {other:?}"),
+        }
+    }
+    // The absolute sweep reads the output at the swept frequency; the
+    // relative one at its offset from the first tone.
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b;
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(close(read[0].0, 10e3) && close(read[0].1, 1e6), "{read:?}");
+    assert!(
+        close(read[1].0, 1.1e6 + 10e3) && close(read[1].1, 1.1e6 + 100e3),
+        "{read:?}"
     );
 }
