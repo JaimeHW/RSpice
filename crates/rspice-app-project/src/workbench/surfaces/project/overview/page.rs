@@ -1,13 +1,17 @@
 //! The Overview's page: a band of facts over the latest run's outputs.
 //!
-//! The band runs the page's width under the tab strip, its facts in equal
-//! columns, as many as the page has room for, read down each column. Every
-//! fact is one row, and every column sets its values on one edge, the one
-//! the widest label on the page leaves. One rule closes the band. The
-//! outputs table fills the rest of the page, flush on all four sides; its
-//! head row is its title. Before any run the kit's empty state stands in
-//! the table's place and offers the plan's Run; after a run that measured
-//! nothing it says where outputs are added and offers Verify.
+//! The band stands under the tab strip, its facts in columns read down each
+//! column, as many columns as the page has room for. Each column is as wide
+//! as its labels and its widest value, and the columns pack from the left
+//! with the kit's gap between them, the room they leave after the last;
+//! where the page is short of room the widest give way and their values
+//! elide. Every fact is one row, and every column sets its values on one
+//! edge, the one its widest label leaves. One rule closes the band across
+//! the page. The outputs table fills the rest of the page, flush on all
+//! four sides; its head row is its title. Before any run the kit's empty
+//! state stands in the table's place and offers the plan's Run; after a
+//! run that measured nothing it says where outputs are added and offers
+//! Verify.
 //!
 //! A linked value takes its action on a click or Enter; a row takes its
 //! action on Enter or a double-click, and its context menu offers the same
@@ -16,8 +20,8 @@
 use egui::{Align, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use crate::ui::panels::{
-    FACT_MARK_ROOM, Fact, WorkbenchIcon, elide_text, empty_state_with_actions, fact_label_width,
-    fact_rows_on, property_row_height,
+    FACT_GROUP_GAP, FACT_MARK_ROOM, Fact, PANEL_INSET, WorkbenchIcon, elide_text,
+    empty_state_with_actions, fact_label_width, fact_row_width, fact_rows_on, property_row_height,
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -30,8 +34,8 @@ use crate::ui::widgets::table::{
 use super::snapshot::{Action, Outputs, OverviewSnapshot, SpecificationLine, SummaryFact};
 use super::{OverviewIntent, Tone};
 
-/// The least width a column of the band is given; the band sets as many
-/// columns as the page has room for, up to [`BAND_COLUMNS_MOST`].
+/// The width the band counts a column at when it sets as many columns as
+/// the page has room for, up to [`BAND_COLUMNS_MOST`].
 const BAND_COLUMN: f32 = 400.0;
 const BAND_COLUMNS_MOST: usize = 4;
 /// Room above and below the band's rows, so they sit clear of the rules.
@@ -107,22 +111,24 @@ fn band(ui: &mut Ui, page: Rect, facts: &[SummaryFact], asked: &mut Asked) -> Re
     let rows = facts.len().div_ceil(columns).max(1);
     let height = rows as f32 * property_row_height(ui) + 2.0 * BAND_PAD;
     let band = Rect::from_min_size(page.min, vec2(page.width(), height));
-    // One label column for the whole band, so every value starts on one
-    // edge in its column, marked or not, whatever the project's state.
-    let label_width = fact_label_width(ui, facts.iter().map(|fact| fact.label)) + FACT_MARK_ROOM;
-    let width = (page.width() / columns as f32).floor();
-    for (index, column) in facts.chunks(rows).enumerate() {
-        let left = page.left() + index as f32 * width;
-        // The last column takes what the floor left over.
-        let right = if index + 1 == columns {
-            page.right()
-        } else {
-            left + width
-        };
+    let columns = facts.chunks(rows).collect::<Vec<_>>();
+    // Each column's label column, as wide as its widest label with room for
+    // a mark, so every value in a column starts on one edge, marked or not,
+    // whatever the project's state.
+    let labels = columns
+        .iter()
+        .map(|column| fact_label_width(ui, column.iter().map(|fact| fact.label)) + FACT_MARK_ROOM)
+        .collect::<Vec<_>>();
+    let widths = column_widths(ui, &columns, &labels, page.width());
+    let mut left = page.left();
+    for (index, ((column, label_width), width)) in
+        columns.iter().zip(labels).zip(widths).enumerate()
+    {
         let rect = Rect::from_min_max(
             pos2(left, band.top() + BAND_PAD),
-            pos2(right, band.bottom() - BAND_PAD),
+            pos2(left + width, band.bottom() - BAND_PAD),
         );
+        left += width + COLUMN_STEP;
         let mut child = ui.new_child(
             UiBuilder::new()
                 .id_salt(("workbench.project.overview.band", index))
@@ -152,6 +158,44 @@ fn band(ui: &mut Ui, page: Rect, facts: &[SummaryFact], asked: &mut Asked) -> Re
         Stroke::new(1.0, t.color.border),
     );
     band
+}
+
+/// What separates one column of the band from the next: each column's rows
+/// keep the panel's inset on both sides, and the kit's gap stands between
+/// one column's values and the next column's labels.
+const COLUMN_STEP: f32 = FACT_GROUP_GAP - 2.0 * PANEL_INSET;
+
+/// Each of the band's `columns` as wide as its label column, `labels`, and
+/// its widest value whole, on the panel's insets. Where the page's `room`
+/// is short, the widest columns give way to one width and their values
+/// elide.
+fn column_widths(ui: &Ui, columns: &[&[SummaryFact]], labels: &[f32], room: f32) -> Vec<f32> {
+    let fitted = columns
+        .iter()
+        .zip(labels)
+        .map(|(column, label)| {
+            // A value is set in its label's face.
+            let value = fact_label_width(ui, column.iter().map(|fact| fact.value.as_str()));
+            fact_row_width(*label, value)
+        })
+        .collect::<Vec<_>>();
+    let room = (room - COLUMN_STEP * columns.len().saturating_sub(1) as f32).max(0.0);
+    if fitted.iter().sum::<f32>() <= room {
+        return fitted;
+    }
+    let mut ascending = fitted.clone();
+    ascending.sort_by(f32::total_cmp);
+    let mut rest = room;
+    let mut most = rest;
+    for (index, width) in ascending.iter().enumerate() {
+        let share = rest / (ascending.len() - index) as f32;
+        if *width > share {
+            most = share;
+            break;
+        }
+        rest -= width;
+    }
+    fitted.into_iter().map(|width| width.min(most)).collect()
 }
 
 /// Verify's verdicts, one row a specification: a swept run's spread, its

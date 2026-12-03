@@ -1178,6 +1178,11 @@ pub fn fact_rows(ui: &mut Ui, facts: &[Fact<'_>]) {
 /// where a value can be marked: the mark hangs there, in front of the value.
 pub const FACT_MARK_ROOM: f32 = PROBLEM_MARK_ADVANCE;
 
+/// The gap between one column of facts and the next in a band of facts,
+/// from the end of one column's values to the next column's labels: wide
+/// enough that a value reads with its own label, not the next column's.
+pub const FACT_GROUP_GAP: f32 = 32.0;
+
 /// How wide a label column of facts has to be for the widest of `labels`:
 /// what lists of facts that read as one, side by side or one under the
 /// next, set their labels on. Facts that can be marked add
@@ -1534,6 +1539,14 @@ const PROPERTY_VALUE_MIN_W: f32 = 96.0;
 /// beside the narrowest value column, outside a panel body.
 pub fn property_row_width_for_label(label_width: f32) -> f32 {
     2.0 * PANEL_INSET + label_width + PROPERTY_ROW_GAP + PROPERTY_VALUE_MIN_W
+}
+
+/// How wide a row of facts has to be to show a label column `label_width`
+/// wide and a value `value_width` wide whole, outside a panel body: a band
+/// that packs its columns of facts at their fitted widths sizes each so.
+/// The value column is never narrower than a row's least.
+pub fn fact_row_width(label_width: f32, value_width: f32) -> f32 {
+    2.0 * PANEL_INSET + label_width + PROPERTY_ROW_GAP + value_width.max(PROPERTY_VALUE_MIN_W)
 }
 
 /// One property row's slot: the whole row, and its label and value columns

@@ -20,13 +20,10 @@ use crate::ui::widgets::{
     compact_select_mono_with_response_muted, compact_select_with_response, ordered_chips,
     ordered_chips_width, search_order_chips, search_order_chips_width, select_width,
 };
-use rspice_ui_kit::panels::PANEL_INSET;
+use rspice_ui_kit::panels::{FACT_GROUP_GAP, PANEL_INSET};
 
 /// The gap between a label and its value.
 const LABEL_GAP: f32 = tokens::SP_5;
-/// The gap between one column of facts and the next: wide enough that a
-/// value reads with its own label, not the next column's.
-const COLUMN_GAP: f32 = 32.0;
 /// The rows of the band where the page has the room for its columns.
 const ROWS: usize = 2;
 
@@ -170,7 +167,7 @@ fn band(ui: &mut Ui, facts: Vec<Fact<'_>>) -> Option<GridEdit> {
                 .iter()
                 .map(|(label, value)| label + LABEL_GAP + value)
                 .sum::<f32>()
-            + COLUMN_GAP * columns.len().saturating_sub(1) as f32
+            + FACT_GROUP_GAP * columns.len().saturating_sub(1) as f32
     };
     let side_by_side = columns_of(ROWS);
     let (rows, columns) = if needed(&side_by_side) <= width {
@@ -220,7 +217,7 @@ fn band(ui: &mut Ui, facts: Vec<Fact<'_>>) -> Option<GridEdit> {
                 edit = Some(asked);
             }
         }
-        left = value_left + value_width + COLUMN_GAP;
+        left = value_left + value_width + FACT_GROUP_GAP;
     }
     ui.painter().hline(
         rect.x_range(),
