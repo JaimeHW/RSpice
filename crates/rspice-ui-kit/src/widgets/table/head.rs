@@ -108,8 +108,11 @@ impl DataTable<'_> {
             return HeadAnswer::default();
         }
         // A standard table's head is a section band's grey, the band it may
-        // meet across a split.
-        let fill = if self.standard {
+        // meet across a split; a popover's section's, the panel's tone under
+        // the popover's lighter fill.
+        let fill = if self.popover {
+            t.color.bg_panel
+        } else if self.standard {
             crate::panels::section_band_fill(&t)
         } else {
             t.color.bg_panel_2
@@ -231,9 +234,46 @@ impl DataTable<'_> {
                     Align::Right => span.min = (span.min + SORT_MARK_ROOM).min(span.max),
                 }
             }
+            let weight = if self.popover {
+                FontWeight::Regular
+            } else {
+                FontWeight::Medium
+            };
+            if let Some((end, figures)) = &column.end {
+                // No scroll bar floats over a head, so the last column's end
+                // words stand on the table's edge inset, where the rows'
+                // controls end.
+                let right = if index + 1 == self.columns.len() {
+                    cell.right() - super::TABLE_EDGE_INSET
+                } else {
+                    span.max
+                };
+                let font = if *figures {
+                    theme::mono(tokens::FS_0, FontWeight::Regular)
+                } else {
+                    theme::sans(tokens::FS_0, FontWeight::Regular)
+                };
+                let painted = paint_words(
+                    ui,
+                    cell,
+                    clip,
+                    egui::Rangef::new(span.min, right),
+                    Words {
+                        text: end,
+                        font,
+                        align: Align::Right,
+                        color: t.color.text_dim,
+                        problem: None,
+                        slot: 0.0,
+                    },
+                );
+                if let Some(painted) = painted {
+                    span.max = (painted.landed.left() - CELL_PAD).max(span.min);
+                }
+            }
             let words = Words {
                 text: &column.head,
-                font: theme::sans(tokens::FS_0, FontWeight::Medium),
+                font: theme::sans(tokens::FS_0, weight),
                 align: column.head_edge(),
                 color: t.color.text_dim,
                 problem: None,

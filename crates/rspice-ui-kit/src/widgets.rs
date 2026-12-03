@@ -94,7 +94,9 @@ pub use advisory_band::{
 pub use anchored_panel::AnchoredPanel;
 pub use button::{Button, IconButton, compact_height, control_height};
 pub use canvas_entry::{CanvasEntry, CanvasEntryChoice, CanvasEntryRows};
-pub use check_box::{CHECK_BOX_SIDE, CheckState, paint_check_box, paint_radio_mark};
+pub use check_box::{
+    CHECK_BOX_SIDE, CheckState, paint_accent_check_box, paint_check_box, paint_radio_mark,
+};
 pub use chip::{chip, chip_width, compact_chip};
 pub use combo::Combo;
 pub(crate) use command_form::middle_elided;
@@ -110,8 +112,8 @@ pub use dock_strip::{DockAction, DockStrip, DockStripResponse, StripTab, dock_st
 pub use filter_clear::{FILTER_CLEAR_INSET, filter_field_clear, search_field};
 pub use form::name_control;
 pub use form::{
-    choice_row, field_label, input_row, kv_row, mono_input, mono_input_with_unit, switch_row,
-    text_field, value_row,
+    choice_row, compact_mono_input_with_unit, field_label, input_row, kv_row, mono_input,
+    mono_input_with_unit, switch_row, text_field, value_row,
 };
 pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse};
 pub use measurement_table::measurement_table;

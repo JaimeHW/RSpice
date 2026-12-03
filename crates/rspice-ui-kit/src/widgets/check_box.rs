@@ -4,7 +4,8 @@
 //! colour, so a form's or a table's only colour stays its primary. A form's
 //! checks, a table's check cells and the box over a check column, and a
 //! menu's check and radio rows all paint these, so a box reads the same
-//! wherever it stands.
+//! wherever it stands. The one exception is the run chip's popover, whose
+//! boxes are amber while ticked ([`paint_accent_check_box`]).
 
 use egui::{Painter, Rect, Stroke, pos2};
 
@@ -107,6 +108,36 @@ pub fn paint_check_box(
             painter.line_segment([at(4.0, 7.0), at(10.0, 7.0)], stroke);
         }
         CheckState::Off => {}
+    }
+}
+
+/// Paint the check box of a popover's rows in `rect`, a [`CHECK_BOX_SIDE`]
+/// square: amber with the dark tick while on, an outline while off. The run
+/// chip's popover alone ticks its rows so, the amber being its one colour;
+/// every other box is [`paint_check_box`]'s.
+pub fn paint_accent_check_box(painter: &Painter, rect: Rect, on: bool, hovered: bool) {
+    let t = Tokens::get(painter.ctx());
+    if on {
+        painter.rect(
+            rect,
+            3.0,
+            t.color.accent,
+            Stroke::new(1.0, t.color.accent),
+            egui::StrokeKind::Inside,
+        );
+        let scale = rect.width().min(rect.height()) / CHECK_BOX_SIDE;
+        let at = |x: f32, y: f32| pos2(rect.left() + x * scale, rect.top() + y * scale);
+        painter.add(egui::Shape::line(
+            vec![at(3.5, 7.2), at(6.0, 9.8), at(10.6, 4.4)],
+            Stroke::new(1.6, t.color.accent_ink),
+        ));
+    } else {
+        let edge = if hovered {
+            t.color.text_faint
+        } else {
+            t.color.border_strong
+        };
+        painter.rect_stroke(rect, 3.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
     }
 }
 

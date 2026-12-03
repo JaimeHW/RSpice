@@ -210,6 +210,9 @@ pub struct Column {
     check: Option<crate::widgets::CheckState>,
     /// Muted words after the head's own, on its line.
     note: Option<String>,
+    /// Words at the head's far end, in the head's tone, and whether they
+    /// are figures, set in mono.
+    end: Option<(String, bool)>,
     /// The head opens a menu: a column that is a thing the reader names and
     /// removes, as a corner table's corners are.
     menu: bool,
@@ -229,6 +232,7 @@ impl Column {
             sortable: true,
             check: None,
             note: None,
+            end: None,
             menu: false,
         }
     }
@@ -241,11 +245,31 @@ impl Column {
         self
     }
 
-    /// The words the head shows: its own, then its note.
+    /// The same column with `words` at its head's far end, in the head's
+    /// tone: what the section the head names says of itself, `trials vary
+    /// around it`. Size the column to [`Column::head_words`].
+    pub fn end_text(mut self, words: impl Into<String>) -> Self {
+        self.end = Some((words.into(), false)).filter(|(words, _)| !words.trim().is_empty());
+        self
+    }
+
+    /// [`Column::end_text`] for figures, in mono: how many of the rows are
+    /// on, `2 of 3 on`.
+    pub fn end_number(mut self, figures: impl Into<String>) -> Self {
+        self.end = Some((figures.into(), true)).filter(|(figures, _)| !figures.trim().is_empty());
+        self
+    }
+
+    /// The words the head shows: its own, then its note, then the words at
+    /// its far end.
     pub fn head_words(&self) -> String {
-        match &self.note {
+        let words = match &self.note {
             Some(note) => format!("{}{HEAD_NOTE_GAP}{note}", self.head),
             None => self.head.clone(),
+        };
+        match &self.end {
+            Some((end, _)) => format!("{words}{HEAD_NOTE_GAP}{end}"),
+            None => words,
         }
     }
 
@@ -1163,6 +1187,9 @@ pub struct DataTable<'a> {
     /// Drawn as a list a page reads on its own: standard rows under a head
     /// in the section band's grey and height, its words a size up.
     standard: bool,
+    /// Drawn as a section of a popover: its head a band darker than the
+    /// popover, its words regular weight, and its check boxes amber.
+    popover: bool,
     /// A rule stands between the heads, where they are drawn.
     head_rules: bool,
     /// A head wider than its column wraps onto a second line.
@@ -1608,6 +1635,7 @@ impl<'a> DataTable<'a> {
             kind: Kind::Grid,
             plain_rows: false,
             standard: false,
+            popover: false,
             head_rules: true,
             wrap_heads: false,
             two_line_heads: false,
@@ -1813,6 +1841,17 @@ impl<'a> DataTable<'a> {
     /// Dense grids keep their height: this is an option, not the default.
     pub fn standard_rows(mut self) -> Self {
         self.standard = true;
+        self
+    }
+
+    /// Draw the table as one section of a popover that stacks several, as
+    /// the run chip's does: its head a band in the panel's tone, a step
+    /// darker than the popover's own fill, its words at regular weight, so
+    /// the sections' heads read as heads and not as titles; and its check
+    /// boxes amber while ticked ([`crate::widgets::paint_accent_check_box`]),
+    /// the popover's one colour. Every other table keeps the kit's boxes.
+    pub fn in_popover(mut self) -> Self {
+        self.popover = true;
         self
     }
 

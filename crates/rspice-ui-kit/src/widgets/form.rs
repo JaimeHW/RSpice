@@ -88,6 +88,32 @@ pub fn mono_input_with_unit(
     let Some(unit) = unit.filter(|unit| !unit.trim().is_empty()) else {
         return mono_input(ui, label, value, width);
     };
+    unit_well(ui, label, value, width, unit, false)
+}
+
+/// [`mono_input_with_unit`] at the height of a compact button, its value
+/// centred in the well: the field a table's row holds, standing clear of
+/// the row's rules as a compact select does beside it.
+pub fn compact_mono_input_with_unit(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    width: f32,
+    unit: &str,
+) -> Response {
+    unit_well(ui, label, value, width, unit, true)
+}
+
+/// A mono well `width` wide with `unit` inside its trailing edge, at the
+/// control height, or at a compact button's with its value centred.
+fn unit_well(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    width: f32,
+    unit: &str,
+    compact: bool,
+) -> Response {
     let t = Tokens::get(ui.ctx());
     let value_font = theme::field_mono();
     let unit_galley = ui.painter().layout_no_wrap(
@@ -96,25 +122,38 @@ pub fn mono_input_with_unit(
         t.color.text_faint,
     );
     let trailing = (UNIT_INSET + unit_galley.size().x + UNIT_GAP).min(f32::from(i8::MAX));
+    let (height, rim) = if compact {
+        (super::compact_height(&t.metrics), 0)
+    } else {
+        (t.metrics.ctl_h, 4)
+    };
     let margin = egui::Margin {
         left: tokens::FIELD_TEXT_INSET as i8,
         right: trailing as i8,
-        top: 4,
-        bottom: 4,
+        top: rim,
+        bottom: rim,
     };
-    let response = ui.add_sized(
-        vec2(width, t.metrics.ctl_h),
-        TextEdit::singleline(value)
-            .font(value_font.clone())
-            .margin(margin),
-    );
+    let edit = TextEdit::singleline(value)
+        .font(value_font.clone())
+        .margin(margin);
+    let edit = if compact {
+        edit.vertical_align(egui::Align::Center)
+    } else {
+        edit
+    };
+    let response = ui.add_sized(vec2(width, height), edit);
     name_control(ui, &response, label);
-    // On the value's baseline: the well sets its text at its top margin, and
-    // the two faces sit differently in their rows.
+    // On the value's baseline: the well sets its text at its top margin, or
+    // centres it, and the two faces sit differently in their rows.
     let probe = ui
         .painter()
         .layout_no_wrap("0".to_owned(), value_font, t.color.text);
-    let baseline = response.rect.top() + f32::from(margin.top) + first_baseline(&probe);
+    let text_top = if compact {
+        (response.rect.height() - probe.size().y) * 0.5
+    } else {
+        f32::from(margin.top)
+    };
+    let baseline = response.rect.top() + text_top + first_baseline(&probe);
     ui.painter().with_clip_rect(response.rect).galley(
         egui::pos2(
             response.rect.right() - UNIT_INSET - unit_galley.size().x,
