@@ -309,7 +309,7 @@ mod tests {
 
     /// A label clicked on a pin end lands on that pin end and joins the
     /// pin's net. Arming the Label tool brings its strip in over the drawn
-    /// canvas, and the canvas, which keeps the drawing in sight when it
+    /// canvas, and the canvas, which keeps the middle of its view when it
     /// changes size, took the strip's band for a resize on top of the pan
     /// the strip had already taken up: the drawing moved half the strip's
     /// height out from under the pointer, and the click aimed at the pin end

@@ -36,6 +36,7 @@ mod parts;
 mod pick_chooser;
 mod preview;
 pub mod requests;
+use rspice_schematic_editor::view::canvas_resize::{Camera, Resize, canvas_resized, note_fit};
 pub use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use rspice_schematic_editor::view::symbol_context::SelectionWindow;
 pub mod scene;
@@ -303,84 +304,53 @@ fn full_crosshair_at(
     )
 }
 
-/// A canvas that changes size keeps the drawing in sight. The view is pinned
-/// at its top-left corner, so a plot pane opening below the drawing, or a
-/// narrower window, would cut off what the view showed: instead the middle of
-/// the view stays where it was, and a drawing the old view showed whole that
-/// the new one would cut is framed whole again.
-///
-/// The armed tool's options strip is no resize: it takes its band from the
-/// top of the canvas and holds the drawing still itself, so the canvas
-/// measures itself with that band. Counting it here as well moved the
-/// drawing half the strip's height out from under the pointer each time the
-/// strip came or went, and the click that followed landed beside what it
-/// was aimed at.
-fn keep_the_drawing_in_sight(
+/// Which fit last framed a sheet's view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fitted {
+    /// The sheet's own objects.
+    Content,
+    /// The drawing sheet's paper.
+    Sheet,
+}
+
+/// The view as the resize rule compares it. The armed tool's options strip
+/// takes its band from the top of the canvas and holds the drawing still by
+/// taking the band's height up in the pan, so neither the band nor that pan
+/// is a resize or a pan of the reader's: the canvas measures itself with the
+/// band, and the camera adds the band back to the pan. Counting the band as a
+/// resize moved the drawing out from under the pointer each time the strip
+/// came or went, and the click that followed landed beside what it was aimed
+/// at.
+fn camera(canvas: &CanvasFrame<'_>) -> Camera {
+    let editor = &canvas.model.schematic.session.editor;
+    let band = f64::from(canvas.design.tool_strip_height);
+    (editor.zoom, (editor.pan.0, editor.pan.1 + band))
+}
+
+/// A canvas that changes size follows the drawing editors' one rule: a view
+/// still as its last fit left it is fitted again, and any other keeps its
+/// middle where it was. The view is pinned at the canvas's top-left corner,
+/// so keeping the middle moves the pan by half what the canvas grew. Returns
+/// the fit the resize asks for; a fit the frame is about to make anyway
+/// frames the drawing in the new canvas, so the size is only noted then.
+fn follow_the_resize(
     ui: &Ui,
     canvas: &mut CanvasFrame<'_>,
-    symbol_context: &SchematicSymbolContext,
+    id: egui::Id,
     available: egui::Rect,
-    min_zoom: f64,
-) {
-    let size_key = egui::Id::new((
-        "rspice.schematic.canvas-size",
-        canvas.model.active_sheet_id(),
-    ));
-    let band = egui::vec2(0.0, canvas.design.tool_strip_height);
-    let measured = available.size() + band;
-    let last = ui.ctx().data_mut(|data| {
-        let last = data.get_temp::<egui::Vec2>(size_key);
-        data.insert_temp(size_key, measured);
-        last
-    });
-    let Some(last) = last
-        .filter(|last| last.x > 0.0 && last.y > 0.0 && (*last - measured).abs().max_elem() > 0.5)
-    else {
-        return;
-    };
-    // What the canvas showed and shows, below the band.
-    let (last, size) = (last - band, available.size());
-    let bounds = symbol_context.sheet_content_bounds(canvas.model.schematic.document(), |id| {
-        sheet_visibility::object_is_on_active_sheet(&*canvas.model, id)
-    });
-    let editor = &mut canvas.model.schematic.session.editor;
-    let zoom = editor.zoom;
-    let shown = |(width, height): (f32, f32),
-                 pan: (f64, f64),
-                 (min_x, min_y, max_x, max_y): (i32, i32, i32, i32)| {
-        let x = |world: i32| pan.0 + f64::from(world) * zoom;
-        let y = |world: i32| pan.1 + f64::from(world) * zoom;
-        x(min_x) >= 0.0
-            && y(min_y) >= 0.0
-            && x(max_x) <= f64::from(width)
-            && y(max_y) <= f64::from(height)
-    };
-    let before = editor.pan;
-    editor.pan = (
-        before.0 + f64::from(size.x - last.x) * 0.5,
-        before.1 + f64::from(size.y - last.y) * 0.5,
-    );
-    let after = editor.pan;
-    if let Some(bounds) = bounds
-        && shown((last.x, last.y), before, bounds)
-        && !shown((size.x, size.y), after, bounds)
-    {
-        canvas.model.schematic.zoom_to_fit_bounds(
-            bounds,
-            f64::from(size.x),
-            f64::from(size.y),
-            min_zoom,
-        );
-        // Keeping the drawing in sight never magnifies it: a drawing that
-        // fits at the zoom the reader chose stays at that zoom, centred.
-        let editor = &mut canvas.model.schematic.session.editor;
-        if editor.zoom > zoom {
-            let (min_x, min_y, max_x, max_y) = bounds;
-            editor.zoom = zoom;
+    fitting: bool,
+) -> Option<Fitted> {
+    let measured = available.size() + egui::vec2(0.0, canvas.design.tool_strip_height);
+    match canvas_resized::<Fitted>(ui.ctx(), id, measured, camera(canvas))? {
+        _ if fitting => None,
+        Resize::FitAgain(fitted) => Some(fitted),
+        Resize::KeepMiddle { grew } => {
+            let editor = &mut canvas.model.schematic.session.editor;
             editor.pan = (
-                f64::from(size.x) * 0.5 - f64::from(min_x + max_x) * 0.5 * zoom,
-                f64::from(size.y) * 0.5 - f64::from(min_y + max_y) * 0.5 * zoom,
+                editor.pan.0 + f64::from(grew.x) * 0.5,
+                editor.pan.1 + f64::from(grew.y) * 0.5,
             );
+            None
         }
     }
 }
@@ -405,10 +375,13 @@ pub fn render_schematic_view(
     // a new session starts with. Either way an empty drawing is framed on
     // its sheet, never left at 100 % on a corner of the paper.
     let editor = &mut canvas.model.schematic.session.editor;
-    let fit_content = std::mem::take(&mut editor.needs_fit);
-    let fit_sheet = std::mem::take(&mut editor.needs_drawing_sheet_fit);
-    if !(fit_content || fit_sheet) {
-        keep_the_drawing_in_sight(ui, canvas, &symbol_context, available, min_zoom);
+    let mut fit_content = std::mem::take(&mut editor.needs_fit);
+    let mut fit_sheet = std::mem::take(&mut editor.needs_drawing_sheet_fit);
+    let resize_id = egui::Id::new(("rspice.schematic.canvas", canvas.model.active_sheet_id()));
+    match follow_the_resize(ui, canvas, resize_id, available, fit_content || fit_sheet) {
+        Some(Fitted::Content) => fit_content = true,
+        Some(Fitted::Sheet) => fit_sheet = true,
+        None => {}
     }
     // Each sheet is its own page: a content fit frames the open one's
     // objects, never those the cell view's other sheets hold.
@@ -432,6 +405,14 @@ pub fn render_schematic_view(
             drawing_sheet::FIT_SCREEN_INSET,
             min_zoom,
         );
+    }
+    if fit_content || fit_sheet {
+        let fitted = if fit_content {
+            Fitted::Content
+        } else {
+            Fitted::Sheet
+        };
+        note_fit(ui.ctx(), resize_id, fitted, camera(canvas));
     }
     if let Some(target) = canvas.model.schematic.session.editor.center_request.take() {
         canvas

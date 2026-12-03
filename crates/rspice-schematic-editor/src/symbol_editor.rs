@@ -11,6 +11,7 @@ pub mod placement;
 pub mod session;
 pub mod surface;
 
+use crate::view::canvas_resize::{Resize, canvas_resized, note_fit};
 use crate::view::drawing::paint_upward_text;
 use crate::view::navigation::{
     CanvasNavigation, SCHEMATIC_ZOOM_MIN, ZoomRequest, apply_zoom_request, frame_world_rect,
@@ -194,7 +195,13 @@ pub fn update_viewport(
         half.0 + f64::from(session.pan.0),
         half.1 + f64::from(session.pan.1),
     );
-    if std::mem::take(&mut session.needs_fit) {
+    // The session's pan is from the canvas's middle, so a canvas that changes
+    // size keeps the middle of its view by itself. A view still as its last
+    // fit left it is fitted again, as every drawing editor's is.
+    let resize_id = response.id.with("canvas-resize");
+    let camera = |zoom: f64, pan: (f64, f64)| (zoom, (pan.0 - half.0, pan.1 - half.1));
+    let resized = canvas_resized::<()>(ui.ctx(), resize_id, rect.size(), camera(zoom, pan));
+    if std::mem::take(&mut session.needs_fit) || resized == Some(Resize::FitAgain(())) {
         let (min, max) = document_bounds(document);
         frame_world_rect(
             &mut zoom,
@@ -207,6 +214,7 @@ pub fn update_viewport(
                 f64::from(max.y),
             ),
         );
+        note_fit(ui.ctx(), resize_id, (), camera(zoom, pan));
     }
     match session.zoom_request.take() {
         Some(ZoomRequest::Frame(bounds)) => frame_world_rect(&mut zoom, &mut pan, rect, bounds),

@@ -347,6 +347,55 @@ fn the_plot_page_is_one_band_over_its_plot_and_the_drawing_stays_in_sight() {
     );
 }
 
+/// A drawing the reader has moved since it was fitted keeps the middle of
+/// its view as the plot opens under it, at the zoom the reader left: the
+/// dock takes its room from both ends of the view, and nothing is fitted
+/// again over the reader's choice.
+#[test]
+fn a_drawing_the_reader_moved_keeps_its_middle_as_the_plot_opens() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    {
+        let editor = &mut user.app.state.model.schematic.session.editor;
+        editor.pan = (editor.pan.0 + 40.0, editor.pan.1 - 25.0);
+    }
+    user.settle();
+    let (middle, zoom) = middle_of_the_view(&user);
+    let canvas = user.expect("Schematic canvas");
+    run_to_its_end(&mut user);
+    assert!(
+        plot_pane_shown(&user),
+        "the run opens its plot under the drawing"
+    );
+    assert!(
+        user.expect("Schematic canvas").height() < canvas.height() - 50.0,
+        "the plot takes its room from the canvas"
+    );
+
+    let (after, after_zoom) = middle_of_the_view(&user);
+    assert_eq!(after_zoom, zoom, "the reader's zoom stands");
+    let half_a_point = 0.5 / zoom;
+    assert!(
+        (after.0 - middle.0).abs() < half_a_point && (after.1 - middle.1).abs() < half_a_point,
+        "the middle of the view stays the middle: {middle:?} then {after:?}"
+    );
+}
+
+/// The drawing's point at the middle of the canvas, and the view's zoom.
+fn middle_of_the_view(user: &User) -> ((f64, f64), f64) {
+    let canvas = user.expect("Schematic canvas");
+    let editor = &user.app.state.model.schematic.session.editor;
+    let middle = |along: f32, pan: f64| (f64::from(along) * 0.5 - pan) / editor.zoom;
+    (
+        (
+            middle(canvas.width(), editor.pan.0),
+            middle(canvas.height(), editor.pan.1),
+        ),
+        editor.zoom,
+    )
+}
+
 /// A dock the reader collapsed stays collapsed through the next run: the
 /// status bar states the run, and the window's corner offers its plot, which
 /// opens the dock on Plot again.

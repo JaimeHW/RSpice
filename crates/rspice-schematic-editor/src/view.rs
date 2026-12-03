@@ -2,6 +2,7 @@
 
 pub mod array_interaction;
 pub mod bus_interaction;
+pub mod canvas_resize;
 pub mod context_menu;
 pub mod coordinates;
 pub mod documentation_shape_input;

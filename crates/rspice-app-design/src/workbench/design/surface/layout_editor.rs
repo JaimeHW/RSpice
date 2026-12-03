@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use rspice_schematic_editor::view::canvas_resize::{Resize, canvas_resized, note_fit};
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::schematic::view::CanvasFrame;
@@ -365,9 +366,21 @@ fn show_canvas(
     let painter = ui.painter_at(canvas);
     painter.rect_filled(canvas, 0.0, t.color.canvas_bg);
 
-    if session.fit_requested {
+    // The pan is from the canvas's middle, so a canvas that changes size
+    // keeps the middle of its view by itself. A view still as its last fit
+    // left it is fitted again, as every drawing editor's is.
+    let resize_id = response.id.with("canvas-resize");
+    let camera = |session: &LayoutEditorSession| {
+        (
+            f64::from(session.zoom),
+            (f64::from(session.pan_px.x), f64::from(session.pan_px.y)),
+        )
+    };
+    let resized = canvas_resized::<()>(ui.ctx(), resize_id, canvas.size(), camera(session));
+    if session.fit_requested || resized == Some(Resize::FitAgain(())) {
         fit_document(document, canvas, session);
         session.fit_requested = false;
+        note_fit(ui.ctx(), resize_id, (), camera(session));
     }
     session.hover = response
         .hover_pos()
