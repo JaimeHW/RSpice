@@ -12,6 +12,7 @@ use rspice_simulation_contract::run_set::{
     RunSetValidation, WrittenValues,
 };
 
+use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Problem;
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, HeadEditor, RowKey, TableState, TextRun,
@@ -130,12 +131,14 @@ fn axis_at(state: &RunSetState, row: usize) -> Option<&RunSetDimension> {
     }
 }
 
-/// The run set's refusals, by what they are about: an axis's first, and a
-/// corner's first.
+/// The run set's refusals, by what they are about: an axis's first, a
+/// corner's first, and a paired row's that does not match the rows it is
+/// paired with, which reads in its row after its values.
 #[derive(Default)]
 struct Problems<'v> {
     axes: HashMap<&'v str, &'v RunSetError>,
     corners: HashMap<&'v str, &'v str>,
+    unpaired: Vec<(&'v str, &'v str)>,
 }
 
 impl<'v> Problems<'v> {
@@ -149,6 +152,11 @@ impl<'v> Problems<'v> {
                         .entry(corner.as_str())
                         .or_insert(error.message.as_str());
                 }
+                (None, Some(axis)) if error.id == UNEQUAL_PAIRS => {
+                    problems
+                        .unpaired
+                        .push((axis.as_str(), error.message.as_str()));
+                }
                 (None, Some(axis)) => {
                     problems.axes.entry(axis.as_str()).or_insert(error);
                 }
@@ -158,6 +166,10 @@ impl<'v> Problems<'v> {
         problems
     }
 }
+
+/// The code the run set refuses a paired row by when it has fewer values
+/// than the rows it is paired with.
+pub(super) const UNEQUAL_PAIRS: &str = "RUNSET-ZIP-LENGTH";
 
 /// Why a row's mark is up, with what to change where the run set's own
 /// words stop at what is wrong: a target the test or the design no longer
@@ -263,6 +275,97 @@ fn kind_cell(dimension: &RunSetDimension) -> Cell {
     }
 }
 
+/// The places among the axes of the rows the run set pairs, in its order.
+fn paired(state: &RunSetState) -> Vec<usize> {
+    state
+        .paired_rows()
+        .iter()
+        .filter_map(|row| state.index_of(&row.id))
+        .collect()
+}
+
+/// The names of the rows the run set pairs, joined as a sentence reads them.
+pub(super) fn paired_names(state: &RunSetState) -> String {
+    let rows = state.paired_rows();
+    let names = rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_owned(),
+        None => String::new(),
+    }
+}
+
+/// Where a row stands on the pairing bracket.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairPlace {
+    /// The first paired row: the bracket starts at its middle.
+    First,
+    /// A paired row between the first and the last.
+    Between,
+    /// The last paired row: the bracket ends at its middle.
+    Last,
+    /// A row the bracket passes by: it pairs with nothing.
+    Passed,
+}
+
+/// Where the axis `index` stands on the pairing bracket, if it does.
+fn pair_place(paired: &[usize], index: usize) -> Option<PairPlace> {
+    let (first, last) = (*paired.first()?, *paired.last()?);
+    if !(first..=last).contains(&index) {
+        return None;
+    }
+    Some(if index == first {
+        PairPlace::First
+    } else if index == last {
+        PairPlace::Last
+    } else if paired.contains(&index) {
+        PairPlace::Between
+    } else {
+        PairPlace::Passed
+    })
+}
+
+/// The pairing bracket in a row's mark column: one line down the column
+/// from the first paired row's middle to the last's, with an arm out to
+/// each paired row's name. Drawn over the rows' rules, so it reads as one
+/// connector across the rows it joins.
+fn pair_cell(place: PairPlace, names: &str) -> Cell {
+    let cell = Cell::empty().painted_across(move |painter, room| {
+        let t = Tokens::get(painter.ctx());
+        let stroke = egui::Stroke::new(1.5, t.color.text_dim);
+        let x = room.center().x - 2.0;
+        let middle = room.center().y;
+        // The row's whole height clips the line, past its edges, so the
+        // rows' pieces meet without a seam.
+        let whole = painter.clip_rect();
+        let top = if place == PairPlace::First {
+            middle
+        } else {
+            whole.top() - 8.0
+        };
+        let bottom = if place == PairPlace::Last {
+            middle
+        } else {
+            whole.bottom() + 8.0
+        };
+        painter.line_segment([egui::pos2(x, top), egui::pos2(x, bottom)], stroke);
+        if place != PairPlace::Passed {
+            painter.line_segment(
+                [egui::pos2(x, middle), egui::pos2(room.right(), middle)],
+                stroke,
+            );
+        }
+    });
+    if place == PairPlace::Passed {
+        cell
+    } else {
+        cell.hint(format!(
+            "Paired with the rows the bracket joins: {names} step together, the \
+             first value of each at the first point, the second at the second."
+        ))
+    }
+}
+
 /// The cells of the table's row `row`.
 fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell> {
     match row {
@@ -306,9 +409,11 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
                     cell.dimmed()
                 }
             };
-            let mark = problem.map_or_else(Cell::empty, |why| {
-                Cell::problem("", Problem::Failure).hint(why)
-            });
+            let mark = match (problem, pair_place(&paired(state), index)) {
+                (Some(why), _) => Cell::problem("", Problem::Failure).hint(why),
+                (None, Some(place)) => pair_cell(place, &paired_names(state)),
+                (None, None) => Cell::empty(),
+            };
             let values = Cell::code(values_words(dimension.written())).editable();
             let mut cells = vec![
                 Cell::empty().check(dimension.enabled),
@@ -494,9 +599,17 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, validation: &R
         ),
         _ => (None, None),
     };
+    // In a paired row that does not match, after its values, the run set's
+    // refusal of it.
+    let notes = problems
+        .unpaired
+        .iter()
+        .filter_map(|(axis, why)| Some((row_of_axis(state, axis)?, VALUES, (*why).to_owned())))
+        .collect::<Vec<_>>();
     let response = DataTable::new(TABLE_ID, &columns, rows.len())
         .state(&mut page.table)
         .keys(&keys)
+        .row_notes(&notes)
         .standard_rows()
         .cell_selection()
         .multi_select()

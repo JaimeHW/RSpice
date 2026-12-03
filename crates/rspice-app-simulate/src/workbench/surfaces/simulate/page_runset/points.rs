@@ -9,7 +9,8 @@ use egui::Ui;
 use rspice_simulation_contract::run_set::{self, RunSetAction};
 
 use crate::ui::widgets::table::{RowKey, TableState};
-use crate::ui::widgets::{PageBar, PageBarFilter, Problem};
+use crate::ui::widgets::{PageBar, PageBarFilter};
+use crate::workbench::design_system::{WorkbenchIcon, empty_state};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 
@@ -36,6 +37,7 @@ pub(super) struct PointsTable {
 pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
     band(ui, cx, frame);
     let Some(table) = frame.points() else {
+        no_points(ui, cx, frame);
         return;
     };
     let generation = frame.expansion.generation;
@@ -84,15 +86,40 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSet
     menu(ui, cx, frame, &shown);
 }
 
-/// The band over the table: "Points", how many of them run and the filter
-/// beside them, and a refusal that is about no one row at the right.
-fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
-    let refusal = frame
-        .validation
-        .errors
+/// Where the table would stand when the run set makes no points: why not,
+/// from the run set's own refusal. Paired rows that do not match name the
+/// rows the axes table above brackets, whose refusal stands in the
+/// shorter row; any other refusal about no one row reads as the run set
+/// states it.
+fn no_points(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
+    let errors = &frame.validation.errors;
+    if errors
         .iter()
-        .find(|error| error.dimension_id.is_none() && error.corner_id.is_none())
-        .map(|error| error.message.clone());
+        .any(|error| error.id == super::axes::UNEQUAL_PAIRS)
+    {
+        let names = super::axes::paired_names(&cx.model.sim_setup.run_set);
+        empty_state(
+            ui,
+            WorkbenchIcon::Grid,
+            "No points until the paired rows match",
+            &format!(
+                "{names} step together, one value of each at every point, so no point can \
+                 be made until they have the same number of values."
+            ),
+        );
+        return;
+    }
+    let refusal = errors
+        .iter()
+        .find(|error| error.dimension_id.is_none() && error.corner_id.is_none());
+    if let Some(refusal) = refusal {
+        empty_state(ui, WorkbenchIcon::Grid, "No points", &refusal.message);
+    }
+}
+
+/// The band over the table: "Points", how many of them run and the filter
+/// beside them.
+fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
     let count = frame
         .points()
         .map(|table| format!("{} of {} on", frame.points_on(), table.rows.len()));
@@ -100,9 +127,6 @@ fn band(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, frame: &RunSetFrame) {
     let mut bar = PageBar::new().title("Points");
     if let Some(count) = count {
         bar = bar.count(count);
-    }
-    if let Some(refusal) = refusal {
-        bar = bar.report(refusal, Some(Problem::Failure));
     }
     let filter = PageBarFilter::new(TABLE_ID, "Filter points").hint("Filter points\u{2026}");
     bar.filter(filter, &mut query).show(ui, |_| {});

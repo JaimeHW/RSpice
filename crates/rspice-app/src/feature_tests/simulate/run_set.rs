@@ -2,7 +2,9 @@
 //! axes it declares, every point they make, how many of those run, and a
 //! value that does not read kept on its row.
 
-use rspice_simulation_contract::run_set::{RunSetAction, RunSetDimensionKind, dispatch};
+use rspice_simulation_contract::run_set::{
+    RunSetAction, RunSetCompositionMode, RunSetDimensionKind, RunSetState, dispatch,
+};
 
 use super::page_contracts::render_with;
 use crate::feature_tests::replay::{Replay, only};
@@ -99,6 +101,131 @@ fn a_cleared_point_is_listed_and_not_counted() {
         rendered.contains("26 of 27 on"),
         "the cleared point is one of the 27 and does not run:\n{rendered}"
     );
+}
+
+/// The supply and the temperature paired, the supply's row holding
+/// `supply`, one value a line; the process section switched off.
+fn paired(app: &mut crate::workbench::RSpiceApp, supply: &str) {
+    three_axes(app);
+    let state = &mut app.state.model.sim_setup.run_set;
+    let id = |state: &RunSetState, kind| {
+        state
+            .enabled_dimension_of(kind)
+            .expect("the test instance declares the row")
+            .id
+            .clone()
+    };
+    let process = id(state, RunSetDimensionKind::ProcessSection);
+    let supply_row = id(state, RunSetDimensionKind::Supply);
+    let composition = state.composition.with_mode(RunSetCompositionMode::Zipped);
+    for action in [
+        RunSetAction::SetEnabled {
+            id: process,
+            enabled: false,
+        },
+        RunSetAction::SetValues {
+            id: supply_row,
+            text: supply.to_owned(),
+        },
+        RunSetAction::SetComposition(composition),
+    ] {
+        let transaction = dispatch(state, action);
+        assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+    }
+}
+
+/// Where the frame says `words` as a line of text, which it says once.
+fn said_once(controls: &[crate::feature_tests::replay::Control], words: &str) -> egui::Pos2 {
+    let said = controls
+        .iter()
+        .filter(|control| control.role == Role::Label && control.value == words)
+        .collect::<Vec<_>>();
+    assert_eq!(said.len(), 1, "{words:?} is said once");
+    said[0].center
+}
+
+/// Paired rows of different lengths make no points. The run set's refusal
+/// stands in the shorter row, on its own line, naming both rows, and only
+/// there: the Points bar carries none, and the Points table says why it is
+/// empty. Given the same number of values, the rows make their points.
+#[test]
+fn paired_rows_that_do_not_match_are_refused_in_the_shorter_row() {
+    let mut replay = run_set_page(|app| paired(app, "0.9\n1.0"));
+    let controls = replay.frames(Vec::new());
+    let state = &replay.app.state.model.sim_setup.run_set;
+    let name = |kind| {
+        state
+            .enabled_dimension_of(kind)
+            .expect("the row is on")
+            .name
+            .clone()
+    };
+    let (supply, temperature) = (
+        name(RunSetDimensionKind::Supply),
+        name(RunSetDimensionKind::Temperature),
+    );
+    let note = said_once(
+        &controls,
+        &format!(
+            "Error: 2 values, but {supply} is paired with {temperature}, which has 3. Paired \
+             rows step together, so give both the same number of values."
+        ),
+    );
+    let row = controls
+        .iter()
+        .filter(|control| control.role == Role::Row)
+        .min_by(|one, other| {
+            (one.center.y - note.y)
+                .abs()
+                .total_cmp(&(other.center.y - note.y).abs())
+        })
+        .expect("a row stands beside the refusal");
+    assert!(
+        row.label.contains(&supply)
+            && !row.label.contains(&temperature)
+            && (row.center.y - note.y).abs() <= 1.0,
+        "the refusal stands on the supply's row's line, not {:?} at {}",
+        row.label,
+        row.center.y
+    );
+    assert_eq!(
+        controls
+            .iter()
+            .filter(|control| {
+                control.label.contains("is paired with") || control.value.contains("is paired with")
+            })
+            .count(),
+        1,
+        "the refusal is said once, in its row, and not on the Points bar"
+    );
+    said_once(&controls, "No points until the paired rows match");
+    let names = state
+        .paired_rows()
+        .iter()
+        .map(|row| row.name.clone())
+        .collect::<Vec<_>>()
+        .join(" and ");
+    said_once(
+        &controls,
+        &format!(
+            "{names} step together, one value of each at every point, so no point can be \
+             made until they have the same number of values."
+        ),
+    );
+
+    let rendered = render_with(SimulationPage::RunSet, 1600.0, |app| {
+        paired(app, "0.9\n1.0\n1.1");
+    });
+    assert!(
+        rendered.contains("3 of 3 on"),
+        "three values a row pair into three points:\n{rendered}"
+    );
+    for gone in ["is paired with", "No points"] {
+        assert!(
+            !rendered.contains(gone),
+            "rows that match are not refused: {gone:?}\n{rendered}"
+        );
+    }
 }
 
 /// The page states what the axes resolve to and nothing it made up: no
