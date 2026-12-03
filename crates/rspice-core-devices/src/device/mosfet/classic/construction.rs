@@ -522,20 +522,6 @@ impl Mosfet {
         self.with_equivalent_current(vgs, vds, vbs, channel)
     }
 
-    /// [`Self::linearized_operating_point`] without the channel GMIN. The
-    /// periodic and harmonic-balance equations linearize the device law
-    /// without solver conductance, the channel as well as the junctions.
-    #[inline]
-    pub(in crate::device::mosfet::classic) fn physical_linearized_operating_point(
-        &self,
-        vgs: Value,
-        vds: Value,
-        vbs: Value,
-    ) -> (Value, MosRegion, Value, Value, Value, Value, Value) {
-        let channel = self.channel_operating_point(vgs, vds, vbs);
-        self.with_shunted_equivalent_current(vgs, vds, vbs, channel, 0.0)
-    }
-
     #[inline]
     fn channel_operating_point(
         &self,
