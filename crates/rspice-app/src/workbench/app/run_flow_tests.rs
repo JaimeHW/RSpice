@@ -1243,13 +1243,15 @@ fn the_net_inspector_plot_button_reads_and_toggles_the_plot() {
         .select_wire_segment(wire, 0);
     user.settle();
 
-    assert_eq!(user.ticked("Plot V"), Some(true), "the button is lit");
-    user.click("Plot V");
+    // The button shows "Plot V" under the net's name and is read out with
+    // the trace it plots.
+    assert_eq!(user.ticked("Plot V(out)"), Some(true), "the button is lit");
+    user.click("Plot V(out)");
     assert!(!plotted(&user, name), "a press takes it off the plot");
-    assert_eq!(user.ticked("Plot V"), Some(false));
-    user.click("Plot V");
+    assert_eq!(user.ticked("Plot V(out)"), Some(false));
+    user.click("Plot V(out)");
     assert!(plotted(&user, name), "and a second puts it back");
-    assert_eq!(user.ticked("Plot V"), Some(true));
+    assert_eq!(user.ticked("Plot V(out)"), Some(true));
 }
 
 /// A source and a 1 kΩ load to ground on a new project's top sheet: `kind`

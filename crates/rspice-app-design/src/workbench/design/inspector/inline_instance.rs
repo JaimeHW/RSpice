@@ -843,9 +843,10 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
     let labels = super::inspector_label_width(ui, std::iter::empty());
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         // The net's own rows stand under the title band with no heading.
+        // Its scope and kind are words, set in the interface face.
         section_block_gap(ui);
-        property_row(ui, "Scope", &scope);
-        property_row(ui, "Kind", &net.kind_label());
+        crate::workbench::design_system::property_row_words(ui, "Scope", &scope);
+        crate::workbench::design_system::property_row_words(ui, "Kind", &net.kind_label());
         if let Some(declaration) = &off_sheet {
             property_row(
                 ui,
@@ -1095,10 +1096,17 @@ fn net_title(
         ));
     }
     // Each trace the run publishes for the net is a button, V first; the
-    // voltage's button is filled while that trace is on the plot.
+    // voltage's button is filled while that trace is on the plot. The band
+    // names the net, so the button says only the quantity; read out, it
+    // names the trace ("Plot V(vdd)").
+    let spoken = probes
+        .iter()
+        .map(|quantity| format!("Plot {quantity}({net_name})"))
+        .collect::<Vec<_>>();
     let mut buttons = probes
         .iter()
-        .map(|&quantity| {
+        .zip(&spoken)
+        .map(|(&quantity, spoken)| {
             Button::new(match quantity {
                 'V' => "Plot V",
                 'D' => "Plot D",
@@ -1107,6 +1115,7 @@ fn net_title(
             })
             .icon(Icon::Results)
             .selected(quantity == 'V' && plotted)
+            .accessible_label(spoken)
         })
         .collect::<Vec<_>>();
     if !routes.is_empty() {
