@@ -122,7 +122,10 @@ fn closed_projects_expose_only_the_project_workspace() {
         if workspace != Workspace::Project {
             assert!(!workspace_available(false, workspace));
         }
-        assert!(workspace_available(true, workspace));
+        assert_eq!(
+            workspace_available(true, workspace),
+            workspace.is_available()
+        );
     }
 }
 

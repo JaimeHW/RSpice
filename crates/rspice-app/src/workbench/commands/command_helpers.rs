@@ -206,7 +206,7 @@ pub(super) fn activate_workspace(app: &mut RSpiceApp, workspace: Workspace) {
 }
 
 pub(super) const fn workspace_available(project_open: bool, workspace: Workspace) -> bool {
-    project_open || matches!(workspace, Workspace::Project)
+    workspace.is_available() && (project_open || matches!(workspace, Workspace::Project))
 }
 
 pub(super) fn active_symbol_editor(app: &RSpiceApp) -> bool {

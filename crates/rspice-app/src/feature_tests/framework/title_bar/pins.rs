@@ -665,7 +665,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Stimulus library | stimulus | Alt+4 | on",
             "  Results | results | Alt+5 | on",
             "  Verify | verify | Alt+6 | on",
-            "  Models | models | Alt+7 | on",
+            "  Models | models | Alt+7 | off: this workspace is being rebuilt",
             "  Netlist | netlist | Alt+8 | on",
             "Previous document | previous-document | Ctrl+Shift+Tab | off: only one document is open",
             "Next document | next-document | Ctrl+Tab | off: only one document is open",
