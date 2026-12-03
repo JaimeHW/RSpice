@@ -663,6 +663,21 @@ fn a_measurement_added_over_the_plot_page_is_on_the_measurements_page() {
         retained(&replay.app, document_id).measurements().is_empty(),
         "the saved document is not what the reader measured"
     );
+    // Nothing in Design lists it, so the status bar says what it reads:
+    // the triangle's rms, 1/sqrt(3) V, as the Measurements page prints it.
+    assert_eq!(
+        replay
+            .app
+            .state
+            .workbench
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.text.trim_end_matches('\u{a0}')),
+        Some(
+            "Kept rms(V(out)) with Run 1's view. It reads 577.4 mV, and Results lists it \
+             on its Measurements page."
+        )
+    );
 
     // Results shows the run the Plot page drew.
     let dataset = replay
