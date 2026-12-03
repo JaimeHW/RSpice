@@ -57,16 +57,19 @@ pub(super) fn capture<W: OutputWaveform>(
                                 .quantity(probe)
                                 .map(|quantity| SavedOutputBoundSource::DcQuantity { quantity })
                         } else {
+                            // A QPAC that names its output plots each probe at
+                            // that tuple. One that names none plots every
+                            // tuple, so a probe names its own, as
+                            // `V(out)[sb=(1,-1)]`, and binds as written.
                             let requested = if let Some(
                                 rspice_results::analysis_payload::AnalysisResultPayload::Qpac {
                                     response,
                                 },
                             ) = &analysis.result_payload
+                                && let rspice_core::engine::QpacOutput::Named { lattice, .. } =
+                                    &response.metadata.request.output
                             {
-                                format!(
-                                    "{probe} [k={:?}]",
-                                    response.metadata.request.output_lattice
-                                )
+                                format!("{probe} [k={lattice:?}]")
                             } else {
                                 probe.clone()
                             };

@@ -149,14 +149,16 @@ fn qpss_capacitor_clocks_and_nested_memory_match_carrier_and_qpac() {
                     offsets_hz: vec![130.0],
                     input_source: "Vdrive".into(),
                     input_lattice: input.to_vec(),
-                    output_node: "out".into(),
-                    output_ref: "0".into(),
-                    output_lattice: vec![input[0], input[1] - 1],
+                    output: rspice_core::engine::QpacOutput::Named {
+                        node: "out".into(),
+                        reference: "0".into(),
+                        lattice: vec![input[0], input[1] - 1],
+                    },
                     magnitude: 2.0,
                     phase_degrees: 37.0,
                     solver: Default::default(),
                 };
-                let output = grid.index_of(&request.output_lattice).unwrap();
+                let output = grid.index_of(&[input[0], input[1] - 1]).unwrap();
                 let result = engine()
                     .run_qpac_from_qpss_with_abort(&netlist, request, &point, &NoAbort)
                     .unwrap();

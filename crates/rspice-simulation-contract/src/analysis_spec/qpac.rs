@@ -3,7 +3,7 @@ use super::types::AnalysisSpec;
 use crate::config::FrequencySweep;
 use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod;
 use rspice_core::engine::QpacRequest;
-use rspice_core::netlist::{FreqVariation, PeriodicSweep, QpacCard, QpacSweep};
+use rspice_core::netlist::{FreqVariation, PeriodicSweep, QpacCard, QpacOutput, QpacSweep};
 
 pub use crate::quasi_periodic_controls::QpacControls;
 
@@ -39,10 +39,12 @@ impl AnalysisSpec {
                 }),
             },
             input_source: input_source.clone(),
-            output_node: output_node.clone(),
-            output_ref: output_ref.clone(),
             input_lattice: input_lattice.clone(),
-            output_lattice: output_lattice.clone(),
+            output: QpacOutput::Named {
+                node: output_node.clone(),
+                reference: output_ref.clone(),
+                lattice: output_lattice.clone(),
+            },
             magnitude: Some(controls.magnitude),
             phase_degrees: Some(controls.phase_degrees),
             linear_solver: Some(
@@ -66,6 +68,14 @@ impl AnalysisSpec {
 
     pub fn from_qpac_card(card: &QpacCard) -> Result<Self, String> {
         let request = QpacRequest::from_qpac_card(card).map_err(|e| e.to_string())?;
+        let QpacOutput::Named {
+            node: output_node,
+            reference: output_ref,
+            lattice: output_lattice,
+        } = request.output
+        else {
+            return Err("the studio runs a .QPAC only when it names OUT and OUTLATTICE".into());
+        };
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_offsets) = match &card.sweep {
             QpacSweep::Generated(s) => (
                 s.start_freq,
@@ -88,10 +98,10 @@ impl AnalysisSpec {
             points_per_unit,
             sweep,
             input_source: request.input_source,
-            output_node: request.output_node,
-            output_ref: request.output_ref,
+            output_node,
+            output_ref,
             input_lattice: request.input_lattice,
-            output_lattice: request.output_lattice,
+            output_lattice,
             controls: QpacControls {
                 magnitude: request.magnitude,
                 phase_degrees: request.phase_degrees,

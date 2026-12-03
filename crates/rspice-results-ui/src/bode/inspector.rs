@@ -6,7 +6,7 @@ use crate::presentation::frequency_readout;
 use egui::Ui;
 use rspice_results::bode::AcBodeMetrics;
 use rspice_results::engine_evidence::{
-    QpacAnalysisResult, QpxfAnalysisResult, QpxfGroupDelay, QpxfOutput,
+    QpacAnalysisResult, QpacOutput, QpxfAnalysisResult, QpxfGroupDelay, QpxfOutput,
 };
 use rspice_results::waveform::HeldColumn;
 use rspice_ui_kit::panels::{panel_inset, section_header};
@@ -232,7 +232,11 @@ pub fn right_panel(
                         format!(
                             "{} → {}",
                             tuple_label(&m.request.input_lattice),
-                            tuple_label(&m.request.output_lattice)
+                            match &m.request.output {
+                                QpacOutput::Named { lattice, .. } => tuple_label(lattice),
+                                QpacOutput::EverySideband { .. } =>
+                                    format!("{} sideband tuples", m.sideband_tuples().len()),
+                            }
                         ),
                         false,
                     ),

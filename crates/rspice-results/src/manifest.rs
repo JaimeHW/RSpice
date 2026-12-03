@@ -535,12 +535,20 @@ fn payload_values_label(payload: &AnalysisResultPayload) -> String {
             response.solved_sideband_max,
         ),
         AnalysisResultPayload::Qpac { response } => format!(
-            "{} probe offsets / {} signed tuples / {} MNA coordinates; input {:?}, output {:?}",
+            "{} probe offsets / {} signed tuples / {} MNA coordinates; input {:?}, {}",
             response.metadata.request.offsets_hz.len(),
             response.metadata.tuples.len(),
             response.metadata.node_names.len() + response.metadata.branch_names.len(),
             response.metadata.request.input_lattice,
-            response.metadata.request.output_lattice,
+            match &response.metadata.request.output {
+                rspice_core::engine::QpacOutput::Named { lattice, .. } => {
+                    format!("output {lattice:?}")
+                }
+                rspice_core::engine::QpacOutput::EverySideband { .. } => format!(
+                    "every node at {} sideband tuples",
+                    response.metadata.sideband_tuples().len()
+                ),
+            },
         ),
         AnalysisResultPayload::Qpss { operating_point } => format!(
             "{} independent tones / {} MNA coordinates / {} signed spectral coefficients",

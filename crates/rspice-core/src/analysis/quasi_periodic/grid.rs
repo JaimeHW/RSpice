@@ -156,6 +156,18 @@ impl QuasiPeriodicGrid {
         Self::build(config, limits, abort)
     }
 
+    /// The physical frequency of a signed tone tuple, `sum k_i f_i`, summed
+    /// exactly as the grid sums it, so a reader that holds only the tuple and
+    /// the tones places it where [`Self::frequencies_hz`] does.
+    pub(crate) fn mixing_frequency(tuple: &[i32], tones_hz: &[Value]) -> Value {
+        let mut frequency = 0.0;
+        let mut correction = 0.0;
+        for (k, f) in tuple.iter().zip(tones_hz) {
+            crate::numerics::compensated_add(&mut frequency, &mut correction, f64::from(*k) * f);
+        }
+        frequency + correction
+    }
+
     /// Internal signed basis for HB preparation. Public QPSS still requires
     /// independent tones; a periodic circuit must not acquire a dummy tone.
     pub(crate) fn periodic_with_abort(
@@ -275,16 +287,7 @@ impl QuasiPeriodicGrid {
                 self.bin(tuple)
                     .expect("generated tuple lies inside the grid"),
             );
-            let mut frequency = 0.0;
-            let mut correction = 0.0;
-            for (k, f) in tuple.iter().zip(&self.config.frequencies_hz) {
-                crate::numerics::compensated_add(
-                    &mut frequency,
-                    &mut correction,
-                    f64::from(*k) * f,
-                );
-            }
-            let frequency = frequency + correction;
+            let frequency = Self::mixing_frequency(tuple, &self.config.frequencies_hz);
             if !frequency.is_finite() || !(std::f64::consts::TAU * frequency).is_finite() {
                 return Err(Error::InvalidConfig(
                     "a mixing frequency or angular frequency exceeds the finite range".into(),

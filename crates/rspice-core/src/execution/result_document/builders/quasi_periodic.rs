@@ -1,9 +1,10 @@
 //! Primary plotting series beside complete, authenticated quasiperiodic evidence.
 use super::*;
 use crate::abort_signal::AbortSignal;
+use crate::analysis::quasi_periodic::QuasiPeriodicGrid;
 use crate::engine::{
-    QpacAnalysisResult, QpacInputQuantity, QpnoiseAnalysisResult, QpnoiseValue, QpspAnalysisResult,
-    QpssOperatingPoint, QpxfAnalysisResult, QpxfGroupDelay,
+    QpacAnalysisResult, QpacInputQuantity, QpacOutput, QpacResultMetadata, QpnoiseAnalysisResult,
+    QpnoiseValue, QpspAnalysisResult, QpssOperatingPoint, QpxfAnalysisResult, QpxfGroupDelay,
 };
 use crate::execution::result_document::quasi_periodic::evidence_error;
 use crate::execution::result_document::{
@@ -188,7 +189,9 @@ impl AnalysisResultDocument {
             None,
         ))
     }
-    /// Project a QPAC output while retaining all unit-drive MNA spectra.
+    /// Project a QPAC output, or every node at every reported sideband tuple
+    /// when the request names none, while retaining all unit-drive MNA
+    /// spectra.
     pub fn from_qpac(
         analysis: AnalysisInstanceId,
         parent: AnalysisInstanceId,
@@ -205,11 +208,20 @@ impl AnalysisResultDocument {
             .node_names
             .len()
             .saturating_add(result.metadata.branch_names.len());
-        admit(
-            result,
-            points.saturating_mul(7usize.saturating_add(rows.saturating_mul(2))),
-            limits,
-        )?;
+        // Per offset: the axis and the input frequency, then the output
+        // transfer, response and frequency with each row at the output tuple,
+        // or a frequency and each row at every reported tuple.
+        let per_point = match result.metadata.request.output {
+            QpacOutput::Named { .. } => 7usize.saturating_add(rows.saturating_mul(2)),
+            QpacOutput::EverySideband { .. } => 2usize.saturating_add(
+                result
+                    .metadata
+                    .sideband_tuples()
+                    .len()
+                    .saturating_mul(1usize.saturating_add(rows.saturating_mul(2))),
+            ),
+        };
+        admit(result, points.saturating_mul(per_point), limits)?;
         Ok(qpac_projection(result)?.finish(
             analysis,
             ResultPayload::Qpac(Box::new(QpacPayload {
@@ -400,6 +412,9 @@ pub(in crate::execution::result_document) fn qpsp_projection(
 pub(in crate::execution::result_document) fn qpac_projection(
     result: &QpacAnalysisResult,
 ) -> Result<PrimaryProjection, ResultDocumentError> {
+    let QpacOutput::Named { lattice, .. } = &result.metadata.request.output else {
+        return qpac_sideband_projection(result);
+    };
     let points = result.metadata.request.offsets_hz.len();
     let mut projection = PrimaryProjection::new(points)
         .axis(axis(
@@ -443,7 +458,7 @@ pub(in crate::execution::result_document) fn qpac_projection(
         .metadata
         .tuples
         .iter()
-        .position(|tuple| tuple == &result.metadata.request.output_lattice)
+        .position(|tuple| tuple == lattice)
         .ok_or_else(|| source_error(LOCATION, "QPAC output tuple is absent"))?;
     let drive = result.metadata.drive();
     for row in 0..result.metadata.node_names.len() + result.metadata.branch_names.len() {
@@ -486,6 +501,110 @@ pub(in crate::execution::result_document) fn qpac_projection(
         )?);
     }
     Ok(projection)
+}
+
+/// A QPAC that names no output: beside the input frequency, each reported
+/// tuple's output frequency at every offset and then every node voltage and
+/// branch current at that tuple with the drive applied, each named for its
+/// tuple as `V(out)[sb=(1,-1)]`.
+fn qpac_sideband_projection(
+    result: &QpacAnalysisResult,
+) -> Result<PrimaryProjection, ResultDocumentError> {
+    let metadata = &result.metadata;
+    let offsets = &metadata.request.offsets_hz;
+    let points = offsets.len();
+    let mut projection = PrimaryProjection::new(points)
+        .axis(axis(
+            "offset_frequency",
+            ResultAxisKind::OffsetFrequency,
+            offsets,
+        )?)
+        .signal(real(
+            "input_frequency",
+            SignalUnit::Hertz,
+            metadata
+                .input_frequencies_hz
+                .iter()
+                .copied()
+                .map(Some)
+                .collect(),
+        )?);
+    let drive = metadata.drive();
+    let rows = metadata.node_names.len() + metadata.branch_names.len();
+    for index in metadata.sideband_tuples() {
+        let tuple = at(&metadata.tuples, index, "sideband tuple")?;
+        let frequency = QuasiPeriodicGrid::mixing_frequency(tuple, &metadata.tone_frequencies_hz);
+        projection = projection.signal(real(
+            &QpacResultMetadata::sideband_name("output_frequency", tuple),
+            SignalUnit::Hertz,
+            offsets
+                .iter()
+                .map(|offset| Some(offset + frequency))
+                .collect(),
+        )?);
+        for row in 0..rows {
+            let samples = result
+                .unit_solutions
+                .iter()
+                .map(|solution| {
+                    let value = *at(
+                        at(&solution.spectra, row, "MNA row")?,
+                        index,
+                        "sideband tuple",
+                    )? * drive;
+                    Ok(Some(ComplexSample::new(value.re, value.im)))
+                })
+                .collect::<Result<_, ResultDocumentError>>()?;
+            projection = projection.signal(ResultSignal::new(
+                sideband_descriptor(metadata, row, tuple, points)?,
+                None,
+                SeriesAvailability::Available,
+                SeriesValues::Complex { samples },
+            )?);
+        }
+    }
+    Ok(projection)
+}
+
+/// One node voltage or branch current at one sideband tuple, owned by its
+/// node or branch as the single-tuple series are.
+fn sideband_descriptor(
+    metadata: &QpacResultMetadata,
+    row: usize,
+    tuple: &[i32],
+    points: usize,
+) -> Result<SignalDescriptor, ResultDocumentError> {
+    let nodes = metadata.node_names.len();
+    let (signal, kind, unit, owner) = if row < nodes {
+        let node = at(&metadata.node_names, row, "node")?;
+        (
+            format!("V({node})"),
+            SignalKind::Voltage,
+            SignalUnit::Volt,
+            SignalOwner::Node(node.clone()),
+        )
+    } else {
+        let branch = at(&metadata.branch_names, row - nodes, "branch")?;
+        (
+            format!("I({branch})"),
+            SignalKind::Current,
+            SignalUnit::Ampere,
+            SignalOwner::Branch(branch.clone()),
+        )
+    };
+    let name = QpacResultMetadata::sideband_name(&signal, tuple);
+    descriptor(
+        LOCATION,
+        name.to_ascii_lowercase(),
+        name,
+        SignalClassification {
+            kind,
+            unit,
+            value_type: SignalValueType::Complex,
+            shape: series_shape(points),
+            owner,
+        },
+    )
 }
 
 pub(in crate::execution::result_document) fn qpxf_projection(

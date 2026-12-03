@@ -29,8 +29,14 @@ fn qpac_card_round_trip_preserves_sweeps_arbitrary_tuples_and_all_controls() {
             QpacRequest::from_qpac_card(&parse(&request.to_spice().unwrap()).unwrap()).unwrap();
         assert_eq!(request, restored);
         assert_eq!(request.input_source, "Xmix:V-one");
-        assert_eq!(request.output_node, "out/ref");
-        assert_eq!(request.output_ref, "ref-2");
+        assert_eq!(
+            request.output,
+            QpacOutput::Named {
+                node: "out/ref".into(),
+                reference: "ref-2".into(),
+                lattice: vec![1, -2, 0],
+            }
+        );
         assert_eq!(request.solver.linear.restart, 24);
         assert_eq!(request.solver.linear.max_cycles, 7);
         assert_eq!(request.solver.current_absolute_tolerance, 3e-14);
@@ -45,7 +51,9 @@ fn qpac_card_round_trip_preserves_sweeps_arbitrary_tuples_and_all_controls() {
     // and a backslash is kept as written.
     let mut names = default.clone();
     names.input_source = "X one:probe\\path".into();
-    names.output_node = "out) MAG=99".into();
+    if let QpacOutput::Named { node, .. } = &mut names.output {
+        *node = "out) MAG=99".into();
+    }
     assert_eq!(
         names,
         QpacRequest::from_qpac_card(&parse(&names.to_spice().unwrap()).unwrap()).unwrap()
@@ -54,6 +62,82 @@ fn qpac_card_round_trip_preserves_sweeps_arbitrary_tuples_and_all_controls() {
     names.input_source = "X one:\"probe".into();
     let refusal = names.to_spice().unwrap_err().to_string();
     assert!(refusal.contains("double quote"), "{refusal}");
+}
+
+/// A card that names no output reports every sideband, bounded when it gives
+/// both bounds, and both spellings survive writing and reading back.
+#[test]
+fn a_qpac_card_without_an_output_reads_and_writes_its_bounds() {
+    let bounded = parse(
+        ".QPAC LIST=(0,10) SOURCE=V1 INLATTICE=(1,0) MINLATTICE=(-2,-1) MAXLATTICE=(2,1) FROM=QPSS",
+    )
+    .unwrap();
+    assert_eq!(
+        bounded.output,
+        QpacOutput::EverySideband {
+            bounds: Some(QpacLatticeBounds {
+                minimum: vec![-2, -1],
+                maximum: vec![2, 1],
+            }),
+        }
+    );
+    let unbounded = parse(".QPAC LIST=(0) SOURCE=V1 INLATTICE=(1,0)").unwrap();
+    assert_eq!(unbounded.output, QpacOutput::EverySideband { bounds: None });
+    for card in [bounded, unbounded] {
+        assert_eq!(card, parse(&card.to_spice()).unwrap());
+        let request = QpacRequest::from_qpac_card(&card).unwrap();
+        assert_eq!(request.output, card.output);
+        assert_eq!(
+            request,
+            QpacRequest::from_qpac_card(&parse(&request.to_spice().unwrap()).unwrap()).unwrap()
+        );
+    }
+}
+
+/// An output is named whole or not at all, and the bounds belong to a card
+/// without one, given together, one coordinate per tone and in order.
+#[test]
+fn a_qpac_card_refuses_half_an_output_and_misplaced_or_malformed_bounds() {
+    for (fields, sentence) in [
+        (
+            "OUT=V(out) INLATTICE=(0,0)",
+            "OUT and OUTLATTICE require each other",
+        ),
+        (
+            "INLATTICE=(0,0) OUTLATTICE=(0,0)",
+            "OUT and OUTLATTICE require each other",
+        ),
+        (
+            "OUT=V(out) INLATTICE=(0,0) OUTLATTICE=(0,0) MINLATTICE=(-1,-1) MAXLATTICE=(1,1)",
+            "cannot stand beside OUT",
+        ),
+        (
+            "OUT=V(out) INLATTICE=(0,0) OUTLATTICE=(0,0) MAXLATTICE=(1,1)",
+            "cannot stand beside OUT",
+        ),
+        (
+            "INLATTICE=(0,0) MINLATTICE=(-1,-1)",
+            "MINLATTICE and MAXLATTICE require each other",
+        ),
+        (
+            "INLATTICE=(0,0) MINLATTICE=(-1) MAXLATTICE=(1)",
+            "one coordinate per tone",
+        ),
+        (
+            "INLATTICE=(0,0) MINLATTICE=(-1,-1) MAXLATTICE=(1,1,1)",
+            "one coordinate per tone",
+        ),
+    ] {
+        let error = parse(&format!(".QPAC LIST=(0) SOURCE=V1 {fields}")).unwrap_err();
+        assert!(error.contains(sentence), "{fields}: {error}");
+    }
+    let reversed =
+        parse(".QPAC LIST=(0) SOURCE=V1 INLATTICE=(0,0) MINLATTICE=(1,-1) MAXLATTICE=(-1,1)")
+            .unwrap();
+    let error = QpacRequest::from_qpac_card(&reversed)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("must not exceed"), "{error}");
 }
 
 #[test]

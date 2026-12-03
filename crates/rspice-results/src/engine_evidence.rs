@@ -23,9 +23,9 @@ pub use rspice_core::analysis::{AssertViolation, AssertionReport};
 pub use rspice_core::circuit::{DeviceOpEntry, DeviceOpReport, ModuleOpQuantity, ModuleOpReport};
 pub use rspice_core::config::{HdlOrigin, HdlOutputRecord, HdlPoint, HdlSeverity, HdlStream};
 pub use rspice_core::engine::{
-    QpacAnalysisResult, QpnoiseAnalysisResult, QpnoiseIntegrationMethod, QpnoiseObservation,
-    QpnoiseUnavailable, QpnoiseValue, QpssOperatingPoint, QpxfAnalysisResult, QpxfGroupDelay,
-    QpxfOutput, QpxfQuantity,
+    QpacAnalysisResult, QpacOutput, QpnoiseAnalysisResult, QpnoiseIntegrationMethod,
+    QpnoiseObservation, QpnoiseUnavailable, QpnoiseValue, QpssOperatingPoint, QpxfAnalysisResult,
+    QpxfGroupDelay, QpxfOutput, QpxfQuantity,
 };
 pub use rspice_core::execution::{
     BusMemberHistory, bus_events, event_code_to_vcd_bit, split_bus_notation,

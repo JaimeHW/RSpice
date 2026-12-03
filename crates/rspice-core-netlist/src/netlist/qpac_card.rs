@@ -14,14 +14,61 @@ impl Default for QpacSweep {
     }
 }
 
+/// Inclusive per-tone bounds, `MINLATTICE=` and `MAXLATTICE=`, on the sideband
+/// tuples a `.QPAC` without an output reports.
+///
+/// Each bound holds one coordinate per tone. A tuple is reported when every
+/// coordinate lies between its two bounds and the retained lattice holds it,
+/// so a bound wider than the lattice simply reports the whole lattice. A card
+/// gives both bounds or neither: as on `.QPNOISE`, one bound alone is refused,
+/// so a reader never guesses the missing side.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QpacLatticeBounds {
+    pub minimum: Vec<i32>,
+    pub maximum: Vec<i32>,
+}
+
+impl QpacLatticeBounds {
+    /// Whether `tuple` lies inside the bounds in every coordinate.
+    pub fn contains(&self, tuple: &[i32]) -> bool {
+        tuple.len() == self.minimum.len()
+            && tuple.len() == self.maximum.len()
+            && tuple
+                .iter()
+                .zip(self.minimum.iter().zip(&self.maximum))
+                .all(|(k, (low, high))| low <= k && k <= high)
+    }
+}
+
+/// What a `.QPAC` run reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QpacOutput {
+    /// `OUT=V(node,reference)` with `OUTLATTICE=`: the differential voltage at
+    /// that one tuple, beside every node and branch at the same tuple.
+    Named {
+        node: String,
+        reference: String,
+        lattice: Vec<i32>,
+    },
+    /// Neither keyword: every node voltage and branch current at every
+    /// retained sideband tuple, as Spectre's hbac reports them, limited to
+    /// `bounds` when the card gives `MINLATTICE=` and `MAXLATTICE=`.
+    EverySideband { bounds: Option<QpacLatticeBounds> },
+}
+
+impl Default for QpacOutput {
+    fn default() -> Self {
+        Self::EverySideband { bounds: None }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct QpacCard {
     pub sweep: QpacSweep,
     pub input_source: String,
-    pub output_node: String,
-    pub output_ref: String,
     pub input_lattice: Vec<i32>,
-    pub output_lattice: Vec<i32>,
+    pub output: QpacOutput,
     pub magnitude: Option<Value>,
     pub phase_degrees: Option<Value>,
     pub linear_solver: Option<String>,
@@ -50,14 +97,35 @@ impl QpacCard {
             ),
             QpacSweep::Explicit(values) => format!("LIST=({})", list(values)),
         };
-        let mut fields = vec![format!(
-            ".QPAC {sweep} SOURCE={} OUT=V({},{}) INLATTICE=({}) OUTLATTICE=({})",
-            name(&self.input_source),
-            name(&self.output_node),
-            name(&self.output_ref),
-            list(&self.input_lattice),
-            list(&self.output_lattice)
-        )];
+        let mut fields = vec![match &self.output {
+            QpacOutput::Named {
+                node,
+                reference,
+                lattice,
+            } => format!(
+                ".QPAC {sweep} SOURCE={} OUT=V({},{}) INLATTICE=({}) OUTLATTICE=({})",
+                name(&self.input_source),
+                name(node),
+                name(reference),
+                list(&self.input_lattice),
+                list(lattice)
+            ),
+            QpacOutput::EverySideband { bounds } => {
+                let mut card = format!(
+                    ".QPAC {sweep} SOURCE={} INLATTICE=({})",
+                    name(&self.input_source),
+                    list(&self.input_lattice)
+                );
+                if let Some(bounds) = bounds {
+                    card.push_str(&format!(
+                        " MINLATTICE=({}) MAXLATTICE=({})",
+                        list(&bounds.minimum),
+                        list(&bounds.maximum)
+                    ));
+                }
+                card
+            }
+        }];
         if let Some(method) = &self.linear_solver {
             fields.push(format!("SOLVER={method}"));
         }

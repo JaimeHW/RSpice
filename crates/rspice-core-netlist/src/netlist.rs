@@ -61,7 +61,7 @@ mod qpnoise_card;
 mod qpsp_card;
 mod qpxf_card;
 pub use hbxf_card::{HbxfCard, HbxfFrequencyAxis, HbxfOutput, HbxfSidebands, HbxfSources};
-pub use qpac_card::{QpacCard, QpacSweep};
+pub use qpac_card::{QpacCard, QpacLatticeBounds, QpacOutput, QpacSweep};
 pub use qpnoise_card::{QpnoiseCard, QpnoiseCardLattices, QpnoiseCardOutput, QpnoiseCardSources};
 pub use qpsp_card::{QpspCard, QpspCardLattices};
 pub use qpxf_card::{QpxfCard, QpxfCardLattices, QpxfCardOutput, QpxfCardSources};

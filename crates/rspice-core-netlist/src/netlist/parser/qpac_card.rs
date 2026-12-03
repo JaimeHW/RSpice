@@ -1,10 +1,15 @@
-//! `.QPAC LIN|DEC|OCT np start stop` or `.QPAC LIST=(offset,...)`.
+//! `.QPAC LIN|DEC|OCT np start stop` or `.QPAC LIST=(offset,...)`, then
+//! `SOURCE=src INLATTICE=(k1,...)` and either `OUT=V(node[,ref])
+//! OUTLATTICE=(k1,...)`, which reads one output tuple, or neither, which reports
+//! every node at every retained sideband tuple, optionally limited by
+//! `MINLATTICE=(k1,...) MAXLATTICE=(k1,...)`. The two bounds come together or
+//! not at all, as on `.QPNOISE`.
 use super::analysis_card_scan::{
     at_card_end, at_keyword, bind_once, card_count, card_error, card_list, card_name, card_number,
     card_signed, take_keyword,
 };
 use super::*;
-use crate::netlist::{QpacCard, QpacSweep};
+use crate::netlist::{QpacCard, QpacLatticeBounds, QpacOutput, QpacSweep};
 
 const CARD: AnalysisCard = AnalysisCard::Qpac;
 
@@ -84,6 +89,8 @@ pub(super) fn parse(
     let mut output = None;
     let mut input_tuple = None;
     let mut output_tuple = None;
+    let mut minimum = None;
+    let mut maximum = None;
     let mut from = None;
     loop {
         skip_commas(stream);
@@ -112,26 +119,17 @@ pub(super) fn parse(
                     };
                 bind_once(&mut output, (node, reference), CARD, line, "OUT")?;
             }
-            "INLATTICE" | "OUTLATTICE" => {
-                let field = if keyword == "INLATTICE" {
-                    "INLATTICE"
-                } else {
-                    "OUTLATTICE"
+            "INLATTICE" | "OUTLATTICE" | "MINLATTICE" | "MAXLATTICE" => {
+                let (slot, field) = match keyword.as_str() {
+                    "INLATTICE" => (&mut input_tuple, "INLATTICE"),
+                    "OUTLATTICE" => (&mut output_tuple, "OUTLATTICE"),
+                    "MINLATTICE" => (&mut minimum, "MINLATTICE"),
+                    _ => (&mut maximum, "MAXLATTICE"),
                 };
                 let values = card_list(stream, line, CARD, |s| {
                     card_signed(s, line, params, CARD, field, i32::MIN)
                 })?;
-                bind_once(
-                    if keyword == "INLATTICE" {
-                        &mut input_tuple
-                    } else {
-                        &mut output_tuple
-                    },
-                    values,
-                    CARD,
-                    line,
-                    field,
-                )?;
+                bind_once(slot, values, CARD, line, field)?;
             }
             "MAG" => bind_once(
                 &mut card.magnitude,
@@ -241,14 +239,58 @@ pub(super) fn parse(
         }
     }
     card.input_source = source.ok_or_else(|| error(line, "SOURCE is required"))?;
-    (card.output_node, card.output_ref) = output.ok_or_else(|| error(line, "OUT is required"))?;
     card.input_lattice = input_tuple.ok_or_else(|| error(line, "INLATTICE is required"))?;
-    card.output_lattice = output_tuple.ok_or_else(|| error(line, "OUTLATTICE is required"))?;
-    if card.input_lattice.len() < 2 || card.input_lattice.len() != card.output_lattice.len() {
-        return Err(error(
-            line,
-            "input/output tuples require the same number of coordinates, at least two",
-        ));
-    }
+    card.output = match (output, output_tuple) {
+        (Some((node, reference)), Some(lattice)) => {
+            if minimum.is_some() || maximum.is_some() {
+                return Err(error(
+                    line,
+                    "MINLATTICE and MAXLATTICE bound the sidebands a card without an output reports, so they cannot stand beside OUT, which reads only its OUTLATTICE tuple",
+                ));
+            }
+            if card.input_lattice.len() < 2 || card.input_lattice.len() != lattice.len() {
+                return Err(error(
+                    line,
+                    "input/output tuples require the same number of coordinates, at least two",
+                ));
+            }
+            QpacOutput::Named {
+                node,
+                reference,
+                lattice,
+            }
+        }
+        (None, None) => {
+            if card.input_lattice.len() < 2 {
+                return Err(error(
+                    line,
+                    "INLATTICE requires at least two coordinates, one per tone",
+                ));
+            }
+            // A lone bound is refused, as `.QPNOISE` refuses one.
+            let bounds = match (minimum, maximum) {
+                (None, None) => None,
+                (Some(minimum), Some(maximum)) => Some(QpacLatticeBounds { minimum, maximum }),
+                _ => return Err(error(line, "MINLATTICE and MAXLATTICE require each other")),
+            };
+            if let Some(bounds) = &bounds
+                && [&bounds.minimum, &bounds.maximum]
+                    .iter()
+                    .any(|bound| bound.len() != card.input_lattice.len())
+            {
+                return Err(error(
+                    line,
+                    "MINLATTICE and MAXLATTICE need one coordinate per tone, as many as INLATTICE has",
+                ));
+            }
+            QpacOutput::EverySideband { bounds }
+        }
+        _ => {
+            return Err(error(
+                line,
+                "OUT and OUTLATTICE require each other: name both to read one output tuple, or neither to report every node at every sideband tuple",
+            ));
+        }
+    };
     Ok(AnalysisCommand::Qpac(Box::new(card)))
 }

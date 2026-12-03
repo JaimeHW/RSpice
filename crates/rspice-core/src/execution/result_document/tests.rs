@@ -10,6 +10,7 @@ mod json_precision;
 mod monte_carlo;
 mod pac;
 mod pxf;
+mod qpac;
 mod resource_counts;
 mod sensitivity;
 mod stability_curve;

@@ -156,7 +156,8 @@
 //! envelope    continuation, carrier, transient     transient is the tran payload
 //!                                                  of the continued run
 //! qpss        operatingPoint                      authenticated independent-tone state
-//! qpac        result                              complete unit-drive solves and response
+//! qpac        result                              complete unit-drive solves, and the
+//!                                                 response when an output is named
 //! qpxf        result                              adjoints and source/lattice transfers
 //! qpnoise     result                              covariance, contributors and referral
 //! ```
@@ -253,9 +254,12 @@ pub const ANALYSIS_RESULT_DOCUMENT_SCHEMA: &str = "rspice-analysis-result";
 /// *family* costs no version, since a reader refuses the unknown `resultKind`
 /// tag outright.
 ///
-/// Version 25 added a PAC document's `relativeSweep`: the harmonic a relative
-/// sweep counted from and the values it swept.
-pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 25;
+/// Version 26 added a QPAC document that names no output: its request writes
+/// no output node, reference or tuple and may write `lattice_bounds`, and it
+/// publishes every node and branch at every reported sideband tuple, each
+/// named for its tuple as `V(out)[sb=(1,-1)]`, beside each tuple's output
+/// frequency.
+pub const ANALYSIS_RESULT_DOCUMENT_VERSION: u32 = 26;
 
 /// How often long validation and serialization loops poll the abort source.
 const ABORT_POLL_STRIDE: usize = 256;

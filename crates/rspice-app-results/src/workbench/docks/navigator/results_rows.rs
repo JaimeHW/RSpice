@@ -281,11 +281,19 @@ pub fn retained_result_artifacts(
                     .map(Vec::len)
                     .sum(),
                 Some(format!(
-                    "{} offsets · {} signed tuples · input {} → output {}",
+                    "{} offsets · {} signed tuples · input {} → {}",
                     response.unit_solutions.len(),
                     response.metadata.tuples.len(),
                     harmonic_tuple(&response.metadata.request.input_lattice),
-                    harmonic_tuple(&response.metadata.request.output_lattice)
+                    match &response.metadata.request.output {
+                        rspice_core::engine::QpacOutput::Named { lattice, .. } => {
+                            format!("output {}", harmonic_tuple(lattice))
+                        }
+                        rspice_core::engine::QpacOutput::EverySideband { .. } => format!(
+                            "every node at {} sideband tuples",
+                            response.metadata.sideband_tuples().len()
+                        ),
+                    }
                 )),
                 ResultViewer::Table,
             ),

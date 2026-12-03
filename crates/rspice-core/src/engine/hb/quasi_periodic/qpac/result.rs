@@ -35,15 +35,56 @@ pub struct QpacAnalysisResult {
     pub metadata: QpacResultMetadata,
     /// Offset, then MNA coordinate, then signed tuple; phasors per unit input.
     pub unit_solutions: Vec<QuasiPeriodicAcSolution>,
-    /// Differential voltage per unit input at the selected output tuple.
+    /// Differential voltage per unit input at the selected output tuple;
+    /// empty when the request names no output.
     pub output_transfer: Vec<Complex64>,
-    /// Differential voltage with authored magnitude and phase applied.
+    /// Differential voltage with authored magnitude and phase applied;
+    /// empty when the request names no output.
     pub output_response: Vec<Complex64>,
 }
 
 impl QpacResultMetadata {
     pub fn retained_identity(&self) -> &str {
         &self.retained_identity
+    }
+
+    /// Samples in each of the output transfer, the output response and the
+    /// output frequencies: one per offset beside a named output, and none
+    /// without one.
+    pub fn output_points(&self) -> usize {
+        match self.request.output {
+            QpacOutput::Named { .. } => self.request.offsets_hz.len(),
+            QpacOutput::EverySideband { .. } => 0,
+        }
+    }
+
+    /// The positions in [`Self::tuples`] a request without an output
+    /// reports, in lattice order: every retained tuple, or every one inside
+    /// its bounds. A request that names an output reports its one tuple
+    /// instead, and this is empty.
+    pub fn sideband_tuples(&self) -> Vec<usize> {
+        match &self.request.output {
+            QpacOutput::Named { .. } => Vec::new(),
+            QpacOutput::EverySideband { bounds } => self
+                .tuples
+                .iter()
+                .enumerate()
+                .filter(|(_, tuple)| bounds.as_ref().is_none_or(|b| b.contains(tuple)))
+                .map(|(index, _)| index)
+                .collect(),
+        }
+    }
+
+    /// The name a signal carries at one sideband tuple, `V(out)[sb=(1,-1)]`
+    /// for `signal` `V(out)` and tuple `(1,-1)`: one spelling for the result
+    /// document and every reader that lists a run without an output.
+    pub fn sideband_name(signal: &str, tuple: &[i32]) -> String {
+        let coordinates = tuple
+            .iter()
+            .map(i32::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("{signal}[sb=({coordinates})]")
     }
 
     pub fn drive(&self) -> Complex64 {
@@ -88,8 +129,9 @@ impl QpacResultMetadata {
             QuasiPeriodicGrid::new_with_abort(self.grid.clone(), limits, abort)
                 .map_err(numerical_error)?,
         );
+        let output_points = self.output_points();
         if lengths[..spectra].iter().any(|n| *n != grid.len())
-            || lengths[spectra..] != [points, points]
+            || lengths[spectra..] != [output_points, output_points]
             || self.version != 1
             || !is_canonical_blake3_identity(&self.operating_point_identity)
             || !is_canonical_blake3_identity(&self.retained_identity)
@@ -101,7 +143,7 @@ impl QpacResultMetadata {
                 .iter()
                 .any(|r| !r.is_finite() || !(0.0..=1.0).contains(r))
             || self.input_frequencies_hz.len() != points
-            || self.output_frequencies_hz.len() != points
+            || self.output_frequencies_hz.len() != output_points
         {
             return Err(qpac_error(
                 "retained result shape, lattice or convergence evidence is invalid",
@@ -119,29 +161,44 @@ impl QpacResultMetadata {
                 ));
             }
         }
-        if self.output_rows[0] == self.output_rows[1] {
-            return Err(qpac_error("retained output nodes are identical"));
-        }
-        for (row, name) in self
-            .output_rows
-            .iter()
-            .zip([&self.request.output_node, &self.request.output_ref])
-        {
-            if let Some(row) = row
-                && !self
-                    .node_names
-                    .get(*row)
-                    .is_some_and(|node| node.eq_ignore_ascii_case(name.trim()))
-            {
-                return Err(qpac_error(
-                    "retained output coordinate differs from its request",
-                ));
+        let mut translated = vec![(&self.request.input_lattice, &self.input_frequencies_hz)];
+        match &self.request.output {
+            QpacOutput::Named {
+                node,
+                reference,
+                lattice,
+            } => {
+                if self.output_rows[0] == self.output_rows[1] {
+                    return Err(qpac_error("retained output nodes are identical"));
+                }
+                for (row, name) in self.output_rows.iter().zip([node, reference]) {
+                    if let Some(row) = row
+                        && !self
+                            .node_names
+                            .get(*row)
+                            .is_some_and(|node| node.eq_ignore_ascii_case(name.trim()))
+                    {
+                        return Err(qpac_error(
+                            "retained output coordinate differs from its request",
+                        ));
+                    }
+                }
+                translated.push((lattice, &self.output_frequencies_hz));
+            }
+            QpacOutput::EverySideband { .. } => {
+                if self.output_rows != [None, None] {
+                    return Err(qpac_error(
+                        "a retained result without an output names output coordinates",
+                    ));
+                }
+                if self.sideband_tuples().is_empty() {
+                    return Err(qpac_error(
+                        "retained lattice bounds hold no tuple of the retained lattice",
+                    ));
+                }
             }
         }
-        for (tuple, frequencies) in [
-            (&self.request.input_lattice, &self.input_frequencies_hz),
-            (&self.request.output_lattice, &self.output_frequencies_hz),
-        ] {
+        for (tuple, frequencies) in translated {
             let index = grid
                 .index_of(tuple)
                 .ok_or_else(|| qpac_error("retained probe tuple is absent from the lattice"))?;
@@ -229,9 +286,13 @@ impl QpacAnalysisResult {
             .chain([self.output_transfer.len(), self.output_response.len()])
             .collect();
         let grid = metadata.validate_transfer_layout_with_abort(&lengths, limits, abort)?;
-        let output = grid
-            .index_of(&metadata.request.output_lattice)
-            .expect("validated tuple");
+        let output = match &metadata.request.output {
+            QpacOutput::Named { lattice, .. } => Some(
+                grid.index_of(lattice)
+                    .ok_or_else(|| qpac_error("retained probe tuple is absent from the lattice"))?,
+            ),
+            QpacOutput::EverySideband { .. } => None,
+        };
         let drive = metadata.drive();
         for (i, solution) in self.unit_solutions.iter().enumerate() {
             check_abort(abort)?;
@@ -247,6 +308,9 @@ impl QpacAnalysisResult {
                     "retained solution offset, residual or coefficients are invalid",
                 ));
             }
+            let Some(output) = output else {
+                continue;
+            };
             let voltage = |row: Option<usize>| {
                 row.map_or(Complex64::ZERO, |row| solution.spectra[row][output])
             };

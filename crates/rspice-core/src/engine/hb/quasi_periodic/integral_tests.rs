@@ -136,9 +136,11 @@ Rsink sink 0 1k
                 offsets_hz: offsets.clone(),
                 input_source: "Vprobe".into(),
                 input_lattice: vec![0, 0],
-                output_node: "sink".into(),
-                output_ref: "0".into(),
-                output_lattice: vec![0, 0],
+                output: QpacOutput::Named {
+                    node: "sink".into(),
+                    reference: "0".into(),
+                    lattice: vec![0, 0],
+                },
                 magnitude: 1.0,
                 phase_degrees: 0.0,
                 solver: QuasiPeriodicAcConfig {

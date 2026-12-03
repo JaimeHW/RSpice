@@ -3,22 +3,105 @@ mod card;
 mod result;
 use super::*;
 use crate::analysis::quasi_periodic::{QuasiPeriodicAcConfig, QuasiPeriodicAcSolution};
+pub use crate::netlist::{QpacLatticeBounds, QpacOutput};
 pub use result::{QpacAnalysisResult, QpacInputQuantity, QpacResultMetadata};
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "QpacRequestWire", into = "QpacRequestWire")]
 pub struct QpacRequest {
     /// Ordered explicit probe offsets. Generated LIN/DEC/OCT sweeps resolve
     /// to this same grid; translated input frequency is offset + k_in·tones.
     pub offsets_hz: Vec<Value>,
     pub input_source: String,
     pub input_lattice: Vec<i32>,
-    pub output_node: String,
-    pub output_ref: String,
-    pub output_lattice: Vec<i32>,
+    /// One named output tuple, or every node at every retained sideband.
+    pub output: QpacOutput,
     pub magnitude: Value,
     pub phase_degrees: Value,
     pub solver: QuasiPeriodicAcConfig,
+}
+
+/// The request as it is written: a named output keeps exactly the fields,
+/// and so the bytes, it always had, and a request without one writes none of
+/// them, so neither reads as the other.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QpacRequestWire {
+    offsets_hz: Vec<Value>,
+    input_source: String,
+    input_lattice: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_node: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    output_lattice: Option<Vec<i32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lattice_bounds: Option<QpacLatticeBounds>,
+    magnitude: Value,
+    phase_degrees: Value,
+    solver: QuasiPeriodicAcConfig,
+}
+
+impl TryFrom<QpacRequestWire> for QpacRequest {
+    type Error = String;
+
+    fn try_from(wire: QpacRequestWire) -> Result<Self, Self::Error> {
+        let output = match (
+            wire.output_node,
+            wire.output_ref,
+            wire.output_lattice,
+            wire.lattice_bounds,
+        ) {
+            (Some(node), Some(reference), Some(lattice), None) => QpacOutput::Named {
+                node,
+                reference,
+                lattice,
+            },
+            (None, None, None, bounds) => QpacOutput::EverySideband { bounds },
+            _ => {
+                return Err(
+                    "a QPAC request names its output node, reference and tuple together, \
+                     and gives lattice bounds only without them"
+                        .into(),
+                );
+            }
+        };
+        Ok(Self {
+            offsets_hz: wire.offsets_hz,
+            input_source: wire.input_source,
+            input_lattice: wire.input_lattice,
+            output,
+            magnitude: wire.magnitude,
+            phase_degrees: wire.phase_degrees,
+            solver: wire.solver,
+        })
+    }
+}
+
+impl From<QpacRequest> for QpacRequestWire {
+    fn from(request: QpacRequest) -> Self {
+        let (output_node, output_ref, output_lattice, lattice_bounds) = match request.output {
+            QpacOutput::Named {
+                node,
+                reference,
+                lattice,
+            } => (Some(node), Some(reference), Some(lattice), None),
+            QpacOutput::EverySideband { bounds } => (None, None, None, bounds),
+        };
+        Self {
+            offsets_hz: request.offsets_hz,
+            input_source: request.input_source,
+            input_lattice: request.input_lattice,
+            output_node,
+            output_ref,
+            output_lattice,
+            lattice_bounds,
+            magnitude: request.magnitude,
+            phase_degrees: request.phase_degrees,
+            solver: request.solver,
+        }
+    }
 }
 
 impl QpacRequest {
@@ -32,20 +115,59 @@ impl QpacRequest {
                 "probe offsets must be finite, nonempty and strictly increasing",
             ));
         }
-        if self.input_lattice.len() < 2 || self.input_lattice.len() != self.output_lattice.len() {
-            return Err(qpac_error(
-                "input and output tuples need the same number of coordinates (at least two)",
-            ));
-        }
+        let tones = self.input_lattice.len();
         // A card writes each name between quotes as written, and a deck
         // string ends at its next quote, so a name cannot hold one.
-        if [&self.input_source, &self.output_node, &self.output_ref]
-            .iter()
-            .any(|name| name.trim().is_empty() || name.contains(['\r', '\n', '"']))
-        {
-            return Err(qpac_error(
-                "input source, output node and reference must be nonempty single-line names without a double quote",
-            ));
+        let unwritable = |name: &String| name.trim().is_empty() || name.contains(['\r', '\n', '"']);
+        match &self.output {
+            QpacOutput::Named {
+                node,
+                reference,
+                lattice,
+            } => {
+                if tones < 2 || tones != lattice.len() {
+                    return Err(qpac_error(
+                        "input and output tuples need the same number of coordinates (at least two)",
+                    ));
+                }
+                if [&self.input_source, node, reference]
+                    .into_iter()
+                    .any(unwritable)
+                {
+                    return Err(qpac_error(
+                        "input source, output node and reference must be nonempty single-line names without a double quote",
+                    ));
+                }
+            }
+            QpacOutput::EverySideband { bounds } => {
+                if tones < 2 {
+                    return Err(qpac_error(
+                        "the input tuple needs at least two coordinates, one per tone",
+                    ));
+                }
+                if unwritable(&self.input_source) {
+                    return Err(qpac_error(
+                        "the input source must be a nonempty single-line name without a double quote",
+                    ));
+                }
+                if let Some(bounds) = bounds {
+                    if bounds.minimum.len() != tones || bounds.maximum.len() != tones {
+                        return Err(qpac_error(
+                            "MINLATTICE and MAXLATTICE need one coordinate per tone, as many as the input tuple has",
+                        ));
+                    }
+                    if bounds
+                        .minimum
+                        .iter()
+                        .zip(&bounds.maximum)
+                        .any(|(a, b)| a > b)
+                    {
+                        return Err(qpac_error(
+                            "MINLATTICE must not exceed MAXLATTICE in any coordinate",
+                        ));
+                    }
+                }
+            }
         }
         if !self.magnitude.is_finite() || self.magnitude <= 0.0 || !self.phase_degrees.is_finite() {
             return Err(qpac_error(
@@ -79,9 +201,6 @@ impl Engine {
         let input_index = grid
             .index_of(&request.input_lattice)
             .ok_or_else(|| qpac_error("input tuple is absent from the retained QPSS lattice"))?;
-        let output_index = grid
-            .index_of(&request.output_lattice)
-            .ok_or_else(|| qpac_error("output tuple is absent from the retained QPSS lattice"))?;
         let node = |name: &str| -> Result<Option<usize>, SimulationError> {
             let name = name.trim();
             if netlist.ground_policy().is_ground(name) {
@@ -96,11 +215,35 @@ impl Engine {
                     qpac_error(format!("output node '{name}' is absent from the circuit"))
                 })
         };
-        let positive = node(&request.output_node)?;
-        let negative = node(&request.output_ref)?;
-        if positive == negative {
-            return Err(qpac_error("output and reference must be distinct nodes"));
-        }
+        // The named output's tuple and its two rows. A request without an
+        // output reads every row at every tuple its bounds admit.
+        let named = match &request.output {
+            QpacOutput::Named {
+                node: output_node,
+                reference,
+                lattice,
+            } => {
+                let output_index = grid.index_of(lattice).ok_or_else(|| {
+                    qpac_error("output tuple is absent from the retained QPSS lattice")
+                })?;
+                let positive = node(output_node)?;
+                let negative = node(reference)?;
+                if positive == negative {
+                    return Err(qpac_error("output and reference must be distinct nodes"));
+                }
+                Some((output_index, positive, negative))
+            }
+            QpacOutput::EverySideband { bounds } => {
+                if let Some(bounds) = bounds
+                    && !grid.indices().iter().any(|tuple| bounds.contains(tuple))
+                {
+                    return Err(qpac_error(
+                        "MINLATTICE and MAXLATTICE hold no tuple of the retained QPSS lattice",
+                    ));
+                }
+                None
+            }
+        };
         let circuit = engine.build_circuit_with_abort(netlist, abort)?;
         Self::ensure_analysis_capability(
             &circuit,
@@ -158,6 +301,10 @@ impl Engine {
         let mut output_frequencies = Vec::with_capacity(solutions.len());
         for solution in &solutions {
             check_abort(abort)?;
+            input_frequencies.push(solution.offset_hz + grid.frequencies_hz()[input_index]);
+            let Some((output_index, positive, negative)) = named else {
+                continue;
+            };
             let voltage = |row: Option<usize>| {
                 row.map_or(Complex64::ZERO, |row| solution.spectra[row][output_index])
             };
@@ -171,7 +318,6 @@ impl Engine {
             }
             transfer.push(value);
             response.push(scaled);
-            input_frequencies.push(solution.offset_hz + grid.frequencies_hz()[input_index]);
             output_frequencies.push(solution.offset_hz + grid.frequencies_hz()[output_index]);
         }
         if producer != state::Producer::capture(netlist, &engine.config, point.config())? {
@@ -188,7 +334,8 @@ impl Engine {
                 version: 1,
                 grid: grid.config().clone(),
                 input_quantity,
-                output_rows: [positive, negative],
+                output_rows: named
+                    .map_or([None, None], |(_, positive, negative)| [positive, negative]),
                 normalized_residuals: solutions.iter().map(|s| s.normalized_residual).collect(),
                 retained_identity: String::new(),
                 request,

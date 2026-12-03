@@ -1,6 +1,6 @@
 //! Lossless QPAC rows distinguish probe offsets from physical sideband frequencies.
 use super::{EncodedTypedCsv, TypedCsvSummary, csv_text};
-use rspice_core::engine::{QpacAnalysisResult, QpacInputQuantity};
+use rspice_core::engine::{QpacAnalysisResult, QpacInputQuantity, QpacOutput};
 
 pub(super) fn prepare(response: &QpacAnalysisResult) -> Option<EncodedTypedCsv> {
     let grid = response
@@ -69,13 +69,22 @@ pub(super) fn prepare(response: &QpacAnalysisResult) -> Option<EncodedTypedCsv> 
                 write("mna", &signal, unit, index, *coefficient)?;
             }
         }
-        write(
-            "differential",
-            &format!("V({},{})", request.output_node, request.output_ref),
-            "V",
-            grid.index_of(&request.output_lattice)?,
-            response.output_transfer[offset],
-        )?;
+        // A request without an output reads every row at every tuple, all
+        // listed above, and has no differential to add.
+        if let QpacOutput::Named {
+            node,
+            reference,
+            lattice,
+        } = &request.output
+        {
+            write(
+                "differential",
+                &format!("V({node},{reference})"),
+                "V",
+                grid.index_of(lattice)?,
+                *response.output_transfer.get(offset)?,
+            )?;
+        }
     }
     Some(EncodedTypedCsv {
         contents,

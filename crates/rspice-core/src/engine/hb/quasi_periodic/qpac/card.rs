@@ -33,9 +33,7 @@ fn request_fields(card: &QpacCard) -> Result<QpacRequest, SimulationError> {
         offsets_hz: vec![0.0],
         input_source: card.input_source.clone(),
         input_lattice: card.input_lattice.clone(),
-        output_node: card.output_node.clone(),
-        output_ref: card.output_ref.clone(),
-        output_lattice: card.output_lattice.clone(),
+        output: card.output.clone(),
         magnitude: card.magnitude.unwrap_or(1.0),
         phase_degrees: card.phase_degrees.unwrap_or(0.0),
         solver,
@@ -81,10 +79,8 @@ impl QpacRequest {
         Ok(QpacCard {
             sweep: QpacSweep::Explicit(self.offsets_hz.clone()),
             input_source: self.input_source.clone(),
-            output_node: self.output_node.clone(),
-            output_ref: self.output_ref.clone(),
             input_lattice: self.input_lattice.clone(),
-            output_lattice: self.output_lattice.clone(),
+            output: self.output.clone(),
             magnitude: Some(self.magnitude),
             phase_degrees: Some(self.phase_degrees),
             linear_solver: Some(

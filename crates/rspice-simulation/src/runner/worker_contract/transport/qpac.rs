@@ -42,9 +42,12 @@ impl WorkerQpacResultTransport {
             .checked_mul(coordinates)
             .ok_or("QPAC sweep shape overflow")?;
         let tuples = self.metadata.tuples.len();
+        // The output transfer and response: one value per offset beside a
+        // named output, and none without one.
+        let output_points = self.metadata.output_points();
         let expected = rows
             .checked_mul(tuples)
-            .and_then(|n| points.checked_mul(2).and_then(|p| n.checked_add(p)))
+            .and_then(|n| output_points.checked_mul(2).and_then(|p| n.checked_add(p)))
             .ok_or("QPAC payload shape overflow")?;
         // Every count is read from the metadata, so the packed buffer it
         // must equal bounds `rows` before anything is allocated from it.
@@ -52,7 +55,7 @@ impl WorkerQpacResultTransport {
             return Err("QPAC packed buffers differ from the bounded sweep layout".into());
         }
         let mut lengths = vec![tuples; rows];
-        lengths.extend([points, points]);
+        lengths.extend([output_points, output_points]);
         let limits = rspice_core::ResourceLimits::default();
         self.metadata
             .validate_transfer_layout_with_abort(&lengths, &limits, &rspice_core::NoAbort)

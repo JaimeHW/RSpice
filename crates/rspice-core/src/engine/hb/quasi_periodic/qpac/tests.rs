@@ -7,13 +7,44 @@ fn request() -> QpacRequest {
         offsets_hz: vec![0.0, 37.0, 127.0],
         input_source: "Vprobe".into(),
         input_lattice: vec![1, 0, -1],
-        output_node: "out".into(),
-        output_ref: "ref".into(),
-        output_lattice: vec![1, 0, -1],
+        output: QpacOutput::Named {
+            node: "out".into(),
+            reference: "ref".into(),
+            lattice: vec![1, 0, -1],
+        },
         magnitude: 0.2,
         phase_degrees: 73.0,
         solver: QuasiPeriodicAcConfig::default(),
     }
+}
+
+/// A named output writes exactly the fields, in the order, it always wrote,
+/// so its retained identity is the one it always had; a request without an
+/// output writes none of them, and half an output reads as no request.
+#[test]
+fn a_qpac_request_keeps_its_named_bytes_and_writes_no_output_apart() {
+    let named = serde_json::to_string(&request()).unwrap();
+    assert!(
+        named.starts_with(
+            "{\"offsets_hz\":[0.0,37.0,127.0],\"input_source\":\"Vprobe\",\"input_lattice\":[1,0,-1],\
+             \"output_node\":\"out\",\"output_ref\":\"ref\",\"output_lattice\":[1,0,-1],\
+             \"magnitude\":0.2,\"phase_degrees\":73.0,\"solver\":"
+        ),
+        "{named}"
+    );
+    let mut unnamed = request();
+    unnamed.output = QpacOutput::EverySideband {
+        bounds: Some(QpacLatticeBounds {
+            minimum: vec![-1, -1, -1],
+            maximum: vec![1, 0, 1],
+        }),
+    };
+    let json = serde_json::to_string(&unnamed).unwrap();
+    assert!(!json.contains("output_"), "{json}");
+    assert_eq!(serde_json::from_str::<QpacRequest>(&json).unwrap(), unnamed);
+    let mut half = serde_json::from_str::<serde_json::Value>(&named).unwrap();
+    half.as_object_mut().unwrap().remove("output_lattice");
+    assert!(serde_json::from_value::<QpacRequest>(half).is_err());
 }
 
 #[test]
@@ -137,7 +168,9 @@ fn qpac_engine_binds_three_tone_sources_differential_outputs_and_retained_identi
     // A linear circuit cannot translate into a different tuple. Changing the
     // observation must not accidentally keep publishing the input sideband.
     let mut converted = request();
-    converted.output_lattice = vec![0, 1, 0];
+    if let QpacOutput::Named { lattice, .. } = &mut converted.output {
+        *lattice = vec![0, 1, 0];
+    }
     let result = engine
         .run_qpac_from_qpss_with_abort(&netlist, converted, &point, &NoAbort)
         .unwrap();
@@ -156,7 +189,9 @@ fn qpac_engine_binds_three_tone_sources_differential_outputs_and_retained_identi
     ] {
         let mut bad = request();
         bad.input_lattice = input;
-        bad.output_lattice = output;
+        if let QpacOutput::Named { lattice, .. } = &mut bad.output {
+            *lattice = output;
+        }
         bad.input_source = source.into();
         assert!(
             engine

@@ -30,7 +30,10 @@ use crate::analysis::quasi_periodic::{
     QuasiPeriodicError, QuasiPeriodicGrid, QuasiPeriodicGridConfig, QuasiPeriodicSolution,
     QuasiPeriodicSolveConfig,
 };
-pub use qpac::{QpacAnalysisResult, QpacInputQuantity, QpacRequest, QpacResultMetadata};
+pub use qpac::{
+    QpacAnalysisResult, QpacInputQuantity, QpacLatticeBounds, QpacOutput, QpacRequest,
+    QpacResultMetadata,
+};
 pub use qpnoise::{
     QpnoiseAnalysisResult, QpnoiseContributorRank, QpnoiseFrequencyAxis, QpnoiseInput,
     QpnoiseIntegrated, QpnoiseIntegration, QpnoiseIntegrationMethod, QpnoiseLattices,
