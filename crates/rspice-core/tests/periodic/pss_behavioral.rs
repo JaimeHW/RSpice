@@ -294,7 +294,17 @@ fn pss_behavioral_integrals_support_autonomous_period_and_retained_state() {
     // Both resistors are shunted by integral voltage sources whose inputs do
     // not sense branch current. Their noise therefore cannot perturb the orbit.
     let noise = engine
-        .run_pnoise_oscillator_from_pss_with_abort(&netlist, config, &[1.0], &point, &NoAbort)
+        .run_pnoise_oscillator_from_pss_with_abort(
+            &netlist,
+            config,
+            &[1.0],
+            rspice_core::engine::PnoiseOutputVoltage {
+                node: "x",
+                reference: None,
+            },
+            &point,
+            &NoAbort,
+        )
         .unwrap();
     assert!(
         noise.diffusion_constant < 1e-35,

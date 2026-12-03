@@ -18,11 +18,19 @@
 
 use rspice_core::NoAbort;
 use rspice_core::analysis::PssConfig;
-use rspice_core::engine::{Engine, SimulationConfig};
+use rspice_core::engine::{Engine, PnoiseOutputVoltage, SimulationConfig};
 use rspice_core::netlist::Netlist;
 
 const K_B: f64 = 1.380649e-23;
 const T_REF: f64 = 400.15;
+
+/// The single-ended output `V(node)`.
+fn at(node: &str) -> PnoiseOutputVoltage<'_> {
+    PnoiseOutputVoltage {
+        node,
+        reference: None,
+    }
+}
 
 #[test]
 fn expression_capacitor_oscillator_noise_matches_radial_phase_diffusion() {
@@ -95,7 +103,14 @@ fn check_capacitor_radial_noise(cx: &str, cy: &str, initial_x: f64, stabilizatio
     }
     let offsets = [10.0, 100.0];
     let result = engine
-        .run_pnoise_oscillator_from_pss_with_abort(&netlist, config, &offsets, &point, &NoAbort)
+        .run_pnoise_oscillator_from_pss_with_abort(
+            &netlist,
+            config,
+            &offsets,
+            at("x"),
+            &point,
+            &NoAbort,
+        )
         .unwrap();
     let expected = 2.0 * K_B * T_REF * 1e3;
     assert!(
@@ -158,7 +173,14 @@ fn integral_oscillator_noise_matches_radial_phase_diffusion() {
             .unwrap();
         let offsets = [rate / 100.0, rate / 10.0];
         let result = engine
-            .run_pnoise_oscillator_from_pss_with_abort(&netlist, config, &offsets, &point, &NoAbort)
+            .run_pnoise_oscillator_from_pss_with_abort(
+                &netlist,
+                config,
+                &offsets,
+                at("x"),
+                &point,
+                &NoAbort,
+            )
             .unwrap_or_else(|error| panic!("rate={rate}, physical_y={physical_y}: {error}"));
         let expected = 2.0 * K_B * T_REF * 1e3;
         assert!(
@@ -212,7 +234,14 @@ i1 0 osc pulse(0 1 10u 10n 10n 1u 1)
         .run_pss_operating_point_with_abort(&netlist, config.clone(), &NoAbort)
         .expect("the oscillator orbit solves");
     let mut result = engine
-        .run_pnoise_oscillator_from_pss_with_abort(&netlist, config, &offsets, &point, &NoAbort)
+        .run_pnoise_oscillator_from_pss_with_abort(
+            &netlist,
+            config,
+            &offsets,
+            at("osc"),
+            &point,
+            &NoAbort,
+        )
         .expect("oscillator pnoise completes");
 
     assert!(!result.phase_noise_contributors.is_empty());
@@ -326,6 +355,111 @@ fn deck_pnoise_around_an_autonomous_pss_card_reports_phase_noise() {
     }
 }
 
+/// An oscillator's output noise is its carrier's power spread by L(f_m).
+///
+/// Demir's Eq. (35) gives the spectrum around the fundamental as the line
+/// power |X_1|^2 times the unit-area Lorentzian L. A one-sided spectrum
+/// doubles both, so the single-sideband density at f0 + f_m is `P1 * L(f_m)`
+/// with `P1 = 2 |X_1|^2`. P1 is read here from the orbit by a quadrature of
+/// the test's own, for a single-ended output, a differential one against an
+/// inverted copy of the tank, and one whose reference is ground.
+#[test]
+fn oscillator_output_noise_is_the_carrier_power_times_the_phase_noise() {
+    use rspice_core::abort_signal::NoAbort;
+    use rspice_core::engine::PeriodicNoiseResult;
+    use rspice_core::netlist::AnalysisCommand;
+    let netlist = Netlist::parse(
+        "oscillator output noise\nL1 osc 0 1u\nC1 osc 0 1u\nR1 osc 0 1k\n\
+         B1 osc 0 I=-0.051*v(osc)+0.025*v(osc)*v(osc)*v(osc)\nI1 0 osc PULSE(0 1 10u 10n 10n 1u 1)\n\
+         E1 inv 0 osc 0 -1\n\
+         .PSS AUTONOMOUS=TRUE PERIODGUESS=6.3u TSTABPERIODS=30 MAXITER=60 DAMPING=0.8 MAXPERIODCHANGE=0.05\n\
+         .PNOISE DEC 1 1k 100k OUT=V(osc)\n.PNOISE DEC 1 1k 100k OUT=V(osc,inv)\n\
+         .PNOISE DEC 1 1k 100k OUT=V(osc,0)\n.end\n",
+    )
+    .expect("deck parses");
+    let pss_card = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Pss(card) => Some(card),
+            _ => None,
+        })
+        .expect(".PSS card present");
+    let engine = Engine::default().resolved_for_netlist(&netlist);
+    let pss = engine
+        .run_pss_operating_point_with_abort(&netlist, PssConfig::from(pss_card.as_ref()), &NoAbort)
+        .expect("autonomous PSS converges");
+    let orbit = &pss.analysis().result;
+    let waveform = |name: &str| {
+        let index = orbit
+            .node_names
+            .iter()
+            .position(|node| node.eq_ignore_ascii_case(name))
+            .unwrap();
+        orbit.waveforms[index].values.clone()
+    };
+    // 2 |X_1|^2, X_1 = (1/T) integral v(t) exp(-j w0 t) dt by the trapezoidal
+    // rule on the orbit's own grid.
+    let carrier_power = |values: &[f64]| {
+        let (mut real, mut imaginary) = (0.0, 0.0);
+        for (times, levels) in orbit.time.windows(2).zip(values.windows(2)) {
+            let width = times[1] - times[0];
+            for (&time, &level) in times.iter().zip(levels) {
+                let phase = std::f64::consts::TAU * (time - orbit.time[0]) / orbit.period;
+                real += 0.5 * width * level * phase.cos();
+                imaginary -= 0.5 * width * level * phase.sin();
+            }
+        }
+        let (real, imaginary) = (real / orbit.period, imaginary / orbit.period);
+        2.0 * (real * real + imaginary * imaginary)
+    };
+    let tank = waveform("osc");
+    let difference: Vec<f64> = tank
+        .iter()
+        .zip(waveform("inv"))
+        .map(|(osc, inv)| osc - inv)
+        .collect();
+    let (single, differential) = (carrier_power(&tank), carrier_power(&difference));
+    // Van der Pol: A^2 = 4 (0.051 - 1/1k) / (3 * 0.025), so P1 = A^2 / 2.
+    assert!(
+        (single / (2.0 * 0.050 / 0.075) - 1.0).abs() < 0.05,
+        "the tank's carrier power is {single} V²"
+    );
+    assert!((differential / single - 4.0).abs() < 1e-9);
+
+    let cards = netlist
+        .analyses
+        .iter()
+        .filter_map(|analysis| match analysis {
+            AnalysisCommand::Pnoise(card) => Some(card),
+            _ => None,
+        });
+    let mut measured = 0;
+    for (card, expected) in cards.zip([single, differential, single]) {
+        let noise = engine
+            .run_pnoise_card_from_pss_with_abort(&netlist, card, &pss, &NoAbort)
+            .expect("PNOISE completes");
+        let PeriodicNoiseResult::Oscillator { output, result } = noise else {
+            panic!("an autonomous carrier reports phase noise, got {noise:?}");
+        };
+        assert!(
+            (result.output_carrier_power / expected - 1.0).abs() < 1e-9,
+            "{output}: {} V² against {expected} V² read from the orbit",
+            result.output_carrier_power
+        );
+        assert_eq!(result.output_noise.len(), result.frequencies.len());
+        for (density, level) in result.output_noise.iter().zip(&result.phase_noise_dbc) {
+            let ratio = density / 10.0_f64.powf(level / 10.0);
+            assert!(
+                (ratio / expected - 1.0).abs() < 1e-9,
+                "{output}: S_out / L is {ratio} V², the carrier power is {expected} V²"
+            );
+        }
+        measured += 1;
+    }
+    assert_eq!(measured, 3);
+}
+
 #[test]
 fn oscillator_phase_noise_honors_quiet_resistors() {
     let deck = "\
@@ -349,7 +483,14 @@ i1 0 osc pulse(0 1 10u 10n 10n 1u 1)
         .run_pss_operating_point_with_abort(&netlist, config.clone(), &NoAbort)
         .expect("the oscillator orbit solves");
     let error = engine
-        .run_pnoise_oscillator_from_pss_with_abort(&netlist, config, &[1.0e3], &point, &NoAbort)
+        .run_pnoise_oscillator_from_pss_with_abort(
+            &netlist,
+            config,
+            &[1.0e3],
+            at("osc"),
+            &point,
+            &NoAbort,
+        )
         .expect_err("a quiet resistor must be excluded from oscillator noise");
     assert!(
         error.to_string().contains("no modeled noise sources"),
@@ -402,6 +543,7 @@ fn autonomous_sampled_pnoise_preserves_phase_diffusion() {
             &netlist,
             pss.config().clone(),
             &offsets,
+            at("osc"),
             &pss,
             &NoAbort,
         )
@@ -555,6 +697,7 @@ fn autonomous_sampled_pnoise_behavioral_limiter_matches_independent_ppv() {
             &netlist,
             pss.config().clone(),
             &offsets,
+            at("osc"),
             &pss,
             &NoAbort,
         )

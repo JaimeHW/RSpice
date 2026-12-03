@@ -25,15 +25,35 @@
 //!
 //! whose corner sits at f_c = pi f0^2 c (Eq. (41)) and
 //! whose integral preserves the carrier power exactly.
+//!
+//! The same equation gives the noise an output voltage carries. Its term at
+//! harmonic i spreads the power |X_i|^2 of the two-sided line X_i, the
+//! output's Fourier coefficient on the orbit, into that unit-area Lorentzian.
+//! A one-sided spectrum folds the line at -f0 onto +f0, doubling both the
+//! carrier power and the density beside it, so the output noise at f0 + f_m
+//! is `P1 * L(f_m)` with `P1 = 2 |X_1|^2`, the fundamental's mean-square
+//! power `A^2 / 2` for peak amplitude A. This is PM noise in V^2/Hz on the
+//! single-sideband convention of Spectre's `noiseout=pm`: one sideband, half
+//! the power of the two.
 
 use super::pss::{PssCompanionStep, PssTraversal};
 use super::{Engine, SimulationError};
 use crate::abort_signal::AbortSignal;
-use crate::analysis::{NoiseSource, NoiseSourceType, PssConfig};
+use crate::analysis::{NoiseSource, NoiseSourceType, PeriodicWaveform, PssConfig, PssResult};
 use crate::numerics::integration::CompanionCoefficients;
 use crate::numerics::integration::IntegrationMethod;
 use crate::{Netlist, Value};
 use std::collections::HashMap;
+
+/// The voltage an oscillator's periodic noise is read at: `V(node)`, or
+/// `V(node, reference)` for a differential output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PnoiseOutputVoltage<'a> {
+    /// The positive terminal.
+    pub node: &'a str,
+    /// The negative terminal; `None` is ground.
+    pub reference: Option<&'a str>,
+}
 
 /// Result of oscillator phase-noise analysis.
 #[derive(Debug, Clone)]
@@ -42,6 +62,14 @@ pub struct OscPnoiseResult {
     pub frequencies: Vec<Value>,
     /// Single-sideband phase noise L(f_m) in dBc/Hz.
     pub phase_noise_dbc: Vec<Value>,
+    /// Mean-square power of the output voltage's fundamental on the converged
+    /// orbit, in V²: one-sided, `2 |X_1|^2` for the output's two-sided Fourier
+    /// coefficient X_1, which is `A^2 / 2` for a peak amplitude A.
+    pub output_carrier_power: Value,
+    /// Single-sideband PM noise density at the output in V²/Hz, on
+    /// `frequencies`: the one-sided density at f0 + f_m, which is
+    /// `output_carrier_power` times the linear L(f_m).
+    pub output_noise: Vec<Value>,
     /// One-sided phase-error PSD in rad²/Hz. Unlike the carrier-normalized
     /// voltage spectrum, this continues to grow inside the oscillator linewidth.
     pub phase_error_psd: Vec<Value>,
@@ -232,7 +260,8 @@ fn check_pnoise_card_carrier(
 /// A periodic conversion run reports output voltage or sampled timing PSD
 /// with a per-source breakdown; an oscillator phase-noise run reports a
 /// carrier-normalized single-sideband spectrum in dBc/Hz plus the Demir phase
-/// diffusion constant. Converting either into the other's units would either
+/// diffusion constant, and the PM noise that spectrum puts on the output
+/// probe in V^2/Hz. Converting either into the other's units would either
 /// invent a carrier the driven run does not have or discard the diffusion
 /// evidence, so the two stay distinct and the document projection handles
 /// both. The authored output probe travels with the result because the
@@ -339,6 +368,10 @@ impl Engine {
                 netlist,
                 operating_point.config().clone(),
                 &offsets,
+                PnoiseOutputVoltage {
+                    node: &card.output_node,
+                    reference: card.reference_node.as_deref(),
+                },
                 operating_point,
                 abort,
             )?;
@@ -419,16 +452,20 @@ impl Engine {
     /// diode and BJT shot noise, MOS/JFET/EKV/BSIM channel and flicker noise,
     /// tabulated and Verilog-A sources, and correlated BSIM4 thermal noise. Circuit structures are rebuilt from the same authenticated
     /// netlist, but the periodic orbit is never solved again.
+    ///
+    /// The phase noise is a property of the orbit; `output` names the voltage
+    /// whose single-sideband PM noise is reported beside it in V²/Hz.
     pub fn run_pnoise_oscillator_from_pss_with_abort(
         &self,
         netlist: &Netlist,
         config: PssConfig,
         offsets: &[Value],
+        output: PnoiseOutputVoltage<'_>,
         operating_point: &super::PssOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<OscPnoiseResult, SimulationError> {
         let engine = self.resolved_for_netlist(netlist);
-        engine.run_pnoise_oscillator_impl(netlist, config, offsets, operating_point, abort)
+        engine.run_pnoise_oscillator_impl(netlist, config, offsets, output, operating_point, abort)
     }
 
     fn run_pnoise_oscillator_impl(
@@ -436,6 +473,7 @@ impl Engine {
         netlist: &Netlist,
         config: PssConfig,
         offsets: &[Value],
+        output: PnoiseOutputVoltage<'_>,
         operating_point: &super::PssOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<OscPnoiseResult, SimulationError> {
@@ -469,6 +507,14 @@ impl Engine {
             &self.config,
             &config,
             crate::identity::AnalysisKind::PNoise,
+        )?;
+        // Read before the costly projection, so a probe that names no node
+        // is refused at once.
+        let output_carrier_power = output_carrier_power(
+            &operating_point.analysis().result,
+            output,
+            netlist.ground_policy(),
+            abort,
         )?;
 
         let (period, mut circuit, mut matrix, x0) = {
@@ -1091,15 +1137,14 @@ impl Engine {
         }
 
         let corner_hz = std::f64::consts::PI * f0 * f0 * c;
-        let phase_noise_dbc: Vec<Value> = offsets
+        let carrier_normalized: Vec<Value> = offsets
             .iter()
             .zip(coefficients.iter().skip(1))
-            .map(|(&fm, &coefficient)| {
-                // This smooth form is exact for the white-noise Lorentzian
-                // and has Demir's colored-noise limiting forms: the finite-DC
-                // coefficient controls the carrier linewidth, while away
-                // from the carrier L(fm) -> f0^2*c(fm)/fm^2.
-                let l = f0 * f0 * coefficient / (corner_hz * corner_hz + fm * fm);
+            .map(|(&fm, &coefficient)| carrier_normalized_density(f0, corner_hz, coefficient, fm))
+            .collect();
+        let phase_noise_dbc: Vec<Value> = carrier_normalized
+            .iter()
+            .map(|&l| {
                 if l > 0.0 {
                     10.0 * l.log10()
                 } else {
@@ -1107,6 +1152,23 @@ impl Engine {
                 }
             })
             .collect();
+        let output_noise = carrier_normalized
+            .iter()
+            .map(|&l| {
+                let density = if l > 0.0 {
+                    output_carrier_power * l
+                } else {
+                    0.0
+                };
+                if density.is_finite() {
+                    Ok(density)
+                } else {
+                    Err(SimulationError::Circuit(
+                        "oscillator output noise is outside the representable range".into(),
+                    ))
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         let phase_error_psd = offsets
             .iter()
@@ -1129,6 +1191,8 @@ impl Engine {
         Ok(OscPnoiseResult {
             frequencies: offsets.to_vec(),
             phase_noise_dbc,
+            output_carrier_power,
+            output_noise,
             phase_error_psd,
             diffusion_constant: c,
             period,
@@ -1138,6 +1202,89 @@ impl Engine {
             integrated_phase_noise: None,
             phase_noise_contributors,
         })
+    }
+}
+
+/// The carrier-normalized single-sideband density L(f_m), linear and per
+/// hertz: Demir's Lorentzian around the fundamental, of unit area over all
+/// offsets, whose corner is the zero-frequency `corner_hz`.
+///
+/// This smooth form is exact for the white-noise Lorentzian and has Demir's
+/// colored-noise limiting forms: the finite-DC coefficient controls the
+/// carrier linewidth, while away from the carrier L(fm) -> f0^2*c(fm)/fm^2.
+fn carrier_normalized_density(
+    f0: Value,
+    corner_hz: Value,
+    coefficient: Value,
+    offset: Value,
+) -> Value {
+    f0 * f0 * coefficient / (corner_hz * corner_hz + offset * offset)
+}
+
+/// Mean-square power `2 |X_1|^2` of one output voltage's fundamental on the
+/// converged orbit, in V².
+///
+/// The harmonic projection returns the physical peak amplitude A = 2 |X_1|,
+/// so the power is `A^2 / 2`. A terminal the netlist calls ground reads zero.
+fn output_carrier_power(
+    orbit: &PssResult,
+    output: PnoiseOutputVoltage<'_>,
+    ground: crate::netlist::GroundPolicy,
+    abort: &dyn AbortSignal,
+) -> Result<Value, SimulationError> {
+    let terminal = |name: &str| -> Result<Option<&[Value]>, SimulationError> {
+        let name = name.trim();
+        if ground.is_ground(name) {
+            return Ok(None);
+        }
+        orbit
+            .node_names
+            .iter()
+            .position(|node| node.eq_ignore_ascii_case(name))
+            .and_then(|index| orbit.waveforms.get(index))
+            .map(|waveform| Some(waveform.values.as_slice()))
+            .ok_or_else(|| {
+                SimulationError::Circuit(format!(
+                    "pnoise output node '{name}' not found in the periodic orbit's nodes"
+                ))
+            })
+    };
+    let positive = terminal(output.node)?;
+    let negative = output.reference.map(terminal).transpose()?.flatten();
+    let samples = orbit.time.len();
+    if [positive, negative]
+        .into_iter()
+        .flatten()
+        .any(|values| values.len() != samples)
+    {
+        return Err(SimulationError::Circuit(
+            "the periodic orbit's output waveform does not cover its time grid".into(),
+        ));
+    }
+    let level = |values: Option<&[Value]>, index: usize| values.map_or(0.0, |values| values[index]);
+    let difference = PeriodicWaveform::from_values(
+        (0..samples)
+            .map(|index| level(positive, index) - level(negative, index))
+            .collect(),
+    );
+    let harmonics = difference
+        .compute_harmonics_with_abort(&orbit.time, orbit.frequency, 1, abort)
+        .map_err(|error| match error {
+            crate::analysis::fourier::FourierError::Aborted => SimulationError::Aborted,
+            other => SimulationError::Circuit(format!(
+                "cannot read the output's fundamental from the periodic orbit: {other}"
+            )),
+        })?;
+    let amplitude = harmonics
+        .get(1)
+        .map_or(0.0, |fundamental| fundamental.magnitude);
+    let power = 0.5 * amplitude * amplitude;
+    if power.is_finite() {
+        Ok(power)
+    } else {
+        Err(SimulationError::Circuit(
+            "the output's carrier power is outside the representable range".into(),
+        ))
     }
 }
 
@@ -1235,6 +1382,8 @@ mod integration_tests {
         let mut result = OscPnoiseResult {
             frequencies: offsets,
             phase_noise_dbc: voltage,
+            output_carrier_power: 1.0,
+            output_noise: vec![0.0; 2],
             phase_error_psd,
             diffusion_constant: diffusion,
             period: 1.0 / carrier,
@@ -1276,6 +1425,39 @@ mod integration_tests {
             (1e-300, 1.0, 1.0),
         ] {
             assert!(oscillator_phase_error_density(carrier, offset, coefficient).is_err());
+        }
+    }
+
+    /// Demir's Eq. (35) spreads each carrier line's power into a unit-area
+    /// Lorentzian, so the output noise `P1 * L` integrated over every offset,
+    /// on both sides of the carrier, gives back exactly the carrier power P1.
+    /// Substituting `f_m = f_c tan(theta)` maps the whole offset axis onto a
+    /// finite interval, so the tails are counted rather than cut off.
+    #[test]
+    fn output_noise_integrates_to_the_carrier_power_it_was_spread_from() {
+        let samples = 4096;
+        let step = std::f64::consts::PI / samples as Value;
+        for (carrier, diffusion, carrier_power) in [
+            (1.0e3, 1.0e-4, 0.37),
+            (159.155e3, 3.0e-20, 1.33),
+            (2.4e9, 1.0e-21, 2.5e-3),
+        ] {
+            let corner = std::f64::consts::PI * carrier * carrier * diffusion;
+            let integral: Value = (0..samples)
+                .map(|index| {
+                    let theta = -std::f64::consts::FRAC_PI_2 + (index as Value + 0.5) * step;
+                    let offset = corner * theta.tan();
+                    let jacobian = corner / theta.cos().powi(2);
+                    carrier_power
+                        * carrier_normalized_density(carrier, corner, diffusion, offset)
+                        * jacobian
+                        * step
+                })
+                .sum();
+            assert!(
+                (integral / carrier_power - 1.0).abs() < 1e-11,
+                "{carrier} Hz carrier: {integral:e} V² of {carrier_power:e} V²"
+            );
         }
     }
 

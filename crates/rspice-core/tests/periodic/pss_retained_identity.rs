@@ -163,6 +163,10 @@ fn identityless_pss_artifacts_parse_but_fail_closed_for_all_dependent_reuse() {
             &netlist,
             oscillator_config,
             &[1.0e4],
+            rspice_core::engine::PnoiseOutputVoltage {
+                node: "out",
+                reference: None,
+            },
             &legacy,
             &NoAbort,
         )

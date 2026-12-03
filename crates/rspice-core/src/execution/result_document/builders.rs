@@ -3862,7 +3862,10 @@ impl AnalysisResultDocument {
     ///
     /// The spectrum is carrier-normalized by construction, and the Demir
     /// diffusion evidence travels with it so a reader can check that the
-    /// published curve preserves carrier power.
+    /// published curve preserves carrier power. The output's single-sideband
+    /// noise in V^2/Hz is published under the name and unit a driven run
+    /// gives its output noise, so a deck reads its output noise the same way
+    /// whether the circuit is driven or oscillates.
     fn from_oscillator_pnoise(
         analysis: AnalysisInstanceId,
         output: &str,
@@ -3906,6 +3909,27 @@ impl AnalysisResultDocument {
                 samples: finite_samples(LOCATION, "phase_noise", &result.phase_noise_dbc)?,
             },
         )?];
+        if result.output_noise.len() != point_count {
+            return Err(source_error(
+                LOCATION,
+                "the output noise density does not cover every swept offset",
+            ));
+        }
+        signals.push(ResultSignal::new(
+            analysis_descriptor(
+                LOCATION,
+                "output_noise",
+                "Output noise density",
+                SignalUnit::Custom("V^2/Hz".into()),
+                SignalValueType::Real,
+                point_count,
+            )?,
+            None,
+            SeriesAvailability::Available,
+            SeriesValues::Real {
+                samples: finite_samples(LOCATION, "output_noise", &result.output_noise)?,
+            },
+        )?);
         if result.phase_error_psd.len() != point_count {
             return Err(source_error(
                 LOCATION,
