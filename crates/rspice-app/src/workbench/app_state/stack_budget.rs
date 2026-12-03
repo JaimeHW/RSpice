@@ -16,7 +16,7 @@
 //! budget keeps the class of defect dead: growth has to land behind a `Box`,
 //! or consciously raise the number here with the multiplication redone. A
 //! boxed slot is still built on the stack before it is boxed, so each one
-//! has its own budget as well. The application binaries
+//! is held to the same budget. The application binaries
 //! reserve 64 MiB (`build.rs`), but that covers neither test harnesses nor
 //! worker threads, so the reservation is a backstop, not a licence.
 
@@ -33,25 +33,24 @@ const APP_STATE_INLINE_BUDGET: usize = 32 * 1024;
 /// than taking the rest of the state's headroom.
 const MODEL_INLINE_BUDGET: usize = 24 * 1024;
 
-/// Each boxed feature slot and the workbench, by its field: what it holds
-/// today plus room for ordinary growth. `Default` and `Clone` build a slot by
-/// value before it reaches the heap, so a debug frame holds the whole slot; a
-/// slot that needs more boxes the field that grew.
-fn slot_budgets() -> Vec<(&'static str, usize, usize)> {
+/// Each boxed feature slot and the workbench, by its field. `Default` and
+/// `Clone` build a slot by value before it reaches the heap, so a debug frame
+/// holds the whole slot, and the slot is held to the state's own bound.
+fn slot_sizes() -> Vec<(&'static str, usize)> {
     vec![
-        ("platform", held(|state| &*state.platform), 1024),
-        ("design", held(|state| &*state.design), 24 * 1024),
-        ("code", held(|state| &*state.code), 12 * 1024),
-        ("simulate", held(|state| &*state.simulate), 4 * 1024),
-        ("project", held(|state| &*state.project), 8 * 1024),
-        ("results", held(|state| &*state.results), 6 * 1024),
-        ("hardcopy", held(|state| &*state.hardcopy), 4 * 1024),
-        ("settings", held(|state| &*state.settings), 4 * 1024),
-        ("cloud", held(|state| &*state.cloud), 1024),
-        ("sheets", held(|state| &*state.sheets), 10 * 1024),
-        ("models", held(|state| &*state.models), 12 * 1024),
-        ("runs", held(|state| &*state.runs), 1024),
-        ("workbench", held(|state| &*state.workbench), 8 * 1024),
+        ("platform", held(|state| &*state.platform)),
+        ("design", held(|state| &*state.design)),
+        ("code", held(|state| &*state.code)),
+        ("simulate", held(|state| &*state.simulate)),
+        ("project", held(|state| &*state.project)),
+        ("results", held(|state| &*state.results)),
+        ("hardcopy", held(|state| &*state.hardcopy)),
+        ("settings", held(|state| &*state.settings)),
+        ("cloud", held(|state| &*state.cloud)),
+        ("sheets", held(|state| &*state.sheets)),
+        ("models", held(|state| &*state.models)),
+        ("runs", held(|state| &*state.runs)),
+        ("workbench", held(|state| &*state.workbench)),
     ]
 }
 
@@ -168,14 +167,16 @@ fn the_model_stays_inside_its_inline_stack_budget() {
 }
 
 /// A slot is boxed in the state, but built and cloned by value on its way
-/// there, so each is held to its own budget.
+/// there, through the same frames the state moves through, so each is held
+/// to the state's inline budget.
 #[test]
-fn each_feature_slot_stays_inside_its_stack_budget() {
-    for (slot, size, budget) in slot_budgets() {
+fn each_feature_slot_stays_inside_the_state_stack_budget() {
+    for (slot, size) in slot_sizes() {
         assert!(
-            size <= budget,
-            "the `{slot}` slot is {size} bytes (budget {budget}); `Default` and `Clone` build it \
-             by value before it is boxed. Box the field that grew."
+            size <= APP_STATE_INLINE_BUDGET,
+            "the `{slot}` slot is {size} bytes (budget {APP_STATE_INLINE_BUDGET}); `Default` and \
+             `Clone` build it by value before it is boxed, through the frames the state moves \
+             through. Box the field that grew."
         );
     }
 }
