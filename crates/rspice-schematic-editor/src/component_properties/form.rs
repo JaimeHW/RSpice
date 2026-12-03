@@ -134,9 +134,55 @@ pub fn property_form(
         .cloned()
         .partition(|definition| definition.display_mode == DisplayMode::Advanced);
     PropertyForm {
-        groups: group_by_category(&open),
-        advanced: group_by_category(&advanced),
+        groups: lead_with_lone_rows(group_by_category(&open)),
+        advanced: lead_with_lone_rows(group_by_category(&advanced)),
     }
+}
+
+/// The categories whose fields a part rarely sets: a form shows such a group
+/// folded while the instance sets none of its fields, and says how many it
+/// holds.
+const RARELY_SET: &[&str] = &[
+    "Aging",
+    "Advanced AC",
+    "Bill of materials",
+    "Distortion",
+    "Initial conditions",
+    "Mismatch",
+    "Noise",
+    "Overlap",
+    "Parasitics",
+    "Scaling",
+    "Self-heating",
+    "Stress",
+    "Temperature",
+    "Tolerance",
+    "Window",
+];
+
+/// Whether a group of `category` is one a part rarely sets, and so is shown
+/// folded while none of its fields is set.
+#[must_use]
+pub fn folds_when_unset(category: &str) -> bool {
+    RARELY_SET
+        .iter()
+        .any(|rarely| rarely.eq_ignore_ascii_case(category))
+}
+
+/// A heading over one row says no more than the row's label: a group of one
+/// row gives up its heading, and its row joins the unheaded rows that lead
+/// the form, in schema order.
+fn lead_with_lone_rows(groups: Vec<PropertyGroup>) -> Vec<PropertyGroup> {
+    let (lone, headed): (Vec<_>, Vec<_>) =
+        groups.into_iter().partition(|group| group.rows.len() == 1);
+    if lone.is_empty() {
+        return headed;
+    }
+    let lead = PropertyGroup {
+        category: String::new(),
+        rows: lone.into_iter().flat_map(|group| group.rows).collect(),
+    };
+    std::iter::once(lead).chain(headed).collect()
 }
 
 /// Render the parameter form and return its first keyboard-focus target.
@@ -1054,6 +1100,10 @@ pub fn section_band(ui: &mut Ui, title: &str, pane: egui::Rect) {
 /// second header style beside the section band above it; monospace is for
 /// values and identifiers, not for headings.
 fn property_group_heading(ui: &mut Ui, label: &str) {
+    // The rows that lead a form stand under no heading.
+    if label.is_empty() {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, GROUP_HEADING_H), Sense::hover());
