@@ -354,6 +354,57 @@ fn a_name_the_design_lacks_is_flagged_on_its_row_and_by_check() {
     );
 }
 
+/// A probe the drawing cannot show, pressed in Design's navigator, opens
+/// Simulate's Outputs page, which lists it with why: the dock keeps its page,
+/// as Measurements stands only while Results is in front. A probe the
+/// drawing shows selects its net and leaves Design in front.
+#[test]
+fn a_probe_the_drawing_cannot_show_opens_the_outputs_page() {
+    use rspice_app_state::state::SimulationPage;
+    use rspice_app_workbench::workbench::state::Workspace;
+
+    let mut engineer = Engineer::new_project("probes");
+    let e = &mut engineer;
+    one_pole_amplifier(e, &["1000"]);
+    add_output(e, "typo", "V(outt)", true);
+    add_output(e, "vout", "V(out)", true);
+    let dock = e.replay.app.state.workbench.console_page;
+
+    let press_probe = |e: &mut Engineer, name: &str| {
+        e.replay.app.state.simulate.simulation_page = SimulationPage::Variables;
+        e.replay.app.state.workbench.activate(Workspace::Design);
+        e.press("Navigator", Role::Tab);
+        let role = e
+            .step(Vec::new())
+            .iter()
+            .find(|control| control.label == name)
+            .map(|control| control.role)
+            .unwrap_or_else(|| panic!("the navigator lists the probe {name}"));
+        e.press(name, role);
+        e.step(Vec::new());
+    };
+
+    press_probe(e, "vout");
+    assert_eq!(
+        e.replay.app.state.workbench.workspace,
+        Workspace::Design,
+        "a probe the drawing shows is shown there"
+    );
+    assert_eq!(
+        e.replay.app.state.simulate.simulation_page,
+        SimulationPage::Variables
+    );
+
+    press_probe(e, "typo");
+    let state = &e.replay.app.state;
+    assert_eq!(state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(state.simulate.simulation_page, SimulationPage::Outputs);
+    assert_eq!(
+        state.workbench.console_page, dock,
+        "the dock keeps the page it showed"
+    );
+}
+
 /// The plan's output check is built once for the plan as it stands: two frames
 /// of Outputs build it once, and a choice in its Save menu builds it again.
 #[test]
