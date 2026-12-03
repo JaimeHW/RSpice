@@ -162,11 +162,12 @@ pub(crate) fn fix_page(cx: &mut Cx<'_, SimulateFeature>, mode: RunMode) -> Simul
 }
 
 /// Why the rows of Corners & sweeps make no points to run, as the run set's
-/// own check of them says it, to the end of its first clause: `paired rows
-/// need the same number of values`; with the row it is about, where it
-/// names one. The check reads the rows alone, not the design's sources and
-/// variables they name, which the check before a run reads: that walks the
-/// whole design, too much for a line the toolbar draws on every frame.
+/// own check of them says it in a few words, `paired rows don't match`, or,
+/// where the check gives none, to the end of its first clause; with the row
+/// it is about, where it names one. The check reads the rows alone, not the
+/// design's sources and variables they name, which the check before a run
+/// reads: that walks the whole design, too much for a line the toolbar draws
+/// on every frame.
 fn corners_refusal(model: &Model) -> Option<(String, Option<String>)> {
     let state = swept(&model.sim_setup.run_set);
     let validation = run_set::validate_for_plan(
@@ -179,7 +180,10 @@ fn corners_refusal(model: &Model) -> Option<(String, Option<String>)> {
         },
     );
     let error = validation.errors.into_iter().next()?;
-    Some((first_clause(&error.message), error.dimension_id))
+    let words = error
+        .short
+        .map_or_else(|| first_clause(&error.message), str::to_owned);
+    Some((words, error.dimension_id))
 }
 
 /// A refusal's first clause as a line goes on after a mode's name: without

@@ -736,7 +736,8 @@ fn the_mode_rows_open_their_setup_pages() {
 }
 
 /// Paired rows of different lengths make no points: the chip and the
-/// Corners & sweeps row say why in the run set's own words, not a count.
+/// Corners & sweeps row say why in the run set's own short words, not a
+/// count.
 #[test]
 fn corners_that_make_no_points_say_why_instead_of_a_count() {
     use rspice_simulation_contract::run_set::{
@@ -762,10 +763,10 @@ fn corners_that_make_no_points_say_why_instead_of_a_count() {
     assert!(
         chip(&user)
             .0
-            .contains(", Corners & sweeps \u{b7} paired rows need the same number of values;"),
+            .contains(", Corners & sweeps \u{b7} paired rows don't match;"),
         "{}",
         chip(&user).0
     );
     press_chip(&mut user);
-    user.expect("Corners & sweeps: Paired rows need the same number of values");
+    user.expect("Corners & sweeps: Paired rows don't match");
 }
