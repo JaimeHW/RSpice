@@ -44,7 +44,7 @@ pub use annotations::{
     BadgeLayoutMemo, BadgePlacement, BadgeSubject, OperatingPointCanvasAnnotation, PlacedBadge,
     place_badges,
 };
-pub use empty::draw_empty_hint;
+pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{draw_keyboard_focus, keyboard_focus_matches_selection};
 
 const CULL_MARGIN: f32 = 160.0;

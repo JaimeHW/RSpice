@@ -134,21 +134,33 @@ pub(super) fn draw_scene(
         rspice_schematic_editor::view::drawing::draw_hover_outline(painter, block);
     }
 
-    // First-run guidance: an empty drawing says what to do next instead of
-    // presenting a silent dot field.
+    // First-run guidance: an empty drawing names the commands that start
+    // one, with the keys bound to them now, in the middle of its paper.
     if !drawing_has_objects(state.model) {
-        let drawing_area = drawing_sheet
-            .geometry
-            .drawing_area
-            .screen_rect(viewport)
-            .intersect(available);
+        use crate::workbench::design::commands::DesignCommand;
+        use crate::workbench::framework::command_registry::ids;
+        let ctx = painter.ctx();
+        let key = |command| {
+            state.model.preferences.shortcuts().resolved_label(
+                state.commands,
+                command,
+                crate::workbench::app_state::runtime_command_platform(ctx),
+                ctx.os(),
+            )
+        };
+        let command = |name, command| scene::HintCommand {
+            name,
+            key: key(command),
+        };
         scene::draw_empty_hint(
             painter,
-            if drawing_area.is_positive() {
-                drawing_area
-            } else {
-                available
-            },
+            drawing_sheet.geometry.drawing_area.screen_rect(viewport),
+            &[
+                command("Place instance", DesignCommand::PlaceInstance.key()),
+                command("Draw wire", DesignCommand::PlaceWire.key()),
+                command("Place ground", DesignCommand::PlaceGround.key()),
+                command("Command palette", ids::COMMAND_PALETTE),
+            ],
         );
     }
 
