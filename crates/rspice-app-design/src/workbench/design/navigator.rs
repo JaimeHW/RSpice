@@ -43,7 +43,7 @@ use crate::workbench::docks::navigator::{
     empty_navigator_row, panel_search_keys, row_context_menu, schematic_nav_row_indented_response,
     search_focus_requested,
 };
-use crate::workbench::state::{ConsolePage, Workspace};
+use crate::workbench::state::Workspace;
 
 mod find_matches;
 pub mod hierarchy_tree;
@@ -1675,7 +1675,7 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 
 fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
     let Some(target) = raw_probe_target(expression) else {
-        open_measurements(cx.wb);
+        open_outputs(cx);
         return;
     };
 
@@ -1689,7 +1689,7 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
                 .iter()
                 .find(|component| component.name.eq_ignore_ascii_case(component_name))
             else {
-                open_measurements(cx.wb);
+                open_outputs(cx);
                 return;
             };
             let (id, position) = (component.id, component.pos);
@@ -1706,7 +1706,7 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
                 Err(error) => {
                     cx.wb
                         .prompt(format!("The probed net cannot be revealed: {error}"));
-                    open_measurements(cx.wb);
+                    open_outputs(cx);
                     return;
                 }
             };
@@ -1723,7 +1723,7 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
                 .map(|name| nets.iter().find(|net| net.name.eq_ignore_ascii_case(name)))
                 .collect::<Option<Vec<_>>>()
             else {
-                open_measurements(cx.wb);
+                open_outputs(cx);
                 return;
             };
             let names = resolved
@@ -1996,10 +1996,11 @@ pub fn find_navigator_object_references(
     wb.outbox.push(FocusNavigatorSearch);
 }
 
-fn open_measurements(wb: &mut WorkbenchSession) {
-    wb.console_page = ConsolePage::Measurements;
-    wb.console_visible = true;
-    wb.console_maximized = false;
+/// Open Simulate's Outputs page, which lists the test's outputs with what
+/// the shown run read of each: where a probe the drawing cannot show is
+/// found.
+fn open_outputs(cx: &mut Cx<'_, DesignFeature>) {
+    cx.execute(ids::SIMULATION_OUTPUTS);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

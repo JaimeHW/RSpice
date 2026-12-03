@@ -705,6 +705,7 @@ pub mod ids {
         SHOW_RUN_DECK = "show-run-deck";
         SIMULATION_ANALYSES = "simulation-analyses";
         SIMULATION_EXCITATIONS = "simulation-excitations";
+        SIMULATION_OUTPUTS = "simulation-outputs";
         SIMULATE_WORKSPACE = "simulate";
         STIMULUS_WORKSPACE = "stimulus";
         STOP_SIMULATION = "stop-run";

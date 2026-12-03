@@ -285,9 +285,7 @@ pub mod workbench {
         pub(crate) use navigator_tree::*;
         pub(crate) use rspice_app_state::workbench::workspace::Workspace;
         pub(crate) use stimulus_editor::*;
-        pub(crate) use workbench_session::{
-            ConsolePage, Drawer, WorkbenchSession, WorkspaceDocumentId,
-        };
+        pub(crate) use workbench_session::{Drawer, WorkbenchSession, WorkspaceDocumentId};
 
         pub mod stimulus_editor;
     }

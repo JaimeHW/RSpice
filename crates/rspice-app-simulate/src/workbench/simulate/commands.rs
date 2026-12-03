@@ -149,7 +149,7 @@ impl SimulateCommand {
             Self::Page(SimulationPage::Analyses) => ids::SIMULATION_ANALYSES,
             Self::Page(SimulationPage::Excitations) => ids::SIMULATION_EXCITATIONS,
             Self::Page(SimulationPage::Variables) => CommandKey::new("simulation-variables"),
-            Self::Page(SimulationPage::Outputs) => CommandKey::new("simulation-outputs"),
+            Self::Page(SimulationPage::Outputs) => ids::SIMULATION_OUTPUTS,
             Self::Page(SimulationPage::RunSet) => CommandKey::new("simulation-run-set"),
             Self::Page(SimulationPage::Models) => CommandKey::new("simulation-models"),
             Self::Page(SimulationPage::ConnectRules) => CommandKey::new("simulation-connect-rules"),
