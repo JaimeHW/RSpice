@@ -1476,6 +1476,12 @@ const PROPERTY_LABEL_FRACTION: f32 = 0.4;
 /// never binds, leaving inspector docks and narrow asides untouched.
 const PROPERTY_LABEL_MAX_W: f32 = 176.0;
 
+/// How wide a form's number field stands where the form asks for one
+/// ([`property_row_number_input`]): room for the figures it holds and no
+/// more, however wide its value column. A value column narrower than this is
+/// the field's width, as in an inspector.
+pub const FORM_NUMBER_W: f32 = 124.0;
+
 /// Label and value column widths, and the gap between them, for a row whose
 /// text spans `inner_width`: shared by every property row so a read-only row
 /// and an editable row in the same list line up to the pixel.
@@ -1544,6 +1550,15 @@ impl RowSlot {
     /// row's top and bottom.
     fn field(&self) -> Rect {
         body::row_field(self.value)
+    }
+
+    /// [`Self::field`] no wider than `most`, from the value column's left.
+    fn field_at_most(&self, most: f32) -> Rect {
+        let field = self.field();
+        Rect::from_min_size(
+            field.min,
+            Vec2::new(field.width().min(most), field.height()),
+        )
     }
 
     /// Put the cursor back under the row once a widget has been placed in it.
@@ -1984,6 +1999,29 @@ pub fn property_row_input_with_hint(
         invalid,
         None,
         stand_in,
+        None,
+    )
+}
+
+/// [`property_row_input`] for a number: the field is [`FORM_NUMBER_W`] wide,
+/// room for its figures, not a text field's width.
+pub fn property_row_number_input(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    invalid: bool,
+) -> Response {
+    let field = FieldText::new(ui, value, invalid);
+    let mut layout = field.layouter();
+    property_row_text_edit_in(
+        ui,
+        label,
+        hinted_edit(value, ""),
+        Some((&field, &mut layout)),
+        invalid,
+        None,
+        None,
+        Some(FORM_NUMBER_W),
     )
 }
 
@@ -2010,6 +2048,7 @@ pub fn property_row_input_with_default(
         invalid,
         None,
         stand_in,
+        None,
     )
 }
 
@@ -2043,6 +2082,7 @@ pub fn property_row_input_with_hint_labelled(
         invalid,
         Some(label_width),
         stand_in,
+        None,
     )
 }
 
@@ -2167,6 +2207,8 @@ impl FieldText {
     }
 }
 
+/// A text row's field, no wider than `most` where the form asks.
+#[expect(clippy::too_many_arguments)]
 fn property_row_text_edit_in<'t>(
     ui: &mut Ui,
     label: &str,
@@ -2175,11 +2217,12 @@ fn property_row_text_edit_in<'t>(
     invalid: bool,
     label_width: Option<f32>,
     stand_in: Option<StandIn>,
+    most: Option<f32>,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
     let (slot, row) = field_slot(ui, label_width, Sense::hover());
     row_label(ui, slot.label, label);
-    let value_rect = slot.field();
+    let value_rect = most.map_or_else(|| slot.field(), |most| slot.field_at_most(most));
     let ink = if invalid { t.color.err } else { t.color.text };
     // A value longer than its field ends in an ellipsis while the field
     // rests, so a cut reads as a cut, as it does on a read-only row. Being

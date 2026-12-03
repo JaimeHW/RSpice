@@ -13,7 +13,8 @@ use rspice_simulation_contract::run_set::{
     RunSetAction,
 };
 use rspice_ui_kit::panels::{
-    panel_body, property_row_control, property_row_input, section_header, section_header_words,
+    panel_body, property_row_control, property_row_number_input, section_header,
+    section_header_words,
 };
 
 use crate::product::{DesignVariableId, SavedOutputId, SimulationPlanId};
@@ -283,13 +284,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let outputs = output_choices(cx.model);
     panel_body(ui, |ui| {
         section_header(ui, "Search", None);
-        // The form stands in the page's left half, as a column of the
-        // Options page does.
-        let half = ui.available_width() * 0.5;
-        ui.scope(|ui| {
-            ui.set_max_width(half);
-            search(ui, cx);
-        });
+        search(ui, cx);
         section_header_words(ui, "Tunable variables", Some("Ticked Tunable on Variables"));
         variables(ui, cx, plan, &best, digits);
         section_header(ui, "Goals", None);
@@ -313,7 +308,7 @@ fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             "simulate.optimization.method",
             &names,
             &mut chosen,
-            SegmentedWidth::Equal,
+            SegmentedWidth::Fitted,
         )
     });
     if picked {
@@ -330,7 +325,7 @@ fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .steps
         .take()
         .unwrap_or_else(|| (setup.steps.to_string(), None));
-    let response = property_row_input(ui, "Steps", &mut text, refused.is_some());
+    let response = property_row_number_input(ui, "Steps", &mut text, refused.is_some());
     let response = match &refused {
         Some(reason) => response.on_hover_text(reason.as_str()),
         None => response.on_hover_text("The most candidates the run simulates."),

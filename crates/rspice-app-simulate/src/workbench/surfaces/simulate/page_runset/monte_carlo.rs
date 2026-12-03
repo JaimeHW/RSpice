@@ -17,12 +17,16 @@ use rspice_simulation_contract::run_set::{
     MonteCarloEdit, RunSetAction, SamplingMethod, StatisticalDistribution, StatisticalParameter,
     Variation, VariesIn,
 };
-use rspice_ui_kit::panels::{panel_body, property_row_control, property_row_input, section_header};
+use rspice_ui_kit::panels::{
+    panel_body, property_row_control, property_row_number_input, section_header,
+};
 
 use crate::ui::widgets::table::{
     Cell, CellEditor, DataTable, EditOutcome, RowKey, SortKey, TableState, TextRun,
 };
-use crate::ui::widgets::{Button, SegmentedWidth, menu_button, menu_radio_rows, segmented};
+use crate::ui::widgets::{
+    Button, SegmentedWidth, menu_button, menu_radio_rows, segmented, segmented_fitted_width,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
@@ -234,12 +238,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let digits = page_variables::significant_digits(cx.model);
     panel_body(ui, |ui| {
         section_header(ui, "Sampling", None);
-        // The form stands in the page's left half, as Optimization's does.
-        let half = ui.available_width() * 0.5;
-        ui.scope(|ui| {
-            ui.set_max_width(half);
-            sampling(ui, cx);
-        });
+        sampling(ui, cx);
         section_header(ui, "Statistical parameters", None);
         parameters(ui, cx, digits);
     });
@@ -249,16 +248,21 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 /// The Sampling form.
 fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let setup = cx.model.sim_setup.run_set.monte_carlo.clone();
+    let variations = Variation::ALL.map(Variation::label);
+    let methods = SamplingMethod::ALL.map(SamplingMethod::label);
+    // The two groups stand one above the other at one width, the wider
+    // group's fitted width, so neither reads ragged against the other.
+    let width = segmented_fitted_width(ui, &variations).max(segmented_fitted_width(ui, &methods));
     let mut chosen = Variation::ALL
         .iter()
         .position(|held| *held == setup.variation)
         .unwrap_or(0);
-    let names = Variation::ALL.map(Variation::label);
     if property_row_control(ui, "Variation", |ui| {
+        ui.set_max_width(width);
         segmented(
             ui,
             "simulate.monte_carlo.variation",
-            &names,
+            &variations,
             &mut chosen,
             SegmentedWidth::Equal,
         )
@@ -269,12 +273,12 @@ fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         .iter()
         .position(|held| *held == setup.method)
         .unwrap_or(0);
-    let names = SamplingMethod::ALL.map(SamplingMethod::label);
     if property_row_control(ui, "Method", |ui| {
+        ui.set_max_width(width);
         segmented(
             ui,
             "simulate.monte_carlo.method",
-            &names,
+            &methods,
             &mut chosen,
             SegmentedWidth::Equal,
         )
@@ -395,7 +399,7 @@ fn number_field(
             (held.clone(), None)
         }
     };
-    let response = property_row_input(ui, field.label(), &mut text, refused.is_some());
+    let response = property_row_number_input(ui, field.label(), &mut text, refused.is_some());
     let response = match &refused {
         Some(reason) => response.on_hover_text(reason.as_str()),
         None => response.on_hover_text(hint),

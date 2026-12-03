@@ -728,7 +728,7 @@ fn preset_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             "simulation.options.preset",
             &names,
             &mut chosen,
-            SegmentedWidth::Equal,
+            SegmentedWidth::Fitted,
         )
     });
     if picked {

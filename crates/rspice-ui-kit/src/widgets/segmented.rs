@@ -36,8 +36,13 @@ pub enum SegmentedWidth {
     /// Fill the available width in equal segments, as a control in a form's
     /// field column does, so the options stand in that column's thirds or
     /// quarters. A label wider than its share gives the group its natural
-    /// proportions instead, stretched to the width.
+    /// proportions instead, stretched to the width. For a group whose caller
+    /// sized the width to agree with the controls above and below it.
     Equal,
+    /// Equal segments, each as wide as the widest option: a form's control,
+    /// as wide as its options say and no wider however wide its column. Where
+    /// the column is narrower, the group keeps its options' proportions.
+    Fitted,
 }
 
 /// Each option's width when the group hugs its options.
@@ -65,6 +70,15 @@ fn natural_widths(ui: &Ui, options: &[&str]) -> Vec<f32> {
 /// panel sized from the rows it holds.
 pub fn segmented_natural_width(ui: &Ui, options: &[&str]) -> f32 {
     natural_widths(ui, options).iter().sum()
+}
+
+/// How wide a [`SegmentedWidth::Fitted`] group of `options` stands: a
+/// segment for each option, each the widest option's width. Groups that
+/// stand one above another agree by each drawing [`SegmentedWidth::Equal`]
+/// in the widest of their fitted widths.
+pub fn segmented_fitted_width(ui: &Ui, options: &[&str]) -> f32 {
+    let widest = natural_widths(ui, options).into_iter().fold(0.0, f32::max);
+    widest * options.len() as f32
 }
 
 /// Contiguous option buttons matching the mockup `.segmented` control.
@@ -98,8 +112,11 @@ pub fn segmented_where(
     let natural_widths = natural_widths(ui, options);
     let desired_width = natural_widths.iter().sum::<f32>();
     let phone = ui.ctx().content_rect().width() <= PHONE_MAX_WIDTH;
-    let fill = sizing == SegmentedWidth::Equal;
-    let width = if fill || (phone && sizing == SegmentedWidth::PhoneStretch) {
+    let fitted = sizing == SegmentedWidth::Fitted;
+    let fill = sizing == SegmentedWidth::Equal || fitted;
+    let width = if fitted {
+        segmented_fitted_width(ui, options).min(ui.available_width())
+    } else if fill || (phone && sizing == SegmentedWidth::PhoneStretch) {
         ui.available_width()
     } else {
         desired_width.min(ui.available_width())
@@ -259,5 +276,39 @@ mod tests {
         });
         assert!(!changed, "drawing alone chooses nothing");
         assert_eq!(selected, usize::MAX, "and leaves none chosen");
+    }
+
+    /// A fitted group stands as wide as its options in equal segments, the
+    /// widest option's each, however wide the column it stands in.
+    #[test]
+    fn a_fitted_group_is_its_options_wide_in_equal_segments() {
+        let ctx = egui::Context::default();
+        let options = ["Random", "Latin hypercube", "Low discrepancy"];
+        let mut drawn = (0.0, 0.0, 0.0);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let column = ui.available_width();
+            let widest = super::natural_widths(ui, &options)
+                .into_iter()
+                .fold(0.0, f32::max);
+            let before = ui.cursor().left();
+            let mut selected = 0;
+            let _ = segmented(
+                ui,
+                "segmented.fitted",
+                &options,
+                &mut selected,
+                SegmentedWidth::Fitted,
+            );
+            drawn = (ui.min_rect().right() - before, widest, column);
+        });
+        let (width, widest, column) = drawn;
+        assert!(
+            column > 3.0 * widest + 100.0,
+            "the column has room to spare"
+        );
+        assert!(
+            (width - 3.0 * widest).abs() < 1.0,
+            "{width} wide for three options of {widest}"
+        );
     }
 }
