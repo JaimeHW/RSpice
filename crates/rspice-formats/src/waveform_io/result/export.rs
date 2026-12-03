@@ -545,7 +545,7 @@ mod tests {
         );
         assert_eq!(
             distinct.len(),
-            35,
+            36,
             "AnalysisType has a variant this table does not pin; add its row and this count",
         );
     }
