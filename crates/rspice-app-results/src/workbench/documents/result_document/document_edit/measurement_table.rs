@@ -265,7 +265,8 @@ fn revision(state: ResultsReads<'_>) -> u64 {
     hasher.finish()
 }
 
-fn digits(state: ResultsReads<'_>) -> usize {
+/// The significant digits a reading is printed at, the reader's choice.
+pub(super) fn digits(state: ResultsReads<'_>) -> usize {
     usize::from(
         state
             .model

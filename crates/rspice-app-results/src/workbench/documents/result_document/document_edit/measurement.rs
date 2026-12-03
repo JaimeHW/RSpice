@@ -115,13 +115,7 @@ fn output_check(expression: &str) -> Result<(), String> {
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
     )
     .map(drop)
-    .map_err(|reason| {
-        let reason = reason.trim().trim_end_matches('.');
-        let mut characters = reason.chars();
-        characters.next().map_or_else(String::new, |first| {
-            format!("{}{}.", first.to_uppercase(), characters.as_str())
-        })
-    })
+    .map_err(|reason| as_sentence(&reason))
 }
 
 /// The form with nothing to read and nothing it may add, and why.
@@ -455,6 +449,7 @@ pub(super) fn commit(
         return Ok(None);
     }
     let (run, analysis) = reading_analysis(state.results_reads())?;
+    let (run_id, dataset) = (run.id, run.dataset_id);
     // What could not be read now is refused, as the preview says why; what
     // is kept is the definition alone.
     let family = match family_of(run, analysis) {
@@ -477,7 +472,8 @@ pub(super) fn commit(
     };
     // Over a quick view the run's working view keeps it, on the pane of the
     // analysis shown, so it is read on every run of the plan.
-    let (document_id, pane_id) = match measured_document(state.results_reads()) {
+    let in_front = measured_document(state.results_reads());
+    let (document_id, pane_id) = match in_front {
         Some(document_id) => {
             let (_, pane_id) = super::super::persistent_document::reading_position(
                 state.results_reads(),
@@ -505,6 +501,12 @@ pub(super) fn commit(
         }
     };
     let window = MeasurementWindow::WholeRecord;
+    // Outside Results nothing else shows it, so the status bar says what it
+    // reads, as the Measurements page prints it, and where it is listed.
+    let kept = match in_front {
+        Some(_) => format!("Kept {expression} with this view."),
+        None => format!("Kept {expression} with Run {run_id}'s view."),
+    };
     let edit = match family {
         Some(family) => DocumentEdit::AddFamilyMeasurement {
             pane_id,
@@ -518,8 +520,66 @@ pub(super) fn commit(
             window,
         },
     };
-    transact(state, document_id, vec![edit])?;
+    let receipt = transact(state, document_id, vec![edit])?;
+    let reading = kept_reading(state.results_reads(), &receipt, dataset);
+    state.prompt(kept_message(kept, reading, in_front.is_none()));
     Ok(None)
+}
+
+/// What the measurement `receipt` made reads on the run `dataset`, as the
+/// Measurements page prints it ("577.4 mV"), or why it reads nothing there.
+fn kept_reading(
+    state: ResultsReads<'_>,
+    receipt: &VisualizationTransactionReceipt,
+    dataset: crate::product::DatasetId,
+) -> Option<Result<String, String>> {
+    let document = project_document(state, receipt.document_id).ok()?;
+    let measurement = receipt.created.iter().find_map(|created| match created {
+        EntityRef::Measurement(id) => document
+            .measurements()
+            .iter()
+            .find(|measurement| measurement.id == *id),
+        _ => None,
+    })?;
+    let run = state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| run.dataset_id == dataset)?;
+    let digits = super::measurement_table::digits(state);
+    Some(
+        super::measurement_reading::read_kept(state, document, measurement, run).map(|read| {
+            rspice_results::number_format::fmt_column_reading(read.value, &read.unit, digits)
+        }),
+    )
+}
+
+/// The status bar's words once a view keeps a measurement: `kept`, which
+/// says what and where, then what it reads or why it reads nothing, and,
+/// where only Results `lists` it, that it does.
+fn kept_message(kept: String, reading: Option<Result<String, String>>, lists: bool) -> String {
+    const LISTED: &str = "Results lists it on its Measurements page.";
+    match (reading, lists) {
+        (Some(Ok(reading)), true) => {
+            format!("{kept} It reads {reading}, and Results lists it on its Measurements page.")
+        }
+        (Some(Ok(reading)), false) => format!("{kept} It reads {reading}."),
+        (Some(Err(why)), true) => format!("{kept} {} {LISTED}", as_sentence(&why)),
+        (Some(Err(why)), false) => format!("{kept} {}", as_sentence(&why)),
+        (None, true) => format!("{kept} {LISTED}"),
+        (None, false) => kept,
+    }
+}
+
+/// `reason` as a sentence: a capital first letter and a full stop.
+fn as_sentence(reason: &str) -> String {
+    let reason = reason.trim().trim_end_matches('.');
+    let mut characters = reason.chars();
+    characters.next().map_or_else(String::new, |first| {
+        format!("{}{}.", first.to_uppercase(), characters.as_str())
+    })
 }
 
 /// Whether Add sends `expression` to the open test's outputs: over a run
