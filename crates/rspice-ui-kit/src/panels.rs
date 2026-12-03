@@ -1049,6 +1049,22 @@ pub fn property_row(ui: &mut Ui, label: &str, value: &str) -> Response {
     property_row_with_tone(ui, label, value, t.color.text, None, elide_text, face)
 }
 
+/// A read-only property row whose value is words, set in the interface face
+/// whatever it spells: a state named in lower case ("sheet-local") that
+/// [`value_face`] would read as a token.
+pub fn property_row_words(ui: &mut Ui, label: &str, value: &str) -> Response {
+    let t = Tokens::get(ui.ctx());
+    property_row_with_tone(
+        ui,
+        label,
+        value,
+        t.color.text,
+        None,
+        elide_text,
+        theme::field_sans(),
+    )
+}
+
 /// Property row whose value is a file-system path. A long path is shortened
 /// from the middle, so the folder it names stays in view. A path is set in
 /// mono whatever it spells.
@@ -1602,10 +1618,15 @@ pub fn fitted_label_column<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -
     inner
 }
 
+/// The face a property row sets its label in.
+pub fn property_label_font() -> egui::FontId {
+    theme::sans(tokens::FS_0, FontWeight::Regular)
+}
+
 /// How wide a property row's label column has to be for the widest of
 /// `labels`, in the face a row sets its label in.
 pub fn property_label_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) -> f32 {
-    let font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let font = property_label_font();
     labels
         .into_iter()
         .map(|label| {
@@ -1653,6 +1674,51 @@ pub fn label_column<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) 
             data.remove::<FittedLabels>(fitted_labels_id());
         }
     });
+    inner
+}
+
+/// [`label_column`] at least `width` wide, and wider where one of `add`'s
+/// own labels is: a panel that shares another's column but whose rows are
+/// its own, so none of them is cut to align. The block's widest label is
+/// the one it drew the frame before, under `id`, so a block whose label
+/// outgrows `width` settles on its second frame.
+pub fn label_column_at_least<R>(
+    ui: &mut Ui,
+    id: &str,
+    width: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let key = fitted_labels_id().with(id);
+    let drawn_before = ui.data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
+    let stated = width.max(drawn_before).max(0.0);
+    let outer = ui.data(|data| data.get_temp::<FittedLabels>(fitted_labels_id()));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            fitted_labels_id(),
+            FittedLabels {
+                stated: Some(stated),
+                widest: 0.0,
+            },
+        );
+    });
+    let inner = add(ui);
+    let drawn = ui.data_mut(|data| {
+        let drawn = data.get_temp::<FittedLabels>(fitted_labels_id());
+        match outer {
+            Some(outer) => {
+                data.insert_temp(fitted_labels_id(), outer);
+            }
+            None => data.remove::<FittedLabels>(fitted_labels_id()),
+        }
+        drawn
+    });
+    let widest = drawn.map_or(0.0, |drawn| drawn.widest.ceil());
+    if widest != drawn_before {
+        ui.data_mut(|data| data.insert_temp(key, widest));
+        if width.max(widest) != stated {
+            ui.ctx().request_repaint();
+        }
+    }
     inner
 }
 
@@ -2353,7 +2419,14 @@ fn input_action_row(
                 let full = output.galley.text();
                 let width = output.text_clip_rect.width();
                 let shown = at_rest_text(ui, full, shorter, &font, text_color, width);
-                let elided = (shown != full).then(|| full.to_owned());
+                let note = note.filter(|note| !note.is_empty() && !full.is_empty());
+                // What the field could not show whole, its value or the note
+                // after it, its hover says in full.
+                let whole = match note {
+                    Some(note) => format!("{full} \u{b7} {note}"),
+                    None => full.to_owned(),
+                };
+                let mut elided = (shown != full).then(|| whole.clone());
                 // An empty field paints nothing of its own: the form a value
                 // is written in, when there is one, stands in its place.
                 if !shown.is_empty() {
@@ -2369,7 +2442,7 @@ fn input_action_row(
                     // all of it fits: a cut note would read as part of it.
                     // It is set in the label face, which also says it is
                     // not part of what is typed.
-                    if let Some(note) = note.filter(|note| !note.is_empty() && shown == full) {
+                    if let Some(note) = note.filter(|_| shown == full) {
                         let note = painter.layout_no_wrap(
                             format!(" \u{b7} {note}"),
                             theme::sans(tokens::FS_0, FontWeight::Regular),
@@ -2387,6 +2460,8 @@ fn input_action_row(
                                 note,
                                 t.color.text_faint,
                             );
+                        } else {
+                            elided = Some(whole);
                         }
                     }
                 }
