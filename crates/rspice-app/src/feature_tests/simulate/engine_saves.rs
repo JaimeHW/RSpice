@@ -18,7 +18,7 @@ fn steady_source(e: &mut Engineer) {
         "Voltage Source",
         (100, 100),
         &[
-            ("Instance", "vin"),
+            ("Name", "vin"),
             ("DC voltage, V", "1"),
             ("AC magnitude, V", "1"),
         ],
@@ -35,7 +35,7 @@ fn sine_source(e: &mut Engineer) {
         "Sinusoidal Voltage Source",
         (100, 100),
         &[
-            ("Instance", "vin"),
+            ("Name", "vin"),
             ("DC offset (VO), V", "0"),
             ("Amplitude (VA), V", "1"),
             ("Frequency (FREQ), Hz", "300k"),
@@ -64,7 +64,7 @@ fn divider_from(e: &mut Engineer, source: fn(&mut Engineer)) {
             "resistor",
             "Resistor",
             at,
-            &[("Instance", instance), ("Resistance, \u{3a9}", value)],
+            &[("Name", instance), ("Resistance, \u{3a9}", value)],
         );
         e.connect(&pins, &nets);
     }
@@ -283,7 +283,7 @@ fn ladder_block_from(e: &mut Engineer, source: fn(&mut Engineer)) {
     e.symbol_from_schematic("ladder");
     e.top_sheet();
     source(e);
-    let pins = e.place("ladder", "ladder", (500, 100), &[("Instance", "x1")]);
+    let pins = e.place("ladder", "ladder", (500, 100), &[("Name", "x1")]);
     for (port, at) in &pins {
         if port.eq_ignore_ascii_case("a") {
             e.label(*at, "in");
@@ -531,7 +531,7 @@ fn odd_divider(e: &mut Engineer) {
         "Voltage Source",
         (100, 100),
         &[
-            ("Instance", "vin"),
+            ("Name", "vin"),
             ("DC voltage, V", "1"),
             ("AC magnitude, V", "1"),
         ],
@@ -546,7 +546,7 @@ fn odd_divider(e: &mut Engineer) {
             "resistor",
             "Resistor",
             at,
-            &[("Instance", instance), ("Resistance, \u{3a9}", value)],
+            &[("Name", instance), ("Resistance, \u{3a9}", value)],
         );
         e.connect(&pins, &nets);
     }

@@ -247,7 +247,7 @@ mod c04 {
                 "voltage source",
                 "Voltage Source",
                 (x, 100),
-                &[("Instance", name), (value_row("Voltage Source"), value)],
+                &[("Name", name), (value_row("Voltage Source"), value)],
             );
             e.connect(&pins, &[net, "0"]);
         };
@@ -260,7 +260,7 @@ mod c04 {
                 "Pulse Voltage Source",
                 (x, 100),
                 &[
-                    ("Instance", name),
+                    ("Name", name),
                     (value_row("Pulse Voltage Source"), levels.0),
                     ("Pulsed value (V2), V", levels.1),
                     ("Delay time (TD), s", td),
@@ -279,7 +279,7 @@ mod c04 {
             "PWL Voltage Source",
             (850, 100),
             &[
-                ("Instance", "vin"),
+                ("Name", "vin"),
                 (value_row("PWL Voltage Source"), &staircase()),
             ],
         );
@@ -293,7 +293,7 @@ mod c04 {
                 "V-Switch (S)",
                 at,
                 &[
-                    ("Instance", name),
+                    ("Name", name),
                     ("Threshold voltage, V", "0.9"),
                     ("Hysteresis voltage, V", "0.05"),
                     ("On resistance, Ω", "50"),
@@ -307,14 +307,14 @@ mod c04 {
             "resistor",
             "Resistor",
             (1150, 100),
-            &[("Instance", "rsd"), (value_row("Resistor"), "1k")],
+            &[("Name", "rsd"), (value_row("Resistor"), "1k")],
         );
         e.connect(&rsd, &["samp", "samp_d"]);
         let csd = e.place(
             "capacitor",
             "Capacitor",
             (1300, 100),
-            &[("Instance", "csd"), (value_row("Capacitor"), "1p")],
+            &[("Name", "csd"), (value_row("Capacitor"), "1p")],
         );
         e.connect(&csd, &["samp_d", "0"]);
 
@@ -325,10 +325,7 @@ mod c04 {
                 "behavioral",
                 "Behavioral Source",
                 at,
-                &[
-                    ("Instance", name),
-                    (value_row("Behavioral Source"), expression),
-                ],
+                &[("Name", name), (value_row("Behavioral Source"), expression)],
             );
             e.connect(&pins, &[net, "0"]);
         };
@@ -344,7 +341,7 @@ mod c04 {
                 "Capacitor",
                 (x, 300),
                 &[
-                    ("Instance", &format!("ctop{k}")),
+                    ("Name", &format!("ctop{k}")),
                     (value_row("Capacitor"), value),
                 ],
             );
@@ -382,7 +379,7 @@ mod c04 {
             "capacitor",
             "Capacitor",
             (x, 300),
-            &[("Instance", "ctopd"), (value_row("Capacitor"), "20f")],
+            &[("Name", "ctopd"), (value_row("Capacitor"), "20f")],
         );
         e.connect(&dummy, &["top", "btd"]);
         switch(e, (x, 460), "svd", &["btd", "vin", "samp_d", "0"]);
@@ -397,11 +394,11 @@ mod c04 {
         behavioural(e, (1450, 100), "bcode", &format!("V = {code}"), "code");
 
         // The register and the comparator.
-        let register = e.place("sar8", "sar8", (1800, 500), &[("Instance", "xsar")]);
+        let register = e.place("sar8", "sar8", (1800, 500), &[("Name", "xsar")]);
         for (port, at) in register.clone() {
             e.label(at, &port.to_ascii_lowercase());
         }
-        let comparator = e.place("cmp_va", "cmp_va", (1800, 1000), &[("Instance", "xcmp")]);
+        let comparator = e.place("cmp_va", "cmp_va", (1800, 1000), &[("Name", "xcmp")]);
         e.label(pin(&comparator, "inp"), "top");
         e.label(pin(&comparator, "inn"), "cref");
         e.label(pin(&comparator, "out"), "cmp");
@@ -548,7 +545,7 @@ mod c06 {
                 "V-Switch (S)",
                 at,
                 &[
-                    ("Instance", name),
+                    ("Name", name),
                     ("Threshold voltage, V", model[0]),
                     ("Hysteresis voltage, V", model[1]),
                     ("On resistance, Ω", model[2]),
@@ -563,7 +560,7 @@ mod c06 {
                 query,
                 row,
                 at,
-                &[("Instance", name), (value_row(row), value)],
+                &[("Name", name), (value_row(row), value)],
                 nets,
             );
         };
@@ -689,12 +686,7 @@ mod c06 {
             "1n",
             &["gls", "0"],
         );
-        let controller = e.place(
-            "buck_ctrl",
-            "buck_ctrl",
-            (1100, 500),
-            &[("Instance", "xctrl")],
-        );
+        let controller = e.place("buck_ctrl", "buck_ctrl", (1100, 500), &[("Name", "xctrl")]);
         e.label(pin(&controller, "fb"), "vout");
         e.label(pin(&controller, "hs"), "ghs");
         e.label(pin(&controller, "ls"), "gls");
@@ -818,14 +810,14 @@ mod c12 {
                 query,
                 row,
                 at,
-                &[("Instance", name), (value_row(row), value)],
+                &[("Name", name), (value_row(row), value)],
                 nets,
             );
         };
         let mos = |e: &mut Engineer, row, at, name: &str, size: [&str; 3], nets: &[&str]| {
             let model = if row == "NMOS" { "NBSIM4" } else { "PBSIM4" };
             let mut fields = vec![
-                ("Instance", name),
+                ("Name", name),
                 ("Model", model),
                 ("Width, m", size[0]),
                 ("Length, m", size[1]),
@@ -842,7 +834,7 @@ mod c12 {
                 "V-Switch (S)",
                 at,
                 &[
-                    ("Instance", name),
+                    ("Name", name),
                     ("Threshold voltage, V", "0.9"),
                     ("Hysteresis voltage, V", "0.1"),
                     ("On resistance, Ω", "10"),
@@ -1042,12 +1034,7 @@ mod c12 {
 
         // The supply and C5's static load.
         let part = |e: &mut Engineer, query, row, at, name: &str, value: &str, nets: &[&str]| {
-            let pins = e.place(
-                query,
-                row,
-                at,
-                &[("Instance", name), (value_row(row), value)],
-            );
+            let pins = e.place(query, row, at, &[("Name", name), (value_row(row), value)]);
             e.connect(&pins, nets);
         };
         part(
@@ -1093,7 +1080,7 @@ mod c12 {
             ("spi_trim", "xtrim", (1200, 500)),
             ("tb_ldo", "xtb", (1600, 500)),
         ] {
-            let pins = e.place(cell, cell, at, &[("Instance", instance)]);
+            let pins = e.place(cell, cell, at, &[("Name", instance)]);
             for (port, at) in &pins {
                 e.label(*at, port);
             }
@@ -1174,13 +1161,13 @@ mod c02 {
                 query,
                 row,
                 at,
-                &[("Instance", name), (value_row(row), value)],
+                &[("Name", name), (value_row(row), value)],
                 nets,
             );
         };
         let capacitor = |e: &mut Engineer, at, name: &str, value: &str, nets: &[&str]| {
             let fields = [
-                ("Instance", name),
+                ("Name", name),
                 (value_row("Capacitor"), value),
                 ("Initial voltage, V", "2.5"),
             ];
@@ -1189,7 +1176,7 @@ mod c02 {
         let mos = |e: &mut Engineer, row, at, name: &str, size: [&str; 4], nets: &[&str]| {
             let model = if row == "NMOS" { "N1" } else { "P1" };
             let fields = [
-                ("Instance", name),
+                ("Name", name),
                 ("Model", model),
                 ("Width, m", size[0]),
                 ("Length, m", "0.35u"),
@@ -1311,7 +1298,7 @@ mod c02 {
             "Pulse Voltage Source",
             (100, 150),
             &[
-                ("Instance", "vref"),
+                ("Name", "vref"),
                 (value_row("Pulse Voltage Source"), "0"),
                 ("Pulsed value (V2), V", "{vcc}"),
                 ("Delay time (TD), s", "10n"),
@@ -1324,7 +1311,7 @@ mod c02 {
         );
         let bridge = |e: &mut Engineer, at, name: &str, nets: &[&str]| {
             let fields = [
-                ("Instance", name),
+                ("Name", name),
                 ("Input low threshold", "0.5"),
                 ("Input high threshold", "0.5"),
             ];
@@ -1338,7 +1325,7 @@ mod c02 {
             "Frequency Divider",
             (550, 150),
             &[
-                ("Instance", "adiv2"),
+                ("Name", "adiv2"),
                 ("div_factor", "2"),
                 ("high_cycles", "1"),
                 ("i_count", "0"),
@@ -1352,7 +1339,7 @@ mod c02 {
             ((850, 150), "abridgew2", ["d_ref", "s2"]),
         ] {
             let fields = [
-                ("Instance", name),
+                ("Name", name),
                 ("Output Low", "0"),
                 ("Output High", "1"),
                 ("Output undefined", "0.5"),
@@ -1389,7 +1376,7 @@ mod c02 {
                 &[("cont", "cont"), ("out", "vco_out")][..],
             ),
         ] {
-            let pins = e.place(cell, cell, at, &[("Instance", instance)]);
+            let pins = e.place(cell, cell, at, &[("Name", instance)]);
             assert_eq!(pins.len(), nets.len(), "{cell}'s ports: {pins:?}");
             for (port, net) in nets {
                 e.label(pin(&pins, port), net);

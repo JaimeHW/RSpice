@@ -72,14 +72,14 @@ fn a_default_run_keeps_every_node_voltage_and_source_current_at_every_level() {
         "voltage source",
         "Voltage Source",
         (100, 100),
-        &[("Instance", "vin"), ("DC voltage, V", "1")],
+        &[("Name", "vin"), ("DC voltage, V", "1")],
     );
     e.connect(&pins, &["in", "0"]);
     for (instance, at, nets) in [
         ("x1", (500, 100), ["in", "mid"]),
         ("x2", (900, 100), ["mid", "0"]),
     ] {
-        let pins = e.place("ladder", "ladder", at, &[("Instance", instance)]);
+        let pins = e.place("ladder", "ladder", at, &[("Name", instance)]);
         for (port, at) in &pins {
             let net = if port.eq_ignore_ascii_case("a") {
                 nets[0]
@@ -181,7 +181,7 @@ pub(super) fn ladder(e: &mut Engineer, nets: usize) {
         "voltage source",
         "Voltage Source",
         (100, 100),
-        &[("Instance", "vm"), ("DC voltage, V", "0")],
+        &[("Name", "vm"), ("DC voltage, V", "0")],
     );
     e.connect(&pins, &[&net(nets), "b"]);
 }
@@ -227,7 +227,7 @@ fn divider(e: &mut Engineer) {
         "voltage source",
         "Voltage Source",
         (100, 100),
-        &[("Instance", "vin"), ("DC voltage, V", "1")],
+        &[("Name", "vin"), ("DC voltage, V", "1")],
     );
     e.connect(&pins, &["in", "0"]);
     divider_resistors(e);
@@ -240,14 +240,14 @@ fn divider_resistors(e: &mut Engineer) {
         "resistor",
         "Resistor",
         (250, 100),
-        &[("Instance", "r1"), ("Resistance, \u{3a9}", "1k")],
+        &[("Name", "r1"), ("Resistance, \u{3a9}", "1k")],
     );
     e.connect(&pins, &["in", "out"]);
     let pins = e.place(
         "resistor",
         "Resistor",
         (400, 100),
-        &[("Instance", "r2"), ("Resistance, \u{3a9}", "1k")],
+        &[("Name", "r2"), ("Resistance, \u{3a9}", "1k")],
     );
     e.connect(&pins, &["out", "0"]);
     e.transient("1u", "10u");
@@ -561,7 +561,7 @@ fn sine_divider(e: &mut Engineer) {
         "Sinusoidal Voltage Source",
         (100, 100),
         &[
-            ("Instance", "vin"),
+            ("Name", "vin"),
             ("DC offset (VO), V", "0"),
             ("Amplitude (VA), V", "1"),
             ("Frequency (FREQ), Hz", "10k"),
@@ -637,7 +637,7 @@ pub(super) fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
         "Voltage Source",
         (100, 100),
         &[
-            ("Instance", "vin"),
+            ("Name", "vin"),
             ("DC voltage, V", "0"),
             ("AC magnitude, V", "1"),
         ],
@@ -647,21 +647,21 @@ pub(super) fn one_pole_amplifier(e: &mut Engineer, loads: &[&str]) {
         "behavioral",
         "Behavioral Source",
         (250, 100),
-        &[("Instance", "bgm"), ("Expression", "I=-0.01*V(in)")],
+        &[("Name", "bgm"), ("Expression", "I=-0.01*V(in)")],
     );
     e.connect(&pins, &["out", "0"]);
     let pins = e.place(
         "resistor",
         "Resistor",
         (400, 100),
-        &[("Instance", "rload"), ("Resistance, \u{3a9}", "{rl}")],
+        &[("Name", "rload"), ("Resistance, \u{3a9}", "{rl}")],
     );
     e.connect(&pins, &["out", "0"]);
     let pins = e.place(
         "capacitor",
         "Capacitor",
         (550, 100),
-        &[("Instance", "cload"), ("Capacitance, F", "1n")],
+        &[("Name", "cload"), ("Capacitance, F", "1n")],
     );
     e.connect(&pins, &["out", "0"]);
 
