@@ -1148,22 +1148,16 @@ impl DataTable<'_> {
                 &format!("table.check.{index}.{}", self.page_column(column)),
                 target,
             );
-            let painter = ui.painter().with_clip_rect(clip);
-            let mark = Rect::from_center_size(
-                pos2(left + LEAD_ICON_SIDE * 0.5, rect.center().y),
-                egui::Vec2::splat(LEAD_ICON_SIDE),
+            crate::widgets::paint_check_box(
+                &ui.painter().with_clip_rect(clip),
+                Rect::from_center_size(
+                    pos2(left + LEAD_ICON_SIDE * 0.5, rect.center().y),
+                    egui::Vec2::splat(LEAD_ICON_SIDE),
+                ),
+                crate::widgets::CheckState::from(on),
+                true,
+                check.hovered(),
             );
-            if self.popover {
-                crate::widgets::paint_accent_check_box(&painter, mark, on, check.hovered());
-            } else {
-                crate::widgets::paint_check_box(
-                    &painter,
-                    mark,
-                    crate::widgets::CheckState::from(on),
-                    true,
-                    check.hovered(),
-                );
-            }
             if theme::focus_is_visible(ui.ctx(), &check) {
                 theme::paint_focus_ring(ui, &check, target);
             }

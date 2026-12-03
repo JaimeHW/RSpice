@@ -1188,7 +1188,7 @@ pub struct DataTable<'a> {
     /// in the section band's grey and height, its words a size up.
     standard: bool,
     /// Drawn as a section of a popover: its head a band darker than the
-    /// popover, its words regular weight, and its check boxes amber.
+    /// popover, its words regular weight.
     popover: bool,
     /// A rule stands between the heads, where they are drawn.
     head_rules: bool,
@@ -1847,9 +1847,7 @@ impl<'a> DataTable<'a> {
     /// Draw the table as one section of a popover that stacks several, as
     /// the run chip's does: its head a band in the panel's tone, a step
     /// darker than the popover's own fill, its words at regular weight, so
-    /// the sections' heads read as heads and not as titles; and its check
-    /// boxes amber while ticked ([`crate::widgets::paint_accent_check_box`]),
-    /// the popover's one colour. Every other table keeps the kit's boxes.
+    /// the sections' heads read as heads and not as titles.
     pub fn in_popover(mut self) -> Self {
         self.popover = true;
         self
