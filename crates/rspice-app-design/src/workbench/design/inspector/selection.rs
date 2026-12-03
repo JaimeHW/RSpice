@@ -9,12 +9,9 @@
 
 use super::*;
 use crate::workbench::app::dialogs::selection::shared_properties::{
-    SharedField, SharedPropertiesDialogState, apply_shared_properties, selected_instances,
+    MIXED, SharedField, SharedPropertiesDialogState, apply_shared_properties, selected_instances,
     shared_fields,
 };
-
-/// What a field shows while the selected parts hold different values.
-pub const MIXED: &str = "Mixed";
 
 /// The selected instances as a table: each one's name, kind and value. A
 /// press on a row narrows the selection to that instance.
@@ -226,7 +223,9 @@ fn shared_row(
         property_row(ui, label, value);
         return;
     }
-    let id = ui.id().with(("design-inspector-shared", &field.key));
+    // A typed draft and its refusal belong to this selection: a field of the
+    // same name on another selection starts from what those parts hold.
+    let id = ui.id().with(("design-inspector-shared", &field.key, ids));
     let refused_id = id.with("refused");
     let refused = ui.data(|data| data.get_temp::<String>(refused_id));
     match inline_editor(definition) {

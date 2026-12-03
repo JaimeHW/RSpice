@@ -297,3 +297,41 @@ fn a_press_on_an_instance_narrows_the_selection_to_it() {
     assert_eq!(selection.count(), 1);
     assert!(selection.has_component(ids[1]));
 }
+
+/// Text typed into a shared field and never entered stays with the parts it
+/// was typed for: another selection with the same field reads what its own
+/// parts hold.
+#[test]
+fn a_typed_shared_value_stays_with_its_selection() {
+    let (mut panel, ids) = Panel::selecting(&[
+        (ComponentType::Resistor, "1k"),
+        (ComponentType::Resistor, "2k"),
+        (ComponentType::Resistor, "3k"),
+    ]);
+    panel.click("Resistance");
+    panel.pass(vec![
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: Some(egui::Key::A),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        },
+        egui::Event::Text("9k".to_owned()),
+    ]);
+    panel.pass(Vec::new());
+    assert!(panel.texts().contains(&"9k"), "{:?}", panel.texts());
+
+    let selection = &mut panel.app.state.model.schematic.session.editor.selection;
+    selection.clear();
+    selection.select_component(ids[0]);
+    selection.select_component(ids[1]);
+    panel.pass(Vec::new());
+    panel.pass(Vec::new());
+    let texts = panel.texts();
+    assert!(!texts.contains(&"9k"), "{texts:?}");
+    assert!(texts.contains(&"Mixed"), "{texts:?}");
+    for (id, value) in ids.iter().zip(["1k", "2k", "3k"]) {
+        assert_eq!(panel.value(*id), value, "nothing was written");
+    }
+}

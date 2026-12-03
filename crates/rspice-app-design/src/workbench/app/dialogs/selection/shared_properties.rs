@@ -3,7 +3,7 @@
 //!
 //! Only a property every selected instance's kind owns is offered. A field
 //! whose value agrees across the selection shows it; one that differs shows
-//! "mixed" in its empty box, and is left as each instance has it unless
+//! "Mixed" in its empty box, and is left as each instance has it unless
 //! something is typed there. Apply is one undo step, and nothing changes
 //! unless every instance accepts its new values.
 
@@ -25,8 +25,9 @@ use crate::workbench::state::WorkbenchSession;
 const TITLE: &str = "Properties";
 const PRIMARY: &str = "Apply";
 const DESCRIPTION: &str = "Edit the properties the selected instances share.";
-/// What a field shows when the selected instances disagree.
-const MIXED: &str = "mixed";
+/// What a field shows when the selected instances disagree, here and in the
+/// inspector's shared form.
+pub(crate) const MIXED: &str = "Mixed";
 
 /// One property every selected instance's kind owns.
 #[derive(Debug, Clone, PartialEq, Eq)]
