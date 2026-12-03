@@ -22,8 +22,9 @@ use rspice_simulation_contract::run_set::RunMode;
 /// The chip's name ends so, whatever it names.
 const CHIP_TAIL: &str =
     "; choose the run mode, the test, the analyses and the nominal point Run runs";
-const TRANSIENT: &str = "Transient \u{b7} 1 ms";
+const TRANSIENT: &str = "Transient";
 const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{b0}C";
+const PROCESS_FIELD: &str = "Nominal process";
 
 /// The chip's name in the last frame, and where it was drawn.
 fn chip(user: &User) -> (String, egui::Rect) {
@@ -201,6 +202,50 @@ fn assert_names_reference(user: &User, reference: &str) {
     );
 }
 
+/// The sections the Process select lists, in its order, read from its list
+/// opened and closed again.
+fn process_sections(user: &mut User) -> Vec<String> {
+    let select = in_popover(user, PROCESS_FIELD).expect("the popover offers the process");
+    click_at(user, select);
+    // The list drops from the select's foot, its rows inset by its frame.
+    let under = |rect: &egui::Rect| {
+        rect.top() >= select.bottom() - 1.0 && (rect.left() - select.left()).abs() <= 16.0
+    };
+    let mut listed: Vec<(f32, String)> = user
+        .named
+        .iter()
+        .filter(|(name, rect)| {
+            under(rect) && ["FF", "FS", "TT", "SF", "SS"].contains(&name.as_str())
+        })
+        .map(|(name, rect)| (rect.top(), name.clone()))
+        .collect();
+    assert!(
+        !listed.is_empty(),
+        "the select lists the sections: {:?}",
+        user.named
+    );
+    listed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    click_at(user, select);
+    listed.into_iter().map(|(_, name)| name).collect()
+}
+
+/// Pick `section` in the Process select: open its list, press the section.
+fn pick_process(user: &mut User, section: &str) {
+    let select = in_popover(user, PROCESS_FIELD).expect("the popover offers the process");
+    click_at(user, select);
+    let option = user
+        .named
+        .iter()
+        .find(|(name, rect)| {
+            name == section
+                && rect.top() >= select.bottom() - 1.0
+                && (rect.left() - select.left()).abs() <= 16.0
+        })
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("the list offers {section}: {:?}", user.named));
+    click_at(user, option);
+}
+
 /// The model libraries the project holds, none left.
 fn without_libraries(app: &mut RSpiceApp) {
     let manager = &mut app.state.model.model_library_manager;
@@ -333,7 +378,7 @@ fn a_rows_words_open_the_analysis_on_the_analyses_page() {
     let mut user = User::new(app);
 
     press_chip(&mut user);
-    let row = starting(&user, "Analysis: AC \u{b7} 1 Hz to 1 GHz");
+    let row = starting(&user, "Analysis: AC");
     click_at(&mut user, row);
 
     let app = &user.app;
@@ -355,7 +400,7 @@ fn in_design_the_popup_opens_the_setup_tab() {
     let mut user = User::new(app);
 
     press_chip(&mut user);
-    let row = starting(&user, "Analysis: AC \u{b7} 1 Hz to 1 GHz");
+    let row = starting(&user, "Analysis: AC");
     click_at(&mut user, row);
 
     let workbench = &user.app.state.workbench;
@@ -379,6 +424,29 @@ fn in_design_the_popup_opens_the_setup_tab() {
     assert_eq!(
         user.app.state.workbench.design_dock_page,
         DesignDockPage::Setup
+    );
+    assert!(
+        in_popover(&user, "Edit setup").is_none(),
+        "the popover closed"
+    );
+}
+
+/// Outside Design, Edit setup in the popover's foot opens Simulate on the
+/// Setup page last open there, and closes the popover.
+#[test]
+fn edit_setup_opens_simulates_setup() {
+    let mut app = three_analyses();
+    app.state.workbench.activate(Workspace::Netlist);
+    app.state.simulate.simulation_page = SimulationPage::Variables;
+    let mut user = User::new(app);
+
+    press_chip(&mut user);
+    click_in_popover(&mut user, "Edit setup");
+
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(
+        user.app.state.simulate.simulation_page,
+        SimulationPage::Variables
     );
     assert!(
         in_popover(&user, "Edit setup").is_none(),
@@ -431,7 +499,7 @@ fn no_popover_path_replaces_or_removes_an_analysis() {
         }
         key(&mut user, egui::Key::ArrowDown, egui::Modifiers::NONE);
     }
-    for name in [TRANSIENT, "Operating point", "AC \u{b7} 1 Hz to 1 GHz"] {
+    for name in [TRANSIENT, "Operating point", "AC"] {
         click_in_popover(&mut user, name);
         click_in_popover(&mut user, name);
     }
@@ -477,9 +545,10 @@ fn the_process_shows_only_where_it_changes_what_the_run_binds() {
     assert_names_reference(&user, "27 \u{b0}C");
     press_chip(&mut user);
     assert!(in_popover(&user, TEMPERATURE_FIELD).is_some());
-    for process in ["FF", "FS", "TT", "SF", "SS"] {
-        assert!(in_popover(&user, process).is_none(), "{process}");
-    }
+    assert!(
+        in_popover(&user, PROCESS_FIELD).is_none(),
+        "no process to pick"
+    );
     press_chip(&mut user);
 
     bind_corner_library(&mut user.app);
@@ -490,13 +559,8 @@ fn the_process_shows_only_where_it_changes_what_the_run_binds() {
     user.settle();
     assert_names_reference(&user, "TT \u{b7} 27 \u{b0}C");
     press_chip(&mut user);
-    assert!(in_popover(&user, "TT").is_some());
-    assert!(in_popover(&user, "SS").is_some());
-    for process in ["FF", "FS", "SF"] {
-        assert!(in_popover(&user, process).is_none(), "{process}");
-    }
-    let slow = in_popover(&user, "SS").expect("SS");
-    click_at(&mut user, slow);
+    assert_eq!(process_sections(&mut user), ["TT", "SS"]);
+    pick_process(&mut user, "SS");
 
     let reference = user.app.state.model.sim_setup.reference_pvt;
     assert_eq!(reference.process, ProcessCorner::SS);
@@ -524,11 +588,8 @@ fn a_pdk_that_binds_by_process_shows_the_process_without_library_corners() {
 
     assert_names_reference(&user, "TT \u{b7} 27 \u{b0}C");
     press_chip(&mut user);
-    for process in ["FF", "FS", "TT", "SF", "SS"] {
-        assert!(in_popover(&user, process).is_some(), "{process}");
-    }
-    let fast = in_popover(&user, "FF").expect("FF");
-    click_at(&mut user, fast);
+    assert_eq!(process_sections(&mut user), ["FF", "FS", "TT", "SF", "SS"]);
+    pick_process(&mut user, "FF");
     assert_eq!(
         user.app.state.model.sim_setup.reference_pvt.process,
         ProcessCorner::FF

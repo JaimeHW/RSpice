@@ -64,7 +64,6 @@ pub fn show_trailing(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui, layout
             cx.model,
             &chip_state(cx),
             cx.foreign_availability(SimulateCommand::AddAnalysis.key()),
-            cx.wb.workspace == Workspace::Design,
             layout.run_control_height,
         )
     {
@@ -89,7 +88,14 @@ fn apply_run_chip_request(cx: &mut Cx<'_, SimulateFeature>, request: RunChipRequ
             cx.execute(SimulateCommand::Page(page).key());
         }
         RunChipRequest::AddAnalysis => cx.execute(SimulateCommand::AddAnalysis.key()),
-        RunChipRequest::EditSetup => setup_panel::open(cx, None),
+        // In Design the setup opens beside the drawing; elsewhere on
+        // Simulate's Setup, at the page last open there.
+        RunChipRequest::EditSetup if cx.wb.workspace == Workspace::Design => {
+            setup_panel::open(cx, None);
+        }
+        RunChipRequest::EditSetup => {
+            cx.execute(SimulateCommand::Page(cx.state.simulation_page).key());
+        }
         RunChipRequest::ActivatePlan(id) => {
             crate::workbench::surfaces::simulate::tests_list::open_test(cx, id);
         }

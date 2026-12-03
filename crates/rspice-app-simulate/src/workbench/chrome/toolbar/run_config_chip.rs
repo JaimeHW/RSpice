@@ -20,7 +20,6 @@
 //! it made the stale name read as authoritative.
 
 use egui::{Rect, Ui, Vec2, pos2, vec2};
-use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::run_set::{RunMode, RunSetDimensionKind};
 
 use super::{pvt_temperature_label, reference_processes};
@@ -29,12 +28,12 @@ use crate::state::{PreflightIssue, PreflightRemediation, TaskProgress};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::table::{
-    CELL_PAD, Cell, Column, DataTable, LineHeights, RowKey, TABLE_EDGE_INSET, TableState,
-    fitted_width, scroll_room,
+    Cell, Column, DataTable, LineHeights, RowKey, TABLE_EDGE_INSET, TableState,
 };
 use crate::ui::widgets::{
-    Button, PROBLEM_MARK_SIDE, Problem, SegmentedWidth, compact_height, menu_popup_at,
-    name_control, paint_busy_mark, paint_problem_mark, segmented,
+    Button, CHECK_BOX_SIDE, PROBLEM_MARK_SIDE, Problem, compact_height,
+    compact_mono_input_with_unit, compact_select_with_response, menu_popup_at, paint_busy_mark,
+    paint_problem_mark,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::{WorkbenchIcon, elide_middle, elide_text};
@@ -54,7 +53,8 @@ pub(in crate::workbench) enum RunChipRequest {
     Fix(RunMode),
     /// Open the analysis catalogue, the Analyses page's add flow.
     AddAnalysis,
-    /// Open the test's setup beside the drawing, on Design's Setup tab.
+    /// Open the test's setup: Simulate's Setup pages, or in Design the
+    /// Setup tab beside the drawing.
     EditSetup,
     /// Make this plan the one Run runs.
     ActivatePlan(SimulationPlanId),
@@ -125,32 +125,41 @@ const NOMINAL_HEAD: &str = "Nominal";
 const NOMINAL_NOTE: &str = "trials vary around it";
 const TEMPERATURE: &str = "Temperature";
 const PROCESS: &str = "Process";
+/// The Nominal fields' names, as a reader's screen reader says them.
+const TEMPERATURE_FIELD: &str = "Nominal temperature in \u{00b0}C";
+const PROCESS_FIELD: &str = "Nominal process";
 const CELSIUS: &str = "\u{00b0}C";
 const NO_ANALYSIS: &str = "This test runs no analysis.";
 /// The chip's line where Run would run no analysis.
 const NO_ANALYSIS_INCLUDED: &str = "No analysis included";
 const ADD_ANALYSIS: &str = "Add analysis\u{2026}";
-/// Design's foot button to the test's setup beside the drawing.
+/// The foot's button to the test's setup: Simulate's Setup pages, or in
+/// Design the Setup tab beside the drawing.
 const EDIT_SETUP: &str = "Edit setup";
 /// What a press of the chip offers, where it opens the popover.
 const CHOOSE: &str = "choose the run mode, the test, the analyses and the nominal point Run runs";
+/// The chip's width, whatever it says, so the toolbar never moves.
+const CHIP_WIDTH: f32 = 236.0;
+/// The popover's width, as the approved design draws it.
+const POPOVER_WIDTH: f32 = 340.0;
 /// Air between the footer's buttons, and over and under them.
 const FOOTER_GAP: f32 = 8.0;
-const FOOTER_PAD: f32 = 6.0;
-/// Air between a Reference row's label and its control, and between a typed
-/// temperature and its unit.
+const FOOTER_PAD: f32 = 8.0;
+/// The Nominal rows' label column, and the air between a label and its
+/// control.
+const LABEL_WIDTH: f32 = 84.0;
 const LABEL_GAP: f32 = 8.0;
-const UNIT_GAP: f32 = 4.0;
-/// A field's text inset from its ends.
-const FIELD_PAD: f32 = 8.0;
 /// What the popover keeps clear of the screen's edges.
 const SCREEN_MARGIN: f32 = 8.0;
 /// A mode row's check mark, where an analysis row's check box stands, and
-/// the air from it to the mode's name.
-const MODE_MARK_SIDE: f32 = 14.0;
+/// the air from it to the mode's name: the table's own, so a mode's name
+/// stands over an analysis's.
+const MODE_MARK_SIDE: f32 = CHECK_BOX_SIDE;
 const MODE_MARK_GAP: f32 = 6.0;
-/// Air between a mode's name and what it would run.
-const MODE_GAP: f32 = 12.0;
+/// The mode names' column, and the air between a name and what it would
+/// run.
+const MODE_NAME_WIDTH: f32 = 118.0;
+const MODE_GAP: f32 = 8.0;
 /// The chevron after why a mode will not run, and the air before it.
 const CHEVRON_SIDE: f32 = 11.0;
 const CHEVRON_GAP: f32 = 4.0;
@@ -162,6 +171,10 @@ struct RunConfigChipCopy {
     summary: String,
     /// The second line says why Run will not run: in the warning tone.
     warns: bool,
+    /// Why Run will not run in the mode, alone and as a sentence starts:
+    /// what the second line says where the mode and why do not fit
+    /// together, `Paired rows don't match`.
+    alone: Option<String>,
     accessibility: String,
     /// A press opens the popover, which the chevron says; a finding's press
     /// opens its row instead.
@@ -187,8 +200,8 @@ fn run_config_chip_copy(
     let test = model.sim_setup.active_plan_name().as_str().to_owned();
     let runs = || idle_line(model, modes);
     // A line that says nothing is wrong.
-    let plain = |line: String| (line, false);
-    let (lead, title, (summary, warns)) = match state {
+    let plain = |line: String| (line, false, None);
+    let (lead, title, (summary, warns, alone)) = match state {
         ChipState::Idle => (ChipLead::Icon(WorkbenchIcon::Sliders), test.clone(), runs()),
         // The busy mark says it goes on; an ellipsis after the name would
         // read as a name cut short.
@@ -264,6 +277,7 @@ fn run_config_chip_copy(
         title,
         summary,
         warns,
+        alone,
         accessibility,
         opens_popover,
         kept_tail,
@@ -310,7 +324,8 @@ fn elide_words(ui: &egui::Ui, text: &str, font: &egui::FontId, room: f32) -> Str
 
 /// The chip's second line, shortened at a word to `room`, keeping whole the
 /// tail that says where a failed run's error is read; in the warning tone
-/// where it says why Run will not run.
+/// where it says why Run will not run, and that alone where the mode and why
+/// do not fit together.
 fn paint_summary(
     ui: &egui::Ui,
     copy: &RunConfigChipCopy,
@@ -337,7 +352,17 @@ fn paint_summary(
                 .x;
             format!("{}{tail}", elide_words(ui, head, &font, room - tail_width))
         }
-        None => elide_words(ui, &copy.summary, &font, room),
+        None => {
+            let whole = ui
+                .painter()
+                .layout_no_wrap(copy.summary.clone(), font.clone(), ink)
+                .size()
+                .x;
+            match &copy.alone {
+                Some(alone) if whole > room => elide_words(ui, alone, &font, room),
+                _ => elide_words(ui, &copy.summary, &font, room),
+            }
+        }
     };
     ui.painter().text(
         egui::Pos2::new(rect.left() + 31.0, rect.center().y + 7.0),
@@ -410,23 +435,25 @@ fn resumes_at(model: &Model) -> Option<u64> {
         .filter(|at| *at > first)
 }
 
-/// The chip's second line while nothing goes, and whether it says why Run
-/// will not run, which it says in the warning tone. Where Run would run no
-/// analysis, that is all it says.
-fn idle_line(model: &Model, modes: &ModeRuns) -> (String, bool) {
+/// The chip's second line while nothing goes, whether it says why Run will
+/// not run, which it says in the warning tone, and why alone, for a chip too
+/// narrow for the mode and why together. Where Run would run no analysis,
+/// that is all it says.
+fn idle_line(model: &Model, modes: &ModeRuns) -> (String, bool, Option<String>) {
     if model
         .sim_setup
         .enabled_analysis_instances()
         .next()
         .is_none()
     {
-        return (NO_ANALYSIS_INCLUDED.to_owned(), true);
+        return (NO_ANALYSIS_INCLUDED.to_owned(), true, None);
     }
     let mode = model.sim_setup.run_set.mode;
-    modes.iter().find(|(each, _)| *each == mode).map_or_else(
-        || (mode.label().to_owned(), false),
-        |(mode, runs)| mode_line(model, *mode, runs),
-    )
+    let Some((mode, runs)) = modes.iter().find(|(each, _)| *each == mode) else {
+        return (mode.label().to_owned(), false, None);
+    };
+    let (line, warns) = mode_line(model, *mode, runs);
+    (line, warns, runs.as_ref().err().map(|why| capitalised(why)))
 }
 
 /// What Run would run in each mode, or why it will not, in the order the
@@ -516,50 +543,6 @@ fn capitalised(words: &str) -> String {
     })
 }
 
-/// `Transient · 1 ms`, `AC · 1 Hz to 1 GHz`, `Operating point`: a kind with
-/// main numbers by them, any other kind by its name.
-fn analysis_name(draft: &AnalysisDraft) -> String {
-    match draft {
-        AnalysisDraft::OperatingPoint(_) => "Operating point".to_owned(),
-        AnalysisDraft::Transient(setup) => {
-            format!("Transient \u{00b7} {}", spelled(&setup.stop, "s"))
-        }
-        AnalysisDraft::Ac(setup) => format!(
-            "AC \u{00b7} {} to {}",
-            spelled(&setup.fstart, "Hz"),
-            spelled(&setup.fstop, "Hz")
-        ),
-        other => other.kind().label().to_owned(),
-    }
-}
-
-/// What a popover row says after [`analysis_name`]: a transient's step, an
-/// AC sweep's points. `None` for a kind its name says whole, or a number the
-/// plan leaves blank.
-fn analysis_detail(draft: &AnalysisDraft) -> Option<String> {
-    let given = |text: &str| Some(text.trim().to_owned()).filter(|text| !text.is_empty());
-    match draft {
-        AnalysisDraft::Transient(setup) => {
-            given(&setup.step).map(|step| format!("step {}", spelled(&step, "s")))
-        }
-        AnalysisDraft::Ac(setup) => given(&setup.points).map(|points| match setup.sweep {
-            0 => format!("{points} points/decade"),
-            1 => format!("{points} points/octave"),
-            _ => format!("{points} points"),
-        }),
-        _ => None,
-    }
-}
-
-/// `text` as a reader writes the quantity, `1 ms`, or as typed when it is not
-/// a number, such as a design variable.
-fn spelled(text: &str, unit: &str) -> String {
-    rspice_app_state::quantity::parse_engineering_value(text).map_or_else(
-        |_| text.trim().to_owned(),
-        |value| rspice_results::verification::format_bound(value, unit),
-    )
-}
-
 /// Chip box for measured copy: the lead's gutter, the wider of the two
 /// lines, and the chevron's gutter where a press opens the popover, capped at
 /// what the toolbar reserves for it.
@@ -578,7 +561,6 @@ pub(in crate::workbench) fn run_config_selector(
     model: &Model,
     state: &ChipState<'_>,
     add: CommandAvailability,
-    in_design: bool,
     height: f32,
 ) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
@@ -591,40 +573,8 @@ pub(in crate::workbench) fn run_config_selector(
     };
     let enabled =
         (repair.is_some() || availability == CommandAvailability::Available) && ui.is_enabled();
-    let title_width = ui
-        .painter()
-        .layout_no_wrap(
-            copy.title.clone(),
-            theme::sans(tokens::FS_0, FontWeight::Medium),
-            t.color.text,
-        )
-        .size()
-        .x;
-    let summary_width = ui
-        .painter()
-        .layout_no_wrap(
-            copy.summary.clone(),
-            theme::mono(tokens::FS_0, FontWeight::Regular),
-            t.color.text_faint,
-        )
-        .size()
-        .x;
-    // As wide as the second line says any of the modes, so choosing another
-    // leaves the toolbar where it stands.
-    let modes_width = modes
-        .iter()
-        .map(|(mode, runs)| {
-            ui.painter()
-                .layout_no_wrap(
-                    mode_line(model, *mode, runs).0,
-                    theme::mono(tokens::FS_0, FontWeight::Regular),
-                    t.color.text_faint,
-                )
-                .size()
-                .x
-        })
-        .fold(summary_width, f32::max);
-    let width = run_config_chip_width(title_width, modes_width, copy.opens_popover);
+    // One width whatever the chip says, so the toolbar stands still.
+    let width = CHIP_WIDTH.min(RUN_CONFIG_CHIP_MAX_WIDTH);
     // A greyed chip still answers a press, a touch included, by saying why.
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
     response.widget_info(|| {
@@ -673,10 +623,10 @@ pub(in crate::workbench) fn run_config_selector(
             problem,
         ),
     }
-    // At its cap the chip shortens its lines with an ellipsis rather than
-    // cutting a glyph at the chevron's gutter.
+    // The chip shortens its lines with an ellipsis rather than cut a glyph
+    // at the chevron's gutter.
     let room = rect.width() - 31.0 - if copy.opens_popover { 22.0 } else { 12.0 };
-    let title_font = theme::sans(tokens::FS_0, FontWeight::Medium);
+    let title_font = theme::sans(tokens::FS_1, FontWeight::Medium);
     let summary_font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let title_color = if enabled {
         t.color.text
@@ -748,15 +698,14 @@ pub(in crate::workbench) fn run_config_selector(
     }
     if egui::Popup::is_id_open(ui.ctx(), popover) {
         let rows = PopoverRows::of(model, &modes);
-        // As wide as its rows, within the room left of the chip's right edge,
-        // which the popover's right edge stands under.
+        // Within the room left of the chip's right edge, which the
+        // popover's right edge stands under.
         let room = rect.right() - ui.ctx().content_rect().left() - SCREEN_MARGIN;
         let commands = Commands {
             add: add == CommandAvailability::Available,
-            setup: in_design,
             opening: !open,
         };
-        let width = rows.width(ui, commands).min(room).max(1.0);
+        let width = POPOVER_WIDTH.min(room).max(1.0);
         egui::Popup::from_response(&response)
             .id(popover)
             .open_memory(None)
@@ -799,8 +748,6 @@ pub(in crate::workbench) fn run_config_selector(
 #[derive(Clone, Copy)]
 struct Commands {
     add: bool,
-    /// The popover offers Edit setup: Design's Setup tab, beside the drawing.
-    setup: bool,
     /// The popover opened this frame: the keyboard goes into it, and its
     /// tables start from the active plan.
     opening: bool,
@@ -813,11 +760,11 @@ struct PlanRow {
     active: bool,
 }
 
-/// One analysis of the active plan, in the popover.
+/// One analysis of the active plan, in the popover: its name, as every
+/// surface names it, and whether Run includes it.
 struct AnalysisRow {
     id: AnalysisInstanceId,
     name: String,
-    detail: Option<String>,
     included: bool,
 }
 
@@ -878,8 +825,7 @@ impl PopoverRows {
                 .iter()
                 .map(|instance| AnalysisRow {
                     id: instance.id(),
-                    name: analysis_name(instance.draft()),
-                    detail: analysis_detail(instance.draft()),
+                    name: instance.display_name().to_owned(),
                     included: instance.enabled(),
                 })
                 .collect()
@@ -928,17 +874,19 @@ impl PopoverRows {
         }
     }
 
-    /// An analysis's row: whether Run includes it, its kind and main numbers.
+    /// An analysis's row: whether Run includes it, and its name, faint
+    /// while Run leaves it out.
     fn analysis_cell(&self, row: usize) -> Cell {
         let analysis = &self.analyses[row];
         let cell = Cell::text(analysis.name.as_str()).check(analysis.included);
-        match &analysis.detail {
-            Some(detail) => cell.suffix(detail.as_str()),
-            None => cell,
+        if analysis.included {
+            cell
+        } else {
+            cell.dimmed()
         }
     }
 
-    /// The Analysis column, its head saying how many of them Run includes.
+    /// The Analysis head, saying at its end how many of them Run includes.
     fn analysis_column(&self) -> Column {
         let column = Column::name(ANALYSIS_HEAD, 0.0).unsortable();
         if self.analyses.is_empty() {
@@ -949,7 +897,7 @@ impl PopoverRows {
             .iter()
             .filter(|analysis| analysis.included)
             .count();
-        column.note(format!("{on} of {} on", self.analyses.len()))
+        column.end_number(format!("{on} of {} on", self.analyses.len()))
     }
 
     /// The Nominal section's head, where the section holds a process as
@@ -959,88 +907,26 @@ impl PopoverRows {
         (!self.reference.processes.is_empty()).then(|| {
             let column = Column::name(NOMINAL_HEAD, 0.0).unsortable();
             if self.monte_carlo {
-                column.note(NOMINAL_NOTE)
+                column.end_text(NOMINAL_NOTE)
             } else {
                 column
             }
         })
     }
 
-    /// The width every row, head, line and button shows whole in.
-    fn width(&self, ui: &mut Ui, commands: Commands) -> f32 {
+    /// The mode names' column: the design's, or the widest name where the
+    /// interface's type sets one wider.
+    fn mode_names_width(&self, ui: &Ui) -> f32 {
         let t = Tokens::get(ui.ctx());
-        // A table's only column has the table's edge inset on both sides of
-        // its words where a column has its pads.
-        let edges = 2.0 * (TABLE_EDGE_INSET - CELL_PAD);
-        let analyses: Vec<Cell> = (0..self.analyses.len())
-            .map(|row| self.analysis_cell(row))
-            .collect();
-        let mut rows = fitted_width(ui, &self.analysis_column().head_words(), &analyses);
-        if self.picks_plan() {
-            let plans: Vec<Cell> = (0..self.plans.len())
-                .map(|row| self.plan_cell(row))
-                .collect();
-            rows = rows.max(fitted_width(ui, PLAN_HEAD, &plans));
-        }
-        // The tables keep their words clear of the scroll bar's room, which
-        // the popover adds rather than take it from the words.
-        let rows = rows + edges + scroll_room(ui);
-        let empty = ui
-            .painter()
-            .layout_no_wrap(
-                NO_ANALYSIS.to_owned(),
-                theme::sans(tokens::FS_0, FontWeight::Regular),
-                t.color.text_faint,
-            )
-            .size()
-            .x
-            + 2.0 * TABLE_EDGE_INSET;
-        let labels = footer_labels(commands);
-        let buttons: f32 = labels
-            .iter()
-            .map(|label| Button::new(label).compact().measured_width(ui))
-            .sum();
-        let footer = buttons + (labels.len() as f32 - 1.0) * FOOTER_GAP + 2.0 * TABLE_EDGE_INSET;
-        rows.max(empty)
-            .max(footer)
-            .max(self.reference_width(ui))
-            .max(self.modes_width(ui))
-            .ceil()
-    }
-
-    /// The widest mode's name, and the widest of what the modes would run
-    /// or why they will not, a reason's chevron included.
-    fn mode_columns(&self, ui: &Ui) -> (f32, f32) {
-        let t = Tokens::get(ui.ctx());
-        let measured = |text: &str, font: egui::FontId| {
-            ui.painter()
-                .layout_no_wrap(text.to_owned(), font, t.color.text)
-                .size()
-                .x
-        };
-        let sans = theme::sans(tokens::FS_0, FontWeight::Regular);
-        let mono = theme::mono(tokens::FS_0, FontWeight::Regular);
         self.modes
             .iter()
-            .fold((0.0_f32, 0.0_f32), |(names, runs), row| {
-                let said = match &row.runs {
-                    Ok(runs) => measured(runs, mono.clone()),
-                    Err(why) => {
-                        measured(&capitalised(why), sans.clone()) + CHEVRON_GAP + CHEVRON_SIDE
-                    }
-                };
-                (
-                    names.max(measured(row.mode.label(), sans.clone())),
-                    runs.max(said),
-                )
+            .map(|row| {
+                ui.painter()
+                    .layout_no_wrap(row.mode.label().to_owned(), row_font(), t.color.text)
+                    .size()
+                    .x
             })
-    }
-
-    /// The width the mode rows show whole in: the check mark's column, the
-    /// names, and what each would run or why it will not.
-    fn modes_width(&self, ui: &Ui) -> f32 {
-        let (names, runs) = self.mode_columns(ui);
-        2.0 * TABLE_EDGE_INSET + MODE_MARK_SIDE + MODE_MARK_GAP + names + MODE_GAP + runs
+            .fold(MODE_NAME_WIDTH, f32::max)
     }
 
     /// The Nominal rows' labels, whole.
@@ -1052,72 +938,52 @@ impl PopoverRows {
         }
     }
 
-    /// The width the Nominal rows' labels show whole in.
+    /// The Nominal labels' column: the design's, or the widest label where
+    /// the interface's type sets one wider.
     fn reference_label_width(&self, ui: &Ui) -> f32 {
         let t = Tokens::get(ui.ctx());
         self.reference_labels()
             .iter()
             .map(|label| {
                 ui.painter()
-                    .layout_no_wrap(
-                        (*label).to_owned(),
-                        theme::sans(tokens::FS_0, FontWeight::Regular),
-                        t.color.text_dim,
-                    )
+                    .layout_no_wrap((*label).to_owned(), row_font(), t.color.text_dim)
                     .size()
                     .x
+                    .ceil()
             })
-            .fold(0.0, f32::max)
-            .ceil()
+            .fold(LABEL_WIDTH, f32::max)
     }
+}
 
-    /// The width the Nominal section shows whole in: its head, its labels,
-    /// then the coldest temperature the nominal takes and its unit, or every
-    /// process with its padding, whichever is wider.
-    fn reference_width(&self, ui: &Ui) -> f32 {
-        let t = Tokens::get(ui.ctx());
-        let measured = |text: &str, font: egui::FontId| {
-            ui.painter()
-                .layout_no_wrap(text.to_owned(), font, t.color.text)
-                .size()
-                .x
-        };
-        let field = 2.0 * FIELD_PAD
-            + measured("\u{2212}273.15", theme::field_mono())
-            + UNIT_GAP
-            + measured(CELSIUS, theme::field_mono());
-        let processes: f32 = self
-            .reference
-            .processes
-            .iter()
-            .map(|process| {
-                2.0 * FIELD_PAD
-                    + measured(
-                        process.short_name(),
-                        theme::sans(tokens::FS_0, FontWeight::Regular),
-                    )
-            })
-            .sum();
-        let head = self.nominal_column().map_or(0.0, |column| {
-            fitted_width(ui, &column.head_words(), &[]) + 2.0 * (TABLE_EDGE_INSET - CELL_PAD)
-        });
-        (2.0 * TABLE_EDGE_INSET + self.reference_label_width(ui) + LABEL_GAP + field.max(processes))
-            .max(head)
-    }
+/// The words of the popover's rows: a standard table's, a size up from its
+/// heads.
+fn row_font() -> egui::FontId {
+    theme::sans(tokens::FS_1, FontWeight::Regular)
+}
+
+/// A section's head band, the popover's tables' own: a table of no rows
+/// under `column`.
+fn section_head(ui: &mut Ui, id: &str, column: Column) {
+    let columns = [column];
+    let _ = DataTable::new(id, &columns, 0)
+        .standard_rows()
+        .in_popover()
+        .show(ui, |_| Vec::new());
 }
 
 /// The popover's tables and foot. Returns what the reader asked of them.
 fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
+    let lines = LineHeights::standard(&t);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let mode = mode_section(ui, rows, commands.opening);
     let footer_h = compact_height(&t.metrics) + 2.0 * FOOTER_PAD;
     let nominal_head = if rows.nominal_column().is_some() {
-        LineHeights::grid(&t).head
+        lines.head
     } else {
         0.0
     };
-    let reference_h = nominal_head + t.metrics.row_h * rows.reference_labels().len() as f32;
+    let reference_h = nominal_head + lines.row * rows.reference_labels().len() as f32;
     // Below the chip the tables have the rest of the screen, less the
     // Nominal rows and the foot: the plans up to half of it, the analyses
     // what the plans leave.
@@ -1126,7 +992,7 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
         - reference_h
         - footer_h
         - SCREEN_MARGIN)
-        .max(LineHeights::grid(&t).row * 4.0);
+        .max(lines.row * 4.0);
     let top = ui.cursor().top();
     let mut request = None;
 
@@ -1143,6 +1009,8 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
         let active = rows.plans.iter().position(|plan| plan.active);
         let mut state = table_state(ui, memory, commands.opening, active, &keys);
         let response = DataTable::new("workbench.run_chip.plans", &plan_columns, rows.plans.len())
+            .standard_rows()
+            .in_popover()
             .max_height(room * 0.5)
             .state(&mut state)
             .keys(&keys)
@@ -1171,9 +1039,11 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
         &analysis_columns,
         rows.analyses.len(),
     )
+    .standard_rows()
+    .in_popover()
     .state(&mut state)
     .keys(&keys)
-    .max_height((room - (ui.cursor().top() - top)).max(LineHeights::grid(&t).row * 2.0))
+    .max_height((room - (ui.cursor().top() - top)).max(lines.row * 2.0))
     .show(ui, |row| vec![rows.analysis_cell(row)]);
     ui.data_mut(|data| data.insert_temp(memory, state));
     // A row's check box is whether Run includes it; the rest of the row opens
@@ -1192,7 +1062,7 @@ fn popover_body(ui: &mut Ui, rows: &PopoverRows, commands: Commands) -> Option<R
     if rows.analyses.is_empty() {
         empty_line(ui, NO_ANALYSIS);
     }
-    if let Some(asked) = reference_section(ui, rows) {
+    if let Some(asked) = reference_section(ui, rows, commands.opening) {
         request = Some(asked);
     }
     footer(ui, commands).or(request).or(mode)
@@ -1218,9 +1088,11 @@ struct ModeKeys {
 /// them.
 fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
-    // A table of no rows: the section's head band is the tables' own.
-    let columns = [Column::name(MODE_HEAD, 0.0).unsortable()];
-    let _ = DataTable::new("workbench.run_chip.modes", &columns, 0).show(ui, |_| Vec::new());
+    section_head(
+        ui,
+        "workbench.run_chip.modes",
+        Column::name(MODE_HEAD, 0.0).unsortable(),
+    );
     let ids: Vec<egui::Id> = (0..rows.modes.len())
         .map(|row| ui.id().with(("workbench.run_chip.mode", row)))
         .collect();
@@ -1272,10 +1144,10 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
             ui.memory_mut(|memory| memory.request_focus(ids[next]));
         }
     }
-    let (names, _) = rows.mode_columns(ui);
-    let sans = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let mono = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let height = LineHeights::grid(&t).row;
+    let names = rows.mode_names_width(ui);
+    let sans = row_font();
+    let mono = theme::mono(tokens::FS_1, FontWeight::Regular);
+    let height = LineHeights::standard(&t).row;
     let mut request = None;
     for (index, row) in rows.modes.iter().enumerate() {
         let name = row.mode.label();
@@ -1330,9 +1202,10 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
             t.color.text,
         );
         left += names + MODE_GAP;
+        let room = (band.right() - TABLE_EDGE_INSET - left).max(1.0);
         match &row.fix {
             Some(fix) if row.runs.is_err() => {
-                if mode_fix(ui, ids[index], band, left, &said, fix) {
+                if mode_fix(ui, ids[index], band, (left, room), &said, fix) {
                     request = Some(RunChipRequest::Fix(row.mode));
                 }
             }
@@ -1340,7 +1213,7 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
                 ui.painter().text(
                     pos2(left, band.center().y),
                     egui::Align2::LEFT_CENTER,
-                    &said,
+                    elide_words(ui, &said, &mono, room),
                     mono.clone(),
                     t.color.text_faint,
                 );
@@ -1396,16 +1269,22 @@ fn mode_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChi
     request
 }
 
-/// Why a mode will not run, `said` from `left` on its row's `band`, in the
-/// warning tone and with a chevron after it: a press on it opens where it
-/// is fixed, which `fix` says. Returns whether it was pressed.
-fn mode_fix(ui: &mut Ui, row: egui::Id, band: Rect, left: f32, said: &str, fix: &str) -> bool {
+/// Why a mode will not run, `said` from `left` on its row's `band` within
+/// `room`, in the warning tone and with a chevron after it: a press on it
+/// opens where it is fixed, which `fix` says, and the hover says whole.
+/// Returns whether it was pressed.
+fn mode_fix(
+    ui: &mut Ui,
+    row: egui::Id,
+    band: Rect,
+    (left, room): (f32, f32),
+    said: &str,
+    fix: &str,
+) -> bool {
     let t = Tokens::get(ui.ctx());
-    let words = ui.painter().layout_no_wrap(
-        said.to_owned(),
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.warn,
-    );
+    let font = row_font();
+    let shown = elide_words(ui, said, &font, room - CHEVRON_GAP - CHEVRON_SIDE);
+    let words = ui.painter().layout_no_wrap(shown, font, t.color.warn);
     let size = words.size();
     let reach = Rect::from_min_max(
         pos2(left, band.top()),
@@ -1434,7 +1313,7 @@ fn mode_fix(ui: &mut Ui, row: egui::Id, band: Rect, left: f32, said: &str, fix: 
     }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{fix}."))
+        .on_hover_text(format!("{said}. {fix}."))
         .clicked()
 }
 
@@ -1443,17 +1322,14 @@ fn mode_fix(ui: &mut Ui, row: egui::Id, band: Rect, left: f32, said: &str, fix: 
 /// Nominal head; a temperature alone stands on one row with no head over
 /// it. Returns the nominal the reader asked for, or why what they typed is
 /// not one.
-fn reference_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> {
+fn reference_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<RunChipRequest> {
     let reference = &rows.reference;
     if let Some(column) = rows.nominal_column() {
-        // A table of no rows: the section's head band is the tables' own.
-        let columns = [column];
-        let _ =
-            DataTable::new("workbench.run_chip.reference", &columns, 0).show(ui, |_| Vec::new());
+        section_head(ui, "workbench.run_chip.reference", column);
     }
     let label_width = rows.reference_label_width(ui);
     let field = reference_row(ui, TEMPERATURE, label_width);
-    let typed = temperature_field(ui, field, reference.celsius);
+    let typed = temperature_field(ui, field, reference.celsius, opening);
     let picked = if reference.processes.is_empty() {
         None
     } else {
@@ -1470,13 +1346,13 @@ fn reference_section(ui: &mut Ui, rows: &PopoverRows) -> Option<RunChipRequest> 
     }
 }
 
-/// One Nominal row, a row tall: `label` in the label column `label_width`
-/// wide, ruled at its foot as a table's row is. Returns where its control
-/// goes: the rest of the row, at a compact control's height.
+/// One Nominal row, a standard row tall: `label` in the label column
+/// `label_width` wide, ruled at its foot as a table's row is. Returns where
+/// its control goes: the rest of the row, at a compact control's height.
 fn reference_row(ui: &mut Ui, label: &str, label_width: f32) -> Rect {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), t.metrics.row_h),
+        vec2(ui.available_width(), LineHeights::standard(&t).row),
         egui::Sense::hover(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label));
@@ -1495,7 +1371,7 @@ fn reference_row(ui: &mut Ui, label: &str, label_width: f32) -> Rect {
         pos2(rect.left() + TABLE_EDGE_INSET, field.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
+        row_font(),
         t.color.text_dim,
     );
     ui.painter().hline(
@@ -1508,74 +1384,56 @@ fn reference_row(ui: &mut Ui, label: &str, label_width: f32) -> Rect {
 
 /// The nominal temperature's field, in °C, filling `rect`. It holds what
 /// the reader types while they type; Enter, Tab or a click away asks for it,
-/// and Escape leaves the reference as it was. Returns the temperature asked
-/// for, or why the words are not one.
-fn temperature_field(ui: &mut Ui, rect: Rect, celsius: f64) -> Option<Result<f64, String>> {
-    let t = Tokens::get(ui.ctx());
-    let id = ui.id().with("workbench.run_chip.temperature");
-    let draft = id.with("typed");
-    let shown = celsius_text(celsius);
-    let mut text = if ui.memory(|memory| memory.has_focus(id)) {
-        ui.data(|data| data.get_temp::<String>(draft))
-            .unwrap_or_else(|| shown.clone())
-    } else {
+/// and Escape leaves the reference as it was. Each opening of the popover
+/// starts from the reference. Returns the temperature asked for, or why the
+/// words are not one.
+fn temperature_field(
+    ui: &mut Ui,
+    rect: Rect,
+    celsius: f64,
+    opening: bool,
+) -> Option<Result<f64, String>> {
+    let draft = ui.id().with("workbench.run_chip.temperature");
+    if opening {
         ui.data_mut(|data| data.remove::<String>(draft));
-        shown.clone()
-    };
-    let font = theme::field_mono();
-    let unit = ui
-        .painter()
-        .layout_no_wrap(CELSIUS.to_owned(), font.clone(), t.color.text_dim);
-    let trailing = (FIELD_PAD + unit.size().x + UNIT_GAP)
-        .ceil()
-        .min(f32::from(i8::MAX)) as i8;
+    }
+    let shown = celsius_text(celsius);
+    let mut text = ui
+        .data(|data| data.get_temp::<String>(draft))
+        .unwrap_or_else(|| shown.clone());
     let mut field = ui.new_child(
         egui::UiBuilder::new()
+            .id_salt("workbench.run_chip.temperature")
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    let response = field.add_sized(
-        rect.size(),
-        egui::TextEdit::singleline(&mut text)
-            .id(id)
-            .font(font)
-            .text_color(t.color.text)
-            .vertical_align(egui::Align::Center)
-            .margin(egui::Margin {
-                left: FIELD_PAD as i8,
-                right: trailing,
-                top: 0,
-                bottom: 0,
-            }),
+    let response = compact_mono_input_with_unit(
+        &mut field,
+        TEMPERATURE_FIELD,
+        &mut text,
+        rect.width(),
+        CELSIUS,
     );
-    let unit_size = unit.size();
-    ui.painter().galley(
-        pos2(
-            response.rect.right() - FIELD_PAD - unit_size.x,
-            response.rect.center().y - unit_size.y * 0.5,
-        ),
-        unit,
-        t.color.text_dim,
-    );
-    name_control(ui, &response, "Nominal temperature in \u{00b0}C");
     if response.has_focus() {
         ui.data_mut(|data| data.insert_temp(draft, text.clone()));
-    } else if !response.lost_focus() {
-        // Reached by Tab or a click, the field's words are selected, so the
-        // first key typed replaces them.
-        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
-        state
-            .cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(text.chars().count()),
-            )));
-        egui::TextEdit::store_state(ui.ctx(), id, state);
+    } else {
+        ui.data_mut(|data| data.remove::<String>(draft));
+        if !response.lost_focus() {
+            // Reached by Tab or a click, the field's words are selected, so
+            // the first key typed replaces them.
+            let mut state = egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(text.chars().count()),
+                )));
+            egui::TextEdit::store_state(ui.ctx(), response.id, state);
+        }
     }
     if !response.lost_focus() {
         return None;
     }
-    ui.data_mut(|data| data.remove::<String>(draft));
     if ui.input(|input| input.key_pressed(egui::Key::Escape)) || text.trim() == shown {
         return None;
     }
@@ -1602,34 +1460,34 @@ fn read_celsius(text: &str) -> Result<f64, String> {
         .map_err(|_| format!("\u{201c}{trimmed}\u{201d} is not a temperature in \u{00b0}C"))
 }
 
-/// The reference process as one segmented group filling `rect`. Returns the
-/// process the reader picked, when it is another.
+/// The nominal process as a select filling `rect`, showing the chosen
+/// section and listing those the libraries define. Returns the process the
+/// reader picked, when it is another.
 fn process_choice(ui: &mut Ui, rect: Rect, reference: &ReferenceRow) -> Option<ProcessCorner> {
-    let labels: Vec<&str> = reference
+    let options: Vec<String> = reference
         .processes
         .iter()
-        .map(|process| process.short_name())
+        .map(|process| process.short_name().to_owned())
         .collect();
-    let mut chosen = reference
-        .processes
-        .iter()
-        .position(|process| *process == reference.process)?;
     let mut field = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    // The group stands at the row's control height, as the field above it.
-    field.spacing_mut().interact_size.y = rect.height();
-    segmented(
+    let picked = compact_select_with_response(
         &mut field,
         "workbench.run_chip.process",
-        &labels,
-        &mut chosen,
-        SegmentedWidth::Equal,
+        PROCESS_FIELD,
+        reference.process.short_name(),
+        &options,
+        rect.width(),
     )
-    .then(|| reference.processes[chosen])
-    .filter(|process| *process != reference.process)
+    .picked?;
+    reference
+        .processes
+        .get(picked)
+        .copied()
+        .filter(|process| *process != reference.process)
 }
 
 /// A popover table's memory while the popover stays open. Each opening
@@ -1657,7 +1515,7 @@ fn table_state(
 fn empty_line(ui: &mut Ui, text: &str) {
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), LineHeights::grid(&t).row),
+        vec2(ui.available_width(), LineHeights::standard(&t).row),
         egui::Sense::hover(),
     );
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
@@ -1665,7 +1523,7 @@ fn empty_line(ui: &mut Ui, text: &str) {
         pos2(rect.left() + TABLE_EDGE_INSET, rect.center().y),
         egui::Align2::LEFT_CENTER,
         text,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
+        row_font(),
         t.color.text_faint,
     );
     ui.painter().hline(
@@ -1675,19 +1533,9 @@ fn empty_line(ui: &mut Ui, text: &str) {
     );
 }
 
-/// The foot's buttons, in order: Add analysis…, and in Design Edit setup
-/// first.
-fn footer_labels(commands: Commands) -> &'static [&'static str] {
-    if commands.setup {
-        &[EDIT_SETUP, ADD_ANALYSIS]
-    } else {
-        &[ADD_ANALYSIS]
-    }
-}
-
-/// The foot under the tables' last rule: Add analysis…, and in Design Edit
-/// setup before it, each as wide as its words, at the popover's right.
-/// Returns which was pressed.
+/// The foot under the tables' last rule: Edit setup, then Add analysis…,
+/// each as wide as its words, at the popover's right. Returns which was
+/// pressed.
 fn footer(ui: &mut Ui, commands: Commands) -> Option<RunChipRequest> {
     let t = Tokens::get(ui.ctx());
     let height = compact_height(&t.metrics);
@@ -1705,7 +1553,7 @@ fn footer(ui: &mut Ui, commands: Commands) -> Option<RunChipRequest> {
         rect
     };
     let add_rect = place(ui, ADD_ANALYSIS);
-    let setup_rect = commands.setup.then(|| place(ui, EDIT_SETUP));
+    let setup_rect = place(ui, EDIT_SETUP);
     let button = |ui: &mut Ui, rect: Rect, label: &str, enabled: bool| {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             Button::new(label)
@@ -1716,9 +1564,9 @@ fn footer(ui: &mut Ui, commands: Commands) -> Option<RunChipRequest> {
         })
         .inner
     };
-    let setup = setup_rect.map(|rect| button(ui, rect, EDIT_SETUP, true));
+    let setup = button(ui, setup_rect, EDIT_SETUP, true);
     let add = button(ui, add_rect, ADD_ANALYSIS, commands.add);
-    if setup.is_some_and(|setup| setup.clicked()) {
+    if setup.clicked() {
         Some(RunChipRequest::EditSetup)
     } else {
         add.clicked().then_some(RunChipRequest::AddAnalysis)
@@ -1968,32 +1816,6 @@ mod tests {
             "{}",
             failed.accessibility
         );
-    }
-
-    /// The popover's rows name each analysis by its kind and main numbers.
-    #[test]
-    fn the_popover_names_each_analysis_by_its_kind() {
-        use rspice_simulation_contract::analysis_kind::AnalysisKind;
-        let lead =
-            |model: &Model| analysis_name(model.sim_setup.leading_analysis_instances()[0].draft());
-        let mut model =
-            Model::session_start(PdkConfig::default(), None, restore_model_library_manager);
-        assert_eq!(lead(&model), "Transient \u{00b7} 1 ms");
-
-        let plan = model.sim_setup.stable_analysis_plan_mut().unwrap();
-        let transient = plan.instances()[0].id();
-        plan.edit(transient, |draft| {
-            if let AnalysisDraft::Transient(setup) = draft {
-                "20u".clone_into(&mut setup.stop);
-            }
-        })
-        .unwrap();
-        assert_eq!(lead(&model), "Transient \u{00b7} 20 \u{b5}s");
-
-        let plan = model.sim_setup.stable_analysis_plan_mut().unwrap();
-        let (ac, _) = plan.insert_at(AnalysisKind::Ac, 0).unwrap();
-        plan.repair_dependencies(ac).unwrap();
-        assert_eq!(lead(&model), "AC \u{00b7} 1 Hz to 1 GHz");
     }
 
     #[test]
