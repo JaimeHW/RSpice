@@ -1039,3 +1039,197 @@ fn a_bare_parts_model_field_says_what_it_runs_as_the_inspector_does() {
         );
     }
 }
+
+/// The component editor drawn over a whole application's state with its
+/// accessible names collected, driven by pointer events.
+struct Editor {
+    ctx: egui::Context,
+    state: AppState,
+    controls: Vec<(String, egui::Rect)>,
+}
+
+impl Editor {
+    /// The editor opened on a DC source of 3.3 V with an AC magnitude of 1
+    /// and a 50 Ω series resistance, on a wire from its + pin.
+    fn on_a_dc_source() -> (Self, u64, Point) {
+        let mut state = AppState::default();
+        let id = state
+            .model
+            .schematic
+            .add_component(ComponentType::VoltageSource, Point::origin());
+        let (_, pin) = state.model.schematic.document().components[0].terminal_positions()[0];
+        state
+            .model
+            .schematic
+            .add_wire(vec![pin, Point::new(pin.x - 40, pin.y)])
+            .expect("a wire on the pin");
+        {
+            let source = &mut state.model.schematic.document_mut_for_test().components[0];
+            source.value = "3.3".to_owned();
+            source.params = "ac=1 rs=50".to_owned();
+        }
+        state.model.schematic.clear_undo_history();
+        state.open_property_editor(id);
+        let ctx = egui::Context::default();
+        rspice_app_workbench::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let mut editor = Self {
+            ctx,
+            state,
+            controls: Vec::new(),
+        };
+        editor.pass(Vec::new());
+        editor.pass(Vec::new());
+        (editor, id, pin)
+    }
+
+    fn pass(&mut self, events: Vec<egui::Event>) {
+        let state = &mut self.state;
+        let output = self.ctx.run_ui(dialog_input(events), |ctx| {
+            render_property_dialog(ctx, state);
+        });
+        self.controls.clear();
+        if let Some(update) = output.platform_output.accesskit_update {
+            for (_, node) in update.nodes {
+                if let (Some(label), Some(bounds)) = (node.label(), node.bounds()) {
+                    self.controls.push((
+                        label.to_owned(),
+                        egui::Rect::from_min_max(
+                            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn click(&mut self, label: &str) {
+        let at = self
+            .controls
+            .iter()
+            .find(|(name, _)| name == label)
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| {
+                let names = self
+                    .controls
+                    .iter()
+                    .map(|(name, _)| name)
+                    .collect::<Vec<_>>();
+                panic!("no control named {label}: {names:?}")
+            });
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.pass(vec![egui::Event::PointerMoved(at), press(true)]);
+        self.pass(vec![press(false)]);
+        self.pass(Vec::new());
+    }
+
+    fn part(&self, id: u64) -> Component {
+        self.state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|part| part.id == id)
+            .cloned()
+            .expect("the part stands")
+    }
+}
+
+/// A source's function chosen in its Properties dialog is a draft, as every
+/// other field there is: the part stays a DC source until OK, then becomes a
+/// sine source on the same wire with the values both functions take, and
+/// one Undo takes the whole OK back.
+#[test]
+fn a_function_chosen_in_properties_applies_with_ok_as_one_step() {
+    let (mut editor, id, pin) = Editor::on_a_dc_source();
+    let before = editor.state.model.schematic.document().clone();
+
+    editor.click("Function");
+    editor.click("SIN");
+    let draft = &editor.state.design.tabbed_property_dialog.draft;
+    assert_eq!(draft.component_type, Some(ComponentType::VoltageSourceSin));
+    assert!(
+        draft.has_modifications(),
+        "the change is the draft's to apply"
+    );
+    assert_eq!(
+        editor.part(id),
+        before.components[0],
+        "the part is a DC source until OK"
+    );
+
+    editor.click("OK");
+    assert!(!editor.state.design.tabbed_property_dialog.open);
+    let sine = editor.part(id);
+    assert_eq!(sine.kind, ComponentType::VoltageSourceSin);
+    assert_eq!(
+        (sine.name.as_str(), sine.pos),
+        (before.components[0].name.as_str(), before.components[0].pos)
+    );
+    assert_eq!(sine.terminal_positions()[0].1, pin);
+    let wired = editor.state.model.schematic.document().wires[0]
+        .points
+        .contains(&pin);
+    assert!(wired, "the wire stays on the pin");
+    let params = rspice_app_state::state::parse_params_string(&sine.params);
+    assert_eq!(params.get("ac").map(String::as_str), Some("1"));
+    assert_eq!(params.get("rs").map(String::as_str), Some("50"));
+    assert!(
+        !params.contains_key("dc"),
+        "a sine has no DC level: {params:?}"
+    );
+
+    assert!(editor.state.model.schematic.undo());
+    assert_eq!(
+        editor.state.model.schematic.document().components,
+        before.components
+    );
+    assert!(!editor.state.model.schematic.can_undo(), "one step");
+}
+
+/// Cancel leaves a function chosen in the dialog unapplied.
+#[test]
+fn a_function_chosen_in_properties_goes_with_cancel() {
+    let (mut editor, id, _) = Editor::on_a_dc_source();
+    let before = editor.part(id);
+
+    editor.click("Function");
+    editor.click("SIN");
+    editor.click("Cancel");
+
+    assert!(!editor.state.design.tabbed_property_dialog.open);
+    assert_eq!(editor.part(id), before);
+    assert!(!editor.state.model.schematic.can_undo());
+}
+
+/// Choosing the part's own function again returns the draft to the part as
+/// it stands: its level, which the sine had no field for, is back and there
+/// is nothing to apply.
+#[test]
+fn choosing_the_parts_own_function_again_leaves_nothing_to_apply() {
+    let (mut editor, _, _) = Editor::on_a_dc_source();
+    let opened = editor
+        .state
+        .design
+        .tabbed_property_dialog
+        .draft
+        .values
+        .clone();
+
+    editor.click("Function");
+    editor.click("SIN");
+    editor.click("Function");
+    editor.click("DC");
+
+    let draft = &editor.state.design.tabbed_property_dialog.draft;
+    assert_eq!(draft.component_type, Some(ComponentType::VoltageSource));
+    assert!(!draft.has_modifications(), "{:?}", draft.values);
+    assert_eq!(draft.values.get("dc"), opened.get("dc"));
+}

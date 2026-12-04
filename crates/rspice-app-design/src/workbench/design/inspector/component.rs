@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::workbench::framework::command_registry::ids;
+pub use rspice_schematic_editor::component_properties::{SOURCE_FUNCTION, source_functions};
 
 pub fn component_panel(
     ui: &mut Ui,
@@ -957,24 +958,6 @@ fn parameters_section_with(
             )),
         }
     }
-}
-
-/// What an independent source's Function row is called.
-pub const SOURCE_FUNCTION: &str = "Function";
-
-/// The functions a source of `kind`'s quantity can take, each as the part it
-/// is and the keyword its card carries; `None` for anything that is not an
-/// independent source.
-pub fn source_functions(kind: ComponentType) -> Option<Vec<(ComponentType, &'static str)>> {
-    use rspice_design::stimulus_library::definition::{StimulusFamily, StimulusKind};
-    StimulusFamily::of(kind)?;
-    let quantity = StimulusKind::of(kind)?;
-    Some(
-        StimulusFamily::ALL
-            .iter()
-            .map(|family| (family.component_type(quantity), family.label()))
-            .collect(),
-    )
 }
 
 /// An independent source's function, as a choice that swaps it in place.

@@ -63,9 +63,72 @@ pub fn render_tabbed_property_dialog(
     let result = render_component_property_dialog(ctx, &mut state.draft, view, &mut services);
     if result == ComponentPropertyDialogResult::Cancelled {
         state.close();
+    } else if let Some(function) = state.draft.take_function_request() {
+        change_function(state, registry, function);
     }
     render_model_browser(ctx, state, model_library_manager);
     result
+}
+
+/// Carry the draft onto the source function `target`, as the Function row
+/// asks: the form becomes the new function's, starting from what the part
+/// holds as that function (as it was opened, when it is its own; a fresh
+/// part's defaults, with its own name and purchasing fields, otherwise), and
+/// every value of the draft the new function takes by name carries over as
+/// an edit, the values the inspector's Function row carries. The part itself
+/// changes only when the draft is applied.
+fn change_function(
+    state: &mut TabbedPropertyDialogState,
+    registry: &PropertyEditorSchema,
+    target: ComponentType,
+) {
+    let (Some(sheet), Some(part)) = (registry.get(target), state.component_baseline.as_ref())
+    else {
+        return;
+    };
+    if state.draft.component_type == Some(target) {
+        return;
+    }
+    let original = if part.kind == target {
+        part.clone()
+    } else {
+        let mut fresh = part.clone();
+        fresh.kind = target;
+        fresh.value = target.default_value().to_owned();
+        fresh.params.clear();
+        fresh.symbol_variant = None;
+        fresh
+    };
+    let original =
+        crate::properties::property_bridge::collect_properties_from_component(&original, registry);
+    let carried = state
+        .draft
+        .values
+        .iter()
+        .filter_map(|(name, value)| {
+            let definition = sheet.get(name);
+            if definition.is_none() && name != "name" {
+                return None;
+            }
+            // A choice carries only where the new function offers it.
+            match (
+                value,
+                definition.map(|definition| &definition.default_value),
+            ) {
+                (
+                    PropertyValue::Enum { selected, .. },
+                    Some(PropertyValue::Enum { options, .. }),
+                ) => options.contains(selected).then(|| {
+                    (
+                        name.clone(),
+                        PropertyValue::enumeration(selected.clone(), options.clone()),
+                    )
+                }),
+                _ => Some((name.clone(), value.clone())),
+            }
+        })
+        .collect::<Vec<_>>();
+    state.draft.change_kind(target, sheet, original, &carried);
 }
 
 struct ComponentPreview<'a> {

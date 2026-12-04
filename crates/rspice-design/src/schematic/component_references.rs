@@ -131,6 +131,20 @@ pub fn prepare_component_edit(
     prepare_component_edits(document, std::iter::once((expected, candidate)))
 }
 
+/// Whether a part of kind `from` becoming `to` changes only a source's
+/// function: both independent sources of one quantity, whose pins stand in
+/// the same places under the same names, so the part keeps its wires. A
+/// source's function is a property, which its Properties dialog edits with
+/// the rest of the part.
+fn changes_only_function(from: ComponentType, to: ComponentType) -> bool {
+    let independent =
+        |kind: ComponentType| kind.is_source() && matches!(kind.spice_prefix(), "V" | "I");
+    independent(from)
+        && independent(to)
+        && from.spice_prefix() == to.spice_prefix()
+        && from.terminal_offsets() == to.terminal_offsets()
+}
+
 /// Resolve all targets from their original identities, then publish their
 /// final names together. A swap must never pass through a duplicate name.
 pub fn prepare_component_renames(
@@ -172,7 +186,10 @@ fn prepare_component_edits<'a>(
         if &document.components[index] != expected {
             return Err("The selected component changed before commit.".to_owned());
         }
-        if candidate.id != expected.id || candidate.kind != expected.kind {
+        if candidate.id != expected.id
+            || (candidate.kind != expected.kind
+                && !changes_only_function(expected.kind, candidate.kind))
+        {
             return Err(
                 "A property edit cannot replace the component's identity or type.".to_owned(),
             );
@@ -342,4 +359,54 @@ fn map_reference_tokens<'a>(raw: &str, replacement: impl Fn(&str) -> Option<&'a 
     let token = &raw[start..];
     result.push_str(replacement(token).unwrap_or(token));
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rspice_design_model::Point;
+
+    /// A drawing of one part of `kind`, and that part.
+    fn one_part(kind: ComponentType) -> (SchematicDocument, Component) {
+        let mut part = Component::new(1, kind, Point::origin());
+        part.name = format!("{}1", kind.spice_prefix());
+        let mut document = SchematicDocument::default();
+        document.components.push(part.clone());
+        (document, part)
+    }
+
+    fn becoming(kind: ComponentType, to: ComponentType) -> Result<Vec<Component>, String> {
+        let (document, part) = one_part(kind);
+        let mut candidate = part.clone();
+        candidate.kind = to;
+        prepare_component_edit(&document, &part, candidate)
+    }
+
+    #[test]
+    fn a_property_edit_changes_a_sources_function_and_no_other_kind() {
+        let sine = becoming(
+            ComponentType::VoltageSource,
+            ComponentType::VoltageSourceSin,
+        )
+        .expect("a voltage source takes another function");
+        assert_eq!(sine[0].kind, ComponentType::VoltageSourceSin);
+        assert!(
+            becoming(
+                ComponentType::CurrentSourcePulse,
+                ComponentType::CurrentSource
+            )
+            .is_ok(),
+            "so does a current source"
+        );
+        for (from, to) in [
+            (ComponentType::VoltageSource, ComponentType::CurrentSource),
+            (ComponentType::VoltageSource, ComponentType::Vcvs),
+            (ComponentType::Resistor, ComponentType::Capacitor),
+        ] {
+            assert!(
+                becoming(from, to).is_err(),
+                "{from:?} does not become {to:?} in a property edit"
+            );
+        }
+    }
 }

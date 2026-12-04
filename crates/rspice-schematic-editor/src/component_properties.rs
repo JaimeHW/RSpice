@@ -14,8 +14,9 @@ pub use dialog::{
 pub use evidence::provenance_colour;
 pub use form::{
     InstanceIdentity, ParametersPane, PropertyBrowseRequest, PropertyForm, PropertyGroup,
-    advanced_fold_id, fold_id, folds_when_unset, inspector_label_width, is_identity_category,
-    property_form, render_component_parameters, section_band,
+    SOURCE_FUNCTION, advanced_fold_id, fold_id, folds_when_unset, inspector_label_width,
+    is_identity_category, property_form, render_component_parameters, section_band,
+    source_functions,
 };
 
 use rspice_design::schematic::component_type::ComponentType;
@@ -33,6 +34,14 @@ use crate::pwl_editor::PwlEditorState;
 pub struct ComponentPropertyDraft {
     /// Type of the component being edited
     pub component_type: Option<ComponentType>,
+
+    /// The kind the part has in the design. A source's Function row changes
+    /// `component_type` in the draft alone; the part takes it on Apply or OK.
+    applied_kind: Option<ComponentType>,
+
+    /// The function the Function row chose this frame, for the host to remap
+    /// the draft onto, since only the host holds the new function's sheet.
+    function_request: Option<ComponentType>,
 
     /// Current property values being edited
     pub values: HashMap<String, PropertyValue>,
@@ -92,6 +101,8 @@ impl ComponentPropertyDraft {
         current_values: HashMap<String, PropertyValue>,
     ) {
         self.component_type = Some(component_type);
+        self.applied_kind = Some(component_type);
+        self.function_request = None;
         self.values = current_values.clone();
         self.original_values = current_values;
         self.initialize_numeric_text_drafts(sheet);
@@ -125,6 +136,8 @@ impl ComponentPropertyDraft {
     /// Discard values, invalid text, and any prepared delta when the host closes.
     pub fn clear(&mut self) {
         self.component_type = None;
+        self.applied_kind = None;
+        self.function_request = None;
         self.values.clear();
         self.original_values.clear();
         self.modified.clear();
@@ -153,6 +166,8 @@ impl ComponentPropertyDraft {
                 self.original_numeric_text_drafts.insert(name.clone(), text);
             }
         }
+        // A commit applies the function the draft holds with its fields.
+        self.applied_kind = self.component_type;
         self.prepared_commit.clear();
         self.refresh_validation_summary();
     }
@@ -306,7 +321,58 @@ impl ComponentPropertyDraft {
 
     /// Check if any properties have been modified
     pub fn has_modifications(&self) -> bool {
-        !self.modified.is_empty()
+        !self.modified.is_empty() || self.changes_kind()
+    }
+
+    /// Whether the draft holds a function the part does not have yet.
+    pub fn changes_kind(&self) -> bool {
+        self.component_type.is_some() && self.component_type != self.applied_kind
+    }
+
+    /// Ask the host to give the draft the function `kind`, as a source's
+    /// Function row does when a function is chosen.
+    pub fn request_function(&mut self, kind: ComponentType) {
+        self.function_request = Some(kind);
+    }
+
+    /// The function chosen since the host last looked, if any.
+    pub fn take_function_request(&mut self) -> Option<ComponentType> {
+        self.function_request.take()
+    }
+
+    /// Give the draft the function `kind`, whose sheet is `sheet`: `original`
+    /// is what the part holds as that function, and `carried` the draft's
+    /// values the new function takes, each an edit where it differs. The
+    /// part keeps its own kind until the draft is applied, and Cancel leaves
+    /// it as it was.
+    pub fn change_kind(
+        &mut self,
+        kind: ComponentType,
+        sheet: &PropertySheet,
+        original: HashMap<String, PropertyValue>,
+        carried: &[(String, PropertyValue)],
+    ) {
+        let (applied_kind, show_advanced) = (self.applied_kind, self.show_advanced);
+        let texts = std::mem::take(&mut self.numeric_text_drafts);
+        self.reset(kind, sheet, original);
+        self.applied_kind = applied_kind;
+        self.show_advanced = show_advanced;
+        for (name, value) in carried {
+            // A number keeps the text it was shown in.
+            if let Some(definition) = sheet.get(name).filter(|definition| {
+                matches!(
+                    definition.prop_type,
+                    PropertyType::Number | PropertyType::Expression
+                )
+            }) {
+                let text = texts
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| numeric_source_text(definition, value));
+                self.numeric_text_drafts.insert(name.clone(), text);
+            }
+            self.set_value(name, value.clone());
+        }
     }
 
     /// Mirror the PWL editor's live validity into the parent transaction.
@@ -335,7 +401,7 @@ impl ComponentPropertyDraft {
     /// Whether the draft can be applied: something changed and every field is
     /// valid. An edit applies whole or not at all.
     pub fn can_apply(&self) -> bool {
-        !self.modified.is_empty() && self.validation_errors.is_empty()
+        self.has_modifications() && self.validation_errors.is_empty()
     }
 
     /// Validate all properties against the sheet definitions.
@@ -400,7 +466,7 @@ impl ComponentPropertyDraft {
             }
         }
 
-        if self.prepared_commit.is_empty() {
+        if self.prepared_commit.is_empty() && !self.changes_kind() {
             self.global_error = Some("No modified properties to apply".to_owned());
             return false;
         }

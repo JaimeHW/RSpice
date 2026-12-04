@@ -95,6 +95,16 @@ impl PropertyDialog<'_> {
                 return ComponentPropertyDialogResult::None;
             };
             let mut candidate = component.clone();
+            // A function chosen in the draft goes with the rest of it: the
+            // part becomes the new function's, every value the draft's.
+            if self.dialog.draft.changes_kind()
+                && let Some(kind) = self.dialog.draft.component_type
+            {
+                candidate.kind = kind;
+                candidate.value.clear();
+                candidate.params.clear();
+                candidate.symbol_variant = None;
+            }
             if let Err(error) = crate::properties::property_bridge::apply_properties_to_component(
                 &mut candidate,
                 &values,
@@ -458,10 +468,13 @@ fn refresh_source_contract_advisories(
                 .find(|component| component.id == component_id)
         })
         .and_then(|component| {
+            // Judged as the function the draft holds.
+            let mut component = component.clone();
+            component.kind = dialog.draft.component_type.unwrap_or(component.kind);
             let sheet = registry.get(component.kind)?;
             Some(
                 crate::properties::property_bridge::component_source_contract(
-                    component,
+                    &component,
                     &dialog.draft.values,
                     sheet,
                 )

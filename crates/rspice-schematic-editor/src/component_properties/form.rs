@@ -2,6 +2,7 @@
 
 use egui::{Align, Id, Layout, Margin, Sense, Stroke, Ui, pos2, vec2};
 use rspice_design::properties::SourceContractFinding;
+use rspice_design::schematic::component_type::ComponentType;
 use rspice_ui_kit::panels;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
@@ -419,7 +420,7 @@ fn parameters_contents(
             // The instance first and unheaded, as the dialog's title names
             // it; every group of parameters after it is headed, so a single
             // group is never left for the title alone to stand over.
-            identity_row(ui, draft, pane.identity);
+            identity_row(ui, draft, pane.identity, quantity_policy, number_locale);
             // What the instance is drawn as stands with what it is, before
             // any parameter.
             if !identity_rows.is_empty() {
@@ -579,12 +580,20 @@ const PANE_INSET: i8 = 16;
 const FORM_INSET: i8 = 12;
 
 /// The instance's own row, on the grid the parameters use: the name,
-/// which the form edits, and what the part is.
+/// which the form edits, and what the part is. What an independent source
+/// is, is its function, which the row edits as the inspector's Function row
+/// does.
 ///
 /// It used to be a band of its own above the form, `Instance [R1]` over a
 /// `Resistor` line, standing where the dialog's title belongs and setting the
 /// name in a well a third of a field wide.
-fn identity_row(ui: &mut Ui, draft: &mut ComponentPropertyDraft, identity: InstanceIdentity<'_>) {
+fn identity_row(
+    ui: &mut Ui,
+    draft: &mut ComponentPropertyDraft,
+    identity: InstanceIdentity<'_>,
+    quantity_policy: QuantityPresentationPolicy,
+    number_locale: UiNumberLocale,
+) {
     let available = ui.available_width();
     let two_columns = available >= MIN_CELL_WIDTH * 2.0 + CELL_GAP;
     let width = if two_columns {
@@ -617,7 +626,17 @@ fn identity_row(ui: &mut Ui, draft: &mut ComponentPropertyDraft, identity: Insta
             }
         });
     };
-    let kind_cell = |ui: &mut Ui| {
+    let functions = draft
+        .component_type
+        .filter(|_| identity.master.is_empty())
+        .and_then(source_functions);
+    let kind_cell = |ui: &mut Ui, draft: &mut ComponentPropertyDraft| {
+        if let Some(functions) = &functions {
+            ui.allocate_ui_with_layout(vec2(width, height), Layout::top_down(Align::Min), |ui| {
+                function_choice(ui, draft, functions, width, quantity_policy, number_locale);
+            });
+            return;
+        }
         let (label, value, font) = if identity.master.is_empty() {
             (
                 "Device",
@@ -648,12 +667,87 @@ fn identity_row(ui: &mut Ui, draft: &mut ComponentPropertyDraft, identity: Insta
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CELL_GAP;
             name_cell(ui, draft);
-            kind_cell(ui);
+            kind_cell(ui, draft);
         });
     } else {
         name_cell(ui, draft);
         ui.add_space(ROW_GAP);
-        kind_cell(ui);
+        kind_cell(ui, draft);
+    }
+}
+
+/// What an independent source's Function row is called.
+pub const SOURCE_FUNCTION: &str = "Function";
+
+/// The functions a source of `kind`'s quantity can take, each as the part it
+/// is and the keyword its card carries; `None` for anything that is not an
+/// independent source.
+pub fn source_functions(kind: ComponentType) -> Option<Vec<(ComponentType, &'static str)>> {
+    use rspice_design::stimulus_library::definition::{StimulusFamily, StimulusKind};
+    StimulusFamily::of(kind)?;
+    let quantity = StimulusKind::of(kind)?;
+    Some(
+        StimulusFamily::ALL
+            .iter()
+            .map(|family| (family.component_type(quantity), family.label()))
+            .collect(),
+    )
+}
+
+/// A source's function, as a choice among `functions` in a cell `width`
+/// wide. The draft takes the chosen function, through the host, which holds
+/// its sheet; the part takes it with the rest of the draft on Apply or OK.
+fn function_choice(
+    ui: &mut Ui,
+    draft: &mut ComponentPropertyDraft,
+    functions: &[(ComponentType, &'static str)],
+    width: f32,
+    quantity_policy: QuantityPresentationPolicy,
+    number_locale: UiNumberLocale,
+) {
+    let kind = draft.component_type;
+    let selected = functions
+        .iter()
+        .find(|(function, _)| Some(*function) == kind)
+        .map_or_else(String::new, |(_, label)| (*label).to_owned());
+    let options = functions
+        .iter()
+        .map(|(_, label)| (*label).to_owned())
+        .collect();
+    let definition = PropertyDefinition::new("function")
+        .with_display_name(SOURCE_FUNCTION)
+        .with_type(PropertyType::Enum)
+        .with_default(PropertyValue::enumeration(selected, options));
+    ui.spacing_mut().item_spacing.y = TRACK_GAP;
+    // Captioned as the name beside it is.
+    caption(
+        ui,
+        SOURCE_FUNCTION,
+        theme::sans(tokens::FS_0, FontWeight::Regular),
+        draft.changes_kind(),
+        false,
+        width,
+    );
+    let editor = render_value_editor(
+        ui,
+        &definition,
+        &definition.default_value,
+        None,
+        "",
+        width,
+        quantity_policy,
+        number_locale,
+        None,
+    );
+    if let Some(control_id) = editor.control_id {
+        ui.ctx().accesskit_node_builder(control_id, |node| {
+            node.set_label(SOURCE_FUNCTION);
+        });
+    }
+    if let Some(PropertyValue::Enum { selected, .. }) = editor.changed
+        && let Some((function, _)) = functions.iter().find(|(_, label)| **label == selected)
+    {
+        draft.request_function(*function);
     }
 }
 
