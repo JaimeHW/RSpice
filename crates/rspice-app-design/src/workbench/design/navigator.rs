@@ -1663,7 +1663,7 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         let response =
             nav_row_indented_mono_response(ui, WorkbenchIcon::ArrowLeft, &name, false, None, 1);
         if response.clicked() {
-            reveal_probe_expression(cx, &expression);
+            reveal_probe_expression(cx, &name, &expression);
         }
         navigator_object_context_menu(
             &response,
@@ -1673,23 +1673,83 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
 }
 
-fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
+/// Show where a named signal's row probes: the net or part, selected on the
+/// sheet that draws it. A probe placed inside a block names its signal by
+/// the engine's path through it, `V(x1.n1)`, so the row first descends to
+/// the occurrence the design draws for that block, as a Results row shows a
+/// signal read there. What has no one place on the drawing opens its row in
+/// the test's outputs, and the status line says why.
+fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, name: &str, expression: &str) {
+    if let Some(scope) = cx.model.signal_read_elsewhere(expression) {
+        let drawn = cx
+            .model
+            .workspace
+            .design_projection(
+                &cx.model.library_manager,
+                &cx.model.workspace.content.active_view,
+                &cx.model.schematic,
+            )
+            .ok()
+            .and_then(|projection| {
+                projection
+                    .plan()
+                    .engine_occurrence(&scope)
+                    .map(|occurrence| occurrence.instance_path().clone())
+            });
+        let Some(drawn) = drawn else {
+            outputs_instead(
+                cx,
+                name,
+                &format!("it is read inside {scope}, which this design does not draw"),
+            );
+            return;
+        };
+        hierarchy_tree::open_occurrence(cx.state, cx.model, cx.wb, cx.runs, &drawn);
+        if !cx
+            .model
+            .workspace
+            .content
+            .occurrence_path()
+            .same_engine_scope(&scope)
+        {
+            cx.wb.prompt(format!(
+                "{drawn} could not be opened, so {name} cannot be shown there."
+            ));
+            return;
+        }
+    }
     let Some(target) = raw_probe_target(expression) else {
-        open_outputs(cx);
+        outputs_instead(cx, name, "it is not one net or part");
         return;
+    };
+    // The occurrence in front is the scope the signal is read in, so each
+    // name it gives is local to this sheet once that scope is off it.
+    let occurrence = cx.model.workspace.content.occurrence_path();
+    let local = |address: &str| match rspice_vocabulary::hierarchy_path::ProbeTarget::parse(address)
+    {
+        Ok(target) if target.scope.same_engine_scope(&occurrence) => target.leaf,
+        _ => address.to_owned(),
     };
 
     match target {
-        RawProbeTarget::Current(component_name) => {
-            let Some(component) = cx
-                .model
-                .schematic
-                .document()
-                .components
-                .iter()
-                .find(|component| component.name.eq_ignore_ascii_case(component_name))
+        RawProbeTarget::Current(device) => {
+            // The engine's name for the part, `RC4` for a resistor drawn C4,
+            // or the drawing's own.
+            let device = local(device);
+            let Some(component) =
+                cx.model
+                    .schematic
+                    .document()
+                    .components
+                    .iter()
+                    .find(|component| {
+                        component.name.eq_ignore_ascii_case(&device)
+                            || component
+                                .engine_element_name()
+                                .eq_ignore_ascii_case(&device)
+                    })
             else {
-                open_outputs(cx);
+                outputs_instead(cx, name, &format!("this sheet draws no part {device}"));
                 return;
             };
             let (id, position) = (component.id, component.pos);
@@ -1704,9 +1764,7 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
             let projection = match resolved {
                 Ok(projection) => projection,
                 Err(error) => {
-                    cx.wb
-                        .prompt(format!("The probed net cannot be revealed: {error}"));
-                    open_outputs(cx);
+                    outputs_instead(cx, name, &error.to_string());
                     return;
                 }
             };
@@ -1717,14 +1775,22 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
             );
             let requested = std::iter::once(positive)
                 .chain(negative)
+                .map(local)
                 .collect::<Vec<_>>();
-            let Some(resolved) = requested
+            let found = requested
                 .iter()
-                .map(|name| nets.iter().find(|net| net.name.eq_ignore_ascii_case(name)))
-                .collect::<Option<Vec<_>>>()
-            else {
-                open_outputs(cx);
-                return;
+                .map(|wanted| {
+                    nets.iter()
+                        .find(|net| net.name.eq_ignore_ascii_case(wanted))
+                        .ok_or(wanted)
+                })
+                .collect::<Result<Vec<_>, _>>();
+            let resolved = match found {
+                Ok(resolved) => resolved,
+                Err(missing) => {
+                    outputs_instead(cx, name, &format!("this sheet draws no net {missing}"));
+                    return;
+                }
             };
             let names = resolved
                 .iter()
@@ -1740,6 +1806,17 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, expression: &str) {
             select_navigator_net(cx, &names, &wire_ids, &component_ids);
         }
     }
+}
+
+/// Open the test's outputs on a row the drawing cannot show, saying `why`
+/// once the page is open.
+fn outputs_instead(cx: &mut Cx<'_, DesignFeature>, name: &str, why: &str) {
+    open_outputs(cx);
+    cx.wb
+        .outbox
+        .push(crate::workbench::framework::requests::PromptAfterCommands(
+            format!("{name} is shown in the test's outputs: {why}."),
+        ));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1781,8 +1858,8 @@ fn select_navigator_object(cx: &mut Cx<'_, DesignFeature>, object: &NavigatorObj
             wire_ids,
             component_ids,
         } => select_navigator_net(cx, &[name.as_str()], wire_ids, component_ids),
-        NavigatorObject::SavedOutput { expression, .. } => {
-            reveal_probe_expression(cx, expression);
+        NavigatorObject::SavedOutput { name, expression } => {
+            reveal_probe_expression(cx, name, expression);
         }
     }
 }
