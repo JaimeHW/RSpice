@@ -1216,8 +1216,14 @@ fn touchstone_text(
     waveforms: &[&crate::state::RetainedTrace],
     version_two: bool,
 ) -> Result<TouchstoneText, String> {
+    // A reason that already names Touchstone is said alone.
     let incompatible = |error: &dyn std::fmt::Display| {
-        format!("Touchstone export is not compatible with the active result: {error}")
+        let error = error.to_string();
+        if error.starts_with("Touchstone") {
+            error
+        } else {
+            format!("Touchstone export is not compatible with the active result: {error}")
+        }
     };
     let mut dataset = prepare_single_analysis_dataset(analysis, waveforms, true)
         .map_err(|error| incompatible(&error))?;
