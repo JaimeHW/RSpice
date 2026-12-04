@@ -220,7 +220,9 @@ pub(in super::super) fn lower_spectre_qpnoise(
 ///
 /// It reads the transfer from every independent source, at each input
 /// sideband, into its node or node pair, or into the current through the
-/// source `probe=` names.
+/// source `probe=` names. `.QPXF` states each transfer against its output
+/// frequency, and Spectre's qpxf states it against the absolute input
+/// frequency unless `freqaxis=out`, so a deck must say `out`.
 pub(in super::super) fn lower_spectre_qpxf(
     instance: &SpectreInstance,
     symbols: &SpectreSymbols,
@@ -231,9 +233,26 @@ pub(in super::super) fn lower_spectre_qpxf(
     let output = transfer_output(&analysis, instance, symbols, parameters, line)?;
     let sweep = frequency_sweep(instance, parameters, line)?;
     check_stimuli(&analysis, parameters, line)?;
-    let axis = take_assignment(parameters, "freqaxis");
+    let Some(axis) = take_assignment(parameters, "freqaxis") else {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} gives no freqaxis=, so Spectre states its transfers against the \
+                 absolute input frequency, freqaxis=absin; RSpice states a several-tone transfer \
+                 against its output frequency, so give freqaxis=out"
+            ),
+        ));
+    };
     let lattice = quasi_periodic_lattice(instance, symbols, parameters, line)?;
-    lower_quasi_periodic_transfer(instance, &lattice, parameters, &sweep, &output, axis, line)
+    lower_quasi_periodic_transfer(
+        instance,
+        &lattice,
+        parameters,
+        &sweep,
+        &output,
+        Some(axis),
+        line,
+    )
 }
 
 /// Lower `qpsp` to `.QPSP`: the S-parameters of the ports it lists, in its

@@ -441,7 +441,7 @@ fn spectre_quasi_periodic_analyses_answer_what_their_spice_cards_answer() {
              qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qa1 qpac start=10k stop=1M dec=3 clockmaxharm=2\n\
              qn1 (out 0) qpnoise start=10k stop=1M dec=3 clockmaxharm=2\n\
-             qx1 (out 0) qpxf start=10k stop=1M dec=3 clockmaxharm=1\n"
+             qx1 (out 0) qpxf start=10k stop=1M dec=3 clockmaxharm=1 freqaxis=out\n"
         ),
         &format!(
             "{spice_circuit}\

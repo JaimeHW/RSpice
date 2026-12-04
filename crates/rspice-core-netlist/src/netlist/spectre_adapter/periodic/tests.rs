@@ -538,7 +538,7 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
         // Every source's transfer, from each input sideband.
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
-             qx1 (out 0) qpxf start=1k stop=100k dec=5",
+             qx1 (out 0) qpxf start=1k stop=100k dec=5 freqaxis=out",
             ".QPSS 1Meg 1.1Meg HARMS=(7,2)\n\
              .QPXF DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) SOURCES=ALL INLATTICES=ALL \
              FROM=QPSS",
@@ -669,6 +669,12 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
             format!("{qpss}qx1 (out 0) qpxf start=1k stop=100k dec=5 freqaxis=absin"),
             "gives freqaxis=absin; RSpice states a several-tone transfer against its output \
              frequency, which is Spectre's freqaxis=out",
+        ),
+        (
+            format!("{qpss}qx1 (out 0) qpxf start=1k stop=100k dec=5"),
+            "gives no freqaxis=, so Spectre states its transfers against the absolute input \
+             frequency, freqaxis=absin; RSpice states a several-tone transfer against its output \
+             frequency, so give freqaxis=out",
         ),
         (
             format!("{qpss}qx1 (out 0) qpxf start=1k stop=100k dec=5 stimuli=nodes_and_terminals"),
