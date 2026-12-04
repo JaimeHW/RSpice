@@ -248,7 +248,7 @@ pub enum HardcopyDialogError {
     #[error("{field} must be an unsigned integer from 1 through 65535")]
     InvalidUnsignedInteger { field: &'static str },
     #[error(
-        "schematic content crosses the authored drawing sheet; choose Clip to authored drawing sheet or Extend output to include content"
+        "something is drawn past the drawing sheet's edge; choose in Extent whether the sheet is clipped at its edge or extended past it"
     )]
     OutsideSheetContentDecisionRequired,
     #[error("could not validate schematic drawing-sheet output: {0}")]
@@ -2012,8 +2012,9 @@ mod tests {
     #[test]
     fn outside_sheet_decision_error_names_both_valid_publication_choices() {
         let message = HardcopyDialogError::OutsideSheetContentDecisionRequired.to_string();
-        assert!(message.contains("Clip"));
-        assert!(message.contains("Extend"));
+        assert!(message.contains("Extent"));
+        assert!(message.contains("clipped"));
+        assert!(message.contains("extended"));
     }
 
     #[test]

@@ -1127,38 +1127,41 @@ fn document_rows(
         .as_ref()
         .map_or("Nothing to print", scope_label)
         .to_owned();
-    rows.row("Extent", |ui, width| {
-        let sheet_width = match (scoped, sheet.is_some()) {
-            (true, true) => ((width - LABEL_GAP) / 2.0).floor(),
-            (false, true) => width,
-            _ => 0.0,
-        };
-        if scoped {
-            let scope_width = if sheet.is_some() {
-                width - LABEL_GAP - sheet_width
-            } else {
-                width
-            };
-            crate::ui::widgets::Combo::from_id_salt("hardcopy-scope")
-                .selected_text(selected)
-                .width(scope_width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for (label, choice) in choices {
-                        let Some((source_key, scope)) = choice else {
-                            continue;
-                        };
-                        let active = active_key.as_deref() == Some(source_key.as_str())
-                            && active_scope.as_ref() == Some(&scope);
-                        if ui.add(egui::Button::selectable(active, label)).clicked() && !active {
-                            *action = BodyAction::SelectSource { source_key, scope };
+    // Which sheets, and how much of each, stand one above the other at the
+    // field's full width: side by side, the second choice was cut to a
+    // prefix its alternatives share ("Sheet, clipp…", "Sheet, exten…").
+    let ctl_h = Tokens::get(rows.ui.ctx()).metrics.ctl_h;
+    let height = if scoped && sheet.is_some() {
+        2.0 * ctl_h + ROW_GAP
+    } else {
+        ctl_h
+    };
+    rows.lines("Extent", height, |ui, width| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = ROW_GAP;
+            if scoped {
+                crate::ui::widgets::Combo::from_id_salt("hardcopy-scope")
+                    .selected_text(selected)
+                    .width(width)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for (label, choice) in choices {
+                            let Some((source_key, scope)) = choice else {
+                                continue;
+                            };
+                            let active = active_key.as_deref() == Some(source_key.as_str())
+                                && active_scope.as_ref() == Some(&scope);
+                            if ui.add(egui::Button::selectable(active, label)).clicked() && !active
+                            {
+                                *action = BodyAction::SelectSource { source_key, scope };
+                            }
                         }
-                    }
-                });
-        }
-        if let Some(has_outside_content) = sheet {
-            sheet_extent_combo(ui, draft, has_outside_content, sheet_width);
-        }
+                    });
+            }
+            if let Some(has_outside_content) = sheet {
+                sheet_extent_combo(ui, draft, has_outside_content, width);
+            }
+        });
     });
 }
 
