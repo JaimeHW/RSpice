@@ -1651,7 +1651,13 @@ fn incompatible_touchstone_result_is_rejected_before_save_picker() {
 
     assert!(io.dialog_titles.borrow().is_empty());
     assert!(io.text_files.borrow().is_empty());
-    assert!(refusal(&state).contains("not compatible"));
+    // The refusal is the failed export's, said alone, as every Touchstone refusal is.
+    assert_eq!(
+        last_log_message(&state),
+        "Touchstone export failed: Touchstone export is not compatible with the active result: \
+         it holds no S-parameter matrix; select CSV export."
+    );
+    assert_eq!(state.prompt_text(), None);
 }
 
 #[test]
@@ -1715,18 +1721,20 @@ fn a_quasi_periodic_network_exports_its_zero_sideband_block_to_touchstone_alone(
     let (state, io) = export("", &["(1,1)"]);
     assert!(io.dialog_titles.borrow().is_empty());
     assert_eq!(
-        refusal(&state),
-        "Touchstone holds one frequency per point, and this run has no term between the zero \
-         sidebands; select CSV export."
+        last_log_message(&state),
+        "Touchstone export failed: Touchstone holds one frequency per point, and this run has \
+         no term between the zero sidebands; select CSV export."
     );
+    assert_eq!(state.prompt_text(), None);
     // A mixed-mode run's waves are pairs, which no Touchstone port holds.
     let (state, io) = export("dd", &["(0,0)"]);
     assert!(io.dialog_titles.borrow().is_empty());
     assert_eq!(
-        refusal(&state),
-        "Touchstone holds one wave per port, and this run reports its ports as differential \
-         and common pairs; select CSV export."
+        last_log_message(&state),
+        "Touchstone export failed: Touchstone holds one wave per port, and this run reports its \
+         ports as differential and common pairs; select CSV export."
     );
+    assert_eq!(state.prompt_text(), None);
     // With the zero pair, the file holds that two-port network alone, and
     // its completion line says where the conversion terms are kept.
     let (state, io) = export("", &["(0,0)", "(1,1)"]);

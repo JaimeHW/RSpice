@@ -1147,22 +1147,20 @@ fn export_touchstone(
     let chosen = [member];
     let samples = members::read_samples(&chosen);
     let owned = members::OwnedMembers::of(&chosen);
-    // An incompatible result never asks the reader for a destination it cannot publish.
+    // An incompatible result never asks the reader for a destination it cannot publish, and its
+    // refusal is the failed export's, as the writer's own refusals are.
     let Some(ports) =
         crate::io::WaveformWriter::touchstone_ports_named(names.iter().map(String::as_str))
     else {
-        if quasi_periodic {
-            state.prompt(if mixed_mode {
-                MIXED_MODE_TOUCHSTONE_REFUSAL
-            } else {
-                QPSP_TOUCHSTONE_REFUSAL
-            });
-            return None;
-        }
-        state.prompt(
+        let reason = if quasi_periodic && mixed_mode {
+            MIXED_MODE_TOUCHSTONE_REFUSAL
+        } else if quasi_periodic {
+            QPSP_TOUCHSTONE_REFUSAL
+        } else {
             "Touchstone export is not compatible with the active result: it holds no \
-             S-parameter matrix; select CSV export.",
-        );
+             S-parameter matrix; select CSV export."
+        };
+        state.report_failure("Touchstone export failed", reason);
         return None;
     };
     // Every reason the file cannot be written, the noise it would carry among them, is the
