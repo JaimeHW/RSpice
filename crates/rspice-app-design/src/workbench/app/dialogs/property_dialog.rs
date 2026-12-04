@@ -518,7 +518,7 @@ fn component_editor_context(
             .library_cell
             .as_ref()
             .map(|binding| format!("{} ({})", binding.cell, binding.view))
-            .unwrap_or_else(|| component.kind.display_name().to_owned()),
+            .unwrap_or_else(|| component.kind_name().into_owned()),
         library_cell,
         stimulus: None,
     };

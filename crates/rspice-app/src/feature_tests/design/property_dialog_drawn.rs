@@ -863,3 +863,139 @@ fn properties_open_read_only_on_a_read_only_view() {
     assert_eq!(state.model.schematic.document().components, before);
     assert!(!state.model.schematic.can_undo());
 }
+
+/// The editor of one placed part, opened and drawn twice so the second frame
+/// is laid out, with what that frame painted.
+fn drawn_editor_of(
+    ctx: &egui::Context,
+    component: Component,
+) -> (AppState, Vec<egui::epaint::ClippedShape>) {
+    let mut state = AppState::default();
+    let id = component.id;
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.components.push(component);
+    state.model.schematic.clear_undo_history();
+    state.open_property_editor(id);
+    assert!(state.design.tabbed_property_dialog.open);
+    let _ = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+        render_property_dialog(ctx, &mut state);
+    });
+    let output = ctx.run_ui(dialog_input(Vec::new()), |ctx| {
+        render_property_dialog(ctx, &mut state);
+    });
+    (state, output.shapes)
+}
+
+/// A zener's editor reads "Zener Diode" under its name and in its Symbol
+/// row, as the palette row that placed it does, and never the key its
+/// drawing is stored under.
+#[test]
+fn a_zeners_editor_names_it_and_its_drawing_by_its_palette_name() {
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut zener =
+        Component::new(46, ComponentType::Diode, Point::new(4, 8)).with_name_value("D1", "");
+    zener.symbol_variant = Some("zener".to_owned());
+    let (_, shapes) = drawn_editor_of(&ctx, zener);
+    let painted: Vec<String> = super::raster_review::painted_text(&shapes)
+        .into_iter()
+        .map(|text| text.text)
+        .collect();
+    let named = painted.iter().filter(|text| *text == "Zener Diode").count();
+    assert!(named >= 2, "the subtitle and the Symbol row: {painted:?}");
+    assert!(
+        !painted.iter().any(|text| text == "zener"),
+        "the key is not shown: {painted:?}"
+    );
+}
+
+/// Where the frame painted `text`: the first such run after the one that
+/// reads `after`, or anywhere.
+fn painted_at(
+    shapes: &[egui::epaint::ClippedShape],
+    after: Option<&str>,
+    text: &str,
+) -> Option<egui::Pos2> {
+    let runs = super::raster_review::leaf_shapes(shapes)
+        .into_iter()
+        .filter_map(|(_, shape)| match shape {
+            egui::Shape::Text(run) => Some((
+                run.galley.job.text.clone(),
+                egui::Rect::from_min_size(run.pos, run.galley.size()).center(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let from = match after {
+        Some(after) => runs.iter().position(|(run, _)| run == after)?,
+        None => 0,
+    };
+    runs[from..]
+        .iter()
+        .find(|(run, _)| run == text)
+        .map(|(_, at)| *at)
+}
+
+/// The Symbol row names each drawing as the palette names it, and picking
+/// one stores that drawing's key, as the stored value always was. The two
+/// names are too wide for chips in the editor's cell, so the row is a select.
+#[test]
+fn a_symbol_named_by_the_palette_stores_its_drawings_key() {
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let capacitor =
+        Component::new(47, ComponentType::Capacitor, Point::new(4, 8)).with_name_value("C1", "1u");
+    let (mut state, shapes) = drawn_editor_of(&ctx, capacitor);
+    let painted = |shapes: &[egui::epaint::ClippedShape]| {
+        super::raster_review::painted_text(shapes)
+            .into_iter()
+            .map(|text| text.text)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        !painted(&shapes).iter().any(|text| text == "default"),
+        "the key is not shown"
+    );
+    let click = |ctx: &egui::Context, state: &mut AppState, at: egui::Pos2| {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut output = None;
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+            Vec::new(),
+        ] {
+            output = Some(ctx.run_ui(dialog_input(events), |ctx| {
+                render_property_dialog(ctx, state);
+            }));
+        }
+        output.expect("four frames ran").shapes
+    };
+    let select = painted_at(&shapes, Some("Symbol"), "Capacitor")
+        .unwrap_or_else(|| panic!("the Symbol row reads the drawing: {:?}", painted(&shapes)));
+    let open = click(&ctx, &mut state, select);
+    let polarized = painted_at(&open, None, "Polarized Capacitor")
+        .unwrap_or_else(|| panic!("the drawings are offered by name: {:?}", painted(&open)));
+    assert!(
+        !painted(&open).iter().any(|text| text == "polarized"),
+        "the key is not offered"
+    );
+    let _ = click(&ctx, &mut state, polarized);
+
+    let stored = state
+        .design
+        .tabbed_property_dialog
+        .draft
+        .values
+        .get("symbol");
+    assert!(
+        matches!(stored, Some(PropertyValue::Enum { selected, .. }) if selected == "polarized"),
+        "{stored:?}"
+    );
+}

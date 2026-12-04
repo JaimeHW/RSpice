@@ -10,6 +10,7 @@ use egui::{Sense, Ui, pos2, vec2};
 use rspice_design::properties::value::{
     parse_expression_source, parse_number_source, property_quantity_kind,
 };
+use rspice_design::schematic::component_type::ComponentType;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets::{chip, mono_input_with_hint, select_mono_with_response};
@@ -235,7 +236,8 @@ impl ValueEditorOutput {
     }
 }
 
-/// Render the appropriate value editor for a property type.
+/// Render the appropriate value editor for a property type, for a part of
+/// `kind` when the form edits one.
 ///
 /// An empty value shows `hint` in its place, faint: the value that applies
 /// while the field is empty.
@@ -243,7 +245,7 @@ impl ValueEditorOutput {
 /// Returns typed edits, retained numeric text, parse errors and control identity.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the field, its value and retained text, what stands in for an empty value, its width and the two number conventions"
+    reason = "the field, its value and retained text, what stands in for an empty value, its width, the two number conventions and the part's kind"
 )]
 pub fn render_value_editor(
     ui: &mut Ui,
@@ -254,6 +256,7 @@ pub fn render_value_editor(
     width: f32,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
+    kind: Option<ComponentType>,
 ) -> ValueEditorOutput {
     if def.read_only || def.display_mode == DisplayMode::Readonly {
         let t = Tokens::get(ui.ctx());
@@ -300,7 +303,7 @@ pub fn render_value_editor(
             quantity_policy,
             number_locale,
         ),
-        PropertyType::Enum => render_enum_editor(ui, def, current, width),
+        PropertyType::Enum => render_enum_editor(ui, def, current, width, kind),
         PropertyType::Boolean => render_boolean_editor(ui, def, current, width),
     }
 }
@@ -470,22 +473,33 @@ pub fn editor_source_text(
 }
 
 /// Enum editor — chips while the whole option set fits the cell, the
-/// design-system select once it does not.
+/// design-system select once it does not. The symbol a part of `kind` is
+/// drawn with names each drawing as the palette names the part it draws
+/// ("Zener Diode"), and stores its key.
 fn render_enum_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
     current: &PropertyValue,
     width: f32,
+    kind: Option<ComponentType>,
 ) -> ValueEditorOutput {
     let (selected, options) = match current {
         PropertyValue::Enum { selected, options } => (selected.clone(), options.clone()),
         _ => (current.display_string(), vec![current.display_string()]),
     };
+    let skins = kind.filter(|kind| def.name == "symbol" && *kind != ComponentType::CellInstance);
+    let named = |option: &String| {
+        skins.map_or_else(
+            || option.clone(),
+            |kind| crate::part_kind_name(kind, Some(option)).into_owned(),
+        )
+    };
+    let labels = options.iter().map(named).collect::<Vec<_>>();
 
     let mut new_selected = selected.clone();
     let control_id;
 
-    if chips_fit(ui, &options, width) {
+    if chips_fit(ui, &labels, width) {
         let t = Tokens::get(ui.ctx());
         let mut first = None;
         ui.allocate_ui_with_layout(
@@ -493,8 +507,8 @@ fn render_enum_editor(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = CHIP_GAP;
-                for option in &options {
-                    let response = chip(ui, option, *option == selected);
+                for (option, label) in options.iter().zip(&labels) {
+                    let response = chip(ui, label, *option == selected);
                     first.get_or_insert(response.id);
                     if response.clicked() {
                         new_selected = option.clone();
@@ -508,8 +522,8 @@ fn render_enum_editor(
             ui,
             &format!("property-enum-{}", def.name),
             &def.display_name,
-            &selected,
-            &options,
+            &named(&selected),
+            &labels,
             width,
         );
         if let Some(index) = output.picked

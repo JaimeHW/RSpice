@@ -1031,6 +1031,7 @@ fn render_property_field(
             editor_width,
             quantity_policy,
             number_locale,
+            draft.component_type,
         );
         changed_value = editor.changed;
         numeric_text = editor.numeric_text;
