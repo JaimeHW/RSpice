@@ -543,6 +543,7 @@ fn follow_pressed_run(
         }
         RunLanding::FailedTask(task) => {
             app.state.workbench.show_failed_task(task);
+            mark_failure_on_the_drawing(app, sequence, stayed);
             true
         }
         RunLanding::RunLog => {
@@ -553,6 +554,7 @@ fn follow_pressed_run(
                 );
                 app.after_contribution();
             }
+            mark_failure_on_the_drawing(app, sequence, stayed);
             true
         }
         RunLanding::Stay => false,
@@ -561,6 +563,49 @@ fn follow_pressed_run(
         stayed,
         shown,
         plot_hidden,
+    }
+}
+
+/// Point at what a failed run names while the reader is still on the drawing
+/// they pressed Run on: the nets and parts its failure is attributed to are
+/// marked on the open sheet, as the Results failure banner marks them.
+fn mark_failure_on_the_drawing(app: &mut RSpiceApp, run_sequence: u64, stayed: bool) {
+    if !stayed
+        || app.state.workbench.workspace
+            != rspice_app_state::workbench::workspace::Workspace::Design
+    {
+        return;
+    }
+    let Some(run) = app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .find(|run| run.id == run_sequence)
+    else {
+        return;
+    };
+    let (mut nets, mut devices) = (Vec::new(), Vec::new());
+    for attribution in run
+        .analyses
+        .iter()
+        .filter_map(|analysis| analysis.failure_attribution.as_ref())
+    {
+        nets.extend(attribution.nets().map(str::to_owned));
+        devices.extend(attribution.devices().map(str::to_owned));
+    }
+    if nets.is_empty() && devices.is_empty() {
+        return;
+    }
+    if rspice_app_design::workbench::app::actions::workspace::highlight_failed_run_sites(
+        &mut app.state.model,
+        &mut app.state.workbench,
+        &nets,
+        &devices,
+    ) {
+        ResultsFeature::mark_failure_run(&mut features::cx(app), Some(run_sequence));
     }
 }
 

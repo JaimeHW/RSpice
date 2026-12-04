@@ -197,7 +197,7 @@ pub fn highlight_active_failure_sites(model: &mut Model, wb: &mut WorkbenchSessi
 /// find these conductors describes a drawing that has since changed, so
 /// pointing anywhere would be pointing at where a wire used to be. The
 /// answer is a prompt, because it answers the gesture that asked.
-pub(crate) fn highlight_failed_run_sites(
+pub fn highlight_failed_run_sites(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     nets: &[String],

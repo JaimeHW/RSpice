@@ -1451,3 +1451,74 @@ fn a_run_answers_for_the_drawing_it_read() {
     run_to_its_end(&mut user);
     assert!(user.app.state.model.result_mapping_is_current());
 }
+
+/// A run pressed on the drawing that fails points at what its failure
+/// names: the net and the part it was attributed to are marked on the
+/// sheet the reader is still on, as the Results failure banner marks them.
+#[test]
+fn a_failed_run_pressed_on_the_drawing_marks_what_it_names() {
+    use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
+    use rspice_app_state::state::{AnalysisResult, AnalysisType};
+    use rspice_results::convergence_attribution::{
+        ConvergenceAttribution, ConvergenceFailureClass, ConvergenceSite, ConvergenceSiteKind,
+    };
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    // A run of the drawing as it stands, so the map that finds what a run
+    // names is current.
+    run_to_its_end(&mut user);
+    user.app.state.workbench.run_press_route = Some(user.app.state.workbench.current_route());
+    let run = user.app.state.model.simulation.start_run();
+    run.lifecycle = Lifecycle::Running;
+    let run_id = run.run_id;
+    user.frame(Vec::new());
+    let message = "TRAN failed: no DC path to ground at node out";
+    let mut failed = AnalysisResult::failed(1, AnalysisType::Transient, "TRAN", message);
+    let site = |name: &str, kind| ConvergenceSite {
+        name: name.to_owned(),
+        kind,
+        residual: None,
+    };
+    failed.failure_attribution = Some(ConvergenceAttribution {
+        class: ConvergenceFailureClass::NoDcPathToGround,
+        sites: vec![
+            site("out", ConvergenceSiteKind::Node),
+            site("r1", ConvergenceSiteKind::Branch),
+        ],
+        elided_sites: 0,
+        failure_message: message.to_owned(),
+    });
+    let run = user
+        .app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter_mut()
+        .find(|run| run.run_id == run_id)
+        .expect("the pressed run is retained");
+    run.add_analysis(failed);
+    run.success = false;
+    run.finish_lifecycle(Lifecycle::Failed)
+        .expect("a running run can fail");
+    user.settle();
+
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+    let (out, _) = out_wire(&user);
+    let r1 = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "R1")
+        .expect("the example draws R1")
+        .id;
+    let selection = &user.app.state.model.schematic.session.editor.selection;
+    assert!(selection.has_wire(out), "the net the run named is marked");
+    assert!(selection.has_component(r1), "so is the part");
+}
