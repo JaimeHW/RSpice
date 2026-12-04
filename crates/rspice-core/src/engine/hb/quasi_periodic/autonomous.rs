@@ -207,6 +207,53 @@ mod tests {
         }
     }
 
+    /// The Krylov phase-bordered solve meets the per-equation residual check
+    /// at the default linear tolerance, and its unit responses agree with
+    /// the bordered factor's to that tolerance's level.
+    #[test]
+    fn autonomous_qpac_on_krylov_passes_at_the_default_linear_tolerance_and_agrees_with_direct() {
+        let text = format!(
+            "Modulated oscillator\nCx x 0 1\nCy y 0 1\nIprobe 0 x DC 0\nBx 0 x I={{(1-v(x)^2-v(y)^2)*v(x)-(1+.1*sqrt(2)*cos(sqrt(2)*time))*v(y)}}\nBy 0 y I={{(1-v(x)^2-v(y)^2)*v(y)+(1+.1*sqrt(2)*cos(sqrt(2)*time))*v(x)}}\n.QPSS {} {} HARMS=(2,3) POINTS=(13,25) RELTOL=1e-8 OSCTONE=1 OSCNODE=x OSCAMPLITUDE=.8 OSCMINAMPLITUDE=.01 OSCFREQSTEP=.15 OSCTUPLE=(1,0) OSCSEED=(y,.8,-90)\n.QPAC LIN 3 1m 10m SOURCE=Iprobe OUT=V(x) INLATTICE=(0,0) OUTLATTICE=(1,0) SOLVER=KRYLOV\n.QPAC LIN 3 1m 10m SOURCE=Iprobe OUT=V(x) INLATTICE=(0,0) OUTLATTICE=(1,0) SOLVER=DIRECT\n.end\n",
+            1.2 / TAU,
+            SQRT_2 / TAU
+        );
+        let netlist = Netlist::parse(&text).unwrap();
+        let AnalysisCommand::Qpss(card) = &netlist.analyses[0] else {
+            panic!("QPSS card expected")
+        };
+        let engine = Engine::new(Default::default());
+        let point = engine
+            .run_qpss(&netlist, QpssConfig::from_qpss_card(card).unwrap())
+            .unwrap();
+        let [krylov, direct] = [&netlist.analyses[1], &netlist.analyses[2]].map(|analysis| {
+            let AnalysisCommand::Qpac(card) = analysis else {
+                panic!("QPAC card expected")
+            };
+            assert_eq!(card.linear_tolerance, None);
+            engine
+                .run_qpac_card_from_qpss_with_abort(&netlist, card, &point, &NoAbort)
+                .unwrap()
+        });
+        for (k, d) in krylov.unit_solutions.iter().zip(&direct.unit_solutions) {
+            let scale = d
+                .spectra
+                .iter()
+                .flatten()
+                .fold(0.0_f64, |largest, value| largest.max(value.norm()));
+            let difference = k
+                .spectra
+                .iter()
+                .flatten()
+                .zip(d.spectra.iter().flatten())
+                .fold(0.0_f64, |largest, (a, b)| largest.max((a - b).norm()));
+            assert!(
+                difference <= 1e-10 * scale,
+                "{} Hz: {difference:e} of {scale:e}",
+                d.offset_hz
+            );
+        }
+    }
+
     #[test]
     fn autonomous_qpss_engine_retains_solved_frequency_and_reproducible_startup() {
         let text = format!(

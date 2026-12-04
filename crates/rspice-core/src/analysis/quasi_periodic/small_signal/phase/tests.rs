@@ -9,10 +9,12 @@ const CHARGE_NONLINEARITY: Value = 0.2;
 
 struct Oscillator {
     floating: bool,
+    /// Two more nodes joined only to each other by a unit conductance.
+    pair: bool,
 }
 impl Circuit for Oscillator {
     fn unknowns(&self) -> usize {
-        if self.floating { 3 } else { 2 }
+        2 + usize::from(self.floating) + 2 * usize::from(self.pair)
     }
     fn voltage_equation(&self, _: usize) -> bool {
         false
@@ -38,13 +40,18 @@ impl Circuit for Oscillator {
         let h = 1.0 + k * radius_squared;
         let g = a * (radius_squared - 1.0) * (1.0 + 3.0 * k * radius_squared);
         let derivative = 2.0 * a * (1.0 + 3.0 * k * (2.0 * radius_squared - 1.0));
+        let mut conductance = vec![
+            (0, 0, g + derivative * x[0] * x[0] + 2.0 * k * x[0] * x[1]),
+            (0, 1, h + derivative * x[0] * x[1] + 2.0 * k * x[1] * x[1]),
+            (1, 0, -h + derivative * x[0] * x[1] - 2.0 * k * x[0] * x[0]),
+            (1, 1, g + derivative * x[1] * x[1] - 2.0 * k * x[0] * x[1]),
+        ];
+        if self.pair {
+            let (p, q) = (self.unknowns() - 2, self.unknowns() - 1);
+            conductance.extend([(p, p, 1.0), (p, q, -1.0), (q, p, -1.0), (q, q, 1.0)]);
+        }
         Ok(Sample {
-            conductance: vec![
-                (0, 0, g + derivative * x[0] * x[0] + 2.0 * k * x[0] * x[1]),
-                (0, 1, h + derivative * x[0] * x[1] + 2.0 * k * x[1] * x[1]),
-                (1, 0, -h + derivative * x[0] * x[1] - 2.0 * k * x[0] * x[0]),
-                (1, 1, g + derivative * x[1] * x[1] - 2.0 * k * x[0] * x[1]),
-            ],
+            conductance,
             capacitance: vec![
                 (0, 0, h + 2.0 * k * x[0] * x[0]),
                 (0, 1, 2.0 * k * x[0] * x[1]),
@@ -85,7 +92,10 @@ fn autonomous_qp_response_resolves_phase_pole_and_adjoint_below_carrier_ulp() {
         QuasiPeriodicLinearMethod::Direct,
         QuasiPeriodicLinearMethod::Krylov,
     ] {
-        let mut circuit = Oscillator { floating: false };
+        let mut circuit = Oscillator {
+            floating: false,
+            pair: false,
+        };
         let mut config = QuasiPeriodicAcConfig::default();
         config.linear.method = method;
         config.linear.restart = 40;
@@ -236,7 +246,10 @@ fn autonomous_qp_response_resolves_phase_pole_and_adjoint_below_carrier_ulp() {
                 .prepare_autonomous(&circuit, &orbit, 0, 1e-10, &constrained, &NoAbort)
                 .is_err()
         );
-        let mut floating = Oscillator { floating: true };
+        let mut floating = Oscillator {
+            floating: true,
+            pair: false,
+        };
         let mut floating_orbit = orbit.clone();
         floating_orbit.push(vec![Complex64::ZERO; grid.len()]);
         let mut singular = Linearization::prepare(
@@ -261,5 +274,76 @@ fn autonomous_qp_response_resolves_phase_pole_and_adjoint_below_carrier_ulp() {
                 )
                 .is_err()
         );
+    }
+}
+
+/// Every equation and coordinate holds an entry, but the pair's common
+/// mode is a second free direction the phase row does not remove: the
+/// bordered operator is singular and either route refuses it.
+#[test]
+fn autonomous_qp_response_refuses_a_singular_phase_border() {
+    let limits = ResourceLimits::default();
+    let mut config = QuasiPeriodicGridConfig::new(vec![1.0 / TAU, SQRT_2 / TAU], vec![1, 2]);
+    config.sampling = QuasiPeriodicSampling::Exact(vec![9, 15]);
+    let grid = Arc::new(QuasiPeriodicGrid::new_with_abort(config, &limits, &NoAbort).unwrap());
+    let mut transform = QuasiPeriodicTransform::new_with_abort(grid.clone(), &NoAbort).unwrap();
+    let phases: Vec<_> = (0..grid.sample_count())
+        .map(|i| grid.phases(i).unwrap())
+        .collect();
+    let mut orbit: Vec<_> = (0..2)
+        .map(|row| {
+            transform
+                .to_spectrum_with_abort(
+                    &phases
+                        .iter()
+                        .map(|p| {
+                            Complex64::new(if row == 0 { p[0].cos() } else { p[0].sin() }, 0.0)
+                        })
+                        .collect::<Vec<_>>(),
+                    &NoAbort,
+                )
+                .unwrap()
+        })
+        .collect();
+    orbit.extend([
+        vec![Complex64::ZERO; grid.len()],
+        vec![Complex64::ZERO; grid.len()],
+    ]);
+    for method in [
+        QuasiPeriodicLinearMethod::Direct,
+        QuasiPeriodicLinearMethod::Krylov,
+    ] {
+        let mut circuit = Oscillator {
+            floating: false,
+            pair: true,
+        };
+        let mut config = QuasiPeriodicAcConfig::default();
+        config.linear.method = method;
+        let mut work = Linearization::prepare(
+            &mut circuit,
+            grid.clone(),
+            &orbit,
+            &config,
+            &limits,
+            &NoAbort,
+        )
+        .unwrap();
+        work.prepare_autonomous(&circuit, &orbit, 0, 1e-10, &limits, &NoAbort)
+            .unwrap();
+        let error = work
+            .solve(
+                &circuit,
+                0.01,
+                &vec![vec![Complex64::ZERO; grid.len()]; 4],
+                &NoAbort,
+            )
+            .unwrap_err()
+            .to_string();
+        if method == QuasiPeriodicLinearMethod::Krylov {
+            assert!(
+                error.contains("could not certify a nonsingular phase border"),
+                "{error}"
+            );
+        }
     }
 }

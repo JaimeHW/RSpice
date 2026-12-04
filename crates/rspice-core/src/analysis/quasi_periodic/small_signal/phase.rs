@@ -7,9 +7,10 @@
 //! the offset is smaller than one ulp of a carrier. Adjoint RHS transformation
 //! gives exactly the same transfer for arbitrary complex sources/observations.
 use super::*;
-use crate::numerics::krylov::{GmresError, try_gmres_with_abort};
+use crate::numerics::krylov::{GmresError, GmresOutcome, try_gmres_with_abort};
 use crate::solver::SolverError;
 
+mod certificate;
 #[cfg(test)]
 mod tests;
 
@@ -17,6 +18,9 @@ pub(super) struct PhaseTangent {
     tangent: Vec<Complex64>,
     dual: Vec<Complex64>,
     charge: Vec<Complex64>,
+    /// The offset, and its translated frequencies, whose Krylov bordered
+    /// operator was last certified.
+    certified: Option<(Value, Vec<Value>)>,
 }
 
 impl Linearization {
@@ -158,6 +162,7 @@ impl Linearization {
             tangent,
             dual,
             charge,
+            certified: None,
         });
         self.base_values = budget;
         Ok(())
@@ -270,139 +275,87 @@ impl Linearization {
                 "autonomous phase response is not representable".into(),
             ));
         }
-        let mut divisors = self.equation_divisors(frequencies, linear, abort)?;
-        let border_column: Vec<_> = if self.orientation == Orientation::Forward {
-            rate.clone()
-        } else {
-            phase.dual.iter().map(|v| v.conj()).collect()
-        };
-        for (row, values) in border_column.chunks_exact(self.grid.len()).enumerate() {
-            divisors[row] =
-                divisors[row].max(values.iter().map(|v| v.norm()).fold(0.0_f64, Value::max));
-        }
-        let mut scales: Vec<_> = (0..n).map(|i| divisors[i / self.grid.len()]).collect();
-        scales.push(if self.orientation == Orientation::Forward {
-            1.0
-        } else {
-            rate.iter().map(|v| v.norm()).fold(1.0_f64, Value::max)
-        });
-        let config = self.config.clone();
-        let solution = if config.linear.uses_krylov(n + 1) {
+        let (divisors, scales) = self.phase_scaling(frequencies, linear, &rate, abort)?;
+        let mut operator = if self.config.linear.uses_krylov(n + 1) {
             let mut blocks = linear::Blocks::build(self, frequencies, linear, abort)?;
-            let mut solve = |rhs: &[Complex64]| -> Result<Vec<Complex64>, Error> {
-                let outcome = try_gmres_with_abort(
-                    &mut |v| {
-                        let mut a = self.phase_action(frequencies, linear, &rate, v, abort)?;
-                        for (a, s) in a.iter_mut().zip(&scales) {
-                            *a /= s;
-                        }
-                        Ok(a)
-                    },
-                    &mut |v| {
-                        let mut p = blocks.apply(&v[..n], &divisors, abort)?;
-                        p.push(v[n] * scales[n]);
-                        Ok(p)
-                    },
-                    rhs,
-                    config.linear.restart,
-                    config.linear.max_cycles,
-                    config.linear.relative_tolerance,
-                    &|| abort.is_aborted(),
-                )
-                .map_err(|e| match e {
-                    GmresError::Aborted => Error::Aborted,
-                    GmresError::Operator(e) => e,
-                    GmresError::InvalidData(s) => Error::Numerical(s.into()),
-                })?;
-                // Final acceptance and inverse qualification use the actual
-                // bordered residual, including homogeneous constraints.
-                if outcome.solution.iter().any(|v| !finite(*v)) {
-                    return Err(Error::Numerical(
-                        "nonfinite autonomous Krylov response".into(),
-                    ));
-                }
-                Ok(outcome.solution)
-            };
             // A compatible forcing cannot certify that the only free mode is
-            // phase. Stream inverse columns; never retain a dense inverse.
-            let scaled_rhs: Vec<_> = rhs.iter().zip(&scales).map(|(v, s)| v / s).collect();
-            let candidate = solve(&scaled_rhs)?;
-            self.certify_phase_inverse(
-                frequencies,
-                linear,
-                &rate,
-                &scales,
-                &divisors,
-                &mut blocks,
-                abort,
-            )?;
-            candidate
+            // phase. The bordered operator does not depend on the drive, so
+            // each offset is certified once.
+            let certified = self
+                .phase
+                .as_ref()
+                .and_then(|phase| phase.certified.as_ref())
+                .is_some_and(|(at, translated)| *at == offset && translated == frequencies);
+            if !certified {
+                self.certify_phase_border(
+                    frequencies,
+                    linear,
+                    &rate,
+                    &divisors,
+                    &scales,
+                    &mut blocks,
+                    abort,
+                )?;
+                self.phase
+                    .as_mut()
+                    .expect("prepared phase tangent")
+                    .certified = Some((offset, frequencies.to_vec()));
+            }
+            linear::Operator::Krylov(blocks)
         } else {
             // The rate column and the phase row border the operator.
             self.reserve_direct(
                 self.structural_nonzeros(linear, abort)?
                     .saturating_add(2 * (n + 1)),
             )?;
-            let mut entries = Vec::new();
-            let mut unit = vec![Complex64::ZERO; n + 1];
-            for column in 0..=n {
-                unit[column] = Complex64::ONE;
-                for (row, v) in self
-                    .phase_action(frequencies, linear, &rate, &unit, abort)?
-                    .into_iter()
-                    .enumerate()
-                {
-                    if v != Complex64::ZERO {
-                        entries.push((row, column, v / scales[row]));
-                    }
-                }
-                unit[column] = Complex64::ZERO;
+            let mut entries = self.phase_entries(frequencies, linear, &rate, abort)?;
+            for (row, _, value) in &mut entries {
+                *value /= scales[*row];
             }
-            let mut matrix = linear::matrix(n + 1, &entries)?;
-            let scaled: Vec<_> = rhs.iter().zip(&scales).map(|(v, s)| v / s).collect();
-            match matrix.solve(&scaled) {
-                Ok(solution) => solution,
-                Err(SolverError::InaccurateSolution(_)) => {
-                    ResourceLimitError::ensure(
-                        ResourceKind::ResultValues,
-                        self.base_values
-                            .saturating_add((n + 1).saturating_mul(n + 1).saturating_mul(24)),
-                        self.value_limit,
-                    )?;
-                    matrix.solve_dense_extended(&scaled)?
-                }
-                Err(e) => return Err(e.into()),
-            }
+            linear::Operator::Direct(Box::new(linear::matrix(n + 1, &entries)?))
         };
-        let applied = self.phase_action(frequencies, linear, &rate, &solution, abort)?;
-        let norm = |v: &[Complex64]| {
-            v.iter()
-                .zip(&scales)
-                .map(|(v, s)| v.norm() / s)
-                .fold(0.0_f64, Value::max)
-        };
-        let adjoint_scale = config.linear.relative_tolerance * norm(&rhs).max(norm(&applied));
-        let mut merit = 0.0_f64;
-        for (i, (a, b)) in applied.iter().zip(&rhs).enumerate() {
-            let scale = if self.orientation == Orientation::Adjoint {
-                adjoint_scale * scales[i]
-            } else if i == n {
-                config.linear.relative_tolerance
-                    * solution.iter().map(|v| v.norm()).fold(1.0_f64, Value::max)
-            } else {
-                (if self.voltage_rows[i / self.grid.len()] {
-                    config.voltage_absolute_tolerance
-                } else {
-                    config.current_absolute_tolerance
-                }) + config.linear.relative_tolerance * a.norm().max(b.norm())
-            };
-            let residual = (*a - *b).norm() / scale;
-            if !residual.is_finite() || !scale.is_finite() {
-                return Err(Error::Numerical(
-                    "autonomous response certificate overflowed".into(),
-                ));
+        let mut solution = self.solve_bordered(
+            &mut operator,
+            frequencies,
+            linear,
+            &rate,
+            &divisors,
+            &scales,
+            &rhs,
+            abort,
+        )?;
+        let mut applied = self.phase_action(frequencies, linear, &rate, &solution, abort)?;
+        let mut merit = self.phase_merit(&applied, &rhs, &solution, &scales)?;
+        // A Krylov solve stops on the 2-norm of its scaled residual relative
+        // to the whole right-hand side, but every equation is accepted
+        // against its own scale: a 1 A probe at DC let GMRES leave 1.7e-11 A
+        // on the carrier's KCL rows, which it does not drive, where the
+        // default current tolerance is 1e-12 A. Correct the candidate by its
+        // actual residual through the same operator while that halves the
+        // merit, as a driven response is corrected.
+        while merit > 1.0 {
+            let residual: Vec<_> = rhs.iter().zip(&applied).map(|(b, a)| *b - *a).collect();
+            let correction = self.solve_bordered(
+                &mut operator,
+                frequencies,
+                linear,
+                &rate,
+                &divisors,
+                &scales,
+                &residual,
+                abort,
+            )?;
+            let refined: Vec<_> = solution
+                .iter()
+                .zip(&correction)
+                .map(|(x, d)| *x + *d)
+                .collect();
+            let refined_applied = self.phase_action(frequencies, linear, &rate, &refined, abort)?;
+            let refined_merit = self.phase_merit(&refined_applied, &rhs, &refined, &scales)?;
+            if refined_merit >= 0.5 * merit {
+                break;
             }
-            merit = merit.max(residual);
+            (solution, applied, merit) = (refined, refined_applied, refined_merit);
         }
         if merit > 1.0 {
             return Err(Error::Numerical(format!(
@@ -431,11 +384,177 @@ impl Linearization {
         })
     }
 
+    /// This orientation's equation divisors, one per unknown, widened by its
+    /// border column, and its bordered equation scales S, one per coordinate
+    /// and one for the border: its Krylov operator is S^-1 A.
+    fn phase_scaling(
+        &self,
+        frequencies: &[Value],
+        linear: &[Vec<LinearEntry>],
+        rate: &[Complex64],
+        abort: &dyn AbortSignal,
+    ) -> Result<(Vec<Value>, Vec<Value>), Error> {
+        let phase = self.phase.as_ref().expect("prepared phase tangent");
+        let mut divisors = self.equation_divisors(frequencies, linear, abort)?;
+        let border_column: Vec<_> = if self.orientation == Orientation::Forward {
+            rate.to_vec()
+        } else {
+            phase.dual.iter().map(|v| v.conj()).collect()
+        };
+        for (row, values) in border_column.chunks_exact(self.grid.len()).enumerate() {
+            divisors[row] =
+                divisors[row].max(values.iter().map(|v| v.norm()).fold(0.0_f64, Value::max));
+        }
+        let mut scales: Vec<_> = (0..rate.len())
+            .map(|i| divisors[i / self.grid.len()])
+            .collect();
+        scales.push(if self.orientation == Orientation::Forward {
+            1.0
+        } else {
+            rate.iter().map(|v| v.norm()).fold(1.0_f64, Value::max)
+        });
+        Ok((divisors, scales))
+    }
+
+    /// The bordered operator's nonzero entries in this orientation, formed
+    /// one column at a time.
+    fn phase_entries(
+        &mut self,
+        frequencies: &[Value],
+        linear: &[Vec<LinearEntry>],
+        rate: &[Complex64],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<LinearEntry>, Error> {
+        let size = rate.len() + 1;
+        let mut entries = Vec::new();
+        let mut unit = vec![Complex64::ZERO; size];
+        for column in 0..size {
+            unit[column] = Complex64::ONE;
+            for (row, v) in self
+                .phase_action(frequencies, linear, rate, &unit, abort)?
+                .into_iter()
+                .enumerate()
+            {
+                if v != Complex64::ZERO {
+                    entries.push((row, column, v));
+                }
+            }
+            unit[column] = Complex64::ZERO;
+        }
+        check_abort(abort)?;
+        Ok(entries)
+    }
+
+    /// Solve the bordered system for an unscaled right-hand side with an
+    /// offset's operator: its probed factor, or GMRES on its scaled form.
     #[expect(
         clippy::too_many_arguments,
         reason = "independent bordered operator, scaling and preconditioner inputs"
     )]
-    fn certify_phase_inverse(
+    fn solve_bordered(
+        &mut self,
+        operator: &mut linear::Operator,
+        frequencies: &[Value],
+        linear: &[Vec<LinearEntry>],
+        rate: &[Complex64],
+        divisors: &[Value],
+        scales: &[Value],
+        rhs: &[Complex64],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Complex64>, Error> {
+        let scaled: Vec<_> = rhs.iter().zip(scales).map(|(v, s)| v / s).collect();
+        let solution = match operator {
+            linear::Operator::Direct(matrix) => match matrix.solve(&scaled) {
+                Ok(solution) => solution,
+                Err(SolverError::InaccurateSolution(_)) => {
+                    ResourceLimitError::ensure(
+                        ResourceKind::ResultValues,
+                        self.base_values.saturating_add(
+                            scaled.len().saturating_mul(scaled.len()).saturating_mul(24),
+                        ),
+                        self.value_limit,
+                    )?;
+                    matrix.solve_dense_extended(&scaled)?
+                }
+                Err(error) => return Err(error.into()),
+            },
+            linear::Operator::Krylov(blocks) => {
+                self.phase_gmres(
+                    frequencies,
+                    linear,
+                    rate,
+                    scales,
+                    divisors,
+                    blocks,
+                    &scaled,
+                    abort,
+                )?
+                .solution
+            }
+        };
+        if solution.iter().any(|v| !finite(*v)) {
+            return Err(Error::Numerical(
+                "nonfinite autonomous bordered response".into(),
+            ));
+        }
+        check_abort(abort)?;
+        Ok(solution)
+    }
+
+    /// A bordered candidate's residual against its acceptance, at most one
+    /// when it is accepted. A forward solve is accepted per physical
+    /// equation, as a driven response is, and its phase row relative to the
+    /// candidate's largest entry; an adjoint solve by its scaled residual
+    /// relative to the larger side's norm.
+    fn phase_merit(
+        &self,
+        applied: &[Complex64],
+        rhs: &[Complex64],
+        solution: &[Complex64],
+        scales: &[Value],
+    ) -> Result<Value, Error> {
+        let config = &self.config;
+        let n = rhs.len() - 1;
+        let norm = |v: &[Complex64]| {
+            v.iter()
+                .zip(scales)
+                .map(|(v, s)| v.norm() / s)
+                .fold(0.0_f64, Value::max)
+        };
+        let adjoint_scale = config.linear.relative_tolerance * norm(rhs).max(norm(applied));
+        let mut merit = 0.0_f64;
+        for (i, (a, b)) in applied.iter().zip(rhs).enumerate() {
+            let scale = if self.orientation == Orientation::Adjoint {
+                adjoint_scale * scales[i]
+            } else if i == n {
+                config.linear.relative_tolerance
+                    * solution.iter().map(|v| v.norm()).fold(1.0_f64, Value::max)
+            } else {
+                (if self.voltage_rows[i / self.grid.len()] {
+                    config.voltage_absolute_tolerance
+                } else {
+                    config.current_absolute_tolerance
+                }) + config.linear.relative_tolerance * a.norm().max(b.norm())
+            };
+            let residual = (*a - *b).norm() / scale;
+            if !residual.is_finite() || !scale.is_finite() {
+                return Err(Error::Numerical(
+                    "autonomous response certificate overflowed".into(),
+                ));
+            }
+            merit = merit.max(residual);
+        }
+        Ok(merit)
+    }
+
+    /// GMRES on this orientation's scaled bordered operator S^-1 A, right
+    /// preconditioned by its frequency blocks and the border's scale, for a
+    /// right-hand side already divided by S. The caller judges convergence.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "independent bordered operator, scaling and preconditioner inputs"
+    )]
+    fn phase_gmres(
         &mut self,
         frequencies: &[Value],
         linear: &[Vec<LinearEntry>],
@@ -443,52 +562,34 @@ impl Linearization {
         scales: &[Value],
         divisors: &[Value],
         blocks: &mut linear::Blocks,
+        rhs: &[Complex64],
         abort: &dyn AbortSignal,
-    ) -> Result<(), Error> {
+    ) -> Result<GmresOutcome, Error> {
         let n = rate.len();
         let config = self.config.linear.clone();
-        let mut bounds = vec![0.0; n + 1];
-        let mut unit = vec![Complex64::ZERO; n + 1];
-        for column in 0..=n {
-            check_abort(abort)?;
-            unit[column] = Complex64::ONE;
-            let outcome = try_gmres_with_abort(
-                &mut |v| {
-                    let mut a = self.phase_action(frequencies, linear, rate, v, abort)?;
-                    for (a, s) in a.iter_mut().zip(scales) {
-                        *a /= s;
-                    }
-                    Ok(a)
-                },
-                &mut |v| {
-                    let mut p = blocks.apply(&v[..n], divisors, abort)?;
-                    p.push(v[n] * scales[n]);
-                    Ok(p)
-                },
-                &unit,
-                config.restart,
-                config.max_cycles,
-                config.relative_tolerance,
-                &|| abort.is_aborted(),
-            )
-            .map_err(|e| match e {
-                GmresError::Aborted => Error::Aborted,
-                GmresError::Operator(e) => e,
-                GmresError::InvalidData(s) => Error::Numerical(s.into()),
-            })?;
-            let applied = self.phase_action(frequencies, linear, rate, &outcome.solution, abort)?;
-            for (row, ((bound, a), s)) in bounds.iter_mut().zip(applied).zip(scales).enumerate() {
-                let a = a / s;
-                *bound += (a - unit[row]).norm() + 1024.0 * Value::EPSILON * (1.0 + a.norm());
-                if !bound.is_finite() || *bound >= 0.5 {
-                    return Err(Error::Numerical(
-                        "autonomous QP response could not certify a nonsingular phase border"
-                            .into(),
-                    ));
+        try_gmres_with_abort(
+            &mut |v| {
+                let mut a = self.phase_action(frequencies, linear, rate, v, abort)?;
+                for (a, s) in a.iter_mut().zip(scales) {
+                    *a /= s;
                 }
-            }
-            unit[column] = Complex64::ZERO;
-        }
-        Ok(())
+                Ok(a)
+            },
+            &mut |v| {
+                let mut p = blocks.apply(&v[..n], divisors, abort)?;
+                p.push(v[n] * scales[n]);
+                Ok(p)
+            },
+            rhs,
+            config.restart,
+            config.max_cycles,
+            config.relative_tolerance,
+            &|| abort.is_aborted(),
+        )
+        .map_err(|e| match e {
+            GmresError::Aborted => Error::Aborted,
+            GmresError::Operator(e) => e,
+            GmresError::InvalidData(s) => Error::Numerical(s.into()),
+        })
     }
 }

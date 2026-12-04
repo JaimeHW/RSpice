@@ -13,7 +13,7 @@ type Product<'a> = dyn FnMut(&[Complex64], bool) -> Result<Vec<Complex64>, Error
 /// Higham's 1-norm estimator in complex arithmetic, as LAPACK's ZLACN2 runs
 /// it (Higham, ACM TOMS 14, 1988): a lower bound on ||A||_1 from a handful
 /// of products with A and its conjugate transpose, with no column formed.
-fn estimate_one_norm(size: usize, apply: &mut Product<'_>) -> Result<Value, Error> {
+pub(super) fn estimate_one_norm(size: usize, apply: &mut Product<'_>) -> Result<Value, Error> {
     const ITERATIONS: usize = 5;
     let norm = |values: &[Complex64]| values.iter().map(|value| value.norm()).sum::<Value>();
     // The complex sign: every entry scaled to unit modulus.
@@ -85,9 +85,65 @@ fn estimate_one_norm(size: usize, apply: &mut Product<'_>) -> Result<Value, Erro
 
 /// Equation and coordinate multipliers R and C, one per complex coordinate:
 /// the certificate judges R A C for the forward operator A.
-struct Scales {
-    rows: Vec<Value>,
-    columns: Vec<Value>,
+pub(super) struct Scales {
+    pub rows: Vec<Value>,
+    pub columns: Vec<Value>,
+}
+
+/// LAPACK's test for a matrix singular to working precision: a reciprocal
+/// 1-norm condition number below the machine epsilon. `uncertified` names
+/// the operator refused.
+pub(super) fn refuse_singular(
+    norm: Value,
+    inverse_norm: Value,
+    uncertified: &dyn Fn(&str) -> Error,
+) -> Result<(), Error> {
+    let condition = norm * inverse_norm;
+    if norm <= 0.0 || !condition.is_finite() || condition * Value::EPSILON >= 1.0 {
+        return Err(uncertified(&format!(
+            "its estimated condition number is {condition:.3e}, past what double precision resolves; look for a floating node or a source loop"
+        )));
+    }
+    Ok(())
+}
+
+/// Factor an operator's equilibrated `entries` once. A zero pivot refuses
+/// it; its exact 1-norm and a factored estimate of its inverse's decide the
+/// rest. `false` when the factor loses accuracy and cannot decide.
+pub(super) fn certify_factored(
+    size: usize,
+    mut entries: Vec<LinearEntry>,
+    scales: &Scales,
+    uncertified: &dyn Fn(&str) -> Error,
+    abort: &dyn AbortSignal,
+) -> Result<bool, Error> {
+    let mut columns = vec![0.0_f64; size];
+    for (row, column, value) in &mut entries {
+        *value *= scales.rows[*row] * scales.columns[*column];
+        columns[*column] += value.norm();
+    }
+    let norm = columns.into_iter().fold(0.0, Value::max);
+    let mut matrix = matrix(size, &entries)?;
+    drop(entries);
+    let mut transposed = Vec::new();
+    let inverse_norm = estimate_one_norm(size, &mut |x, adjoint| {
+        check_abort(abort)?;
+        if !adjoint {
+            return Ok(matrix.solve(x)?);
+        }
+        // A^H y = x is A^T conj(y) = conj(x).
+        let conjugate: Vec<_> = x.iter().map(|value| value.conj()).collect();
+        matrix.solve_transpose_into(&conjugate, &mut transposed)?;
+        Ok(transposed.iter().map(|value| value.conj()).collect())
+    });
+    match inverse_norm {
+        Ok(inverse_norm) => refuse_singular(norm, inverse_norm, uncertified).map(|()| true),
+        Err(Error::LinearSolve(SolverError::SingularMatrix)) => Err(uncertified(
+            "its sparse factorization meets a zero pivot; look for a floating node or a source loop",
+        )),
+        Err(Error::LinearSolve(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 impl Linearization {
@@ -102,21 +158,13 @@ impl Linearization {
         ))
     }
 
-    /// LAPACK's test for a matrix singular to working precision: a
-    /// reciprocal 1-norm condition number below the machine epsilon.
-    fn refuse_singular(&self, norm: Value, inverse_norm: Value) -> Result<(), Error> {
-        let condition = norm * inverse_norm;
-        if norm <= 0.0 || !condition.is_finite() || condition * Value::EPSILON >= 1.0 {
-            return Err(self.uncertified(&format!(
-                "its estimated condition number is {condition:.3e}, past what double precision resolves; look for a floating node or a source loop"
-            )));
-        }
-        Ok(())
-    }
-
     /// Run `body` with this linearization in `orientation`, and restore its
     /// own orientation whatever `body` returns.
-    fn oriented<T>(&mut self, orientation: Orientation, body: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn oriented<T>(
+        &mut self,
+        orientation: Orientation,
+        body: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let own = std::mem::replace(&mut self.orientation, orientation);
         let result = body(self);
         self.orientation = own;
@@ -185,7 +233,7 @@ impl Linearization {
     /// tones. Columns first: a nested integral's row maximum would otherwise
     /// hide the node voltage it sets. `None` when an equation or coordinate
     /// holds no entry at all.
-    fn two_sided_scales(
+    pub(super) fn two_sided_scales(
         &self,
         frequencies: &[Value],
         linear: &[Vec<LinearEntry>],
@@ -398,7 +446,10 @@ impl Linearization {
                 .collect())
         });
         match inverse_norm {
-            Ok(inverse_norm) => self.refuse_singular(norm, inverse_norm).map(|()| None),
+            Ok(inverse_norm) => {
+                refuse_singular(norm, inverse_norm, &|reason| self.uncertified(reason))
+                    .map(|()| None)
+            }
             Err(_) if missed.is_some() => Ok(missed),
             Err(error) => Err(error),
         }
@@ -421,10 +472,8 @@ impl Linearization {
         }
     }
 
-    /// Assemble and factor the equilibrated forward operator once. A zero
-    /// pivot refuses it; its exact 1-norm and a factored estimate of its
-    /// inverse's decide the rest. `false` when the factor loses accuracy
-    /// and cannot decide.
+    /// Assemble and factor the equilibrated forward operator once, and let
+    /// its factor decide.
     fn certify_with_factor(
         &mut self,
         frequencies: &[Value],
@@ -432,36 +481,15 @@ impl Linearization {
         scales: &Scales,
         abort: &dyn AbortSignal,
     ) -> Result<bool, Error> {
-        let size = self.unknowns * self.grid.len();
-        let mut entries = self.oriented(Orientation::Forward, |work| {
+        let entries = self.oriented(Orientation::Forward, |work| {
             work.assemble(frequencies, linear, abort)
         })?;
-        let mut columns = vec![0.0_f64; size];
-        for (row, column, value) in &mut entries {
-            *value *= scales.rows[*row] * scales.columns[*column];
-            columns[*column] += value.norm();
-        }
-        let norm = columns.into_iter().fold(0.0, Value::max);
-        let mut matrix = matrix(size, &entries)?;
-        drop(entries);
-        let mut transposed = Vec::new();
-        let inverse_norm = estimate_one_norm(size, &mut |x, adjoint| {
-            check_abort(abort)?;
-            if !adjoint {
-                return Ok(matrix.solve(x)?);
-            }
-            // A^H y = x is A^T conj(y) = conj(x).
-            let conjugate: Vec<_> = x.iter().map(|value| value.conj()).collect();
-            matrix.solve_transpose_into(&conjugate, &mut transposed)?;
-            Ok(transposed.iter().map(|value| value.conj()).collect())
-        });
-        match inverse_norm {
-            Ok(inverse_norm) => self.refuse_singular(norm, inverse_norm).map(|()| true),
-            Err(Error::LinearSolve(SolverError::SingularMatrix)) => Err(self.uncertified(
-                "its sparse factorization meets a zero pivot; look for a floating node or a source loop",
-            )),
-            Err(Error::LinearSolve(_)) => Ok(false),
-            Err(error) => Err(error),
-        }
+        certify_factored(
+            self.unknowns * self.grid.len(),
+            entries,
+            scales,
+            &|reason| self.uncertified(reason),
+            abort,
+        )
     }
 }
