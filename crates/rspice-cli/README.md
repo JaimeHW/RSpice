@@ -100,6 +100,7 @@ analysis runs a DC operating point.
 | `.PSS`, `.HB` | Periodic carriers: shooting steady state and harmonic balance |
 | `.PAC`, `.PXF`, `.PNOISE` | Periodic AC, transfer function and noise around the nearest preceding `.PSS` or `.HB`; `FROM=` pins the family |
 | `.PSTB` | Periodic stability around the nearest preceding `.PSS` |
+| `.PSP`, `.HBSP` | Periodic S-parameters between every port at every sideband, around the nearest preceding `.PSS` for `.PSP` and `.HB` for `.HBSP`; `DONOISE=YES` adds the noise waves, and `NOISEIN=` with `NOISEOUT=` the noise parameters |
 | `.ENVELOPE` | Envelope following from the nearest preceding `.HB` |
 | `.QPSS` | Quasi-periodic steady state |
 | `.QPAC`, `.QPXF`, `.QPNOISE` | Quasi-periodic AC, transfer function and noise around the nearest preceding `.QPSS` |
@@ -377,7 +378,7 @@ and says so.
   in a multi-analysis deck). It carries the noise covariance, its reference
   temperature and the `4kT` thermal reference, and for a two-port the `Rn`, `F`,
   `Fmin` and `Sopt` figures at every frequency.
-- `.PAC`, `.PXF`, `.PNOISE`, `.PSTB` and `.ENVELOPE` documents name the `.PSS`
+- `.PAC`, `.PXF`, `.PNOISE`, `.PSTB`, `.PSP`, `.HBSP` and `.ENVELOPE` documents name the `.PSS`
   or `.HB` instance they were computed around as their parent analysis. The flat
   formats carry that pairing only in the artifact names.
 - `.SENS` attributes each derivative to the parameter rather than to a device,
@@ -414,7 +415,7 @@ coordinate-set manifest below carries missingness for them.
 | `.PNOISE` | Real densities over the offset frequency: `output_noise` (V²/Hz) and each source's `contribution:<label>` around a driven carrier; `phase_noise` (dBc/Hz) and the `output_noise` (V²/Hz) it puts on the probe around an autonomous one |
 | `.PSTB` | One row per Floquet mode: multiplier magnitude and phase, stability margin, damping, frequency and probe participation |
 | `.ENVELOPE` | The continued slow-time trajectory, shaped like a transient table |
-| `.QPSS`, `.QPAC`, `.QPXF`, `.QPNOISE` | The primary result series; selecting an unavailable sample fails, and JSON keeps the full evidence |
+| `.PSP`, `.HBSP`, `.QPSS`, `.QPAC`, `.QPXF`, `.QPNOISE` | The primary result series; selecting an unavailable sample fails, and JSON keeps the full evidence |
 | `.STB` | Complex `loopgain`, `loopgain_mag_db`, `loopgain_phase_deg` and the `stb:` evidence columns |
 | `.TF` | Gain, input impedance, output impedance |
 | `.PZ`, `--pz-input` | `pole(i)`/`zero(i)` complex columns, `dc_gain`, `high_frequency_gain` and the `pz:` evidence columns |
@@ -597,8 +598,8 @@ stderr stays machine-readable.
 - `analysis` uses the typed representation the RSpice application executes.
   `Pac`, `Pxf`, `Pnoise` and `Pstb` tasks also need a matching `periodic` object
   with `kind` and complete `settings`. Monte Carlo, parametric and corner tasks
-  are refused with capability `study.structured_sweeps`. SOA, optimization,
-  PSP, HBSP and HB-noise analyses are available in the CLI only as study tasks.
+  are refused with capability `study.structured_sweeps`. SOA, optimization and
+  HB-noise analyses are available in the CLI only as study tasks.
 - The study's `numeric` defaults apply to the tasks that consume them, and each
   task's `numeric` overrides them; the configuration's `[simulation]` settings
   belong to `run`. `[resources]` limits are captured in the prepared snapshot
@@ -851,7 +852,7 @@ reports the CLI does not offer, or offers in part:
 
 <!-- capability gaps: written from `rspice capabilities` by crates/rspice-cli/src/commands/capabilities/readme_gaps.rs -->
 
-- `optimize`, `psp`, `hbsp`, `hbnoise` (partial): Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.
+- `optimize`, `hbnoise` (partial): Available through typed study run requests and retained study result JSON; declarative run and flat-format adapters are not exposed.
 - `study_files` (partial): study check/plan/run prepare and execute version 1 typed task graphs with retained result JSON. Custom execution limits are enforced by basic analyses, STB, S-parameter, TF, distortion, DC mismatch, SOA, shooting PSS (including its spectrum), HB, QPSS, QPAC, QPXF, QPNOISE, PAC, PXF, PNOISE, PSTB, PSP, HBSP, HBNOISE, Fourier, recorded FFT, Envelope, and optimization; remaining advanced routes reject overrides. Study tasks refuse structured sweeps (Monte Carlo, parametric and corner specifications), and study files offer no external compiled model binding or saved-study-result conversion; run sweeps and corners from a deck with rspice run (.STEP, .MC, --monte-carlo, --corners).
 - `saved_result_processing` (unsupported): Saved results can be converted and compared, but not remeasured, transformed, or plotted by a standalone command.
 - `persistent_campaigns` (unsupported): Parallel deck variants and corners exist; a durable multi-netlist job manifest and selective retry do not.

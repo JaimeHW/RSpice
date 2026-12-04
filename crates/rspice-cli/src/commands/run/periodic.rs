@@ -16,7 +16,8 @@
 
 use rspice_core::execution::{AnalysisInstanceId, AnalysisResultDocument, AnalysisResultKind};
 use rspice_core::netlist::{
-    EnvelopeCard, HbxfCard, PacCard, PeriodicSweep, PnoiseCard, PssCard, PstbCard, PxfCard,
+    EnvelopeCard, HbxfCard, PacCard, PeriodicSweep, PnoiseCard, PspCard, PspCarrier, PssCard,
+    PstbCard, PxfCard,
 };
 
 use super::RunContext;
@@ -198,6 +199,78 @@ pub(super) fn run_hbxf_card(ctx: &RunContext<'_>, card: &HbxfCard) -> Result<(),
             upstream,
             &result,
             &ctx.engine.config().resource_limits,
+        ),
+    )
+}
+
+/// Run one authored `.PSP` or `.HBSP` card against the carrier the plan
+/// bound it to: a `.PSP` around a `.PSS`, an `.HBSP` around an `.HB`.
+pub(super) fn run_psp_card(ctx: &RunContext<'_>, card: &PspCard) -> Result<(), CliError> {
+    let (tag, directive) = match card.carrier {
+        PspCarrier::Shooting => ("psp", "PSP"),
+        PspCarrier::HarmonicBalance => ("hbsp", "HBSP"),
+    };
+    let artifact = ctx.resolve_periodic_analysis(tag)?;
+    let upstream = ctx.planned_upstream(artifact.analysis, directive)?;
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "Running {directive} analysis around {upstream}: {} points",
+            card.sweep.points
+        ))?;
+    }
+    let result = {
+        let periodic = ctx.periodic();
+        match card.carrier {
+            PspCarrier::Shooting => {
+                let Some(operating_point) = periodic.pss(upstream) else {
+                    return Err(missing_carrier(".PSP", artifact.analysis, upstream));
+                };
+                ctx.engine.run_psp_card_from_pss_with_abort(
+                    ctx.netlist,
+                    card,
+                    operating_point,
+                    &crate::abort::ProcessAbort,
+                )
+            }
+            PspCarrier::HarmonicBalance => {
+                let Some((operating_point, _)) = periodic.hb(upstream) else {
+                    return Err(missing_carrier(".HBSP", artifact.analysis, upstream));
+                };
+                ctx.engine.run_hbsp_card_from_hb_with_abort(
+                    ctx.netlist,
+                    card,
+                    operating_point,
+                    &crate::abort::ProcessAbort,
+                )
+            }
+        }
+    }
+    .map_err(|error| map_advanced_simulation_error(ctx, directive, error))?;
+    ensure_not_cancelled(ctx)?;
+    if !ctx.quiet {
+        crate::console::line(format_args!(
+            "✓ {directive} complete: {} ports at sidebands {} to {}",
+            result.ports.len(),
+            result.sideband_min,
+            result.sideband_max
+        ))?;
+    }
+    if artifact.path.is_none() {
+        return Ok(());
+    }
+    let build = match card.carrier {
+        PspCarrier::Shooting => AnalysisResultDocument::from_psp,
+        PspCarrier::HarmonicBalance => AnalysisResultDocument::from_hbsp,
+    };
+    super::quasi_periodic::publish(
+        ctx,
+        &artifact,
+        build(
+            artifact.analysis,
+            upstream,
+            &result,
+            &ctx.engine.config().resource_limits,
+            &crate::abort::ProcessAbort,
         ),
     )
 }

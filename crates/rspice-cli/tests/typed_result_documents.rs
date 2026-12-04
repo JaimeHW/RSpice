@@ -26,6 +26,17 @@ const CIRCUIT: &str = "* typed result document coverage\n\
                        R3 out out2 1k\n\
                        .model DMOD D(IS=1e-12)\n";
 
+/// A diode the LO pumps, between two 50 ohm ports.
+const PUMPED_PORTS: &str = "* periodic S-parameter coverage\n\
+                            VLO lo 0 SIN(0.6 0.3 1Meg 0 0 0)\n\
+                            R0 lo a 100\n\
+                            D1 a 0 DM\n\
+                            R1 p1 a 50\n\
+                            R2 a p2 50\n\
+                            P1 p1 0 PORT=1 Z0=50 DC 0\n\
+                            P2 p2 0 PORT=2 Z0=50 DC 0\n\
+                            .model DM D(IS=1e-14 CJO=1p)\n";
+
 /// How one family is driven and where its artifact lands.
 struct FamilyRun {
     /// Circuit this family is driven against; the shared one unless the
@@ -351,6 +362,30 @@ fn coverage(kind: AnalysisResultKind) -> FamilyCoverage {
         // The every-source form reads each source of the shared divider into
         // one output; the first source's baseband transfer is the checked
         // series.
+        // A diode the LO pumps between two ports, read at one sideband each
+        // side of the swept offset, with its noise from port 1 to port 2.
+        AnalysisResultKind::Psp => FamilyCoverage::Document(FamilyRun {
+            circuit: Some(PUMPED_PORTS),
+            library: None,
+            cards: ".PSS FUND=1Meg\n\
+                    .PSP LIN 2 10k 100k MAXSIDEBAND=1 DONOISE=YES NOISEIN=1 NOISEOUT=2\n",
+            flags: &[],
+            artifact: "psp-001",
+            analysis_tag: "psp-001",
+            series: Some(("S21[k=+1,m=-1]", "dimensionless")),
+            scalar: None,
+        }),
+        AnalysisResultKind::Hbsp => FamilyCoverage::Document(FamilyRun {
+            circuit: Some(PUMPED_PORTS),
+            library: None,
+            cards: ".HB 1Meg HARMS=8 SOURCE1=VLO\n\
+                    .HBSP LIN 2 10k 100k MAXSIDEBAND=1 DONOISE=YES NOISEIN=1 NOISEOUT=2 FROM=HB\n",
+            flags: &[],
+            artifact: "hbsp-001",
+            analysis_tag: "hbsp-001",
+            series: Some(("PN_F", "dimensionless")),
+            scalar: None,
+        }),
         AnalysisResultKind::Hbxf => FamilyCoverage::Document(FamilyRun {
             circuit: None,
             library: None,

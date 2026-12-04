@@ -101,20 +101,6 @@ fn dc_points(spec: DcSweepSpec, limits: ResourceLimits) -> Result<usize, CliErro
     Ok(values.len())
 }
 
-/// `.PSP` and `.HBSP` run in the engine, and no command-line result
-/// document carries their sideband scattering yet, so a deck holding one is
-/// refused before anything solves.
-pub(crate) fn periodic_scattering_refusal(card: &rspice_core::netlist::PspCard) -> CliError {
-    let (directive, page) = match card.carrier {
-        rspice_core::netlist::PspCarrier::Shooting => (".PSP", "Periodic S-parameters"),
-        rspice_core::netlist::PspCarrier::HarmonicBalance => (".HBSP", "Large-signal S-parameters"),
-    };
-    invalid(format!(
-        "the command line has no result document for {directive}'s sideband S-parameters; \
-         add {page} on the Simulate page, or remove the card"
-    ))
-}
-
 pub(crate) fn netlist(
     netlist: &Netlist,
     input: &Path,
@@ -260,7 +246,12 @@ fn analysis_request(
         AnalysisCommand::Qpss(card) => rspice_core::engine::QpssConfig::from_qpss_card(card)
             .map(|_| ())
             .map_err(CliError::from),
-        AnalysisCommand::Psp(card) => Err(periodic_scattering_refusal(card)),
+        // The noise keywords are read before the steady state solves.
+        AnalysisCommand::Psp(card) => {
+            rspice_core::analysis::s_param::PeriodicPortNoiseReference::from_psp_card(card)
+                .map(|_| ())
+                .map_err(CliError::from)
+        }
         // Remaining typed cards validate their scalar contracts while parsing.
         _ => Ok(()),
     }
@@ -351,31 +342,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_periodic_scattering_card_is_refused_before_anything_solves() {
-        for (card, page) in [
-            (".PSP", "add Periodic S-parameters on the Simulate page"),
-            (
-                ".HBSP",
-                "add Large-signal S-parameters on the Simulate page",
-            ),
-        ] {
-            let deck = Netlist::parse(&format!(
-                "ports\nR1 a 0 50\nP1 a 0 PORT=1 Z0=50 DC 0\n.pss fund=1Meg\n.hb 1Meg\n\
-                 {card} LIN 2 1k 2k\n.end\n"
-            ))
-            .expect("the deck parses");
-            let error = netlist(
-                &deck,
-                Path::new("ports.cir"),
-                ResourceLimits::default(),
-                None,
-            )
-            .expect_err(card)
-            .to_string();
+    fn a_periodic_scattering_cards_noise_keywords_are_read_before_anything_solves() {
+        for card in [".PSP", ".HBSP"] {
+            let check = |keywords: &str| {
+                let deck = Netlist::parse(&format!(
+                    "ports\nR1 a b 50\nP1 a 0 PORT=1 Z0=50 DC 0\nP2 b 0 PORT=2 Z0=50 DC 0\n\
+                     .pss fund=1Meg\n.hb 1Meg\n{card} LIN 2 1k 2k{keywords}\n.end\n"
+                ))
+                .expect("the deck parses");
+                netlist(
+                    &deck,
+                    Path::new("ports.cir"),
+                    ResourceLimits::default(),
+                    None,
+                )
+                .map(|_| ())
+            };
+            assert!(check("").is_ok(), "{card} with no noise");
+            assert!(
+                check(" DONOISE=YES NOISEIN=1 NOISEOUT=2").is_ok(),
+                "{card} with its noise parameters"
+            );
+            let error = check(" NOISEIN=1 NOISEOUT=2").expect_err(card).to_string();
             assert!(
                 error.contains(&format!(
-                    "the command line has no result document for {card}'s sideband \
-                     S-parameters; {page}, or remove the card"
+                    "{card}: noise parameters are derived from the noise correlations; set \
+                     DONOISE=YES, or remove NOISEIN= and NOISEOUT="
                 )),
                 "{error}"
             );

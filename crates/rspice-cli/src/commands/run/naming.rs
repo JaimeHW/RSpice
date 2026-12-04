@@ -30,8 +30,10 @@ pub(super) fn analysis_output_tag(analysis: &AnalysisCommand) -> Option<&'static
         AnalysisCommand::Qpxf(_) => Some("qpxf"),
         AnalysisCommand::Qpnoise(_) => Some("qpnoise"),
         AnalysisCommand::Qpsp(_) => Some("qpsp"),
-        // Refused before anything runs: no command-line document carries it.
-        AnalysisCommand::Psp(_) => None,
+        AnalysisCommand::Psp(card) => Some(match card.carrier {
+            rspice_core::netlist::PspCarrier::Shooting => "psp",
+            rspice_core::netlist::PspCarrier::HarmonicBalance => "hbsp",
+        }),
         AnalysisCommand::MonteCarlo(_) => Some("mc"),
         AnalysisCommand::Pss(_) => Some("pss"),
         AnalysisCommand::Pac(_) => Some("pac"),
@@ -88,6 +90,8 @@ pub(super) fn output_tag_analysis_kind(tag: &str) -> Option<rspice_core::executi
         "qpxf" => Some(AnalysisKind::Qpxf),
         "qpnoise" => Some(AnalysisKind::Qpnoise),
         "qpsp" => Some(AnalysisKind::Qpsp),
+        "psp" => Some(AnalysisKind::Psp),
+        "hbsp" => Some(AnalysisKind::Hbsp),
         "mc" => Some(AnalysisKind::MonteCarlo),
         "pss" => Some(AnalysisKind::Pss),
         "pac" => Some(AnalysisKind::Pac),
