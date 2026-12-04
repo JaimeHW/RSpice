@@ -262,18 +262,24 @@ pub fn draw_junction_preview(
     let preview = candidate.unwrap_or(requested);
     let pos = viewport.schematic_to_screen(preview);
     let palette = Tokens::get(painter.ctx()).color;
-    let mixed_bus = candidate.is_some_and(|point| {
+    let on_bus = |point: Point| {
         view.design
             .document
             .buses
             .iter()
             .any(|bus| view.design.object_is_visible(bus.id) && bus.contains_point(point))
-    });
+    };
+    let mixed_bus = candidate.is_some_and(on_bus);
+    // Off every crossing a click places nothing. Over a wire or a bus, where
+    // a dot might be expected, the ring says so in red; over the bare sheet
+    // the pointer is only on its way, and the ring keeps the quiet ink.
+    let on_conductor = view.design.active_wire_at(requested).is_some() || on_bus(requested);
     let color = match candidate {
         Some(_) if mixed_bus => palette.err,
         Some(point) if view.design.active_junction_at(point).is_some() => palette.warn,
         Some(_) => palette.accent,
-        None => palette.err,
+        None if on_conductor => palette.err,
+        None => palette.text_faint,
     };
     let radius = (4.0 * viewport.zoom).max(3.0);
     painter.circle_stroke(pos, radius, Stroke::new(1.0, color));
