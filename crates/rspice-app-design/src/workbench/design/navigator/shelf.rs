@@ -637,6 +637,20 @@ fn dragged_shelf_entry(ctx: &egui::Context) -> Option<ShelfEntry> {
     match payload.as_ref() {
         SchematicShelfDragPayload::Primitive(kind) => Some(ShelfEntry::Primitive(*kind)),
         SchematicShelfDragPayload::LibraryCell(binding) => Some(ShelfEntry::from_binding(binding)),
+        SchematicShelfDragPayload::NativeDevice {
+            kind,
+            variant,
+            model,
+        } => Some(variant_entry(*kind, variant.as_deref(), model).map_or_else(
+            || ShelfEntry::LibraryPart {
+                library: String::new(),
+                part: model.clone(),
+            },
+            |entry| ShelfEntry::Variant(entry.label.to_owned()),
+        )),
+        SchematicShelfDragPayload::Supply { name, .. } => {
+            Some(ShelfEntry::Supply((*name).to_owned()))
+        }
         // Not a pinnable identity — see [`armed_shelf_entry`].
         SchematicShelfDragPayload::Stimulus(_) => None,
     }
@@ -973,9 +987,9 @@ fn shelf_entry_rows(
     armed
 }
 
-/// The drag payload one armed identity travels to the canvas as.
-///
-/// A library part has none: it arms by its click.
+/// The drag payload one armed identity travels to the canvas as. Every
+/// placeable row drags; a refused library part and a stimulus definition
+/// (which carries its own) have none here.
 fn shelf_drag_payload(arm: &ShelfArm) -> Option<SchematicShelfDragPayload> {
     match arm {
         ShelfArm::Primitive(kind) => SchematicShelfDragPayload::primitive(*kind),
@@ -987,12 +1001,20 @@ fn shelf_drag_payload(arm: &ShelfArm) -> Option<SchematicShelfDragPayload> {
             .find(|descriptor| descriptor.stable_id == *id)
             .and_then(|descriptor| builtin_xspice_library_binding(descriptor).ok())
             .map(SchematicShelfDragPayload::library_cell),
-        // A variant arms its card and skin on the place tool, which a drop
-        // does not carry.
-        // A supply is a net label, which a drop does not place.
-        ShelfArm::Variant(_) | ShelfArm::Part(_) | ShelfArm::Stimulus(_) | ShelfArm::Supply(_) => {
-            None
-        }
+        ShelfArm::Variant(entry) => Some(SchematicShelfDragPayload::NativeDevice {
+            kind: entry.kind,
+            variant: entry.variant.map(str::to_owned),
+            model: variant_model(entry).to_owned(),
+        }),
+        ShelfArm::Part(row) => match &row.action {
+            LibraryPartAction::Arm(placement) => Some(SchematicShelfDragPayload::part(placement)),
+            LibraryPartAction::Refused(_) => None,
+        },
+        ShelfArm::Supply(entry) => Some(SchematicShelfDragPayload::Supply {
+            name: entry.name,
+            kind: entry.kind(),
+        }),
+        ShelfArm::Stimulus(_) => None,
     }
 }
 
@@ -1209,9 +1231,7 @@ fn primitive_row(
         &arm,
         symbols,
     );
-    if entry.variant.is_none()
-        && let Some(payload) = SchematicShelfDragPayload::primitive(entry.kind)
-    {
+    if let Some(payload) = shelf_drag_payload(&arm) {
         response.dnd_set_drag_payload(payload);
     }
     shelf_pin_context_menu(&response, model, &pin);
@@ -1324,8 +1344,12 @@ fn supply_row(
         None,
         level,
     );
+    let arm = ShelfArm::Supply(entry);
+    if let Some(payload) = shelf_drag_payload(&arm) {
+        response.dnd_set_drag_payload(payload);
+    }
     shelf_pin_context_menu(&response, model, &ShelfEntry::Supply(entry.name.to_owned()));
-    response.clicked().then_some(ShelfArm::Supply(entry))
+    response.clicked().then_some(arm)
 }
 
 fn primitive_armed(model: &Model, kind: ComponentType) -> bool {

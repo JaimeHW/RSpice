@@ -675,12 +675,15 @@ pub(super) fn draw_shelf_drag_preview(
     pointer_pos: egui::Pos2,
     symbol_library: Option<&SymbolLibrary>,
 ) {
+    let Some(component_type) = payload.component_type() else {
+        return;
+    };
     preview::draw_shelf_drag_preview(
         painter,
         &preview_view(state.model, state.design),
         viewport,
         preview::ShelfPreview {
-            component_type: payload.component_type(),
+            component_type,
             binding: payload.binding(),
         },
         pointer_pos,

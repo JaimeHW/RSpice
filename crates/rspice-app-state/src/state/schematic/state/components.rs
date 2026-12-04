@@ -38,6 +38,31 @@ impl SchematicState {
         id
     }
 
+    /// Add a native device carrying a model card and symbol skin, as a
+    /// palette variant row or a library part's card places it.
+    pub fn add_component_with_model(
+        &mut self,
+        kind: ComponentType,
+        pos: Point,
+        model: &str,
+        symbol_variant: Option<&str>,
+    ) -> u64 {
+        let id = self.design.add_component(
+            kind,
+            ComponentPlacement {
+                position: pos,
+                rotation: self.session.editor.preview_rotation,
+                mirror_h: self.session.editor.preview_mirror_h,
+            },
+            Some(ComponentModelOverride {
+                model,
+                symbol_variant,
+            }),
+        );
+        self.session.is_dirty = true;
+        id
+    }
+
     /// Add a generic library/cell/view instance at the given position.
     pub fn add_library_cell_component(
         &mut self,

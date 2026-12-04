@@ -9,8 +9,10 @@ use egui::{InputState, Key, Modifiers, Popup, Response};
 
 use super::interaction::connect_pins_inside_wires;
 use super::parts::{CanvasFacts, CanvasParts};
+use crate::state::part_placement::PartPlacement;
 use crate::state::{
-    ComponentType, LibraryCellInstance, PendingStimulusPlacement, Point, functional_part,
+    ComponentType, LibraryCellInstance, NetLabel, NetLabelKind, PendingStimulusPlacement, Point,
+    functional_part,
 };
 
 use super::selection_transform::SelectionTransform;
@@ -26,6 +28,19 @@ pub enum SchematicShelfDragPayload {
     /// A stimulus definition dragged off the Component shelf. Boxed for the
     /// same reason the cell binding is: it carries the copied card.
     Stimulus(Box<PendingStimulusPlacement>),
+    /// A native device with its own model card and symbol skin: a variant
+    /// row (Zener Diode, Battery) or a library part's card.
+    NativeDevice {
+        kind: ComponentType,
+        variant: Option<String>,
+        model: String,
+    },
+    /// A supply rail: a net label named for the rail, attached to the pin or
+    /// wire it lands on.
+    Supply {
+        name: &'static str,
+        kind: NetLabelKind,
+    },
 }
 
 impl SchematicShelfDragPayload {
@@ -47,18 +62,40 @@ impl SchematicShelfDragPayload {
         Self::Stimulus(Box::new(placement))
     }
 
-    pub(crate) fn component_type(&self) -> ComponentType {
+    /// Carry a library part's placement: its card on a native device, or
+    /// its cell instance.
+    pub(crate) fn part(placement: &PartPlacement) -> Self {
+        match placement {
+            PartPlacement::NativeDevice {
+                component_type,
+                variant,
+                model,
+            } => Self::NativeDevice {
+                kind: *component_type,
+                variant: variant.clone(),
+                model: model.clone(),
+            },
+            PartPlacement::CellInstance(binding) => Self::LibraryCell(binding.clone()),
+        }
+    }
+
+    /// The part the drag ghost draws; a supply rail draws none.
+    pub(crate) fn component_type(&self) -> Option<ComponentType> {
         match self {
-            Self::Primitive(kind) => *kind,
-            Self::LibraryCell(_) => ComponentType::CellInstance,
-            Self::Stimulus(placement) => placement.component_type,
+            Self::Primitive(kind) | Self::NativeDevice { kind, .. } => Some(*kind),
+            Self::LibraryCell(_) => Some(ComponentType::CellInstance),
+            Self::Stimulus(placement) => Some(placement.component_type),
+            Self::Supply { .. } => None,
         }
     }
 
     pub(crate) fn binding(&self) -> Option<&LibraryCellInstance> {
         match self {
-            Self::Primitive(_) | Self::Stimulus(_) => None,
             Self::LibraryCell(binding) => Some(binding),
+            Self::Primitive(_)
+            | Self::Stimulus(_)
+            | Self::NativeDevice { .. }
+            | Self::Supply { .. } => None,
         }
     }
 
@@ -76,6 +113,8 @@ impl SchematicShelfDragPayload {
             Self::Stimulus(placement) => {
                 format!("{} r{}", placement.definition(), placement.revision())
             }
+            Self::NativeDevice { model, .. } => model.clone(),
+            Self::Supply { name, .. } => (*name).to_owned(),
         }
     }
 }
@@ -87,6 +126,8 @@ pub(super) enum ShelfDropOutcome {
     RequiresConfiguration,
     /// The device asks for its vector widths first; its form is open.
     AsksForWidths,
+    /// The drop placed nothing and the status line says why.
+    Refused,
 }
 
 pub(super) fn can_accept_shelf_drop(
@@ -139,6 +180,15 @@ pub(super) fn commit_shelf_drop(
         }
     }
 
+    // A rail's name answers to the drawing's naming rule, as a typed one does.
+    if let SchematicShelfDragPayload::Supply { name, .. } = payload {
+        let policy = state.model.schematic.document().document_policy.net_naming;
+        if let Err(reason) = NetLabel::validate_name(name, policy) {
+            state.prompt(format!("{name}: net name: {reason}."));
+            return ShelfDropOutcome::Refused;
+        }
+    }
+
     let label = payload.placement_label();
     // A drop is a placement: a pin that lands inside a wire is connected
     // there exactly as a click with the armed tool connects it, so a part
@@ -172,6 +222,32 @@ pub(super) fn commit_shelf_drop(
                     connect_pins_inside_wires(workspace, schematic, id, &symbols);
                 },
             )
+        }
+        SchematicShelfDragPayload::NativeDevice {
+            kind,
+            variant,
+            model,
+        } => state
+            .model
+            .schematic
+            .with_undo(format!("drop {model}"), |schematic| {
+                let id =
+                    schematic.add_component_with_model(*kind, grid_pos, model, variant.as_deref());
+                connect_pins_inside_wires(workspace, schematic, id, &symbols);
+            }),
+        // A rail lands as the Label tool places it: on the pin or wire
+        // under it, reading away from it.
+        SchematicShelfDragPayload::Supply { name, kind } => {
+            let hidden = super::sheet_visibility::off_active_sheet(workspace);
+            state
+                .model
+                .schematic
+                .with_undo("place net label", |schematic| {
+                    let id = schematic.add_net_label_with_kind(grid_pos, (*name).to_owned(), *kind);
+                    schematic.turn_net_labels_to_attachment(&[id], &hidden, |part| {
+                        symbols.resolved_symbol(part)
+                    });
+                })
         }
     };
     if !changed {

@@ -203,8 +203,12 @@ pub(super) fn library_parts_section(
                         response.on_disabled_hover_text(reason.as_str());
                         None
                     }
-                    LibraryPartAction::Arm(_) => {
-                        Some(response.on_hover_text(format!("Click to arm {}", row.part_id)))
+                    LibraryPartAction::Arm(placement) => {
+                        response.dnd_set_drag_payload(SchematicShelfDragPayload::part(placement));
+                        Some(response.on_hover_text(format!(
+                            "Click to arm {} or drag it onto the sheet",
+                            row.part_id
+                        )))
                     }
                 }
             })

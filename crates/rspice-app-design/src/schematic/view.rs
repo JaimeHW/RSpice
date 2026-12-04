@@ -505,8 +505,8 @@ pub fn render_schematic_view(
             ShelfDropOutcome::RequiresConfiguration => {
                 canvas.prompt("A pin needs a name. Use Create pins (Shift+P).");
             }
-            // The width form is the answer.
-            ShelfDropOutcome::AsksForWidths => {}
+            // The width form is the answer; a refusal already said why.
+            ShelfDropOutcome::AsksForWidths | ShelfDropOutcome::Refused => {}
         }
     } else {
         // A long click over overlapping objects opens the chooser. The
