@@ -3,6 +3,7 @@
 
 use super::Bench;
 use super::property::{Drawing, Pick, Step::*, Turn, p, replay, replay_on};
+use rspice_app_design::schematic::view::selection_transform::SelectionTransform;
 use rspice_app_state::state::{ComponentType, MoveSelectionMode, Point, Rotation};
 use rspice_schematic_editor::view::pointer_target::PointerTarget;
 
@@ -439,4 +440,100 @@ fn a_part_dropped_across_a_wire_stands_in_series_on_it() {
         "{}",
         bench.describe()
     );
+}
+
+/// R1's output wire ends at (200, 100), where the wire on to R2 starts, or
+/// runs on past it so the wire to R2 meets its run in a T. Dragging R1 and
+/// its wire up, or moving them with Move, carried the part and its wire and
+/// left the wire to R2 behind on the old spot: the stage was cut off and
+/// the deck split the net. Turning them left the wire to R2 behind at the
+/// T. The wire to R2 follows the stage's wire as it follows a pin, square,
+/// and one undo puts both back.
+#[test]
+fn a_moved_stage_keeps_the_wire_that_hangs_on_its_own_wire() {
+    let mut wrong = Vec::new();
+    for meeting in ["end", "tee"] {
+        for edit in ["drag", "move", "turn"] {
+            let mut bench = Bench::new(&[
+                ("R1", ComponentType::Resistor, p(100, 100), Rotation::R0),
+                ("R2", ComponentType::Resistor, p(300, 200), Rotation::R0),
+            ]);
+            bench.draw_wire(&[p(120, 100), p(200, 100)]);
+            bench.draw_wire(&[p(200, 100), p(200, 200), p(280, 200)]);
+            let stage = wire_with_end(&bench, p(120, 100));
+            if meeting == "tee" {
+                // The stage's wire runs on through the T without a vertex
+                // there, as one drawn before the T or dragged over it does.
+                let state = bench.state_mut();
+                let document = state.model.schematic.document_mut_for_test();
+                for wire in &mut document.wires {
+                    if wire.id == stage {
+                        wire.points = vec![p(120, 100), p(240, 100)];
+                    }
+                }
+                state.model.schematic.recalculate_runtime_state();
+                state.model.schematic.clear_undo_history();
+                state.sync_active_schematic_to_workspace();
+            }
+            let document = bench.state().model.schematic.document();
+            let r1 = document
+                .components
+                .iter()
+                .find(|part| part.name == "R1")
+                .map(|part| part.id)
+                .expect("R1");
+            let drawn = document.wires.clone();
+            let joined = super::nets(&[&["R1.-", "R2.+"]]);
+            assert_eq!(bench.nets(), joined, "{meeting}\n{}", bench.describe());
+            bench.select(|selection| {
+                selection.select_component(r1);
+                selection.select_wire(stage);
+            });
+            match edit {
+                "drag" => bench.drag_part(r1, &[p(0, -20), p(0, -40)]),
+                "move" => bench.move_selection(p(0, -40), MoveSelectionMode::Connected),
+                _ => bench.turn_selection(SelectionTransform::RotateClockwise),
+            }
+            let case = format!("the {edit} of a stage whose wire meets the next at its {meeting}");
+            let document = bench.state().model.schematic.document();
+            let follows = document.wires.iter().any(|wire| {
+                wire.id != stage
+                    && (wire.points.first() == Some(&p(200, 60))
+                        || wire.points.last() == Some(&p(200, 60)))
+            });
+            if edit != "turn" && !follows {
+                wrong.push(format!(
+                    "{case} left the wire to R2 behind:\n{}",
+                    bench.describe()
+                ));
+            }
+            if let Some(slanted) = document.wires.iter().find(|wire| !wire.is_orthogonal()) {
+                wrong.push(format!("{case} slanted {:?}", slanted.points));
+            }
+            if bench.nets() != joined {
+                wrong.push(format!("{case} split the net:\n{}", bench.describe()));
+            }
+            bench.undo();
+            let document = bench.state().model.schematic.document();
+            let r1_at = document.components.iter().find(|part| part.id == r1);
+            if document.wires != drawn || r1_at.map(|part| part.pos) != Some(p(100, 100)) {
+                wrong.push(format!("one undo of {case} left:\n{}", bench.describe()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The wire with an end at `point` on the active document.
+fn wire_with_end(bench: &Bench, point: Point) -> u64 {
+    bench
+        .state()
+        .model
+        .schematic
+        .document()
+        .wires
+        .iter()
+        .find(|wire| wire.points.first() == Some(&point) || wire.points.last() == Some(&point))
+        .map(|wire| wire.id)
+        .unwrap_or_else(|| panic!("no wire ends at {point:?}\n{}", bench.describe()))
 }

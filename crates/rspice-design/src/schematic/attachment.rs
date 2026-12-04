@@ -225,6 +225,76 @@ pub fn attached(
     attached
 }
 
+/// Every vertex of a wire that stays where it is that sits on a wire that
+/// moves, at one of its vertices or along one of its runs.
+///
+/// The netlister joins the two there: the wire that stays hangs on the one
+/// that moves, as it would on a pin. An edit carries these points as it
+/// carries a moved pin, so the wire that stays stretches after the one that
+/// moves and the net holds. A point on a pin in `fixed_points`, or on a run
+/// of a wire that stays and has no vertex there, stays with that pin or run.
+pub fn hung_on_moving_wires(
+    wires: &[&Wire],
+    moves: impl Fn(u64) -> bool,
+    fixed_points: &HashSet<Point>,
+) -> HashSet<Point> {
+    let (moving, staying): (Vec<&Wire>, Vec<&Wire>) =
+        wires.iter().copied().partition(|wire| moves(wire.id));
+    if moving.is_empty() || staying.is_empty() {
+        return HashSet::new();
+    }
+    // The moving runs by row and by column, so each vertex is looked up
+    // once rather than against every run.
+    let mut rows = HashMap::<i32, Vec<(i32, i32)>>::new();
+    let mut columns = HashMap::<i32, Vec<(i32, i32)>>::new();
+    let mut slanted = Vec::new();
+    let mut lone = HashSet::new();
+    for wire in &moving {
+        if let [point] = wire.points.as_slice() {
+            lone.insert(*point);
+        }
+        for pair in wire.points.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a.y == b.y {
+                rows.entry(a.y)
+                    .or_default()
+                    .push((a.x.min(b.x), a.x.max(b.x)));
+            } else if a.x == b.x {
+                columns
+                    .entry(a.x)
+                    .or_default()
+                    .push((a.y.min(b.y), a.y.max(b.y)));
+            } else {
+                slanted.push(WireSegment::new(a, b));
+            }
+        }
+    }
+    let within = |spans: Option<&Vec<(i32, i32)>>, at: i32| {
+        spans.is_some_and(|spans| spans.iter().any(|&(low, high)| (low..=high).contains(&at)))
+    };
+    let on_moving = |point: Point| {
+        within(rows.get(&point.y), point.x)
+            || within(columns.get(&point.x), point.y)
+            || lone.contains(&point)
+            || slanted.iter().any(|run| run.contains_point(point))
+    };
+    let mut hung = staying
+        .iter()
+        .flat_map(|wire| wire.points.iter().copied())
+        .filter(|point| !fixed_points.contains(point) && on_moving(*point))
+        .collect::<HashSet<_>>();
+    if !hung.is_empty() {
+        // A staying wire that runs through the point without a vertex there
+        // joins it too, and stays.
+        hung.retain(|point| {
+            !staying
+                .iter()
+                .any(|wire| !wire.points.contains(point) && polyline_contains(&wire.points, *point))
+        });
+    }
+    hung
+}
+
 struct AnchorFinder<'s, 'm> {
     scene: &'s Scene<'s>,
     moving: MovingGeometry<'m>,

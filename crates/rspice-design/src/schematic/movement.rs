@@ -588,13 +588,49 @@ fn follow_moved_parts(
             carried.entry(from).or_insert(to);
         }
     }
+    // A pin that stays keeps what sits on it. The parts left out of the
+    // selection have not moved, so their pins are read where they are.
+    let fixed_points = if selection.wires.is_empty() && selection.buses.is_empty() {
+        HashSet::new()
+    } else {
+        document
+            .components
+            .iter()
+            .filter(|component| !selection.components.contains(&component.id))
+            .flat_map(&mut *terminal_points_for)
+            .collect()
+    };
+    // A wire left out that hangs on a selected wire follows that wire, as
+    // one on a selected pin follows the pin.
+    if !selection.wires.is_empty() {
+        let live = document
+            .wires
+            .iter()
+            .map(|wire| wire.id)
+            .collect::<HashSet<_>>();
+        let wires = baseline
+            .wires
+            .iter()
+            .filter(|wire| live.contains(&wire.id))
+            .collect::<Vec<_>>();
+        let hung = attachment::hung_on_moving_wires(
+            &wires,
+            |id| selection.wires.contains(&id),
+            &fixed_points,
+        );
+        for point in hung {
+            carried
+                .entry(point)
+                .or_insert_with(|| offset_point(point, selected_travel));
+        }
+    }
     let attached = carry_from_baseline(
         document,
         baseline,
         selection,
         &carried,
         selected_travel,
-        terminal_points_for,
+        &fixed_points,
     );
     let baseline_wires = baseline
         .wires
@@ -690,7 +726,7 @@ fn carry_from_baseline(
     selection: MovementSelection<'_>,
     carried: &std::collections::HashMap<Point, Point>,
     selected_travel: Point,
-    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
+    fixed_points: &HashSet<Point>,
 ) -> Attached {
     let live = |ids: &mut dyn Iterator<Item = u64>| ids.collect::<HashSet<u64>>();
     let live_wires = live(&mut document.wires.iter().map(|item| item.id));
@@ -761,18 +797,7 @@ fn carry_from_baseline(
     // A pin that stays keeps what sits on it. That decides anything only at
     // the end of a selected wire or bus resting on such a pin; where a moved
     // pin left one it touched, the label goes with the moved pin and the
-    // wire bridging the two keeps them one net. The parts left out of the
-    // selection have not moved, so their pins are read where they are.
-    let fixed_points = if selection.wires.is_empty() && selection.buses.is_empty() {
-        HashSet::new()
-    } else {
-        document
-            .components
-            .iter()
-            .filter(|component| !selection.components.contains(&component.id))
-            .flat_map(terminal_points_for)
-            .collect()
-    };
+    // wire bridging the two keeps them one net.
     let attached = attachment::attached(
         &scene,
         MovingGeometry {
@@ -780,7 +805,7 @@ fn carry_from_baseline(
             conductors: &conductors,
             runs: &[],
             carries_vertices: true,
-            fixed_points: &fixed_points,
+            fixed_points,
         },
         |item| movement_selects(selection, item),
     );
@@ -1100,6 +1125,13 @@ impl MovementState<'_, '_> {
         {
             terminals.extend(terminal_points_for(comp));
         }
+        // Where an unselected wire hangs on a selected wire, it follows that
+        // wire as it follows a selected pin.
+        terminals.extend(hung_on_selected_wires(
+            self.document,
+            self.selection,
+            &mut terminal_points_for,
+        ));
 
         // Classify unselected wires in one pass, by index (stable here):
         // both ends on selected terminals → translate whole; otherwise
@@ -1280,7 +1312,18 @@ impl MovementState<'_, '_> {
             .collect::<std::collections::HashSet<_>>();
         preflight_rigid_translation(self, delta, &tap_motion, &junctions_to_move, &rigid)?;
         if mode == MoveSelectionMode::Connected {
-            preflight_connected_translation(self, delta, &selected_terminals)?;
+            let mut carried_points = selected_terminals.clone();
+            carried_points.extend(hung_on_selected_wires(
+                self.document,
+                self.selection,
+                &mut |component: &Component| {
+                    terminal_points_by_component
+                        .get(&component.id)
+                        .cloned()
+                        .unwrap_or_default()
+                },
+            ));
+            preflight_connected_translation(self, delta, &carried_points)?;
             let electrical_selection = has_live_electrical_selection(self.document, self.selection);
             let mut candidate_document = self.document.clone();
             let mut candidate = MovementState {
@@ -1664,6 +1707,27 @@ fn preflight_rigid_translation(
         checked_offset(point, delta)?;
     }
     Ok(())
+}
+
+/// The points where a wire `selection` leaves out hangs on a wire it
+/// holds, which travel with the selection as its pins do. See
+/// [`attachment::hung_on_moving_wires`].
+fn hung_on_selected_wires(
+    document: &SchematicDocument,
+    selection: MovementSelection<'_>,
+    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
+) -> HashSet<Point> {
+    if selection.wires.is_empty() {
+        return HashSet::new();
+    }
+    let fixed_points = document
+        .components
+        .iter()
+        .filter(|component| !selection.components.contains(&component.id))
+        .flat_map(terminal_points_for)
+        .collect::<HashSet<_>>();
+    let wires = document.wires.iter().collect::<Vec<_>>();
+    attachment::hung_on_moving_wires(&wires, |id| selection.wires.contains(&id), &fixed_points)
 }
 
 fn preflight_connected_translation(

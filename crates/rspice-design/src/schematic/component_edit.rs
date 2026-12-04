@@ -186,7 +186,7 @@ pub fn transform_selection(
         return false;
     }
     let map = |point: Point| transform.apply(point, pivot);
-    let attached = {
+    let (attached, hung) = {
         let mut points = std::collections::HashSet::new();
         let mut fixed_points = std::collections::HashSet::new();
         for component in &document.components {
@@ -213,7 +213,7 @@ pub fn transform_selection(
                 .filter(|bus| selection.has_bus(bus.id))
                 .map(|bus| Conductor::Bus(bus.id)),
         );
-        attachment::attached(
+        let attached = attachment::attached(
             &Scene::of(document),
             MovingGeometry {
                 points: &points,
@@ -228,10 +228,17 @@ pub fn transform_selection(
                 Attachable::BusTap(id) => selection.has_bus_tap(id),
                 Attachable::Junction(pos) => selection.has_junction(pos),
             },
-        )
+        );
+        let wires = document.wires.iter().collect::<Vec<_>>();
+        let hung =
+            attachment::hung_on_moving_wires(&wires, |id| selection.has_wire(id), &fixed_points);
+        (attached, hung)
     };
-    // Old position to new, for everything an unselected wire can end on.
-    let mut remaps: Vec<(Point, Point)> = Vec::new();
+    // Old position to new, for everything an unselected wire can end on: a
+    // turned pin, a vertex of a turned wire, and a point along a turned run
+    // that an unselected wire ends on.
+    let mut remaps: Vec<(Point, Point)> =
+        hung.into_iter().map(|point| (point, map(point))).collect();
 
     for component in document
         .components
