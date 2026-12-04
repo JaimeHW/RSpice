@@ -380,7 +380,7 @@ fn a_check_box_and_a_drop_down_commit_when_clicked() {
     let mut panel = Panel::with_part(ComponentType::Capacitor);
     assert_eq!(panel.component().symbol_variant, None);
     panel.click("Symbol");
-    panel.click("polarized");
+    panel.click("Polarized Capacitor");
     assert_eq!(
         panel.component().symbol_variant.as_deref(),
         Some("polarized")
@@ -388,6 +388,38 @@ fn a_check_box_and_a_drop_down_commit_when_clicked() {
     assert!(panel.app.state.model.schematic.undo());
     assert_eq!(panel.component().symbol_variant, None);
     assert!(!panel.app.state.model.schematic.can_undo());
+}
+
+/// A part's Symbol row offers each drawing by the name the palette gives
+/// the part it draws, never by the key the part stores, and a choice stores
+/// the key.
+#[test]
+fn the_symbol_row_offers_each_drawing_by_name() {
+    let mut panel = Panel::with_part(ComponentType::Diode);
+    panel.click("Symbol");
+    let texts = panel.texts();
+    for name in [
+        "Diode",
+        "Zener Diode",
+        "Schottky Diode",
+        "LED",
+        "Tunnel Diode",
+    ] {
+        assert!(texts.iter().any(|text| text == name), "{name}: {texts:?}");
+    }
+    for key in ["default", "zener", "schottky", "led", "tunnel"] {
+        assert!(
+            !texts.iter().any(|text| text == key),
+            "{key} is a key: {texts:?}"
+        );
+    }
+    panel.click("Zener Diode");
+    assert_eq!(panel.component().symbol_variant.as_deref(), Some("zener"));
+    let texts = panel.texts();
+    assert!(
+        texts.iter().any(|text| text == "Zener Diode"),
+        "the closed row names the drawing: {texts:?}"
+    );
 }
 
 /// The part's value is the row of the property it is, under that property's

@@ -438,7 +438,7 @@ fn a_negative_pin_is_written_with_a_minus_sign() {
 }
 
 /// A part beside one of its pins reads as its kind and its value in its
-/// unit: a resistor's card letter, a source's letter and function.
+/// unit, its kind named as the palette names it.
 #[test]
 fn a_part_reads_as_its_kind_and_value() {
     use rspice_ui_kit::widgets::table::TextRun;
@@ -453,13 +453,47 @@ fn a_part_reads_as_its_kind_and_value() {
     };
     assert_eq!(
         words(ComponentType::Resistor, "100k"),
-        "R \u{b7} 100 k\u{3a9}"
+        "Resistor \u{b7} 100 k\u{3a9}"
     );
     assert_eq!(
         words(ComponentType::VoltageSource, "3.3"),
-        "V DC \u{b7} 3.3 V"
+        "Voltage Source \u{b7} 3.3 V"
     );
-    assert_eq!(words(ComponentType::Nmos, "nch"), "M \u{b7} nch");
+    assert_eq!(words(ComponentType::Nmos, "nch"), "NMOS \u{b7} nch");
+}
+
+/// A selected part whose value is its model reads, while it names none,
+/// what it runs without one: the standard defaults, or no model at all
+/// where it cannot run without one. Once it names one, it reads its model.
+#[test]
+fn a_selected_part_with_no_model_says_what_it_runs() {
+    let state = DesignTestHost::default();
+    let shown = |kind, skin: Option<&str>, value: &str, params: &str| {
+        let mut component =
+            Component::new(1, kind, Point::origin()).with_name_value("X1", value.to_owned());
+        component.symbol_variant = skin.map(str::to_owned);
+        params.clone_into(&mut component.params);
+        selection::instance_value(&state.design, &component).text
+    };
+    assert_eq!(shown(ComponentType::Diode, Some("zener"), "", ""), NO_MODEL);
+    assert_eq!(shown(ComponentType::Diode, Some("led"), "", ""), NO_MODEL);
+    assert_eq!(
+        shown(ComponentType::Diode, None, "", ""),
+        STANDARD_SPICE_DEFAULTS
+    );
+    assert_eq!(
+        shown(ComponentType::Nmos, None, "", ""),
+        STANDARD_SPICE_DEFAULTS
+    );
+    assert_eq!(
+        shown(ComponentType::Diode, Some("zener"), "BZX84C5V1", ""),
+        "BZX84C5V1"
+    );
+    assert_eq!(
+        shown(ComponentType::NpnBjt, None, "", "model=2N3904"),
+        "2N3904"
+    );
+    assert_eq!(shown(ComponentType::Resistor, None, "1k", ""), "1 k\u{3a9}");
 }
 
 /// A net below the design root is read under its instance path, as the run

@@ -20,12 +20,23 @@ struct Panel {
 impl Panel {
     /// Parts of `kinds`, with `values`, placed and all selected.
     fn selecting(parts: &[(ComponentType, &str)]) -> (Self, Vec<u64>) {
+        Self::selecting_drawn(
+            &parts
+                .iter()
+                .map(|(kind, value)| (*kind, None, *value))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    /// Parts of `kinds`, each drawn with its skin and given its value,
+    /// placed and all selected.
+    fn selecting_drawn(parts: &[(ComponentType, Option<&str>, &str)]) -> (Self, Vec<u64>) {
         let mut app = RSpiceApp::test_instance();
         app.state.workbench.activate(Workspace::Design);
         let ids = parts
             .iter()
             .enumerate()
-            .map(|(index, (kind, value))| {
+            .map(|(index, (kind, skin, value))| {
                 let id = app
                     .state
                     .model
@@ -41,6 +52,7 @@ impl Panel {
                     .find(|component| component.id == id)
                     .expect("the placed part");
                 (*value).clone_into(&mut component.value);
+                component.symbol_variant = skin.map(str::to_owned);
                 id
             })
             .collect::<Vec<_>>();
@@ -215,7 +227,7 @@ fn two_resistors_share_their_form_and_a_differing_value_reads_mixed() {
         "Instance",
         "Kind",
         "Value",
-        "R",
+        "Resistor",
         "Resistance",
         "Mixed",
     ] {
@@ -398,4 +410,89 @@ fn a_model_chosen_over_twelve_zeners_goes_to_every_one_as_one_undo_step() {
         !panel.app.state.model.schematic.can_undo(),
         "the choice was one step"
     );
+}
+
+/// One part goes by one name: a zener's title band and its Symbol row name
+/// it as the palette does, never as the diode it is a skin of nor by the key
+/// it stores.
+#[test]
+fn a_zener_is_titled_by_its_palette_name() {
+    let (panel, ids) = Panel::selecting_drawn(&[(ComponentType::Diode, Some("zener"), "")]);
+    let name = panel
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == ids[0])
+        .map(|component| component.name.clone())
+        .expect("the zener");
+    // The title band sets the name and the kind as one line.
+    let texts = panel.texts();
+    let title = texts
+        .iter()
+        .position(|text| text.starts_with(name.as_str()) && text.len() > name.len())
+        .unwrap_or_else(|| panic!("{name} titles the panel: {texts:?}"));
+    assert_eq!(
+        texts[title].strip_prefix(name.as_str()).map(str::trim),
+        Some("Zener Diode"),
+        "{texts:?}"
+    );
+    assert!(
+        texts[title + 1..].contains(&"Zener Diode"),
+        "the Symbol row names the drawing: {texts:?}"
+    );
+    for wrong in ["Diode", "zener"] {
+        assert!(!texts.contains(&wrong), "{wrong}: {texts:?}");
+    }
+}
+
+/// Every selected part is listed by the name the palette gives it, sources
+/// included, and a part whose value is its model says what it runs while it
+/// names none: no model where it cannot run without one, the standard
+/// defaults where it can. A model chosen for the zeners is their value.
+#[test]
+fn selected_parts_list_their_palette_names_and_what_they_run() {
+    let mut parts = vec![(ComponentType::Diode, Some("zener"), ""); 3];
+    parts.extend([(ComponentType::Diode, Some("led"), ""); 2]);
+    parts.extend([
+        (ComponentType::Diode, None, ""),
+        (ComponentType::Resistor, None, "1k"),
+        (ComponentType::Nmos, None, ""),
+        (ComponentType::VoltageSource, None, "5"),
+    ]);
+    let (mut panel, ids) = Panel::selecting_drawn(&parts);
+    let texts = panel.texts();
+    let count = |text: &str| texts.iter().filter(|painted| **painted == text).count();
+    assert_eq!(count("Zener Diode"), 3, "{texts:?}");
+    assert_eq!(count("LED"), 2, "{texts:?}");
+    for kind in ["Diode", "Resistor", "NMOS", "Voltage Source"] {
+        assert_eq!(count(kind), 1, "{kind}: {texts:?}");
+    }
+    for letter in ["D", "R", "M", "V DC"] {
+        assert_eq!(count(letter), 0, "{letter}: {texts:?}");
+    }
+    assert_eq!(count("No model"), 5, "{texts:?}");
+    assert_eq!(count("SPICE defaults"), 2, "{texts:?}");
+
+    for component in &mut panel
+        .app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+    {
+        if component.symbol_variant.as_deref() == Some("zener") {
+            component.value = "BZX84C5V1".to_owned();
+        }
+    }
+    panel.pass(Vec::new());
+    let texts = panel.texts();
+    let count = |text: &str| texts.iter().filter(|painted| **painted == text).count();
+    assert_eq!(count("BZX84C5V1"), 3, "{texts:?}");
+    assert_eq!(count("No model"), 2, "{texts:?}");
+    assert_eq!(ids.len(), 9);
 }
