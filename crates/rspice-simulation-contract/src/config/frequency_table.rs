@@ -100,8 +100,7 @@ fn parse_frequency_values(text: &str) -> Result<Vec<f64>, String> {
     text.split(|character: char| character == ',' || character == ';' || character.is_whitespace())
         .filter(|value| !value.is_empty())
         .map(|value| {
-            parse_spice_value_checked(value)
-                .map_err(|error| format!("frequency list: {error}"))
+            parse_spice_value_checked(value).map_err(|error| format!("frequency list: {error}"))
         })
         .collect()
 }

@@ -253,14 +253,11 @@ fn expression_domain(kind: SavedOutputKind, expression: &str) -> ExpressionDomai
     if kind != SavedOutputKind::DerivedExpression {
         return ExpressionDomain::Any;
     }
-    Parser::new(
-        expression.trim(),
-        crate::spice_value::parse_spice_literal,
-    )
-    .try_parse()
-    .map_or(ExpressionDomain::Any, |parsed| {
-        ExpressionDomain::of(&parsed)
-    })
+    Parser::new(expression.trim(), crate::spice_value::parse_spice_literal)
+        .try_parse()
+        .map_or(ExpressionDomain::Any, |parsed| {
+            ExpressionDomain::of(&parsed)
+        })
 }
 
 /// What [`SavedOutput::value_unit`] reads: a voltage in volts and a current
@@ -294,17 +291,14 @@ fn value_unit(kind: SavedOutputKind, expression: &str, domain: ExpressionDomain)
         ExpressionDomain::Only(WaveformDomain::Time) => "s",
         ExpressionDomain::Any | ExpressionDomain::Both => "",
     };
-    Parser::new(
-        expression.trim(),
-        crate::spice_value::parse_spice_literal,
-    )
-    .try_parse()
-    .ok()
-    .and_then(|parsed| {
-        rspice_results::calculator::evaluator::infer_unit(&parsed, &Units(axis)).ok()
-    })
-    .map(|unit| unit.label())
-    .unwrap_or_default()
+    Parser::new(expression.trim(), crate::spice_value::parse_spice_literal)
+        .try_parse()
+        .ok()
+        .and_then(|parsed| {
+            rspice_results::calculator::evaluator::infer_unit(&parsed, &Units(axis)).ok()
+        })
+        .map(|unit| unit.label())
+        .unwrap_or_default()
 }
 
 fn parse_calculator_expression(expression: &str) -> Result<(), String> {

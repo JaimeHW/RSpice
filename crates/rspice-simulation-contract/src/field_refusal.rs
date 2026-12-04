@@ -107,8 +107,7 @@ impl Refusals {
         parse_spice_value_checked(text)
             .map_err(|error| {
                 if !self.holds(field) {
-                    self.refused
-                        .push(FieldRefusal::unread(field, name, error));
+                    self.refused.push(FieldRefusal::unread(field, name, error));
                 }
             })
             .ok()
