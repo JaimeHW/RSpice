@@ -146,7 +146,7 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
         }
         (Some(pairs), None) => {
             let values = spectre_array(&pairs.value);
-            if values.len() % 2 != 0 {
+            if !values.len().is_multiple_of(2) {
                 return Err(error(
                     line,
                     format!(
