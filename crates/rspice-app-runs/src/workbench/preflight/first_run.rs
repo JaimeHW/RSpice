@@ -192,7 +192,7 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
                 })
                 .ok()?;
             format!(
-                "Run chose Transient, {}: five periods of {source}. The run chip changes it.",
+                "Run chose Transient, {}: five periods of {source}. The Setup tab changes it.",
                 rspice_results::verification::format_bound(*stop, "s")
             )
         }
@@ -203,13 +203,13 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
             candidate.repair_dependencies(ac).ok()?;
             candidate.remove(transient, Vec::new()).ok()?;
             format!(
-                "Run chose an AC sweep: {source} carries an AC magnitude. The run chip changes it."
+                "Run chose an AC sweep: {source} carries an AC magnitude. The Setup tab changes it."
             )
         }
         FirstRun::OperatingPoint => {
             candidate.insert(AnalysisKind::OperatingPoint).ok()?;
             candidate.remove(transient, Vec::new()).ok()?;
-            "Run chose an operating point: no source changes with time. The run chip changes it."
+            "Run chose an operating point: no source changes with time. The Setup tab changes it."
                 .to_owned()
         }
     };
