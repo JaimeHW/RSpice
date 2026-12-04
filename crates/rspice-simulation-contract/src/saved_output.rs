@@ -255,7 +255,7 @@ fn expression_domain(kind: SavedOutputKind, expression: &str) -> ExpressionDomai
     }
     Parser::new(
         expression.trim(),
-        crate::spice_value::parse_spice_value_checked,
+        crate::spice_value::parse_spice_literal,
     )
     .try_parse()
     .map_or(ExpressionDomain::Any, |parsed| {
@@ -296,7 +296,7 @@ fn value_unit(kind: SavedOutputKind, expression: &str, domain: ExpressionDomain)
     };
     Parser::new(
         expression.trim(),
-        crate::spice_value::parse_spice_value_checked,
+        crate::spice_value::parse_spice_literal,
     )
     .try_parse()
     .ok()
@@ -308,7 +308,7 @@ fn value_unit(kind: SavedOutputKind, expression: &str, domain: ExpressionDomain)
 }
 
 fn parse_calculator_expression(expression: &str) -> Result<(), String> {
-    Parser::new(expression, crate::spice_value::parse_spice_value_checked)
+    Parser::new(expression, crate::spice_value::parse_spice_literal)
         .try_parse()
         .map(|_| ())
         .map_err(|error| format!("expression is invalid: {error}"))

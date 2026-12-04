@@ -4,10 +4,10 @@ use crate::calculator::evaluator::evaluate;
 use crate::calculator::parser::try_parse;
 use crate::calculator::retained::WaveformsContext;
 use crate::calculator::value::{CalcValue, ComplexValue, RealValue};
-use crate::spice_value::parse_spice_value_checked;
+use crate::spice_value::parse_spice_literal;
 
 fn parse(text: &str) -> CalculatorExpr {
-    try_parse(text, parse_spice_value_checked).unwrap_or_else(|error| panic!("{text}: {error}"))
+    try_parse(text, parse_spice_literal).unwrap_or_else(|error| panic!("{text}: {error}"))
 }
 
 fn wave(name: &str, x: &[f64], y: &[f64]) -> RetainedWaveform {
@@ -71,7 +71,7 @@ fn a_signal_names_the_run_it_is_read_from() {
             of("V(out)", "baseline"),
         )
     );
-    let error = try_parse("V(out)@", parse_spice_value_checked)
+    let error = try_parse("V(out)@", parse_spice_literal)
         .expect_err("@ names a run")
         .to_string();
     assert!(error.contains("expected a run after '@'"), "{error}");

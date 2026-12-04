@@ -5,6 +5,8 @@
 //! form puts each refusal under the field of that label, and only a refusal
 //! about the settings together, which names no field, stands at the top.
 
+use crate::spice_value::{SpiceValueError, parse_spice_value_checked};
+
 /// Why an analysis's settings cannot run: the sentence, and the field that
 /// holds what is wrong, by the label its form shows. `None` for a refusal
 /// no one field of the form can fix.
@@ -12,6 +14,18 @@
 pub struct FieldRefusal {
     pub field: Option<&'static str>,
     pub reason: String,
+    /// Where the field's value does not read as a number, what the sentence
+    /// calls the field and why: what a reader that words its own headline
+    /// matches, in place of the sentence.
+    pub unread: Option<UnreadValue>,
+}
+
+/// A field whose value does not read as a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadValue {
+    /// The field as a sentence calls it, "stop time".
+    pub name: &'static str,
+    pub error: SpiceValueError,
 }
 
 impl FieldRefusal {
@@ -21,6 +35,7 @@ impl FieldRefusal {
         Self {
             field: Some(field),
             reason: reason.into(),
+            unread: None,
         }
     }
 
@@ -30,6 +45,18 @@ impl FieldRefusal {
         Self {
             field: None,
             reason: reason.into(),
+            unread: None,
+        }
+    }
+
+    /// The field labelled `field`, which a sentence calls `name`, whose
+    /// value does not read for `error`: "stop time: enter a value.".
+    #[must_use]
+    pub fn unread(field: &'static str, name: &'static str, error: SpiceValueError) -> Self {
+        Self {
+            field: Some(field),
+            reason: format!("{name}: {error}"),
+            unread: Some(UnreadValue { name, error }),
         }
     }
 }
@@ -73,6 +100,20 @@ impl Refusals {
         })
     }
 
+    /// What `text`, typed into the field labelled `field` that a sentence
+    /// calls `name`, reads as. A value that does not read is refused with
+    /// why, and stands as `None`.
+    pub fn value(&mut self, field: &'static str, name: &'static str, text: &str) -> Option<f64> {
+        parse_spice_value_checked(text)
+            .map_err(|error| {
+                if !self.holds(field) {
+                    self.refused
+                        .push(FieldRefusal::unread(field, name, error));
+                }
+            })
+            .ok()
+    }
+
     /// Keep `outcome`'s refusal, if it has one, for the field labelled
     /// `field`.
     pub fn check(&mut self, field: &'static str, outcome: Result<(), String>) {
@@ -93,12 +134,12 @@ impl Refusals {
         self.refused.push(FieldRefusal::whole(reason));
     }
 
-    /// Keep each of `refusals`, as [`Self::refuse`] would.
+    /// Keep each of `refusals`, as [`Self::refuse`] would, with what each
+    /// says about a value that does not read.
     pub fn extend(&mut self, refusals: impl IntoIterator<Item = FieldRefusal>) {
         for refusal in refusals {
-            match refusal.field {
-                Some(field) => self.refuse(field, refusal.reason),
-                None => self.refused.push(refusal),
+            if !refusal.field.is_some_and(|field| self.holds(field)) {
+                self.refused.push(refusal);
             }
         }
     }

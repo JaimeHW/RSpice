@@ -137,7 +137,10 @@ impl DcAxisMode {
                 let values = values
                     .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
                     .filter(|s| !s.is_empty())
-                    .map(crate::spice_value::parse_spice_value_checked)
+                    .map(|value| {
+                        crate::spice_value::parse_spice_value_checked(value)
+                            .map_err(|error| format!("DC list: {error}"))
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 if values.is_empty() {
                     return Err("DC list cannot be empty".into());

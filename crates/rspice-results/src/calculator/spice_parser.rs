@@ -3,13 +3,13 @@
 use crate::calculator::ast::CalculatorExpr;
 use crate::calculator::parser as syntax;
 pub use crate::calculator::parser::ParseError;
-use crate::spice_value::parse_spice_value_checked;
+use crate::spice_value::parse_spice_literal;
 
 pub struct Parser<'a>(syntax::Parser<'a>);
 
 impl<'a> Parser<'a> {
     pub fn new(input: &'a str) -> Self {
-        Self(syntax::Parser::new(input, parse_spice_value_checked))
+        Self(syntax::Parser::new(input, parse_spice_literal))
     }
 
     pub fn try_parse(&mut self) -> Result<CalculatorExpr, ParseError> {
@@ -18,7 +18,7 @@ impl<'a> Parser<'a> {
 }
 
 pub fn try_parse(input: &str) -> Result<CalculatorExpr, ParseError> {
-    syntax::try_parse(input, parse_spice_value_checked)
+    syntax::try_parse(input, parse_spice_literal)
 }
 
 #[cfg(test)]

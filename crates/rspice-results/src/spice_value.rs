@@ -13,19 +13,66 @@
 //! had: `1micro` is a rejection here rather than the 1e-3 the engine would
 //! actually read out of it, and `1milli` rather than 25.4e-6 for `MIL`.
 
+use std::fmt;
+
 use rspice_core::netlist::lexer::{parse_spice_value_complete, spice_suffix_scale};
 
-pub fn parse_spice_value_checked(s: &str) -> Result<f64, String> {
+/// Why a typed value does not read as a number.
+///
+/// Each kind says, as the words that follow a field's name, what to do about
+/// it: "stop time: enter a value." A form that draws the line under the field
+/// drops the name and opens with a capital; a row, with no field above it,
+/// keeps the name. A reader that words its own headline matches the kind,
+/// never these words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpiceValueError {
+    /// Nothing was typed.
+    Empty,
+    /// What was typed is not a number, as it was typed.
+    NotANumber(String),
+    /// A number that ends in letters that are not a unit: what was typed, and
+    /// the letters after the number.
+    UnknownUnit { typed: String, unit: String },
+    /// A number too large to hold.
+    TooLarge,
+}
+
+impl fmt::Display for SpiceValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("enter a value."),
+            Self::NotANumber(typed) => write!(f, "'{typed}' is not a number."),
+            Self::UnknownUnit { typed, unit } => write!(
+                f,
+                "'{typed}' ends in '{unit}', which is not a unit; use f, p, n, u, m, k, meg, g or t."
+            ),
+            Self::TooLarge => f.write_str("the value is too large."),
+        }
+    }
+}
+
+impl std::error::Error for SpiceValueError {}
+
+/// `value`, read from `typed`, if it is a number a run can hold.
+fn finite(typed: &str, value: f64) -> Result<f64, SpiceValueError> {
+    if value.is_finite() {
+        Ok(value)
+    } else if value.is_nan() {
+        Err(SpiceValueError::NotANumber(typed.to_owned()))
+    } else {
+        Err(SpiceValueError::TooLarge)
+    }
+}
+
+pub fn parse_spice_value_checked(s: &str) -> Result<f64, SpiceValueError> {
     let s = s.trim();
     if s.is_empty() {
-        return Err("value is empty".to_string());
+        return Err(SpiceValueError::Empty);
     }
+    let not_a_number = || SpiceValueError::NotANumber(s.to_owned());
 
     if let Ok(v) = s.parse::<f64>() {
-        if v.is_finite() {
-            return Ok(v);
-        }
-        return Err("value is not finite".to_string());
+        return finite(s, v);
     }
 
     let mut num_end = 0;
@@ -38,13 +85,16 @@ pub fn parse_spice_value_checked(s: &str) -> Result<f64, String> {
     }
 
     if num_end == 0 || num_end == s.len() && s.parse::<f64>().is_err() {
-        return Err(format!("invalid numeric value '{}'", s));
+        return Err(not_a_number());
     }
 
     let (num_str, suffix) = s.split_at(num_end);
-    num_str
-        .parse::<f64>()
-        .map_err(|_| format!("invalid numeric value '{}'", s))?;
+    num_str.parse::<f64>().map_err(|_| not_a_number())?;
+    // A space splits the token in two, as a deck would read it: `1 k` is not
+    // one number with a unit, and a unit list naming k would not help.
+    if suffix.starts_with(char::is_whitespace) {
+        return Err(not_a_number());
+    }
 
     // The engine's reader consumes the suffix it knows and stops. What it
     // leaves behind is not a unit this boundary may quietly ignore, because a
@@ -53,24 +103,29 @@ pub fn parse_spice_value_checked(s: &str) -> Result<f64, String> {
     let (_, consumed) = spice_suffix_scale(suffix);
     let consumed_bytes: usize = suffix.chars().take(consumed).map(char::len_utf8).sum();
     if consumed_bytes != suffix.len() {
-        return Err(format!("unsupported SPICE suffix '{}'", suffix));
+        return Err(SpiceValueError::UnknownUnit {
+            typed: s.to_owned(),
+            unit: suffix.to_owned(),
+        });
     }
 
     // The number is the engine's own reading of the whole token, so a scale
     // names the decimal it writes (`10u` is 10e-6, not the double nearest 10
     // times the double nearest 1e-6) exactly as it does in a deck.
-    let value =
-        parse_spice_value_complete(s).map_err(|_| format!("invalid numeric value '{}'", s))?;
-    if value.is_finite() {
-        Ok(value)
-    } else {
-        Err("value is not finite".to_string())
-    }
+    let value = parse_spice_value_complete(s).map_err(|_| not_a_number())?;
+    finite(s, value)
+}
+
+/// [`parse_spice_value_checked`] with its refusal in words: the number hook
+/// the calculator's parser takes, which states the refusal at the place in
+/// the expression it stopped.
+pub fn parse_spice_literal(s: &str) -> Result<f64, String> {
+    parse_spice_value_checked(s).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_spice_value_checked;
+    use super::{SpiceValueError, parse_spice_value_checked};
 
     #[test]
     fn parses_scientific_notation_and_spice_suffixes_without_non_finite_values() {
@@ -79,6 +134,72 @@ mod tests {
         assert_eq!(parse_spice_value_checked("10u").unwrap(), 10e-6);
         assert!(parse_spice_value_checked("NaN").is_err());
         assert!(parse_spice_value_checked("1wat").is_err());
+    }
+
+    /// Nothing typed asks for a value.
+    #[test]
+    fn an_empty_value_asks_for_one() {
+        for typed in ["", "   "] {
+            let error = parse_spice_value_checked(typed).unwrap_err();
+            assert_eq!(error, SpiceValueError::Empty, "{typed:?}");
+            assert_eq!(error.to_string(), "enter a value.");
+        }
+    }
+
+    /// Text that is no number says so in what was typed, and so does NaN,
+    /// which is not one either; a space inside a number splits it.
+    #[test]
+    fn text_that_is_no_number_is_named_as_typed() {
+        for typed in ["abc", "1.2.3", "1e", "-", "NaN", "1 k"] {
+            assert_eq!(
+                parse_spice_value_checked(typed),
+                Err(SpiceValueError::NotANumber(typed.to_owned())),
+                "{typed}"
+            );
+        }
+        assert_eq!(
+            parse_spice_value_checked(" abc ").unwrap_err().to_string(),
+            "'abc' is not a number."
+        );
+    }
+
+    /// A number that ends in letters no unit begins with names them and the
+    /// units it can end in.
+    #[test]
+    fn a_number_ending_in_no_unit_names_the_letters_and_the_units() {
+        let error = parse_spice_value_checked("1q").unwrap_err();
+        assert_eq!(
+            error,
+            SpiceValueError::UnknownUnit {
+                typed: "1q".to_owned(),
+                unit: "q".to_owned(),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "'1q' ends in 'q', which is not a unit; use f, p, n, u, m, k, meg, g or t."
+        );
+        assert!(matches!(
+            parse_spice_value_checked("1wat"),
+            Err(SpiceValueError::UnknownUnit { unit, .. }) if unit == "wat"
+        ));
+    }
+
+    /// A number past what a double holds, written out or reached through a
+    /// scale, is too large.
+    #[test]
+    fn a_number_past_what_is_held_is_too_large() {
+        for typed in ["1e999", "-1e999", "inf", "1e300t"] {
+            assert_eq!(
+                parse_spice_value_checked(typed),
+                Err(SpiceValueError::TooLarge),
+                "{typed}"
+            );
+        }
+        assert_eq!(
+            SpiceValueError::TooLarge.to_string(),
+            "the value is too large."
+        );
     }
 
     /// Every spelling the two numeric surfaces of a simulation field are asked

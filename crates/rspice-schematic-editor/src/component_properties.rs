@@ -698,7 +698,7 @@ mod tests {
         state.update_numeric_text_draft(
             "gain",
             "1e".to_owned(),
-            Some("invalid number: 1e".to_owned()),
+            Some("'1e' is not a number.".to_owned()),
         );
 
         assert_eq!(state.numeric_text_draft("gain"), Some("1e"));
@@ -729,7 +729,7 @@ mod tests {
         state.update_numeric_text_draft(
             "offset",
             "-".to_owned(),
-            Some("invalid number: -".to_owned()),
+            Some("'-' is not a number.".to_owned()),
         );
 
         assert!(!state.can_apply());

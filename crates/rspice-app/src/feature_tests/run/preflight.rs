@@ -419,7 +419,7 @@ fn an_analysis_missing_what_it_reads_is_headed_by_what_it_needs() {
 
 /// The run chip heads a field whose value does not read by the analysis
 /// and the field, and says how to write it; the reader's own words stay in
-/// the finding's sentence, which Problems shows.
+/// the finding's sentence, which Problems shows as the analysis's row does.
 #[test]
 fn a_field_that_does_not_read_is_headed_by_its_analysis_and_field() {
     let (app, _, _) = app_with_an_unfinished_transient_beside_a_selected_operating_point();
@@ -428,11 +428,44 @@ fn a_field_that_does_not_read_is_headed_by_its_analysis_and_field() {
     let blocker = report
         .blockers
         .iter()
-        .find(|issue| issue.observed.starts_with("Transient: stop time: "))
+        .find(|issue| issue.observed == "Transient: Stop time: 'unfinished(' is not a number.")
         .expect("the unfinished stop time blocks the run");
     assert_eq!(
         blocker.headline.as_deref(),
         Some("Transient stop time does not read")
+    );
+    assert_eq!(blocker.required, "Write a number with a unit, like 5m");
+}
+
+/// A field left empty is headed as empty by the kind of refusal, not by its
+/// words, and its sentence asks for a value.
+#[test]
+fn an_empty_field_is_headed_as_empty_and_asks_for_a_value() {
+    use rspice_app_state::simulation::plan::AnalysisDraft;
+
+    let (mut app, transient, _) =
+        app_with_an_unfinished_transient_beside_a_selected_operating_point();
+    app.state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan")
+        .edit(transient, |draft| {
+            if let AnalysisDraft::Transient(setup) = draft {
+                setup.stop.clear();
+            }
+        })
+        .expect("the transient analysis takes the edit");
+
+    let report = collect_report(&app.state);
+    let blocker = report
+        .blockers
+        .iter()
+        .find(|issue| issue.observed == "Transient: Stop time: enter a value.")
+        .expect("the empty stop time blocks the run");
+    assert_eq!(
+        blocker.headline.as_deref(),
+        Some("Transient stop time is empty")
     );
     assert_eq!(blocker.required, "Write a number with a unit, like 5m");
 }

@@ -485,12 +485,15 @@ mod tests {
     #[test]
     fn a_refusal_names_its_field_once() {
         assert_eq!(
-            field_reason("Stop time", "stop time: unsupported SPICE suffix 'q'"),
-            "Stop time: unsupported SPICE suffix 'q'"
+            field_reason(
+                "Stop time",
+                "stop time: '1q' ends in 'q', which is not a unit; use f, p, n, u, m, k, meg, g or t."
+            ),
+            "Stop time: '1q' ends in 'q', which is not a unit; use f, p, n, u, m, k, meg, g or t."
         );
         assert_eq!(
-            field_reason("Reltol", "value is empty"),
-            "Reltol: value is empty"
+            field_reason("Reltol", "enter a value."),
+            "Reltol: enter a value."
         );
     }
 
@@ -513,12 +516,12 @@ mod tests {
             "Must be 0 or more"
         );
         assert_eq!(
-            under_field("Stop time", "Stop time: value is empty"),
-            "Value is empty"
+            under_field("Stop time", "stop time: enter a value."),
+            "Enter a value."
         );
         assert_eq!(
-            under_field("Start", "start frequency: value is empty"),
-            "Start frequency: value is empty"
+            under_field("Start", "start frequency: enter a value."),
+            "Start frequency: enter a value."
         );
         assert_eq!(
             under_field("Stop", "Stop must not be below Start"),

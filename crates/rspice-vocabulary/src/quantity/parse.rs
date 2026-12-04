@@ -48,11 +48,12 @@ pub fn parse_ui_quantity(
     if source.is_empty() {
         return Err(QuantityInputError::Empty);
     }
-    if matches!(
-        source.to_ascii_lowercase().as_str(),
-        "nan" | "+nan" | "-nan" | "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity"
-    ) {
-        return Err(QuantityInputError::NonFinite);
+    match source.to_ascii_lowercase().as_str() {
+        "nan" | "+nan" | "-nan" => return Err(QuantityInputError::InvalidNumber(source)),
+        "inf" | "+inf" | "-inf" | "infinity" | "+infinity" | "-infinity" => {
+            return Err(QuantityInputError::NonFinite);
+        }
+        _ => {}
     }
     let split = numeric_prefix_len(&source);
     if split == 0 {
@@ -61,7 +62,7 @@ pub fn parse_ui_quantity(
     let (number, suffix) = source.split_at(split);
     let value = number
         .parse::<f64>()
-        .map_err(|_| QuantityInputError::InvalidNumber(number.to_owned()))?;
+        .map_err(|_| QuantityInputError::InvalidNumber(source.clone()))?;
     if !value.is_finite() {
         return Err(QuantityInputError::NonFinite);
     }
@@ -88,14 +89,14 @@ pub fn parse_ui_quantity(
         QuantityInputKind::EngineeringScalar => scaled_decimal(
             number,
             value,
-            parse_prefix(suffix, "", policy.engineering_suffixes)?,
+            parse_prefix(typed, suffix, "", policy.engineering_suffixes)?,
         ),
         QuantityInputKind::Time => {
             parse_time_or_frequency(typed, number, value, suffix, "s", policy)?
         }
         QuantityInputKind::Frequency => {
             if let Some(prefix) = strip_unit(suffix, "rad/s", policy.engineering_suffixes) {
-                value * parse_prefix(prefix, "rad/s", policy.engineering_suffixes)?
+                value * parse_prefix(typed, prefix, "rad/s", policy.engineering_suffixes)?
                     / std::f64::consts::TAU
             } else {
                 parse_time_or_frequency(typed, number, value, suffix, "Hz", policy)?
@@ -199,7 +200,7 @@ fn parse_time_or_frequency(
         return Ok(scaled_decimal(
             number,
             value,
-            parse_prefix(prefix, unit, policy.engineering_suffixes)?,
+            parse_prefix(typed, prefix, unit, policy.engineering_suffixes)?,
         ));
     }
     match bare_scale(number, value, suffix, unit) {
@@ -276,11 +277,15 @@ fn strip_unit<'a>(suffix: &'a str, unit: &str, policy: EngineeringSuffixPolicy) 
 /// source — in every reader a typed value travels through, the engine's own
 /// deck lexer included.
 fn parse_prefix(
+    typed: &str,
     prefix: &str,
     unit: &str,
     policy: EngineeringSuffixPolicy,
 ) -> Result<f64, QuantityInputError> {
-    let unknown = || QuantityInputError::UnknownEngineeringPrefix(prefix.to_owned());
+    let unknown = || QuantityInputError::UnknownEngineeringPrefix {
+        typed: typed.to_owned(),
+        prefix: prefix.to_owned(),
+    };
     let spelled = format!("{prefix}{unit}");
     let (engine, consumed) = spice_suffix_scale(&spelled);
     // Whether the engine reads the typed prefix as a scale factor, rather than
@@ -457,7 +462,12 @@ pub enum QuantityInputError {
         typed: String,
         takes: &'static str,
     },
-    UnknownEngineeringPrefix(String),
+    /// A number that ends in letters that are not a scale: what was typed,
+    /// and those letters.
+    UnknownEngineeringPrefix {
+        typed: String,
+        prefix: String,
+    },
     /// Strict spelling refuses a prefix and unit the engine reads as another
     /// value (`mHz` is megahertz to SPICE).
     SpiceReadsDifferently(String),
@@ -477,16 +487,16 @@ pub enum QuantityInputError {
 impl fmt::Display for QuantityInputError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => f.write_str("value is empty"),
-            Self::InvalidNumber(value) => write!(f, "invalid number: {value}"),
-            Self::NonFinite => f.write_str("value must be finite"),
+            Self::Empty => f.write_str("enter a value."),
+            Self::InvalidNumber(value) => write!(f, "'{value}' is not a number."),
+            Self::NonFinite => f.write_str("the value is too large."),
             Self::MissingUnit { typed, takes } | Self::UnexpectedUnit { typed, takes } => {
                 write!(f, "{typed}: {takes}")
             }
-            Self::UnknownEngineeringPrefix(prefix) => {
+            Self::UnknownEngineeringPrefix { typed, prefix } => {
                 write!(
                     f,
-                    "{prefix} is not a scale: write f, p, n, u, m, k, Meg, G or T"
+                    "'{typed}' ends in '{prefix}', which is not a unit; use f, p, n, u, m, k, Meg, G or T."
                 )
             }
             Self::SpiceReadsDifferently(spelling) => {
@@ -724,7 +734,7 @@ mod tests {
                 "10q",
                 QuantityInputKind::EngineeringScalar,
                 infer,
-                "q is not a scale: write f, p, n, u, m, k, Meg, G or T",
+                "'10q' ends in 'q', which is not a unit; use f, p, n, u, m, k, Meg, G or T.",
             ),
         ] {
             let refused =
@@ -874,7 +884,7 @@ mod tests {
                 assert!(
                     matches!(
                         parse_ui_quantity(text, kind, policy, UiNumberLocale::default()),
-                        Err(QuantityInputError::UnknownEngineeringPrefix(prefix)) if prefix == "a"
+                        Err(QuantityInputError::UnknownEngineeringPrefix { prefix, .. }) if prefix == "a"
                     ),
                     "{text} under {suffixes:?} must not resolve an atto decade"
                 );

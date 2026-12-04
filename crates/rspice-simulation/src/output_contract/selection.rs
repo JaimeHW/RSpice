@@ -567,7 +567,7 @@ pub fn unknown_signal(
     }
     let arguments = rspice_results::calculator::parser::Parser::new(
         &output.source_expression,
-        rspice_results::spice_value::parse_spice_value_checked,
+        rspice_results::spice_value::parse_spice_literal,
     )
     .try_parse_probe_arguments()
     .ok()?;

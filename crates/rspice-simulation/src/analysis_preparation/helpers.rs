@@ -22,7 +22,9 @@ pub fn parse_optional_spice_value(raw: &str) -> Result<Option<f64>, String> {
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
         return Ok(None);
     }
-    parse_spice_value_checked(trimmed).map(Some)
+    parse_spice_value_checked(trimmed)
+        .map(Some)
+        .map_err(|error| error.to_string())
 }
 
 pub fn map_frequency_sweep(idx: usize) -> FrequencySweep {

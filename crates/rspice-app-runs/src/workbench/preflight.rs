@@ -33,6 +33,8 @@ use crate::state::{
 use rspice_app_state::workbench::app_state::design_checks::{CheckScope, WorkedOutDesignCheck};
 use rspice_app_state::workbench::app_state::design_names::DesignNames;
 use rspice_app_state::workbench::app_state::model::{Model, SlotFacts};
+use rspice_simulation_contract::field_refusal::FieldRefusal;
+use rspice_simulation_contract::spice_value::SpiceValueError;
 
 use super::app_state::run_preflight::PreflightCheck;
 
@@ -1014,8 +1016,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                 // Every field the analysis refuses is a finding of its own,
                 // and one about a field opens the page on that field.
                 for refusal in model.sim_setup.analysis_draft_refusals(instance.draft()) {
-                    let error = refusal.reason;
-                    let (headline, required) = field_finding(instance.display_name(), &error);
+                    let (headline, required) = field_finding(instance.display_name(), &refusal);
                     let remediation = match refusal.field {
                         Some(field) => PreflightRemediation::AnalysisField {
                             analysis: instance.id(),
@@ -1025,15 +1026,19 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                             analysis: Some(instance.id()),
                         },
                     };
+                    // The analysis's row and this entry say the same
+                    // sentence, which opens with a capital since no field
+                    // stands above it.
                     blockers.push(PreflightIssue {
                         check: "Analyses".to_owned(),
                         headline,
                         observed: format!(
-                            "{}: {error}",
+                            "{}: {}",
                             rspice_simulation_contract::plan_dependency::analysis_title(
                                 plan,
                                 instance.id()
-                            )
+                            ),
+                            capitalised(&refusal.reason)
                         ),
                         required,
                         remediation,
@@ -1607,14 +1612,23 @@ pub(crate) fn plan_issue_line(
 
 /// A setting an analysis refuses, as one sentence: "Floquet stability has
 /// no probe; choose the loop's probe to run."
-pub(crate) fn field_line(name: &str, error: &str) -> String {
-    match field_finding(name, error) {
+pub(crate) fn field_line(name: &str, refusal: &FieldRefusal) -> String {
+    match field_finding(name, refusal) {
         (Some(headline), change) => format!("{headline}; {}.", in_a_sentence(&change)),
         (None, _) => format!(
             "{name} cannot run yet: {}.",
-            in_a_sentence(error.trim().trim_end_matches('.'))
+            in_a_sentence(refusal.reason.trim().trim_end_matches('.'))
         ),
     }
+}
+
+/// `text` opening with a capital letter, as a sentence that stands on its
+/// own does.
+fn capitalised(text: &str) -> String {
+    let mut characters = text.chars();
+    characters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(characters).collect()
+    })
 }
 
 /// `text` as it reads after a semicolon or a colon: "Add one above it" as
@@ -1629,8 +1643,27 @@ fn in_a_sentence(text: &str) -> String {
     }
 }
 
-fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
-    let error = error.trim().trim_end_matches('.');
+fn field_finding(name: &str, refusal: &FieldRefusal) -> (Option<String>, String) {
+    // A value that does not read is headed by its analysis and its field,
+    // by the kind of refusal, and says how a value is written.
+    if let Some(unread) = &refusal.unread {
+        let field = unread.name;
+        let headline = match unread.error {
+            SpiceValueError::Empty => format!("{name} {field} is empty"),
+            SpiceValueError::NotANumber(_)
+            | SpiceValueError::UnknownUnit { .. }
+            | SpiceValueError::TooLarge => format!("{name} {field} does not read"),
+        };
+        let change = if field.contains("frequency") {
+            "Write a number with a unit, like 10k"
+        } else if field.contains("time") || field == "max step" {
+            "Write a number with a unit, like 5m"
+        } else {
+            "Write a number, like 1.5"
+        };
+        return (Some(headline), change.to_owned());
+    }
+    let error = refusal.reason.trim().trim_end_matches('.');
     let missing = match error {
         "This analysis has no probe" => Some(("probe", "Choose the loop's probe to run")),
         "sweep source is empty" => Some(("sweep source", "Choose the source to sweep")),
@@ -1643,7 +1676,7 @@ fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
     if let Some((thing, change)) = missing {
         return (Some(format!("{name} has no {thing}")), change.to_owned());
     }
-    let Some((field, fault)) = error.split_once(": ") else {
+    let Some((field, _)) = error.split_once(": ") else {
         return (
             None,
             "Give every field a value the analysis accepts".to_owned(),
@@ -1656,27 +1689,7 @@ fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
             "Give every field a value the analysis accepts".to_owned(),
         );
     }
-    // What the value reader refuses: a value it cannot read at all.
-    let unread = [
-        "value is not finite",
-        "invalid numeric value",
-        "unsupported SPICE suffix",
-    ];
-    let headline = if fault == "value is empty" {
-        format!("{name} {field} is empty")
-    } else if unread.iter().any(|lead| fault.starts_with(lead)) {
-        format!("{name} {field} does not read")
-    } else {
-        return (None, format!("Give the {field} a value it accepts"));
-    };
-    let change = if field.contains("frequency") {
-        "Write a number with a unit, like 10k"
-    } else if field.contains("time") || field == "max step" {
-        "Write a number with a unit, like 5m"
-    } else {
-        "Write a number, like 1.5"
-    };
-    (Some(headline), change.to_owned())
+    (None, format!("Give the {field} a value it accepts"))
 }
 
 /// What a plan finding reads as in the run chip, and the change it asks

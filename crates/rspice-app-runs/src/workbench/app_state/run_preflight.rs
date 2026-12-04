@@ -70,14 +70,16 @@ pub fn run_preflight_block_reason(
     if let Some(issue) = plan.validation_issues().first() {
         return Some(crate::workbench::preflight::plan_issue_line(plan, issue));
     }
-    if let Some((instance, error)) = enabled.iter().find_map(|instance| {
+    if let Some((instance, refusal)) = enabled.iter().find_map(|instance| {
         sim_setup
-            .analysis_draft_validation_error(instance.draft())
-            .map(|error| (*instance, error))
+            .analysis_draft_refusals(instance.draft())
+            .into_iter()
+            .next()
+            .map(|refusal| (*instance, refusal))
     }) {
         return Some(crate::workbench::preflight::field_line(
             instance.display_name(),
-            &error,
+            &refusal,
         ));
     }
     // The technology demand row owns this failure when nothing is attached and

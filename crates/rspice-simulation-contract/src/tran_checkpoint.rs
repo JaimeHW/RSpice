@@ -26,7 +26,8 @@ impl TranCheckpointDraft {
         self.interval
             .as_ref()
             .map(|text| {
-                let interval = crate::spice_value::parse_spice_value_checked(text)?;
+                let interval = crate::spice_value::parse_spice_value_checked(text)
+                    .map_err(|error| format!("save state every: {error}"))?;
                 if !interval.is_finite() || interval <= 0.0 {
                     return Err("Save state every must be a time greater than zero.".into());
                 }

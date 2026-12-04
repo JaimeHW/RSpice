@@ -303,7 +303,7 @@ impl QpssDraft {
             let phase_degrees = refused.read(
                 SEEDS,
                 parse_spice_value_checked(parts[2])
-                    .map_err(|error| format!("invalid QPSS seed phase: {error}")),
+                    .map_err(|error| format!("QPSS seed phase: {error}")),
             );
             if refused.holds(SEEDS) {
                 break;

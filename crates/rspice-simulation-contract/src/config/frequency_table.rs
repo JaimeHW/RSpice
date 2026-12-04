@@ -101,7 +101,7 @@ fn parse_frequency_values(text: &str) -> Result<Vec<f64>, String> {
         .filter(|value| !value.is_empty())
         .map(|value| {
             parse_spice_value_checked(value)
-                .map_err(|error| format!("invalid explicit frequency '{value}': {error}"))
+                .map_err(|error| format!("frequency list: {error}"))
         })
         .collect()
 }

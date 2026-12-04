@@ -27,15 +27,18 @@ pub fn fourier_requirement(
 }
 
 fn transient_capability(draft: &TranSetup) -> Result<TransientCapability, String> {
+    let read = |name: &str, text: &str| {
+        parse_spice_value_checked(text).map_err(|error| format!("{name}: {error}"))
+    };
     let max_timestep = match draft.max_step.trim() {
         "" => None,
         value if value.eq_ignore_ascii_case("auto") => None,
-        value => Some(parse_spice_value_checked(value)?),
+        value => Some(read("max step", value)?),
     };
     Ok(TransientCapability {
-        start_time: parse_spice_value_checked(&draft.start)?,
-        stop_time: parse_spice_value_checked(&draft.stop)?,
-        step_time: parse_spice_value_checked(&draft.step)?,
+        start_time: read("start time", &draft.start)?,
+        stop_time: read("stop time", &draft.stop)?,
+        step_time: read("step time", &draft.step)?,
         max_timestep,
     })
 }

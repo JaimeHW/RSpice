@@ -6,7 +6,6 @@ use rspice_simulation_contract::drafts::{AcSetup, DcSetup, TranSetup};
 use rspice_simulation_contract::field_refusal::{FieldRefusal, Refusals, sweep_point_label};
 
 use super::SimSetupState;
-use crate::quantity::spice_value::parse_spice_value_checked as parse;
 
 impl SimSetupState {
     /// The first problem in one instance draft, if any — the same parse the
@@ -194,14 +193,12 @@ fn draft_refusals(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<FieldRef
             let mut refused = Refusals::default();
             refused.extend(sweep_refusals(&disto.sweep, false));
             let ratio = disto.f2_over_f1.trim();
-            if !ratio.is_empty() && !ratio.eq_ignore_ascii_case("auto") {
-                match parse(ratio) {
-                    Ok(value) if value.is_finite() && value > 0.0 && value < 1.0 => {}
-                    Ok(_) => {
-                        refused.refuse("f2/f1", "f2/f1 ratio: must be strictly between 0 and 1")
-                    }
-                    Err(error) => refused.refuse("f2/f1", format!("f2/f1 ratio: {error}")),
-                }
+            if !ratio.is_empty()
+                && !ratio.eq_ignore_ascii_case("auto")
+                && let Some(value) = refused.value("f2/f1", "f2/f1 ratio", ratio)
+                && (value <= 0.0 || value >= 1.0)
+            {
+                refused.refuse("f2/f1", "f2/f1 ratio: must be strictly between 0 and 1");
             }
             refused.into_vec()
         }
@@ -211,22 +208,15 @@ fn draft_refusals(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<FieldRef
     }
 }
 
-/// The value `text` reads as, or why not, as "stop time: <reason>".
-fn read_value(name: &str, text: &str) -> Result<(), String> {
-    parse(text)
-        .map(drop)
-        .map_err(|error| format!("{name}: {error}"))
-}
-
 /// A transient's times, each at its field.
 fn transient_refusals(tran: &TranSetup) -> Vec<FieldRefusal> {
     let mut refused = Refusals::default();
-    refused.check("Stop time", read_value("stop time", &tran.stop));
-    refused.check("Step time", read_value("step time", &tran.step));
-    refused.check("Start time", read_value("start time", &tran.start));
+    refused.value("Stop time", "stop time", &tran.stop);
+    refused.value("Step time", "step time", &tran.step);
+    refused.value("Start time", "start time", &tran.start);
     let max = tran.max_step.trim();
     if !max.is_empty() && !max.eq_ignore_ascii_case("auto") {
-        refused.check("Max step", read_value("max step", max));
+        refused.value("Max step", "max step", max);
     }
     refused.into_vec()
 }
@@ -238,16 +228,16 @@ fn dc_sweep_refusals(dc: &DcSetup) -> Vec<FieldRefusal> {
     if dc.source.trim().is_empty() {
         refused.refuse("Source", "sweep source is empty");
     }
-    refused.check("Start", read_value("start", &dc.start));
-    refused.check("Stop", read_value("stop", &dc.stop));
-    refused.check("Step", read_value("step", &dc.step));
+    refused.value("Start", "start", &dc.start);
+    refused.value("Stop", "stop", &dc.stop);
+    refused.value("Step", "step", &dc.step);
     if dc.nested {
         if dc.source2.trim().is_empty() {
             refused.refuse("Source 2", "nested sweep source is empty");
         }
-        refused.check("Start 2", read_value("nested start", &dc.start2));
-        refused.check("Stop 2", read_value("nested stop", &dc.stop2));
-        refused.check("Step 2", read_value("nested step", &dc.step2));
+        refused.value("Start 2", "nested start", &dc.start2);
+        refused.value("Stop 2", "nested stop", &dc.stop2);
+        refused.value("Step 2", "nested step", &dc.step2);
     }
     refused.into_vec()
 }
@@ -256,30 +246,26 @@ fn dc_sweep_refusals(dc: &DcSetup) -> Vec<FieldRefusal> {
 /// that do not read, a point count that is not a whole number above zero,
 /// and, where `ordered`, a Stop below Start.
 fn sweep_refusals(ac: &AcSetup, ordered: bool) -> Vec<FieldRefusal> {
-    let mut refused = Vec::new();
-    let start = parse(&ac.fstart)
-        .map_err(|e| refused.push(FieldRefusal::at("Start", format!("start frequency: {e}"))))
-        .ok();
-    let stop = parse(&ac.fstop)
-        .map_err(|e| refused.push(FieldRefusal::at("Stop", format!("stop frequency: {e}"))))
-        .ok();
+    let mut refused = Refusals::default();
+    let start = refused.value("Start", "start frequency", &ac.fstart);
+    let stop = refused.value("Stop", "stop frequency", &ac.fstop);
     if ordered
         && let (Some(start), Some(stop)) = (start, stop)
         && stop < start
     {
-        refused.push(FieldRefusal::at("Stop", "Stop must not be below Start"));
+        refused.refuse("Stop", "Stop must not be below Start");
     }
     let points = sweep_point_label(ac.sweep);
     if !matches!(ac.points.trim().parse::<usize>(), Ok(count) if count > 0) {
-        refused.push(FieldRefusal::at(
+        refused.refuse(
             points,
             format!(
                 "{points} must be a whole number above 0, not '{}'",
                 ac.points.trim()
             ),
-        ));
+        );
     }
-    refused
+    refused.into_vec()
 }
 
 #[cfg(test)]
@@ -314,6 +300,49 @@ mod tests {
             setup.analysis_draft_validation_error(&draft).as_deref(),
             Some("Stop must not be below Start")
         );
+    }
+
+    /// Each kind of value that does not read is refused at its field in a
+    /// sentence that names the field and says what to do, and keeps its kind
+    /// for a reader that words its own headline.
+    #[test]
+    fn each_kind_of_value_that_does_not_read_says_what_to_do() {
+        use crate::quantity::spice_value::SpiceValueError;
+
+        let setup = SimSetupState::new();
+        for (typed, error, reason) in [
+            ("", SpiceValueError::Empty, "stop time: enter a value."),
+            (
+                "abc",
+                SpiceValueError::NotANumber("abc".to_owned()),
+                "stop time: 'abc' is not a number.",
+            ),
+            (
+                "1q",
+                SpiceValueError::UnknownUnit {
+                    typed: "1q".to_owned(),
+                    unit: "q".to_owned(),
+                },
+                "stop time: '1q' ends in 'q', which is not a unit; use f, p, n, u, m, k, meg, g or t.",
+            ),
+            (
+                "1e999",
+                SpiceValueError::TooLarge,
+                "stop time: the value is too large.",
+            ),
+        ] {
+            let draft = AnalysisDraft::Transient(TranSetup {
+                stop: typed.to_owned(),
+                ..TranSetup::default()
+            });
+            let refused = setup.analysis_draft_refusals(&draft);
+            assert_eq!(
+                refused,
+                vec![FieldRefusal::unread("Stop time", "stop time", error)],
+                "{typed:?}"
+            );
+            assert_eq!(refused[0].reason, reason, "{typed:?}");
+        }
     }
 
     /// A relative sweep's harmonic is refused at From harmonic.

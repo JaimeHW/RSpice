@@ -115,7 +115,7 @@ pub fn engine_event_saves(
     for output in outputs {
         let Ok(expression) = rspice_results::calculator::parser::try_parse(
             &output.source_expression,
-            rspice_results::spice_value::parse_spice_value_checked,
+            rspice_results::spice_value::parse_spice_literal,
         ) else {
             // An output whose nets cannot be read off it might read any of
             // them.
@@ -313,7 +313,7 @@ impl EngineSaveList {
         naming.push(key);
         let expression = rspice_results::calculator::parser::try_parse(
             &output.source_expression,
-            rspice_results::spice_value::parse_spice_value_checked,
+            rspice_results::spice_value::parse_spice_literal,
         )
         .map_err(|_| Unreadable)?;
         let mut signals = Vec::new();
@@ -358,7 +358,7 @@ impl EngineSaveList {
                 if let Some(braced) = output.strip_prefix('{').and_then(|o| o.strip_suffix('}')) {
                     let expression = rspice_results::calculator::parser::try_parse(
                         braced,
-                        rspice_results::spice_value::parse_spice_value_checked,
+                        rspice_results::spice_value::parse_spice_literal,
                     )
                     .map_err(|_| Unreadable)?;
                     let mut signals = Vec::new();

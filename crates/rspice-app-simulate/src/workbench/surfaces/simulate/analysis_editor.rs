@@ -746,6 +746,7 @@ fn plan_refusals(model: &Model, selected: &SelectedAnalysis) -> Vec<FieldRefusal
                     selected.id,
                 ),
                 reason: format_plan_issue(plan, issue),
+                unread: None,
             })
             .collect(),
         _ => selected

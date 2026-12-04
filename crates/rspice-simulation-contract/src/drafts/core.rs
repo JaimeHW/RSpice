@@ -268,18 +268,21 @@ fn default_dc_points() -> String {
 impl DcSetup {
     pub fn to_config(&self) -> Result<crate::config::DcSweepConfig, String> {
         use crate::config::{DcAxisMode, DcSweepConfig, DcSweepModes};
-        use crate::spice_value::parse_spice_value_checked as parse;
+        let parse = |name: &str, text: &str| {
+            crate::spice_value::parse_spice_value_checked(text)
+                .map_err(|error| format!("{name}: {error}"))
+        };
         let primary = DcAxisMode::from_draft(self.mode, &self.values, &self.points)?;
         let axis = |mode: &DcAxisMode, start: &str, stop: &str, step: &str| {
             if let DcAxisMode::List { values } = mode {
                 Ok((values[0], *values.last().unwrap(), 0.0))
             } else {
                 let step = if matches!(mode, DcAxisMode::Linear) {
-                    parse(step)?
+                    parse("step", step)?
                 } else {
                     0.0
                 };
-                Ok::<_, String>((parse(start)?, parse(stop)?, step))
+                Ok::<_, String>((parse("start", start)?, parse("stop", stop)?, step))
             }
         };
         let (start, stop, step) = axis(&primary, &self.start, &self.stop, &self.step)?;

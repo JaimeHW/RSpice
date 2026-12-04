@@ -29,7 +29,7 @@ pub fn saved_output_references(
             }
         }
         SavedOutputKind::DerivedExpression => {
-            let parsed = Parser::new(expression, crate::spice_value::parse_spice_value_checked)
+            let parsed = Parser::new(expression, crate::spice_value::parse_spice_literal)
                 .try_parse()
                 .map_err(|error| error.to_string())?;
             let mut pending = vec![&parsed];
@@ -74,7 +74,7 @@ pub fn respell_saved_output_nodes(
     let nodes = match kind {
         SavedOutputKind::RawVoltageOrCurrent => raw_probe_nodes(expression)?,
         SavedOutputKind::DerivedExpression => {
-            Parser::new(expression, crate::spice_value::parse_spice_value_checked)
+            Parser::new(expression, crate::spice_value::parse_spice_literal)
                 .try_parse_probe_arguments()
                 .map_err(|error| error.to_string())?
                 .into_iter()
