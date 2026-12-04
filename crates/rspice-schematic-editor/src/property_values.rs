@@ -12,7 +12,7 @@ use rspice_design::properties::value::{
 };
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
-use rspice_ui_kit::widgets::{chip, mono_input, mono_input_with_unit, select_mono_with_response};
+use rspice_ui_kit::widgets::{chip, mono_input_with_hint, select_mono_with_response};
 use rspice_vocabulary::property::{DisplayMode, PropertyDefinition, PropertyType, PropertyValue};
 use rspice_vocabulary::quantity::{
     ESeries, QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale,
@@ -237,12 +237,20 @@ impl ValueEditorOutput {
 
 /// Render the appropriate value editor for a property type.
 ///
+/// An empty value shows `hint` in its place, faint: the value that applies
+/// while the field is empty.
+///
 /// Returns typed edits, retained numeric text, parse errors and control identity.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the field, its value and retained text, what stands in for an empty value, its width and the two number conventions"
+)]
 pub fn render_value_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
     current: &PropertyValue,
     numeric_text_draft: Option<&str>,
+    hint: &str,
     width: f32,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
@@ -253,12 +261,18 @@ pub fn render_value_editor(
         // bare label would pull every field below them out of alignment.
         let (rect, _) = ui.allocate_exact_size(vec2(width, t.metrics.ctl_h), Sense::hover());
         if ui.is_rect_visible(rect) {
+            let value = current.display_string();
+            let (shown, tone) = if value.is_empty() {
+                (hint.to_owned(), t.color.text_faint)
+            } else {
+                (value, t.color.text_dim)
+            };
             ui.painter().text(
                 pos2(rect.left() + 8.0, rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                current.display_string(),
+                shown,
                 theme::mono(tokens::FS_1, FontWeight::Regular),
-                t.color.text_dim,
+                tone,
             );
         }
         return ValueEditorOutput::readonly();
@@ -270,16 +284,18 @@ pub fn render_value_editor(
             def,
             current,
             numeric_text_draft,
+            hint,
             width,
             quantity_policy,
             number_locale,
         ),
-        PropertyType::String => render_string_editor(ui, def, current, width),
+        PropertyType::String => render_string_editor(ui, def, current, hint, width),
         PropertyType::Expression => render_expression_editor(
             ui,
             def,
             current,
             numeric_text_draft,
+            hint,
             width,
             quantity_policy,
             number_locale,
@@ -289,12 +305,18 @@ pub fn render_value_editor(
     }
 }
 
-/// Number editor with engineering notation and expression escape.
+/// Number editor with engineering notation and expression escape. Left
+/// empty, a field that does not have to be set is unset.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the field, its value and retained text, what stands in for an empty value, its width and the two number conventions"
+)]
 fn render_number_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
     current: &PropertyValue,
     retained_text: Option<&str>,
+    hint: &str,
     width: f32,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
@@ -304,27 +326,31 @@ fn render_number_editor(
         .unwrap_or_else(|| editor_source_text(def, current, quantity_policy, number_locale));
 
     let mut new_text = text.clone();
-    let response = mono_input_with_unit(
+    let response = mono_input_with_hint(
         ui,
         &def.display_name,
         &mut new_text,
+        hint,
         width,
         unit_beside_value(def),
     );
+    let parse = |text: &str| {
+        if text.trim().is_empty() && !def.required {
+            return Ok(PropertyValue::Expression(String::new()));
+        }
+        read_resistor_code(text, |text| {
+            parse_number_source(def, text, quantity_policy, number_locale)
+        })
+    };
 
     if response.changed() && new_text != text {
-        return match read_resistor_code(&new_text, |text| {
-            parse_number_source(def, text, quantity_policy, number_locale)
-        }) {
+        return match parse(&new_text) {
             Ok(value) => ValueEditorOutput::numeric(response.id, Some(value), new_text, None),
             Err(error) => ValueEditorOutput::numeric(response.id, None, new_text, Some(error)),
         };
     }
 
-    let parse_error = read_resistor_code(&new_text, |text| {
-        parse_number_source(def, text, quantity_policy, number_locale)
-    })
-    .err();
+    let parse_error = parse(&new_text).err();
     ValueEditorOutput::numeric(response.id, None, new_text, parse_error)
 }
 
@@ -333,6 +359,7 @@ fn render_string_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
     current: &PropertyValue,
+    hint: &str,
     width: f32,
 ) -> ValueEditorOutput {
     let text = match current {
@@ -341,7 +368,7 @@ fn render_string_editor(
     };
 
     let mut new_text = text.clone();
-    let response = mono_input(ui, &def.display_name, &mut new_text, width);
+    let response = mono_input_with_hint(ui, &def.display_name, &mut new_text, hint, width, None);
     if response.changed() && new_text != text {
         return ValueEditorOutput::control(response.id, Some(PropertyValue::String(new_text)));
     }
@@ -350,11 +377,16 @@ fn render_string_editor(
 }
 
 /// Expression editor.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the field, its value and retained text, what stands in for an empty value, its width and the two number conventions"
+)]
 fn render_expression_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
     current: &PropertyValue,
     retained_text: Option<&str>,
+    hint: &str,
     width: f32,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
@@ -364,10 +396,11 @@ fn render_expression_editor(
         .unwrap_or_else(|| editor_source_text(def, current, quantity_policy, number_locale));
 
     let mut new_text = text.clone();
-    let response = mono_input_with_unit(
+    let response = mono_input_with_hint(
         ui,
         &def.display_name,
         &mut new_text,
+        hint,
         width,
         unit_beside_value(def),
     );

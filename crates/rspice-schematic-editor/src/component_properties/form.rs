@@ -967,10 +967,25 @@ fn render_property_field(
     let width = ui.available_width();
     let is_modified = draft.is_modified(&def.name);
     let error = draft.validation_errors.get(&def.name).cloned();
-    let current_value = draft
-        .get_value(&def.name)
-        .cloned()
-        .unwrap_or_else(|| def.default_value.clone());
+    // A typed field the instance does not set is empty, its default faint in
+    // its place, as the inspector's row shows it; a choice or a switch shows
+    // its default as its state.
+    let takes_text = matches!(
+        def.prop_type,
+        PropertyType::String | PropertyType::Number | PropertyType::Expression
+    );
+    let current_value = draft.get_value(&def.name).cloned().unwrap_or_else(|| {
+        if takes_text {
+            PropertyValue::String(String::new())
+        } else {
+            def.default_value.clone()
+        }
+    });
+    let hint = if takes_text {
+        draft.empty_reading(def)
+    } else {
+        String::new()
+    };
     let numeric_text_draft = draft.numeric_text_draft(&def.name).map(str::to_owned);
     let picks_data_file = def.name == "file"
         && draft
@@ -1009,6 +1024,7 @@ fn render_property_field(
             def,
             &current_value,
             numeric_text_draft.as_deref(),
+            &hint,
             editor_width,
             quantity_policy,
             number_locale,
@@ -1056,11 +1072,26 @@ fn render_property_field(
         }
     }
     // A resistor, capacitor or inductor's value steps along the project's
-    // series from the keyboard and the wheel, as a typed edit would.
-    if let (Some(control_id), Some(text)) = (editor_id, numeric_text.as_mut())
+    // series from the keyboard and the wheel, as a typed edit would; an empty
+    // field steps from the default standing in for it.
+    let mut stepped = numeric_text.as_deref().map(|text| {
+        if text.is_empty() {
+            hint.clone()
+        } else {
+            text.to_owned()
+        }
+    });
+    if let (Some(control_id), Some(candidate)) = (editor_id, stepped.as_mut())
         && takes_standard_value(draft, def)
-        && crate::property_values::step_standard_value(ui, control_id, draft.standard_series, text)
+        && crate::property_values::step_standard_value(
+            ui,
+            control_id,
+            draft.standard_series,
+            candidate,
+        )
+        && let Some(text) = numeric_text.as_mut()
     {
+        text.clone_from(candidate);
         match rspice_design::properties::value::parse_expression_source(
             def,
             text,
@@ -1072,6 +1103,18 @@ fn render_property_field(
                 numeric_parse_error = None;
             }
             Err(error) => numeric_parse_error = Some(error),
+        }
+    }
+    // Emptied, a field the instance never set is unset again, its default
+    // applying, even where the sheet requires a value.
+    if numeric_text
+        .as_deref()
+        .is_some_and(|text| text.trim().is_empty())
+        && !draft.original_values.contains_key(&def.name)
+    {
+        numeric_parse_error = None;
+        if draft.get_value(&def.name).is_some() {
+            changed_value = Some(PropertyValue::Expression(String::new()));
         }
     }
     if let Some(text) = numeric_text {
@@ -1476,6 +1519,26 @@ mod tests {
                 });
             });
         })
+    }
+
+    /// A bare transistor's form opens with nothing to fix: its Width and
+    /// Length, which the sheet requires, are unset, empty with their defaults
+    /// standing in, not refused as empty.
+    #[test]
+    fn a_bare_transistors_form_opens_with_nothing_to_fix() {
+        let (sheet, mut draft) = opened(ComponentType::Nmos);
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        form_frame(&ctx, &sheet, &mut draft, true, Vec::new());
+        form_frame(&ctx, &sheet, &mut draft, true, Vec::new());
+
+        assert!(
+            !draft.validation_errors.contains_key("w")
+                && !draft.validation_errors.contains_key("l"),
+            "{:?}",
+            draft.validation_errors
+        );
+        assert!(!draft.has_modifications());
     }
 
     /// Up in a focused resistance field steps to the next value of the

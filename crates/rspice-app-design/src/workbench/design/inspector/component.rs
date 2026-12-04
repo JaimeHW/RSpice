@@ -1803,13 +1803,7 @@ pub fn inline_parameter_contract(
                 inherited()
             }
         } else {
-            definition
-                .default_hint
-                .clone()
-                .unwrap_or_else(|| match &definition.default_value {
-                    PropertyValue::Expression(source) => source.clone(),
-                    value => value.display_string(),
-                })
+            definition.empty_reading()
         };
         InlineParameterContract {
             key: definition.name.clone(),

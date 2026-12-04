@@ -36,10 +36,45 @@ pub fn name_control(ui: &Ui, response: &Response, name: &str) {
 /// `label` is what the row states beside or above the well, and becomes the
 /// control's accessible name — see [`name_control`].
 pub fn mono_input(ui: &mut Ui, label: &str, value: &mut String, width: f32) -> Response {
+    mono_well(ui, label, value, "", width)
+}
+
+/// [`mono_input_with_unit`] whose empty value shows `hint`, the value that
+/// applies while the field is empty, in the faint tone an inspector row
+/// gives the default it shows in an empty field. A typed value reads in the
+/// body tone, as an inspector row's does, so the two are never taken for
+/// each other: egui would paint it in a resting button's tone, a step from
+/// the hint.
+pub fn mono_input_with_hint(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    unit: Option<&str>,
+) -> Response {
+    let palette = Tokens::get(ui.ctx()).color;
+    let visuals = ui.visuals_mut();
+    let restored = (
+        visuals.weak_text_color.replace(palette.text_faint),
+        visuals.override_text_color.replace(palette.text),
+    );
+    let response = match unit.filter(|unit| !unit.trim().is_empty()) {
+        Some(unit) => unit_well(ui, label, value, hint, width, unit, false),
+        None => mono_well(ui, label, value, hint, width),
+    };
+    let visuals = ui.visuals_mut();
+    (visuals.weak_text_color, visuals.override_text_color) = restored;
+    response
+}
+
+/// A mono well `width` wide at the control height, `hint` standing in for
+/// an empty value where there is one.
+fn mono_well(ui: &mut Ui, label: &str, value: &mut String, hint: &str, width: f32) -> Response {
     let t = Tokens::get(ui.ctx());
     let response = ui.add_sized(
         vec2(width, t.metrics.ctl_h),
-        TextEdit::singleline(value)
+        crate::panels::hinted_edit(value, hint)
             .font(theme::field_mono())
             .vertical_align(egui::Align::Center)
             .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 4)),
@@ -88,7 +123,7 @@ pub fn mono_input_with_unit(
     let Some(unit) = unit.filter(|unit| !unit.trim().is_empty()) else {
         return mono_input(ui, label, value, width);
     };
-    unit_well(ui, label, value, width, unit, false)
+    unit_well(ui, label, value, "", width, unit, false)
 }
 
 /// [`mono_input_with_unit`] at the height of a compact button, its value
@@ -101,15 +136,17 @@ pub fn compact_mono_input_with_unit(
     width: f32,
     unit: &str,
 ) -> Response {
-    unit_well(ui, label, value, width, unit, true)
+    unit_well(ui, label, value, "", width, unit, true)
 }
 
 /// A mono well `width` wide with `unit` inside its trailing edge, at the
-/// control height, or at a compact button's with its value centred.
+/// control height, or at a compact button's with its value centred; `hint`
+/// stands in for an empty value where there is one.
 fn unit_well(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
+    hint: &str,
     width: f32,
     unit: &str,
     compact: bool,
@@ -133,7 +170,7 @@ fn unit_well(
         top: rim,
         bottom: rim,
     };
-    let edit = TextEdit::singleline(value)
+    let edit = crate::panels::hinted_edit(value, hint)
         .font(value_font.clone())
         .margin(margin);
     let edit = if compact {

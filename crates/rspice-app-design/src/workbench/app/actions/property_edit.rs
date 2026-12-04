@@ -698,6 +698,26 @@ pub fn open_property_editor_in(
         parts.property_registry,
     );
     let component_name = component.name.clone();
+    // An empty Model field says what the device runs without a model, as the
+    // inspector's Model row says it.
+    let empty_readings = component
+        .unchosen_model()
+        .map(|unchosen| {
+            use crate::workbench::design::inspector::component::{
+                CHOOSE_A_MODEL, STANDARD_SPICE_DEFAULTS,
+            };
+            let reading = match unchosen {
+                rspice_design::schematic::component::UnchosenModel::StandardDefaults(_) => {
+                    STANDARD_SPICE_DEFAULTS
+                }
+                rspice_design::schematic::component::UnchosenModel::MustBeChosen(_) => {
+                    CHOOSE_A_MODEL
+                }
+            };
+            ("model".to_owned(), reading.to_owned())
+        })
+        .into_iter()
+        .collect();
     let model_reads =
         crate::workbench::design::inspector::component::level_supported_instance_parameters(
             model, &component,
@@ -725,6 +745,7 @@ pub fn open_property_editor_in(
             .with_preview_timing(stimulus_preview_timing(model))
             .with_model_reads(model_reads),
         );
+        parts.tabbed_property_dialog.draft.empty_readings = empty_readings;
     } else {
         log::warn!("No property sheet found for {:?}", component_type);
     }

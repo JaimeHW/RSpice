@@ -399,6 +399,18 @@ impl PropertyDefinition {
         self
     }
 
+    /// What an empty field of this property shows in its value's place: the
+    /// hint the sheet states, else the default as it would be typed.
+    #[must_use]
+    pub fn empty_reading(&self) -> String {
+        self.default_hint
+            .clone()
+            .unwrap_or_else(|| match &self.default_value {
+                PropertyValue::Expression(source) => source.clone(),
+                value => value.display_string(),
+            })
+    }
+
     /// Set the maximum length for string or expression values.
     pub fn with_max_length(mut self, max_length: usize) -> Self {
         self.max_length = Some(max_length);

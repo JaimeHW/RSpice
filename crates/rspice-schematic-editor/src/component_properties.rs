@@ -76,6 +76,11 @@ pub struct ComponentPropertyDraft {
     /// The project's preferred-number series, which a resistor, capacitor or
     /// inductor's value field steps along. The host keeps it current.
     pub standard_series: rspice_vocabulary::quantity::ESeries,
+
+    /// What an empty field shows in its value's place where the host knows
+    /// it and the sheet does not, by field name: what a device with no model
+    /// runs, for one. The host sets them as it opens the draft.
+    pub empty_readings: HashMap<String, String>,
 }
 
 impl ComponentPropertyDraft {
@@ -131,6 +136,7 @@ impl ComponentPropertyDraft {
         self.commit_error = None;
         self.prepared_commit.clear();
         self.pwl_editor = PwlEditorState::default();
+        self.empty_readings.clear();
     }
 
     /// Mark only the fields from a partial commit as the new baseline. Draft
@@ -189,7 +195,16 @@ impl ComponentPropertyDraft {
     /// Set a property value.
     ///
     /// Tracks modifications and clears the field's prior validation error.
+    /// Emptied again, a field the instance never set is unset, not edited.
     pub fn set_value(&mut self, name: &str, value: PropertyValue) {
+        if is_blank(&value) && !self.original_values.contains_key(name) {
+            self.values.remove(name);
+            self.modified.remove(name);
+            self.validation_errors.remove(name);
+            self.commit_error = None;
+            self.refresh_validation_summary();
+            return;
+        }
         let is_modified = self
             .original_values
             .get(name)
@@ -269,6 +284,14 @@ impl ComponentPropertyDraft {
             self.commit_error = None;
         }
         self.refresh_validation_summary();
+    }
+
+    /// What `definition`'s field shows in its value's place while empty.
+    pub fn empty_reading(&self, definition: &PropertyDefinition) -> String {
+        self.empty_readings
+            .get(&definition.name)
+            .cloned()
+            .unwrap_or_else(|| definition.empty_reading())
     }
 
     /// Get the current typed value of a property.
@@ -422,12 +445,14 @@ impl ComponentPropertyDraft {
                 self.numeric_text_drafts.get(&def.name)
                     == self.original_numeric_text_drafts.get(&def.name)
             })
-            .map(|def| {
-                let value = self.values.get(&def.name).unwrap_or(&def.default_value);
-                (
+            // A field the instance does not set stays empty, its default
+            // standing in for it.
+            .filter_map(|def| {
+                let value = self.values.get(&def.name)?;
+                Some((
                     def.name.clone(),
                     editor_source_text(def, value, quantity_policy, number_locale),
-                )
+                ))
             })
             .collect::<Vec<_>>();
         for (name, text) in presented {
@@ -446,8 +471,13 @@ impl ComponentPropertyDraft {
                 PropertyType::Number | PropertyType::Expression
             )
         }) {
-            let value = self.values.get(&def.name).unwrap_or(&def.default_value);
-            let text = numeric_source_text(def, value);
+            // Empty where the instance sets nothing: the field shows its
+            // default in that place, and nothing is written unless typed.
+            let text = self
+                .values
+                .get(&def.name)
+                .map(|value| numeric_source_text(def, value))
+                .unwrap_or_default();
             self.numeric_text_drafts
                 .insert(def.name.clone(), text.clone());
             self.original_numeric_text_drafts
@@ -463,6 +493,11 @@ impl ComponentPropertyDraft {
 
 /// The footer line for fields the sheet rejects: what is wrong, counted, in
 /// the words a reader would use. It used to read "2 validation error(s)".
+/// Whether `value` is empty text: a field left empty.
+fn is_blank(value: &PropertyValue) -> bool {
+    matches!(value, PropertyValue::String(text) | PropertyValue::Expression(text) if text.trim().is_empty())
+}
+
 fn fields_need_fixing(invalid: usize) -> String {
     if invalid == 1 {
         "1 field needs fixing".to_owned()
@@ -487,10 +522,11 @@ fn validate_property_expression(
     }
     let trimmed = source.trim();
     if trimmed.is_empty() {
-        return if definition.prop_type == PropertyType::Expression && !definition.required {
-            Ok(())
-        } else {
+        // Empty is unset, and the default applies, unless a value is required.
+        return if definition.required {
             Err(format!("{} expression is empty", definition.display_name))
+        } else {
+            Ok(())
         };
     }
     rspice_design::properties::value::parse_expression_source(
@@ -830,5 +866,55 @@ mod tests {
 
         let expected = format!("{} deg", stored);
         assert_eq!(state.numeric_text_draft("acphase"), Some(expected.as_str()));
+    }
+
+    /// A bare transistor's form opens with its unset fields empty, what it
+    /// runs without a model and its defaults standing in for them; a field typed and
+    /// emptied again is unset, not an edit, and an authored value emptied is
+    /// an edit that unsets it.
+    #[test]
+    fn an_unset_field_opens_empty_and_emptied_is_unset() {
+        let registry = PropertyCatalog::new();
+        let sheet = registry.get(ComponentType::Nmos).unwrap();
+        let component =
+            Component::new(3, ComponentType::Nmos, Point::origin()).with_name_value("M3", "");
+        let mut draft = ComponentPropertyDraft::default();
+        draft.reset(
+            component.kind,
+            sheet,
+            collect_properties_with_sheet(&component, Some(sheet)),
+        );
+
+        assert!(draft.get_value("model").is_none());
+        draft
+            .empty_readings
+            .insert("model".to_owned(), "SPICE defaults".to_owned());
+        let model = sheet.get("model").expect("a Model field");
+        assert_eq!(
+            draft.empty_reading(model),
+            "SPICE defaults",
+            "what the host says the part runs stands in for its empty Model field"
+        );
+        let width = sheet.get("w").expect("a Width field");
+        assert_eq!(draft.empty_reading(width), "1u");
+        assert_eq!(draft.numeric_text_draft("w"), Some(""));
+        assert_eq!(draft.numeric_text_draft("m"), Some(""));
+
+        draft.set_value("m", numeric(2.0));
+        draft.set_value("m", PropertyValue::Expression(String::new()));
+        assert!(!draft.has_modifications(), "typed and emptied is unset");
+        assert!(draft.validate_all(sheet));
+
+        let authored = HashMap::from([
+            ("name".to_owned(), PropertyValue::String("M3".to_owned())),
+            ("m".to_owned(), numeric(2.0)),
+        ]);
+        draft.reset(component.kind, sheet, authored);
+        draft.set_value("m", PropertyValue::Expression(String::new()));
+        assert!(draft.prepare_commit(sheet), "emptied, the value is unset");
+        assert_eq!(
+            draft.take_prepared_commit().get("m"),
+            Some(&PropertyValue::Expression(String::new()))
+        );
     }
 }

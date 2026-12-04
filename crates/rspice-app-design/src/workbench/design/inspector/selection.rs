@@ -289,13 +289,7 @@ fn shared_row(
             let hint = if mixed {
                 MIXED.to_owned()
             } else {
-                definition
-                    .default_hint
-                    .clone()
-                    .unwrap_or_else(|| match &definition.default_value {
-                        PropertyValue::Expression(source) => source.clone(),
-                        value => value.display_string(),
-                    })
+                definition.empty_reading()
             };
             let caption = PropertyRowCaption {
                 unit: definition.unit.as_deref().filter(|unit| !unit.is_empty()),
