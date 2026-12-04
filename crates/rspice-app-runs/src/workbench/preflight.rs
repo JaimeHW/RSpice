@@ -1026,20 +1026,23 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                             analysis: Some(instance.id()),
                         },
                     };
-                    // The analysis's row and this entry say the same
-                    // sentence, which opens with a capital since no field
-                    // stands above it.
+                    // A value that does not read is named by its analysis
+                    // and its field, as the headline names it: "Transient
+                    // stop time: enter a value." Any other refusal says the
+                    // analysis's row sentence, which opens with a capital
+                    // since no field stands above it.
+                    let title = rspice_simulation_contract::plan_dependency::analysis_title(
+                        plan,
+                        instance.id(),
+                    );
+                    let observed = match &refusal.unread {
+                        Some(unread) => format!("{title} {}: {}", unread.name, unread.error),
+                        None => format!("{title}: {}", capitalised(&refusal.reason)),
+                    };
                     blockers.push(PreflightIssue {
                         check: "Analyses".to_owned(),
                         headline,
-                        observed: format!(
-                            "{}: {}",
-                            rspice_simulation_contract::plan_dependency::analysis_title(
-                                plan,
-                                instance.id()
-                            ),
-                            capitalised(&refusal.reason)
-                        ),
+                        observed,
                         required,
                         remediation,
                     });

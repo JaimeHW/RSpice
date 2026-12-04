@@ -419,7 +419,8 @@ fn an_analysis_missing_what_it_reads_is_headed_by_what_it_needs() {
 
 /// The run chip heads a field whose value does not read by the analysis
 /// and the field, and says how to write it; the reader's own words stay in
-/// the finding's sentence, which Problems shows as the analysis's row does.
+/// the finding's sentence, which Problems shows after the same analysis and
+/// field.
 #[test]
 fn a_field_that_does_not_read_is_headed_by_its_analysis_and_field() {
     let (app, _, _) = app_with_an_unfinished_transient_beside_a_selected_operating_point();
@@ -428,7 +429,7 @@ fn a_field_that_does_not_read_is_headed_by_its_analysis_and_field() {
     let blocker = report
         .blockers
         .iter()
-        .find(|issue| issue.observed == "Transient: Stop time: 'unfinished(' is not a number.")
+        .find(|issue| issue.observed == "Transient stop time: 'unfinished(' is not a number.")
         .expect("the unfinished stop time blocks the run");
     assert_eq!(
         blocker.headline.as_deref(),
@@ -461,7 +462,7 @@ fn an_empty_field_is_headed_as_empty_and_asks_for_a_value() {
     let blocker = report
         .blockers
         .iter()
-        .find(|issue| issue.observed == "Transient: Stop time: enter a value.")
+        .find(|issue| issue.observed == "Transient stop time: enter a value.")
         .expect("the empty stop time blocks the run");
     assert_eq!(
         blocker.headline.as_deref(),
@@ -2104,7 +2105,9 @@ fn an_analysis_configuration_finding_opens_the_analysis_it_is_about() {
     let blocker = report
         .blockers
         .iter()
-        .find(|issue| issue.check == "Analyses" && issue.observed.starts_with("Transient: "))
+        .find(|issue| {
+            issue.check == "Analyses" && issue.observed.starts_with("Transient stop time: ")
+        })
         .expect("the unfinished stop time blocks the run");
     assert_eq!(
         blocker.remediation,
