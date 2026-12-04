@@ -1325,6 +1325,9 @@ struct ViewMemory {
     /// When the held press that last asked for a menu began, so one press
     /// asks once.
     held_press: Option<f64>,
+    /// The table held the keyboard under an open menu or list in the last
+    /// pass, so the Escape that closes it hands the keyboard back.
+    focused_under_popup: bool,
 }
 
 impl ViewMemory {
@@ -2297,6 +2300,19 @@ impl<'a> DataTable<'a> {
             .then(|| state.as_deref().and_then(TableState::selected_row))
             .flatten();
         let focused = state.is_some() && ui.memory(|memory| memory.has_focus(table_id));
+        // Escape closes a menu or list open over the focused table and
+        // nothing more: egui lets go of the focus on Escape before any widget
+        // runs, so the table takes the keyboard back, as a list keeps it when
+        // its menu is dismissed, and Delete or an arrow still reaches it.
+        let escaped_popup = state.is_some()
+            && !focused
+            && memory.focused_under_popup
+            && ui.input(|input| input.key_pressed(Key::Escape));
+        if escaped_popup {
+            ui.memory_mut(|memory| memory.request_focus(table_id));
+        }
+        let focused = focused || escaped_popup;
+        memory.focused_under_popup = focused && !escaped_popup && popup_open_over(ui);
         response.focused = focused;
         // A band folds in a table with state; a continuation's bands keep
         // the room of the folds of the table it continues.

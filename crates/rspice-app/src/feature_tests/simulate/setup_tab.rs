@@ -456,3 +456,33 @@ fn delete_on_a_selected_output_row_deletes_the_output() {
     assert!(draws_the_output(&drawn), "one Undo draws the row again");
     assert_eq!(outputs(&replay.app), ["vout"], "one Undo brings it back");
 }
+
+/// The row's menu opened and dismissed with Escape leaves the keyboard on
+/// the outputs: Delete still deletes the selected output.
+#[test]
+fn delete_after_escape_from_an_output_rows_menu_deletes_the_output() {
+    let mut replay = design();
+    let at = select_the_output_row(&mut replay);
+    let press = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    replay.frames(vec![egui::Event::PointerMoved(at), press(true)]);
+    let menu = replay.frames(vec![press(false)]);
+    assert!(
+        menu.iter().any(|control| control.label == "Delete"),
+        "the row's menu is open"
+    );
+    let dismissed = replay.key(Key::Escape, Modifiers::NONE);
+    assert!(
+        !dismissed.iter().any(|control| control.label == "Delete"),
+        "Escape closes the menu"
+    );
+
+    let drawn = replay.key(Key::Delete, Modifiers::NONE);
+
+    assert!(!draws_the_output(&drawn), "the row is gone from the tab");
+    assert!(outputs(&replay.app).is_empty(), "the output is gone");
+}
