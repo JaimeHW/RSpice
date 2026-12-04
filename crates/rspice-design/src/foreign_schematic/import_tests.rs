@@ -3515,6 +3515,7 @@ fn a_qspice_net_label_name_stands_on_the_side_its_drawing_runs_it_to() {
             NetLabelSide::RisingAbove | NetLabelSide::RisingBelow | NetLabelSide::RisingBeside => {
                 unreachable!("{name} reads level")
             }
+            NetLabelSide::BelowRight => unreachable!("an import letters {name} as its tool does"),
             NetLabelSide::Below => {
                 assert!(corner.y > y, "{name} hangs under its point");
                 assert!(

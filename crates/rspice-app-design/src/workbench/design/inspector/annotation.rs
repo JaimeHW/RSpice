@@ -183,17 +183,19 @@ fn side_label(side: NetLabelSide) -> &'static str {
         NetLabelSide::Left => "left",
         NetLabelSide::Above => "above",
         NetLabelSide::Below => "below",
+        NetLabelSide::BelowRight => "below, right",
         NetLabelSide::RisingAbove => "upward, above",
         NetLabelSide::RisingBelow => "upward, below",
         NetLabelSide::RisingBeside => "upward, beside",
     }
 }
 
-const SIDES: [NetLabelSide; 7] = [
+const SIDES: [NetLabelSide; 8] = [
     NetLabelSide::Right,
     NetLabelSide::Left,
     NetLabelSide::Above,
     NetLabelSide::Below,
+    NetLabelSide::BelowRight,
     NetLabelSide::RisingAbove,
     NetLabelSide::RisingBelow,
     NetLabelSide::RisingBeside,

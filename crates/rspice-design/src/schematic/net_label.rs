@@ -88,6 +88,9 @@ pub enum NetLabelSide {
     Above,
     /// Centred under the point.
     Below,
+    /// Under the line through the point, reading away to the right: beside
+    /// a wire that runs on down from a pin.
+    BelowRight,
     /// Read upward, on the line through the point, starting past it: a
     /// drawing's flag on the top end of a vertical wire.
     RisingAbove,

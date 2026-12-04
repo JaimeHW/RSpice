@@ -328,12 +328,15 @@ fn side_among<'d, 's>(
             return None;
         }
         let side = away_from(inward);
-        // A name centred over a pin would stand on a wire that runs on up
-        // from it. A name read to the right stands above its point and
-        // clear of the line through it, so there it is clear of both the
-        // wire and the body below.
+        // A name centred over or under a pin would stand on a wire that
+        // runs on up or down from it. Read to the right of the wire, on the
+        // pin's open side of the line through its point, it is clear of
+        // both the wire and the body.
         if side == NetLabelSide::Above && runs.contains(&Point::new(0, -1)) {
             return Some(NetLabelSide::Right);
+        }
+        if side == NetLabelSide::Below && runs.contains(&Point::new(0, 1)) {
+            return Some(NetLabelSide::BelowRight);
         }
         return Some(side);
     }

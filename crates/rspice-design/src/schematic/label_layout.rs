@@ -753,6 +753,9 @@ pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
                 x - width * 0.5,
                 y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM,
             ),
+            NetLabelSide::BelowRight => {
+                LayoutPoint::new(x + across, y + down + NET_LABEL_FONT_WORLD * LINE_BOX_EM)
+            }
         };
     };
     let reach = SUPPLY_STEM_WORLD + SUPPLY_NAME_GAP_WORLD;
@@ -775,7 +778,9 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
         * size;
     let height = size * LINE_BOX_EM;
     match label.side {
-        NetLabelSide::Right => LayoutPoint::new(x + LETTERED_NAME_ACROSS_WORLD, y + height * 0.5),
+        NetLabelSide::Right | NetLabelSide::BelowRight => {
+            LayoutPoint::new(x + LETTERED_NAME_ACROSS_WORLD, y + height * 0.5)
+        }
         NetLabelSide::Left => {
             LayoutPoint::new(x - LETTERED_NAME_ACROSS_WORLD - width, y + height * 0.5)
         }
