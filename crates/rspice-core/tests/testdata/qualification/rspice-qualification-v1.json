@@ -1178,6 +1178,88 @@
               }
             }
           }
+        },
+        {
+          "result": "psp",
+          "surfaces": {
+            "CLI": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "Engine adapter": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "WASM": {
+              "scalar": {
+                "reason": "the WASM frontend has no periodic S-parameter document adapter",
+                "status": "unsupported"
+              },
+              "stepped": {
+                "reason": "the WASM frontend has no periodic S-parameter document adapter",
+                "status": "unsupported"
+              },
+              "temperature": {
+                "reason": "the WASM frontend has no periodic S-parameter document adapter",
+                "status": "unsupported"
+              }
+            }
+          }
+        },
+        {
+          "result": "hbsp",
+          "surfaces": {
+            "CLI": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "Engine adapter": {
+              "scalar": {
+                "status": "mapped"
+              },
+              "stepped": {
+                "status": "mapped"
+              },
+              "temperature": {
+                "status": "mapped"
+              }
+            },
+            "WASM": {
+              "scalar": {
+                "reason": "the WASM frontend has no periodic S-parameter document adapter",
+                "status": "unsupported"
+              },
+              "stepped": {
+                "reason": "the WASM frontend has no periodic S-parameter document adapter",
+                "status": "unsupported"
+              },
+              "temperature": {
+                "reason": "the WASM frontend has no periodic S-parameter document adapter",
+                "status": "unsupported"
+              }
+            }
+          }
         }
       ],
       "signals": [
