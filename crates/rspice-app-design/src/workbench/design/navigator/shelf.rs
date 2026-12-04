@@ -13,9 +13,11 @@
 //! the application are the pin placement, which runs the `PlacePin` command,
 //! and the two that hand a row on to it.
 
+mod hover;
 mod library_parts;
 pub mod search;
 
+use hover::built_in_hover;
 #[cfg(test)]
 pub(super) use library_parts::shelf_rows;
 pub use library_parts::{LibraryPartAction, LibraryPartRow, library_part_rows};
@@ -26,6 +28,7 @@ use std::collections::BTreeMap;
 use egui::{Response, ScrollArea, Ui};
 use rspice_design::schematic::device_catalog::CatalogXspiceDeviceDescriptor;
 
+use crate::schematic::symbols::SymbolLibrary;
 use crate::schematic::view::SchematicShelfDragPayload;
 use crate::schematic::{
     ComponentCategory, ComponentPaletteEntry, PaletteRow, SupplyPaletteEntry, component_palette,
@@ -275,6 +278,7 @@ fn nav_row_indented_response(
 pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     observe_placements(ui, cx.model);
     let keys = shelf_search(ui, cx.state, cx.wb);
+    let symbols = cx.handles.symbols;
     rail::open(ui.ctx());
     let query = ShelfQuery::new(&cx.state.placement_query);
     let library_parts = library_part_rows(cx.model, &query);
@@ -285,7 +289,7 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             .id_salt("workbench.design.component_shelf")
             .auto_shrink([false, true])
             .show(ui, |ui| {
-                let clicked = shelf_results(ui, cx.model, &hits);
+                let clicked = shelf_results(ui, cx.model, &hits, symbols);
                 let _unmoved = rail::traverse(ui, keys.rows);
                 clicked
             })
@@ -311,9 +315,9 @@ pub(super) fn component_shelf(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         .id_salt("workbench.design.component_shelf")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            let pinned = pinned_band(ui, cx.model, cx.commands, &library_parts, &cells);
-            band = recent_band(ui, cx.model, &library_parts, &cells).or(pinned);
-            catalog = component_catalog(ui, cx.model);
+            let pinned = pinned_band(ui, cx.model, cx.commands, &library_parts, &cells, symbols);
+            band = recent_band(ui, cx.model, &library_parts, &cells, symbols).or(pinned);
+            catalog = component_catalog(ui, cx.model, symbols);
             stimulus = stimulus_library_section(ui, cx.model);
             generated = generated_veriloga_catalog(ui, cx.model);
             requested_part = library_parts_section(ui, cx.model, &library_parts);
@@ -883,6 +887,7 @@ fn pinned_band(
     commands: &crate::workbench::framework::command_registry::Registry,
     library_parts: &[LibraryPartRow],
     cells: &[CellCandidate],
+    symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
     let rows = pinned_keys(model)
         .iter()
@@ -903,7 +908,7 @@ fn pinned_band(
         "Pinned",
         (!shortcut.is_empty()).then_some(shortcut.as_str()),
     );
-    shelf_entry_rows(ui, model, &rows)
+    shelf_entry_rows(ui, model, &rows, symbols)
 }
 
 /// The Recent band: what this reader last put on a sheet, newest first.
@@ -916,6 +921,7 @@ fn recent_band(
     model: &mut Model,
     library_parts: &[LibraryPartRow],
     cells: &[CellCandidate],
+    symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
     let pinned = pinned_keys(model);
     let rows = model
@@ -932,20 +938,29 @@ fn recent_band(
         return None;
     }
     shelf_section_header(ui, "Recent", Some(&rows.len().to_string()));
-    shelf_entry_rows(ui, model, &rows)
+    shelf_entry_rows(ui, model, &rows, symbols)
 }
 
 /// Paint one band's resolved rows on the shelf's own row contract.
-fn shelf_entry_rows(ui: &mut Ui, model: &mut Model, rows: &[ShelfEntryRow]) -> Option<ShelfArm> {
+fn shelf_entry_rows(
+    ui: &mut Ui,
+    model: &mut Model,
+    rows: &[ShelfEntryRow],
+    symbols: Option<&SymbolLibrary>,
+) -> Option<ShelfArm> {
     let mut armed = None;
     for row in rows {
-        let response = shelf_part_row(
-            ui,
-            row.glyph,
-            &row.label,
-            row.selected,
-            row.meta.as_deref(),
-            0,
+        let response = built_in_hover(
+            shelf_part_row(
+                ui,
+                row.glyph,
+                &row.label,
+                row.selected,
+                row.meta.as_deref(),
+                0,
+            ),
+            &row.arm,
+            symbols,
         );
         if let Some(payload) = shelf_drag_payload(&row.arm) {
             response.dnd_set_drag_payload(payload);
@@ -1021,7 +1036,11 @@ fn apply_shelf_arm(cx: &mut Cx<'_, DesignFeature>, arm: ShelfArm, ctx: &egui::Co
 
 /// The built-in catalog: every functional group that has rows, each holding
 /// native primitives and code models side by side.
-pub fn component_catalog(ui: &mut Ui, model: &mut Model) -> Option<ShelfArm> {
+pub fn component_catalog(
+    ui: &mut Ui,
+    model: &mut Model,
+    symbols: Option<&SymbolLibrary>,
+) -> Option<ShelfArm> {
     let mut armed = None;
     shelf_section_header(ui, "Built-in", Some(&catalog_row_count().to_string()));
     for category in ComponentCategory::ALL {
@@ -1039,7 +1058,7 @@ pub fn component_catalog(ui: &mut Ui, model: &mut Model) -> Option<ShelfArm> {
         ) {
             for row in rows {
                 let clicked = match row {
-                    PaletteRow::Primitive(entry) => primitive_row(ui, model, entry, 2),
+                    PaletteRow::Primitive(entry) => primitive_row(ui, model, entry, 2, symbols),
                     PaletteRow::Functional(descriptor) => functional_row(ui, model, descriptor, 2),
                     PaletteRow::Xspice(descriptor) => xspice_row(ui, model, descriptor, 2),
                     PaletteRow::Supply(entry) => supply_row(ui, model, entry, 2),
@@ -1161,6 +1180,7 @@ fn primitive_row(
     model: &mut Model,
     entry: &'static ComponentPaletteEntry,
     level: usize,
+    symbols: Option<&SymbolLibrary>,
 ) -> Option<ShelfArm> {
     let (selected, meta, pin, arm) = if entry.variant.is_some() {
         (
@@ -1177,13 +1197,17 @@ fn primitive_row(
             ShelfArm::Primitive(entry.kind),
         )
     };
-    let response = shelf_part_row(
-        ui,
-        primitive_shelf_glyph(entry.kind),
-        entry.label,
-        selected,
-        meta.as_deref(),
-        level,
+    let response = built_in_hover(
+        shelf_part_row(
+            ui,
+            primitive_shelf_glyph(entry.kind),
+            entry.label,
+            selected,
+            meta.as_deref(),
+            level,
+        ),
+        &arm,
+        symbols,
     );
     if entry.variant.is_none()
         && let Some(payload) = SchematicShelfDragPayload::primitive(entry.kind)
@@ -2147,7 +2171,12 @@ pub fn shelf_hits(
 ///
 /// The row Enter would place carries the hover fill, so the field's answer to
 /// Enter is on screen before the key is pressed.
-fn shelf_results(ui: &mut Ui, model: &mut Model, hits: &[ShelfHit]) -> Option<ShelfArm> {
+fn shelf_results(
+    ui: &mut Ui,
+    model: &mut Model,
+    hits: &[ShelfHit],
+    symbols: Option<&SymbolLibrary>,
+) -> Option<ShelfArm> {
     if hits.is_empty() {
         empty_navigator_row(ui, "No component or cell matches this filter");
         return None;
@@ -2180,6 +2209,7 @@ fn shelf_results(ui: &mut Ui, model: &mut Model, hits: &[ShelfHit]) -> Option<Sh
             response.on_disabled_hover_text(reason.as_str());
             continue;
         }
+        let response = built_in_hover(response, &hit.arm, symbols);
         if let Some(payload) = hit.drag.clone() {
             response.dnd_set_drag_payload(payload);
         }

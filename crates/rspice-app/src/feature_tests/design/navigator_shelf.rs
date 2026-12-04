@@ -359,7 +359,7 @@ fn shelf_frame(
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
                     ui.set_width(260.0);
-                    component_catalog(ui, &mut state.model);
+                    component_catalog(ui, &mut state.model, None);
                 });
         },
     );
