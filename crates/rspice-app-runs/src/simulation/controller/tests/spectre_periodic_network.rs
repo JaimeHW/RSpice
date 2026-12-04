@@ -148,6 +148,81 @@ fn a_spectre_periodic_network_runs_as_the_deck_route_runs_its_spice_card() {
     }
 }
 
+/// Unless it says donoise=no, a Spectre `psp` or `hbsp` computes its port
+/// noise from port 1 to port 2, each at its port's harmonic, port 1 at its
+/// 290 K: the noise traces a SPICE card with those noise keywords keeps,
+/// trace by trace, beside the same network.
+#[test]
+fn a_spectre_periodic_network_keeps_the_port_noise_its_spice_card_keeps() {
+    let spice_mixer = SPICE_MIXER
+        .replace("PORT=1 Z0=50", "PORT=1 Z0=50 NOISETEMP=290")
+        .replace("PORT=2 Z0=50", "PORT=2 Z0=50 NOISETEMP=290");
+    let noise = "MAXSIDEBAND=2 DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=290 TUNUSED=PORTS";
+    for (kind, spectre, spice) in [
+        (
+            AnalysisType::Psp,
+            "pss1 pss fund=1M\n\
+             psp1 psp start=10k stop=100k lin=3 portharmsvec=[0 0] maxsideband=2\n"
+                .to_owned(),
+            format!(".PSS FUND=1Meg\n.PSP LIN 4 10k 100k {noise}\n.end\n"),
+        ),
+        (
+            AnalysisType::Hbsp,
+            "hb1 hb funds=[\"flo\"] maxharms=[8]\n\
+             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 portharmsvec=[0 0] \
+             donoise=yes\n"
+                .to_owned(),
+            format!(".HB 1Meg HARMS=8 SOURCE1=VVLO\n.HBSP LIN 4 10k 100k {noise} FROM=HB\n.end\n"),
+        ),
+    ] {
+        let traces = |run: &SimulationRun| -> HashMap<String, Vec<f64>> {
+            let analysis = run
+                .analyses
+                .iter()
+                .find(|analysis| analysis.analysis_type == kind)
+                .unwrap_or_else(|| panic!("the run keeps its {kind:?}"));
+            assert!(analysis.success, "{kind:?}: {:?}", analysis.error_message);
+            analysis
+                .waveforms
+                .iter()
+                .map(|wave| (wave.name.clone(), wave.y.samples(..).collect()))
+                .collect()
+        };
+        let lowered = traces(&run_manual_batch(&format!(
+            "simulator lang=spectre\n{SPECTRE_MIXER_BODY}{spectre}"
+        )));
+        let written = traces(&run_manual_batch(&format!("{spice_mixer}{spice}")));
+        let mut names = written.keys().collect::<Vec<_>>();
+        names.sort();
+        assert_eq!(
+            {
+                let mut lowered = lowered.keys().collect::<Vec<_>>();
+                lowered.sort();
+                lowered
+            },
+            names,
+            "{kind:?}"
+        );
+        for name in ["PN_F", "PN_Fmin", "PN_Rn"] {
+            assert!(written.contains_key(name), "{kind:?} keeps {name}");
+        }
+        for name in names {
+            let (spectre, spice) = (&lowered[name], &written[name]);
+            assert_eq!(spectre.len(), spice.len(), "{kind:?} {name}");
+            let scale = spice
+                .iter()
+                .fold(0.0_f64, |scale, value| scale.max(value.abs()));
+            for (index, (spectre, spice)) in spectre.iter().zip(spice).enumerate() {
+                assert!(
+                    (spectre - spice).abs() <= 1e-12 * scale
+                        || (spectre.is_nan() && spice.is_nan()),
+                    "{kind:?} {name} at {index}: Spectre {spectre}, SPICE {spice}"
+                );
+            }
+        }
+    }
+}
+
 /// A `.scs` file is Spectre from its first line and has no title line, so
 /// its first statement, the LO, is a statement, and the file ends in
 /// Spectre with no language line to say so.

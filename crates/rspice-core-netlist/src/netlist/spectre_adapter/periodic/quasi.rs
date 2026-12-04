@@ -296,8 +296,8 @@ pub(in super::super) fn lower_spectre_qpsp(
         return Err(error(
             line,
             format!(
-                "{analysis} writes port noise with noisedata={}; RSpice reads the S-parameters of \
-                 a Spectre qpsp alone, so remove noisedata=",
+                "{analysis} writes port noise to its S-parameter file with noisedata={}; RSpice \
+                 keeps the port noise with the run's results, so remove noisedata=",
                 noisedata.written
             ),
         ));

@@ -26,8 +26,23 @@ use super::{
 /// Lower `psp` to `.PSP` or `hbsp` to `.HBSP`: the S-parameters of the ports
 /// it lists, in its order, at every sideband within its `maxsideband=`.
 ///
-/// RSpice's `.PSP` and `.HBSP` compute the S-parameters alone, so a deck
-/// must say `donoise=no`.
+/// Its port noise lowers onto the card's noise parameters, as
+/// `ports::port_noise` says, between port 1 and port 2, or the `oprobe=`
+/// port, each at the harmonic `portharmsvec=` gives it: Cadence's RF
+/// analysis user guide (6.2, appendix L) reads the noise figure from the
+/// source's "input harmonic" Ki at Ki f0 + f to the "output harmonic" Ko at
+/// Ko f0 + f, f the relative sweep, and tells a user to "associate the
+/// appropriate harmonic number to the input and the output port in the
+/// portharmsvec parameter". A card's sideband k is at f + k f0, so each
+/// harmonic is the sideband of the same number. The double-sideband noise
+/// figure reads the source's image too. The guide's LO band is the two
+/// harmonics' difference, Ko - Ki, and "The distance from the image band to
+/// the LO band is the same as that from the LO band to the input band":
+/// sideband Ki + 2 (Ko - Ki) = 2 Ko - Ki, the other input the LO carries to
+/// Ko. Its example, input band 9, LO band 10 and image band 11, is Ki = -9
+/// and Ko = 1. For an output at baseband, Ko = 0, the guide gives the
+/// double-sideband figure equal to the single-sideband one, and the card
+/// reads no image.
 pub(in super::super) fn lower_spectre_periodic_scattering(
     instance: &SpectreInstance,
     symbols: &SpectreSymbols,
@@ -37,6 +52,10 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
 ) -> Result<String, SpectreModelAdapterError> {
     let analysis = describe(instance);
     let master = instance.master.to_ascii_lowercase();
+    let directive = match carrier {
+        Carrier::Shooting => ".PSP",
+        Carrier::HarmonicBalance => ".HBSP",
+    };
     require_no_nodes(instance, line)?;
     let sweep = frequency_sweep(instance, parameters, line)?;
     match carrier {
@@ -59,28 +78,32 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
         }
     }
     let numbers = ports::qpsp_ports(instance, symbols, parameters, line)?;
-    refuse_port_noise(&analysis, parameters, line)?;
-    if let Some(probe) =
-        take_assignment(parameters, "oprobe").or_else(|| take_assignment(parameters, "iprobe"))
-    {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} names a noise probe with {}={}; RSpice reads the S-parameters of a \
-                 Spectre {master} alone, so remove {}=",
-                probe.name, probe.written, probe.name
-            ),
-        ));
-    }
+    let noise = ports::port_noise(
+        &analysis, &master, directive, symbols, &numbers, parameters, line,
+    )?;
     if let Some(noisedata) = take_assignment(parameters, "noisedata")
         .filter(|value| !unquoted(&value.value).eq_ignore_ascii_case("no"))
     {
         return Err(error(
             line,
             format!(
-                "{analysis} writes port noise with noisedata={}; RSpice reads the S-parameters of \
-                 a Spectre {master} alone, so remove noisedata=",
+                "{analysis} writes port noise to its S-parameter file with noisedata={}; RSpice \
+                 keeps the port noise with the run's results, so remove noisedata=",
                 noisedata.written
+            ),
+        ));
+    }
+    // A port left out of the report still terminates the network, and the
+    // card's noise parameters read its termination only while it is reported.
+    let declared = ports::reported_ports(symbols, &[]).len();
+    if noise.is_some() && !numbers.is_empty() && numbers.len() < declared {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} computes port noise and lists {} of the circuit's {declared} ports in \
+                 ports=; RSpice's {directive} reads port noise with every port listed, so list \
+                 every port, or give donoise=no",
+                numbers.len()
             ),
         ));
     }
@@ -128,7 +151,7 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
     // down-converting mixer", whose S21 runs from 900 MHz at port 1 to
     // 100 MHz at port 2 around a 100 MHz pss.
     let port_count = ports::reported_ports(symbols, &numbers).len();
-    let (written, harmonics) = match (
+    let (written, harmonics, per_port) = match (
         take_assignment(parameters, "portharmsvec"),
         take_assignment(parameters, "harmsvec"),
     ) {
@@ -155,11 +178,12 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
                     ),
                 ));
             }
-            (format!("portharmsvec={}", listed.written), values)
+            (format!("portharmsvec={}", listed.written), values, true)
         }
         (None, Some(listed)) => (
             format!("harmsvec={}", listed.written),
             spectre_array(&listed.value),
+            false,
         ),
         (None, None) => {
             return Err(error(
@@ -216,6 +240,57 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
         }
         _ => bound,
     };
+    // The noise figure's input and output, each at its port's harmonic.
+    let noise = match noise {
+        None => None,
+        Some(_) if !per_port => {
+            return Err(error(
+                line,
+                format!(
+                    "{analysis} computes port noise, whose figure reads port 1 and port 2 at the \
+                     harmonics portharmsvec= gives them, and it places its ports with {written}; \
+                     give portharmsvec= a harmonic for each port, or donoise=no"
+                ),
+            ));
+        }
+        Some(noise) => {
+            let input = harmonics[0].clone();
+            let output = harmonics[noise.output_position - 1].clone();
+            Some((noise, input, output))
+        }
+    };
+    // The image, sideband 2 Ko - Ki, when the harmonics are numbers. The
+    // window widens to read it, but no further than an hb keeps harmonics;
+    // past them the card reports no double-sideband figure.
+    let image = noise.as_ref().and_then(|(_, input, output)| {
+        let (input, output) = (
+            input.trim().parse::<i64>().ok()?,
+            output.trim().parse::<i64>().ok()?,
+        );
+        let image = 2 * output - input;
+        (output != 0 && image != input).then_some(image)
+    });
+    let (bound, image) = match (image, bound.trim().parse::<u64>().ok()) {
+        (Some(image), Some(window)) if image.unsigned_abs() > window => {
+            let kept = match carrier {
+                Carrier::Shooting => None,
+                Carrier::HarmonicBalance => symbols
+                    .periodic
+                    .preceding_harmonic_balance(instance, line)?
+                    .harmonics[0]
+                    .trim()
+                    .parse::<u64>()
+                    .ok(),
+            };
+            if kept.is_some_and(|kept| image.unsigned_abs() > kept) {
+                (bound, None)
+            } else {
+                (image.unsigned_abs().to_string(), Some(image))
+            }
+        }
+        (Some(image), Some(_)) => (bound, Some(image)),
+        _ => (bound, None),
+    };
     if !relative && !harmonics.iter().all(|harmonic| is_literal_zero(harmonic)) {
         return Err(error(
             line,
@@ -242,13 +317,7 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
         ));
     }
     ports::take_qpsp_output_file(&analysis, parameters, line)?;
-    let mut card = format!(
-        "{} {sweep}",
-        match carrier {
-            Carrier::Shooting => ".PSP",
-            Carrier::HarmonicBalance => ".HBSP",
-        }
-    );
+    let mut card = format!("{directive} {sweep}");
     if !numbers.is_empty() {
         card.push_str(&format!(
             " PORTS=({})",
@@ -259,41 +328,22 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
                 .join(",")
         ));
     }
-    card.push_str(&format!(
-        " MAXSIDEBAND={} FROM={}",
-        card_value(&bound),
-        carrier.selector()
-    ));
+    card.push_str(&format!(" MAXSIDEBAND={}", card_value(&bound)));
+    if let Some((noise, input, output)) = noise {
+        card.push_str(&format!(
+            " DONOISE=YES NOISEIN=1 NOISEOUT={}",
+            noise.output_position
+        ));
+        for (key, harmonic) in [("NOISEINSIDEBAND", &input), ("NOISEOUTSIDEBAND", &output)] {
+            if !is_literal_zero(harmonic) {
+                card.push_str(&format!(" {key}={}", card_value(harmonic)));
+            }
+        }
+        if let Some(image) = image {
+            card.push_str(&format!(" IMAGESIDEBAND={image}"));
+        }
+        card.push_str(&format!(" TREF={} TUNUSED=PORTS", noise.reference));
+    }
+    card.push_str(&format!(" FROM={}", carrier.selector()));
     Ok(card)
-}
-
-/// Refuse the port noise a Spectre `psp` or `hbsp` computes unless it gives
-/// `donoise=no`: its `donoise=` is yes when unsaid (CHECKED), as a `qpsp`'s
-/// is. RSpice's `.PSP` and `.HBSP` compute the S-parameters alone.
-pub(super) fn refuse_port_noise(
-    analysis: &str,
-    parameters: &mut Vec<SpectreModelAssignment>,
-    line: usize,
-) -> Result<(), SpectreModelAdapterError> {
-    let (reason, verb) = match take_assignment(parameters, "donoise") {
-        Some(donoise) if unquoted(&donoise.value).eq_ignore_ascii_case("no") => return Ok(()),
-        Some(donoise) => (
-            format!(
-                "gives donoise={}, which runs the noise analysis",
-                donoise.written
-            ),
-            "give",
-        ),
-        None => (
-            "gives no donoise=, and Spectre runs the noise analysis unless donoise=no".to_owned(),
-            "add",
-        ),
-    };
-    Err(error(
-        line,
-        format!(
-            "{analysis} {reason}; RSpice's .PSP and .HBSP compute the S-parameters alone, \
-             without the port noise, so {verb} donoise=no"
-        ),
-    ))
 }

@@ -907,18 +907,7 @@ pub(super) fn reported_ports(symbols: &SpectreSymbols, listed: &[usize]) -> Vec<
 
 /// The `.QPSP` noise parameters for a `qpsp`'s port noise, when it computes
 /// any; `reported` are the port numbers it lists, empty for every port in
-/// number order.
-///
-/// Spectre's qpsp computes noise unless `donoise=no` (CHECKED, see
-/// `scattering`), and an `oprobe=` naming a port sets it yes. For its noise
-/// figure "the input is considered port 1 and the output is port 2", or
-/// the `oprobe=` port, and it reports F = (No^2 - Nl^2)/Ns^2, where Nl is
-/// the noise the output port, the load, puts at the output, and No counts
-/// the source's noise at its other sidebands (Cadence's qpsp reference,
-/// <https://wyz569.github.io/virtuoso/doc/spectreref/chap3_re_Quasi-Periodic_S-Parameter_Analysis_qpsp.html>,
-/// CHECKED). That is `.QPSP`'s noise factor with `TREF=` at port 1's noise
-/// temperature and `TUNUSED=PORTS`: every other channel's termination at
-/// its own port's noise temperature, and the load silent on every sideband.
+/// number order. [`port_noise`] says how they state Spectre's.
 pub(super) fn qpsp_noise(
     analysis: &str,
     symbols: &SpectreSymbols,
@@ -926,13 +915,65 @@ pub(super) fn qpsp_noise(
     parameters: &mut Vec<SpectreModelAssignment>,
     line: usize,
 ) -> Result<Option<String>, SpectreModelAdapterError> {
+    Ok(port_noise(
+        analysis, "qpsp", ".QPSP", symbols, reported, parameters, line,
+    )?
+    .map(|noise| {
+        format!(
+            " DONOISE=YES NOISEIN=1 NOISEOUT={} TREF={} TUNUSED=PORTS",
+            noise.output_position, noise.reference
+        )
+    }))
+}
+
+/// The port noise a Spectre `qpsp`, `psp` or `hbsp` computes, as the
+/// card's noise keywords state it.
+#[derive(Debug)]
+pub(super) struct PortNoise {
+    /// The report position of the noise figure's output: 2, or the
+    /// `oprobe=` port's.
+    pub output_position: usize,
+    /// The noise temperature of port 1, the source, in kelvin as a card
+    /// token: the temperature the noise figure refers to.
+    pub reference: String,
+}
+
+/// The port noise a `qpsp`, `psp` or `hbsp` (`master`) asks for, when it
+/// computes any; `card` is the SPICE card it lowers to, and `reported` the
+/// port numbers it lists, empty for every port in number order.
+///
+/// Each computes noise unless `donoise=no` (CHECKED, see `scattering`), and
+/// an `oprobe=` naming a port sets it yes. For its noise figure "the input
+/// is considered port 1 and the output is port 2", or the `oprobe=` port,
+/// and it reports F = (No^2 - Nl^2)/Ns^2, where Nl is the noise the output
+/// port, the load, puts at the output, and No counts the source's noise at
+/// its other sidebands (Cadence's qpsp, psp and hbsp references,
+/// <https://wyz569.github.io/virtuoso/doc/spectreref/chap3_re_Quasi-Periodic_S-Parameter_Analysis_qpsp.html>,
+/// CHECKED). That is the card's noise factor with `TREF=` at port 1's noise
+/// temperature and `TUNUSED=PORTS`: every other channel's termination at
+/// its own port's noise temperature, and the load silent on every sideband.
+///
+/// Cadence's RF analysis user guide (6.2, appendix L) is narrower about the
+/// load: for PSP "The numerator contains all output noise, except noise
+/// from the output load at the output harmonic." Where the pump carries the
+/// load's other sidebands to the output, the cards leave out noise Spectre
+/// counts.
+pub(super) fn port_noise(
+    analysis: &str,
+    master: &str,
+    card: &str,
+    symbols: &SpectreSymbols,
+    reported: &[usize],
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<Option<PortNoise>, SpectreModelAdapterError> {
     let donoise = take_assignment(parameters, "donoise");
     let output = take_assignment(parameters, "oprobe");
     if let Some(input) = take_assignment(parameters, "iprobe") {
         return Err(error(
             line,
             format!(
-                "{analysis} gives iprobe={}; Spectre's qpsp reference names no iprobe= and \
+                "{analysis} gives iprobe={}; Spectre's {master} reference names no iprobe= and \
                  reads port 1 as the input of its noise figure, so remove iprobe=",
                 input.written
             ),
@@ -978,7 +1019,7 @@ pub(super) fn qpsp_noise(
                     line,
                     format!(
                         "{analysis} gives oprobe={}, which is not one of its ports; RSpice's \
-                         .QPSP reads the noise output at a port, so name one",
+                         {card} reads the noise output at a port, so name one",
                         probe.written
                     ),
                 ));
@@ -1002,9 +1043,10 @@ pub(super) fn qpsp_noise(
             ),
         ));
     }
-    Ok(Some(format!(
-        " DONOISE=YES NOISEIN=1 NOISEOUT={output_position} TREF={reference} TUNUSED=PORTS"
-    )))
+    Ok(Some(PortNoise {
+        output_position,
+        reference: reference.to_owned(),
+    }))
 }
 
 /// Take a `qpsp`'s output-file settings, refusing the file.
