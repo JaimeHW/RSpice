@@ -391,7 +391,7 @@ fn every_declared_prerequisite_kind_has_a_contextual_add_action() {
         .into_iter()
         .filter(|kind| !kind.prerequisites().is_empty())
         .collect::<Vec<_>>();
-    assert_eq!(dependent_kinds.len(), 14);
+    assert_eq!(dependent_kinds.len(), 15);
 
     for kind in dependent_kinds {
         let mut plan = crate::simulation::plan::SimulationPlan::empty();
