@@ -286,12 +286,15 @@ pub(super) fn show_chooser(ctx: &Context, state: &mut CanvasParts<'_>) {
     }
 }
 
-/// The chooser's rows: each candidate's kind and identity.
+/// The chooser's rows: each candidate's kind and what the user knows it by,
+/// never a database id. A wire reads its net and its length, so two stacked
+/// wires of one net still tell apart; a junction the net it joins; a bus its
+/// name; a tap the signal it breaks out; a note its first words.
 pub(super) fn chooser_rows(model: &Model, candidates: &[PointerTarget]) -> Vec<ChooserRow> {
     let document = model.schematic.document();
     let nets = candidates
         .iter()
-        .any(|target| matches!(target, PointerTarget::Wire(_)))
+        .any(|target| matches!(target, PointerTarget::Wire(_) | PointerTarget::Junction(_)))
         .then(|| {
             model
                 .workspace
@@ -310,6 +313,13 @@ pub(super) fn chooser_rows(model: &Model, candidates: &[PointerTarget]) -> Vec<C
                 })
         })
         .flatten();
+    let net_of_wire = |id: u64| {
+        nets.as_ref().and_then(|nets| {
+            nets.iter()
+                .find(|net| net.wire_ids.contains(&id))
+                .map(|net| net.name.clone())
+        })
+    };
     candidates
         .iter()
         .map(|&target| {
@@ -318,39 +328,108 @@ pub(super) fn chooser_rows(model: &Model, candidates: &[PointerTarget]) -> Vec<C
                     .components
                     .iter()
                     .find(|component| component.id == id)
-                    .map(|component| component.name.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| format!("instance {id}")),
+                    .map(|component| {
+                        if component.name.is_empty() {
+                            component.kind.display_name().to_lowercase()
+                        } else {
+                            component.name.clone()
+                        }
+                    })
+                    .unwrap_or_default(),
                 PointerTarget::Wire(id) => {
-                    let net = nets.as_ref().and_then(|nets| {
-                        nets.iter()
-                            .find(|net| net.wire_ids.contains(&id))
-                            .map(|net| net.name.clone())
-                    });
-                    match net {
-                        Some(net) => format!("wire {id} · {net}"),
-                        None => format!("wire {id}"),
+                    let length = document
+                        .wires
+                        .iter()
+                        .find(|wire| wire.id == id)
+                        .map(|wire| millimetres(wire_length(&wire.points)));
+                    match (net_of_wire(id), length) {
+                        (Some(net), Some(length)) => format!("on {net} \u{b7} {length}"),
+                        (Some(net), None) => format!("on {net}"),
+                        (None, length) => length.unwrap_or_default(),
                     }
                 }
-                PointerTarget::Bus(id) => format!("bus {id}"),
-                PointerTarget::BusTap(id) => format!("tap {id}"),
-                PointerTarget::Junction(Point { x, y }) => format!("({x}, {y})"),
+                PointerTarget::Bus(id) => document
+                    .buses
+                    .iter()
+                    .find(|bus| bus.id == id)
+                    .and_then(|bus| bus.declaration.as_ref())
+                    .map_or_else(|| "unnamed".to_owned(), ToString::to_string),
+                PointerTarget::BusTap(id) => document
+                    .bus_taps
+                    .iter()
+                    .find(|tap| tap.id == id)
+                    .map(|tap| tap.slice.to_string())
+                    .unwrap_or_default(),
+                PointerTarget::Junction(point) => document
+                    .wires
+                    .iter()
+                    .filter(|wire| wire.contains_point(point))
+                    .find_map(|wire| net_of_wire(wire.id))
+                    .map(|net| format!("on {net}"))
+                    .unwrap_or_default(),
                 PointerTarget::NetLabel(id) => document
                     .net_labels
                     .iter()
                     .find(|label| label.id == id)
-                    .map_or_else(|| format!("label {id}"), |label| label.name.clone()),
-                PointerTarget::DesignNote(id) => format!("note {id}"),
-                PointerTarget::DocumentationShape(id) => format!("shape {id}"),
+                    .map(|label| label.name.clone())
+                    .unwrap_or_default(),
+                PointerTarget::DesignNote(id) => document
+                    .design_notes
+                    .iter()
+                    .find(|note| note.id == id)
+                    .map(|note| first_words(&note.text, note.kind.label()))
+                    .unwrap_or_default(),
+                PointerTarget::DocumentationShape(id) => document
+                    .documentation_shapes
+                    .iter()
+                    .find(|shape| shape.id == id)
+                    .map(|shape| shape.kind().label().to_lowercase())
+                    .unwrap_or_default(),
                 PointerTarget::Probe(id) => document
                     .probes
                     .iter()
                     .find(|probe| probe.id == id)
-                    .map_or_else(|| format!("P{id}"), |probe| probe.reference.clone()),
+                    .map(|probe| probe.reference.clone())
+                    .unwrap_or_default(),
             };
             ChooserRow { target, identity }
         })
         .collect()
+}
+
+/// A wire's length along its points, in drawing units.
+fn wire_length(points: &[Point]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| {
+            let dx = f64::from(pair[1].x) - f64::from(pair[0].x);
+            let dy = f64::from(pair[1].y) - f64::from(pair[0].y);
+            dx.hypot(dy)
+        })
+        .sum()
+}
+
+/// A length in drawing units as the sheet names it, "12.5 mm".
+fn millimetres(units: f64) -> String {
+    let millimetres =
+        units / rspice_schematic_editor::view::drawing_sheet::DRAWING_SHEET_UNITS_PER_MM;
+    let fixed = format!("{millimetres:.2}");
+    format!("{} mm", fixed.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// The first line of a note, cut to a chooser row's width; an empty note
+/// reads as its kind.
+fn first_words(text: &str, kind: &str) -> String {
+    const MOST: usize = 28;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+    let Some(line) = line else {
+        return kind.to_lowercase();
+    };
+    if line.chars().count() <= MOST {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(MOST - 1).collect();
+    format!("{}\u{2026}", cut.trim_end())
 }
 
 #[cfg(test)]

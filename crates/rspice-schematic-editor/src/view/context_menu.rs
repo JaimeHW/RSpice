@@ -780,7 +780,7 @@ fn choice_item(ui: &mut Ui, choice: &ChooserRow, selected: bool, row_height: f32
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
     let kind = kind_label(choice.target);
-    let name = format!("{kind} {}", choice.identity);
+    let name = format!("{kind} {}", choice.identity).trim_end().to_owned();
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, &name));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::MenuItemRadio);

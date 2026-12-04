@@ -32,7 +32,9 @@ const LIST_LABEL: &str = "Objects at this point";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChooserRow {
     pub target: PointerTarget,
-    /// For example `R1`, `VOUT`, `wire 412 · VOUT` or `(120, 40)`.
+    /// What the user knows the object by, for example `R1`, `VOUT`,
+    /// `on VOUT · 12.5 mm` for a wire or `D[7:0]` for a bus; empty when it
+    /// has nothing but its kind.
     pub identity: String,
 }
 
@@ -221,7 +223,7 @@ impl PickChooser {
                     WidgetInfo::labeled(
                         WidgetType::SelectableLabel,
                         true,
-                        format!("{kind} {}", row.identity),
+                        format!("{kind} {}", row.identity).trim_end(),
                     )
                 });
                 ui.ctx().accesskit_node_builder(response.id, |node| {
