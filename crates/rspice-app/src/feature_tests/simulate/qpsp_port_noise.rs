@@ -78,7 +78,9 @@ fn balanced_pair(e: &mut Engineer) {
 }
 
 /// The plan's QPSP as its form left it.
-fn planned(e: &Engineer) -> rspice_simulation_contract::quasi_periodic_draft::QuasiPeriodicSParameterDraft {
+fn planned(
+    e: &Engineer,
+) -> rspice_simulation_contract::quasi_periodic_draft::QuasiPeriodicSParameterDraft {
     let plan = e
         .replay
         .app
@@ -129,7 +131,8 @@ fn a_qpsps_noise_figure_is_read_off_the_sheet_with_its_mixed_mode_matrix() {
         .map(|instance| instance.id())
         .collect::<Vec<_>>()
     {
-        plan.set_enabled(instance, false).expect("an analysis disables");
+        plan.set_enabled(instance, false)
+            .expect("an analysis disables");
     }
     let carrier = plan
         .instances()
@@ -179,7 +182,11 @@ fn a_qpsps_noise_figure_is_read_off_the_sheet_with_its_mixed_mode_matrix() {
     let names = run.analyses[qpsp]
         .waveforms
         .iter()
-        .filter_map(|wave| wave.complex.as_ref().map(|complex| complex.source_name.clone()))
+        .filter_map(|wave| {
+            wave.complex
+                .as_ref()
+                .map(|complex| complex.source_name.clone())
+        })
         .collect::<Vec<_>>();
     assert!(
         names.iter().any(|name| name == "Sdd21") && names.iter().any(|name| name == "Cwdd1_2"),
@@ -193,7 +200,10 @@ fn a_qpsps_noise_figure_is_read_off_the_sheet_with_its_mixed_mode_matrix() {
     assert!(app.state.model.simulation.select_analysis(qpsp));
     app.state.results.results.session.viewer = ResultViewer::SParameters;
     let painted = e.painted();
-    assert!(painted.contains("PN_NF"), "the sheet lists the noise figure: {painted}");
+    assert!(
+        painted.contains("PN_NF"),
+        "the sheet lists the noise figure: {painted}"
+    );
     let figure = e.measure("max(PN_NF)");
     assert!(
         (figure - THREE_DECIBELS).abs() < 1e-6,

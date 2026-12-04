@@ -515,8 +515,7 @@ impl QpspAnalysisResult {
         }
         if let (Some(parameters), Some(reference)) =
             (&self.noise_parameters, &self.request.noise_reference)
-        {
-            if parameters.len() != offsets
+            && (parameters.len() != offsets
                 || reference.input_port > self.ports.len()
                 || reference.output_port > self.ports.len()
                 || parameters.iter().any(|p| {
@@ -531,12 +530,11 @@ impl QpspAnalysisResult {
                             != reference.image_lattice.is_some()
                         || p.double_sideband_noise_factor
                             .is_some_and(|f| !f.is_finite() || f < 1.0)
-                })
-            {
-                return Err(qpsp_error(
-                    "the retained noise parameters are inconsistent with their request",
-                ));
-            }
+                }))
+        {
+            return Err(qpsp_error(
+                "the retained noise parameters are inconsistent with their request",
+            ));
         }
         Ok(())
     }

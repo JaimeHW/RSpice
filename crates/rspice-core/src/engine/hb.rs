@@ -72,11 +72,11 @@ pub use quasi_periodic::{
     QpnoiseReference, QpnoiseRequest, QpnoiseResultMetadata, QpnoiseSourceLayout, QpnoiseSources,
     QpnoiseSpectrumLayout, QpnoiseTransferMetadata, QpnoiseUnavailable, QpnoiseValue,
     QpspAnalysisResult, QpspLattices, QpspNoiseParameters, QpspNoiseReference, QpspPort,
-    QpspRequest, QpssConfig, QpssInitialState,
-    QpssOperatingPoint, QpssOperatingPointMetadata, QpssOscillator, QpssOscillatorSeed,
-    QpssSourceTone, QpxfAnalysisResult, QpxfFrequencyAxis, QpxfGroupDelay, QpxfInputLattices,
-    QpxfInputSource, QpxfOutput, QpxfQuantity, QpxfRequest, QpxfResultMetadata, QpxfSources,
-    QpxfTransfer, SpectralEnvelopeConfig, SpectralEnvelopeMissionConfig, SpectralEnvelopeStepping,
+    QpspRequest, QpssConfig, QpssInitialState, QpssOperatingPoint, QpssOperatingPointMetadata,
+    QpssOscillator, QpssOscillatorSeed, QpssSourceTone, QpxfAnalysisResult, QpxfFrequencyAxis,
+    QpxfGroupDelay, QpxfInputLattices, QpxfInputSource, QpxfOutput, QpxfQuantity, QpxfRequest,
+    QpxfResultMetadata, QpxfSources, QpxfTransfer, SpectralEnvelopeConfig,
+    SpectralEnvelopeMissionConfig, SpectralEnvelopeStepping,
 };
 pub use state::{HbEnvelopeContinuationState, HbEnvelopeStateGuarantee};
 

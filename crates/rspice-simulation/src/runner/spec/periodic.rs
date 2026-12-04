@@ -793,7 +793,11 @@ fn qpsp_result(
     if response.request.noise_correlations {
         measurements.push(frequency_measurement(
             "periodic_noise_mixed_mode",
-            if response.request.mixed_mode { 1.0 } else { 0.0 },
+            if response.request.mixed_mode {
+                1.0
+            } else {
+                0.0
+            },
             "1",
         ));
     }
@@ -893,7 +897,12 @@ fn qpsp_result(
         }
         let (real, imaginary): (Vec<f64>, Vec<f64>) = parameters
             .iter()
-            .map(|p| (p.optimum_source_reflection.re, p.optimum_source_reflection.im))
+            .map(|p| {
+                (
+                    p.optimum_source_reflection.re,
+                    p.optimum_source_reflection.im,
+                )
+            })
             .unzip();
         let mut optimum = SampledWaveform::new_complex("PN_Sopt", offsets.clone(), real, imaginary);
         optimum.y_unit = "1".into();

@@ -1125,7 +1125,9 @@ fn export_touchstone(
         waveform
             .complex
             .as_ref()
-            .and_then(|complex| rspice_results::network_matrix::trace_identity(&complex.source_name))
+            .and_then(|complex| {
+                rspice_results::network_matrix::trace_identity(&complex.source_name)
+            })
             .is_some_and(|identity| !identity.physical_ports)
     });
     let chosen = [member];

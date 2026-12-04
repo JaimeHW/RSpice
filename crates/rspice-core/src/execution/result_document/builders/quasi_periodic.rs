@@ -392,6 +392,14 @@ pub(in crate::execution::result_document) fn qpss_projection(
     Ok(builder)
 }
 
+/// One noise parameter's signal: its name, its unit, and its value at an
+/// offset, `None` where the run did not ask for it.
+type NoiseParameterSeries = (
+    &'static str,
+    SignalUnit,
+    fn(&QpspNoiseParameters) -> Option<f64>,
+);
+
 pub(in crate::execution::result_document) fn qpsp_projection(
     result: &QpspAnalysisResult,
 ) -> Result<PrimaryProjection, ResultDocumentError> {
@@ -447,7 +455,7 @@ pub(in crate::execution::result_document) fn qpsp_projection(
         }
     }
     if let Some(parameters) = &result.noise_parameters {
-        let series: [(&str, SignalUnit, fn(&QpspNoiseParameters) -> Option<f64>); 7] = [
+        let series: [NoiseParameterSeries; 7] = [
             ("PN_Rn", SignalUnit::Ohm, |p| Some(p.noise_resistance_ohm)),
             ("PN_F", SignalUnit::Dimensionless, |p| Some(p.noise_factor)),
             ("PN_Fmin", SignalUnit::Dimensionless, |p| {

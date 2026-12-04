@@ -193,7 +193,10 @@ impl QuasiPeriodicSParameterDraft {
         // its own row.
         for (label, arity) in [
             ("Noise output sideband", Some(output.len())),
-            ("DSB image sideband (optional)", image.as_ref().map(Vec::len)),
+            (
+                "DSB image sideband (optional)",
+                image.as_ref().map(Vec::len),
+            ),
         ] {
             if arity.is_some_and(|arity| arity != input.len()) {
                 rows.refuse(

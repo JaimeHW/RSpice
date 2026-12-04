@@ -1,10 +1,10 @@
 //! QPSP with its second tone silent reduces to HBSP: the mixed-mode matrix,
 //! the noise waves and the noise parameters, through both services.
 use super::*;
-use rspice_simulation_contract::config::FrequencySweep;
 use crate::engine_services::test_entry::{ctx, parse};
 use crate::engine_services::{
-    HbRunConfig, HbToneRunConfig, PspRunConfig, run_hb_analysis_with_dc_seed_on_materialized_with_context,
+    HbRunConfig, HbToneRunConfig, PspRunConfig,
+    run_hb_analysis_with_dc_seed_on_materialized_with_context,
     run_hbsp_analysis_from_hb_on_materialized_with_context,
     run_qpss_analysis_with_dc_seed_on_materialized_with_context,
 };
@@ -13,6 +13,7 @@ use rspice_core::analysis::s_param::PeriodicPortNoiseReference;
 use rspice_core::engine::QpssConfig;
 use rspice_core::netlist::{AnalysisCommand, Netlist};
 use rspice_core::{Complex64, Value};
+use rspice_simulation_contract::config::FrequencySweep;
 
 const F1: Value = 1e6;
 const OFFSET: Value = 0.13e6;
@@ -160,14 +161,15 @@ fn with_its_second_tone_silent_qpsp_reports_hbsps_mixed_mode_matrix_and_port_noi
             )
             .unwrap();
         assert_eq!(
-            result.noise_trace_name(
-                path.output_port - 1,
-                band(path.output_sideband),
-                path.input_port - 1,
-                band(path.input_sideband),
-            )
-            .split('[')
-            .next(),
+            result
+                .noise_trace_name(
+                    path.output_port - 1,
+                    band(path.output_sideband),
+                    path.input_port - 1,
+                    band(path.input_sideband),
+                )
+                .split('[')
+                .next(),
             Some(path.base_name.as_str())
         );
         worst_correlation = worst_correlation.max((value - path.values[0]).norm() / scale);
@@ -199,8 +201,14 @@ fn with_its_second_tone_silent_qpsp_reports_hbsps_mixed_mode_matrix_and_port_noi
         10.0 * value.noise_factor.log10()
     );
     assert!(worst_scattering < 1e-9, "scattering {worst_scattering:e}");
-    assert!(worst_correlation < 1e-9, "noise waves {worst_correlation:e}");
-    assert!(worst_parameter < 1e-9, "noise parameters {worst_parameter:e}");
+    assert!(
+        worst_correlation < 1e-9,
+        "noise waves {worst_correlation:e}"
+    );
+    assert!(
+        worst_parameter < 1e-9,
+        "noise parameters {worst_parameter:e}"
+    );
     // The cross term converts modes, so the check is not of zeros.
     assert!(result.coefficient(0, 2, band(1), 1, band(0)).norm() > 1e-4);
 }
