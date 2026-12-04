@@ -484,9 +484,7 @@ fn create(model: &mut Model, insert_after: Option<SheetId>) -> Result<(SheetId, 
 }
 
 /// Resolve the drawing sheet a newly created sheet is printed on, under the
-/// project's own new-sheet policy. Nothing asks for a new sheet's format, so
-/// `Ask` takes the format it would have offered first: the one last chosen,
-/// where the project remembers it, else the open sheet's.
+/// project's own new-sheet policy.
 fn new_sheet_page_format(
     settings: &crate::state::DrawingSheetProjectSettings,
     catalog: &SheetCatalog,
@@ -508,12 +506,6 @@ fn new_sheet_page_format(
         DrawingSheetNewSheetPolicy::MatchCurrent => {
             current.unwrap_or_else(|| settings.default_format.clone())
         }
-        DrawingSheetNewSheetPolicy::Ask => settings
-            .remember_last_explicit_format
-            .then(|| settings.last_explicit_format.clone())
-            .flatten()
-            .or(current)
-            .unwrap_or_else(|| settings.default_format.clone()),
     })
 }
 

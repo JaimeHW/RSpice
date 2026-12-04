@@ -738,7 +738,6 @@ fn behavior_band(
                 let selected = state.draft_project.new_sheet_policy;
                 let policies = [
                     DrawingSheetNewSheetPolicy::ProjectDefault,
-                    DrawingSheetNewSheetPolicy::Ask,
                     DrawingSheetNewSheetPolicy::MatchCurrent,
                 ];
                 let labels = policies
@@ -1696,7 +1695,6 @@ fn default_record_summary(format: &SchematicSheetFormat) -> String {
 fn new_sheet_policy_label(value: DrawingSheetNewSheetPolicy) -> &'static str {
     match value {
         DrawingSheetNewSheetPolicy::ProjectDefault => "Follow the project default",
-        DrawingSheetNewSheetPolicy::Ask => "Ask in the New Sheet dialog",
         DrawingSheetNewSheetPolicy::MatchCurrent => "Copy the current sheet's format",
     }
 }
@@ -1705,9 +1703,6 @@ fn new_sheet_policy_note(value: DrawingSheetNewSheetPolicy) -> &'static str {
     match value {
         DrawingSheetNewSheetPolicy::ProjectDefault => {
             "New sheets follow the project default. Sheet properties can still give one a format of its own afterwards."
-        }
-        DrawingSheetNewSheetPolicy::Ask => {
-            "Sheet creation opens on a format step with the project default preselected."
         }
         DrawingSheetNewSheetPolicy::MatchCurrent => {
             "A new sheet copies the open sheet's effective format as an explicit override and stops following the default."

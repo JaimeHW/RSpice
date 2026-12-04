@@ -18,7 +18,6 @@ pub enum DrawingSheetPresetScope {
 pub enum DrawingSheetNewSheetPolicy {
     #[default]
     ProjectDefault,
-    Ask,
     MatchCurrent,
 }
 
