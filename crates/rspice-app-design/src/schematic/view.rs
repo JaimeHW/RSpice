@@ -45,6 +45,7 @@ pub(crate) mod selection_layout;
 pub mod selection_transform;
 pub mod sheet_visibility;
 mod shelf_drag;
+pub(crate) mod simulation_exclusion;
 mod snap_resolution;
 pub(crate) mod standard_value_snap;
 pub mod stretch_interaction;

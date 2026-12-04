@@ -129,6 +129,9 @@ pub enum ContextAction {
     /// Mark the pin whose end the menu was opened on as meant to stay open,
     /// or clear its mark.
     NoConnection,
+    /// Leave the selected parts out of simulation, or put them back: a check
+    /// row.
+    ExcludeFromSimulation,
 }
 
 /// The Arrange page's commands, in the Design menu's order: turn and flip,

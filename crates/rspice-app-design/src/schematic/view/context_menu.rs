@@ -186,6 +186,13 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         DesignCommand::ResetLabelPosition,
         None,
     ),
+    // A check row, ticked while every selected part is left out; a press
+    // on a selection that is not wholly out leaves them all out.
+    named_row(
+        ContextAction::ExcludeFromSimulation,
+        super::simulation_exclusion::EXCLUDE_FROM_SIMULATION,
+        None,
+    ),
     // The stimulus-library group, which exists only in a placed source's menu
     // and states the verbs that source's standing with the library calls for;
     // see `stimulus`.
@@ -568,6 +575,7 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
             matches!(subject, S::Wire | S::Junction | S::Pin)
         }
         ContextAction::NoConnection => subject == S::Pin,
+        ContextAction::ExcludeFromSimulation => part || subject == S::Selection,
         ContextAction::Cut | ContextAction::Copy | ContextAction::Delete => {
             !matches!(subject, S::Canvas | S::Pin)
         }
@@ -631,8 +639,9 @@ fn selection_holds_a_standard_value(state: &CanvasFacts<'_>) -> bool {
 /// they have something to act on: Snap to standard value on a resistor,
 /// capacitor or inductor; Reset label position on a part whose text moved;
 /// the stimulus group on a source, by its standing with the library; Update
-/// all instances where one is stale; Paste here with something to paste. A
-/// rule with nothing left under it goes too.
+/// all instances where one is stale; Paste here with something to paste;
+/// Exclude from simulation on a set that holds a part. A rule with nothing
+/// left under it goes too.
 pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<ContextEntry> {
     let subject = menu_subject(state, target);
     let mut entries: Vec<ContextEntry> = Vec::with_capacity(CONTEXT_ENTRIES.len());
@@ -652,6 +661,10 @@ pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<Conte
                 ContextAction::UpdateAllInstanceInterfaces => !stale_instances(state).is_empty(),
                 // Pasting needs something to paste.
                 ContextAction::Paste => !state.design.schematic_clipboard.is_empty(),
+                // A set of objects holding no part has nothing to leave out.
+                ContextAction::ExcludeFromSimulation => {
+                    subject != MenuSubject::Selection || !selected_part_ids(state).is_empty()
+                }
                 _ => true,
             },
         };
@@ -1370,6 +1383,7 @@ fn changes_the_view(action: ContextAction) -> bool {
             | ContextAction::ArrangeCommand(_)
             | ContextAction::SnapToStandardValue
             | ContextAction::ResetLabelPosition
+            | ContextAction::ExcludeFromSimulation
             | ContextAction::Cut
             | ContextAction::Paste
             | ContextAction::Duplicate
@@ -1749,6 +1763,10 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
         ContextAction::DrawWireFromHere | ContextAction::NameNet | ContextAction::NoConnection => {
             (true, "")
         }
+        ContextAction::ExcludeFromSimulation => (
+            writable && has_live_component,
+            "Select at least one editable part",
+        ),
         ContextAction::HighlightNet => match super::interaction::selected_net(
             state.model,
             state.design.schematic_visibility.net_highlighting,
@@ -1823,6 +1841,19 @@ pub fn execute_context_action(
         }
         ContextAction::SaveEveryLevelInside => set_block_rule(state, SaveBlockKeep::EveryLevel),
         ContextAction::SkipWhenSaving => set_block_rule(state, SaveBlockKeep::Skip),
+        ContextAction::ExcludeFromSimulation => {
+            let ids = selected_part_ids(&state.facts());
+            let excluded =
+                super::simulation_exclusion::exclusion_state(&state.model.schematic, &ids)
+                    .pressed();
+            if let Some(message) = super::simulation_exclusion::set_excluded_from_simulation(
+                &mut state.model.schematic,
+                &ids,
+                excluded,
+            ) {
+                state.prompt(message);
+            }
+        }
         ContextAction::ZoomBox => {
             state.model.schematic.session.editor.zoom_box.arm();
             state.prompt("Drag a box to zoom to it.");
@@ -2282,6 +2313,20 @@ fn menu_pin<'a>(
         .find_map(|(pin, end)| (end == at).then_some((component, pin)))
 }
 
+/// The selected parts, by id.
+fn selected_part_ids(state: &CanvasFacts<'_>) -> Vec<u64> {
+    let selection = &state.model.schematic.session.editor.selection;
+    state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter(|component| selection.has_component(component.id))
+        .map(|component| component.id)
+        .collect()
+}
+
 pub fn context_menu_view(
     state: &CanvasFacts<'_>,
     symbol_context: &SchematicSymbolContext,
@@ -2291,10 +2336,14 @@ pub fn context_menu_view(
     let pin_marked = menu_pin(state, symbol_context, binding.target, binding.click_pos)
         .is_some_and(|(component, pin)| component.is_no_connect(&pin));
     let kept = block_rule(state).flatten();
+    let excluded = super::simulation_exclusion::exclusion_state(
+        &state.model.schematic,
+        &selected_part_ids(state),
+    ) == rspice_ui_kit::widgets::CheckState::On;
     let resolve = |entries: &[ContextEntry]| {
         entries
             .iter()
-            .map(|entry| resolve_entry(state, ctx, *entry, (pin_marked, kept)))
+            .map(|entry| resolve_entry(state, ctx, *entry, (pin_marked, kept, excluded)))
             .collect::<Vec<_>>()
     };
     Some(ContextMenuView {
@@ -2319,13 +2368,14 @@ const fn canvas_key(action: ContextAction) -> Option<egui::Key> {
 
 /// One catalog entry as the menu draws it: available or not and why, with
 /// its key; checked when it is the No connection row of a pin that is
-/// marked (`pin_marked`), or a block row whose rule the instance holds
-/// (`kept`).
+/// marked (`pin_marked`), a block row whose rule the instance holds
+/// (`kept`), or the Exclude from simulation row of a selection whose every
+/// part is left out (`excluded`).
 fn resolve_entry(
     state: &CanvasFacts<'_>,
     ctx: &Context,
     entry: ContextEntry,
-    (pin_marked, kept): (bool, Option<SaveBlockKeep>),
+    (pin_marked, kept, excluded): (bool, Option<SaveBlockKeep>, bool),
 ) -> context_surface::ContextEntry {
     let ContextEntry::Command(command) = entry else {
         return context_surface::ContextEntry::Separator;
@@ -2351,6 +2401,7 @@ fn resolve_entry(
         disabled_reason,
         checked: match command.action {
             ContextAction::NoConnection => Some(pin_marked),
+            ContextAction::ExcludeFromSimulation => Some(excluded),
             ContextAction::SaveEveryLevelInside => Some(kept == Some(SaveBlockKeep::EveryLevel)),
             ContextAction::SkipWhenSaving => Some(kept == Some(SaveBlockKeep::Skip)),
             _ => None,

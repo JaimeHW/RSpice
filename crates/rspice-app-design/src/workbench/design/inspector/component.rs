@@ -68,6 +68,7 @@ pub fn component_panel(
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         super::variant::variant_section(ui, cx, &component);
         identity_section_with(ui, cx, &component, &contract);
+        simulation_exclusion_row(ui, cx, &[component.id]);
         terminals_section(ui, cx, &component, sheet);
         parameters_section_with(ui, cx, &component, &evidence, &contract);
         operating_point(ui, cx, &component);
@@ -182,6 +183,40 @@ fn identity_section_with(
     // Its rows are the sheet's own, never an undeclared value to remove.
     for row in contract.iter().filter(|row| row.is_identity()) {
         parameter_row(ui, cx, component, row);
+    }
+}
+
+/// Whether the parts `ids` names are left out of simulation, as a switch:
+/// on when every one is, off when none is, and off with "Mixed" after it when
+/// they differ. A press is one step of the history; on a mixed set it leaves
+/// every part out, as a first press would one part.
+pub(super) fn simulation_exclusion_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, ids: &[u64]) {
+    use crate::schematic::view::simulation_exclusion::{
+        EXCLUDE_FROM_SIMULATION, exclusion_state, set_excluded_from_simulation,
+    };
+    use rspice_ui_kit::widgets::CheckState;
+    let state = exclusion_state(&cx.model.schematic, ids);
+    let editable = !cx.model.schematic_edit_read_only();
+    let response = ui
+        .push_id(("design-inspector-exclude-from-simulation", ids), |ui| {
+            crate::workbench::design_system::property_row_switch_noted(
+                ui,
+                EXCLUDE_FROM_SIMULATION,
+                state == CheckState::On,
+                editable,
+                (state == CheckState::Mixed)
+                    .then_some(crate::workbench::app::dialogs::selection::shared_properties::MIXED),
+            )
+        })
+        .inner;
+    if response.changed()
+        && commit_pending_inspector_edit(cx.model, cx.wb)
+        && set_excluded_from_simulation(&mut cx.model.schematic, ids, state.pressed()).is_some()
+    {
+        rspice_app_runs::workbench::preflight::invalidate(
+            &mut cx.runs.preflight,
+            &mut *cx.handles.run_controller,
+        );
     }
 }
 

@@ -738,6 +738,15 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             return;
         }
         selection::instance_table(ui, cx, &selected.iter().collect::<Vec<_>>());
+        // Whether they are left out of simulation, for every one at once.
+        component::simulation_exclusion_row(
+            ui,
+            cx,
+            &selected
+                .iter()
+                .map(|component| component.id)
+                .collect::<Vec<_>>(),
+        );
         // Then what they all have, edited for every one at once.
         selection::shared_form(ui, cx);
     });

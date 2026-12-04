@@ -257,6 +257,7 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
         ),
         // G-12: the Arrange page, which a phone reaches only from here.
         ("Arrange", None),
+        ("Exclude from simulation", None),
         ("Cut", Some(ids::CUT)),
         ("Copy", Some(ids::COPY)),
         ("Duplicate", Some(ids::DUPLICATE)),
@@ -344,7 +345,7 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
     );
     assert_eq!(
         (catalog_of(&entries).len(), separators_in(&entries)),
-        (17, 3)
+        (18, 3)
     );
 
     // A wire: what a wire takes, and no master row.
@@ -376,7 +377,7 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
     );
     assert_eq!(
         (catalog_of(&entries).len(), separators_in(&entries)),
-        (17, 3)
+        (18, 3)
     );
 }
 
@@ -505,8 +506,8 @@ fn a_parts_fullest_menu_fits_without_scrolling() {
     let labels = labels_of(&entries);
     assert!(labels.contains(&"Snap to standard value"));
     assert!(labels.contains(&"Reset label position"));
-    // The header, 19 rows of 27 px and 3 rules of 9 px: 587 px of 635.
-    assert_eq!((labels.len(), separators_in(&entries)), (19, 3));
+    // The header, 20 rows of 27 px and 3 rules of 9 px: 614 px of 635.
+    assert_eq!((labels.len(), separators_in(&entries)), (20, 3));
 }
 
 /// A placed source's menu states the stimulus-library verbs its standing calls
@@ -1284,4 +1285,82 @@ fn a_wire_or_a_pin_end_starts_a_wire_or_a_label_where_it_was_clicked() {
         state.model.schematic.session.editor.wire_drawing.points,
         vec![pin]
     );
+}
+
+/// Exclude from simulation leaves the selected parts out as one step of the
+/// history each time. Ticked while every selected part is out; on a set that
+/// is partly out, a press leaves them all out. Undo puts each step back.
+#[test]
+fn exclude_from_simulation_leaves_the_selection_out_and_undo_puts_it_back() {
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![
+        Component::new(1, ComponentType::Resistor, Point::new(0, 0)).with_name_value("R1", "1k"),
+        Component::new(2, ComponentType::Resistor, Point::new(200, 0)).with_name_value("R2", "2k"),
+    ];
+    let excluded = |state: &DesignTestHost| -> Vec<bool> {
+        state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .map(Component::is_excluded_from_simulation)
+            .collect()
+    };
+    let press = |state: &mut DesignTestHost| {
+        assert!(action_availability(ContextAction::ExcludeFromSimulation, state).0);
+        let symbol_context = schematic_symbol_context(state);
+        execute_context_action(
+            ContextAction::ExcludeFromSimulation,
+            &mut canvas_parts(state),
+            Point::new(0, 0),
+            &symbol_context,
+        );
+    };
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(1);
+    assert!(
+        labels_of(&menu_entries(&state, ContextTarget::Component(1)))
+            .contains(&"Exclude from simulation")
+    );
+    press(&mut state);
+    assert_eq!(excluded(&state), [true, false]);
+    assert_eq!(state.prompt_text(), Some("R1 is excluded from simulation."));
+
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_component(2);
+    assert_eq!(
+        crate::schematic::view::simulation_exclusion::exclusion_state(
+            &state.model.schematic,
+            &[1, 2]
+        ),
+        rspice_ui_kit::widgets::CheckState::Mixed
+    );
+    press(&mut state);
+    assert_eq!(excluded(&state), [true, true]);
+    assert_eq!(state.prompt_text(), Some("R2 is excluded from simulation."));
+
+    press(&mut state);
+    assert_eq!(excluded(&state), [false, false]);
+    assert_eq!(
+        state.prompt_text(),
+        Some("2 parts are included in simulation.")
+    );
+
+    assert!(state.model.schematic.undo());
+    assert_eq!(excluded(&state), [true, true]);
+    assert!(state.model.schematic.undo());
+    assert_eq!(excluded(&state), [true, false]);
+    assert!(state.model.schematic.undo());
+    assert_eq!(excluded(&state), [false, false]);
 }
