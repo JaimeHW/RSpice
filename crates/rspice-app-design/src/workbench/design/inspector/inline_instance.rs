@@ -727,9 +727,13 @@ fn edit_row_in(
         return (None, acted);
     }
     if response.gained_focus() || response.changed() || stepped {
+        let opened = !cx.wb.inline_edit.is_editing(component.id, &field);
         if !begin_edit(cx, component.id, field.clone()) {
             restore_edit_focus(ui.ctx(), cx);
             return (None, acted);
+        }
+        if opened {
+            undo_from(ui.ctx(), response.id, &field_value(component, &field));
         }
         cx.wb.inline_edit.set_widget(response.id);
         if response.changed() || stepped {
@@ -767,6 +771,21 @@ fn edit_row_in(
         });
     }
     (rejection, acted)
+}
+
+/// Start the field `id`'s own Undo at `held`, the value the design holds as
+/// its edit opens: a field's Cmd+Z takes back what was typed since and
+/// stops there, never reaching a value from before the last one entered.
+fn undo_from(ctx: &egui::Context, id: egui::Id, held: &str) {
+    let Some(mut state) = egui::TextEdit::load_state(ctx, id) else {
+        return;
+    };
+    state.clear_undoer();
+    let mut undoer = state.undoer();
+    let end = egui::text::CCursor::new(held.chars().count());
+    undoer.add_undo(&(egui::text::CCursorRange::one(end), held.to_owned()));
+    state.set_undoer(undoer);
+    state.store(ctx, id);
 }
 
 /// What a net's off-sheet connectors declare, for the identity section.

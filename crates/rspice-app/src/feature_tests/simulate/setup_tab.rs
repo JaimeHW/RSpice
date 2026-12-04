@@ -579,3 +579,28 @@ fn the_edit_menu_names_a_setup_tab_step_for_what_it_changed() {
         "Undo Outputs edit"
     );
 }
+
+/// The inspector field's own Undo stops at the value the design holds: a
+/// value entered, more typed in the field, then Cmd+Z twice leaves the
+/// entered value in the field, never the one from before it.
+#[test]
+fn undo_in_an_inspector_field_stops_at_the_value_the_design_holds() {
+    let mut replay = design();
+    let resistor = select_the_resistor(&mut replay);
+    type_into(&mut replay, "Resistance, Ω", "4k");
+    replay.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(value_of(&replay.app, resistor), "4k");
+    type_into(&mut replay, "Resistance, Ω", "5k");
+
+    replay.key(Key::Z, PRIMARY);
+    replay.key(Key::Z, PRIMARY);
+
+    let (field, _) = field_and_focus(&mut replay, "Resistance, Ω");
+    assert_eq!(field.value, "4k", "the field stops at the entered value");
+    replay.click("Setup", Role::Tab);
+    assert_eq!(
+        value_of(&replay.app, resistor),
+        "4k",
+        "leaving it changes nothing"
+    );
+}
