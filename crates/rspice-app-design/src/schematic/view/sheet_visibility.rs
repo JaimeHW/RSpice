@@ -243,6 +243,44 @@ impl SchematicObjectKind {
     }
 }
 
+/// A kind of object the selection filter lets a click, a box and Select all
+/// take, or keeps out: Edit ▸ Selection filter ticks each one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionFilterKind {
+    /// Parts, cell instances and the cell's pins.
+    PartsAndPins,
+    /// Wires, buses, bus taps and junctions.
+    WiresAndBuses,
+    /// Net labels, off-sheet connectors and rails.
+    NetLabels,
+    /// Notes, shapes and probes.
+    NotesShapesAndProbes,
+}
+
+impl SelectionFilterKind {
+    /// Whether `filter` lets the selection take this kind.
+    pub fn taken(self, filter: SchematicSelectionFilter) -> bool {
+        match self {
+            Self::PartsAndPins => filter.instances,
+            Self::WiresAndBuses => filter.wires,
+            Self::NetLabels => filter.labels,
+            Self::NotesShapesAndProbes => filter.annotations,
+        }
+    }
+
+    /// Let the selection take this kind if `filter` kept it out, or keep it
+    /// out if it was taken.
+    pub fn flip(self, filter: &mut SchematicSelectionFilter) {
+        let taken = match self {
+            Self::PartsAndPins => &mut filter.instances,
+            Self::WiresAndBuses => &mut filter.wires,
+            Self::NetLabels => &mut filter.labels,
+            Self::NotesShapesAndProbes => &mut filter.annotations,
+        };
+        *taken = !*taken;
+    }
+}
+
 /// Every object of `kind` on the active sheet, whatever the selection filter
 /// admits.
 pub(crate) fn objects_of_kind_on_active_sheet(

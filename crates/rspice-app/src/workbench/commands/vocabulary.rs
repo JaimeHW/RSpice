@@ -15,7 +15,9 @@ use std::sync::LazyLock;
 
 use rspice_app_cloud::workbench::cloud::commands::CloudCommand;
 use rspice_app_code::workbench::code::commands::SourceCommand;
-use rspice_app_design::schematic::view::sheet_visibility::SchematicObjectKind;
+use rspice_app_design::schematic::view::sheet_visibility::{
+    SchematicObjectKind, SelectionFilterKind,
+};
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
 use rspice_app_models::workbench::models::commands::ModelsCommand;
@@ -377,6 +379,10 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::SelectOfKind(SchematicObjectKind::Pins).key(),
     DesignCommand::SelectOfKind(SchematicObjectKind::Text).key(),
     DesignCommand::SelectOfKind(SchematicObjectKind::Shapes).key(),
+    DesignCommand::SelectionFilter(SelectionFilterKind::PartsAndPins).key(),
+    DesignCommand::SelectionFilter(SelectionFilterKind::WiresAndBuses).key(),
+    DesignCommand::SelectionFilter(SelectionFilterKind::NetLabels).key(),
+    DesignCommand::SelectionFilter(SelectionFilterKind::NotesShapesAndProbes).key(),
     DesignCommand::RenameSelection.key(),
     DesignCommand::ObjectProperties.key(),
     WorkbenchCommand::FindInDesign.key(),

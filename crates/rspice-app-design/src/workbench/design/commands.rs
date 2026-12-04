@@ -5,7 +5,7 @@
 //! hierarchy, the design checks with their results' tour and clear, the
 //! schematic's annotations, the selection's turns, flips, layouts and snaps,
 //! the collinear join, the project's standard-value series, selecting by
-//! kind, Move, Stretch and Create array, the symbol swap and the interface
+//! kind and the selection filter, Move, Stretch and Create array, the symbol swap and the interface
 //! update, Highlight net and Properties, and the symbol editor's tools, pin
 //! turns, contract update and save with the way into and out of an in-place
 //! symbol edit.
@@ -16,7 +16,7 @@
 use egui::Key;
 use rspice_vocabulary::quantity::ESeries;
 
-use crate::schematic::view::sheet_visibility::SchematicObjectKind;
+use crate::schematic::view::sheet_visibility::{SchematicObjectKind, SelectionFilterKind};
 use crate::state::command_catalog::{
     CommandKey, CommandPlatform, ShortcutBinding, ShortcutChord, ShortcutContext, ShortcutKind,
 };
@@ -199,6 +199,9 @@ pub enum DesignCommand {
     /// Select every object of one kind on the active sheet in place of the
     /// selection.
     SelectOfKind(SchematicObjectKind),
+    /// Let a click, a box and Select all take one kind of object, or keep it
+    /// out: the schematic's selection filter.
+    SelectionFilter(SelectionFilterKind),
     /// Open the properties of what is selected: the one object's form, one
     /// form over several instances, or the symbol's Inspector.
     ObjectProperties,
@@ -459,7 +462,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 112] = [
+    pub const ALL: [Self; 116] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -550,6 +553,10 @@ impl DesignCommand {
         Self::SelectOfKind(SchematicObjectKind::Pins),
         Self::SelectOfKind(SchematicObjectKind::Text),
         Self::SelectOfKind(SchematicObjectKind::Shapes),
+        Self::SelectionFilter(SelectionFilterKind::PartsAndPins),
+        Self::SelectionFilter(SelectionFilterKind::WiresAndBuses),
+        Self::SelectionFilter(SelectionFilterKind::NetLabels),
+        Self::SelectionFilter(SelectionFilterKind::NotesShapesAndProbes),
         Self::ObjectProperties,
         Self::MoveSelection,
         Self::StretchSelection,
@@ -673,6 +680,18 @@ impl DesignCommand {
             Self::SelectOfKind(SchematicObjectKind::Pins) => CommandKey::new("select-pins"),
             Self::SelectOfKind(SchematicObjectKind::Text) => CommandKey::new("select-text"),
             Self::SelectOfKind(SchematicObjectKind::Shapes) => CommandKey::new("select-shapes"),
+            Self::SelectionFilter(SelectionFilterKind::PartsAndPins) => {
+                CommandKey::new("selection-filter-parts")
+            }
+            Self::SelectionFilter(SelectionFilterKind::WiresAndBuses) => {
+                CommandKey::new("selection-filter-wires")
+            }
+            Self::SelectionFilter(SelectionFilterKind::NetLabels) => {
+                CommandKey::new("selection-filter-labels")
+            }
+            Self::SelectionFilter(SelectionFilterKind::NotesShapesAndProbes) => {
+                CommandKey::new("selection-filter-annotations")
+            }
             Self::ObjectProperties => CommandKey::new("object-properties"),
             Self::MoveSelection => CommandKey::new("move-selection"),
             Self::StretchSelection => CommandKey::new("stretch-selection"),
@@ -1086,6 +1105,17 @@ impl DesignCommand {
                     SchematicObjectKind::Pins => "Select pins",
                     SchematicObjectKind::Text => "Select text",
                     SchematicObjectKind::Shapes => "Select shapes",
+                };
+                (label, "Edit", palette, edit, NONE)
+            }
+            Self::SelectionFilter(kind) => {
+                let label = match kind {
+                    SelectionFilterKind::PartsAndPins => "Selection filter: parts and pins",
+                    SelectionFilterKind::WiresAndBuses => "Selection filter: wires and buses",
+                    SelectionFilterKind::NetLabels => "Selection filter: net labels",
+                    SelectionFilterKind::NotesShapesAndProbes => {
+                        "Selection filter: notes, shapes and probes"
+                    }
                 };
                 (label, "Edit", palette, edit, NONE)
             }

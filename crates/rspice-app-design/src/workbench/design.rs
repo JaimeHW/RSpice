@@ -480,7 +480,10 @@ impl CommandSet for DesignCommand {
                     Some("open an editable schematic or testbench")
                 }
             }
-            Self::SelectOfKind(_) if !schematic => Some("open a schematic or testbench"),
+            Self::SelectOfKind(_) | Self::SelectionFilter(_) if !schematic => {
+                Some("open a schematic or testbench")
+            }
+            Self::SelectionFilter(_) => None,
             Self::SelectOfKind(kind) => objects_of_kind_on_active_sheet(reads.model, kind)
                 .is_empty()
                 .then_some(kind.absent()),
@@ -696,7 +699,8 @@ impl CommandSet for DesignCommand {
 
     /// The grid styles are one choice: the style the schematic draws is the
     /// one checked. Each annotation is checked while the schematic shows it,
-    /// and the standard-value series while the project steps along it.
+    /// the standard-value series while the project steps along it, and each
+    /// kind of object while the selection filter takes it.
     fn checked(self, reads: &Reads<'_, DesignFeature>) -> Option<bool> {
         let annotations = reads.state.schematic_visibility.annotations;
         let style = match self {
@@ -716,6 +720,9 @@ impl CommandSet for DesignCommand {
                 return Some(reads.state.symbol.editor.preview_as_placed);
             }
             Self::SymbolSnapToGrid => return Some(reads.state.symbol.editor.snap_to_grid),
+            Self::SelectionFilter(kind) => {
+                return Some(kind.taken(reads.state.schematic_selection_filter));
+            }
             _ => return None,
         };
         Some(reads.state.grid == style)
@@ -1074,6 +1081,7 @@ impl CommandSet for DesignCommand {
             Self::SelectOfKind(kind) => {
                 select_schematic_objects_of_kind(cx.model, cx.wb, kind);
             }
+            Self::SelectionFilter(kind) => kind.flip(&mut cx.state.schematic_selection_filter),
             // A symbol in front shows its one selected pin or shape in the
             // Inspector.
             Self::ObjectProperties if routed::symbol_editor(cx.wb.workspace, cx.model) => {

@@ -4,7 +4,9 @@
 //! transient's voltages.
 
 use super::*;
-use rspice_app_design::schematic::view::sheet_visibility::SchematicObjectKind;
+use rspice_app_design::schematic::view::sheet_visibility::{
+    SchematicObjectKind, SelectionFilterKind,
+};
 use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
 use rspice_app_state::state::{
     ComponentType, DesignNote, DesignNoteKind, DocumentationShape, DocumentationShapeGeometry,
@@ -101,6 +103,37 @@ fn select_by_kind_selects_exactly_that_kind() {
             "{kind:?}"
         );
     }
+}
+
+/// Edit ▸ Selection filter's ticks are the filter: unticking Wires and buses
+/// keeps every wire out of Select all, ticking it lets them back in.
+#[test]
+fn the_selection_filter_ticks_keep_a_kind_out_of_select_all() {
+    let (mut app, _) = sheet_with_every_kind();
+    let wires = DesignCommand::SelectionFilter(SelectionFilterKind::WiresAndBuses).key();
+    assert_eq!(app.command_checked(wires), Some(true));
+
+    app.execute(wires);
+    assert_eq!(app.command_checked(wires), Some(false));
+    app.execute(ids::SELECT_ALL);
+    let selection = &app.state.model.schematic.session.editor.selection;
+    assert!(selection.wires.is_empty());
+    assert!(!selection.components.is_empty());
+    assert!(!selection.net_labels.is_empty());
+
+    app.execute(wires);
+    assert_eq!(app.command_checked(wires), Some(true));
+    app.execute(ids::SELECT_ALL);
+    assert!(
+        !app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .wires
+            .is_empty()
+    );
 }
 
 /// A kind the sheet has none of is offered greyed, saying so.

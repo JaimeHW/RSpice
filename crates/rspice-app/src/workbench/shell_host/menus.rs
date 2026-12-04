@@ -7,7 +7,9 @@ use crate::workbench::commands::vocabulary::ShellCommand;
 use rspice_app_cloud::workbench::cloud::commands::CloudCommand;
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::code::{SOURCE_EDIT_MENU, SOURCE_VIEW_ROWS};
-use rspice_app_design::schematic::view::sheet_visibility::SchematicObjectKind;
+use rspice_app_design::schematic::view::sheet_visibility::{
+    SchematicObjectKind, SelectionFilterKind,
+};
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
 use rspice_app_models::workbench::models::commands::ModelsCommand;
@@ -261,8 +263,9 @@ const EDIT_MENU: &[MenuEntry] = &[
     ),
 ];
 
-/// Edit over a drawing. Its 24 rows have 21 letters to give as access keys:
-/// Deselect all, the Select submenu and Find previous go without.
+/// Edit over a drawing. Its 25 rows have 21 letters to give as access keys:
+/// Deselect all, the Select and Selection filter submenus and Find previous
+/// go without.
 const DRAWING_EDIT_MENU: &[MenuEntry] = &[
     workbench(WorkbenchCommand::Undo).access('U'),
     workbench(WorkbenchCommand::Redo).access('R'),
@@ -281,7 +284,10 @@ const DRAWING_EDIT_MENU: &[MenuEntry] = &[
     // A symbol view's objects are its own; these kinds are a schematic's.
     MenuEntry::Only(
         MenuContext::NotSymbolView,
-        &[MenuEntry::submenu("Select", SELECT_MENU)],
+        &[
+            MenuEntry::submenu("Select", SELECT_MENU),
+            MenuEntry::submenu("Selection filter", SELECTION_FILTER_MENU),
+        ],
     ),
     Separator,
     // What is done to the selection, then to one object, then finding one.
@@ -333,6 +339,31 @@ const SELECT_MENU: &[MenuEntry] = &[
         "Shapes",
     )
     .access('S'),
+];
+
+/// The kinds a click, a box and Select all may take, each ticked while it
+/// can be: the schematic's selection filter.
+const SELECTION_FILTER_MENU: &[MenuEntry] = &[
+    design_as(
+        DesignCommand::SelectionFilter(SelectionFilterKind::PartsAndPins),
+        "Parts and pins",
+    )
+    .access('P'),
+    design_as(
+        DesignCommand::SelectionFilter(SelectionFilterKind::WiresAndBuses),
+        "Wires and buses",
+    )
+    .access('W'),
+    design_as(
+        DesignCommand::SelectionFilter(SelectionFilterKind::NetLabels),
+        "Net labels",
+    )
+    .access('L'),
+    design_as(
+        DesignCommand::SelectionFilter(SelectionFilterKind::NotesShapesAndProbes),
+        "Notes, shapes and probes",
+    )
+    .access('N'),
 ];
 
 /// View: how near, what is drawn over the drawing, which panels stand
