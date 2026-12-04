@@ -329,6 +329,9 @@ impl Host for RSpiceApp {
                 use rspice_app_design::workbench::design::inspector as design;
                 use rspice_app_design::workbench::design::inspector::stimulus;
 
+                if workspace == Workspace::Design {
+                    settle_left_dock_page(app);
+                }
                 match workspace {
                     // Design's Setup page: the active test's analyses,
                     // variables and outputs beside the drawing, drawn by the
@@ -1432,6 +1435,30 @@ impl DocumentHost for AppState {
 
     fn commit_pending_edit(&mut self) -> bool {
         self.commit_pending_inspector_edit()
+    }
+}
+
+/// Settle what the page of Design's dock the reader just left still holds,
+/// the first pass the other page draws: an inspector value typed and not
+/// entered is applied, or set aside with its reason, as moving to another
+/// field does, and a value open on the Setup page commits as Tab commits it.
+/// Neither page draws the other's fields, so nothing else would settle them,
+/// and a value left pending landed later and out of order: at the next Run,
+/// or folded into an Undo.
+fn settle_left_dock_page(app: &mut RSpiceApp) {
+    let page = app.state.workbench.design_dock_page;
+    let left = app.state.design.dock_page_drawn.replace(page);
+    match left {
+        Some(DesignDockPage::Inspector) if page == DesignDockPage::Setup => {
+            rspice_app_design::workbench::app::actions::workspace::leave_inline_field(
+                &mut app.state.model,
+                &mut app.state.workbench,
+            );
+        }
+        Some(DesignDockPage::Setup) if page == DesignDockPage::Inspector => {
+            SimulateFeature::commit_open_drafts(&mut features::cx(app));
+        }
+        _ => {}
     }
 }
 

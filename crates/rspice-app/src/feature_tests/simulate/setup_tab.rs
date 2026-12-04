@@ -8,7 +8,7 @@ use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_state::simulation::plan::AnalysisDraft;
-use rspice_app_state::state::{Point, Tool};
+use rspice_app_state::state::{ComponentType, Point, Tool};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::framework::host::Host;
@@ -228,6 +228,77 @@ fn undo_in_a_setup_field_takes_back_the_typing_and_leaves_the_drawing() {
 
     assert!(wire_stands(&replay.app, wire), "the drawing step stays");
     assert_eq!(planned_stop(&replay.app), PLANNED_STOP);
+}
+
+/// The fixture's resistor, selected so the inspector shows it.
+fn select_the_resistor(replay: &mut Replay) -> u64 {
+    let schematic = &mut replay.app.state.model.schematic;
+    let id = schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.kind == ComponentType::Resistor)
+        .map(|component| component.id)
+        .expect("the fixture draws a resistor");
+    schematic.session.editor.selection.select_component(id);
+    replay.frames(Vec::new());
+    id
+}
+
+fn value_of(app: &RSpiceApp, id: u64) -> String {
+    app.state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == id)
+        .map(|component| component.value.clone())
+        .expect("the part")
+}
+
+/// A value typed into the inspector and not entered is applied as the dock
+/// turns to its Setup page, as moving to another field applies it, and it
+/// is the newest step of Undo.
+#[test]
+fn a_value_typed_in_the_inspector_is_applied_as_the_dock_turns_to_setup() {
+    let mut replay = design();
+    let resistor = select_the_resistor(&mut replay);
+    let drawn = value_of(&replay.app, resistor);
+    type_into(&mut replay, "Resistance, Ω", "2k");
+    assert_eq!(
+        value_of(&replay.app, resistor),
+        drawn,
+        "typed, not yet applied"
+    );
+
+    replay.click("Setup", Role::Tab);
+
+    assert_eq!(value_of(&replay.app, resistor), "2k");
+    replay.key(Key::Z, PRIMARY);
+    assert_eq!(
+        value_of(&replay.app, resistor),
+        drawn,
+        "Undo takes the value back"
+    );
+}
+
+/// A value typed on the Setup page and not entered commits as the dock
+/// turns back to its Inspector page, as Tab commits it.
+#[test]
+fn a_value_typed_on_the_setup_page_commits_as_the_dock_turns_to_the_inspector() {
+    let mut replay = design();
+    open_transient_on_the_setup_tab(&mut replay);
+    type_into(&mut replay, "Stop time", "100n");
+    assert_eq!(
+        planned_stop(&replay.app),
+        PLANNED_STOP,
+        "typed, not yet applied"
+    );
+
+    replay.click("Inspector", Role::Tab);
+
+    assert_eq!(planned_stop(&replay.app), "100n");
 }
 
 /// A step of the tests list is a setup step too: in Design, Undo takes a

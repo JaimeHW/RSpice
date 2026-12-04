@@ -260,6 +260,10 @@ pub struct DesignState {
     /// whatever else the selection would read as, so the edit can be
     /// corrected. Each frame's inspector prepare sets it.
     pub inspector_holds_failed_edit: Option<u64>,
+    /// The page Design's dock drew last. Neither page draws the other's
+    /// fields, so the first pass the other page draws settles what the page
+    /// left still holds.
+    pub dock_page_drawn: Option<rspice_app_workbench::workbench::state::DesignDockPage>,
 }
 
 impl DesignState {
