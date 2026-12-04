@@ -126,6 +126,79 @@ fn an_a3_sheet_with_nothing_saved_exports_on_a3_at_one_to_one() {
     }
 }
 
+/// A printer takes one paper size per job, so a cell view whose two sheets
+/// differ in size cannot print each sheet on its own paper. The dialog says
+/// so while the page is set up, naming the sheets, and offers no Print: the
+/// spooler used to refuse only after Print, in its own words. Exported, the
+/// same sheets keep their own sizes.
+#[test]
+fn sheets_of_two_sizes_sent_to_a_printer_are_refused_before_print() {
+    use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::PaperDraft;
+    use rspice_app_state::state::{
+        AuthoredDrawingSheetSize, DrawingSheetInheritance, DrawingSheetStandard,
+        SchematicPageOrientation, SheetDefinition,
+    };
+
+    let (mut app, _) = exporting_an_a3_sheet();
+    let active_key = app.state.model.workspace.content.active_key();
+    let project = app.state.model.workspace.content.project.id().as_uuid();
+    let design = &mut app.state.model.workspace.content.design_management;
+    let a4_portrait = design
+        .drawing_sheet_settings()
+        .default_format
+        .try_update(|draft| {
+            draft.authored_size = AuthoredDrawingSheetSize::Standard {
+                standard: DrawingSheetStandard::IsoA4,
+            };
+            draft.orientation = SchematicPageOrientation::Portrait;
+            draft.inheritance = DrawingSheetInheritance::Explicit;
+        })
+        .unwrap();
+    let first = design
+        .bootstrap_for_cell_view(&active_key, "First", std::iter::empty())
+        .unwrap();
+    design
+        .sheet_catalog_mut(&active_key)
+        .unwrap()
+        .create_sheet_with_page_format(
+            SheetDefinition {
+                name: "Second".to_owned(),
+            },
+            Some(first),
+            a4_portrait,
+        )
+        .unwrap();
+    let resolved = resolve_retained_hardcopy_source(
+        &app.state,
+        &format!("project:{project}:cell-view:{active_key}"),
+        rspice_hardcopy_contract::HardcopyScope::AllSheetsOrPanes,
+    )
+    .unwrap();
+    apply_open_resolved(
+        &mut hardcopy_parts(&mut app),
+        HardcopyWorkflow::Print,
+        resolved,
+    )
+    .unwrap();
+
+    let dialog = &mut app.state.hardcopy.hardcopy;
+    dialog.paper = PaperDraft::MatchAuthoredSheets;
+    dialog.format = OutputFormat::NativePrinter;
+    dialog.refresh_preview();
+    assert!(dialog.preview_plan.is_none(), "Print is offered");
+    assert_eq!(
+        dialog.error.as_deref(),
+        Some(
+            "a printer takes one paper size per job, and sheet 2 is ISO A4 portrait where \
+             sheet 1 is ISO A3 landscape; choose one Size for every sheet"
+        )
+    );
+
+    dialog.format = OutputFormat::PdfVector;
+    dialog.refresh_preview();
+    assert!(dialog.preview_plan.is_some(), "{:?}", dialog.error);
+}
+
 /// Pages `setup`'s layout would send to a printer whose driver reports
 /// `geometry` at `dpi`.
 fn printer_pages(

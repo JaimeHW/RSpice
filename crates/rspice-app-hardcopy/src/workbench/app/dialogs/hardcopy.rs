@@ -253,6 +253,15 @@ pub enum HardcopyDialogError {
     OutsideSheetContentDecisionRequired,
     #[error("could not validate schematic drawing-sheet output: {0}")]
     SchematicOutputSource(String),
+    #[error(
+        "a printer takes one paper size per job, and sheet {sheet} is {paper} where sheet {first_sheet} is {first_paper}; choose one Size for every sheet"
+    )]
+    PrinterPaperDiffersBySheet {
+        first_sheet: u32,
+        first_paper: String,
+        sheet: u32,
+        paper: String,
+    },
 }
 
 impl HardcopyDialogError {
@@ -273,6 +282,7 @@ impl HardcopyDialogError {
             // its own drawing sheet, which is a property of the source rather
             // than of anything the sheet section can be set to.
             Self::SchematicOutputSource(_) => None,
+            Self::PrinterPaperDiffersBySheet { .. } => Some(HardcopySection::Page),
         }
     }
 }
@@ -984,6 +994,7 @@ impl HardcopyDialogState {
         print_mapping: &PrintMappingTable,
     ) -> Result<HardcopySetup, HardcopyDialogError> {
         self.validate_schematic_output_contract()?;
+        self.validate_one_paper_per_printer_job()?;
         self.assemble_setup(print_mapping, false)
     }
 
@@ -1089,6 +1100,48 @@ impl HardcopyDialogState {
                 .map(|(first, last)| rspice_hardcopy_contract::PageRange::try_new(first, last))
                 .transpose()?,
         )?)
+    }
+
+    /// A printer takes one paper size per job, so drawing sheets of different
+    /// sizes or orientations cannot each print on their own paper. Said here,
+    /// while the page is set up, rather than by the spooler after Print.
+    fn validate_one_paper_per_printer_job(&self) -> Result<(), HardcopyDialogError> {
+        if self.format != OutputFormat::NativePrinter
+            || !matches!(self.paper, PaperDraft::MatchAuthoredSheets)
+        {
+            return Ok(());
+        }
+        let Some(media) = self
+            .resolved_document
+            .as_ref()
+            .and_then(|document| document.authored_sheet_output_media().ok())
+        else {
+            return Ok(());
+        };
+        let Some(first) = media.first() else {
+            return Ok(());
+        };
+        let Some(other) = media
+            .iter()
+            .find(|entry| entry.dimensions() != first.dimensions())
+        else {
+            return Ok(());
+        };
+        // "ISO A4 portrait · 210 × 297 mm" reads "ISO A4 portrait".
+        let paper = |entry: &AuthoredSheetMedia| {
+            entry
+                .name()
+                .split(" · ")
+                .next()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Err(HardcopyDialogError::PrinterPaperDiffersBySheet {
+            first_sheet: first.section_ordinal() + 1,
+            first_paper: paper(first),
+            sheet: other.section_ordinal() + 1,
+            paper: paper(other),
+        })
     }
 
     fn validate_schematic_output_contract(&self) -> Result<(), HardcopyDialogError> {

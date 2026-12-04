@@ -670,9 +670,7 @@ pub enum HardcopyPrintError {
     PrinterCapabilitiesChanged,
     #[error("printer does not support the planned paper dimensions")]
     UnsupportedPaper,
-    #[error(
-        "the selected native printer cannot switch physical media or orientation between authored sheets in one job"
-    )]
+    #[error("a printer takes one paper size per job, and these sheets differ in size")]
     MixedAuthoredMediaUnsupported,
     #[error("selected printer paper '{0}' is invalid or unavailable")]
     UnsupportedPaperIdentity(String),
