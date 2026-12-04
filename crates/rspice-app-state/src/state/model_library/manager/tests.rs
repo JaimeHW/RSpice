@@ -1762,14 +1762,14 @@ fn a_folder_scan_reads_every_model_extension_and_passes_over_notes() {
 #[test]
 fn browser_selected_sources_remain_generic_project_imports() {
     let mut manager = ModelLibraryManager::new();
-    let entry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../models/spice/foundation/lib/foundation.lib");
-    let bytes = std::fs::read(entry).expect("foundation entry is readable");
+    let bytes = b"* discretes\n.model D1N4148 D (IS=2.52n N=1.752)\n\
+                  .model Q2N3904 NPN (IS=6.734f BF=416.4)\n"
+        .to_vec();
     let library = manager
         .load_library_bundle_from_root(
-            "foundation.lib",
-            "lib/foundation.lib",
-            vec![("lib/foundation.lib".to_owned(), bytes.clone())],
+            "discretes.lib",
+            "lib/discretes.lib",
+            vec![("lib/discretes.lib".to_owned(), bytes.clone())],
             None,
         )
         .expect("selected entry imports from retained bytes");
@@ -1783,9 +1783,9 @@ fn browser_selected_sources_remain_generic_project_imports() {
 
     let collision = manager
         .load_library_bundle_from_root(
-            "foundation.lib",
-            "lib/foundation.lib",
-            vec![("lib/foundation.lib".to_owned(), bytes.clone())],
+            "discretes.lib",
+            "lib/discretes.lib",
+            vec![("lib/discretes.lib".to_owned(), bytes.clone())],
             None,
         )
         .expect_err("an existing import cannot be overwritten implicitly");
@@ -1798,10 +1798,10 @@ fn browser_selected_sources_remain_generic_project_imports() {
     let mut extra_manager = ModelLibraryManager::new();
     let imported_with_unrelated_source = extra_manager
         .load_library_bundle_from_root(
-            "foundation.lib",
-            "lib/foundation.lib",
+            "discretes.lib",
+            "lib/discretes.lib",
             vec![
-                ("lib/foundation.lib".to_owned(), bytes),
+                ("lib/discretes.lib".to_owned(), bytes),
                 (
                     "unrelated.lib".to_owned(),
                     b".model unrelated D (IS=2e-14)\n".to_vec(),

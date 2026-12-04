@@ -851,7 +851,7 @@ fn characteristic_card(ui: &mut Ui, detail: &SelectedModelDetail<'_>, height: f3
             if envelope.is_empty() {
                 // A built-in card declares nothing because the engine holds
                 // its defaults, which is its design and not a gap in it. The
-                // general copy read as the latter on every foundation family.
+                // general copy read as the latter on every built-in family.
                 if detail.engine_owned {
                     empty_state(
                         ui,

@@ -7,7 +7,7 @@ use super::{ModelsCatalogSortKey, ModelsTableSort, RSpicePartFacet};
 /// named here as one nothing offers.
 ///
 /// A class no facet filters on hides its parts behind "All classes", which
-/// is how the two foundation power MOSFETs and every p-channel MESFET
+/// is how polarity-typed power MOSFETs and every p-channel MESFET
 /// became unreachable — each by a different one-line omission, and neither
 /// visible from the file that caused it. The five below have no chip
 /// because no chip has been designed for them; they are a decision, not an

@@ -144,11 +144,11 @@ fn a_part_the_project_retained_arms_from_the_component_shelf() {
     );
 
     assert_eq!(
-        row("RSPICE_ZENER").action,
+        row("BZX84C5V1").action,
         LibraryPartAction::Arm(Box::new(PartPlacement::NativeDevice {
             component_type: ComponentType::Diode,
             variant: None,
-            model: "RSPICE_ZENER".to_owned(),
+            model: "BZX84C5V1".to_owned(),
         }))
     );
 
@@ -215,10 +215,11 @@ fn every_registered_symbol_variant_is_reachable_from_a_row_or_a_property() {
     }
 }
 
-/// A variant row arms its base type with its own card and skin, and the
-/// instance it places carries both.
+/// A variant row arms its base type with its skin and no model, and the
+/// instance it places carries the skin: a zener's model is chosen in the
+/// inspector, since no standard card describes one.
 #[test]
-fn a_variant_row_places_its_type_with_its_card_and_skin() {
+fn a_variant_row_places_its_type_with_its_skin_and_no_model() {
     let mut app = RSpiceApp::test_instance();
     let zener = component_palette()
         .iter()
@@ -248,7 +249,7 @@ fn a_variant_row_places_its_type_with_its_card_and_skin() {
         .iter()
         .find(|component| component.id == id)
         .expect("placed");
-    assert_eq!(placed.value, "RSPICE_ZENER");
+    assert_eq!(placed.value, "");
     assert_eq!(placed.symbol_variant.as_deref(), Some("zener"));
 }
 
@@ -561,8 +562,8 @@ fn shelf_selection_returns_to_canvas_without_hiding_desktop_dock() {
             Tool::Place(ComponentType::CellInstance),
         ),
         (
-            ShelfEntry::LibraryPart("RSPICE_ZENER".to_owned()),
-            "RSPICE_ZENER",
+            ShelfEntry::LibraryPart("BZX84C5V1".to_owned()),
+            "BZX84C5V1",
             Tool::Place(ComponentType::Diode),
         ),
     ] {

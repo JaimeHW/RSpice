@@ -149,11 +149,11 @@ fn a_corner_bound_to_nothing_at_all_reports_no_executable_bindings() {
 /// A project that has attached nothing has no corner bindings to report.
 ///
 /// `ModelLibrary::new` used to seed tt/ff/ss/fs/sf into every library it made,
-/// so the compiled-in foundation catalog — which has no source file, and so
-/// can bind no section — opened a brand-new project on five red rows, a
-/// blocked default corner, and no control that could ever resolve them: Bind
-/// section can only fail against a library that declares none. The page's own
-/// empty state is the truthful reading of a project that has attached nothing.
+/// so a compiled-in catalog — which has no source file, and so can bind no
+/// section — opened a brand-new project on five red rows, a blocked default
+/// corner, and no control that could ever resolve them: Bind section can only
+/// fail against a library that declares none. The page's own empty state is
+/// the truthful reading of a project that has attached nothing.
 #[test]
 fn a_fresh_project_reports_no_corner_bindings_at_all() {
     let mut state = harness();
@@ -162,7 +162,7 @@ fn a_fresh_project_reports_no_corner_bindings_at_all() {
 
     assert!(
         corner_rows(&app).is_empty(),
-        "the compiled-in catalog declares no section, so it declares no corner"
+        "a project that attached nothing declares no section, so it declares no corner"
     );
 }
 

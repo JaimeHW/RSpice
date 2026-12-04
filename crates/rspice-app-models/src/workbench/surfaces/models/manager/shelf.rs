@@ -557,7 +557,7 @@ fn identity_pane(ui: &mut Ui, row: &ShelfRow, height: f32) {
 /// What holds the selected part's definition, and whether a file backs it.
 ///
 /// A missing path is two different facts on this shelf and only one of them
-/// is a problem. A foundation card is written into the build and has no file
+/// is a problem. A built-in card is written into the build and has no file
 /// by construction; a library the project holds names a file, and only there
 /// does the file being absent mean anything is wrong.
 fn source_standing(row: &ShelfRow) -> (&'static str, Option<&'static str>) {
@@ -712,6 +712,21 @@ mod tests {
         }
     }
 
+    /// The harness over a catalog holding one compiled-in library of two
+    /// diode cards: RSpice ships no model library, so the shelf would
+    /// otherwise open empty.
+    fn harness() -> FeatureHarness<ModelsFeature> {
+        let mut state = crate::workbench::models::tests::harness();
+        let mut library = ModelLibrary::new("compiled");
+        for name in ["D1N4148", "D1N914"] {
+            let mut card = DeviceModel::new(name, ModelType::Diode);
+            card.spice_type = Some("D".to_owned());
+            library.add_model(card);
+        }
+        state.model.model_library_manager.add_library(library);
+        state
+    }
+
     /// A library of pinned bytes the project retained, holding one macromodel
     /// and one card.
     fn retained_library(name: &str) -> ModelLibrary {
@@ -738,7 +753,7 @@ mod tests {
                 section: None,
             },
         );
-        let mut zener = DeviceModel::new("RSPICE_ZENER", ModelType::Diode);
+        let mut zener = DeviceModel::new("BZX84C5V1", ModelType::Diode);
         zener.spice_type = Some("D".to_owned());
         library.add_model(zener);
         library
@@ -834,13 +849,13 @@ mod tests {
     /// A part with no file behind it is two facts, and one of them is a fault.
     ///
     /// The detail pane used to decide this with a single `is_file()`, which
-    /// told a foundation card compiled into the binary that its definition had
-    /// never been read — a sentence that is neither true nor actionable.
+    /// told a card compiled into the binary that its definition had never
+    /// been read — a sentence that is neither true nor actionable.
     #[test]
     fn a_row_with_no_file_says_which_reason_it_has_none() {
-        let mut foundation = row("RSPICE_DIODE", "diode", LibraryPartKind::Model);
-        foundation.part.built_in = true;
-        let (standing, note) = source_standing(&foundation);
+        let mut compiled = row("D1N4148", "diode", LibraryPartKind::Model);
+        compiled.part.built_in = true;
+        let (standing, note) = source_standing(&compiled);
         assert_eq!(standing, "compiled in");
         assert!(
             note.expect("a card with no file says why")
@@ -849,14 +864,14 @@ mod tests {
         );
 
         // The fault, and the only one that asks for anything.
-        let mut absent = row("RSPICE_ZENER", "diode", LibraryPartKind::Model);
+        let mut absent = row("BZX84C5V1", "diode", LibraryPartKind::Model);
         absent.source = Some(std::path::PathBuf::from("/no/such/card.lib"));
         let (standing, note) = source_standing(&absent);
         assert_eq!(standing, "not on disk");
         assert!(note.is_some_and(|note| note.contains("rescanned")));
 
         // And a file that is actually there says nothing extra at all.
-        let mut present = row("RSPICE_ZENER", "diode", LibraryPartKind::Model);
+        let mut present = row("BZX84C5V1", "diode", LibraryPartKind::Model);
         present.source = Some(std::env::current_exe().expect("this test has a binary"));
         assert_eq!(source_standing(&present), ("on this machine", None));
     }
@@ -865,7 +880,7 @@ mod tests {
     #[test]
     fn a_column_the_rows_agree_on_collapses_into_the_footer() {
         let mixed = [
-            row("RSPICE_DIODE", "diode", LibraryPartKind::Model),
+            row("D1N4148", "diode", LibraryPartKind::Model),
             row("RSPICE_FN_OPAMP", "subckt", LibraryPartKind::Subcircuit),
         ];
         let layout = shelf_columns(&mixed);
@@ -883,8 +898,8 @@ mod tests {
         assert!(layout.shared.is_empty(), "nothing here is shared");
 
         let one_class = [
-            row("RSPICE_DIODE", "diode", LibraryPartKind::Model),
-            row("RSPICE_ZENER", "diode", LibraryPartKind::Model),
+            row("D1N4148", "diode", LibraryPartKind::Model),
+            row("BZX84C5V1", "diode", LibraryPartKind::Model),
         ];
         let layout = shelf_columns(&one_class);
         assert_eq!(
@@ -906,36 +921,39 @@ mod tests {
     /// column already names.
     #[test]
     fn a_description_is_the_cards_own_comment() {
-        let mut described = row("RSPICE_DIODE", "diode", LibraryPartKind::Model);
-        described.description = Some("Generic silicon junction diode.".to_owned());
-        let bare = row("RSPICE_ZENER", "diode", LibraryPartKind::Model);
+        let mut described = row("D1N4148", "diode", LibraryPartKind::Model);
+        described.description = Some("Small-signal silicon switching diode.".to_owned());
+        let bare = row("BZX84C5V1", "diode", LibraryPartKind::Model);
         let layout = shelf_columns(&[described.clone(), bare.clone()]);
         let column = layout
             .columns
             .iter()
             .find(|column| column.heading == "Description")
             .expect("Description is always a column");
-        assert_eq!((column.read)(&described), "Generic silicon junction diode.");
+        assert_eq!(
+            (column.read)(&described),
+            "Small-signal silicon switching diode."
+        );
         assert_eq!((column.read)(&bare), "");
     }
 
-    /// A foundation card arms the device its own family is drawn as.
+    /// A compiled-in card arms the device its own family is drawn as.
     ///
-    /// The card is compiled into the binary, so nothing is retained or
-    /// published: the cursor is armed directly, carrying the card's name,
-    /// which is what every native emitter reads the model from.
+    /// The card is in the build, so nothing is retained or published: the
+    /// cursor is armed directly, carrying the card's name, which is what every
+    /// native emitter reads the model from.
     #[test]
-    fn a_foundation_card_places_as_the_native_device_its_family_draws() {
+    fn a_compiled_in_card_places_as_the_native_device_its_family_draws() {
         let mut state = harness();
         let (_, rows) = page(&mut state);
         let row = rows
             .iter()
-            .find(|row| row.part.part_id == "RSPICE_DIODE")
-            .expect("the foundation diode is on the shelf");
+            .find(|row| row.part.part_id == "D1N4148")
+            .expect("the compiled-in diode is on the shelf");
         assert_eq!(shelf_state(row), None, "a compiled-in card says nothing");
 
         let placement = place::plan(&state.model.model_library_manager, row)
-            .expect("a foundation diode places");
+            .expect("a compiled-in diode places");
         crate::workbench::app::arm_part_placement(&mut state.model, placement);
         assert_eq!(
             state.model.schematic.session.editor.tool,
@@ -950,7 +968,7 @@ mod tests {
                 .pending_part_model
                 .as_ref()
                 .map(|armed| armed.model.as_str()),
-            Some("RSPICE_DIODE"),
+            Some("D1N4148"),
             "the armed cursor carries the card it was chosen from"
         );
     }
@@ -1032,8 +1050,8 @@ mod tests {
         // naming the session's reason rather than the part's.
         let placeable = rows
             .iter()
-            .find(|row| row.part.part_id == "RSPICE_DIODE")
-            .expect("the foundation diode is on the shelf");
+            .find(|row| row.part.part_id == "D1N4148")
+            .expect("the compiled-in diode is on the shelf");
         assert!(
             place::PlaceOffer::for_row(&state.model, placeable)
                 .blocked
@@ -1149,8 +1167,8 @@ mod tests {
         let (_, rows) = page(&mut state);
         let row = rows
             .iter()
-            .find(|row| row.part.part_id == "RSPICE_DIODE")
-            .expect("the foundation diode is on the shelf");
+            .find(|row| row.part.part_id == "D1N4148")
+            .expect("the compiled-in diode is on the shelf");
         let refusal = place::PlaceOffer::for_row(&state.model, row)
             .blocked
             .expect("a symbol view cannot receive a device");

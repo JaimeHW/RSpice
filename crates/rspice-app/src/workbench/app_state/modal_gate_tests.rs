@@ -52,7 +52,7 @@ const APPLICATION_GATE: &[GateRow] = &[
         state.models.models_view.dialog = Some(
             rspice_app_models::workbench::models::workspace_state::ModelsWorkbenchDialog::SourcePreview {
                 title: "nch".to_owned(),
-                subtitle: "foundation.lib".to_owned(),
+                subtitle: "discretes.lib".to_owned(),
                 source: ".model nch nmos".to_owned(),
                 editable: false,
             },

@@ -1,18 +1,40 @@
-//! The model browser against the compiled-in foundation catalog.
+//! The model browser against a library of discrete parts.
 //!
 //! Which cards an instance is offered is asked of the binding gate itself, so
-//! these pins are written over real foundation cards rather than over fixtures
-//! a type filter would also pass: the bulk/SOI split and the shadowed copy are
-//! the two places the type filter this replaced offered rows the commit then
-//! refused.
+//! these pins are written over cards read from card text, as a loaded
+//! library's are, rather than over fixtures a type filter would also pass:
+//! the bulk/SOI split and the shadowed copy are the two places the type
+//! filter this replaced offered rows the commit then refused.
 
 use super::*;
 use crate::state::model_library::ModelLibrary;
 
-/// The compiled-in foundation catalog, which every project starts with.
-fn foundation() -> ModelLibraryManager {
+/// Diodes of four kinds, bipolar transistors with and without self-heating,
+/// and a bulk and a partially-depleted SOI MOSFET.
+const DISCRETES: &str = "* discretes\n\
+.model BAT54 D (IS=200n N=1.04 RS=2.1 CJO=10p M=0.33 BV=30 IBV=10u)\n\
+.model BZX84C5V1 D (IS=10f N=1.2 RS=5 CJO=100p VJ=0.75 M=0.33 BV=5.1 IBV=1m)\n\
+.model D1N4148 D (IS=2.52n N=1.752 RS=0.568 CJO=4p M=0.4 TT=20n BV=100 IBV=100u)\n\
+.model LED_RED D (IS=1e-18 N=2 RS=2 CJO=20p BV=5 IBV=10u)\n\
+.model Q2N2222 NPN (IS=14.34f BF=255.9 VAF=74.03)\n\
+.model Q2N3904 NPN (IS=6.734f BF=416.4 VAF=74.03)\n\
+.model Q2N3906 PNP (IS=1.41f BF=180.7 VAF=18.7)\n\
+.model QNPN_THERMAL NPN (LEVEL=4 IS=1e-16 RTH=300)\n\
+.model QPNP_THERMAL PNP (LEVEL=4 IS=1e-16 RTH=300)\n\
+.model CD4007_N NMOS (LEVEL=1 VTO=1.5 KP=110u LAMBDA=0.02)\n\
+.model NSOI_PD NMOS (LEVEL=57 RBODY=1)\n";
+
+/// A catalog holding the discrete parts, as the one library `Discretes`.
+fn discretes() -> ModelLibraryManager {
+    let parsed = rspice_core::library::LibParser::new(".").parse_string(DISCRETES);
+    let mut library = ModelLibrary::new("Discretes");
+    for model in &parsed.top_level_models {
+        let mut card = DeviceModel::from_parsed(model, std::path::Path::new("discretes.lib"), None);
+        card.file_path = None;
+        library.add_model(card);
+    }
     let mut manager = ModelLibraryManager::default();
-    manager.load_builtin_models();
+    manager.add_library(library);
     manager
 }
 
@@ -41,10 +63,11 @@ fn sized(length: f64, width: f64) -> InstanceGeometry {
     }
 }
 
-/// A second library that defines the foundation's diode under the same name.
+/// A second library that defines one of the discrete diodes under the same
+/// name.
 fn vendor_diode() -> ModelLibrary {
     let mut library = ModelLibrary::new("Vendor discretes");
-    let mut diode = DeviceModel::new("RSPICE_DIODE", ModelType::Diode);
+    let mut diode = DeviceModel::new("D1N4148", ModelType::Diode);
     diode.spice_type = Some("D".to_owned());
     diode.add_parameter("is", 2.5e-9);
     library.add_model(diode);
@@ -62,7 +85,7 @@ fn key(library: &str, model: &str) -> ModelKey {
 /// gate's own rule rather than a type filter beside it.
 #[test]
 fn an_instance_is_offered_only_the_cards_it_can_run() {
-    let manager = foundation();
+    let manager = discretes();
     let diode = catalog(
         &manager,
         Some(&target(ComponentType::Diode, None, None)),
@@ -71,13 +94,10 @@ fn an_instance_is_offered_only_the_cards_it_can_run() {
     assert_eq!(
         listed(&diode),
         [
-            "RSpice Foundation/RSPICE_DIODE",
-            "RSpice Foundation/RSPICE_LED_BLUE",
-            "RSpice Foundation/RSPICE_LED_GREEN",
-            "RSpice Foundation/RSPICE_LED_RED",
-            "RSpice Foundation/RSPICE_LED_WHITE",
-            "RSpice Foundation/RSPICE_SCHOTTKY",
-            "RSpice Foundation/RSPICE_ZENER"
+            "Discretes/BAT54",
+            "Discretes/BZX84C5V1",
+            "Discretes/D1N4148",
+            "Discretes/LED_RED"
         ]
     );
 }
@@ -86,20 +106,20 @@ fn an_instance_is_offered_only_the_cards_it_can_run() {
 /// all of which the commit then refused.
 #[test]
 fn bulk_and_soi_mosfets_are_offered_disjoint_cards() {
-    let manager = foundation();
+    let manager = discretes();
     let bulk = catalog(&manager, Some(&target(ComponentType::Nmos, None, None)), "");
     let soi = catalog(
         &manager,
         Some(&target(ComponentType::NmosSoi, None, None)),
         "",
     );
-    assert_eq!(listed(&bulk), ["RSpice Foundation/RSPICE_NMOS"]);
-    assert_eq!(listed(&soi), ["RSpice Foundation/RSPICE_NMOS_SOI"]);
+    assert_eq!(listed(&bulk), ["Discretes/CD4007_N"]);
+    assert_eq!(listed(&soi), ["Discretes/NSOI_PD"]);
 }
 
 #[test]
 fn the_browser_without_an_instance_lists_every_loaded_card() {
-    let manager = foundation();
+    let manager = discretes();
     let all = catalog(&manager, None, "");
     assert_eq!(listed(&all).len(), manager.total_model_count());
 }
@@ -107,15 +127,15 @@ fn the_browser_without_an_instance_lists_every_loaded_card() {
 /// Every word narrows, across the name, the family and the library.
 #[test]
 fn each_filter_word_narrows_the_list() {
-    let manager = foundation();
+    let manager = discretes();
     assert_eq!(
-        listed(&catalog(&manager, None, "zener")),
-        ["RSpice Foundation/RSPICE_ZENER"]
+        listed(&catalog(&manager, None, "bzx")),
+        ["Discretes/BZX84C5V1"]
     );
-    assert_eq!(listed(&catalog(&manager, None, "foundation npn")).len(), 2);
+    assert_eq!(listed(&catalog(&manager, None, "discretes npn")).len(), 3);
     assert_eq!(
         listed(&catalog(&manager, None, "pnp thermal")),
-        ["RSpice Foundation/RSPICE_PNP_THERMAL"]
+        ["Discretes/QPNP_THERMAL"]
     );
     assert!(catalog(&manager, None, "npn nothing-like-this").is_empty());
 }
@@ -132,11 +152,11 @@ fn names_sort_the_way_a_designer_counts() {
 /// other copy is refused.
 #[test]
 fn a_copy_the_project_does_not_run_is_listed_but_inert() {
-    let mut manager = foundation();
+    let mut manager = discretes();
     manager.add_library(vendor_diode());
     let diode = target(ComponentType::Diode, None, None);
 
-    let undecided = catalog(&manager, Some(&diode), "rspice_diode");
+    let undecided = catalog(&manager, Some(&diode), "d1n4148");
     let tags: Vec<Option<&str>> = undecided
         .iter()
         .flat_map(|group| &group.rows)
@@ -147,12 +167,12 @@ fn a_copy_the_project_does_not_run_is_listed_but_inert() {
     manager
         .resolve_definition_provider(
             ModelConsumerScope::PrimitiveModel,
-            "RSPICE_DIODE",
-            "RSpice Foundation",
+            "D1N4148",
+            "Discretes",
             "test",
         )
         .expect("resolve");
-    let decided = catalog(&manager, Some(&diode), "rspice_diode");
+    let decided = catalog(&manager, Some(&diode), "d1n4148");
     let refusals: Vec<(String, Option<&str>)> = decided
         .iter()
         .flat_map(|group| &group.rows)
@@ -166,7 +186,7 @@ fn a_copy_the_project_does_not_run_is_listed_but_inert() {
     assert_eq!(
         refusals,
         [
-            ("RSpice Foundation".to_owned(), None),
+            ("Discretes".to_owned(), None),
             ("Vendor discretes".to_owned(), Some("shadowed")),
         ]
     );
@@ -176,13 +196,13 @@ fn a_copy_the_project_does_not_run_is_listed_but_inert() {
 /// primary would refuse.
 #[test]
 fn the_arrow_keys_skip_rows_that_cannot_be_bound() {
-    let mut manager = foundation();
+    let mut manager = discretes();
     manager.add_library(vendor_diode());
     manager
         .resolve_definition_provider(
             ModelConsumerScope::PrimitiveModel,
-            "RSPICE_DIODE",
-            "RSpice Foundation",
+            "D1N4148",
+            "Discretes",
             "test",
         )
         .expect("resolve");
@@ -192,25 +212,23 @@ fn the_arrow_keys_skip_rows_that_cannot_be_bound() {
         "",
     );
     let first = stepped(&groups, None, 1).expect("a first row");
-    assert_eq!(first, key("RSpice Foundation", "RSPICE_DIODE"));
+    assert_eq!(first, key("Discretes", "BAT54"));
     let next = stepped(&groups, Some(&first), 1).expect("a second row");
-    assert_eq!(next, key("RSpice Foundation", "RSPICE_LED_BLUE"));
+    assert_eq!(next, key("Discretes", "BZX84C5V1"));
     // The vendor's shadowed copy is the last row; the walk stops short of it.
     let last = stepped(&groups, Some(&first), 100).expect("a last row");
-    assert_eq!(last, key("RSpice Foundation", "RSPICE_ZENER"));
+    assert_eq!(last, key("Discretes", "LED_RED"));
     assert_eq!(stepped(&groups, Some(&last), 1), Some(last.clone()));
     assert_eq!(stepped(&groups, Some(&last), -100), Some(first));
 }
 
 #[test]
 fn a_rows_figures_lead_with_what_tells_two_cards_of_its_family_apart() {
-    let manager = foundation();
-    let library = manager
-        .get_library("RSpice Foundation")
-        .expect("foundation");
-    let zener = library.get_model("RSPICE_ZENER").expect("zener");
+    let manager = discretes();
+    let library = manager.get_library("Discretes").expect("discretes");
+    let zener = library.get_model("BZX84C5V1").expect("zener");
     let row = Entry::Card(zener);
-    assert_eq!(meta_line(&row, false), ["IS 10f", "N 1.2", "BV 5.6"]);
+    assert_eq!(meta_line(&row, false), ["IS 10f", "N 1.2", "BV 5.1"]);
     assert_eq!(meta_line(&row, true)[0], "Diode");
 
     let names: Vec<String> = parameters(zener)
@@ -220,9 +238,7 @@ fn a_rows_figures_lead_with_what_tells_two_cards_of_its_family_apart() {
     assert_eq!(&names[..5], ["IS", "N", "BV", "RS", "CJO"]);
     assert_eq!(names.len(), zener.parameters.len());
 
-    let bjt = library
-        .get_model("RSPICE_NPN_THERMAL")
-        .expect("thermal npn");
+    let bjt = library.get_model("QNPN_THERMAL").expect("thermal npn");
     assert!(
         parameters(bjt)
             .iter()
@@ -243,7 +259,7 @@ fn a_value_past_the_ladder_is_spelled_as_an_exponent() {
 }
 
 fn kit_manager() -> ModelLibraryManager {
-    let mut manager = foundation();
+    let mut manager = discretes();
     manager.add_library(foundry_kit());
     manager
 }
@@ -266,11 +282,7 @@ fn a_binned_family_is_one_row_named_for_the_family() {
     let rows = catalog(&manager, Some(&nmos), "");
     assert_eq!(
         listed(&rows),
-        [
-            "RSpice Foundation/RSPICE_NMOS",
-            "gpdk090/nch",
-            "gpdk090/nch_25"
-        ]
+        ["Discretes/CD4007_N", "gpdk090/nch", "gpdk090/nch_25"]
     );
     assert_eq!(
         family_row(&rows, "nch").meta,
@@ -470,13 +482,13 @@ fn frame(
 fn the_pick_opens_on_the_model_in_use_and_select_binds_a_different_one() {
     let ctx = Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let manager = foundation();
+    let manager = discretes();
     let mut state = ModelBrowserState::default();
     state.open_for_instance(
         "D1",
         ComponentType::Diode,
-        Some("RSPICE_DIODE".to_owned()),
-        Some("RSpice Foundation".to_owned()),
+        Some("D1N4148".to_owned()),
+        Some("Discretes".to_owned()),
         InstanceGeometry::default(),
     );
 
@@ -484,38 +496,33 @@ fn the_pick_opens_on_the_model_in_use_and_select_binds_a_different_one() {
         frame(&ctx, &mut state, &manager, Vec::new()),
         ModelBrowserResult::None
     );
-    assert_eq!(state.pick, Some(key("RSpice Foundation", "RSPICE_DIODE")));
+    assert_eq!(state.pick, Some(key("Discretes", "D1N4148")));
     let target = state.target.clone().expect("target");
-    let library = manager
-        .get_library("RSpice Foundation")
-        .expect("foundation");
+    let library = manager.get_library("Discretes").expect("discretes");
     let card = |name: &str| Entry::Card(library.get_model(name).expect("card"));
     let unchanged = footer(
         &manager,
         Some(&target),
-        Some((library, &card("RSPICE_DIODE"))),
+        Some((library, &card("D1N4148"))),
         &[],
         "",
     );
     assert!(!unchanged.can_select);
-    assert_eq!(unchanged.hint, "D1 already uses RSPICE_DIODE");
+    assert_eq!(unchanged.hint, "D1 already uses D1N4148");
 
     let _ = frame(&ctx, &mut state, &manager, vec![press(Key::ArrowDown)]);
-    assert_eq!(
-        state.pick,
-        Some(key("RSpice Foundation", "RSPICE_LED_BLUE"))
-    );
+    assert_eq!(state.pick, Some(key("Discretes", "LED_RED")));
     let changed = footer(
         &manager,
         Some(&target),
-        Some((library, &card("RSPICE_LED_BLUE"))),
+        Some((library, &card("LED_RED"))),
         &[],
         "",
     );
     assert!(changed.can_select);
     assert_eq!(
         changed.hint,
-        "Replaces RSPICE_DIODE on D1 with RSPICE_LED_BLUE from RSpice Foundation"
+        "Replaces D1N4148 on D1 with LED_RED from Discretes"
     );
 
     let mut result = ModelBrowserResult::None;
@@ -528,8 +535,8 @@ fn the_pick_opens_on_the_model_in_use_and_select_binds_a_different_one() {
     assert_eq!(
         result,
         ModelBrowserResult::Selected {
-            library: "RSpice Foundation".to_owned(),
-            model: "RSPICE_LED_BLUE".to_owned(),
+            library: "Discretes".to_owned(),
+            model: "LED_RED".to_owned(),
         }
     );
     assert!(!state.open);
@@ -541,7 +548,7 @@ fn the_pick_opens_on_the_model_in_use_and_select_binds_a_different_one() {
 fn typing_narrows_and_escape_cancels() {
     let ctx = Context::default();
     crate::ui::Theme::default().apply(&ctx);
-    let manager = foundation();
+    let manager = discretes();
     let mut state = ModelBrowserState::default();
     state.open_for_instance(
         "D1",

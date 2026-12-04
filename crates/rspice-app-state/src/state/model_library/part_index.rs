@@ -2,9 +2,8 @@
 //! component can name.
 //!
 //! The Design shelf lists its library parts from this. It is read from the
-//! libraries alone, so a compiled-in foundation card and a definition the
-//! project holds are the same kind of row, and each names the library that
-//! holds it.
+//! libraries alone, so a compiled-in card and a definition the project
+//! holds are the same kind of row, and each names the library that holds it.
 
 use std::collections::BTreeMap;
 
@@ -86,17 +85,17 @@ mod tests {
 
     #[test]
     fn each_definition_is_one_part_named_by_the_library_that_holds_it() {
-        let mut foundation = ModelLibrary::new("foundation");
+        let mut compiled = ModelLibrary::new("compiled");
         let mut npn = DeviceModel::new("Q_NPN", ModelType::Npn);
         npn.spice_type = Some("NPN".to_owned());
-        foundation.add_model(npn);
+        compiled.add_model(npn);
         let mut project = ModelLibrary::new("vendor");
         project.source_authority = ModelSourceAuthority::External;
         let mut diode = DeviceModel::new("D_FAST", ModelType::Diode);
         diode.spice_type = Some("D".to_owned());
         project.add_model(diode);
 
-        let parts = library_part_index(&[&project, &foundation]);
+        let parts = library_part_index(&[&project, &compiled]);
         assert_eq!(
             parts
                 .iter()
@@ -109,7 +108,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 ("D_FAST", "vendor", false, "diode"),
-                ("Q_NPN", "foundation", true, "bjt-npn"),
+                ("Q_NPN", "compiled", true, "bjt-npn"),
             ]
         );
     }

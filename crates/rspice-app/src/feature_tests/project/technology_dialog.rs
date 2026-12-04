@@ -133,6 +133,13 @@ fn announced_value(output: &egui::FullOutput, label: &str) -> Option<String> {
 #[test]
 fn the_attach_dialog_starts_on_the_user_and_needs_no_reason() {
     let (mut app, root) = attachable_project("technology-attach-fields");
+    // A library compiled into the build rather than read from a file.
+    let mut compiled = rspice_app_state::state::model_library::ModelLibrary::new("Discretes");
+    compiled.add_model(rspice_app_state::state::model_library::DeviceModel::new(
+        "D1N4148",
+        rspice_app_state::state::model_library::ModelType::Diode,
+    ));
+    app.state.model.model_library_manager.add_library(compiled);
     let user = app.cloud.review_actor(&*app.state.cloud);
     let ctx = offscreen();
     let dialog = open_attach_dialog(&ctx, &mut app);
@@ -146,7 +153,7 @@ fn the_attach_dialog_starts_on_the_user_and_needs_no_reason() {
     // A library that cannot be attached says why and what to do, in the
     // words of the model files it was read from.
     assert!(
-        text.contains("RSpice Foundation: not read from a model file."),
+        text.contains("Discretes: not read from a model file."),
         "{text}"
     );
     for internal in ["binding", "canonical", "source file"] {

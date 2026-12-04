@@ -179,21 +179,21 @@ pub fn retained_model_library(name: &str) -> ModelLibrary {
             },
         );
     }
-    let mut zener = DeviceModel::new("RSPICE_ZENER", ModelType::Diode);
+    let mut zener = DeviceModel::new("BZX84C5V1", ModelType::Diode);
     zener.spice_type = Some("D".to_owned());
     library.add_model(zener);
     library.add_model(DeviceModel::new("VENDOR_PRIVATE", ModelType::Other));
     library
 }
 
-/// A compiled-in foundation part arms from its built-in library, and its meta
-/// says it is built in rather than "installed".
+/// A compiled-in part arms from its built-in library, and its meta says what
+/// it is rather than "installed".
 #[test]
-fn a_foundation_part_arms_from_its_built_in_library() {
+fn a_compiled_in_part_arms_from_its_built_in_library() {
     use crate::state::model_library::{DeviceModel, ModelType};
 
-    let mut library = ModelLibrary::new("rspice_foundation_probe");
-    let mut card = DeviceModel::new("RSPICE_PROBE_NPN", ModelType::Npn);
+    let mut library = ModelLibrary::new("compiled_probe");
+    let mut card = DeviceModel::new("Q_PROBE_NPN", ModelType::Npn);
     card.spice_type = Some("NPN".to_owned());
     library.add_model(card);
     let libraries = vec![&library];
@@ -206,9 +206,9 @@ fn a_foundation_part_arms_from_its_built_in_library() {
     );
     let row = rows
         .iter()
-        .find(|row| row.part_id == "RSPICE_PROBE_NPN")
-        .expect("the foundation card is on the shelf");
-    // A placeable foundation card is the normal case, so the row states what
+        .find(|row| row.part_id == "Q_PROBE_NPN")
+        .expect("the compiled-in card is on the shelf");
+    // A placeable compiled-in card is the normal case, so the row states what
     // the part is and leaves where it came from to the Models workspace.
     assert_eq!(row.meta, "bjt-npn", "{}", row.meta);
     assert!(

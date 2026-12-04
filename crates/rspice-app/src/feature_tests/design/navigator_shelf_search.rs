@@ -75,9 +75,6 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("chassis", &["Chassis Ground"]),
     ("electrolytic", &["Polarized Capacitor"]),
     ("polarized capacitor", &["Polarized Capacitor"]),
-    ("rspice_zener", &["Zener Diode"]),
-    ("rspice_led_green", &["RSPICE_LED_GREEN"]),
-    ("rspice_led_white", &["RSPICE_LED_WHITE"]),
     ("vdd", &["VDD"]),
     ("vcc", &["VCC"]),
     ("vss", &["VSS"]),
@@ -133,16 +130,14 @@ fn a_query_nothing_answers_lists_nothing() {
     assert!(hits(&app, "no-such-component-or-cell").is_empty());
 }
 
-/// A library card a variant row places is answered by that row alone.
+/// A variant row is answered once, not again under its base type.
 #[test]
-fn a_card_a_variant_row_places_is_listed_once() {
+fn a_variant_row_is_listed_once() {
     let app = RSpiceApp::test_instance();
-    for query in ["led", "rspice_led_red"] {
-        let labels = hits(&app, query)
-            .into_iter()
-            .filter(|hit| hit.label.starts_with("LED"))
-            .map(|hit| hit.label)
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["LED"], "{query}");
-    }
+    let labels = hits(&app, "led")
+        .into_iter()
+        .filter(|hit| hit.label.starts_with("LED"))
+        .map(|hit| hit.label)
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["LED"]);
 }

@@ -11,13 +11,13 @@ fn exact_beats_a_word_prefix_beats_a_part_number() {
     let row = ShelfTerms {
         label: "Zener Diode",
         keywords: &["avalanche"],
-        part_numbers: &["RSPICE_ZENER"],
+        part_numbers: &["BZX84C5V1"],
     };
     assert_eq!(tier("zener diode", row), Some(MatchTier::Exact));
     let row = ShelfTerms {
         label: "Zener Diode",
         keywords: &["avalanche"],
-        part_numbers: &["RSPICE_ZENER"],
+        part_numbers: &["BZX84C5V1"],
     };
     assert_eq!(tier("diode", row), Some(MatchTier::WordPrefix));
     let part = || ShelfTerms {
