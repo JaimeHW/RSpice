@@ -102,3 +102,45 @@ fn a_block_descended_into_badges_and_probes_its_own_nets() {
         .count();
     assert!(out_wires > 0, "the block's out conductor is selected");
 }
+
+/// A probe placed on a net inside a block before any run keeps its flag in
+/// the block's drawing and saves the net in the test's outputs; the next run
+/// saves it and plots it, as it does a probe on the root's own sheet.
+#[test]
+fn a_probe_inside_a_block_is_saved_and_plotted_by_the_next_run() {
+    use rspice_app_design::schematic::view::gesture_commits::click_probe;
+    let mut app = rc_in_a_block();
+    let out = app
+        .state
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .find(|label| label.name.eq_ignore_ascii_case("out"))
+        .map(|label| label.pos)
+        .expect("the block labels its out net");
+    click_probe(&mut app.state.canvas_frame(), out);
+    assert_eq!(
+        app.state.model.schematic.document().probes.len(),
+        1,
+        "the flag stays in the block's drawing: {:?}",
+        app.state.prompt_text()
+    );
+
+    run(&mut app);
+
+    let run = &app.state.model.simulation.retained.runs[0];
+    let waves: Vec<_> = run
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.waveforms)
+        .map(|wave| (wave.name.clone(), wave.visible))
+        .collect();
+    assert!(
+        waves
+            .iter()
+            .any(|(name, visible)| name.eq_ignore_ascii_case("V(/X1/out)") && *visible),
+        "the run saves the probed net and plots it: {waves:?}"
+    );
+}

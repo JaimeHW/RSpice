@@ -307,6 +307,31 @@ struct PlottedCandidate {
     name: String,
 }
 
+/// The probes of every drawing the simulated design binds: the root's, then
+/// each block master's in the order of its cell view's key. A probe placed
+/// inside a block keeps its flag in the block's own drawing, so it saves
+/// what it names only when that drawing is read with the root's.
+pub fn design_probes(projection: &DesignProjection) -> Vec<SchematicProbe> {
+    let root = projection.root().key().to_ascii_lowercase();
+    let mut bound = projection
+        .plan()
+        .bindings()
+        .map(|binding| binding.resolved_reference().key().to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    bound.insert(root.clone());
+    let mut drawings = projection
+        .schematic_buffers()
+        .iter()
+        .map(|(key, drawing)| (key.to_ascii_lowercase(), drawing))
+        .filter(|(key, _)| bound.contains(key))
+        .collect::<Vec<_>>();
+    drawings.sort_by(|(a, _), (b, _)| (*a != root, a).cmp(&(*b != root, b)));
+    drawings
+        .into_iter()
+        .flat_map(|(_, drawing)| drawing.document().probes.iter().cloned())
+        .collect()
+}
+
 /// The distinct expressions the enabled schematic probes would have a run save.
 ///
 /// Keyed by [`prepared_output_expression_key`], so two probes on one net are

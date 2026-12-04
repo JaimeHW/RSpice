@@ -24,7 +24,9 @@ use crate::netlist_preparation::{
     ExecutableHierarchy, contains_external_include_directive, measurements, parse_executable,
     reject_deferred_external_sources_with_project_runtimes, unparsed_executable_source,
 };
-use crate::output_contract::selection::{effective_plan_saved_outputs, projection_occurrence_nets};
+use crate::output_contract::selection::{
+    design_probes, effective_plan_saved_outputs, projection_occurrence_nets,
+};
 use crate::preparation::{QueuedAnalysis, validate_prepared_periodic_sources};
 use crate::project_technology::ProjectTechnologyInputs;
 use crate::project_veriloga::preparation::{
@@ -372,7 +374,7 @@ where
     let mut effective_saved_outputs = effective_plan_saved_outputs(
         inputs.analysis.sim_setup.save_policy.output_selection_mode,
         &plan_payload.saved_outputs,
-        &root_schematic.document().probes,
+        &design_probes(&execution_projection),
         &occurrences,
         plan.plan_id(),
     )

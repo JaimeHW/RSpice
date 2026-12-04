@@ -40,7 +40,7 @@ use rspice_simulation::netlist_preparation::{
     validated_executable_hierarchy,
 };
 use rspice_simulation::output_contract::selection::{
-    effective_plan_saved_outputs, projection_occurrence_nets,
+    design_probes, effective_plan_saved_outputs, projection_occurrence_nets,
 };
 use rspice_simulation::project_veriloga::preparation::external_veriloga_source_names;
 #[cfg(test)]
@@ -575,13 +575,13 @@ impl SimulationController {
         let projection = model.plan_execution_projection().map_err(|error| {
             PreparationError::new(PreparationStage::DesignChecks, error.to_string())
         })?;
-        let root_schematic = projection.root_schematic().ok_or_else(|| {
-            PreparationError::new(
+        if projection.root_schematic().is_none() {
+            return Err(PreparationError::new(
                 PreparationStage::DesignChecks,
                 "The design this test simulates is no longer in the project; choose its design \
                  again",
-            )
-        })?;
+            ));
+        }
         let plan = model
             .sim_setup
             .stable_analysis_plan()
@@ -598,7 +598,7 @@ impl SimulationController {
         let outputs = effective_plan_saved_outputs(
             selection_mode,
             explicit,
-            &root_schematic.document().probes,
+            &design_probes(&projection),
             &occurrences,
             plan.id(),
         )?;
