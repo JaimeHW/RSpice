@@ -759,10 +759,16 @@ fn dcmatch_bounds_all_candidate_contributors_before_report_truncation() {
         };
         card.process = scope == SpectreVariationScope::Process;
         card.mismatch = !card.process;
-        // 25 instance scopes times three mismatch variables, or three process
-        // variables. Each contributor retains four physical scalar values.
-        let expected_rows = if card.process { 3 } else { 75 };
-        let required = if card.process { 17 } else { 305 };
+        // A mismatch scope pairs only with the variables it reads: each of the
+        // 24 resistors reads r, s and t, and I1 reads none, so 24 scopes times
+        // three variables is 72 rows. Process variables are displaced once for
+        // the design: three rows. A result keeps five report scalars and four
+        // values per contributor: 5 + 4 * 72 = 293, or 5 + 4 * 3 = 17. Either
+        // exceeds its limit, while a mismatch report trimmed to ten
+        // contributors (5 + 4 * 10 = 45) would fit in 128, so the bound is on
+        // every candidate.
+        let expected_rows = if card.process { 3 } else { 72 };
+        let required = if card.process { 17 } else { 293 };
         let mut config = SimulationConfig::default();
         config.resource_limits.max_result_values = if card.process { 16 } else { 128 };
         let bounded = Engine::new(config.clone());
