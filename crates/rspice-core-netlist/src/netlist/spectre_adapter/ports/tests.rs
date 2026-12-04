@@ -198,6 +198,17 @@ fn an_sp_computes_port_noise_for_donoise_or_an_output_probe() {
         "{two_port}\nsp1 sp start=1e6 stop=1e9 dec=10 ports=[P2 P1] oprobe=P1 iprobe=P2"
     ));
     assert_eq!(lines[3], ".SP DEC 10 1e6 1e9 DONOISE");
+    // The port noise stays with the run's results, never in a file.
+    let message = refusal(&format!(
+        "{two_port}\nsp1 sp start=1e6 stop=1e9 dec=10 donoise=yes noisedata=twoport"
+    ));
+    assert!(
+        message.contains(
+            "writes port noise to its S-parameter file with noisedata=twoport; RSpice keeps the \
+             port noise with the run's results, so remove noisedata="
+        ),
+        "{message}"
+    );
 }
 
 #[test]

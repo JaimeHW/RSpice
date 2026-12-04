@@ -736,8 +736,8 @@ pub(super) fn lower_spectre_sp(
         return Err(error(
             line,
             format!(
-                "{analysis} writes port noise with noisedata={}; RSpice reads S-parameters alone \
-                 from a Spectre sp, so remove noisedata=",
+                "{analysis} writes port noise to its S-parameter file with noisedata={}; RSpice \
+                 keeps the port noise with the run's results, so remove noisedata=",
                 noisedata.written
             ),
         ));
