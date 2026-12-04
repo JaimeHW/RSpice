@@ -37,6 +37,11 @@ impl EditorSession {
         // Payload-aware callers install their new binding after arming.
         self.pending_part_model = None;
         self.pending_stimulus = None;
+        // Whatever is armed starts unturned, as a new symbol from KiCad's
+        // chooser does: a turn pressed for one part is not banked for the
+        // next tool.
+        self.preview_rotation = Default::default();
+        self.preview_mirror_h = false;
         self.tool = tool;
     }
 

@@ -234,7 +234,7 @@ pub(super) fn turn_what_floats(state: &mut CanvasParts<'_>, transform: Placement
     } else if state.design.move_selection.armed {
         turn_the_move(state, transform);
         true
-    } else if state.model.schematic.session.editor.tool.is_place_tool() {
+    } else if state.model.schematic.session.editor.tool.carries_a_part() {
         apply_placement_transform(&mut state.model.schematic, transform);
         true
     } else {
@@ -290,7 +290,7 @@ pub fn handle_pre_render_placement_transform(
         ctx.request_repaint();
         return true;
     }
-    let click_placement_active = state.model.schematic.session.editor.tool.is_place_tool()
+    let click_placement_active = state.model.schematic.session.editor.tool.carries_a_part()
         && (canvas_has_focus || pointer_over_canvas);
     let shelf_drag_over_canvas = super::shelf_drag_over_schematic_canvas(ctx);
     if !click_placement_active && !shelf_drag_over_canvas {
@@ -352,7 +352,7 @@ pub(super) fn handle_placement_transform_keys(
     state: &mut CanvasParts<'_>,
     shelf_drag_over_canvas: bool,
 ) -> bool {
-    let click_placement_active = state.model.schematic.session.editor.tool.is_place_tool()
+    let click_placement_active = state.model.schematic.session.editor.tool.carries_a_part()
         && (response.has_focus() || response.contains_pointer());
     if (!click_placement_active && !shelf_drag_over_canvas)
         || state.application_modal_open()
@@ -417,6 +417,64 @@ mod tests {
             });
         });
         outcome
+    }
+
+    /// R and M pressed while the Junction tool is armed are not banked: the
+    /// part armed next starts unturned and lands as drawn. Rotate asked for
+    /// by its command with the Junction tool armed turns the selected part,
+    /// since a junction has nothing on the cursor to turn.
+    #[test]
+    fn a_tool_with_nothing_on_the_cursor_leaves_the_turn_to_the_selection() {
+        let ctx = Context::default();
+        let mut state = DesignTestHost::default();
+        state.model.schematic.arm_tool(Tool::Junction);
+        for key in [Key::R, Key::M] {
+            run_transform_frame(
+                &ctx,
+                placement_key_input(key, Modifiers::NONE),
+                &mut state,
+                false,
+            );
+        }
+        state
+            .model
+            .schematic
+            .arm_tool(Tool::Place(ComponentType::Resistor));
+        crate::schematic::view::interaction::place_component(
+            &mut canvas_parts(&mut state),
+            ComponentType::Resistor,
+            Point::new(40, 40),
+        );
+        let placed = state.model.schematic.document().components[0].clone();
+        assert_eq!(
+            (placed.rotation, placed.mirror_h),
+            (Rotation::R0, false),
+            "the part armed after the Junction tool lands unturned"
+        );
+
+        state.model.schematic.arm_tool(Tool::Junction);
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_only_component(placed.id);
+        crate::schematic::view::selection_transform::turn_what_floats_or_selection(
+            &mut canvas_parts(&mut state),
+            crate::schematic::view::selection_transform::SelectionTransform::RotateClockwise,
+        );
+        let turned = &state.model.schematic.document().components[0];
+        assert_ne!(
+            turned.rotation,
+            Rotation::R0,
+            "Rotate turns the selected part"
+        );
+        assert_eq!(
+            state.model.schematic.session.editor.preview_rotation,
+            Rotation::R0,
+            "and banks nothing for the next part"
+        );
     }
 
     #[test]

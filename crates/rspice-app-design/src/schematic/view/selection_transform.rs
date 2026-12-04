@@ -95,7 +95,7 @@ pub fn transform_selection_on_active_sheet(
 pub fn something_floats(design: &DesignState, schematic: &SchematicState) -> bool {
     design.floating_paste.is_some()
         || design.move_selection.armed
-        || schematic.session.editor.tool.is_place_tool()
+        || schematic.session.editor.tool.carries_a_part()
 }
 
 /// The Rotate and Mirror commands: turn what floats under the pointer as R

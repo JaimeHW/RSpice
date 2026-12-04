@@ -143,6 +143,12 @@ impl Tool {
         )
     }
 
+    /// Whether the tool holds a part on the cursor, the one armed tool R and
+    /// M turn. A junction, a bus tap, a note or a shape has nothing to turn.
+    pub fn carries_a_part(&self) -> bool {
+        matches!(self, Tool::Place(_))
+    }
+
     /// The tool's own canvas cursor. Select keeps the arrow, since the hover
     /// pre-highlight already says what a click takes; Move and Stretch show
     /// the move cross; every tool that places or draws at a point, labels and
