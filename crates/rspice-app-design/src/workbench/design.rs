@@ -1359,12 +1359,16 @@ fn symbol_tool(command: DesignCommand) -> SymbolTool {
     }
 }
 
+/// Whether a schematic or testbench is in front in the Design workspace. A
+/// project that runs its deck has none: the page says so, and the drawing it
+/// keeps underneath is not one to edit.
 fn schematic_editor(reads: &Reads<'_, DesignFeature>) -> bool {
     reads.wb.workspace == Workspace::Design
         && matches!(
             reads.model.workspace.content.active_view_type(),
             Some(crate::state::ViewType::Schematic | crate::state::ViewType::Testbench)
         )
+        && !reads.model.is_netlist_first_without_schematic()
 }
 
 /// With nothing selected and nothing floating, the object the pointer rests

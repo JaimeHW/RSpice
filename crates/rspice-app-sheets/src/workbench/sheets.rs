@@ -170,13 +170,15 @@ fn reveal_sheet_properties(cx: &mut Cx<'_, SheetsFeature>) {
 }
 
 /// Whether the design workspace shows a schematic or testbench editor: where
-/// the sheets of a drawing are paged and authored.
+/// the sheets of a drawing are paged and authored. A project that runs its
+/// deck shows none.
 pub(crate) fn schematic_editor_open(workbench: &WorkbenchSession, model: &Model) -> bool {
     workbench.workspace == Workspace::Design
         && matches!(
             model.workspace.content.active_view_type(),
             Some(ViewType::Schematic | ViewType::Testbench)
         )
+        && !model.is_netlist_first_without_schematic()
 }
 
 /// How many sheets the open drawing has. A drawing with no sheet catalog is
@@ -212,7 +214,8 @@ impl CommandSet for SheetsCommand {
         let (state, model, workbench) = (reads.state, reads.model, reads.wb);
         let read_only = model.schematic_edit_read_only();
         let editor = schematic_editor_open(workbench, model);
-        let editable = drawing_sheet_editable(workbench, model);
+        let editable =
+            drawing_sheet_editable(workbench, model) && !model.is_netlist_first_without_schematic();
         match self {
             Self::SheetProperties => available_or(
                 editable,

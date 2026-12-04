@@ -170,6 +170,37 @@ fn the_design_page_of_a_deck_project_draws_nothing_of_a_schematic() {
     }
 }
 
+/// The Design and Edit menus of a deck project grey their schematic rows, as
+/// its toolbar has none: the drawing kept underneath is not one to edit, and
+/// a row that acted on it would add a sheet or part the page never shows.
+#[test]
+fn a_deck_project_s_menus_offer_no_schematic_edit() {
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+    use rspice_app_sheets::workbench::sheets::commands::SheetsCommand;
+    use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
+
+    let mut app = netlist_first_app();
+    app.state.workbench.activate(Workspace::Design);
+    for (key, name) in [
+        (DesignCommand::PlaceResistor.key(), "Place resistor"),
+        (DesignCommand::PlaceWire.key(), "Place wire"),
+        (DesignCommand::AlignSelectionLeft.key(), "Align left"),
+        (DesignCommand::CheckCellview.key(), "Check cellview"),
+        (SheetsCommand::NewSheet.key(), "New sheet"),
+        (SheetsCommand::SheetProperties.key(), "Sheet properties"),
+        (ids::SELECT_ALL, "Select all"),
+    ] {
+        assert!(
+            matches!(
+                app.command_availability(key),
+                CommandAvailability::Disabled(_) | CommandAvailability::Hidden
+            ),
+            "{name} is offered on a deck project: {:?}",
+            app.command_availability(key)
+        );
+    }
+}
+
 #[test]
 fn a_restored_session_counts_its_deck_before_the_editor_has_been_opened() {
     let saved = netlist_first_app();

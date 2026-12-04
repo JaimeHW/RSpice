@@ -187,13 +187,15 @@ pub(super) fn symbol_editor(workspace: Workspace, model: &Model) -> bool {
         && model.workspace.content.active_view_type() == Some(ViewType::Symbol)
 }
 
-/// Whether a schematic or testbench is in front in the Design workspace.
+/// Whether a schematic or testbench is in front in the Design workspace,
+/// which a project that runs its deck does not have.
 fn schematic_editor(workspace: Workspace, model: &Model) -> bool {
     workspace == Workspace::Design
         && matches!(
             model.workspace.content.active_view_type(),
             Some(ViewType::Schematic | ViewType::Testbench)
         )
+        && !model.is_netlist_first_without_schematic()
 }
 
 fn in_editor(reads: &Reads<'_, DesignFeature>) -> bool {
