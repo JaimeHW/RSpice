@@ -277,6 +277,136 @@ pub fn apply_shared_properties(
     Ok(changed)
 }
 
+/// The model browser opened from the inspector's Model row over several
+/// selected instances: the one model chosen there goes to every one of them.
+#[derive(Debug, Clone, Default)]
+pub struct SelectionModelState {
+    pub browser: rspice_app_workbench::workbench::app::dialogs::model_browser::ModelBrowserState,
+    pub(crate) ids: Vec<u64>,
+    /// The drawing the browser was opened on; an edit since refuses the
+    /// choice.
+    pub(crate) content_version: u64,
+}
+
+impl SelectionModelState {
+    /// Open the browser to choose the model the instances `ids`, of `kind`,
+    /// run with. `parts` is what the browser calls them, "12 zener diodes";
+    /// `current` is the model and library they all name, where they agree.
+    pub(crate) fn open_for(
+        &mut self,
+        model: &Model,
+        ids: &[u64],
+        kind: ComponentType,
+        parts: &str,
+        current: Option<(String, Option<String>)>,
+    ) {
+        let (current, library) =
+            current.map_or((None, None), |(name, library)| (Some(name), library));
+        self.browser.open_for_instance(
+            parts,
+            kind,
+            current,
+            library,
+            rspice_app_workbench::workbench::app::dialogs::model_browser::InstanceGeometry::default(
+            ),
+        );
+        self.ids = ids.to_vec();
+        self.content_version = model.schematic.content_version();
+    }
+}
+
+/// Draw the model browser the Model row over a selection opened, and give
+/// every instance it was opened for the model chosen in it, as one undo
+/// step.
+pub(in crate::workbench) fn render_selection_model_browser(
+    state: &mut SelectionModelState,
+    registry: &PropertyEditorSchema,
+    model: &mut Model,
+    workbench: &mut WorkbenchSession,
+    ctx: &Context,
+) {
+    use rspice_app_workbench::workbench::app::dialogs::model_browser::{
+        ModelBrowserResult, render_model_browser,
+    };
+    if !state.browser.open {
+        return;
+    }
+    match render_model_browser(ctx, &mut state.browser, &model.model_library_manager) {
+        ModelBrowserResult::Selected {
+            library,
+            model: chosen,
+        } => {
+            state.browser.close();
+            match apply_model_to_instances(state, registry, model, workbench, &library, &chosen) {
+                Ok(changed) => workbench.prompt(match changed {
+                    0 => format!("Every selected instance already uses {chosen}."),
+                    1 => format!("1 instance now uses {chosen}."),
+                    count => format!("{count} instances now use {chosen}."),
+                }),
+                Err(error) => workbench.prompt(error),
+            }
+        }
+        ModelBrowserResult::Cancelled => state.browser.close(),
+        ModelBrowserResult::None => {}
+    }
+}
+
+/// Give every instance `state` was opened for `chosen` from `library`, as
+/// one undo step, the way the component editor binds a model picked in its
+/// browser: the model, the library it came from, and no process corner of
+/// its own. Returns how many instances changed, or which one refused and why.
+pub fn apply_model_to_instances(
+    state: &SelectionModelState,
+    registry: &PropertyEditorSchema,
+    model: &mut Model,
+    workbench: &mut WorkbenchSession,
+    library: &str,
+    chosen: &str,
+) -> Result<usize, String> {
+    if state.content_version != model.schematic.content_version() {
+        return Err(
+            "The drawing changed while the model browser was open, so no model was given."
+                .to_owned(),
+        );
+    }
+    let mut edits = Vec::new();
+    for expected in instances(model, &state.ids) {
+        let mut properties = collect_properties_from_component(expected, registry);
+        properties.insert("model".to_owned(), PropertyValue::String(chosen.to_owned()));
+        properties.insert(
+            "model_library".to_owned(),
+            PropertyValue::String(library.to_owned()),
+        );
+        properties.insert(
+            "model_corner".to_owned(),
+            PropertyValue::String(String::new()),
+        );
+        let mut candidate = expected.clone();
+        apply_properties_to_component(&mut candidate, &properties, registry)
+            .map_err(|error| format!("{}: {error}", expected.name))?;
+        if let Some((field, error)) =
+            validate_component_properties(&candidate, registry.get(expected.kind))
+                .into_iter()
+                .next()
+        {
+            return Err(format!("{} {field}: {error}", expected.name));
+        }
+        edits.push((expected.clone(), candidate));
+    }
+    if edits.len() != state.ids.len() {
+        return Err("A selected instance no longer exists.".to_owned());
+    }
+    let changed = crate::state::bulk_edit::replace_components(
+        &mut model.schematic,
+        edits,
+        "choose a model for the selected instances",
+    )?;
+    if changed > 0 {
+        sync_active_schematic(model, workbench);
+    }
+    Ok(changed)
+}
+
 /// Draw the shared-properties form over its draft, the property sheets it
 /// reads, and the model it edits.
 pub(in crate::workbench) fn render_shared_properties_dialog(

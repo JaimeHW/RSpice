@@ -149,6 +149,11 @@ pub struct DesignState {
     pub shared_properties:
         crate::workbench::app::dialogs::selection::shared_properties::SharedPropertiesDialogState,
 
+    /// The model browser the inspector's Model row opens over several
+    /// selected instances, which gives them all the model chosen there.
+    pub selection_model:
+        crate::workbench::app::dialogs::selection::shared_properties::SelectionModelState,
+
     /// Schematic-space cursor position, reported by the canvas each frame the
     /// pointer hovers it; consumed by the status bar.
     pub canvas_hover: Option<(f64, f64)>,

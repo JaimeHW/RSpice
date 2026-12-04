@@ -345,6 +345,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.shared_properties")),
     },
     DialogSpec {
+        key: DialogKey("design.selection_model"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("design.selection_model"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.selection_model")),
+    },
+    DialogSpec {
         key: DialogKey("framework.window_session"),
         modality: Modality::Dialog,
         is_open: Some(|state| state.workbench.window_session_dialog.open),

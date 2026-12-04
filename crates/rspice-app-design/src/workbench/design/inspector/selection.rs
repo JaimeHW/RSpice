@@ -228,6 +228,12 @@ fn shared_row(
     let id = ui.id().with(("design-inspector-shared", &field.key, ids));
     let refused_id = id.with("refused");
     let refused = ui.data(|data| data.get_temp::<String>(refused_id));
+    if let Some(parts) = model_card_parts(cx.model, ids, &field.key) {
+        shared_model_row(ui, cx, ids, field, label, &parts);
+        let refused = ui.data(|data| data.get_temp::<String>(refused_id));
+        crate::workbench::design_system::field_refusal(ui, refused.as_deref());
+        return;
+    }
     match inline_editor(definition) {
         InlineEditor::Check => {
             let on = field
@@ -331,6 +337,157 @@ fn shared_row(
     }
     let refused = ui.data(|data| data.get_temp::<String>(refused_id));
     crate::workbench::design_system::field_refusal(ui, refused.as_deref());
+}
+
+/// The parts in `ids`, where `key` is the model card every one of them names
+/// as its value: they are all of one kind, and that kind's value is its
+/// model, as a diode's, a transistor's or a FET's is. `None` otherwise.
+fn model_card_parts(model: &Model, ids: &[u64], key: &str) -> Option<Vec<Component>> {
+    let document = model.schematic.document();
+    let parts = ids
+        .iter()
+        .map(|id| {
+            document
+                .components
+                .iter()
+                .find(|component| component.id == *id)
+                .cloned()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let kind = parts.first()?.kind;
+    (key == "model"
+        && crate::properties::property_bridge::get_primary_property_name(kind) == "model"
+        && parts.iter().all(|part| part.kind == kind))
+    .then_some(parts)
+}
+
+/// The Model row over several parts of one kind, drawn as a single part's
+/// Model row is: Browse models beside the field, and the empty field saying
+/// what the parts run without a model, the standard SPICE defaults or
+/// nothing until one is chosen. A model typed there, or chosen in the
+/// browser, goes to every part at once, as one undo step.
+fn shared_model_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    ids: &[u64],
+    field: &SharedField,
+    label: &str,
+    parts: &[Component],
+) {
+    use rspice_design::schematic::component::UnchosenModel;
+    let id = ui.id().with(("design-inspector-shared", &field.key, ids));
+    let refused_id = id.with("refused");
+    let invalid = ui
+        .data(|data| data.get_temp::<String>(refused_id))
+        .is_some();
+    let draft = ui.data(|data| data.get_temp::<String>(id));
+    let mut text = draft
+        .clone()
+        .unwrap_or_else(|| field.common.clone().unwrap_or_default());
+    let unchosen = parts
+        .iter()
+        .map(Component::unchosen_model)
+        .collect::<Vec<_>>();
+    let requirement = match unchosen.first() {
+        Some(Some(UnchosenModel::MustBeChosen(requirement)))
+            if unchosen
+                .iter()
+                .all(|other| *other == Some(UnchosenModel::MustBeChosen(*requirement))) =>
+        {
+            Some(*requirement)
+        }
+        _ => None,
+    };
+    let standard_defaults = unchosen
+        .iter()
+        .all(|unchosen| matches!(unchosen, Some(UnchosenModel::StandardDefaults(_))));
+    // The library the model is bound from stands muted after its name, where
+    // every part names the same one.
+    let libraries = parts
+        .iter()
+        .map(|part| crate::state::parse_params_string(&part.params).remove("model_library"))
+        .collect::<Vec<_>>();
+    let library = libraries
+        .first()
+        .cloned()
+        .flatten()
+        .filter(|first| libraries.iter().all(|other| other.as_ref() == Some(first)));
+    let action = crate::workbench::design_system::PropertyRowAction {
+        icon: crate::workbench::design_system::WorkbenchIcon::Models,
+        label: BROWSE_MODELS,
+        enabled: true,
+        disabled_reason: None,
+    };
+    let (response, browse) = ui
+        .push_id(id, |ui| {
+            if !text.is_empty() {
+                crate::workbench::design_system::property_row_input_action_noted(
+                    ui,
+                    label,
+                    &mut text,
+                    library.as_deref(),
+                    invalid,
+                    action,
+                )
+            } else if field.common.is_none() {
+                crate::workbench::design_system::property_row_input_action_with_hint(
+                    ui, label, &mut text, MIXED, invalid, action,
+                )
+            } else if standard_defaults {
+                crate::workbench::design_system::property_row_input_action_with_default(
+                    ui,
+                    label,
+                    &mut text,
+                    STANDARD_SPICE_DEFAULTS,
+                    invalid,
+                    action,
+                )
+            } else {
+                crate::workbench::design_system::property_row_input_action_with_hint(
+                    ui,
+                    label,
+                    &mut text,
+                    CHOOSE_A_MODEL,
+                    invalid,
+                    action,
+                )
+            }
+        })
+        .inner;
+    if response.changed() {
+        ui.data_mut(|data| data.insert_temp(id, text.clone()));
+    }
+    if response.lost_focus() {
+        let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let edited = SharedField {
+            text: text.clone(),
+            ..field.clone()
+        }
+        .edited();
+        if escaped || !edited {
+            ui.data_mut(|data| {
+                data.remove::<String>(id);
+                data.remove::<String>(refused_id);
+            });
+        } else if apply_to_all(ui, cx, ids, field, &text, refused_id) {
+            ui.data_mut(|data| data.remove::<String>(id));
+        }
+    }
+    if browse.clicked() && commit_pending_inspector_edit(cx.model, cx.wb) {
+        let named = requirement.map_or_else(
+            || format!("{} selected instances", parts.len()),
+            |requirement| requirement.counted(parts.len()),
+        );
+        let current = field
+            .common
+            .clone()
+            .filter(|common| !common.is_empty())
+            .map(|common| (common, library.clone()));
+        let kind = parts[0].kind;
+        cx.state
+            .selection_model
+            .open_for(cx.model, ids, kind, &named, current);
+    }
 }
 
 /// Write `text` to `field` on every part in `ids`, as one undo step, and say

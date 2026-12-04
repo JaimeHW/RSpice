@@ -1591,6 +1591,11 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         is_open: |design| design.shared_properties.open,
         render: DesignFeature::render_shared_properties_dialog,
     },
+    FeatureDialog {
+        key: DialogKey("design.selection_model"),
+        is_open: |design| design.selection_model.browser.open,
+        render: DesignFeature::render_selection_model_browser,
+    },
 ];
 
 /// How each of the feature's dialogs holds the workbench while it is open,
@@ -1862,6 +1867,17 @@ impl DesignFeature {
     fn render_shared_properties_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
         shared_properties::render_shared_properties_dialog(
             &mut cx.state.shared_properties,
+            &cx.state.property_registry,
+            cx.model,
+            cx.wb,
+            ctx,
+        );
+    }
+
+    /// The model browser over several selected instances.
+    fn render_selection_model_browser(cx: &mut Cx<'_, Self>, ctx: &Context) {
+        shared_properties::render_selection_model_browser(
+            &mut cx.state.selection_model,
             &cx.state.property_registry,
             cx.model,
             cx.wb,
