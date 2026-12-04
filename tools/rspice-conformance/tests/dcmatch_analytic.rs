@@ -108,10 +108,10 @@ fn dcmatch_reproduces_the_analytic_resistor_divider_variance() {
     );
     assert_eq!(result.quoted_sigma(), 3.0 * result.sigma_total);
 
-    // Six (instance, variable) pairs — three instances times two declared
-    // variables — of which only two carry variance, and the shares account
-    // for all of it.
-    assert_eq!(result.evaluated_contributors, 6);
+    // A mismatch scope pairs only with the variables its elements read: R1
+    // reads r1v, R2 reads r2v and V1 reads neither, so two (instance,
+    // variable) pairs are evaluated, and their shares account for all of it.
+    assert_eq!(result.evaluated_contributors, 2);
     let shares: f64 = result.contributors.iter().map(|entry| entry.share).sum();
     assert!((shares - 1.0).abs() < 1.0e-9, "shares sum to {shares}");
     assert!(
@@ -323,9 +323,9 @@ fn dcmatch_reproduces_the_pelgrom_differential_pair_offset() {
             entry.share
         );
     }
-    assert!(
-        result.evaluated_contributors > result.contributors.len(),
-        "the passive instances were evaluated and found to own no variance"
+    assert_eq!(
+        result.evaluated_contributors, 2,
+        "only the transistors read dvth, so the passive instances are never paired with it"
     );
 }
 
