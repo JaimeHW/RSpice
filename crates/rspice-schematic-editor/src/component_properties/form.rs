@@ -203,9 +203,11 @@ pub fn inspector_label_width<'a>(ui: &Ui, own: impl IntoIterator<Item = &'a str>
 /// holds over `values` (a resistor's geometry waits on a model), and the
 /// bound model reads it: `model_reads` is the instance parameters the model
 /// reads, when the host knows them (a LEVEL=1 MOSFET reads no BSIM4 stress
-/// distances), and a parameter the instance sets anyway is always shown.
-/// Rows marked advanced are folded. The name heads the form on its own, and
-/// a PWL source's points are its own table, so neither is a row here.
+/// distances), and a parameter the instance sets anyway is always shown. The
+/// model binding is not a parameter any model reads but the choice of model,
+/// so it is always shown. Rows marked advanced are folded. The name heads
+/// the form on its own, and a PWL source's points are its own table, so
+/// neither is a row here.
 pub fn property_form(
     sheet: &PropertySheet,
     kind: rspice_design::schematic::component_type::ComponentType,
@@ -213,7 +215,9 @@ pub fn property_form(
     model_reads: Option<&[&str]>,
 ) -> PropertyForm {
     let read_by_the_model = |name: &str| {
-        model_reads.is_none_or(|reads| reads.iter().any(|read| read.eq_ignore_ascii_case(name)))
+        name == "model"
+            || model_reads
+                .is_none_or(|reads| reads.iter().any(|read| read.eq_ignore_ascii_case(name)))
             || values.contains_key(name)
     };
     let (advanced, open): (Vec<_>, Vec<_>) = sheet
@@ -1411,6 +1415,18 @@ mod tests {
         enabled: bool,
         events: Vec<egui::Event>,
     ) -> egui::FullOutput {
+        form_frame_reading(ctx, sheet, draft, enabled, events, None)
+    }
+
+    /// One frame of the form for a bound model that reads `model_reads`.
+    fn form_frame_reading(
+        ctx: &egui::Context,
+        sheet: &PropertySheet,
+        draft: &mut ComponentPropertyDraft,
+        enabled: bool,
+        events: Vec<egui::Event>,
+        model_reads: Option<&[&str]>,
+    ) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -1436,7 +1452,7 @@ mod tests {
                                 master: "",
                             },
                             beside_another: true,
-                            model_reads: None,
+                            model_reads,
                         },
                         &mut |_, _| {},
                     );
@@ -1665,6 +1681,37 @@ mod tests {
         let lone = position_of(&texts, "Lone").expect("the lone row");
         let electrical = position_of(&texts, "Electrical").expect("the headed group");
         assert!(lone.y < electrical.y, "the lone row leads: {texts:?}");
+    }
+
+    /// A transistor bound to a model that reads only a few instance
+    /// parameters still offers the binding itself: the Model row is the
+    /// choice of model, not a parameter the model reads, so the dialog can
+    /// set it as the inspector does.
+    #[test]
+    fn a_model_reading_few_parameters_leaves_the_model_row_in_the_form() {
+        let (sheet, mut draft) = opened(ComponentType::Nmos);
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let reads: &[&str] = &["w", "l", "m"];
+        for _ in 0..2 {
+            drop(form_frame_reading(
+                &ctx,
+                &sheet,
+                &mut draft,
+                true,
+                Vec::new(),
+                Some(reads),
+            ));
+        }
+        let texts = texts(form_frame_reading(
+            &ctx,
+            &sheet,
+            &mut draft,
+            true,
+            Vec::new(),
+            Some(reads),
+        ));
+        assert!(painted(&texts, "Model"), "{texts:?}");
     }
 
     /// A group a part rarely sets is shut while the draft sets none of it,
