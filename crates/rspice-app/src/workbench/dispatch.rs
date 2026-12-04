@@ -70,12 +70,12 @@ use rspice_app_workbench::workbench::framework::feature::{Execute, held_back};
 use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
-    ArmPartPlacement, AskNewSheetFormat, BindComponentModel, CellHousekeeping, ClearSelectedModel,
-    CloseForLiveMirror, ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign,
-    OpenInVerify, OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenSymbolAuthoring,
-    OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck,
-    RevealModel, RunPlanAnyway, SetFamilyFilter, ShowOnSchematic, ShowProjectDeck,
-    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    ArmPartPlacement, BindComponentModel, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror,
+    ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign, OpenInVerify,
+    OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenSymbolAuthoring, OpenTestAt,
+    PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel,
+    RunPlanAnyway, SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations,
+    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// Whether the command `key` names runs at once while the focused source
@@ -359,11 +359,6 @@ impl RSpiceApp {
             |app, CommitSheetSection(ctx)| {
                 app.commit_inspector_section(InspectorScope::Document(Workspace::Design), &ctx);
             },
-        );
-        requests::drain(
-            self,
-            |app| &mut app.state.workbench.outbox,
-            |app, AskNewSheetFormat| ask_new_sheet_format(&mut app.state),
         );
         requests::drain(
             self,
@@ -749,40 +744,6 @@ pub(crate) fn open_task_deck(
     );
     state.prompt(text);
     false
-}
-
-/// Open Design management on its New sheet page, the new sheet going after
-/// the active one, so a project that asks for each new sheet's drawing sheet
-/// asks there.
-fn ask_new_sheet_format(state: &mut crate::workbench::AppState) {
-    use rspice_app_project::workbench::app::dialogs::design_management::{
-        DesignManagementPage, DesignManagementTab, open_design_management_on,
-    };
-    use rspice_app_workbench::workbench::routing::{
-        navigation::RouteTransitionSource, surface_catalog::SurfaceId, surface_route::SurfaceRoute,
-    };
-
-    let route = SurfaceRoute::surface(SurfaceId::DesignManagement);
-    if let Err(error) = state.workbench.navigate(route, RouteTransitionSource::User) {
-        state.workbench.prompt(error.to_string());
-        return;
-    }
-    let dialog = &mut state.project.design_management;
-    open_design_management_on(
-        dialog,
-        &mut state.model,
-        &state.platform,
-        &mut state.workbench,
-        DesignManagementTab::Sheets,
-    );
-    if dialog.open {
-        let configurations = state.model.workspace.content.configuration_sets.clone();
-        dialog.reset_inputs_for_page(
-            DesignManagementPage::NewSheet,
-            Some(&configurations),
-            state.model.active_sheet_id(),
-        );
-    }
 }
 
 /// Have the source feature carry out what the netlist page's editor raised,

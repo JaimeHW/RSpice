@@ -9,7 +9,6 @@
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use crate::workbench::features;
-use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_simulate::workbench::simulate::SimulateFeature;
 use rspice_app_workbench::workbench::app::command_palette;
 use rspice_app_workbench::workbench::app::dialogs;
@@ -24,14 +23,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         modality: Modality::None,
         is_open: None,
         render: |app, _| app.synchronize_route_owned_dialogs(),
-    },
-    DialogSpec {
-        key: DialogKey("shell.synchronize_design_management_route"),
-        modality: Modality::None,
-        is_open: None,
-        render: |app, _| {
-            ProjectFeature::synchronize_design_management_route(&mut features::cx(app))
-        },
     },
     DialogSpec {
         key: DialogKey("framework.confirmation"),
@@ -236,14 +227,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("sheets.delete_sheet"))),
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("sheets.delete_sheet")),
-    },
-    DialogSpec {
-        key: DialogKey("project.design_management"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| features::dialog_open(state, DialogKey("project.design_management"))),
-        render: |app, ctx| {
-            features::render_dialog(app, ctx, DialogKey("project.design_management"))
-        },
     },
     DialogSpec {
         key: DialogKey("design.selection_bulk_edit"),
@@ -652,13 +635,6 @@ const MODAL_ONLY: &[ModalSpec<AppState>] = &[
         key: DialogKey("project.examples"),
         modality: Modality::Application,
         is_open: |state| features::dialog_open(state, DialogKey("project.examples")),
-    },
-    ModalSpec {
-        key: DialogKey("project.design_management_route"),
-        modality: Modality::Application,
-        is_open: |state| {
-            state.workbench.current_route().surface_id() == SurfaceId::DesignManagement
-        },
     },
     ModalSpec {
         key: DialogKey("settings.preferences_route"),

@@ -80,9 +80,6 @@ const APPLICATION_GATE: &[GateRow] = &[
     ("route Preferences", |state| {
         navigate(state, SurfaceId::Preferences);
     }),
-    ("route DesignManagement", |state| {
-        navigate(state, SurfaceId::DesignManagement);
-    }),
     ("route AccountOrganization", |state| {
         navigate(state, SurfaceId::AccountOrganization);
     }),
@@ -185,15 +182,6 @@ fn application_modals_own_global_input_exclusively() {
             RouteTransitionSource::User,
         )
         .expect("Preferences has a registered executor");
-    assert!(state.application_modal_open());
-    state
-        .workbench
-        .navigate(
-            SurfaceRoute::surface(SurfaceId::DesignManagement),
-            RouteTransitionSource::User,
-        )
-        .expect("Design Management has a registered executor");
-    assert_eq!(state.workbench.workspace, Workspace::Design);
     assert!(state.application_modal_open());
 }
 

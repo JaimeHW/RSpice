@@ -49,14 +49,6 @@ pub enum ProjectCommand {
     OpenSchematic,
     /// Open the Project workspace on one of its pages.
     Page(ProjectPage),
-    DesignManagement,
-    /// Design management opened on its Variants tab.
-    Variants,
-    /// Design management opened on its New variant form, as the document
-    /// bar's variant chooser offers it.
-    NewVariant,
-    /// Design management opened on its Annotation tab.
-    Annotate,
     /// New View on the cell in front, preset to a symbol.
     CreateSymbol,
     RevisionHistory,
@@ -199,7 +191,7 @@ const CHECK_AND_SAVE: &[ShortcutBinding] = &[primary(
 
 impl ProjectCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 42] = [
         Self::ProjectLauncher,
         Self::OpenProject,
         Self::NewProject,
@@ -217,10 +209,6 @@ impl ProjectCommand {
         Self::Page(ProjectPage::Configuration),
         Self::Page(ProjectPage::Dependencies),
         Self::Page(ProjectPage::History),
-        Self::DesignManagement,
-        Self::Variants,
-        Self::NewVariant,
-        Self::Annotate,
         Self::CreateSymbol,
         Self::RevisionHistory,
         Self::Properties,
@@ -271,10 +259,6 @@ impl ProjectCommand {
             }
             Self::Page(ProjectPage::Dependencies) => CommandKey::new("project-dependencies"),
             Self::Page(ProjectPage::History) => ids::PROJECT_HISTORY,
-            Self::DesignManagement => CommandKey::new("design-management"),
-            Self::Variants => CommandKey::new("design-variants"),
-            Self::NewVariant => CommandKey::new("design-new-variant"),
-            Self::Annotate => CommandKey::new("annotate-reference-designators"),
             Self::CreateSymbol => CommandKey::new("create-symbol-from-schematic"),
             Self::RevisionHistory => CommandKey::new("revision-history"),
             Self::Properties => CommandKey::new("project-properties"),
@@ -367,22 +351,6 @@ impl ProjectCommand {
             // A page goes by the name its tab shows, as Simulate's and
             // Verify's pages do; its group says whose page it is.
             Self::Page(page_shown) => (page_shown.label(), "Project", page, global, NONE),
-            Self::DesignManagement => (
-                "Sheets, variants and annotation\u{2026}",
-                "Design",
-                edits,
-                design,
-                NONE,
-            ),
-            Self::Variants => ("Variants\u{2026}", "Design", edits, design, NONE),
-            Self::NewVariant => ("New variant\u{2026}", "Design", edits, design, NONE),
-            Self::Annotate => (
-                "Annotate reference designators\u{2026}",
-                "Design",
-                edits,
-                design,
-                NONE,
-            ),
             Self::CreateSymbol => (
                 "Create symbol from schematic\u{2026}",
                 "Design",

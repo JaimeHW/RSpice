@@ -2122,50 +2122,6 @@ mod tests {
     }
 
     #[test]
-    fn design_management_close_restores_design_with_canonical_history_effects() {
-        use rspice_app_project::workbench::app::dialogs::design_management::close_design_management_dialog_route;
-        use rspice_app_workbench::workbench::routing::{
-            navigation::{BrowserHistoryEffect, RouteTransitionSource},
-            surface_catalog::SurfaceId,
-            surface_route::SurfaceRoute,
-        };
-
-        let mut state = AppState::default();
-        let design = SurfaceRoute::surface(SurfaceId::Design);
-        let manager = SurfaceRoute::surface(SurfaceId::DesignManagement);
-        state
-            .workbench
-            .navigate(manager, RouteTransitionSource::User)
-            .expect("Design Management route is executable");
-        assert_eq!(
-            state.workbench.take_browser_history_effect(),
-            Some(BrowserHistoryEffect::Push(manager))
-        );
-
-        close_design_management_dialog_route(&mut state.workbench);
-        assert_eq!(state.workbench.current_route(), design);
-        assert_eq!(
-            state.workbench.take_browser_history_effect(),
-            Some(BrowserHistoryEffect::Traverse {
-                delta: -1,
-                destination: design,
-            })
-        );
-
-        state
-            .workbench
-            .replace_route(manager, RouteTransitionSource::Restore)
-            .expect("direct manager deep link restores");
-        let _ = state.workbench.take_browser_history_effect();
-        close_design_management_dialog_route(&mut state.workbench);
-        assert_eq!(state.workbench.current_route(), design);
-        assert_eq!(
-            state.workbench.take_browser_history_effect(),
-            Some(BrowserHistoryEffect::Replace(design))
-        );
-    }
-
-    #[test]
     fn application_state_round_trips_through_eframe_storage() {
         #[derive(Default)]
         struct MemoryStorage(std::collections::HashMap<String, String>);

@@ -3,8 +3,6 @@
 //! recovery workflows; the Project Launcher, the Examples dialog, and the
 //! Project workspace's pages and filters.
 
-use crate::workbench::app::DesignManagementDialogState;
-
 /// What the Library page's built-in Verilog-A library has selected.
 #[derive(Debug, Clone, Default)]
 pub struct BuiltinModelsBrowser {
@@ -175,9 +173,6 @@ pub struct ProjectState {
 
     /// Validated active-document save revision transaction.
     pub check_and_save: crate::workbench::app::dialogs::check_and_save::CheckAndSaveDialogState,
-
-    /// Project-owned sheet, variant, annotation, and hierarchy manager.
-    pub design_management: Box<DesignManagementDialogState>,
 
     /// Project-owned technology attachment transaction.
     pub technology_attachment:

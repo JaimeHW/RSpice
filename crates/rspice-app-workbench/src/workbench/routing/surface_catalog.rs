@@ -133,7 +133,7 @@ macro_rules! define_surface_catalog {
         impl SurfaceId {
             /// Every canonical surface in exact registry order.
             #[cfg(any(test, feature = "test-support"))]
-            pub const ALL: [Self; 25] = [$(Self::$variant),+];
+            pub const ALL: [Self; 24] = [$(Self::$variant),+];
 
             #[must_use]
             pub const fn metadata(self) -> SurfaceMetadata {
@@ -213,7 +213,6 @@ macro_rules! define_surface_catalog {
             #[must_use]
             pub const fn owner_workspace(self) -> Option<Workspace> {
                 match self {
-                    Self::DesignManagement => Some(Workspace::Design),
                     Self::ModelEditor | Self::LibraryCellviewManager => Some(Workspace::Models),
                     _ => self.workspace(),
                 }
@@ -262,7 +261,6 @@ define_surface_catalog! {
     LibraryCellviewManager => { id: "library-cellview-manager", label: "Symbol and form manager", archetype: SpecialistWorkspace, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=library-cellview-manager" },
     ProjectLauncher => { id: "project-launcher", label: "Project launcher", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=project-launcher" },
     Preferences => { id: "preferences", label: "Preferences", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=preferences" },
-    DesignManagement => { id: "design-management", label: "Sheets, variants and annotation", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=design-management" },
     AccountOrganization => { id: "account-organization", label: "Account and administration", archetype: Manager, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=account-organization" },
     CommandPalette => { id: "command-palette", label: "Command palette", archetype: Overlay, tier: ReleaseTarget, status: ReleaseScope, deep_link: "?surface=command-palette" },
     WorkflowDialog => { id: "workflow-dialog", label: "Transactional workflow dialog", archetype: Modal, tier: ReleaseTarget, status: Preview, deep_link: "?surface=workflow-dialog" },
@@ -405,7 +403,7 @@ mod tests {
 
     #[test]
     fn catalog_has_exact_count_and_unique_contract_values() {
-        assert_eq!(SurfaceId::ALL.len(), 25);
+        assert_eq!(SurfaceId::ALL.len(), 24);
 
         let ids = SurfaceId::ALL
             .iter()
@@ -420,9 +418,9 @@ mod tests {
             .map(|surface| surface.deep_link())
             .collect::<HashSet<_>>();
 
-        assert_eq!(ids.len(), 25);
-        assert_eq!(labels.len(), 25);
-        assert_eq!(deep_links.len(), 25);
+        assert_eq!(ids.len(), 24);
+        assert_eq!(labels.len(), 24);
+        assert_eq!(deep_links.len(), 24);
     }
 
     #[test]

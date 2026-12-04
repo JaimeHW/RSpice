@@ -451,9 +451,8 @@ const SELECTION_EDIT_COMMANDS: [CommandKey; 6] = [
     DesignCommand::SwapToRSpiceSymbols.key(),
     DesignCommand::SelectionBulkEdit.key(),
 ];
-const DESIGN_MANAGEMENT_COMMANDS: [CommandKey; 6] = [
+const DESIGN_MANAGEMENT_COMMANDS: [CommandKey; 5] = [
     DesignCommand::CreateHierarchy.key(),
-    ProjectCommand::DesignManagement.key(),
     DesignCommand::ConnectivityManager.key(),
     ShellCommand::ConfigurationSets.key(),
     DesignCommand::RuleSetup.key(),

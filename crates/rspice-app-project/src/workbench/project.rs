@@ -22,17 +22,13 @@ use rspice_app_state::veriloga_library::builtin_veriloga_model;
 use crate::state::ViewType;
 use crate::state::command_catalog::CommandKey;
 use crate::workbench::app::dialogs::check_and_save::CheckAndSaveParts;
-use crate::workbench::app::dialogs::design_management::{
-    DesignManagementPage, DesignManagementParts, DesignManagementTab, open_design_management_on,
-    render_design_management_dialog,
-};
 use crate::workbench::app::dialogs::project::configuration::{
     ConfigurationTransaction, commit_configuration,
 };
 use crate::workbench::app::dialogs::project::configuration_dialogs::{
     ConfigurationDialogParts, render_configuration_dialog,
 };
-use crate::workbench::app::{open_check_and_save_dialog, open_design_management_dialog};
+use crate::workbench::app::open_check_and_save_dialog;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::docks::inspector::project::{ProjectInspector, ProjectInspectorAction};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
@@ -86,8 +82,8 @@ impl Feature for ProjectFeature {
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
-/// order lists them by, in that order: New project, Check and save, Design
-/// management, the History page's questions, the configuration dialogs, New Cell, New
+/// order lists them by, in that order: New project, Check and save, the
+/// History page's questions, the configuration dialogs, New Cell, New
 /// View, Copy Cell, Rename Cell, the deletion review and the staged
 /// deletion. Then the library and view membership dialogs the Library
 /// surface draws, which hold a modal gate while open. Each is open while its
@@ -105,11 +101,6 @@ const DIALOGS: &[FeatureDialog<ProjectFeature>] = &[
         key: DialogKey("project.check_and_save"),
         is_open: |project| project.check_and_save.open,
         render: ProjectFeature::render_check_and_save_dialog,
-    },
-    FeatureDialog {
-        key: DialogKey("project.design_management"),
-        is_open: |project| project.design_management.open,
-        render: ProjectFeature::render_design_management_dialog,
     },
     FeatureDialog {
         key: DialogKey("project.history"),
@@ -236,23 +227,6 @@ impl ProjectFeature {
         }
     }
 
-    /// Keep browser-restored manager routes and the transient egui dialog
-    /// owner synchronized. Commands open both in one transaction; this hook
-    /// covers deep links, Back/Forward, and restored application sessions.
-    pub fn synchronize_design_management_route(cx: &mut Cx<'_, Self>) {
-        let route_active = cx.wb.current_route().surface_id() == SurfaceId::DesignManagement;
-        if route_active && !cx.state.design_management.open {
-            open_design_management_dialog(
-                &mut cx.state.design_management,
-                cx.model,
-                cx.platform,
-                cx.wb,
-            );
-        } else if !route_active && cx.state.design_management.open {
-            cx.state.design_management.close_and_discard();
-        }
-    }
-
     /// Commit `transaction` over the Configuration page, the model and the
     /// run tier a committed change voids, and keep its refusal, if any, for
     /// the page to state.
@@ -284,29 +258,6 @@ impl ProjectFeature {
                 dialogs: &mut project.configuration_dialog,
                 configuration: &mut project.configuration,
                 project_page: &mut project.project_page,
-                model: &mut *cx.model,
-                platform: &*cx.platform,
-                wb: &mut *cx.wb,
-                runs: &mut *cx.runs,
-                run_controller: &mut *cx.handles.run_controller,
-            },
-            ctx,
-        );
-    }
-
-    /// Draw Design management over what the feature's context lends it.
-    /// Create hierarchy, which design owns, is asked of the shell, which
-    /// opens it as the dialog returns.
-    pub(in crate::workbench) fn render_design_management_dialog(
-        cx: &mut Cx<'_, Self>,
-        ctx: &egui::Context,
-    ) {
-        let project = &mut *cx.state;
-        render_design_management_dialog(
-            &mut DesignManagementParts {
-                dialog: &mut project.design_management,
-                project_page: &mut project.project_page,
-                configuration_tab: &mut project.configuration.tab,
                 model: &mut *cx.model,
                 platform: &*cx.platform,
                 wb: &mut *cx.wb,
@@ -581,24 +532,6 @@ fn open_new_view_dialog(project: &mut ProjectState, model: &Model, wb: &mut Work
     }
 }
 
-/// Open Design management on its own route; a route the session refuses
-/// is stated on the status bar.
-fn open_design_management(
-    project: &mut ProjectState,
-    model: &mut Model,
-    platform: &PlatformState,
-    wb: &mut WorkbenchSession,
-    tab: DesignManagementTab,
-) {
-    let route = SurfaceRoute::surface(SurfaceId::DesignManagement);
-    match wb.navigate(route, RouteTransitionSource::User) {
-        Ok(_) => {
-            open_design_management_on(&mut project.design_management, model, platform, wb, tab)
-        }
-        Err(error) => wb.prompt(error.to_string()),
-    }
-}
-
 /// Open the symbol of the cell whose schematic is in front, or Create
 /// symbol on that cell when it has none; why it cannot open there is stated
 /// on the status bar.
@@ -654,9 +587,8 @@ impl CommandSet for ProjectCommand {
     /// The launcher, the commands that open or start a project, New cell and
     /// the pages run whenever the shell lets them through. Save needs a
     /// project or a standalone schematic to write, Save all unsaved project
-    /// work, New view a cell in a writable library, and the two design
-    /// commands that edit the drawing an editable schematic in front. The
-    /// Library page's operations run when the page could carry them out.
+    /// work, and New view a cell in a writable library. The Library page's
+    /// operations run when the page could carry them out.
     fn availability(self, reads: &Reads<'_, ProjectFeature>) -> CommandAvailability {
         let open = reads.platform.project_lifecycle.is_open();
         let (enabled, reason) = match self {
@@ -681,10 +613,6 @@ impl CommandSet for ProjectCommand {
             Self::NewView => (
                 new_view_target(reads.model).is_some(),
                 "select a cell in a writable library",
-            ),
-            Self::DesignManagement | Self::Variants | Self::NewVariant | Self::Annotate => (
-                schematic_in_front(reads) && open && !reads.model.schematic_edit_read_only(),
-                "open an editable schematic",
             ),
             Self::CreateSymbol => (
                 schematic_in_front(reads) && open,
@@ -756,42 +684,6 @@ impl CommandSet for ProjectCommand {
                 cx.wb.activate(Workspace::Project);
                 cx.state.project_page = page;
             }
-            Self::DesignManagement => open_design_management(
-                cx.state,
-                cx.model,
-                cx.platform,
-                cx.wb,
-                DesignManagementTab::Sheets,
-            ),
-            Self::Variants => open_design_management(
-                cx.state,
-                cx.model,
-                cx.platform,
-                cx.wb,
-                DesignManagementTab::Variants,
-            ),
-            // The form opens over the Variants tab, so Cancel lands on the
-            // variants it would have joined.
-            Self::NewVariant => {
-                open_design_management(
-                    cx.state,
-                    cx.model,
-                    cx.platform,
-                    cx.wb,
-                    DesignManagementTab::Variants,
-                );
-                let dialog = &mut cx.state.design_management;
-                if dialog.open {
-                    dialog.reset_inputs_for_page(DesignManagementPage::NewVariant, None, None);
-                }
-            }
-            Self::Annotate => open_design_management(
-                cx.state,
-                cx.model,
-                cx.platform,
-                cx.wb,
-                DesignManagementTab::Annotation,
-            ),
             Self::CreateSymbol => open_create_symbol_dialog(cx.state, cx.model, cx.wb),
             // The History page, on the newest revision of the schematic in
             // front when it has one.

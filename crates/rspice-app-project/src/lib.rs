@@ -1,6 +1,6 @@
 //! The RSpice application's project feature: the project pages, the
 //! launcher and examples browser, the Library browser and its dialogs,
-//! configuration sets, design management and revision history.
+//! configuration sets and revision history.
 //!
 //! The feature's files keep the paths they had inside `rspice-app`. This root
 //! declares them there and re-exports, at the same paths, the lower crates'
@@ -44,35 +44,26 @@ mod simulation {
 
 pub mod workbench {
     pub(crate) use rspice_app_services::workbench::lifecycle;
-    pub(crate) use rspice_app_state::workbench::preferences;
     pub(crate) use rspice_app_workbench::workbench::{framework, layout, localization, routing};
     pub(crate) use rspice_ui_kit::panels as design_system;
 
     pub(crate) use localization::MessageCatalog;
-    pub(crate) use preferences::DrawingSheetPersonalPreferences;
     pub(crate) use routing::navigation::RouteTransitionSource;
     pub(crate) use routing::surface_catalog::SurfaceId;
     pub(crate) use routing::surface_route::SurfaceRoute;
-    pub(crate) use state::WorkbenchSession;
 
     pub mod app {
         pub(crate) use rspice_app_state::workbench::app::schematic::edit_authority::SchematicEditAuthority;
         pub(crate) use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
         pub mod dialogs {
-            pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
-
             pub mod check_and_save;
             pub mod check_and_save_validation;
-            pub mod design_management;
             pub mod library;
             pub mod project;
         }
 
         pub(crate) use dialogs::check_and_save::open_check_and_save_dialog;
-        pub(crate) use dialogs::design_management::{
-            DesignManagementDialogState, open_design_management_dialog,
-        };
         pub(crate) use dialogs::project::TechnologyAttachmentDialogState;
     }
     mod app_state {

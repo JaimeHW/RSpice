@@ -184,29 +184,6 @@ fn configurations_opens_the_project_configuration_page() {
 }
 
 #[test]
-fn design_management_has_authority_and_an_owned_workflow() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.workbench.workspace = Workspace::Design;
-    assert!(app.command_key_enabled(ProjectCommand::DesignManagement.key()));
-    app.execute_command_key(ProjectCommand::DesignManagement.key());
-    assert_eq!(
-        app.state.workbench.current_route().surface_id(),
-        rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::DesignManagement
-    );
-    assert_eq!(app.state.workbench.workspace, Workspace::Design);
-    assert!(app.state.project.design_management.open);
-    assert!(app.state.dialog_modal_open());
-
-    app.state.project.design_management.open = false;
-    app.state.model.schematic.session.read_only = true;
-    assert!(!app.command_key_enabled(ProjectCommand::DesignManagement.key()));
-
-    app.state.model.schematic.session.read_only = false;
-    app.state.close_project_session();
-    assert!(!app.command_key_enabled(ProjectCommand::DesignManagement.key()));
-}
-
-#[test]
 fn connectivity_manager_supports_read_only_inspection() {
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.workspace = Workspace::Design;

@@ -368,11 +368,6 @@ struct StripRequest {
     create: bool,
 }
 
-/// The command that opens Design management on its Variants tab.
-const MANAGE_VARIANTS: &str = "design-variants";
-/// The command that opens Design management's New variant form.
-const NEW_VARIANT: &str = "design-new-variant";
-
 /// The variant chooser at the bar's right end: which variant the design is
 /// netlisted, drawn and inspected as. It is there only in the Design
 /// workspace of a project that has a variant.
@@ -473,7 +468,6 @@ impl VariantChooser {
     fn show(self, ui: &mut Ui, app: &mut impl WorkbenchHost, size: Vec2) {
         let t = Tokens::get(ui.ctx());
         let mut picked: Option<Option<AssemblyVariantId>> = None;
-        let mut command = None;
         let response = ui
             .scope(|ui| {
                 ui.spacing_mut().button_padding = Vec2::ZERO;
@@ -496,14 +490,7 @@ impl VariantChooser {
                                 picked = Some(Some(*id));
                             }
                         }
-                        ui.separator();
-                        if row(ui, false, "New variant\u{2026}") {
-                            command = Some(NEW_VARIANT);
-                        }
-                        if row(ui, false, "Manage variants\u{2026}") {
-                            command = Some(MANAGE_VARIANTS);
-                        }
-                        if picked.is_some() || command.is_some() {
+                        if picked.is_some() {
                             ui.close();
                         }
                     })
@@ -575,9 +562,6 @@ impl VariantChooser {
             }
             let (Ok(message) | Err(message)) = outcome;
             app.workbench_mut().prompt(message);
-        }
-        if let Some(command) = command {
-            app.execute(crate::state::command_catalog::CommandKey::new(command));
         }
     }
 }

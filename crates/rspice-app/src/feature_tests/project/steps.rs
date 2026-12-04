@@ -11,40 +11,6 @@ use rspice_app_workbench::workbench::framework::requests::Drain;
 
 use super::with_cx;
 
-#[test]
-fn design_management_route_hook_opens_and_dismisses_the_transient_dialog_owner() {
-    let mut app = RSpiceApp::test_instance();
-    app.state
-        .workbench
-        .replace_route(
-            rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute::surface(rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::DesignManagement),
-            rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource::Restore,
-        )
-        .expect("Design Management route is executable");
-    assert!(!app.state.project.design_management.open);
-
-    with_cx(
-        &mut app,
-        ProjectFeature::synchronize_design_management_route,
-    );
-    assert!(app.state.project.design_management.open);
-
-    app.state
-        .workbench
-        .replace_route(
-            rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute::surface(
-                rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::Design,
-            ),
-            rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource::BrowserPop,
-        )
-        .expect("Design workspace route is executable");
-    with_cx(
-        &mut app,
-        ProjectFeature::synchronize_design_management_route,
-    );
-    assert!(!app.state.project.design_management.open);
-}
-
 /// An open project with the RC low-pass drawn in front of the Design
 /// workspace, saved to `file` when one is given, and Check and save opened
 /// on it through its command, in the project feature's context.

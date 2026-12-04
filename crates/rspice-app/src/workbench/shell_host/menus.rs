@@ -450,8 +450,6 @@ const DESIGN_MENU: &[MenuEntry] = &[
         ],
     ),
     Separator,
-    project(ProjectCommand::Variants).access('N'),
-    project(ProjectCommand::Annotate).access('O'),
     design(DesignCommand::ConnectivityManager).access('Y'),
     design(DesignCommand::HighlightNet).access('T'),
     design(DesignCommand::ReviewComments).access('R'),

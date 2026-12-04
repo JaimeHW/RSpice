@@ -15,7 +15,6 @@ mod configuration_page;
 mod configuration_tables;
 mod configuration_transactions;
 mod dependencies;
-mod design_management;
 mod dropped;
 mod edit_work;
 mod examples;

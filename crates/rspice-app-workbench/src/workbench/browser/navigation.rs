@@ -1250,18 +1250,6 @@ mod tests {
     }
 
     #[test]
-    fn design_management_uses_its_exact_canonical_surface_selector() {
-        let route = SurfaceRoute::surface(SurfaceId::DesignManagement);
-        let search = search_with_route("?locale=en-US&view=design", route)
-            .expect("Design Management route rewrites");
-        assert_eq!(search, "?surface=design-management&locale=en-US");
-        assert_eq!(
-            route_from_search(&search).expect("Design Management route parses"),
-            Some(route)
-        );
-    }
-
-    #[test]
     fn empty_and_host_only_searches_have_no_route_and_roundtrip() {
         for search in [
             "",
