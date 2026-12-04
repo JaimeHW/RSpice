@@ -54,8 +54,8 @@ pub struct ProjectWorkspace {
     /// mutable access to it issues a new stamp.
     #[serde(default)]
     pub configuration_sets: Stamped<rspice_design::configuration_set::ConfigurationSetCatalog>,
-    /// Project-owned schematic sheet, assembly variant, annotation, and
-    /// hierarchy-audit authority. The catalog is deliberately separate from
+    /// Project-owned schematic sheet, annotation, and hierarchy-audit
+    /// authority. The catalog is deliberately separate from
     /// simulation configuration sets: it describes design identity, while a
     /// configuration set describes how that identity is executed.
     #[serde(default)]

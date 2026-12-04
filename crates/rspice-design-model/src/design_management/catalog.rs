@@ -27,7 +27,6 @@ pub struct DesignManagementCatalog {
     schema_version: u16,
     revision: u64,
     sheet_catalogs: BTreeMap<String, SheetCatalog>,
-    variants: AssemblyVariantCatalog,
     annotation: AnnotationState,
     drawing_sheet_settings: DrawingSheetProjectSettings,
 }
@@ -39,8 +38,6 @@ struct DesignManagementCatalogWire {
     revision: u64,
     #[serde(default)]
     sheet_catalogs: BTreeMap<String, SheetCatalog>,
-    #[serde(default)]
-    variants: AssemblyVariantCatalog,
     #[serde(default)]
     annotation: AnnotationState,
     #[serde(default)]
@@ -57,7 +54,6 @@ impl<'de> Deserialize<'de> for DesignManagementCatalog {
             schema_version: wire.schema_version,
             revision: wire.revision,
             sheet_catalogs: wire.sheet_catalogs,
-            variants: wire.variants,
             annotation: wire.annotation,
             drawing_sheet_settings: wire.drawing_sheet_settings,
         };
@@ -73,7 +69,6 @@ impl Default for DesignManagementCatalog {
             schema_version: DESIGN_MANAGEMENT_SCHEMA_VERSION,
             revision: 1,
             sheet_catalogs: BTreeMap::new(),
-            variants: AssemblyVariantCatalog::default(),
             annotation: AnnotationState::default(),
             drawing_sheet_settings: DrawingSheetProjectSettings::default(),
         }
@@ -128,7 +123,6 @@ impl DesignManagementCatalog {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.sheet_catalogs.is_empty()
-            && self.variants.variants.is_empty()
             && self.annotation.journal.is_empty()
             && self.annotation.object_authorities.is_empty()
             && self.drawing_sheet_settings == DrawingSheetProjectSettings::default()
@@ -476,8 +470,8 @@ impl DesignManagementCatalog {
     /// Sheet and port identities are regenerated project-wide, while
     /// document-local object numbers remain valid because ownership moves to
     /// the new canonical cell/view key. Sheet-scoped annotation ranges are
-    /// cloned onto the new sheet identities; variant and annotation object
-    /// mappings remain bound to their original scoped object keys.
+    /// cloned onto the new sheet identities; annotation object mappings
+    /// remain bound to their original scoped object keys.
     pub fn copy_cell_sheet_catalogs(
         &mut self,
         source_library: &str,
@@ -729,25 +723,16 @@ impl DesignManagementCatalog {
                 return Err(DesignManagementError::SheetCatalogOwnershipCollision(new));
             }
         }
-        let remapped_variant_objects = remap_variant_object_owners(
-            &mut candidate.variants,
-            &old_library,
-            &old_cell,
-            &new_library,
-            &new_cell,
-        )?;
         let remapped_annotation_objects = candidate.annotation.remap_object_owners(
             &old_library,
             &old_cell,
             &new_library,
             &new_cell,
         )?;
-        if old_keys.is_empty() && remapped_variant_objects == 0 && remapped_annotation_objects == 0
-        {
+        if old_keys.is_empty() && remapped_annotation_objects == 0 {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_variant_objects: 0,
                 remapped_annotation_objects: 0,
             });
         }
@@ -760,15 +745,14 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs: old_keys.len(),
-            remapped_variant_objects,
             remapped_annotation_objects,
         };
         *self = candidate;
         Ok(receipt)
     }
 
-    /// Atomically re-own every sheet catalog, variant override, and annotation
-    /// object held by one renamed library. Stable identities are preserved;
+    /// Atomically re-own every sheet catalog and annotation object held by
+    /// one renamed library. Stable identities are preserved;
     /// only the library half of each canonical owning key changes.
     pub fn rename_library_sheet_catalogs(
         &mut self,
@@ -818,27 +802,17 @@ impl DesignManagementCatalog {
                 return Err(DesignManagementError::SheetCatalogOwnershipCollision(new));
             }
         }
-        let mut remapped_variant_objects = 0usize;
         let mut remapped_annotation_objects = 0usize;
         for cell in &cells {
-            remapped_variant_objects += remap_variant_object_owners(
-                &mut candidate.variants,
-                &old_library,
-                cell,
-                &new_library,
-                cell,
-            )?;
             remapped_annotation_objects +=
                 candidate
                     .annotation
                     .remap_object_owners(&old_library, cell, &new_library, cell)?;
         }
-        if matching.is_empty() && remapped_variant_objects == 0 && remapped_annotation_objects == 0
-        {
+        if matching.is_empty() && remapped_annotation_objects == 0 {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_variant_objects: 0,
                 remapped_annotation_objects: 0,
             });
         }
@@ -851,7 +825,6 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs: matching.len(),
-            remapped_variant_objects,
             remapped_annotation_objects,
         };
         *self = candidate;
@@ -861,8 +834,7 @@ impl DesignManagementCatalog {
     /// Atomically move the sheet catalog and the annotation object authority
     /// owned by one renamed view. A scoped object identity names its view, so
     /// reviewed annotations are redirected onto the new identity rather than
-    /// tombstoned, while a live variant override blocks the rename until the
-    /// user resolves it — exactly as a deletion does.
+    /// tombstoned.
     pub fn rename_view_sheet_catalogs(
         &mut self,
         library: &str,
@@ -887,7 +859,6 @@ impl DesignManagementCatalog {
                 new_key,
             ));
         }
-        self.require_no_variant_objects(|object| object.cell_view_key() == old_key)?;
         let effective = self.annotation.effective_mappings();
         let mut redirects = BTreeMap::new();
         for object in effective.keys() {
@@ -919,7 +890,6 @@ impl DesignManagementCatalog {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_variant_objects: 0,
                 remapped_annotation_objects: 0,
             });
         }
@@ -933,14 +903,13 @@ impl DesignManagementCatalog {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs,
             remapped_annotation_objects,
-            remapped_variant_objects: 0,
         };
         *self = candidate;
         Ok(receipt)
     }
 
-    /// Every canonical cell name one library owns, across sheet catalogs,
-    /// live variant overrides, and effective annotation authority. Object
+    /// Every canonical cell name one library owns, across sheet catalogs and
+    /// effective annotation authority. Object
     /// ownership is remapped one cell at a time, so the set has to come from
     /// every owner map rather than from the sheet catalogs alone.
     fn owned_cells_in_library(
@@ -958,19 +927,13 @@ impl DesignManagementCatalog {
         for key in self.sheet_catalogs.keys() {
             collect(key)?;
         }
-        for variant in &self.variants.variants {
-            for object in variant.definition.overrides.keys() {
-                collect(object.cell_view_key())?;
-            }
-        }
         for object in self.annotation.effective_mappings().keys() {
             collect(object.cell_view_key())?;
         }
         Ok(cells)
     }
 
-    /// Remove the sheet catalog owned by one exact deleted cell/view. The
-    /// operation blocks while a live variant override still owns an object.
+    /// Remove the sheet catalog owned by one exact deleted cell/view.
     /// Historical annotation receipts remain immutable; their effective
     /// object authority is tombstoned as part of the same transaction.
     pub fn remove_sheet_catalog_for_view(
@@ -979,7 +942,6 @@ impl DesignManagementCatalog {
     ) -> Result<DesignManagementOwnershipReceipt, DesignManagementError> {
         self.validate()?;
         let key = canonical_cell_view_key(cell_view_key)?;
-        self.require_no_variant_objects(|object| object.cell_view_key() == key)?;
         let mut candidate = self.clone();
         let affected_sheet_catalogs = usize::from(candidate.sheet_catalogs.remove(&key).is_some());
         let remapped_annotation_objects = candidate
@@ -989,7 +951,6 @@ impl DesignManagementCatalog {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_variant_objects: 0,
                 remapped_annotation_objects: 0,
             });
         }
@@ -1002,7 +963,6 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs,
-            remapped_variant_objects: 0,
             remapped_annotation_objects,
         };
         *self = candidate;
@@ -1010,8 +970,7 @@ impl DesignManagementCatalog {
     }
 
     /// Remove every view catalog owned by a deleted cell and tombstone its
-    /// effective annotation authority as one transaction. Live scoped variant
-    /// overrides block deletion until the user resolves them explicitly.
+    /// effective annotation authority as one transaction.
     pub fn remove_sheet_catalogs_for_cell(
         &mut self,
         library: &str,
@@ -1020,10 +979,6 @@ impl DesignManagementCatalog {
         self.validate()?;
         let library = canonical_cell_view_segment("library", library)?;
         let cell = canonical_cell_view_segment("cell", cell)?;
-        self.require_no_variant_objects(|object| {
-            cell_view_key_segments(object.cell_view_key())
-                .is_ok_and(|[key_library, key_cell, _]| key_library == library && key_cell == cell)
-        })?;
         let keys = self
             .sheet_catalogs
             .keys()
@@ -1046,7 +1001,6 @@ impl DesignManagementCatalog {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
                 affected_sheet_catalogs: 0,
-                remapped_variant_objects: 0,
                 remapped_annotation_objects: 0,
             });
         }
@@ -1059,7 +1013,6 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs: keys.len(),
-            remapped_variant_objects: 0,
             remapped_annotation_objects,
         };
         *self = candidate;
@@ -1077,15 +1030,6 @@ impl DesignManagementCatalog {
             .sheet_for_object(object_id)
             .or(catalog.active_sheet_id)
             .or_else(|| catalog.sheets.first().map(|sheet| sheet.id))
-    }
-
-    #[must_use]
-    pub const fn variants(&self) -> &AssemblyVariantCatalog {
-        &self.variants
-    }
-
-    pub fn variants_mut(&mut self) -> &mut AssemblyVariantCatalog {
-        &mut self.variants
     }
 
     #[must_use]
@@ -1188,7 +1132,6 @@ impl DesignManagementCatalog {
                 }
             }
         }
-        self.variants.validate()?;
         self.annotation.validate()?;
         self.drawing_sheet_settings.validate()?;
         let available_presets = self
@@ -1256,30 +1199,9 @@ impl DesignManagementCatalog {
             "rspice-design-management-catalog-content/v1",
             &DesignManagementSemanticMaterial {
                 sheet_catalogs: &sheet_catalogs,
-                variants: &self.variants,
                 annotation: &self.annotation,
             },
         )
-    }
-
-    fn require_no_variant_objects(
-        &self,
-        matches: impl Fn(&SchematicObjectKey) -> bool,
-    ) -> Result<(), DesignManagementError> {
-        for variant in &self.variants.variants {
-            if let Some(object) = variant
-                .definition
-                .overrides
-                .keys()
-                .find(|object| matches(object))
-            {
-                return Err(DesignManagementError::LiveVariantObjectReference {
-                    variant: variant.id,
-                    object: object.clone(),
-                });
-            }
-        }
-        Ok(())
     }
 }
 
@@ -1317,7 +1239,6 @@ fn rename_drawing_sheet_preset_reference(
 #[derive(PartialEq, Eq, Serialize)]
 struct DesignManagementSemanticMaterial<'a> {
     sheet_catalogs: &'a BTreeMap<String, SheetCatalog>,
-    variants: &'a AssemblyVariantCatalog,
     annotation: &'a AnnotationState,
 }
 
@@ -1327,7 +1248,6 @@ fn semantic_material(
     catalog.validate()?;
     Ok(DesignManagementSemanticMaterial {
         sheet_catalogs: &catalog.sheet_catalogs,
-        variants: &catalog.variants,
         annotation: &catalog.annotation,
     })
 }

@@ -4,8 +4,7 @@
 //! Nothing is converted: the catalog's records, the drawings, the layouts
 //! and the source bundles move between a store and a file in the form each
 //! already takes in the project file. Sheet catalogs stay in the project
-//! with the rest of Design Management, whose variants and annotation name
-//! their sheets.
+//! with the rest of Design Management, whose annotation names their sheets.
 
 use std::collections::BTreeMap;
 

@@ -119,8 +119,8 @@ impl ProjectWorkspace {
 
     /// Publish a complete design-management candidate and its owning project
     /// revision atomically. Validation happens before any live state changes;
-    /// failed candidates therefore cannot partially alter sheet, variant,
-    /// annotation, or hierarchy-audit authority.
+    /// failed candidates therefore cannot partially alter sheet, annotation,
+    /// or hierarchy-audit authority.
     pub fn replace_design_management(
         &mut self,
         candidate: rspice_design_model::design_management::DesignManagementCatalog,
@@ -149,7 +149,7 @@ impl ProjectWorkspace {
     ///
     /// A document-scoped save writes one cell view into the accepted baseline.
     /// Its sheets are part of that document and travel with it, while the
-    /// variants, the annotation journal, the drawing-sheet defaults and every
+    /// annotation journal, the drawing-sheet defaults and every
     /// other cell view's catalog belong to the project document and must stay
     /// exactly as the last project save left them.
     ///

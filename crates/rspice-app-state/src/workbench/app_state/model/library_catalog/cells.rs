@@ -369,7 +369,6 @@ impl Model {
                 format!("Could not move the cell's Design Management ownership: {error}")
             })?;
         let design_management_changed = design_management_receipt.affected_sheet_catalogs > 0
-            || design_management_receipt.remapped_variant_objects > 0
             || design_management_receipt.remapped_annotation_objects > 0;
         let candidate_layouts = self
             .workspace

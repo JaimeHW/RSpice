@@ -116,22 +116,6 @@ pub enum DesignManagementError {
         expected: SheetId,
         actual: Option<SheetId>,
     },
-    #[error("assembly variant {0} has dependent child variants and is immutable")]
-    VariantHasDependents(AssemblyVariantId),
-    #[error("assembly variant parent chain contains a cycle at {0}")]
-    VariantParentCycle(AssemblyVariantId),
-    #[error("assembly variant {child} retains a stale parent snapshot {parent}")]
-    StaleVariantParent {
-        child: AssemblyVariantId,
-        parent: AssemblyVariantId,
-    },
-    #[error("a variant cannot be compared with itself")]
-    SameVariantComparison,
-    #[error("object {object} replacement parameters cannot be applied: {reason}")]
-    InvalidReplacementParameters {
-        object: SchematicObjectKey,
-        reason: String,
-    },
     #[error("annotation prefix {0:?} must contain 1..={MAX_PREFIX_BYTES} ASCII letters")]
     InvalidAnnotationPrefix(String),
     #[error("reference designator {0:?} is invalid")]
@@ -177,11 +161,6 @@ pub enum DesignManagementError {
     NonCanonicalCellViewKey(String),
     #[error("sheet-catalog ownership key {0:?} already exists")]
     SheetCatalogOwnershipCollision(String),
-    #[error("assembly variant {variant} still owns deleted schematic object {object}")]
-    LiveVariantObjectReference {
-        variant: AssemblyVariantId,
-        object: SchematicObjectKey,
-    },
     #[error("cell-view key {0:?} already has a sheet catalog")]
     AlreadyBootstrapped(String),
     #[error("design-management data could not be serialized: {0}")]

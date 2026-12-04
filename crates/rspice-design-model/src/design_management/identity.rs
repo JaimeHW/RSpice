@@ -43,7 +43,6 @@ macro_rules! stable_uuid_id {
 
 stable_uuid_id!(SheetId);
 stable_uuid_id!(CrossSheetPortId);
-stable_uuid_id!(AssemblyVariantId);
 stable_uuid_id!(AnnotationJournalId);
 
 /// Project-unique schematic-object identity. Raw object numbers are stable

@@ -1,5 +1,5 @@
-//! Durable design-management authority for schematic sheets, assembly
-//! variants and reference annotation.
+//! Durable design-management authority for schematic sheets and reference
+//! annotation.
 //!
 //! The UI only edits drafts. Every mutation in this module is applied to a
 //! cloned candidate and committed after complete validation, so malformed or
@@ -18,15 +18,12 @@ use uuid::Uuid;
 
 use crate::primitives::{ContentDigest, Point, SchematicPageOrientation, SchematicPageSize};
 
-pub const DESIGN_MANAGEMENT_SCHEMA_VERSION: u16 = 2;
+pub const DESIGN_MANAGEMENT_SCHEMA_VERSION: u16 = 3;
 pub const SHEET_CATALOG_SCHEMA_VERSION: u16 = 2;
-pub const VARIANT_CATALOG_SCHEMA_VERSION: u16 = 1;
 pub const ANNOTATION_STATE_SCHEMA_VERSION: u16 = 2;
 pub const MAX_DESIGN_SHEETS: usize = 1_024;
 pub const MAX_SHEET_PORTS: usize = 65_536;
 pub const MAX_SHEET_OBJECT_ASSIGNMENTS: usize = 1_000_000;
-pub const MAX_ASSEMBLY_VARIANTS: usize = 1_024;
-pub const MAX_VARIANT_OVERRIDES: usize = 250_000;
 pub const MAX_ANNOTATION_JOURNAL_ENTRIES: usize = 16_384;
 pub const MAX_ANNOTATION_MAPPINGS_PER_ENTRY: usize = 1_000_000;
 pub const MAX_ANNOTATION_OBJECT_AUTHORITIES: usize = 1_000_000;
@@ -47,9 +44,6 @@ pub use drawing_sheet::*;
 
 mod sheets;
 pub use sheets::*;
-
-mod variants;
-pub use variants::*;
 
 mod annotation;
 pub use annotation::*;

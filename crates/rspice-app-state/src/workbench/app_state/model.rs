@@ -8,9 +8,9 @@
 //! application holds it inline, so moving a state carries what it carried
 //! before these fields were gathered here.
 
-mod assembly_variants;
 mod cross_probe;
 mod definition_index;
+mod design_management;
 mod design_net;
 mod drawing_sheet;
 mod drawing_sheet_overflow;
@@ -38,7 +38,6 @@ mod veriloga_compile;
 mod veriloga_interface;
 mod veriloga_parameters;
 
-pub use assembly_variants::BASE_DESIGN;
 pub use cross_probe::SignalPlace;
 pub use definition_index::DefinitionRow;
 pub(in crate::workbench) use drawing_sheet_overflow::sheet_overflow_digest;

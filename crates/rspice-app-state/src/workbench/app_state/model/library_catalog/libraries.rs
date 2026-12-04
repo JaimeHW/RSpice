@@ -156,7 +156,6 @@ impl Model {
             self.workspace.content.project_metadata_dirty = true;
         }
         if design_management_receipt.affected_sheet_catalogs > 0
-            || design_management_receipt.remapped_variant_objects > 0
             || design_management_receipt.remapped_annotation_objects > 0
         {
             self.workspace.content.design_management = candidate_design_management;
