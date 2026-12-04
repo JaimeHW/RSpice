@@ -230,7 +230,7 @@ pub(super) fn ran_to(run: &SimulationRun) -> f64 {
 }
 
 /// Whether anything was asked to run, is running or has run.
-fn anything_ran(app: &RSpiceApp) -> bool {
+pub(super) fn anything_ran(app: &RSpiceApp) -> bool {
     let simulation = &app.state.model.simulation;
     simulation.execution.trigger_simulation
         || simulation.execution.has_active_execution()

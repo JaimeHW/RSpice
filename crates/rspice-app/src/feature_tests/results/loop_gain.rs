@@ -224,3 +224,57 @@ fn a_reopened_stability_run_reads_one_loops_margins_on_bode_and_nyquist() {
     );
     assert_one_loops_margins(&mut state);
 }
+
+/// The same loop, buffered pole by pole, measured by the engine around the
+/// harmonic-balance steady state of a tone at rest: `.STB FROM=HB` swept at
+/// five points a decade from 1 Hz to 1 MHz.
+const LOOP_AROUND_A_HARMONIC_BALANCE: &str = "* three-pole loop beside a tone at rest
+VLO lo 0 SIN(0 0 1Meg)
+RLO lo 0 1k
+E1 eo 0 n3 0 -4
+VPROBE eo x 0
+R1 x n1 1k
+C1 n1 0 159.154943091895n
+E2 b1 0 n1 0 1
+R2 b1 n2 1k
+C2 n2 0 159.154943091895n
+E3 b2 0 n2 0 1
+R3 b2 n3 1k
+C3 n3 0 159.154943091895n
+.hb 1Meg
+.stb dec 5 1 1Meg probe=VPROBE FROM=HB
+.end
+";
+
+/// A loop gain measured around a harmonic-balance steady state is read as a
+/// stability run is read: run by the engine beside the harmonic balance it
+/// reads, its Bode card and Nyquist panel print the loop's closed-form
+/// margins.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_loop_gain_around_a_harmonic_balance_reads_its_margins() {
+    let run = rspice_app_runs::simulation::controller::test_execution::run_manual_batch(
+        LOOP_AROUND_A_HARMONIC_BALANCE,
+    );
+    let kinds: Vec<AnalysisType> = run
+        .analyses
+        .iter()
+        .map(|analysis| analysis.analysis_type)
+        .collect();
+    assert!(
+        kinds.contains(&AnalysisType::HarmonicBalance),
+        "the harmonic balance runs first: {kinds:?}"
+    );
+    let at = kinds
+        .iter()
+        .position(|kind| *kind == AnalysisType::Stb)
+        .unwrap_or_else(|| panic!("the run keeps the loop gain: {kinds:?}"));
+
+    let mut state = AppState::default();
+    state.model.simulation.retained.runs = vec![run].into();
+    state.model.simulation.retained.next_run_id = 2;
+    assert!(state.model.simulation.select_run_analysis(0, at));
+    state.workbench.activate(Workspace::Results);
+    assert!(state.viewer_is_available(ActiveViewer::Nyquist));
+    assert_one_loops_margins(&mut state);
+}

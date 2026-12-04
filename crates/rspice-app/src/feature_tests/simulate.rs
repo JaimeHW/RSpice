@@ -17,6 +17,7 @@ mod field_editing;
 mod frame_cost;
 mod geometry;
 mod greyed_press;
+mod harmonic_balance_loop_gain;
 mod inspector;
 #[cfg(not(target_arch = "wasm32"))]
 mod model_file;

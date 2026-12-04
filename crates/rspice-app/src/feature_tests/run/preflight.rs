@@ -489,6 +489,43 @@ fn an_analysis_with_no_probe_or_source_is_headed_by_what_it_has_none_of() {
     );
 }
 
+/// A loop gain around a harmonic balance that names no probe is refused the
+/// same way, under its own name.
+#[test]
+fn a_loop_gain_around_a_harmonic_balance_with_no_probe_says_to_choose_one() {
+    use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    let mut state = AppState::default();
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("current project owns a stable plan");
+    let (carrier, _) = plan
+        .insert(AnalysisKind::HarmonicBalance)
+        .expect("a harmonic balance inserts");
+    let (loop_gain, _) = plan
+        .insert(AnalysisKind::Hbstb)
+        .expect("the loop gain inserts");
+    plan.bind_dependency(loop_gain, AnalysisKind::HarmonicBalance, carrier)
+        .expect("the loop gain reads the harmonic balance");
+    plan.edit(loop_gain, |draft| {
+        if let AnalysisDraft::Hbstb(setup) = draft {
+            setup.probe_source.clear();
+        }
+    })
+    .expect("the loop gain takes the edit");
+
+    let report = collect_report(&state);
+    let refusal = report
+        .blockers
+        .iter()
+        .find(|issue| issue.headline.as_deref() == Some("Harmonic-balance loop gain has no probe"))
+        .unwrap_or_else(|| panic!("no refusal for the probe: {:?}", report.blockers));
+    assert_eq!(refusal.required, "Choose the loop's probe to run");
+}
+
 #[test]
 fn a_non_typical_reference_process_is_the_only_row_that_owns_the_missing_section() {
     let mut state = AppState::default();
