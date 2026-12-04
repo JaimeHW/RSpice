@@ -81,7 +81,7 @@ impl Default for QpssControls {
             linear: QuasiPeriodicLinearConfig::default(),
             max_mixing_order: None,
             sampling: QuasiPeriodicSampling::Oversample(vec![2]),
-            initial_state: QpssInitialState::Zero,
+            initial_state: QpssInitialState::DcOperatingPoint,
             source_tones: Vec::new(),
             oscillator: None,
         }

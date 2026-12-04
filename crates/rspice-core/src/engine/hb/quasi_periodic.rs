@@ -92,7 +92,10 @@ impl QpssConfig {
             grid: QuasiPeriodicGridConfig::new(frequencies_hz, harmonics),
             solver: QuasiPeriodicSolveConfig::default(),
             source_tones: Vec::new(),
-            initial_state: QpssInitialState::Zero,
+            // Start from the DC operating point, as .HB, .PSS and Spectre's
+            // qpss do. From zero every junction is off: the linearization is
+            // nearly singular and its Newton step leaves the devices' range.
+            initial_state: QpssInitialState::DcOperatingPoint,
             oscillator: None,
             harmonic_tolerance: None,
         }

@@ -161,8 +161,8 @@ impl QpssConfig {
         if let Some(v) = card.max_backtracks {
             config.solver.max_backtracks = v;
         }
-        if card.dc_initial_state == Some(true) {
-            config.initial_state = QpssInitialState::DcOperatingPoint;
+        if card.dc_initial_state == Some(false) {
+            config.initial_state = QpssInitialState::Zero;
         }
         config.source_tones = card
             .sources
@@ -322,6 +322,11 @@ mod tests {
             defaults,
             QpssConfig::new(vec![1e3, 1.414_213_562_373_095e3], vec![7, 7])
         );
+        // The DC operating point is the default start; INIT=ZERO asks for zero.
+        assert_eq!(defaults.initial_state, QpssInitialState::DcOperatingPoint);
+        let zero = parse(".QPSS 1k 1.4142135623730951k INIT=ZERO").unwrap();
+        assert_eq!(zero.initial_state, QpssInitialState::Zero);
+        assert_eq!(zero, parse(&zero.to_spice().unwrap()).unwrap());
         let broadcast = parse(".QPSS 1k 1.4142135623730951k HARMS=2 OVERSAMPLE=3").unwrap();
         assert_eq!(broadcast.grid.harmonics, [2, 2]);
         assert_eq!(

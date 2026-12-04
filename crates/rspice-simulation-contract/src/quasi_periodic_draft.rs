@@ -69,7 +69,7 @@ impl Default for QpssDraft {
             oversample: "2".into(),
             collocation_points: String::new(),
             source_tones: String::new(),
-            dc_initialization: false,
+            dc_initialization: true,
             autonomous: false,
             oscillator_node: String::new(),
             oscillator_tone: "1".into(),

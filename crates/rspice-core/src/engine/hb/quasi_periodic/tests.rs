@@ -42,9 +42,14 @@ fn close(actual: Complex64, expected: Complex64, tolerance: Value) {
 fn qpss_engine_executes_two_tone_rlc_with_exact_branches_and_dc_initialization() {
     let netlist = Netlist::parse("independent tones\nV1 a 0 SIN(0 .4 1k 0 0 30)\nV2 b 0 SIN(0 .2 1414.213562373095 0 0 -40)\nR1 a out 1k\nR2 b out 2k\nR3 out 0 2k\nC1 out 0 100n\nL1 out 0 5m\n.end\n").unwrap();
     let engine = Engine::new(SimulationConfig::default());
-    let direct = engine.run_qpss(&netlist, config(1)).unwrap();
-    let mut seeded_config = config(1);
-    seeded_config.initial_state = QpssInitialState::DcOperatingPoint;
+    let mut zero_config = config(1);
+    zero_config.initial_state = QpssInitialState::Zero;
+    let direct = engine.run_qpss(&netlist, zero_config).unwrap();
+    let seeded_config = config(1);
+    assert_eq!(
+        seeded_config.initial_state,
+        QpssInitialState::DcOperatingPoint
+    );
     let seeded = engine.run_qpss(&netlist, seeded_config).unwrap();
     for (tuple, frequency, amplitude, phase, resistance) in [
         ([1, 0], 1e3, 0.4, 30.0_f64.to_radians(), 1e3),
