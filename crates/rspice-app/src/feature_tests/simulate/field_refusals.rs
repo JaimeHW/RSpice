@@ -88,10 +88,16 @@ impl Editor {
                     .iter()
                     .filter_map(|(id, node)| {
                         let bounds = node.bounds()?;
+                        // A label's words are its value; a control's, its
+                        // label.
+                        let words = match node.role() {
+                            Role::Label => node.value(),
+                            _ => node.label(),
+                        };
                         Some(Shown {
                             id: *id,
                             role: node.role(),
-                            label: node.label()?.to_owned(),
+                            label: words?.to_owned(),
                             rect: Rect::from_min_max(
                                 pos2(bounds.x0 as f32, bounds.y0 as f32),
                                 pos2(bounds.x1 as f32, bounds.y1 as f32),
@@ -152,8 +158,8 @@ impl Editor {
     }
 }
 
-/// The first analysis of `kind` in the test's plan, edited by `edit`.
-fn edited(
+/// A new analysis of `kind` added to the test's plan, edited by `edit`.
+fn added(
     app: &mut RSpiceApp,
     kind: AnalysisKind,
     edit: impl FnOnce(&mut AnalysisDraft),
@@ -164,19 +170,14 @@ fn edited(
         .sim_setup
         .stable_analysis_plan_mut()
         .expect("a test instance owns a stable plan");
-    let id = plan
-        .instances()
-        .iter()
-        .find(|instance| instance.kind() == kind)
-        .map(AnalysisInstance::id)
-        .unwrap_or_else(|| panic!("the test plan holds a {kind:?}"));
+    let (id, _) = plan.insert(kind).expect("the plan takes the analysis");
     plan.edit(id, edit).expect("the analysis takes the edit");
     id
 }
 
 /// An AC whose Stop is below its Start and whose points per decade is 0.
 fn two_wrong_fields(app: &mut RSpiceApp) -> AnalysisInstanceId {
-    edited(app, AnalysisKind::Ac, |draft| {
+    added(app, AnalysisKind::Ac, |draft| {
         if let AnalysisDraft::Ac(ac) = draft {
             ac.fstart = "10k".to_owned();
             ac.fstop = "1k".to_owned();
@@ -240,6 +241,12 @@ fn a_removed_steady_state_is_stated_under_uses() {
         let (pss, _) = plan
             .insert(AnalysisKind::Pss)
             .expect("the plan takes a PSS");
+        plan.edit(pss, |draft| {
+            if let AnalysisDraft::Pss(setup) = draft {
+                setup.tone_sources = "VIN".to_owned();
+            }
+        })
+        .expect("the PSS takes its tone");
         let (pac, _) = plan
             .insert(AnalysisKind::Pac)
             .expect("the plan takes a periodic AC");
