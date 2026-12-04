@@ -208,6 +208,68 @@ fn run_commits_a_value_still_being_typed() {
     assert!(harness.state.setup_panel.value.is_none(), "the cell closed");
 }
 
+/// `text` typed into `rload`'s value and Enter pressed, which closes the
+/// cell whether the test takes the value or not.
+fn entered(harness: &mut FeatureHarness<SimulateFeature>, text: &str) {
+    typed(harness, text);
+    let open = harness
+        .state
+        .setup_panel
+        .value
+        .take()
+        .expect("the cell is open");
+    apply(&mut harness.cx(), Act::CommitValue(open), &[]);
+}
+
+/// A value the test refused at Enter stops Run once its cell has closed,
+/// and the status line names it: Run does not go ahead on the old value.
+#[test]
+fn run_is_refused_while_a_refused_value_stands() {
+    let mut harness = seeded();
+    entered(&mut harness, "1k)(");
+
+    let refusal = drafts::commit_open_drafts(&mut harness.cx()).expect_err("Run does not start");
+
+    assert!(
+        refusal.starts_with("The value of rload was not set:"),
+        "{refusal}"
+    );
+    assert_eq!(stored_value(&harness), "10k");
+}
+
+/// Escape puts back a value the test refused once its cell has closed, as
+/// it does while the cell is open, and Run goes ahead on the stored value.
+#[test]
+fn escape_puts_back_a_refused_value_after_its_cell_closed() {
+    let mut harness = seeded();
+    entered(&mut harness, "1k)(");
+    assert!(harness.state.setup_panel.refused.is_some());
+
+    let ctx = egui::Context::default();
+    crate::ui::Theme::default().apply(&ctx);
+    let escape = egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: Some(egui::Key::Escape),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let _ = ctx.run_ui(
+        egui::RawInput {
+            events: vec![escape],
+            ..Default::default()
+        },
+        |ui| show(&mut harness.cx(), ui),
+    );
+
+    assert!(
+        harness.state.setup_panel.refused.is_none(),
+        "the refused text is gone"
+    );
+    drafts::commit_open_drafts(&mut harness.cx()).expect("Run goes ahead");
+    assert_eq!(stored_value(&harness), "10k");
+}
+
 #[test]
 fn the_plot_tick_is_one_step_of_undo() {
     let mut harness = seeded();

@@ -404,8 +404,9 @@ fn variables_table(
     let selected = cx.state.setup_panel.selected;
     let panel = &mut cx.state.setup_panel;
     select_in(&mut panel.variables, &keys, selected);
-    if panel.value.is_some() && drafts::escape_pressed(ui) {
-        // Escape puts the value back, though Cancel took the key first.
+    if (panel.value.is_some() || panel.refused.is_some()) && drafts::escape_pressed(ui) {
+        // Escape puts the value back, though Cancel took the key first: the
+        // one still being typed, or the one the test refused at Enter.
         panel.value = None;
         panel.refused = None;
     }
@@ -877,7 +878,12 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, act: Act, variables: &[VariableRow]) 
                 focus: true,
             });
         }
-        Act::CommitValue(open) => commit_value(cx, open),
+        Act::CommitValue(open) => {
+            commit_value(cx, open);
+            if let Some(refused) = &cx.state.setup_panel.refused {
+                cx.wb.prompt(refused.reason.clone());
+            }
+        }
         Act::CancelValue => {
             let panel = &mut cx.state.setup_panel;
             panel.value = None;
@@ -915,17 +921,28 @@ fn commit_value(cx: &mut Cx<'_, SimulateFeature>, open: OpenValue) {
 }
 
 /// Commit the variable value open on the page before a command that reads
-/// it starts. Refused, the value keeps its text and the command does not
-/// start.
+/// it starts. A value the test refuses, now or at Enter, keeps its text,
+/// the status line names it and the command does not start, as on the
+/// Variables page.
 pub(crate) fn commit_open_cell(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
-    let Some(open) = cx.state.setup_panel.value.take() else {
+    if let Some(open) = cx.state.setup_panel.value.take() {
+        commit_value(cx, open);
+    }
+    let Some(refused) = cx.state.setup_panel.refused.as_ref() else {
         return Ok(());
     };
-    commit_value(cx, open);
-    match &cx.state.setup_panel.refused {
-        Some(refused) => Err(refused.reason.clone()),
-        None => Ok(()),
-    }
+    let Some(name) = variable_rows(cx.model)
+        .into_iter()
+        .find(|row| row.id == refused.id)
+        .map(|row| row.name)
+    else {
+        // Its variable is gone, and the refusal with it.
+        cx.state.setup_panel.refused = None;
+        return Ok(());
+    };
+    let reason = format!("The value of {name} was not set: {}", refused.reason);
+    cx.wb.prompt(reason.clone());
+    Err(reason)
 }
 
 /// Tick or clear output `id`'s Plot, as one step of Undo.
