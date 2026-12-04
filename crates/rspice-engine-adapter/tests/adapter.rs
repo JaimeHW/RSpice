@@ -501,6 +501,30 @@ fn family_expectation(kind: AnalysisResultKind) -> FamilyExpectation {
                    C1 out 0 1p\n\
                    .hb 1g\n.pxf dec 2 1k 10k out=v(out) sources=all maxsideband=1\n.end\n",
         },
+        AnalysisResultKind::Psp => FamilyExpectation::Runs {
+            request_kind: "psp",
+            analysis_tag: "psp-001",
+            declared: DeclaredStatus::Mapped,
+            library: None,
+            deck: "rf periodic ports\nVLO lo 0 SIN(0.6 0.3 1Meg 0 0 0)\nR0 lo a 100\n\
+                   D1 a 0 dm\nR1 p1 a 50\nR2 a p2 50\n\
+                   P1 p1 0 PORT=1 Z0=50 DC 0\nP2 p2 0 PORT=2 Z0=50 DC 0\n\
+                   .model dm d(is=1e-14 cjo=1p)\n\
+                   .pss fund=1meg\n\
+                   .psp lin 2 10k 100k maxsideband=1 donoise=yes noisein=1 noiseout=2\n.end\n",
+        },
+        AnalysisResultKind::Hbsp => FamilyExpectation::Runs {
+            request_kind: "hbsp",
+            analysis_tag: "hbsp-001",
+            declared: DeclaredStatus::Mapped,
+            library: None,
+            deck: "rf balanced ports\nVLO lo 0 SIN(0.6 0.3 1Meg 0 0 0)\nR0 lo a 100\n\
+                   D1 a 0 dm\nR1 p1 a 50\nR2 a p2 50\n\
+                   P1 p1 0 PORT=1 Z0=50 DC 0\nP2 p2 0 PORT=2 Z0=50 DC 0\n\
+                   .model dm d(is=1e-14 cjo=1p)\n\
+                   .hb 1meg harms=8 source1=vlo\n\
+                   .hbsp lin 2 10k 100k maxsideband=1 from=hb\n.end\n",
+        },
         // A loop probe is an inductor current, so this family needs a deck
         // with an inductor, and its carrier must be a shooting `.PSS`.
         AnalysisResultKind::Pstb => FamilyExpectation::Runs {

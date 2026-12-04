@@ -585,6 +585,8 @@ fn axis_analysis_kind(kind: PlannedAnalysisKind) -> Option<AxisAnalysisKind> {
         PlannedAnalysisKind::Pac => AxisAnalysisKind::Pac,
         PlannedAnalysisKind::Pxf => AxisAnalysisKind::Pxf,
         PlannedAnalysisKind::Hbxf => AxisAnalysisKind::Hbxf,
+        PlannedAnalysisKind::Psp => AxisAnalysisKind::Psp,
+        PlannedAnalysisKind::Hbsp => AxisAnalysisKind::Hbsp,
         PlannedAnalysisKind::Pstb => AxisAnalysisKind::Pstb,
         PlannedAnalysisKind::PNoise => AxisAnalysisKind::PNoise,
         PlannedAnalysisKind::Sp => AxisAnalysisKind::SParameters,

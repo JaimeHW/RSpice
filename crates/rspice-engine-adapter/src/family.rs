@@ -28,7 +28,7 @@ use rspice_core::execution::{
 };
 use rspice_core::netlist::{
     AnalysisCommand, DcSweepSpec, ElementKind, FftFormat, FreqVariation, MonteCarloDistribution,
-    StbCarrier,
+    PspCarrier, StbCarrier,
 };
 use rspice_core::{Engine, Netlist, SimulationError};
 
@@ -63,6 +63,8 @@ pub const REQUEST_KINDS: &[(&str, PlannedAnalysisKind)] = &[
     ("pac", PlannedAnalysisKind::Pac),
     ("pxf", PlannedAnalysisKind::Pxf),
     ("hbxf", PlannedAnalysisKind::Hbxf),
+    ("psp", PlannedAnalysisKind::Psp),
+    ("hbsp", PlannedAnalysisKind::Hbsp),
     ("pstb", PlannedAnalysisKind::Pstb),
     ("pnoise", PlannedAnalysisKind::PNoise),
     ("s_parameters", PlannedAnalysisKind::Sp),
@@ -149,12 +151,6 @@ pub fn matches_request(requested: PlannedAnalysisKind, planned: PlannedAnalysisK
 const SWEPT_TRANSFER_FUNCTION_UNMAPPED: &str = "This runner does not sweep a transfer \
      function; run the swept card from Simulate, or name an input source in place of the sweep.";
 
-/// `.PSP` and `.HBSP` run in core, and no shared result document carries
-/// their sideband scattering yet.
-const PERIODIC_SCATTERING_UNMAPPED: &str = "This runner has no result document for \
-     sideband S-parameters; add Periodic S-parameters or Large-signal S-parameters on the \
-     Simulate page, or remove the card.";
-
 /// Dot-command spelling and refusal reason for an authored card this build has
 /// no lossless result mapping for.
 ///
@@ -163,9 +159,6 @@ const PERIODIC_SCATTERING_UNMAPPED: &str = "This runner has no result document f
 pub fn unmapped_deck_card(command: &AnalysisCommand) -> Option<(&'static str, &'static str)> {
     if let AnalysisCommand::Tf { sweep: Some(_), .. } = command {
         return Some((".TF", SWEPT_TRANSFER_FUNCTION_UNMAPPED));
-    }
-    if let AnalysisCommand::Psp(card) = command {
-        return Some((card.carrier.directive(), PERIODIC_SCATTERING_UNMAPPED));
     }
     let name = match command {
         AnalysisCommand::Qpss(_) => ".QPSS",
@@ -765,6 +758,58 @@ pub(crate) fn run_directive(
             )
             .map_err(map_result_document_error)
         }
+        AnalysisCommand::Psp(card) => {
+            let (upstream_id, upstream) = upstream_card(analysis, peers)?;
+            // A `.PSP` reads a shooting steady state and an `.HBSP` a
+            // harmonic-balance one; the plan binds each to its own.
+            match (card.carrier, upstream) {
+                (PspCarrier::Shooting, AnalysisCommand::Pss(pss)) => {
+                    let operating_point = engine.run_pss_operating_point_with_abort(
+                        netlist,
+                        PssConfig::from(pss.as_ref()),
+                        abort,
+                    )?;
+                    let result = engine.run_psp_card_from_pss_with_abort(
+                        netlist,
+                        card,
+                        &operating_point,
+                        abort,
+                    )?;
+                    AnalysisResultDocument::from_psp(
+                        id,
+                        upstream_id,
+                        &result,
+                        &engine.config().resource_limits,
+                        abort,
+                    )
+                }
+                (PspCarrier::HarmonicBalance, AnalysisCommand::Hb(hb)) => {
+                    let carrier =
+                        engine.run_hb_with_abort(netlist, hb_config(netlist, hb)?, abort)?;
+                    let result = engine.run_hbsp_card_from_hb_with_abort(
+                        netlist,
+                        card,
+                        &carrier.operating_point,
+                        abort,
+                    )?;
+                    AnalysisResultDocument::from_hbsp(
+                        id,
+                        upstream_id,
+                        &result,
+                        &engine.config().resource_limits,
+                        abort,
+                    )
+                }
+                _ => {
+                    return Err(DirectiveFailure::ResultDocument(format!(
+                        "the canonical plan bound {id} to {upstream_id}, which is not the steady \
+                         state {} reads",
+                        card.carrier.directive()
+                    )));
+                }
+            }
+            .map_err(map_result_document_error)
+        }
         AnalysisCommand::Pstb(card) => {
             let (upstream_id, upstream) = upstream_card(analysis, peers)?;
             // Only a shooting `.PSS` retains a monodromy matrix, and the plan
@@ -1027,15 +1072,14 @@ mod tests {
     }
 
     #[test]
-    fn a_periodic_scattering_card_is_refused_before_it_runs() {
+    fn a_periodic_scattering_card_is_mapped() {
         for card in [".PSP", ".HBSP"] {
             let netlist = Netlist::parse(&format!(
                 "ports\nR1 a 0 50\nP1 a 0 PORT=1 Z0=50 DC 0\n.pss fund=1Meg\n.hb 1Meg\n\
                  {card} LIN 2 1k 2k\n.end\n"
             ))
             .expect("the deck parses");
-            let refused = netlist.analyses.iter().find_map(unmapped_deck_card);
-            assert_eq!(refused, Some((card, PERIODIC_SCATTERING_UNMAPPED)));
+            assert_eq!(netlist.analyses.iter().find_map(unmapped_deck_card), None);
         }
     }
 
@@ -1086,6 +1130,8 @@ mod tests {
                 | AnalysisResultKind::Pac
                 | AnalysisResultKind::Pxf
                 | AnalysisResultKind::Hbxf
+                | AnalysisResultKind::Psp
+                | AnalysisResultKind::Hbsp
                 | AnalysisResultKind::Pstb
                 | AnalysisResultKind::Envelope
                 | AnalysisResultKind::DcMatch
