@@ -170,6 +170,7 @@ pub(crate) fn text_field(
     let cue = ui
         .data(|data| data.get_temp::<FieldCue>(cue_slot()))
         .filter(|cue| cue.id == Some(response.id));
+    let mut cue_refused = false;
     if let Some(cue) = cue {
         if cue.refocus {
             response.request_focus();
@@ -180,6 +181,7 @@ pub(crate) fn text_field(
             response.surrender_focus();
         }
         if let Some(reason) = cue.refusal {
+            cue_refused = true;
             let t = Tokens::get(ui.ctx());
             ui.painter().rect_stroke(
                 response.rect,
@@ -195,8 +197,9 @@ pub(crate) fn text_field(
         }
     }
     // A refusal the form states under this field outlines it too, and says
-    // the reason to a screen reader on the field itself.
-    if let Some(reason) = field_refusal(ui, label) {
+    // the reason to a screen reader on the field itself, unless the text the
+    // field holds was just refused and says so already.
+    if !cue_refused && let Some(reason) = field_refusal(ui, label) {
         let t = Tokens::get(ui.ctx());
         ui.painter().rect_stroke(
             response.rect,
