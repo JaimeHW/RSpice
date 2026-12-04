@@ -287,3 +287,166 @@ fn a_decks_quasi_periodic_scattering_card_runs_to_the_numbers_its_card_reads() {
     assert_eq!(pairs.len(), 2 * 6 * 6);
     assert_agree(".QPSP", &pairs);
 }
+
+/// The traces of the one result of `results` that publishes `name`.
+fn publishing<'a>(
+    results: &'a [SimulationResult],
+    name: &str,
+) -> &'a HashMap<String, crate::results::SampledWaveform> {
+    let mut found = results.iter().filter_map(|result| match result {
+        SimulationResult::Ac { waveforms, .. } if waveforms.contains_key(name) => Some(waveforms),
+        _ => None,
+    });
+    let waveforms = found
+        .next()
+        .unwrap_or_else(|| panic!("the run publishes {name}"));
+    assert!(found.next().is_none(), "one result publishes {name}");
+    waveforms
+}
+
+/// One real trace as the run published it, at offset `point`.
+fn scalar(
+    waveforms: &HashMap<String, crate::results::SampledWaveform>,
+    name: &str,
+    point: usize,
+) -> f64 {
+    waveforms
+        .get(name)
+        .unwrap_or_else(|| panic!("the run publishes {name}"))
+        .y_values
+        .sample(point)
+        .expect("a value at every offset")
+}
+
+/// The steady state and periodic scattering card each route reads.
+const ROUTES: [(&str, &str, &str); 2] = [
+    (".PSP", ".PSS FUND=1Meg", ""),
+    (".HBSP", ".HB 1Meg HARMS=8 SOURCE1=VLO", " FROM=HB"),
+];
+
+/// An ideal multiplier the LO pumps: the wave entering port 1 at sideband 1
+/// leaves port 2 at sideband 0 with a gain of one, and so does the wave at
+/// sideband -1, port 1's image. Port 3, when present, reaches port 2 the
+/// same way at half the power. Nothing is noisy but the ports'
+/// terminations, at the temperatures given.
+fn pumped(input_kelvin: f64, third_kelvin: Option<f64>) -> String {
+    let (third, term) = match third_kelvin {
+        Some(kelvin) => (
+            format!("P3 n3 0 PORT=3 Z0=50 NOISETEMP={kelvin}\n"),
+            "+0.7071067811865476*V(n3)",
+        ),
+        None => (String::new(), ""),
+    };
+    format!(
+        "pumped noisy port\n\
+         VLO lo 0 SIN(0 1 1Meg 0 0 0)\n\
+         P1 in 0 PORT=1 Z0=50 NOISETEMP={input_kelvin}\n\
+         {third}\
+         B1 out 0 V=V(lo)*(V(in){term})\n\
+         P2 out 0 PORT=2 Z0=50 NOISETEMP=290\n"
+    )
+}
+
+/// A noisy port through a pumped network: the source at sideband 1 at 290 K
+/// and port 1's image at its own temperature T reach the output alike, so
+/// F = 1 + T/290, the 3 dB of an ideal mixer at T = 290 K. A third port at
+/// T, with port 1 silent, gives the same through each of its two
+/// sidebands at half the power; one temperature for every other channel
+/// instead puts port 1's image and port 3 both at 290 K, F = 3. The load
+/// is the multiplier's ideal source, which no other sideband reaches.
+#[test]
+fn a_noisy_port_through_a_pumped_network_reads_one_plus_its_temperature_over_290() {
+    let noise = |unused: &str| {
+        format!(
+            "LIN 2 10k 100k MAXSIDEBAND=2 DONOISE=YES NOISEIN=1 NOISEOUT=2 NOISEINSIDEBAND=1 \
+             TREF=290 TUNUSED={unused}"
+        )
+    };
+    for (directive, steady, from) in ROUTES {
+        for temperature in [290.0, 1450.0] {
+            for (circuit, unused, expected) in [
+                (
+                    pumped(temperature, None),
+                    "PORTS",
+                    1.0 + temperature / 290.0,
+                ),
+                (
+                    pumped(0.0, Some(temperature)),
+                    "PORTS",
+                    1.0 + temperature / 290.0,
+                ),
+                (pumped(0.0, Some(temperature)), "290", 3.0),
+            ] {
+                let deck = format!(
+                    "{circuit}{steady}\n{directive} {}{from}\n.end\n",
+                    noise(unused)
+                );
+                let (_, results) = run_deck(&deck);
+                let network = publishing(&results, "PN_F");
+                for point in 0..2 {
+                    let factor = scalar(network, "PN_F", point);
+                    assert!(
+                        (factor - expected).abs() <= 1e-12 * expected,
+                        "{directive} at {temperature} K with TUNUSED={unused}, offset {point}: \
+                         F {factor:.16}, expected {expected:.16}, residual {:.3e}",
+                        (factor - expected).abs() / expected
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// An amplifier no tone pumps: at sideband zero of each port, `.PSP` and
+/// `.HBSP` with each termination at its own port's noise temperature read
+/// the noise parameters `.SP DONOISE` reads, to 1e-12. The tone drives a
+/// resistor apart from the amplifier, so the steady state is its DC point.
+#[test]
+fn an_unpumped_network_reads_the_noise_parameters_sp_reads() {
+    const AMPLIFIER: &str = "unpumped amplifier\n\
+        VLO lo 0 SIN(0 1 1Meg 0 0 0)\n\
+        RLO lo 0 1k\n\
+        P1 in 0 PORT=1 Z0=50 NOISETEMP=290\n\
+        RIN in 0 200\n\
+        RF in out 5k\n\
+        G1 out 0 in 0 0.05\n\
+        ROUT out 0 100\n\
+        COUT out 0 1p\n\
+        P2 out 0 PORT=2 Z0=50 NOISETEMP=290\n";
+    for (directive, steady, from) in ROUTES {
+        let deck = format!(
+            "{AMPLIFIER}.SP LIN 3 10k 300k DONOISE\n{steady}\n{directive} LIN 3 10k 300k \
+             MAXSIDEBAND=1 DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=290 TUNUSED=PORTS{from}\n.end\n"
+        );
+        let (_, results) = run_deck(&deck);
+        let (sp, periodic) = (publishing(&results, "F"), publishing(&results, "PN_F"));
+        let complex = |waveforms: &HashMap<String, crate::results::SampledWaveform>,
+                       name: &str,
+                       point: usize| {
+            Complex64::new(
+                scalar(waveforms, name, point),
+                waveforms[name].y_imag.as_ref().expect("a complex trace")[point],
+            )
+        };
+        let mut worst = 0.0_f64;
+        for point in 0..3 {
+            for (sp_name, periodic_name) in [("F", "PN_F"), ("Fmin", "PN_Fmin"), ("Rn", "PN_Rn")] {
+                let (expected, got) = (
+                    scalar(sp, sp_name, point),
+                    scalar(periodic, periodic_name, point),
+                );
+                assert!(expected > 0.0, "{sp_name} at offset {point}: {expected}");
+                worst = worst.max((got - expected).abs() / expected);
+            }
+            let (expected, got) = (
+                complex(sp, "Sopt", point),
+                complex(periodic, "PN_Sopt", point),
+            );
+            worst = worst.max((got - expected).norm());
+        }
+        assert!(
+            worst <= 1e-12,
+            "{directive}: the noise parameters differ from .SP DONOISE's by {worst:.3e}"
+        );
+    }
+}
