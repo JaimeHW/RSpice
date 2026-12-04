@@ -1,6 +1,6 @@
 //! One unknown tone frequency and a Fourier phase condition on a real torus.
 use super::evaluation::Evaluation;
-use super::iterative::real;
+use super::iterative::{correction_is_usable, real};
 use super::*;
 use crate::analysis::quasi_periodic::{check_abort, finite};
 use crate::solver::{SolverError, StaticMatrix};
@@ -238,7 +238,7 @@ impl Workspace<'_> {
             false,
             abort,
         )?;
-        if !outcome.converged {
+        if !correction_is_usable(&outcome, self.config.linear.relative_tolerance) {
             return Err(Error::Numerical(format!(
                 "autonomous QPSS Krylov solve did not converge after {} steps (relative residual {:e}); increase restart vectors or cycles, or use the direct solver for small systems",
                 outcome.iterations, outcome.relative_residual

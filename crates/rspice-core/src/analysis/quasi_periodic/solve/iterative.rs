@@ -155,6 +155,20 @@ pub(super) fn real(values: &[Complex64]) -> Result<Vec<Value>, Error> {
     }
     Ok(values.iter().map(|value| value.re).collect())
 }
+
+/// Whether a Newton correction's GMRES solve is good enough to step along.
+/// Inexact Newton: a solve that stopped short of the linear tolerance still
+/// gives a step when it reached the square root of that tolerance, half the
+/// digits asked for. The step search takes the step only if the merit falls,
+/// and Newton's own residual test, never this solve's, decides convergence,
+/// so the converged orbit is as accurate either way. A solve that stalls on
+/// its double-precision floor just above the tolerance (a capacitor-clock
+/// lattice stopped at 1.07e-10 against 1e-10 on one platform) no longer ends
+/// the analysis; one that missed by more digits than that still does.
+pub(super) fn correction_is_usable(outcome: &GmresOutcome, relative_tolerance: f64) -> bool {
+    outcome.converged || outcome.relative_residual <= relative_tolerance.sqrt()
+}
+
 pub(super) fn complex(values: Vec<Value>) -> Vec<Complex64> {
     values
         .into_iter()
@@ -564,7 +578,7 @@ impl Workspace<'_> {
         }
         let outcome =
             self.iterative_candidate(evaluation, &mut blocks, &divisors, &rhs, false, abort)?;
-        if !outcome.converged {
+        if !correction_is_usable(&outcome, self.config.linear.relative_tolerance) {
             return Err(Error::Numerical(format!(
                 "QPSS Krylov correction did not converge after {} steps (relative residual {:e}); increase restart vectors or cycles, or use the direct solver for small systems",
                 outcome.iterations, outcome.relative_residual

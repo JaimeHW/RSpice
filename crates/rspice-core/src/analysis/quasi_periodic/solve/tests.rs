@@ -327,6 +327,26 @@ fn qpss_krylov_refuses_singular_zero_residual_and_observes_cancellation() {
     assert_eq!(abort.polls_after_abort(), 0);
 }
 
+#[test]
+fn a_krylov_correction_stalled_on_its_floor_still_steps_and_a_far_miss_refuses() {
+    use super::iterative::correction_is_usable;
+    use crate::numerics::krylov::GmresOutcome;
+    let outcome = |relative_residual: f64, converged: bool| GmresOutcome {
+        solution: Vec::new(),
+        iterations: 7,
+        relative_residual,
+        converged,
+    };
+    assert!(correction_is_usable(&outcome(9e-11, true), 1e-10));
+    // A capacitor-clock lattice stopped here on one platform: Newton's own
+    // residual test, not this solve's, decides convergence.
+    assert!(correction_is_usable(&outcome(1.0687e-10, false), 1e-10));
+    assert!(correction_is_usable(&outcome(9e-6, false), 1e-10));
+    assert!(!correction_is_usable(&outcome(1.1e-5, false), 1e-10));
+    assert!(!correction_is_usable(&outcome(0.5, false), 1e-10));
+    assert!(!correction_is_usable(&outcome(f64::NAN, false), 1e-10));
+}
+
 /// Varying and constant conductances and capacitances over the test
 /// lattice, beside a complex linear network, at a zero residual.
 fn coupled_evaluation(work: &mut Workspace<'_>) -> evaluation::Evaluation {
