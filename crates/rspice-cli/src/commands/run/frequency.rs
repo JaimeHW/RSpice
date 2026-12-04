@@ -1177,9 +1177,10 @@ pub(super) fn run_stb(
         analysis: Some("STB".to_string()),
     })?;
 
-    if *carrier == rspice_core::netlist::StbCarrier::HarmonicBalance {
-        // The loop around a `.HB` steady state: the plan names which one, and
-        // the steady state that card retained is consumed as it is.
+    if *carrier != rspice_core::netlist::StbCarrier::OperatingPoint {
+        // The loop around a `.HB` or shooting `.PSS` steady state: the plan
+        // names which one, and the steady state that card retained is
+        // consumed as it is.
         let artifact = ctx.resolve_periodic_analysis("stb")?;
         let upstream = ctx.planned_upstream(artifact.analysis, "STB")?;
         if !ctx.quiet {
@@ -1190,19 +1191,31 @@ pub(super) fn run_stb(
         }
         let stb = {
             let periodic = ctx.periodic();
-            let Some((operating_point, _)) = periodic.hb(upstream) else {
+            if *carrier == rspice_core::netlist::StbCarrier::Shooting
+                && let Some(operating_point) = periodic.pss(upstream)
+            {
+                ctx.engine.run_stb_from_pss_with_abort(
+                    ctx.netlist,
+                    config,
+                    operating_point,
+                    &crate::abort::ProcessAbort,
+                )
+            } else if *carrier == rspice_core::netlist::StbCarrier::HarmonicBalance
+                && let Some((operating_point, _)) = periodic.hb(upstream)
+            {
+                ctx.engine.run_stb_from_hb_with_abort(
+                    ctx.netlist,
+                    config,
+                    operating_point,
+                    &crate::abort::ProcessAbort,
+                )
+            } else {
                 return Err(super::periodic::missing_carrier(
                     ".STB",
                     artifact.analysis,
                     upstream,
                 ));
-            };
-            ctx.engine.run_stb_from_hb_with_abort(
-                ctx.netlist,
-                config,
-                operating_point,
-                &crate::abort::ProcessAbort,
-            )
+            }
         }
         .map_err(|source| map_frequency_error(ctx, "STB", source))?;
         let output = artifact.path.map(|path| super::context::ResolvedOutput {

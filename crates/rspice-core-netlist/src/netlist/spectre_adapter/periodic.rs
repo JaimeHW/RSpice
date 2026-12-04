@@ -477,6 +477,39 @@ impl PeriodicSymbols {
         kept
     }
 
+    /// Check that a `pstb` at `line` follows a `pss` of a driven circuit,
+    /// which `.STB FROM=PSS` reads a loop gain around.
+    pub(super) fn require_driven_shooting(
+        &self,
+        instance: &SpectreInstance,
+        line: usize,
+    ) -> Result<(), SpectreModelAdapterError> {
+        let analysis = describe(instance);
+        match self
+            .shooting
+            .iter()
+            .rev()
+            .find(|(pss_line, _)| *pss_line < line)
+        {
+            None => Err(error(
+                line,
+                format!(
+                    "{analysis} follows no pss analysis in this file; it is solved around the \
+                     periodic steady state of the pss before it"
+                ),
+            )),
+            Some((pss_line, true)) => Err(error(
+                line,
+                format!(
+                    "{analysis} follows the oscillator pss at line {pss_line}; RSpice reads a \
+                     loop gain around the steady state of a driven circuit, so drive the \
+                     circuit and remove the oscillator nodes from that pss"
+                ),
+            )),
+            Some((_, false)) => Ok(()),
+        }
+    }
+
     /// Whether the `pss` a `pac` or `pnoise` at `line` follows solves an
     /// oscillator.
     fn follows_an_oscillator(&self, line: usize) -> bool {

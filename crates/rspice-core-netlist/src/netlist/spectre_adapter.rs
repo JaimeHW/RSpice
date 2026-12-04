@@ -1445,15 +1445,7 @@ spectre_constructs! {
         SpectreSupport::Lowered,
         ["hbstb"],
     ),
-    MasterPeriodicStability => (
-        SpectreNamespace::Master,
-        SpectreSupport::Unsupported(
-            "Spectre's pstb analysis reads the loop gain around a pss, and RSpice reads a loop \
-             gain only around the operating point or a harmonic-balance steady state; solve the \
-             steady state with hb and read the loop gain with hbstb",
-        ),
-        ["pstb"],
-    ),
+    MasterPeriodicStability => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pstb"]),
     MasterPeriodicScattering => (
         SpectreNamespace::Master,
         SpectreSupport::Unsupported(
@@ -2163,6 +2155,13 @@ fn lower_spectre_analysis(
             line,
             ports::LoopCarrier::HarmonicBalance,
         )?,
+        "pstb" => ports::lower_spectre_stb(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            ports::LoopCarrier::Shooting,
+        )?,
         "qpss" => periodic::lower_spectre_qpss(instance, symbols, &mut parameters, line)?,
         "qpac" => periodic::lower_spectre_qpac(instance, symbols, &mut parameters, line)?,
         "qpnoise" => periodic::lower_spectre_qpnoise(instance, symbols, &mut parameters, line)?,
@@ -2188,7 +2187,7 @@ const ANALYSIS_TOOL_CONTROLS: &[&str] = &["write", "writefinal", "annotate", "ti
 /// The Spectre analyses this adapter lowers to a canonical card.
 const LOWERED_ANALYSES: &[&str] = &[
     "tran", "dc", "ac", "noise", "sweep", "acmatch", "pss", "hb", "pac", "hbac", "pnoise",
-    "hbnoise", "hbxf", "sp", "stb", "hbstb", "qpss", "qpac", "qpnoise", "qpxf", "qpsp",
+    "hbnoise", "hbxf", "sp", "stb", "hbstb", "pstb", "qpss", "qpac", "qpnoise", "qpxf", "qpsp",
 ];
 
 fn lower_spectre_transient(

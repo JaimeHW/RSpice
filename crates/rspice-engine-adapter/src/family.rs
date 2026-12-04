@@ -517,23 +517,36 @@ pub(crate) fn run_directive(
                 AnalysisResultDocument::from_stability(id, &result.result)
                     .map_err(map_result_document_error)
             } else {
-                // `FROM=HB` measures the loop around the steady state of the
-                // `.HB` the plan bound it to, which the document records as
-                // its parent.
+                // `FROM=HB` and `FROM=PSS` measure the loop around the steady
+                // state of the `.HB` or shooting `.PSS` the plan bound it to,
+                // which the document records as its parent.
                 let (upstream_id, upstream) = upstream_card(analysis, peers)?;
-                let AnalysisCommand::Hb(hb) = upstream else {
-                    return Err(DirectiveFailure::ResultDocument(format!(
-                        "the canonical plan bound {id} to {upstream_id}, which is not a harmonic-balance analysis"
-                    )));
+                let result = match (carrier, upstream) {
+                    (StbCarrier::HarmonicBalance, AnalysisCommand::Hb(hb)) => {
+                        let steady_state =
+                            engine.run_hb_with_abort(netlist, hb_config(netlist, hb)?, abort)?;
+                        engine.run_stb_from_hb_with_abort(
+                            netlist,
+                            config,
+                            &steady_state.operating_point,
+                            abort,
+                        )?
+                    }
+                    (StbCarrier::Shooting, AnalysisCommand::Pss(pss)) => {
+                        let steady_state = engine.run_pss_operating_point_with_abort(
+                            netlist,
+                            PssConfig::from(pss.as_ref()),
+                            abort,
+                        )?;
+                        engine.run_stb_from_pss_with_abort(netlist, config, &steady_state, abort)?
+                    }
+                    _ => {
+                        return Err(DirectiveFailure::ResultDocument(format!(
+                            "the canonical plan bound {id} to {upstream_id}, which is not the \
+                             steady state its FROM= names"
+                        )));
+                    }
                 };
-                let steady_state =
-                    engine.run_hb_with_abort(netlist, hb_config(netlist, hb)?, abort)?;
-                let result = engine.run_stb_from_hb_with_abort(
-                    netlist,
-                    config,
-                    &steady_state.operating_point,
-                    abort,
-                )?;
                 AnalysisResultDocument::from_stability(id, &result.result)
                     .map(|builder| builder.parent_analysis(upstream_id))
                     .map_err(map_result_document_error)

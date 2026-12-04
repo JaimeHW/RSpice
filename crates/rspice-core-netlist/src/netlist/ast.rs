@@ -2947,13 +2947,14 @@ pub enum AnalysisCommand {
     },
 
     /// Loop-stability analysis:
-    /// `.STB DEC|LIN|OCT np fstart fstop PROBE=vname [NYQUIST=yes|no] [FROM=HB]`
+    /// `.STB DEC|LIN|OCT np fstart fstop PROBE=vname [NYQUIST=yes|no] [FROM=HB|PSS]`
     ///
     /// Tian double-injection loop gain at a designated 0 V voltage source
     /// placed in series with the feedback path (the Spectre probe
     /// convention). The probe name also parses as a bare trailing token.
     /// `FROM=HB` measures it around the periodic steady state of the `.HB`
-    /// before the card rather than at the operating point.
+    /// before the card rather than at the operating point, and `FROM=PSS`
+    /// around that of the shooting `.PSS` before it.
     Stb {
         variation: FreqVariation,
         points: usize,
@@ -2972,7 +2973,7 @@ pub enum AnalysisCommand {
         /// The second half of a differential probe (`PROBE2=`) and which of
         /// its two loops is measured (`LOOP=DM|CM`). Absent is one probe.
         pair: Option<StbProbePair>,
-        /// The steady state the loop gain is measured around (`FROM=HB`).
+        /// The steady state the loop gain is measured around (`FROM=`).
         carrier: StbCarrier,
     },
 
@@ -4335,6 +4336,9 @@ pub enum StbCarrier {
     /// zero, alone; every path the pump converts through another sideband
     /// stays closed.
     HarmonicBalance,
+    /// `FROM=PSS`: the periodic steady state of the nearest preceding
+    /// shooting `.PSS`, its loop broken as `FROM=HB` breaks it.
+    Shooting,
 }
 
 /// The second probe of a differential `.STB` card.

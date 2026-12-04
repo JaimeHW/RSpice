@@ -198,6 +198,17 @@ fn an_iprobe_is_a_zero_volt_source_a_loop_gain_breaks_at() {
             ".STB DEC 5 1 1e6 PROBE=VIPRB0 FROM=HB",
         ),
     ]);
+    // Around a driven pss, the loop gain of its steady state.
+    assert_cards(&[
+        ("VRF (in 0) vsource type=sine ampl=0.1 freq=1e6", ""),
+        ("IPRB0 (in a) iprobe", "VIPRB0 in a 0"),
+        ("R1 (a 0) resistor r=1k", ""),
+        ("pss1 pss fund=1M", ".PSS FUND=1e6"),
+        (
+            "ps1 pstb start=1 stop=1e5 dec=5 probe=IPRB0",
+            ".STB DEC 5 1 1e5 PROBE=VIPRB0 FROM=PSS",
+        ),
+    ]);
 }
 
 #[test]
@@ -435,6 +446,18 @@ fn an_sp_or_stb_rspice_cannot_read_as_spectre_means_it_is_refused_by_name() {
             "follows an hb of 2 tones; RSpice reads a loop gain around the steady state of a \
              one-tone hb",
         ),
+        (
+            "IPRB0 (a b) iprobe\nps1 pstb start=1 stop=1e6 dec=5 probe=IPRB0".to_owned(),
+            "Spectre pstb analysis 'ps1' follows no pss analysis in this file; it is solved \
+             around the periodic steady state of the pss before it",
+        ),
+        (
+            "IPRB0 (a b) iprobe\nR1 (a 0) resistor r=1k\npss1 (a 0) pss fund=1M\n\
+             ps1 pstb start=1 stop=1e6 dec=5 probe=IPRB0"
+                .to_owned(),
+            "RSpice reads a loop gain around the steady state of a driven circuit, so drive the \
+             circuit and remove the oscillator nodes from that pss",
+        ),
     ] {
         let message = refusal(&deck);
         assert!(message.contains(expected), "{deck}: {message}");
@@ -444,10 +467,6 @@ fn an_sp_or_stb_rspice_cannot_read_as_spectre_means_it_is_refused_by_name() {
 #[test]
 fn a_periodic_analysis_rspice_has_no_card_for_names_what_to_write_instead() {
     for (statement, expected) in [
-        (
-            "ps1 pstb start=1 stop=1e6 dec=5 probe=IPRB0",
-            "solve the steady state with hb and read the loop gain with hbstb",
-        ),
         (
             "psp1 psp start=1e6 stop=1e9 dec=5",
             "Spectre's psp analysis has no RSpice card to read it onto; remove it from the deck \

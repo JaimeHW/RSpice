@@ -820,8 +820,8 @@ impl DeckPlan {
                             })?,
                         ),
                         // A loop gain around a periodic steady state names the
-                        // `.HB` that solves it; at the operating point a
-                        // `.STB` depends on nothing authored.
+                        // `.HB` or shooting `.PSS` that solves it; at the
+                        // operating point a `.STB` depends on nothing authored.
                         AnalysisCommand::Stb {
                             carrier: crate::netlist::StbCarrier::HarmonicBalance,
                             ..
@@ -829,6 +829,15 @@ impl DeckPlan {
                             DeckPlanError::MissingUpstreamAnalysis {
                                 card: ".STB FROM=HB",
                                 required: "a preceding .HB",
+                            },
+                        )?),
+                        AnalysisCommand::Stb {
+                            carrier: crate::netlist::StbCarrier::Shooting,
+                            ..
+                        } => AnalysisRequest::new(kind).with_upstream(last_pss.ok_or(
+                            DeckPlanError::MissingUpstreamAnalysis {
+                                card: ".STB FROM=PSS",
+                                required: "a preceding .PSS",
                             },
                         )?),
                         AnalysisCommand::Envelope(_) => AnalysisRequest::new(kind).with_upstream(

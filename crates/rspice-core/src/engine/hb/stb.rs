@@ -1,4 +1,4 @@
-//! Loop gain around a periodic steady state: `.STB ... FROM=HB`.
+//! Loop gain around a periodic steady state: `.STB ... FROM=HB` and `FROM=PSS`.
 //!
 //! Tian's two injections at a loop probe, solved on the periodic small-signal
 //! system around a periodic steady state rather than on the AC matrix at the
@@ -93,13 +93,13 @@ impl Engine {
         )
     }
 
-    /// The same loop gain around a retained shooting steady state.
+    /// The same loop gain around a retained shooting steady state, the one
+    /// the `.PSS` before a `FROM=PSS` card solved.
     ///
-    /// No card reaches this: `.STB` names a harmonic-balance steady state
-    /// alone. The shooting state is projected onto the same spectral basis
-    /// and solved by the same system, so agreement between the two says the
-    /// two steady states carry the loop alike. An orbit event shooting solved
-    /// is refused.
+    /// The shooting state is projected onto the same spectral basis and
+    /// solved by the same system, so agreement between the two says the two
+    /// steady states carry the loop alike. An orbit event shooting solved is
+    /// refused.
     pub fn run_stb_from_pss_with_abort(
         &self,
         netlist: &Netlist,

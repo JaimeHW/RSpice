@@ -512,7 +512,7 @@ const UNRUN_ANALYSIS_CARDS: &[&str] = &[
     ".TRANNOISE",
 ];
 
-/// Parse `.STB DEC|LIN|OCT np fstart fstop PROBE=<v>|<v> [NYQUIST=yes|no] [FROM=HB]`.
+/// Parse `.STB DEC|LIN|OCT np fstart fstop PROBE=<v>|<v> [NYQUIST=yes|no] [FROM=HB|PSS]`.
 ///
 /// The probe designates the 0 V source standing in the loop: `PROBE=vname`
 /// (the Spectre flavour) or, for decks written before the keyword existed, a
@@ -599,15 +599,7 @@ fn parse_stb_command(
                     let value = card_name(stream, line_num, CARD, "FROM")?;
                     let source = match value.to_ascii_uppercase().as_str() {
                         "HB" => crate::netlist::StbCarrier::HarmonicBalance,
-                        "PSS" => {
-                            return Err(ParseError::Syntax {
-                                line: line_num,
-                                message: ".STB measures loop gain around a harmonic-balance \
-                                          steady state, not a shooting one; write FROM=HB and \
-                                          put a .HB before the card"
-                                    .to_owned(),
-                            });
-                        }
+                        "PSS" => crate::netlist::StbCarrier::Shooting,
                         _ => {
                             return Err(card_error(
                                 CARD,
@@ -615,7 +607,7 @@ fn parse_stb_command(
                                 AnalysisCardIssue::InvalidChoice {
                                     field: "FROM",
                                     value,
-                                    expected: "HB",
+                                    expected: "HB or PSS",
                                 },
                             ));
                         }
@@ -743,28 +735,21 @@ mod stb_command_tests {
     }
 
     #[test]
-    fn stb_measures_at_the_operating_point_unless_from_names_harmonic_balance() {
+    fn stb_measures_at_the_operating_point_unless_from_names_a_steady_state() {
         use crate::netlist::StbCarrier;
         assert_eq!(carrier("probe=vprobe"), StbCarrier::OperatingPoint);
         assert_eq!(carrier("probe=vprobe from=hb"), StbCarrier::HarmonicBalance);
         assert_eq!(carrier("FROM=HB vprobe"), StbCarrier::HarmonicBalance);
+        assert_eq!(carrier("probe=vprobe from=pss"), StbCarrier::Shooting);
     }
 
     #[test]
-    fn stb_from_names_harmonic_balance_alone() {
+    fn stb_from_names_harmonic_balance_or_shooting_alone() {
         let refusal = |tail: &str| {
             Netlist::parse(&stb_deck(tail))
                 .expect_err("the card must be refused")
                 .to_string()
         };
-        let shooting = refusal("probe=vprobe from=pss");
-        assert!(
-            shooting.contains(
-                ".STB measures loop gain around a harmonic-balance steady state, not a \
-                 shooting one; write FROM=HB and put a .HB before the card"
-            ),
-            "{shooting}"
-        );
         for tail in ["probe=vprobe from=qpss", "probe=vprobe from=hb from=hb"] {
             let message = refusal(tail);
             assert!(
@@ -772,25 +757,32 @@ mod stb_command_tests {
                 "the refusal names the card and the field for '{tail}': {message}"
             );
         }
-        let message = Netlist::parse(
-            "STB card\n\
-             E1 eo 0 ctrl 0 -2\n\
-             Vprobe eo x DC 0\n\
-             R1 x ctrl 1k\n\
-             C1 ctrl 0 1n\n\
-             .tran 1u 10u\n\
-             .stb dec 10 1 1meg probe=vprobe from=hb actimes=5u\n\
-             .end\n",
-        )
-        .expect_err("a steady state has no transient time")
-        .to_string();
-        assert!(
-            message.contains(
+        for (from, expected) in [
+            (
+                "hb",
                 ".STB FROM=HB measures loop gain around the harmonic-balance steady state and \
-                 takes no ACTIMES= or CHECKPOINT="
+                 takes no ACTIMES= or CHECKPOINT=",
             ),
-            "{message}"
-        );
+            (
+                "pss",
+                ".STB FROM=PSS measures loop gain around the shooting steady state and takes \
+                 no ACTIMES= or CHECKPOINT=",
+            ),
+        ] {
+            let message = Netlist::parse(&format!(
+                "STB card\n\
+                 E1 eo 0 ctrl 0 -2\n\
+                 Vprobe eo x DC 0\n\
+                 R1 x ctrl 1k\n\
+                 C1 ctrl 0 1n\n\
+                 .tran 1u 10u\n\
+                 .stb dec 10 1 1meg probe=vprobe from={from} actimes=5u\n\
+                 .end\n"
+            ))
+            .expect_err("a steady state has no transient time")
+            .to_string();
+            assert!(message.contains(expected), "{message}");
+        }
     }
 }
 

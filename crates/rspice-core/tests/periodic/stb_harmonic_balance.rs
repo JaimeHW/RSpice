@@ -638,3 +638,57 @@ fn the_card_binds_its_harmonic_balance_and_the_operating_point_route_refuses_it(
          this route does not solve; run the card in a deck that has that .HB"
     );
 }
+
+/// `FROM=PSS` binds the shooting `.PSS` before it, as `FROM=HB` binds the
+/// `.HB`; with none above it the plan refuses the card, and the
+/// operating-point route refuses it as well.
+#[test]
+fn the_card_binds_its_shooting_steady_state_and_refuses_without_one() {
+    let netlist = deck(&format!(
+        "{}.pss fund=1meg\n.stb dec 10 10 1g probe=vprobe from=pss\n",
+        TRANSCONDUCTANCE_AMPLIFIER.replace("{drive}", "0")
+    ));
+    let card = netlist
+        .analyses
+        .iter()
+        .find(|analysis| matches!(analysis, AnalysisCommand::Stb { .. }))
+        .expect("the card parses");
+    let config = StbConfig::try_from(card).expect("the card maps to a run");
+    assert_eq!(config.carrier, StbCarrier::Shooting);
+
+    let plan = DeckPlan::from_netlist(&netlist, &ResourceLimits::default()).expect("plans");
+    let planned = |kind: AnalysisKind| {
+        plan.analyses()
+            .iter()
+            .find(|analysis| analysis.id().kind() == kind)
+            .unwrap_or_else(|| panic!("no {kind:?} in the plan"))
+    };
+    assert_eq!(
+        planned(AnalysisKind::Stb).request().upstream(),
+        Some(planned(AnalysisKind::Pss).id())
+    );
+
+    let error = Engine::default()
+        .run_stb(&netlist, config)
+        .expect_err("the operating-point route solves no steady state");
+    let SimulationError::Circuit(message) = error else {
+        panic!("a circuit refusal, got {error:?}");
+    };
+    assert_eq!(
+        message,
+        ".STB FROM=PSS measures loop gain around the steady state of the .PSS before it, which \
+         this route does not solve; run the card in a deck that has that .PSS"
+    );
+
+    let netlist = Netlist::parse(
+        "* no shooting\nvin in 0 dc 0\ne1 eo 0 x 0 -10\nvprobe eo x 0\nr1 x 0 1k\n\
+         .hb 1meg\n.stb dec 2 1k 1meg probe=vprobe from=pss\n.end\n",
+    )
+    .expect("deck parses");
+    let error = DeckPlan::from_netlist(&netlist, &ResourceLimits::default())
+        .expect_err("FROM=PSS needs a .PSS above it");
+    assert_eq!(
+        error.to_string(),
+        ".STB FROM=PSS requires a preceding .PSS in the same deck"
+    );
+}

@@ -755,20 +755,26 @@ impl ParsedAnalysisCard {
                     ),
                 });
             }
-            if state.is_some()
-                && matches!(
-                    analysis,
-                    Some(AnalysisCommand::Stb {
-                        carrier: crate::netlist::StbCarrier::HarmonicBalance,
-                        ..
-                    })
-                )
+            if let (
+                Some(_),
+                Some(AnalysisCommand::Stb {
+                    carrier:
+                        carrier @ (crate::netlist::StbCarrier::HarmonicBalance
+                        | crate::netlist::StbCarrier::Shooting),
+                    ..
+                }),
+            ) = (&state, &analysis)
             {
+                let (from, steady_state) = match carrier {
+                    crate::netlist::StbCarrier::Shooting => ("PSS", "shooting"),
+                    _ => ("HB", "harmonic-balance"),
+                };
                 return Err(ParseError::Syntax {
                     line: line_num,
-                    message: ".STB FROM=HB measures loop gain around the harmonic-balance \
-                              steady state and takes no ACTIMES= or CHECKPOINT="
-                        .to_owned(),
+                    message: format!(
+                        ".STB FROM={from} measures loop gain around the {steady_state} steady \
+                         state and takes no ACTIMES= or CHECKPOINT="
+                    ),
                 });
             }
             state.map(|state| (line_num, state))

@@ -1339,11 +1339,18 @@ pub(crate) fn command_to_queue_item(
                 probe_pair,
             };
             // The loop measured around the `.HB` steady state is its own
-            // request, which the task preparation binds to that `.HB`.
+            // request, which the task preparation binds to that `.HB`. No
+            // request here carries a shooting steady state to a loop gain.
             let (spec, carrier) = match carrier {
                 rspice_core::netlist::StbCarrier::OperatingPoint => (spec, ""),
                 rspice_core::netlist::StbCarrier::HarmonicBalance => {
                     (spec.around_harmonic_balance(), " FROM=HB")
+                }
+                rspice_core::netlist::StbCarrier::Shooting => {
+                    return Err(".STB FROM=PSS measures loop gain around a shooting steady \
+                                state, which Simulate cannot run; measure around an .HB with \
+                                FROM=HB, or run the deck from the command line"
+                        .to_owned());
                 }
             };
             Ok(QueuedAnalysis {

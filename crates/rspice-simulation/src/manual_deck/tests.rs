@@ -30,6 +30,25 @@ fn a_card_at_a_transient_state_is_refused_rather_than_queued_at_the_operating_po
 }
 
 #[test]
+fn a_loop_gain_around_a_shooting_steady_state_is_refused_with_its_alternatives() {
+    let errors = build_manual_deck_queue(
+        27.0,
+        "pumped loop\nV1 in 0 SIN(0 0.1 1Meg)\nE1 eo 0 in ctrl -2\nVprobe eo x DC 0\n\
+         R1 x ctrl 1k\nC1 ctrl 0 1n\n.pss fund=1Meg\n.stb dec 10 1k 100k probe=vprobe \
+         from=pss\n.end\n",
+    )
+    .expect_err("Simulate has no request for this loop gain");
+    assert!(
+        errors.iter().any(|error| error.contains(
+            ".STB FROM=PSS measures loop gain around a shooting steady state, which Simulate \
+             cannot run; measure around an .HB with FROM=HB, or run the deck from the command \
+             line"
+        )),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn studio_sp_card_retains_differential_ports_and_effective_impedances() {
     use rspice_simulation_contract::sp_config::{SpConfig, SpPortConfig};
     let config = SpConfig {

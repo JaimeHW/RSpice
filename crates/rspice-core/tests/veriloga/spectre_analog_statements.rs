@@ -331,6 +331,7 @@ fn loop_gain_scattering_and_quasi_periodic_analyses_lower_to_the_cards_that_stat
                     match carrier {
                         rspice_core::netlist::StbCarrier::OperatingPoint => ".STB",
                         rspice_core::netlist::StbCarrier::HarmonicBalance => ".STB FROM=HB",
+                        rspice_core::netlist::StbCarrier::Shooting => ".STB FROM=PSS",
                     }
                 }
                 AnalysisCommand::Sp { .. } => ".SP",

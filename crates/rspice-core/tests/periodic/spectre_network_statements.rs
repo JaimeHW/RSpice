@@ -77,6 +77,12 @@ fn answers(netlist: &Netlist) -> Vec<(String, Vec<Complex64>)> {
                             .operating_point,
                         &NoAbort,
                     ),
+                    StbCarrier::Shooting => engine.run_stb_from_pss_with_abort(
+                        netlist,
+                        config,
+                        shooting.as_ref().expect("a pss precedes the loop gain"),
+                        &NoAbort,
+                    ),
                 }
                 .expect(".STB runs");
                 let values = run
@@ -367,6 +373,24 @@ fn a_spectre_loop_gain_breaks_its_loop_at_the_iprobe_it_names() {
              {spice_loop}\
              .HB 1Meg HARMS=4 SOURCE1=VVRF\n\
              .STB DEC 20 10 100k PROBE=VIPRB0 FROM=HB\n"
+        ),
+    );
+    // Around a driven pss's steady state.
+    assert_same_answers(
+        "shooting-loop",
+        &format!(
+            "VRF (drv 0) vsource type=sine ampl=0.1 freq=1M\n\
+             R9 (drv eo) resistor r=10k\n\
+             {loop_body}\
+             pss1 pss fund=1M\n\
+             ps1 pstb start=10 stop=100k dec=20 probe=IPRB0\n"
+        ),
+        &format!(
+            "VVRF drv 0 SIN(0 0.1 1Meg 0 0 0)\n\
+             R9 drv eo 10k\n\
+             {spice_loop}\
+             .PSS FUND=1Meg\n\
+             .STB DEC 20 10 100k PROBE=VIPRB0 FROM=PSS\n"
         ),
     );
 }
