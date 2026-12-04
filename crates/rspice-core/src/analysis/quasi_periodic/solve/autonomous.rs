@@ -1,9 +1,12 @@
 //! One unknown tone frequency and a Fourier phase condition on a real torus.
 use super::evaluation::Evaluation;
+use super::iterative::real;
 use super::*;
 use crate::analysis::quasi_periodic::{check_abort, finite};
-use crate::numerics::krylov::{GmresError, try_gmres_with_abort};
 use crate::solver::{SolverError, StaticMatrix};
+
+mod bordered;
+use bordered::BorderedBlocks;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,6 +123,68 @@ impl Workspace<'_> {
         Ok(result)
     }
 
+    /// The transpose of [`Self::bordered_action`]: [J^T p^T; f^T 0].
+    fn bordered_transpose_action(
+        &mut self,
+        evaluation: &Evaluation,
+        frequency: &[Value],
+        phase: (usize, Value),
+        direction: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, Error> {
+        let size = frequency.len();
+        let mut result = self.jacobian_transpose_action(evaluation, &direction[..size], abort)?;
+        result[phase.0] += phase.1 * direction[size];
+        result.push(
+            frequency
+                .iter()
+                .zip(&direction[..size])
+                .map(|(f, d)| f * d)
+                .sum(),
+        );
+        Ok(result)
+    }
+
+    /// Every column of the bordered operator, its diagonal always stored.
+    fn bordered_triplets(
+        &mut self,
+        evaluation: &Evaluation,
+        frequency: &[Value],
+        phase: (usize, Value),
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<JacobianEntry>, Error> {
+        let size = frequency.len() + 1;
+        let mut triplets = Vec::new();
+        let mut direction = vec![0.0; size];
+        for col in 0..size {
+            direction[col] = 1.0;
+            let values = self.bordered_action(evaluation, frequency, phase, &direction, abort)?;
+            direction[col] = 0.0;
+            triplets.extend(values.into_iter().enumerate().filter_map(|(row, value)| {
+                (row == col || value != 0.0).then_some((row, col, value))
+            }));
+        }
+        Ok(triplets)
+    }
+
+    /// Budget the bordered sparse factor beside the workspace and probe that
+    /// this machine can reserve it: the frequency column and the phase row
+    /// border the Jacobian.
+    fn reserve_bordered_direct(
+        &self,
+        evaluation: &Evaluation,
+        size: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), Error> {
+        let nonzeros = self
+            .structural_nonzeros(evaluation, abort)?
+            .saturating_add(size.saturating_mul(2));
+        let values = direct_values(nonzeros, 1);
+        self.budget(values)?;
+        crate::analysis::confirm_working_values("quasi-periodic sparse factor", values)?;
+        Ok(())
+    }
+
     fn bordered_correction(
         &mut self,
         evaluation: &Evaluation,
@@ -133,24 +198,8 @@ impl Workspace<'_> {
         let mut rhs = coordinates::encode(&evaluation.residual);
         rhs.push(-phase_residual);
         if !self.config.linear.uses_krylov(size) {
-            // The frequency column and the phase row border the Jacobian.
-            let nonzeros = self
-                .structural_nonzeros(evaluation, abort)?
-                .saturating_add(size.saturating_mul(2));
-            let values = direct_values(nonzeros, 1);
-            self.budget(values)?;
-            crate::analysis::confirm_working_values("quasi-periodic sparse factor", values)?;
-            let mut triplets = Vec::new();
-            let mut direction = vec![0.0; size];
-            for col in 0..size {
-                direction[col] = 1.0;
-                let values =
-                    self.bordered_action(evaluation, frequency, phase, &direction, abort)?;
-                direction[col] = 0.0;
-                triplets.extend(values.into_iter().enumerate().filter_map(|(row, value)| {
-                    (row == col || value != 0.0).then_some((row, col, value))
-                }));
-            }
+            self.reserve_bordered_direct(evaluation, size, abort)?;
+            let triplets = self.bordered_triplets(evaluation, frequency, phase, abort)?;
             let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
             drop(triplets);
             let result = match matrix.solve(&rhs) {
@@ -171,97 +220,31 @@ impl Workspace<'_> {
             .map(|i| row_divisors[i / self.grid.len()].max(frequency[i].abs()))
             .collect::<Vec<_>>();
         divisors.push(1.0);
-        let correction = if certify {
-            vec![0.0; size]
-        } else {
-            self.bordered_krylov(evaluation, frequency, phase, &divisors, &rhs, true, abort)?
-        };
+        let mut blocks = BorderedBlocks::build(self, evaluation, frequency, phase, abort)?;
         if certify {
-            // A phase condition removes one neutral direction, not arbitrary
-            // floating coordinates or an unresolved oscillator amplitude.
-            let mut basis = vec![0.0; size];
-            let mut bounds = vec![0.0; size];
-            for col in 0..size {
-                check_abort(abort)?;
-                basis[col] = divisors[col];
-                let inverse = self.bordered_krylov(
-                    evaluation, frequency, phase, &divisors, &basis, false, abort,
-                )?;
-                basis[col] = 0.0;
-                let applied =
-                    self.bordered_action(evaluation, frequency, phase, &inverse, abort)?;
-                for (row, bound) in bounds.iter_mut().enumerate() {
-                    let value = applied[row] / divisors[row];
-                    *bound += (value - if row == col { 1.0 } else { 0.0 }).abs()
-                        + 1024.0 * Value::EPSILON * (1.0 + value.abs());
-                    if !bound.is_finite() || *bound >= 0.5 {
-                        return Err(Error::Numerical("autonomous QPSS could not certify a nonsingular phase/frequency system".into()));
-                    }
-                }
-            }
+            self.certify_bordered(evaluation, frequency, phase, &mut blocks, &divisors, abort)?;
+            return Ok(vec![0.0; size]);
         }
-        Ok(correction)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the bordered solve keeps its numerical inputs explicit"
-    )]
-    fn bordered_krylov(
-        &mut self,
-        evaluation: &Evaluation,
-        frequency: &[Value],
-        phase: (usize, Value),
-        divisors: &[Value],
-        rhs: &[Value],
-        require_convergence: bool,
-        abort: &dyn AbortSignal,
-    ) -> Result<Vec<Value>, Error> {
-        let settings = self.config.linear.clone();
-        let rhs = rhs
-            .iter()
-            .zip(divisors)
-            .map(|(v, d)| Complex64::new(v / d, 0.0))
-            .collect::<Vec<_>>();
-        let outcome = try_gmres_with_abort(
-            &mut |values: &[Complex64]| {
-                if values.iter().any(|v| !finite(*v) || v.im != 0.0) {
-                    return Err(Error::Numerical(
-                        "autonomous Krylov direction is not real".into(),
-                    ));
-                }
-                let direction = values.iter().map(|v| v.re).collect::<Vec<_>>();
-                Ok(self
-                    .bordered_action(evaluation, frequency, phase, &direction, abort)?
-                    .iter()
-                    .zip(divisors)
-                    .map(|(v, d)| Complex64::new(v / d, 0.0))
-                    .collect())
-            },
-            &mut |values: &[Complex64]| Ok(values.to_vec()),
+        for (value, divisor) in rhs.iter_mut().zip(&divisors) {
+            *value /= divisor;
+        }
+        let outcome = self.bordered_gmres(
+            evaluation,
+            frequency,
+            phase,
+            &mut blocks,
+            &divisors,
             &rhs,
-            settings.restart,
-            settings.max_cycles,
-            settings.relative_tolerance,
-            &|| abort.is_aborted(),
-        )
-        .map_err(|error| match error {
-            GmresError::Aborted => Error::Aborted,
-            GmresError::Operator(error) => error,
-            GmresError::InvalidData(reason) => Error::Numerical(reason.into()),
-        })?;
-        if require_convergence && !outcome.converged {
+            false,
+            abort,
+        )?;
+        if !outcome.converged {
             return Err(Error::Numerical(format!(
-                "autonomous QPSS Krylov solve did not converge (relative residual {:e})",
-                outcome.relative_residual
+                "autonomous QPSS Krylov solve did not converge after {} steps (relative residual {:e}); increase restart vectors or cycles, or use the direct solver for small systems",
+                outcome.iterations, outcome.relative_residual
             )));
         }
-        if outcome.solution.iter().any(|v| !finite(*v) || v.im != 0.0) {
-            return Err(Error::Numerical(
-                "autonomous Krylov solution is not real".into(),
-            ));
-        }
-        Ok(outcome.solution.iter().map(|v| v.re).collect())
+        real(&outcome.solution)
     }
 }
 
@@ -450,10 +433,13 @@ mod tests {
     struct ModulatedOscillator {
         linear_charge: bool,
         floating: bool,
+        /// Two more nodes joined only to each other by a unit conductance:
+        /// a floating pair whose common voltage nothing sets.
+        pair: bool,
     }
     impl Circuit for ModulatedOscillator {
         fn unknowns(&self) -> usize {
-            if self.floating { 3 } else { 2 }
+            2 + usize::from(self.floating) + 2 * usize::from(self.pair)
         }
         fn voltage_equation(&self, _: usize) -> bool {
             false
@@ -490,7 +476,7 @@ mod tests {
             let (x, y) = (state[0], state[1]);
             let radial = 1.0 - x * x - y * y;
             let omega = 1.0 + 0.1 * SQRT_2 * phases[1].cos();
-            Ok(Sample {
+            let mut sample = Sample {
                 current: vec![(0, radial * x - omega * y), (1, radial * y + omega * x)],
                 charge: if self.linear_charge {
                     vec![]
@@ -512,7 +498,21 @@ mod tests {
                 } else {
                     vec![]
                 },
-            })
+            };
+            if self.pair {
+                let (a, b) = (self.unknowns() - 2, self.unknowns() - 1);
+                let difference = state[a] - state[b];
+                sample.current.extend([(a, -difference), (b, difference)]);
+                if jacobian {
+                    sample.conductance.extend([
+                        (a, a, 1.0),
+                        (a, b, -1.0),
+                        (b, a, -1.0),
+                        (b, b, 1.0),
+                    ]);
+                }
+            }
+            Ok(sample)
         }
     }
 
@@ -552,6 +552,7 @@ mod tests {
             let mut circuit = ModulatedOscillator {
                 linear_charge: method == QuasiPeriodicLinearMethod::Krylov,
                 floating: false,
+                pair: false,
             };
             let solution = solve_autonomous_with_abort(
                 &mut circuit,
@@ -635,6 +636,183 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    /// The modulated torus solved on the Krylov route at default linear
+    /// settings, and its oscillator.
+    fn krylov_torus(
+        config: &QuasiPeriodicSolveConfig,
+    ) -> (QuasiPeriodicSolution, QuasiPeriodicAutonomousConfig) {
+        let mut basis = QuasiPeriodicGridConfig::new(vec![1.2 / TAU, SQRT_2 / TAU], vec![2, 3]);
+        basis.sampling = QuasiPeriodicSampling::Exact(vec![13, 25]);
+        let limits = ResourceLimits::default();
+        let grid = Arc::new(QuasiPeriodicGrid::new_with_abort(basis, &limits, &NoAbort).unwrap());
+        let oscillator = QuasiPeriodicAutonomousConfig {
+            tone: 0,
+            phase_coordinate: 0,
+            phase_tuple: vec![1, 0],
+            minimum_amplitude: 0.01,
+            max_relative_frequency_step: 0.2,
+        };
+        let k = grid.index_of(&[1, 0]).unwrap();
+        let mut seed = vec![vec![Complex64::ZERO; grid.len()]; 2];
+        seed[0][k] = Complex64::from_polar(0.4, 0.2);
+        seed[1][k] = Complex64::new(0.0, -1.0) * seed[0][k];
+        for row in &mut seed {
+            row[grid.len() - 1 - k] = row[k].conj();
+        }
+        let sources = vec![vec![Complex64::ZERO; grid.len()]; 2];
+        let mut circuit = ModulatedOscillator {
+            linear_charge: true,
+            floating: false,
+            pair: false,
+        };
+        let solution = solve_autonomous_with_abort(
+            &mut circuit,
+            grid,
+            config,
+            &oscillator,
+            &sources,
+            &seed,
+            &limits,
+            &NoAbort,
+        )
+        .unwrap();
+        (solution, oscillator)
+    }
+
+    /// The correction a converged iteration asks of `work` for `circuit` at
+    /// `spectra`: the bordered certificate, on the Krylov route.
+    fn certify_at(
+        work: &mut Workspace<'_>,
+        circuit: &mut ModulatedOscillator,
+        spectra: &[Vec<Complex64>],
+        oscillator: &QuasiPeriodicAutonomousConfig,
+    ) -> Result<Vec<Value>, Error> {
+        let sources = vec![vec![Complex64::ZERO; work.grid.len()]; circuit.unknowns()];
+        let evaluation = work.evaluate(circuit, spectra, &sources, true, &NoAbort)?;
+        let index = oscillator.phase_index(&work.grid, circuit.unknowns())?;
+        let phase = phase_column(oscillator, &work.grid, index);
+        let frequency =
+            work.frequency_column(circuit, &evaluation, spectra, oscillator.tone, &NoAbort)?;
+        work.bordered_correction(
+            &evaluation,
+            &frequency,
+            phase,
+            spectra[oscillator.phase_coordinate][index].im,
+            true,
+            &NoAbort,
+        )
+    }
+
+    /// Two floating nodes joined by a conductance leave the Jacobian a
+    /// second free direction, their common voltage, beside the oscillator's
+    /// phase. The phase row pins only one, so the bordered operator is
+    /// singular, and the Krylov route refuses it by its certificate where
+    /// the oscillator alone is certified.
+    #[test]
+    fn autonomous_krylov_certificate_refuses_a_second_free_direction() {
+        let mut config = QuasiPeriodicSolveConfig {
+            relative_tolerance: 1e-8,
+            ..Default::default()
+        };
+        config.linear.method = QuasiPeriodicLinearMethod::Krylov;
+        let (solution, oscillator) = krylov_torus(&config);
+        let limits = ResourceLimits::default();
+        for pair in [false, true] {
+            let mut circuit = ModulatedOscillator {
+                linear_charge: true,
+                floating: false,
+                pair,
+            };
+            let mut spectra = solution.spectra().to_vec();
+            spectra.resize(
+                circuit.unknowns(),
+                vec![Complex64::ZERO; solution.grid().len()],
+            );
+            let mut work = workspace(
+                &circuit,
+                solution.grid().clone(),
+                &config,
+                &limits,
+                &NoAbort,
+            )
+            .unwrap();
+            let outcome = certify_at(&mut work, &mut circuit, &spectra, &oscillator);
+            if pair {
+                assert!(
+                    matches!(
+                        &outcome,
+                        Err(Error::Numerical(reason))
+                            if reason.contains("could not certify a nonsingular phase/frequency system")
+                    ),
+                    "{outcome:?}"
+                );
+            } else {
+                assert_eq!(outcome.unwrap(), vec![0.0; 2 * solution.grid().len() + 1]);
+            }
+        }
+    }
+
+    /// The condition estimate certifies the converged bordered operator
+    /// without its sparse factor. No GMRES solve meets a relative residual
+    /// of 1e-300, so then the estimate cannot decide, and the factor decides
+    /// when it fits the budget; the refusal names the budget when it does
+    /// not.
+    #[test]
+    fn autonomous_krylov_certificate_falls_back_to_the_factor_when_an_estimate_solve_misses() {
+        let mut config = QuasiPeriodicSolveConfig {
+            relative_tolerance: 1e-8,
+            ..Default::default()
+        };
+        config.linear.method = QuasiPeriodicLinearMethod::Krylov;
+        let (solution, oscillator) = krylov_torus(&config);
+        let mut tight = config.clone();
+        tight.linear.relative_tolerance = 1e-300;
+        let limits = ResourceLimits::default();
+        let size = 2 * solution.grid().len() + 1;
+        let mut circuit = ModulatedOscillator {
+            linear_charge: true,
+            floating: false,
+            pair: false,
+        };
+        for (settings, short, certified) in [
+            (&config, true, true),
+            (&tight, false, true),
+            (&tight, true, false),
+        ] {
+            let mut work = workspace(
+                &circuit,
+                solution.grid().clone(),
+                settings,
+                &limits,
+                &NoAbort,
+            )
+            .unwrap();
+            if short {
+                // One value short of the bordered sparse factor.
+                let sources = vec![vec![Complex64::ZERO; work.grid.len()]; 2];
+                let evaluation = work
+                    .evaluate(&mut circuit, solution.spectra(), &sources, true, &NoAbort)
+                    .unwrap();
+                let nonzeros = work.structural_nonzeros(&evaluation, &NoAbort).unwrap();
+                work.value_limit = work.base_values + direct_values(nonzeros + 2 * size, 1) - 1;
+            }
+            let outcome = certify_at(&mut work, &mut circuit, solution.spectra(), &oscillator);
+            if certified {
+                assert_eq!(outcome.unwrap(), vec![0.0; size]);
+            } else {
+                assert!(
+                    matches!(
+                        &outcome,
+                        Err(Error::Numerical(reason))
+                            if reason.contains("could not certify a nonsingular phase/frequency system")
+                                && reason.contains("does not fit the result-value budget")
+                    ),
+                    "{outcome:?}"
+                );
+            }
         }
     }
 }

@@ -160,6 +160,53 @@ mod tests {
     use crate::netlist::AnalysisCommand;
     use std::f64::consts::{SQRT_2, TAU};
 
+    /// Past the direct switch Auto takes the Krylov route, and the frequency
+    /// blocks under the frequency column and phase row precondition its
+    /// bordered solves: at HARMS=(6,11) the modulated oscillator has 599
+    /// bordered unknowns and converges at the default restart and cycles.
+    #[test]
+    fn autonomous_qpss_past_the_direct_switch_converges_on_auto_at_default_settings() {
+        let text = format!(
+            "Modulated oscillator\nCx x 0 1\nCy y 0 1\nBx 0 x I={{(1-v(x)^2-v(y)^2)*v(x)-(1+.1*sqrt(2)*cos(sqrt(2)*time))*v(y)}}\nBy 0 y I={{(1-v(x)^2-v(y)^2)*v(y)+(1+.1*sqrt(2)*cos(sqrt(2)*time))*v(x)}}\n.QPSS {} {} HARMS=(6,11) RELTOL=1e-8 OSCTONE=1 OSCNODE=x OSCAMPLITUDE=.8 OSCMINAMPLITUDE=.01 OSCFREQSTEP=.15 OSCTUPLE=(1,0) OSCSEED=(y,.8,-90)\n.end\n",
+            1.2 / TAU,
+            SQRT_2 / TAU
+        );
+        let netlist = Netlist::parse(&text).unwrap();
+        let AnalysisCommand::Qpss(card) = &netlist.analyses[0] else {
+            panic!("QPSS card expected")
+        };
+        let config = QpssConfig::from_qpss_card(card).unwrap();
+        assert_eq!(config.solver.linear, Default::default());
+        let engine = Engine::new(Default::default());
+        let point = engine.run_qpss(&netlist, config).unwrap();
+        assert!(point.spectra().len() * point.spectra()[0].len() + 1 > 512);
+        let frequency = point.oscillator_frequency_hz().unwrap();
+        assert!((frequency - 1.0 / TAU).abs() < 1e-8);
+        let grid = engine
+            .validate_qpss_operating_point_with_abort(&netlist, &point, &NoAbort)
+            .unwrap();
+        let mut transform =
+            crate::analysis::quasi_periodic::QuasiPeriodicTransform::new_with_abort(
+                grid.clone(),
+                &NoAbort,
+            )
+            .unwrap();
+        let x = point
+            .node_names()
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("x"))
+            .unwrap();
+        for (i, value) in transform
+            .to_real_samples_with_abort(&point.spectra()[x], &NoAbort)
+            .unwrap()
+            .iter()
+            .enumerate()
+        {
+            let phases = grid.phases(i).unwrap();
+            assert!((value - (phases[0] + 0.1 * phases[1].sin()).cos()).abs() < 1e-5);
+        }
+    }
+
     #[test]
     fn autonomous_qpss_engine_retains_solved_frequency_and_reproducible_startup() {
         let text = format!(

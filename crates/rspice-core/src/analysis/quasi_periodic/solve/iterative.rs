@@ -9,9 +9,9 @@ use std::collections::BTreeMap;
 
 /// Equation and coordinate multipliers R and C, one per real coordinate:
 /// the certificate judges R J C.
-struct Scales {
-    rows: Vec<Value>,
-    columns: Vec<Value>,
+pub(super) struct Scales {
+    pub rows: Vec<Value>,
+    pub columns: Vec<Value>,
 }
 
 /// `(x, transpose)` to A x, or to A^T x.
@@ -92,8 +92,13 @@ fn uncertified(reason: &str) -> Error {
 }
 
 /// LAPACK's test for a matrix singular to working precision: a reciprocal
-/// 1-norm condition number below the machine epsilon.
-fn refuse_singular(norm: Value, inverse_norm: Value) -> Result<(), Error> {
+/// 1-norm condition number below the machine epsilon. `uncertified` names
+/// the operator refused.
+pub(super) fn refuse_singular(
+    norm: Value,
+    inverse_norm: Value,
+    uncertified: fn(&str) -> Error,
+) -> Result<(), Error> {
     let condition = norm * inverse_norm;
     if norm <= 0.0 || !condition.is_finite() || condition * Value::EPSILON >= 1.0 {
         return Err(uncertified(&format!(
@@ -103,7 +108,43 @@ fn refuse_singular(norm: Value, inverse_norm: Value) -> Result<(), Error> {
     Ok(())
 }
 
-fn real(values: &[Complex64]) -> Result<Vec<Value>, Error> {
+/// Factor an operator's equilibrated `triplets` once. A zero pivot refuses
+/// it; an exact 1-norm and a factored estimate of its inverse's decide the
+/// rest. `false` when the factor loses accuracy and cannot decide.
+pub(super) fn certify_factored(
+    size: usize,
+    mut triplets: Vec<JacobianEntry>,
+    scales: &Scales,
+    uncertified: fn(&str) -> Error,
+    abort: &dyn AbortSignal,
+) -> Result<bool, Error> {
+    let mut columns = vec![0.0_f64; size];
+    for (row, column, value) in &mut triplets {
+        *value *= scales.rows[*row] * scales.columns[*column];
+        columns[*column] += value.abs();
+    }
+    let norm = columns.into_iter().fold(0.0, Value::max);
+    let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
+    drop(triplets);
+    let inverse_norm = estimate_one_norm(size, &mut |x, transpose| {
+        check_abort(abort)?;
+        Ok(if transpose {
+            matrix.solve_transpose(x)?
+        } else {
+            matrix.solve(x)?
+        })
+    });
+    match inverse_norm {
+        Ok(inverse_norm) => refuse_singular(norm, inverse_norm, uncertified).map(|()| true),
+        Err(Error::LinearSolve(SolverError::SingularMatrix)) => Err(uncertified(
+            "its sparse factorization meets a zero pivot; look for a floating node or a source loop",
+        )),
+        Err(Error::LinearSolve(_)) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn real(values: &[Complex64]) -> Result<Vec<Value>, Error> {
     if values
         .iter()
         .any(|value| !value.re.is_finite() || value.im != 0.0)
@@ -114,7 +155,7 @@ fn real(values: &[Complex64]) -> Result<Vec<Value>, Error> {
     }
     Ok(values.iter().map(|value| value.re).collect())
 }
-fn complex(values: Vec<Value>) -> Vec<Complex64> {
+pub(super) fn complex(values: Vec<Value>) -> Vec<Complex64> {
     values
         .into_iter()
         .map(|value| Complex64::new(value, 0.0))
@@ -276,7 +317,13 @@ impl Workspace<'_> {
         };
         let factor = if !self.direct_fits(evaluation, abort)? {
             "its sparse factor does not fit the result-value budget"
-        } else if self.certify_with_factor(evaluation, &scales, abort)? {
+        } else if certify_factored(
+            self.unknowns * self.grid.len(),
+            self.jacobian_triplets(evaluation, abort)?,
+            &scales,
+            uncertified,
+            abort,
+        )? {
             return Ok(());
         } else {
             "its sparse factor lost accuracy"
@@ -298,7 +345,7 @@ impl Workspace<'_> {
     /// capacitance over the orbit; a varying pair couples every tone pair of
     /// its coordinates, a constant pair or linear entry only equal tones.
     /// `None` when an equation or coordinate holds no entry at all.
-    fn two_sided_scales(
+    pub(super) fn two_sided_scales(
         &self,
         evaluation: &Evaluation,
         abort: &dyn AbortSignal,
@@ -424,43 +471,6 @@ impl Workspace<'_> {
         }))
     }
 
-    /// Factor the equilibrated Jacobian once. A zero pivot refuses it; an
-    /// exact 1-norm and a factored estimate of its inverse's decide the
-    /// rest. `false` when the factor loses accuracy and cannot decide.
-    fn certify_with_factor(
-        &mut self,
-        evaluation: &Evaluation,
-        scales: &Scales,
-        abort: &dyn AbortSignal,
-    ) -> Result<bool, Error> {
-        let size = self.unknowns * self.grid.len();
-        let mut triplets = self.jacobian_triplets(evaluation, abort)?;
-        let mut columns = vec![0.0_f64; size];
-        for (row, column, value) in &mut triplets {
-            *value *= scales.rows[*row] * scales.columns[*column];
-            columns[*column] += value.abs();
-        }
-        let norm = columns.into_iter().fold(0.0, Value::max);
-        let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
-        drop(triplets);
-        let inverse_norm = estimate_one_norm(size, &mut |x, transpose| {
-            check_abort(abort)?;
-            Ok(if transpose {
-                matrix.solve_transpose(x)?
-            } else {
-                matrix.solve(x)?
-            })
-        });
-        match inverse_norm {
-            Ok(inverse_norm) => refuse_singular(norm, inverse_norm).map(|()| true),
-            Err(Error::LinearSolve(SolverError::SingularMatrix)) => Err(uncertified(
-                "its sparse factorization meets a zero pivot; look for a floating node or a source loop",
-            )),
-            Err(Error::LinearSolve(_)) => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
-
     /// Estimate both 1-norms of the equilibrated Jacobian R J C without
     /// forming a column: products with J and its transpose, then Krylov
     /// solves with each. Every solve must meet the authored linear
@@ -529,7 +539,7 @@ impl Workspace<'_> {
                 .collect())
         });
         match inverse_norm {
-            Ok(inverse_norm) => refuse_singular(norm, inverse_norm).map(|()| None),
+            Ok(inverse_norm) => refuse_singular(norm, inverse_norm, uncertified).map(|()| None),
             Err(_) if missed.is_some() => Ok(missed),
             Err(error) => Err(error),
         }
