@@ -3,7 +3,7 @@
 use super::super::{
     drawing::{
         compatible_builtin_xspice_asset, draw_artwork_lead_extensions, draw_port_direction_overlay,
-        draw_symbol_resolution_error, port_symbol_stroke,
+        draw_symbol_resolution_error, missing_symbol_name, port_symbol_stroke,
     },
     lod::{self, Emphasis, StrokeRole},
     resolved_symbol_render::{draw_resolved_symbol, resolved_symbol_world_bounds},
@@ -154,8 +154,7 @@ pub fn draw_component_preview(
                     painter,
                     preview_pos,
                     viewport.zoom,
-                    component_type,
-                    "unresolved cell",
+                    &missing_symbol_name(&preview_component),
                 );
             }
             return;
@@ -216,8 +215,7 @@ pub fn draw_component_preview(
                 painter,
                 preview_pos,
                 viewport.zoom,
-                component_type,
-                "missing canonical SVG",
+                crate::primitive_name(component_type),
             );
         }
     }
@@ -304,8 +302,7 @@ pub fn draw_shelf_drag_preview(
                 painter,
                 preview_pos,
                 viewport.zoom,
-                ComponentType::CellInstance,
-                "unresolved cell",
+                &format!("{}/{}", binding.library, binding.cell),
             );
         }
         return;
@@ -330,8 +327,7 @@ pub fn draw_shelf_drag_preview(
             painter,
             preview_pos,
             viewport.zoom,
-            component_type,
-            "missing canonical SVG",
+            crate::primitive_name(component_type),
         );
     }
 }

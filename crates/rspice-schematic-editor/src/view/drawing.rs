@@ -1075,7 +1075,7 @@ pub fn draw_component(
             );
             true
         } else {
-            draw_symbol_resolution_error(painter, pos, scale, component.kind, "unresolved cell");
+            draw_symbol_resolution_error(painter, pos, scale, &missing_symbol_name(component));
             false
         }
     } else if let Some((library, symbol, adjusted_rotation)) = symbol_library.and_then(|library| {
@@ -1112,7 +1112,7 @@ pub fn draw_component(
         }
         false
     } else {
-        draw_symbol_resolution_error(painter, pos, scale, component.kind, "missing canonical SVG");
+        draw_symbol_resolution_error(painter, pos, scale, crate::primitive_name(component.kind));
         false
     };
 
@@ -1190,14 +1190,20 @@ pub fn draw_port_direction_overlay(
     }
 }
 
-pub fn draw_symbol_resolution_error(
-    painter: &Painter,
-    pos: Pos2,
-    scale: f32,
-    kind: ComponentType,
-    reason: &str,
-) {
-    let color = egui::Color32::from_rgb(220, 70, 70);
+/// What a part with no symbol to draw is called on its placeholder: a cell
+/// by its library and cell, as Virtuoso letters a missing master, and any
+/// other part by its kind.
+pub fn missing_symbol_name(component: &Component) -> String {
+    component.library_cell.as_ref().map_or_else(
+        || crate::primitive_name(component.kind).to_owned(),
+        |binding| format!("{}/{}", binding.library, binding.cell),
+    )
+}
+
+/// The crossed box drawn where a part's symbol cannot be found, lettered
+/// "`name`: no symbol" in the theme's error colour.
+pub fn draw_symbol_resolution_error(painter: &Painter, pos: Pos2, scale: f32, name: &str) {
+    let color = rspice_ui_kit::tokens::Tokens::get(painter.ctx()).color.err;
     let half = 12.0 * scale.max(0.25);
     let rect = Rect::from_center_size(pos, Vec2::splat(half * 2.0));
     let stroke = Stroke::new(
@@ -1215,7 +1221,7 @@ pub fn draw_symbol_resolution_error(
     painter.text(
         pos + egui::vec2(0.0, half + 4.0 * scale.max(0.5)),
         egui::Align2::CENTER_TOP,
-        format!("{}: {reason}", crate::primitive_name(kind)),
+        format!("{name}: no symbol"),
         egui::FontId::monospace(9.0 * scale.max(0.75)),
         color,
     );
