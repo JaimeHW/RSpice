@@ -422,9 +422,8 @@ fn run_deck_snapshot_needs_both_the_run_and_its_deck() {
 fn an_executed_deck_opens_read_only_at_the_point_it_was_asked_for() {
     use crate::state::{ExecutedDeck, ExecutedDeckPoint, sealed_model_sources};
 
-    const NOMINAL: &str =
-        "run deck\n* RSpice sealed model source: pack rspice-opamps 2.1.0\nV1 out 0 1\n.op\n.end\n";
-    const HOT: &str = "run deck\n* RSpice sealed model source: pack rspice-opamps 2.1.0\n.OPTIONS TEMP=125\nV1 out 0 1\n.op\n.end\n";
+    const NOMINAL: &str = "run deck\n* RSpice sealed model source: retained into this project · opamps\nV1 out 0 1\n.op\n.end\n";
+    const HOT: &str = "run deck\n* RSpice sealed model source: retained into this project · opamps\n.OPTIONS TEMP=125\nV1 out 0 1\n.op\n.end\n";
 
     let mut harness = deck_state();
     let point = |label: &str, text: &str| {
@@ -467,8 +466,8 @@ fn an_executed_deck_opens_read_only_at_the_point_it_was_asked_for() {
             .executed_decks
             .get(4)
             .map(crate::state::ExecutedDeck::model_sources),
-        Some(vec!["pack rspice-opamps 2.1.0".to_owned()]),
-        "and its own comments name the release it was given"
+        Some(vec!["retained into this project · opamps".to_owned()]),
+        "and its own comments name the source it was given"
     );
     assert!(
         compare_run_deck_snapshot_in(

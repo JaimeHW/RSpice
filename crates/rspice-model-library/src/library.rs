@@ -592,14 +592,14 @@ mod tests {
     #[test]
     fn the_sealed_comments_name_the_model_sources_the_engine_was_given() {
         let deck = format!(
-            "run deck\n{SEALED_MODEL_SOURCE_MARKER}pack rspice-opamps 2.1.0\n.model X D\n\
+            "run deck\n{SEALED_MODEL_SOURCE_MARKER}retained into this project · opamps\n.model X D\n\
              * an ordinary comment\n  {SEALED_MODEL_SOURCE_MARKER}built into RSpice · foundation \n\
              .end\n"
         );
         assert_eq!(
             sealed_model_sources(&deck),
             vec![
-                "pack rspice-opamps 2.1.0".to_owned(),
+                "retained into this project · opamps".to_owned(),
                 "built into RSpice · foundation".to_owned(),
             ]
         );
