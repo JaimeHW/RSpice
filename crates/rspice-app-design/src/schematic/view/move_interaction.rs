@@ -16,9 +16,9 @@ use rspice_schematic_editor::view::{
     transform_input::TransformInputTransition,
 };
 
-/// How an armed Move or Stretch starts, said on the status line when a
-/// first click or drag misses the selection.
-pub const START_FROM_THE_SELECTION: &str = "Drag the selection, or type dx dy.";
+/// How an armed Move or Stretch starts: the status bar's hint while either
+/// is armed, and its prompt when a first click or drag misses the selection.
+pub const START_FROM_THE_SELECTION: &str = "Drag the selection, or type dx dy";
 
 pub(super) fn handle_armed_move_selection(
     ui: &Ui,

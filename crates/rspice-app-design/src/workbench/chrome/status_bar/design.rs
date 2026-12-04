@@ -1,10 +1,17 @@
 //! The status bar's Design segments: the pointer's coordinates in the open
-//! view, what is selected, and the canvas zoom behind the percentage chip.
+//! view, what is selected, what the armed tool takes next, and the canvas
+//! zoom behind the percentage chip.
 
+use std::borrow::Cow;
+
+use crate::state::{ComponentType, DocumentationShapeKind, SchematicArrayKind, Tool};
 use crate::workbench::app::actions::workspace::symbol_document::SymbolUiState;
+use crate::workbench::app::dialogs::selection::commands::floating::FloatingPasteOrigin;
 use crate::workbench::app::in_place_session;
 use crate::workbench::app_state::{Model, PlatformState};
+use crate::workbench::slots::DesignState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
+use rspice_schematic_editor::session::EditorSession;
 use rspice_schematic_editor::symbol_editor::session::{label_name, shape_kind};
 
 pub fn schematic_cursor_summary(model: &Model, grid_x: f64, grid_y: f64) -> String {
@@ -185,4 +192,408 @@ pub fn symbol_tool_hint(
         && !model.active_view_read_only())
     .then(|| symbol.editor.next_step())
     .flatten()
+}
+
+/// What the armed schematic tool takes next, while a schematic or testbench
+/// is the document in front: "Place resistor: click to place, R rotate, M
+/// mirror, Esc to stop". The status bar shows it whenever no prompt is
+/// showing, so the step stays written for as long as the tool is armed.
+pub fn schematic_tool_hint(
+    design: &DesignState,
+    model: &Model,
+    wb: &WorkbenchSession,
+) -> Option<Cow<'static, str>> {
+    let schematic_in_front = wb.workspace == Workspace::Design
+        && matches!(
+            model.workspace.content.active_view_type(),
+            Some(crate::state::ViewType::Schematic | crate::state::ViewType::Testbench)
+        );
+    schematic_in_front
+        .then(|| {
+            tool_hint(
+                &model.schematic.session.editor,
+                design,
+                model.active_view_read_only(),
+            )
+        })
+        .flatten()
+}
+
+/// The hint for what the pointer carries or the tool armed. A paste or a
+/// duplicate floating on the pointer speaks first, since the next click
+/// places it whatever the tool. A read-only view arms nothing but the probe.
+fn tool_hint(
+    editor: &EditorSession,
+    design: &DesignState,
+    read_only: bool,
+) -> Option<Cow<'static, str>> {
+    if let Some(floating) = &design.floating_paste {
+        return Some(Cow::Borrowed(match floating.origin {
+            FloatingPasteOrigin::Paste => {
+                "Paste: click to place, R rotate, M mirror, Esc to cancel"
+            }
+            FloatingPasteOrigin::Duplicate { .. } => {
+                "Duplicate: click to place, R rotate, M mirror, Esc to cancel"
+            }
+        }));
+    }
+    if read_only && editor.tool != Tool::Probe {
+        return None;
+    }
+    Some(match editor.tool {
+        Tool::Select => return None,
+        Tool::MoveSelection | Tool::StretchSelection => {
+            Cow::Borrowed(crate::schematic::view::move_interaction::START_FROM_THE_SELECTION)
+        }
+        Tool::ArraySelection => Cow::Borrowed(
+            match (
+                design.array_selection.kind,
+                design.array_selection.canvas.anchor,
+            ) {
+                (SchematicArrayKind::RadialDocumentation, _) => {
+                    "Create array: click the centre, Esc to cancel"
+                }
+                (_, None) => "Create array: click a start point, or type dx dy, Esc to cancel",
+                (_, Some(_)) => {
+                    "Create array: click where the next copy goes, or type dx dy, Esc to cancel"
+                }
+            },
+        ),
+        Tool::Wire if editor.wire_drawing.active => Cow::Borrowed(
+            "Wire: click to add a corner, double-click or Enter to finish, Backspace undo corner",
+        ),
+        Tool::Wire => Cow::Borrowed("Wire: click to start, / flip corner, Esc to stop"),
+        Tool::Bus if editor.bus_drawing.active => Cow::Borrowed(
+            "Bus: click to add a corner, double-click or Enter to finish, Backspace undo corner",
+        ),
+        Tool::Bus => Cow::Borrowed("Bus: click to start, / flip corner, Esc to stop"),
+        Tool::BusTap => Cow::Borrowed("Bus tap: click a bus to place the tap, Esc to stop"),
+        Tool::Junction => Cow::Borrowed("Junction: click where wires cross, Esc to stop"),
+        Tool::DesignNote => Cow::Owned(format!(
+            "Place {}: click where it goes, Esc to cancel",
+            editor.pending_design_note.as_ref().map_or_else(
+                || "note".to_owned(),
+                |note| in_running_text(note.kind.label())
+            )
+        )),
+        Tool::DocumentationShape => Cow::Borrowed(shape_hint(editor)),
+        Tool::Place(kind) => Cow::Owned(format!(
+            "Place {}: click to place, R rotate, M mirror, Esc to stop",
+            placed_name(editor, kind)
+        )),
+        Tool::Probe => {
+            Cow::Borrowed("Probe: click a wire, a pin or a part to probe it, Esc to stop")
+        }
+        Tool::Label => match editor
+            .pending_net_label_sequence
+            .as_ref()
+            .and_then(|sequence| {
+                sequence
+                    .next_name()
+                    .map(|name| (name, sequence.kind.supply_glyph().is_some()))
+            }) {
+            None => {
+                Cow::Borrowed("Label: click a wire, a bus or a pin to name its net, Esc to stop")
+            }
+            // A supply rail is a symbol a wire is drawn to afterwards.
+            Some((name, true)) => {
+                Cow::Owned(format!("Place {name}: click where it goes, Esc to stop"))
+            }
+            Some((name, false)) => Cow::Owned(format!(
+                "Label {name}: click a wire, a bus or a pin, Esc to stop"
+            )),
+        },
+        Tool::OffSheetConnector => {
+            Cow::Borrowed("Off-sheet connector: click a wire, a bus or a pin, Esc to stop")
+        }
+        Tool::NoConnect => {
+            Cow::Borrowed("No-connect: click a pin's end to mark or clear it, Esc to stop")
+        }
+    })
+}
+
+/// The next point the armed documentation shape takes, by how many it holds.
+fn shape_hint(editor: &EditorSession) -> &'static str {
+    let Some(pending) = &editor.pending_documentation_shape else {
+        return "Shape: click where it starts, Esc to cancel";
+    };
+    let placed = editor.documentation_shape_drawing.points.len();
+    match (pending.kind, placed) {
+        (DocumentationShapeKind::Rectangle, 0) => {
+            "Rectangle: click a corner, or drag to the opposite one, Esc to cancel"
+        }
+        (DocumentationShapeKind::Rectangle, _) => {
+            "Rectangle: click the opposite corner, Esc to cancel"
+        }
+        (DocumentationShapeKind::Line, 0) => {
+            "Line: click where it starts, or drag to where it ends, Esc to cancel"
+        }
+        (DocumentationShapeKind::Line, _) => "Line: click where it ends, Esc to cancel",
+        (DocumentationShapeKind::Polygon, 0) => "Polygon: click the first corner, Esc to cancel",
+        (DocumentationShapeKind::Polygon, 1 | 2) => {
+            "Polygon: click the next corner, Backspace undo corner"
+        }
+        (DocumentationShapeKind::Polygon, _) => {
+            "Polygon: click the next corner, double-click or Enter to close"
+        }
+        (DocumentationShapeKind::Arc, 0) => "Arc: click where it starts, Esc to cancel",
+        (DocumentationShapeKind::Arc, 1) => "Arc: click a point it passes through",
+        (DocumentationShapeKind::Arc, _) => "Arc: click where it ends",
+        (DocumentationShapeKind::Callout, 0) => "Callout: click the leader's tip, Esc to cancel",
+        (DocumentationShapeKind::Callout, 1) => "Callout: click the leader's elbow",
+        (DocumentationShapeKind::Callout, _) => "Callout: click the box's far corner",
+    }
+}
+
+/// What an armed placement places, as the hint names it: the library cell,
+/// the model card or the port name armed with it, else the kind of part.
+fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
+    let armed = match kind {
+        ComponentType::CellInstance => editor
+            .pending_library_cell
+            .as_ref()
+            .map(|pending| pending.binding.cell.clone()),
+        ComponentType::Port => editor
+            .pending_port_sequence
+            .as_ref()
+            .and_then(|sequence| sequence.names.front())
+            .map(|name| format!("port {name}")),
+        _ => editor
+            .pending_part_model
+            .as_ref()
+            .filter(|pending| pending.tool == Tool::Place(kind))
+            .map(|pending| format!("{} {}", in_running_text(kind.display_name()), pending.model)),
+    };
+    armed.unwrap_or_else(|| in_running_text(kind.display_name()))
+}
+
+/// `name` as it reads mid-sentence: a capitalised word reads in lower case
+/// ("Coupled Inductor" becomes "coupled inductor"), an acronym or a single
+/// letter keeps its case ("NPN BJT", "V DC", "AND gate").
+pub fn in_running_text(name: &str) -> String {
+    name.split(' ')
+        .map(|word| {
+            let mut characters = word.chars();
+            let capitalised = characters.next().is_some_and(char::is_uppercase)
+                && characters.next().is_some_and(char::is_lowercase);
+            if capitalised {
+                word.to_lowercase()
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::app::dialogs::selection::commands::floating::FloatingPaste;
+    use rspice_design::schematic::net_label::NetLabelKind;
+    use rspice_design_model::Point;
+    use rspice_schematic_editor::session::documentation_shape::PendingDocumentationShapePlacement;
+    use rspice_schematic_editor::session::net_label_sequence::NetLabelSequence;
+
+    fn hint_for(tool: Tool) -> Option<String> {
+        let mut editor = EditorSession::default();
+        editor.arm_tool(tool);
+        tool_hint(&editor, &DesignState::default(), false).map(Cow::into_owned)
+    }
+
+    #[test]
+    fn every_armed_tool_states_its_next_step() {
+        let table: &[(Tool, Option<&str>)] = &[
+            (Tool::Select, None),
+            (
+                Tool::Place(ComponentType::Resistor),
+                Some("Place resistor: click to place, R rotate, M mirror, Esc to stop"),
+            ),
+            (
+                Tool::Place(ComponentType::CoupledInductor),
+                Some("Place coupled inductor: click to place, R rotate, M mirror, Esc to stop"),
+            ),
+            (
+                Tool::Place(ComponentType::NpnBjt),
+                Some("Place NPN BJT: click to place, R rotate, M mirror, Esc to stop"),
+            ),
+            (
+                Tool::Place(ComponentType::VoltageSource),
+                Some("Place V DC: click to place, R rotate, M mirror, Esc to stop"),
+            ),
+            (
+                Tool::Wire,
+                Some("Wire: click to start, / flip corner, Esc to stop"),
+            ),
+            (
+                Tool::Bus,
+                Some("Bus: click to start, / flip corner, Esc to stop"),
+            ),
+            (
+                Tool::BusTap,
+                Some("Bus tap: click a bus to place the tap, Esc to stop"),
+            ),
+            (
+                Tool::Junction,
+                Some("Junction: click where wires cross, Esc to stop"),
+            ),
+            (
+                Tool::DesignNote,
+                Some("Place note: click where it goes, Esc to cancel"),
+            ),
+            (
+                Tool::Probe,
+                Some("Probe: click a wire, a pin or a part to probe it, Esc to stop"),
+            ),
+            (
+                Tool::Label,
+                Some("Label: click a wire, a bus or a pin to name its net, Esc to stop"),
+            ),
+            (
+                Tool::OffSheetConnector,
+                Some("Off-sheet connector: click a wire, a bus or a pin, Esc to stop"),
+            ),
+            (
+                Tool::NoConnect,
+                Some("No-connect: click a pin's end to mark or clear it, Esc to stop"),
+            ),
+            (
+                Tool::MoveSelection,
+                Some(crate::schematic::view::move_interaction::START_FROM_THE_SELECTION),
+            ),
+            (
+                Tool::StretchSelection,
+                Some(crate::schematic::view::move_interaction::START_FROM_THE_SELECTION),
+            ),
+            (
+                Tool::ArraySelection,
+                Some("Create array: click a start point, or type dx dy, Esc to cancel"),
+            ),
+        ];
+        for (tool, expected) in table {
+            assert_eq!(hint_for(*tool).as_deref(), *expected, "{tool:?}");
+        }
+    }
+
+    #[test]
+    fn a_live_route_says_how_to_bend_and_finish_it() {
+        let mut editor = EditorSession::default();
+        editor.arm_tool(Tool::Wire);
+        editor.wire_drawing.active = true;
+        editor.wire_drawing.points.push(Point::origin());
+        assert_eq!(
+            tool_hint(&editor, &DesignState::default(), false).as_deref(),
+            Some(
+                "Wire: click to add a corner, double-click or Enter to finish, Backspace undo corner"
+            )
+        );
+        editor.arm_tool(Tool::Bus);
+        editor.bus_drawing.start(Point::origin(), None);
+        assert_eq!(
+            tool_hint(&editor, &DesignState::default(), false).as_deref(),
+            Some(
+                "Bus: click to add a corner, double-click or Enter to finish, Backspace undo corner"
+            )
+        );
+    }
+
+    #[test]
+    fn a_shape_asks_for_each_point_in_turn() {
+        let mut editor = EditorSession::default();
+        editor.arm_tool(Tool::DocumentationShape);
+        editor.pending_documentation_shape = Some(PendingDocumentationShapePlacement::new(
+            DocumentationShapeKind::Rectangle,
+            0,
+            &[],
+        ));
+        let design = DesignState::default();
+        assert_eq!(
+            tool_hint(&editor, &design, false).as_deref(),
+            Some("Rectangle: click a corner, or drag to the opposite one, Esc to cancel")
+        );
+        editor
+            .documentation_shape_drawing
+            .points
+            .push(Point::origin());
+        assert_eq!(
+            tool_hint(&editor, &design, false).as_deref(),
+            Some("Rectangle: click the opposite corner, Esc to cancel")
+        );
+    }
+
+    #[test]
+    fn an_armed_name_or_array_point_shows_in_the_hint() {
+        let mut editor = EditorSession::default();
+        editor.arm_tool(Tool::Label);
+        editor.pending_net_label_sequence =
+            Some(NetLabelSequence::repeating("VDD", NetLabelKind::Local));
+        assert_eq!(
+            tool_hint(&editor, &DesignState::default(), false).as_deref(),
+            Some("Label VDD: click a wire, a bus or a pin, Esc to stop")
+        );
+        editor.pending_net_label_sequence = Some(NetLabelSequence::repeating(
+            "VDD",
+            NetLabelKind::Supply {
+                glyph: rspice_design::schematic::net_label::SupplyGlyph::Bar,
+            },
+        ));
+        assert_eq!(
+            tool_hint(&editor, &DesignState::default(), false).as_deref(),
+            Some("Place VDD: click where it goes, Esc to stop")
+        );
+
+        editor.arm_tool(Tool::ArraySelection);
+        let mut design = DesignState::default();
+        design.array_selection.canvas.anchor = Some(Point::origin());
+        assert_eq!(
+            tool_hint(&editor, &design, false).as_deref(),
+            Some("Create array: click where the next copy goes, or type dx dy, Esc to cancel")
+        );
+        design.array_selection.kind = SchematicArrayKind::RadialDocumentation;
+        assert_eq!(
+            tool_hint(&editor, &design, false).as_deref(),
+            Some("Create array: click the centre, Esc to cancel")
+        );
+    }
+
+    #[test]
+    fn a_floating_paste_speaks_before_the_tool() {
+        let mut editor = EditorSession::default();
+        editor.arm_tool(Tool::Wire);
+        let mut design = DesignState::default();
+        let floating = |origin| FloatingPaste {
+            objects: Default::default(),
+            copied: Default::default(),
+            start: Point::origin(),
+            grab: None,
+            delta: Point::origin(),
+            view_path: String::new(),
+            sheet: None,
+            origin,
+            preview: None,
+        };
+        design.floating_paste = Some(floating(FloatingPasteOrigin::Paste));
+        assert_eq!(
+            tool_hint(&editor, &design, false).as_deref(),
+            Some("Paste: click to place, R rotate, M mirror, Esc to cancel")
+        );
+        design.floating_paste = Some(floating(FloatingPasteOrigin::Duplicate {
+            count: 1,
+            kept: 0,
+            unresolved_nets: false,
+        }));
+        assert_eq!(
+            tool_hint(&editor, &design, false).as_deref(),
+            Some("Duplicate: click to place, R rotate, M mirror, Esc to cancel")
+        );
+    }
+
+    #[test]
+    fn a_read_only_view_hints_only_the_probe() {
+        let mut editor = EditorSession::default();
+        editor.arm_tool(Tool::Place(ComponentType::Resistor));
+        assert_eq!(tool_hint(&editor, &DesignState::default(), true), None);
+        editor.arm_tool(Tool::Probe);
+        assert!(tool_hint(&editor, &DesignState::default(), true).is_some());
+    }
 }

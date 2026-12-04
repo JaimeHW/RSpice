@@ -15,7 +15,8 @@ use crate::workbench::features;
 use crate::workbench::{AppState, RSpiceApp};
 use rspice_app_design::workbench::app::actions::workspace::symbol_in_place::in_place_session;
 use rspice_app_design::workbench::chrome::status_bar::design::{
-    design_engineering_context, selection_summary, symbol_tool_hint, zoom_factor,
+    design_engineering_context, schematic_tool_hint, selection_summary, symbol_tool_hint,
+    zoom_factor,
 };
 use rspice_app_results::workbench::chrome::status_bar::results::{
     format_plot_zoom, results_view_summary,
@@ -97,7 +98,7 @@ pub(super) static STATUS_ORDER: &[StatusCell<RSpiceApp>] = &[
         zone: StatusZone::Leading,
         order: 0,
         workspace: Some(Workspace::Design),
-        content: symbol_tool_hint_cell,
+        content: tool_hint_cell,
         activate: None,
     },
     StatusCell {
@@ -234,14 +235,22 @@ fn prompt_cell<'a>(_: &RSpiceApp, readings: &'a StatusReadings) -> Option<Status
     readings.prompt.as_deref().map(StatusText::label)
 }
 
-/// With no prompt showing, the armed symbol drawing tool's next step.
-fn symbol_tool_hint_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
+/// With no prompt showing, the armed tool's next step: the symbol drawing
+/// tool's, or the schematic tool's and what floats on the pointer.
+fn tool_hint_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
     symbol_tool_hint(
         &app.state.design.symbol,
         &app.state.model,
         &app.state.workbench,
     )
-    .map(StatusText::label)
+    .map(Cow::Borrowed)
+    .or_else(|| schematic_tool_hint(&app.state.design, &app.state.model, &app.state.workbench))
+    .map(|hint| StatusText {
+        text: hint,
+        mark: StatusMark::None,
+        control: StatusControl::Label,
+        hover: None,
+    })
 }
 
 /// The bar reads the checks list once per pass, for both the text and the
