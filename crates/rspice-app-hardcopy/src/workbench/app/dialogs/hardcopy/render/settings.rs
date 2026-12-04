@@ -71,10 +71,13 @@ pub(super) fn settings_column(
 
 fn settings_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) -> BodyAction {
     let mut action = BodyAction::None;
-    let total_pages = draft
+    let planned = draft
         .preview_plan
         .as_ref()
-        .map_or(1, |plan| plan.pagination().total_page_count());
+        .map(|plan| plan.pagination().total_page_count());
+    // A blocked setup has no pages of its own: the rows that depend on them
+    // keep the last count, so nothing leaves the column while it is fixed.
+    let total_pages = planned.unwrap_or(draft.planned_pages);
     clamp_page_range(draft, total_pages);
     if draft.workflow == HardcopyWorkflow::Export {
         rows.group("Format");
@@ -85,7 +88,7 @@ fn settings_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) -> BodyAc
         printer_row(rows, draft, &mut action);
         copies_row(rows, draft);
     }
-    page_range_row(rows, draft, total_pages);
+    page_range_row(rows, draft, total_pages, planned.is_some());
 
     rows.group("Paper");
     paper_row(rows, draft, &mut action);
@@ -489,37 +492,42 @@ fn copies_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
     let _ = changed;
 }
 
-/// A page range only where there is more than one page to choose from.
-fn page_range_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, total: u32) {
+/// A page range only where there is more than one page to choose from,
+/// greyed while the setup is blocked and its page count is not known.
+fn page_range_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState, total: u32, planned: bool) {
     rows.row_when(total > 1, "Pages", |ui, width| {
-        let mut ranged = usize::from(draft.page_range.is_some());
-        let changed = sized(ui, (width * 0.4).min(120.0), |ui| {
-            segmented(
-                ui,
-                "hardcopy-page-range",
-                &["All", "Range"],
-                &mut ranged,
-                SegmentedWidth::Equal,
-            )
-        });
-        if changed {
-            draft.page_range = (ranged == 1).then_some((1, total));
-        }
-        if let Some((mut first, mut last)) = draft.page_range {
-            let first_changed = whole_number(ui, &mut first, 1..=total, "First page");
-            ui.label("to");
-            let last_changed = whole_number(ui, &mut last, 1..=total, "Last page");
-            if first_changed {
-                last = last.max(first);
-            }
-            if last_changed {
-                first = first.min(last);
-            }
-            draft.page_range = Some((first, last));
-        } else {
-            faint(ui, &format!("{total} pages"));
-        }
+        ui.add_enabled_ui(planned, |ui| page_range_controls(ui, draft, total, width));
     });
+}
+
+fn page_range_controls(ui: &mut Ui, draft: &mut HardcopyDialogState, total: u32, width: f32) {
+    let mut ranged = usize::from(draft.page_range.is_some());
+    let changed = sized(ui, (width * 0.4).min(120.0), |ui| {
+        segmented(
+            ui,
+            "hardcopy-page-range",
+            &["All", "Range"],
+            &mut ranged,
+            SegmentedWidth::Equal,
+        )
+    });
+    if changed {
+        draft.page_range = (ranged == 1).then_some((1, total));
+    }
+    if let Some((mut first, mut last)) = draft.page_range {
+        let first_changed = whole_number(ui, &mut first, 1..=total, "First page");
+        ui.label("to");
+        let last_changed = whole_number(ui, &mut last, 1..=total, "Last page");
+        if first_changed {
+            last = last.max(first);
+        }
+        if last_changed {
+            first = first.min(last);
+        }
+        draft.page_range = Some((first, last));
+    } else {
+        faint(ui, &format!("{total} pages"));
+    }
 }
 
 /// Keep the draft's range inside the pages the drawing takes now. A change

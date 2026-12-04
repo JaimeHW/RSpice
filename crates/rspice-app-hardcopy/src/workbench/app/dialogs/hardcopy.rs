@@ -484,6 +484,10 @@ pub struct HardcopyDialogState {
     pub(crate) preview_failed_generation: Option<u64>,
     pub source_resolution_generation: u64,
     pub preview_plan: Option<std::sync::Arc<HardcopyPlan>>,
+    /// The pages the last setup that compiled came to. While a setup is
+    /// blocked, the rows that depend on its pages keep this count instead of
+    /// leaving the column.
+    pub(crate) planned_pages: u32,
     pub preview: Option<std::sync::Arc<rspice_hardcopy::render::HardcopyPreviewPage>>,
     pub preview_adjacent: Option<std::sync::Arc<rspice_hardcopy::render::HardcopyPreviewPage>>,
     pub(crate) metadata: Option<rspice_hardcopy::render::HardcopySceneMetadata>,
@@ -642,6 +646,7 @@ impl HardcopyDialogState {
             preview_failed_generation: None,
             source_resolution_generation: 0,
             preview_plan: None,
+            planned_pages: 1,
             preview: None,
             preview_adjacent: None,
             metadata: None,
@@ -766,6 +771,7 @@ impl HardcopyDialogState {
         self.page = HardcopyDialogPage::Main;
         self.subflow_snapshot = None;
         self.preview_plan = None;
+        self.planned_pages = 1;
         self.preview = None;
         self.preview_adjacent = None;
         self.source = None;
@@ -1170,6 +1176,7 @@ impl HardcopyDialogState {
                 self.preview_page = self
                     .preview_page
                     .min((plan.pagination().pages().len() as u32).saturating_sub(1));
+                self.planned_pages = plan.pagination().total_page_count();
                 self.preview_plan = Some(std::sync::Arc::new(plan));
                 self.error = None;
                 self.error_section = None;
