@@ -394,6 +394,32 @@ fn a_refused_analysis_still_lists_and_binds_what_it_uses() {
     );
 }
 
+/// A refused analysis disabled and enabled again keeps what it uses: the
+/// rule that offered and bound the choice keeps it, not its own settings.
+#[test]
+fn a_refused_analysis_enabled_again_keeps_what_it_uses() {
+    let mut plan = SimulationPlan::empty();
+    let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
+    let (fourier, _) = plan.insert(AnalysisKind::Fourier).unwrap();
+    plan.bind_dependency(fourier, AnalysisKind::Transient, transient)
+        .expect("a Fourier analysis binds the transient above it");
+    plan.edit(fourier, |draft| {
+        let AnalysisDraft::Fourier(draft) = draft else {
+            panic!("expected Fourier draft");
+        };
+        draft.fundamental = "unfinished(".to_owned();
+    })
+    .expect("in-progress Fourier edit is retained");
+
+    plan.set_enabled(fourier, false).expect("disables");
+    plan.set_enabled(fourier, true).expect("enables again");
+
+    let dependencies = plan.instance(fourier).unwrap().dependencies();
+    assert_eq!(dependencies.len(), 1, "{dependencies:?}");
+    assert_eq!(dependencies[0].prerequisite(), AnalysisKind::Transient);
+    assert_eq!(dependencies[0].target(), transient);
+}
+
 #[test]
 fn incompatible_fourier_binding_is_editable_but_cannot_freeze_or_auto_bind() {
     let mut plan = SimulationPlan::new();

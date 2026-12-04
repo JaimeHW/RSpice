@@ -1939,6 +1939,9 @@ impl SimulationPlan {
                     }
                 }
                 let required_roles = Self::resolved_prerequisite_roles(&candidate.instances, index);
+                // A binding is kept by the rule its picker offers it by: the
+                // pair and the target, never the analysis's own refused
+                // settings, which its form says how to change.
                 let retained_dependencies = enabled.then(|| {
                     required_roles
                         .iter()
@@ -1952,14 +1955,17 @@ impl SimulationPlan {
                                     candidate.instances[..index].iter().any(|target| {
                                         target.id == dependency.target()
                                             && target.enabled
-                                            && target.kind == *prerequisite
-                                            && Self::dependency_candidate_compatibility(
+                                            && Self::dependency_candidate_fits(
                                                 &candidate.instances[index],
                                                 &required_roles,
                                                 *prerequisite,
                                                 target,
                                             )
-                                            .is_ok_and(|compatible| compatible)
+                                            && Self::binding_issue(
+                                                &candidate.instances[index].draft,
+                                                &target.draft,
+                                            )
+                                            .is_none()
                                     })
                                 })
                         })
