@@ -570,6 +570,118 @@ fn probing_a_net_opens_the_plot_page() {
     assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
 }
 
+/// Before any run, a probe of a net the default Save all keeps anyway keeps
+/// its flag on the drawing and writes no output to the test; the run then
+/// plots the net beside what it plots of itself. Taking the flag off before
+/// the run drops that plot.
+#[test]
+fn a_net_probed_before_any_run_keeps_its_flag_and_the_run_plots_it() {
+    use rspice_app_design::schematic::view::context_menu::execute_context_action;
+    use rspice_app_design::schematic::view::schematic_symbol_context;
+    use rspice_app_design::workbench::app_state::interaction_state::ContextTarget;
+    use rspice_schematic_editor::view::context_menu::ContextAction;
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    let outputs = |user: &User| {
+        let model = &user.app.state.model;
+        let plan = model.sim_setup.stable_analysis_plan().expect("a plan").id();
+        model
+            .workspace
+            .content
+            .plan_data(plan)
+            .map_or(0, |payload| payload.saved_outputs.len())
+    };
+    let before = outputs(&user);
+    // The input wire, from VIN to R1.
+    let at = rspice_app_state::state::Point::new(140, 100);
+    let probe = |user: &mut User| {
+        let wire = user
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .wires
+            .iter()
+            .find(|wire| wire.contains_point(at))
+            .expect("the input wire")
+            .id;
+        let state = &mut user.app.state;
+        state.design.interaction.context_target = Some((ContextTarget::Wire(wire), (at.x, at.y)));
+        let symbol_context = schematic_symbol_context(state);
+        execute_context_action(
+            ContextAction::Probe,
+            &mut state.canvas_parts(),
+            at,
+            &symbol_context,
+        );
+        user.settle();
+    };
+    let flags = |user: &User| {
+        user.app
+            .state
+            .model
+            .schematic
+            .document()
+            .probes
+            .iter()
+            .map(|probe| (probe.id, probe.reference.clone()))
+            .collect::<Vec<_>>()
+    };
+    let net1_plotted = |user: &User| {
+        let net1 = user
+            .app
+            .state
+            .model
+            .simulation
+            .active_run()
+            .expect("a run is open")
+            .analyses
+            .iter()
+            .flat_map(|analysis| &analysis.waveforms)
+            .map(|waveform| waveform.name.clone())
+            .find(|name| name.eq_ignore_ascii_case("V(net1)"))
+            .expect("Save all keeps every net");
+        plotted(user, &net1)
+    };
+
+    // Probed, then the flag taken off: the run plots only its own.
+    probe(&mut user);
+    let placed = flags(&user);
+    assert_eq!(placed.len(), 1, "the probe keeps its flag: {placed:?}");
+    user.app.state.model.schematic.remove_probes(&[placed[0].0]);
+    user.app.state.sync_active_schematic_to_workspace();
+    user.settle();
+    run_to_its_end(&mut user);
+    assert!(!net1_plotted(&user), "the flag taken off drops the plot");
+    assert!(plotted(&user, "V(out)"));
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    probe(&mut user);
+    assert_eq!(outputs(&user), before, "Save all keeps the net already");
+    let placed = flags(&user);
+    assert_eq!(
+        placed
+            .iter()
+            .map(|(_, reference)| reference.as_str())
+            .collect::<Vec<_>>(),
+        ["V(net1)"],
+        "the flag is the record that the next run plots the net"
+    );
+    assert_eq!(
+        user.app.state.prompt_text(),
+        Some("V(net1) is plotted after the next run.")
+    );
+    run_to_its_end(&mut user);
+    assert!(net1_plotted(&user), "the run plots the probed net");
+    assert!(plotted(&user, "V(out)"), "beside what it plots of itself");
+    assert_eq!(flags(&user), placed, "the flag stays after the run");
+}
+
 /// A result the design moved on from says so where the reader looks for the
 /// run, never in the bar over its sheet: on Design the Plot tab carries the
 /// state's glyph and its sentence, and the band leads with its mark; in

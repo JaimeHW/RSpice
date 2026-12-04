@@ -103,13 +103,16 @@ fn a_block_descended_into_badges_and_probes_its_own_nets() {
     assert!(out_wires > 0, "the block's out conductor is selected");
 }
 
-/// A probe placed on a net inside a block before any run keeps its flag in
-/// the block's drawing and saves the net in the test's outputs; the next run
-/// saves it and plots it, as it does a probe on the root's own sheet.
+/// Under Selected only, a probe placed on a net inside a block before any
+/// run keeps its flag in the block's drawing and saves the net in the test's
+/// outputs; the next run saves it and plots it, as it does a probe on the
+/// root's own sheet.
 #[test]
 fn a_probe_inside_a_block_is_saved_and_plotted_by_the_next_run() {
     use rspice_app_design::schematic::view::gesture_commits::click_probe;
     let mut app = rc_in_a_block();
+    app.state.model.sim_setup.save_policy.output_selection_mode =
+        rspice_simulation_contract::output_policy::OutputSelectionMode::ExplicitOnly;
     let out = app
         .state
         .model

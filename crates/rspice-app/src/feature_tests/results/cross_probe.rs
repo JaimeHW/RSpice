@@ -387,9 +387,10 @@ fn difference_ends(app: &RSpiceApp) -> Vec<(Point, rspice_app_state::state::Diff
         .collect()
 }
 
-/// A two-net probe before any run: a marker with its sign at each end
-/// saves its net, and the difference plots once the next run holds both,
-/// as a single net's probe plots once the run saves it.
+/// A two-net probe before any run, under a save choice that would not keep
+/// its nets: a marker with its sign at each end saves its net, and the
+/// difference plots once the next run holds both, as a single net's probe
+/// plots once the run saves it.
 #[test]
 fn a_two_net_probe_before_any_run_plots_after_the_next_run() {
     use super::working_view::{quick_frame, run_plan_with, show_newest, view_expressions};
@@ -409,6 +410,8 @@ fn a_two_net_probe_before_any_run_plots_after_the_next_run() {
     app.state.sync_active_schematic_to_workspace();
     app.state.workbench.activate(Workspace::Design);
     assert!(app.state.model.simulation.active_run().is_none());
+    app.state.model.sim_setup.save_policy.output_selection_mode =
+        rspice_simulation_contract::output_policy::OutputSelectionMode::ExplicitOnly;
 
     drag_probe(
         &mut app.state.canvas_frame(),
@@ -437,6 +440,73 @@ fn a_two_net_probe_before_any_run_plots_after_the_next_run() {
             .iter()
             .all(|probe| !probe.plot_on_materialization),
         "an end saves its net for the difference, not to plot it alone"
+    );
+
+    let time = vec![0.0, 1.0];
+    run_plan_with(
+        &mut app.state,
+        vec![
+            RetainedTrace::new("V(pa)", time.clone(), vec![1.0, 2.0], "#ffffff"),
+            RetainedTrace::new("V(pb)", time, vec![0.5, 0.5], "#ffffff"),
+        ],
+    );
+    show_newest(&mut app.state);
+    quick_frame(&mut app.state);
+    assert_eq!(
+        view_expressions(&app.state),
+        vec![("V(PA) - V(PB)".to_owned(), true)],
+        "the next run's view plots the difference"
+    );
+}
+
+/// Under the default Save all, which keeps every net, a two-net probe
+/// before any run keeps a marker at each end and writes no output to the
+/// plan: the difference waits for the plan's next run, whose view plots it.
+#[test]
+fn a_two_net_probe_before_any_run_under_save_all_keeps_its_markers_alone() {
+    use super::working_view::{quick_frame, run_plan_with, show_newest, view_expressions};
+    use rspice_app_design::schematic::view::gesture_commits::drag_probe;
+    use rspice_app_runs::simulation::controller::test_execution::state_with_current_clean_drc;
+    use rspice_app_state::state::RetainedTrace;
+
+    let host = state_with_current_clean_drc();
+    let mut app = RSpiceApp::test_instance();
+    app.state.model = host.model;
+    app.state.runs = host.runs;
+    for (y, name) in [(2000, "PA"), (2100, "PB")] {
+        let (a, b) = (Point::new(2000, y), Point::new(2040, y));
+        app.state.model.schematic.add_wire(vec![a, b]);
+        app.state.model.schematic.add_net_label(a, name.to_owned());
+    }
+    app.state.sync_active_schematic_to_workspace();
+    app.state.workbench.activate(Workspace::Design);
+    let probes = |app: &RSpiceApp| app.state.model.schematic.document().probes.len();
+    let outputs = |app: &RSpiceApp| {
+        let model = &app.state.model;
+        let plan = model.sim_setup.stable_analysis_plan().expect("a plan").id();
+        model
+            .workspace
+            .content
+            .plan_data(plan)
+            .map_or(0, |payload| payload.saved_outputs.len())
+    };
+    let (before, outputs_before) = (probes(&app), outputs(&app));
+
+    drag_probe(
+        &mut app.state.canvas_frame(),
+        Point::new(2020, 2000),
+        Point::new(2020, 2100),
+    );
+    app.after_contribution();
+    assert_eq!(
+        status_line(&app).as_deref(),
+        Some("V(PA) - V(PB) plots after the next run.")
+    );
+    assert_eq!(probes(&app), before + 2, "a marker at each end");
+    assert_eq!(
+        outputs(&app),
+        outputs_before,
+        "no output repeats what Save all keeps"
     );
 
     let time = vec![0.0, 1.0];

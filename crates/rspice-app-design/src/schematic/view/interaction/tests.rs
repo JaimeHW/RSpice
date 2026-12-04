@@ -215,6 +215,15 @@ fn with_test_ui(mut body: impl FnMut(&egui::Ui)) {
     });
 }
 
+/// The plan's save choice set to Selected only, under which a signal no run
+/// holds is saved by the plan, and a probe of it keeps a flag. Under the
+/// default Save all, a net probed before any run is only remembered for the
+/// next run to plot.
+fn saving_selected_only(state: &mut DesignTestHost) {
+    state.model.sim_setup.save_policy.output_selection_mode =
+        rspice_simulation_contract::output_policy::OutputSelectionMode::ExplicitOnly;
+}
+
 fn saved_outputs(state: &DesignTestHost) -> &[SavedOutput] {
     let plan_id = state
         .model
@@ -428,6 +437,7 @@ fn route_finish_helper_commits_wire_and_bus_without_secondary_click() {
 #[test]
 fn preexisting_equivalent_output_prevents_duplicate_probe_output() {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     let plan_id = state
         .model
         .sim_setup
@@ -464,6 +474,7 @@ fn preexisting_equivalent_output_prevents_duplicate_probe_output() {
 #[test]
 fn unrelated_output_name_collision_gets_a_deterministic_probe_name() {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     let plan_id = state
         .model
         .sim_setup

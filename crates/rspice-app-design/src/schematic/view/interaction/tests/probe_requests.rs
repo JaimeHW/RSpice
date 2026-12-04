@@ -354,6 +354,7 @@ fn synthesized_and_multi_port_component_bodies_fail_closed() {
 #[test]
 fn unmaterialized_probe_creates_one_plan_owned_output_idempotently() {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     let before_revision = state
         .model
         .sim_setup
@@ -462,6 +463,7 @@ fn the_probe_row_on_a_wire_probes_it_with_no_second_click() {
     // still lands on it.
     let click = Point::new(40, 22);
     let mut state = wire_menu_host(click);
+    saving_selected_only(&mut state);
     let tool_before = state.model.schematic.session.editor.tool;
     let symbol_context = schematic_symbol_context(&state);
 
@@ -546,10 +548,13 @@ fn a_read_only_view_probes_without_a_marker_or_a_plan_output() {
     );
 }
 
-/// The net inspector's Plot, pressed before a run, keeps no marker, so the
-/// output it saves is the plan's and the next run saves it, where a
-/// probe-owned output with no marker behind it would be dropped. An output a
-/// probe once owned becomes the plan's the same way.
+/// The net inspector's Plot, pressed before a run under the default Save
+/// all, which keeps the net anyway, flags the net as a probe click does and
+/// writes no output to the plan: the flag has the next run plot the net,
+/// and taking it off drops that. Under Selected only it keeps no marker, so
+/// the output it saves is the plan's and the next run saves it, where a
+/// probe-owned output with no marker behind it would be dropped. An output
+/// a probe once owned becomes the plan's the same way.
 #[test]
 fn the_net_inspector_plot_before_a_run_is_saved_by_the_next_run() {
     use crate::state::SavedOutputOrigin;
@@ -574,13 +579,51 @@ fn the_net_inspector_plot_before_a_run_is_saved_by_the_next_run() {
             .any(|output| normalized_probe_expression(&output.source_expression) == "v(out)")
     };
 
+    let mut state = wire_menu_host(Point::new(40, 22));
+    toggle_probe_with_feedback(&mut canvas_parts(&mut state), "OUT", "V(OUT)");
+    assert!(
+        saved_outputs(&state).is_empty(),
+        "Save all keeps it already"
+    );
+    let flags: Vec<_> = state
+        .model
+        .schematic
+        .document()
+        .probes
+        .iter()
+        .map(|probe| (probe.id, probe.source_expression.clone()))
+        .collect();
+    assert_eq!(
+        flags
+            .iter()
+            .map(|(_, signal)| signal.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("V(OUT)")],
+        "one flag on the net, as a probe click leaves"
+    );
+    assert!(
+        next_run_saves_out(&state),
+        "the flag has the next run keep it"
+    );
+    assert_eq!(
+        state.prompt_text(),
+        Some("V(OUT) is plotted after the next run.")
+    );
+    state.model.schematic.remove_probes(&[flags[0].0]);
+    assert!(
+        !next_run_saves_out(&state),
+        "taking the flag off drops the plot it waited for"
+    );
+
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     toggle_probe_with_feedback(&mut canvas_parts(&mut state), "OUT", "V(OUT)");
     assert_eq!(saved_outputs(&state).len(), 1);
     assert_eq!(saved_outputs(&state)[0].origin, SavedOutputOrigin::Plan);
     assert!(next_run_saves_out(&state));
 
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     request_probe_signal(
         &mut canvas_parts(&mut state),
         &OccurrenceProbeSpelling::verbatim("V(OUT)"),

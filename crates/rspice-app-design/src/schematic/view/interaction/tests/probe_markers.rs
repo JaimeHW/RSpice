@@ -133,6 +133,7 @@ fn probe_placed_while_descended_names_the_occurrence() {
 #[test]
 fn an_occurrence_probe_saves_the_display_name_and_requests_the_engine_node() {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     let spelling = OccurrenceProbeSpelling::for_leaf(
         &crate::state::InstancePath::parse("/X1").expect("one descent"),
         'V',
@@ -175,6 +176,7 @@ fn an_occurrence_probe_saves_the_display_name_and_requests_the_engine_node() {
 #[test]
 fn bound_probe_marker_retains_stable_plan_output_identity() {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     assert!(matches!(
         request_probe_signal(
             &mut canvas_parts(&mut state),
@@ -264,6 +266,7 @@ fn late_safe_mode_activation_rejects_probe_marker_without_mutation() {
 /// Wire `OUT` with a probe on it, and wire `IN` 100 below it.
 fn two_net_host() -> (DesignTestHost, SchematicProbe) {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     let document = state.model.schematic.document_mut_for_test();
     document.components.clear();
     document.wires = vec![
@@ -302,6 +305,7 @@ fn two_net_host() -> (DesignTestHost, SchematicProbe) {
 #[test]
 fn a_probe_keeps_its_flags_and_selects_none_of_them() {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     let document = state.model.schematic.document_mut_for_test();
     document.components.clear();
     document.wires = vec![
@@ -465,6 +469,7 @@ fn a_probe_pasted_on_no_signal_is_left_out() {
 /// marker, in that order.
 fn two_net_probe_host() -> (DesignTestHost, [SchematicProbe; 2]) {
     let mut state = DesignTestHost::default();
+    saving_selected_only(&mut state);
     let document = state.model.schematic.document_mut_for_test();
     document.components.clear();
     document.wires.clear();

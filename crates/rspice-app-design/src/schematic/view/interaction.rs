@@ -36,6 +36,8 @@ use super::stretch_interaction::handle_armed_stretch_selection;
 use super::viewport::Viewport;
 use rspice_schematic_editor::view::scene::normalized_probe_expression;
 use rspice_schematic_editor::view::tool_input::{ToolInput, ToolPointerAction, ToolPointerView};
+use rspice_simulation_contract::output_policy::OutputSelectionMode;
+use rspice_simulation_contract::save_blocks::{BlockAt, keeps_block, rule_in_force};
 
 mod name_pick;
 mod pin_placement;
@@ -1326,6 +1328,10 @@ enum ProbeSignalOutcome {
     SavedOutputAlreadyPresent {
         plan_name: String,
     },
+    /// No run is shown, and the save choice keeps the signal on every run
+    /// anyway: the probe's flag alone has the next run plot it, with no
+    /// output of the plan's.
+    PlottedAfterNextRun,
     NotInLastRun,
     Rejected {
         reason: String,
@@ -1568,6 +1574,8 @@ fn publish_plan_outputs(
 /// Looking edits neither the drawing nor the plan, so the run looked at stays
 /// current. Only a signal the run does not hold is saved, for the next run
 /// to plot, and its probe keeps a flag that says the design saves it.
+/// Before any run, a net the save choice keeps anyway keeps the flag alone:
+/// it has the next run plot the net, and the plan gains no output.
 ///
 /// The saved-output fallback publishes a cloned, fully validated workspace
 /// and plan setup together. Failures therefore leave the live configuration
@@ -1600,8 +1608,9 @@ fn keep_probe_signal(
 }
 
 /// The net inspector's Plot button: on the plot, or off it when it is
-/// there. It keeps no marker, so what it saves for a next run that is to
-/// hold the signal is the plan's.
+/// there. Before any run, a net the save choice keeps anyway is flagged as
+/// a probe click flags it; otherwise it keeps no marker, so what it saves
+/// for a next run that is to hold the signal is the plan's.
 fn request_net_plot(
     state: &mut CanvasParts<'_>,
     spelling: &OccurrenceProbeSpelling,
@@ -1613,7 +1622,8 @@ fn request_net_plot(
     if let Some(outcome) = plot_materialized_trace(state, spelling, ProbePlot::Toggle) {
         return outcome;
     }
-    save_for_next_run(state, spelling, SavedOutputOrigin::Plan)
+    kept_by_save_choice(state, spelling)
+        .unwrap_or_else(|| save_for_next_run(state, spelling, SavedOutputOrigin::Plan))
 }
 
 /// Plot `spelling`'s signal as `plot` asks. `keep` saves it for every run
@@ -1629,9 +1639,11 @@ fn request_probe_plot(
         return ProbeSignalOutcome::GroundReference;
     }
     let Some(origin) = keep else {
-        return plot_materialized_trace(state, spelling, plot).unwrap_or_else(|| {
-            save_for_next_run(state, spelling, SavedOutputOrigin::SchematicProbe)
-        });
+        return plot_materialized_trace(state, spelling, plot)
+            .or_else(|| kept_by_save_choice(state, spelling))
+            .unwrap_or_else(|| {
+                save_for_next_run(state, spelling, SavedOutputOrigin::SchematicProbe)
+            });
     };
     let binding = match ensure_plan_probe_output(state, spelling, origin) {
         Ok(binding) => binding,
@@ -1641,6 +1653,61 @@ fn request_probe_plot(
         return outcome;
     }
     saved_outcome(binding)
+}
+
+/// Before any run is shown, a net's voltage the plan's save choice keeps on
+/// every run anyway needs no output of the plan's: the probe's flag has the
+/// next run plot it, as a PSpice marker placed before a run does, and
+/// taking the flag off drops it. An output row would only repeat what the
+/// choice saves. `None` when the choice would not keep it, and the plan
+/// must save it, while a run is shown, or with no plan to run.
+fn kept_by_save_choice(
+    state: &CanvasParts<'_>,
+    spelling: &OccurrenceProbeSpelling,
+) -> Option<ProbeSignalOutcome> {
+    (state.model.simulation.active_run().is_none()
+        && state.model.sim_setup.stable_analysis_plan().is_ok()
+        && save_choice_keeps_voltage(state.model, spelling.engine()))
+    .then_some(ProbeSignalOutcome::PlottedAfterNextRun)
+}
+
+/// Whether the plan's save choice keeps `expression`, one net's voltage at
+/// the occurrence in front, on every run: Save all, at a depth and in a
+/// block its depth and block rules keep.
+fn save_choice_keeps_voltage(model: &Model, expression: &str) -> bool {
+    let expression = expression.trim();
+    let single_node = expression
+        .get(..2)
+        .is_some_and(|head| head.eq_ignore_ascii_case("v("))
+        && !expression.contains(',');
+    let policy = &model.sim_setup.save_policy;
+    if !single_node || policy.output_selection_mode != OutputSelectionMode::SaveAll {
+        return false;
+    }
+    let content = &model.workspace.content;
+    let occurrence = content.occurrence_path();
+    let rules = model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .and_then(|plan| content.plan_data(plan.id()))
+        .map(|payload| payload.save_blocks.as_slice())
+        .unwrap_or_default();
+    // The cell of each level below the root, the masters descended through.
+    let cells: Vec<&str> = content
+        .hierarchy_stack
+        .iter()
+        .skip(1)
+        .map(|master| master.cell.as_str())
+        .collect();
+    let rule = rule_in_force(
+        rules,
+        BlockAt {
+            path: &occurrence,
+            cells: &cells,
+        },
+    );
+    keeps_block(policy, rule, occurrence.depth())
 }
 
 /// Save a signal the last run does not hold, for the next run to plot.
@@ -1806,11 +1873,32 @@ pub(crate) fn toggle_probe_with_feedback(
         state.prompt(format!("{display} not plotted: {reason}."));
         return false;
     }
-    let (spelling, outcome) =
-        commit_probe_request(state, name, display, request_net_plot, ProbePlot::Toggle);
-    let configuration_changed = matches!(&outcome, ProbeSignalOutcome::SavedOutputCreated { .. });
-    report_probe_outcome(state, spelling.display(), outcome);
-    configuration_changed
+    crate::state::one_undo_step(|| {
+        let (spelling, outcome) =
+            commit_probe_request(state, name, display, request_net_plot, ProbePlot::Toggle);
+        // Before any run, a net the save choice keeps is flagged as a probe
+        // click flags it: the flag is what has the next run plot it. A net
+        // with no wire on the sheet to carry a flag is saved by the plan.
+        let outcome = match outcome {
+            ProbeSignalOutcome::PlottedAfterNextRun => match net_flag_place(state, name) {
+                Some(place) => {
+                    let binding = current_probe_output_binding(state, spelling.engine());
+                    match retain_probe_flag(state, place, Some(&spelling), binding) {
+                        Ok(_) => ProbeSignalOutcome::PlottedAfterNextRun,
+                        Err(reason) => ProbeSignalOutcome::Rejected { reason },
+                    }
+                }
+                None => save_for_next_run(state, &spelling, SavedOutputOrigin::Plan),
+            },
+            outcome => outcome,
+        };
+        let configuration_changed = matches!(
+            &outcome,
+            ProbeSignalOutcome::SavedOutputCreated { .. } | ProbeSignalOutcome::PlottedAfterNextRun
+        );
+        report_probe_outcome(state, spelling.display(), outcome);
+        configuration_changed
+    })
 }
 
 /// Inspector/navigation action: reveal a probe without ever toggling a
@@ -1885,21 +1973,7 @@ fn toggle_kept_net_steps(state: &mut CanvasParts<'_>, name: &str, display: &str)
         state.prompt(format!("{display} is no longer saved on every run."));
         return true;
     }
-    let nets = live_design_nets(state.model);
-    let Some(place) = nets
-        .iter()
-        .find(|net| net.name.eq_ignore_ascii_case(name))
-        .and_then(|net| {
-            let document = state.model.schematic.document();
-            net.wire_ids.iter().find_map(|id| {
-                document
-                    .wires
-                    .iter()
-                    .find(|wire| wire.id == *id && state.design_view().object_is_visible(wire.id))
-                    .and_then(|wire| wire.points.first().copied())
-            })
-        })
-    else {
+    let Some(place) = net_flag_place(state, name) else {
         state.prompt(format!(
             "{display} not kept: the net has no wire on this sheet to carry its flag."
         ));
@@ -1918,6 +1992,23 @@ fn toggle_kept_net_steps(state: &mut CanvasParts<'_>, name: &str, display: &str)
     }
     state.prompt(format!("{display} is saved on every run."));
     true
+}
+
+/// Where a flag for the net `name` goes when no click placed it: the start of
+/// the net's first wire on the open sheet. `None` when it has none there.
+fn net_flag_place(state: &CanvasParts<'_>, name: &str) -> Option<Point> {
+    let nets = live_design_nets(state.model);
+    let net = nets
+        .iter()
+        .find(|net| net.name.eq_ignore_ascii_case(name))?;
+    let document = state.model.schematic.document();
+    net.wire_ids.iter().find_map(|id| {
+        document
+            .wires
+            .iter()
+            .find(|wire| wire.id == *id && state.design_view().object_is_visible(wire.id))
+            .and_then(|wire| wire.points.first().copied())
+    })
 }
 
 /// Reveal already-retained evidence without authoring a future output. This
@@ -1964,6 +2055,9 @@ fn report_probe_outcome(state: &mut CanvasParts<'_>, display: &str, outcome: Pro
         }
         ProbeSignalOutcome::NotInLastRun if stale => {
             format!("{display} is not plotted: {STALE_RUN}.")
+        }
+        ProbeSignalOutcome::PlottedAfterNextRun => {
+            format!("{display} is plotted after the next run.")
         }
         ProbeSignalOutcome::SavedOutputCreated { plan_name } => format!(
             "{display} added to the saved outputs of {plan_name}; it is plotted after the next run."
@@ -2818,9 +2912,14 @@ fn probe_difference_steps(
     }
     // A net the run lacks is saved for the next run, and its end keeps a
     // marker that owns the output, as a single net's flag does, so the net
-    // is saved for as long as the marker stands.
+    // is saved for as long as the marker stands. Before any run, a net the
+    // save choice keeps anyway keeps the marker alone.
+    let before_any_run = state.model.simulation.active_run().is_none();
     let mut saved = Vec::new();
     for spelling in &missing {
+        if before_any_run && save_choice_keeps_voltage(state.model, spelling.engine()) {
+            continue;
+        }
         match ensure_plan_probe_output(state, spelling, SavedOutputOrigin::SchematicProbe) {
             Ok(_) => saved.push(spelling.display().to_owned()),
             Err(reason) => {
@@ -3224,6 +3323,7 @@ fn finish_probe(
             &outcome,
             ProbeSignalOutcome::SavedOutputCreated { .. }
                 | ProbeSignalOutcome::SavedOutputAlreadyPresent { .. }
+                | ProbeSignalOutcome::PlottedAfterNextRun
         );
     report_probe_outcome(state, spelling.display(), outcome);
     if retain_marker {

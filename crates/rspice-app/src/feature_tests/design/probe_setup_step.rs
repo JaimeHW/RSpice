@@ -1,7 +1,10 @@
 //! A probe placed on the sheet before any run saves its signal in the active
-//! test's plan, and that change is a step of the setup's own history: Undo on
-//! a Simulate page takes it back, as it takes back an edit made there. On the
-//! drawing the output and its flag are one step, which one Undo takes back.
+//! test's plan when the save choice would not keep it, and that change is a
+//! step of the setup's own history: Undo on a Simulate page takes it back,
+//! as it takes back an edit made there. On the drawing the output and its
+//! flag are one step, which one Undo takes back. Under the default Save all,
+//! which keeps every net, the probe keeps its flag alone, which has the next
+//! run plot the net, and writes nothing to the plan.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_design::schematic::view::gesture_commits::click_probe;
@@ -9,6 +12,13 @@ use rspice_app_runs::simulation::controller::test_execution::state_with_current_
 use rspice_app_state::state::Point;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
+
+/// The plan's save choice set to Selected only, under which a probe before
+/// any run must save its net.
+fn saving_selected_only(app: &mut RSpiceApp) {
+    app.state.model.sim_setup.save_policy.output_selection_mode =
+        rspice_simulation_contract::output_policy::OutputSelectionMode::ExplicitOnly;
+}
 
 /// What the active plan saves for the next run, as the engine spells it.
 fn saved_outputs(app: &RSpiceApp) -> Vec<String> {
@@ -47,6 +57,7 @@ fn a_probe_placed_before_any_run_is_a_setup_step_undone_from_simulate() {
         .add_net_label(a, "PROBED".to_owned());
     app.state.sync_active_schematic_to_workspace();
     app.state.workbench.activate(Workspace::Design);
+    saving_selected_only(&mut app);
     assert!(app.state.model.simulation.active_run().is_none());
     let before = saved_outputs(&app);
 
@@ -79,9 +90,10 @@ fn flags(app: &RSpiceApp) -> usize {
     app.state.model.schematic.document().probes.len()
 }
 
-/// A probe before any run saves its signal and keeps a flag for it, and a
-/// two-net drag saves both nets and flags both ends; on the drawing, each is
-/// one gesture, which one Undo takes back whole and one Redo puts back.
+/// Under Selected only, a probe before any run saves its signal and keeps a
+/// flag for it, and a two-net drag saves both nets and flags both ends; on
+/// the drawing, each is one gesture, which one Undo takes back whole and one
+/// Redo puts back.
 #[test]
 fn one_undo_in_design_takes_back_a_whole_probe() {
     use rspice_app_design::schematic::view::gesture_commits::drag_probe;
@@ -97,6 +109,7 @@ fn one_undo_in_design_takes_back_a_whole_probe() {
     }
     app.state.sync_active_schematic_to_workspace();
     app.state.workbench.activate(Workspace::Design);
+    saving_selected_only(&mut app);
     assert!(app.state.model.simulation.active_run().is_none());
     let (before, flagged) = (saved_outputs(&app), flags(&app));
     let undo_and_redo = |app: &mut RSpiceApp, what: &str| {
