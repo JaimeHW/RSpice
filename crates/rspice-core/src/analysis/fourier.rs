@@ -830,16 +830,7 @@ impl<'a> FourierQuadrature<'a> {
         impulses: &[ImpulseContribution<'_>],
         abort: &dyn AbortSignal,
     ) -> Result<(Value, Value), FourierError> {
-        if abort.is_aborted() {
-            return Err(FourierError::Aborted);
-        }
-        let cycles = frequency * self.duration;
-        if !frequency.is_finite() || !cycles.is_finite() {
-            return Err(FourierError::NonFiniteHarmonicFrequency {
-                harmonic,
-                frequency,
-            });
-        }
+        let cycles = harmonic_cycles(frequency, self.duration, harmonic, abort)?;
         // Normalize finite and singular contributions together. Choosing a
         // scale from the finite waveform alone can overflow a valid charge
         // contribution when that waveform is tiny or identically zero.
@@ -886,12 +877,7 @@ impl<'a> FourierQuadrature<'a> {
         let mut cosine_correction = 0.0;
         let mut sine_integral = 0.0;
         let mut sine_correction = 0.0;
-        let phase = |time: Value| {
-            // Form dimensionless cycles before radians. `TAU * frequency`
-            // can overflow even when the frequency and phase are finite.
-            let turns = ((time - self.time[0]) / self.duration) * cycles;
-            std::f64::consts::TAU * turns.fract()
-        };
+        let phase = |time: Value| trapezoid_phase(time, self.time[0], self.duration, cycles);
         // The interpolant's DC term is the trapezoidal one; its harmonics are
         // integrated step by step.
         let samples = if self.rule == QuadratureRule::Interpolant && harmonic != 0 {
@@ -910,15 +896,7 @@ impl<'a> FourierQuadrature<'a> {
             if index.is_multiple_of(256) && abort.is_aborted() {
                 return Err(FourierError::Aborted);
             }
-            let value = self.values[index] / scale;
-            let sample = if self.rule == QuadratureRule::Uniform {
-                self.weighted_sample(value, self.duration / self.time.len() as Value)
-            } else {
-                let before = index.saturating_sub(1);
-                let after = (index + 1).min(self.time.len() - 1);
-                let span = self.time[after] - self.time[before];
-                self.weighted_sample(0.5 * value, span)
-            };
+            let sample = self.knot_sample(index, scale);
             let (cosine, sine) = if harmonic == 0 {
                 (1.0, 0.0)
             } else {
@@ -994,19 +972,27 @@ impl<'a> FourierQuadrature<'a> {
                 }
             }
         }
-        if harmonic == 0 {
-            let dc = (cosine_integral + cosine_correction) * scale;
-            ensure_finite_coefficient(dc, harmonic, "DC component")?;
-            return Ok((dc, 0.0));
-        }
-        let a_n = 2.0 * (cosine_integral + cosine_correction);
-        let b_n = 2.0 * (sine_integral + sine_correction);
-        let magnitude = a_n.hypot(b_n) * scale;
-        let phase = (-b_n).atan2(a_n) * 180.0 / PI;
-        ensure_finite_coefficient(magnitude, harmonic, "magnitude")?;
-        ensure_finite_coefficient(phase, harmonic, "phase")?;
+        finish_component(
+            harmonic,
+            (cosine_integral, cosine_correction),
+            (sine_integral, sine_correction),
+            scale,
+        )
+    }
 
-        Ok((magnitude, phase))
+    /// Knot `index`'s weighted share of the period's integral, its value
+    /// taken at `scale`: the trapezoid weighs it by half the span between
+    /// its neighbours, a uniform grid by one step.
+    fn knot_sample(&self, index: usize, scale: Value) -> Value {
+        let value = self.values[index] / scale;
+        if self.rule == QuadratureRule::Uniform {
+            self.weighted_sample(value, self.duration / self.time.len() as Value)
+        } else {
+            let before = index.saturating_sub(1);
+            let after = (index + 1).min(self.time.len() - 1);
+            let span = self.time[after] - self.time[before];
+            self.weighted_sample(0.5 * value, span)
+        }
     }
 
     /// Add the exact integral of the piecewise-linear interpolant times the
@@ -1075,6 +1061,212 @@ impl<'a> FourierQuadrature<'a> {
         }
         value * weight
     }
+}
+
+/// The cycles harmonic `harmonic` at `frequency` turns through in a window of
+/// `duration`, refusing a frequency or count that is not finite.
+fn harmonic_cycles(
+    frequency: Value,
+    duration: Value,
+    harmonic: usize,
+    abort: &dyn AbortSignal,
+) -> Result<Value, FourierError> {
+    if abort.is_aborted() {
+        return Err(FourierError::Aborted);
+    }
+    let cycles = frequency * duration;
+    if !frequency.is_finite() || !cycles.is_finite() {
+        return Err(FourierError::NonFiniteHarmonicFrequency {
+            harmonic,
+            frequency,
+        });
+    }
+    Ok(cycles)
+}
+
+/// The phase in radians at `time` of a harmonic that turns `cycles` times in
+/// the window of `duration` from `start`.
+fn trapezoid_phase(time: Value, start: Value, duration: Value, cycles: Value) -> Value {
+    // Form dimensionless cycles before radians. `TAU * frequency` can
+    // overflow even when the frequency and phase are finite.
+    let turns = ((time - start) / duration) * cycles;
+    std::f64::consts::TAU * turns.fract()
+}
+
+/// A harmonic's signed DC or physical peak magnitude and cosine-referenced
+/// phase in degrees, from its compensated cosine and sine integrals taken at
+/// `scale`.
+fn finish_component(
+    harmonic: usize,
+    (cosine_integral, cosine_correction): (Value, Value),
+    (sine_integral, sine_correction): (Value, Value),
+    scale: Value,
+) -> Result<(Value, Value), FourierError> {
+    if harmonic == 0 {
+        let dc = (cosine_integral + cosine_correction) * scale;
+        ensure_finite_coefficient(dc, harmonic, "DC component")?;
+        return Ok((dc, 0.0));
+    }
+    let a_n = 2.0 * (cosine_integral + cosine_correction);
+    let b_n = 2.0 * (sine_integral + sine_correction);
+    let magnitude = a_n.hypot(b_n) * scale;
+    let phase = (-b_n).atan2(a_n) * 180.0 / PI;
+    ensure_finite_coefficient(magnitude, harmonic, "magnitude")?;
+    ensure_finite_coefficient(phase, harmonic, "phase")?;
+
+    Ok((magnitude, phase))
+}
+
+/// Each waveform's [`FourierQuadrature::component`] at every harmonic of one
+/// shared grid, indexed `[waveform][harmonic]`, or the first error that
+/// waveform meets in harmonic order.
+pub(crate) type SharedGridComponents = Vec<Result<Vec<(Value, Value)>, FourierError>>;
+
+/// One waveform of a shared grid, ready to integrate: its quadrature scale
+/// and each knot's weighted sample at that scale.
+struct SharedGridWaveform {
+    scale: Value,
+    samples: Vec<Value>,
+}
+
+/// The trapezoidal components of several waveforms sampled at the same
+/// instants `time` over a period of `duration` seconds, at harmonics
+/// `0..=harmonics` of `fundamental` hertz: for each waveform, bit for bit
+/// what [`FourierQuadrature::component`] gives it at
+/// `harmonic as Value * fundamental`, harmonic by harmonic, or the first
+/// error it meets in that order.
+///
+/// A harmonic's phase at an instant is the same for every waveform on the
+/// grid, so it is formed once per harmonic and instant rather than once more
+/// for each waveform, and a knot's weighted sample is formed once per
+/// waveform rather than once per harmonic. Harmonics are independent, so they
+/// spread over the worker pool where there is one; each waveform's sums at
+/// one harmonic still run over its knots in order on one thread, so neither
+/// the sharing nor the threads move a bit.
+pub(crate) fn shared_grid_components(
+    time: &[Value],
+    waveforms: &[&[Value]],
+    duration: Value,
+    fundamental: Value,
+    harmonics: usize,
+    abort: &dyn AbortSignal,
+) -> SharedGridComponents {
+    let prepared: Vec<Result<SharedGridWaveform, FourierError>> = waveforms
+        .iter()
+        .map(|values| {
+            let quadrature = FourierQuadrature::new(time, values, duration, abort)?;
+            let scale = quadrature.scale;
+            // A zero scale makes every component zero, as `component`
+            // returns it, so its samples are never read.
+            let samples = if scale == 0.0 {
+                Vec::new()
+            } else {
+                (0..time.len())
+                    .map(|index| quadrature.knot_sample(index, scale))
+                    .collect()
+            };
+            Ok(SharedGridWaveform { scale, samples })
+        })
+        .collect();
+    let harmonic = |harmonic: usize, basis: &mut Vec<(Value, Value)>| {
+        shared_grid_harmonic(
+            time,
+            &prepared,
+            duration,
+            harmonic as Value * fundamental,
+            harmonic,
+            basis,
+            abort,
+        )
+    };
+    #[cfg(feature = "parallel")]
+    let by_harmonic: Vec<Vec<Result<(Value, Value), FourierError>>> = {
+        use rayon::prelude::*;
+        (0..=harmonics)
+            .into_par_iter()
+            .map_init(Vec::new, |basis, index| harmonic(index, basis))
+            .collect()
+    };
+    #[cfg(not(feature = "parallel"))]
+    let by_harmonic: Vec<Vec<Result<(Value, Value), FourierError>>> = {
+        let mut basis = Vec::new();
+        (0..=harmonics)
+            .map(|index| harmonic(index, &mut basis))
+            .collect()
+    };
+    prepared
+        .into_iter()
+        .enumerate()
+        .map(|(waveform, prepared)| {
+            prepared?;
+            by_harmonic
+                .iter()
+                .map(|components| components[waveform].clone())
+                .collect()
+        })
+        .collect()
+}
+
+/// Every prepared waveform's component at one harmonic of `frequency` hertz,
+/// each as [`FourierQuadrature::component`] forms it, reading the harmonic's
+/// cosine and sine at each instant from `basis`, which this fills.
+fn shared_grid_harmonic(
+    time: &[Value],
+    prepared: &[Result<SharedGridWaveform, FourierError>],
+    duration: Value,
+    frequency: Value,
+    harmonic: usize,
+    basis: &mut Vec<(Value, Value)>,
+    abort: &dyn AbortSignal,
+) -> Vec<Result<(Value, Value), FourierError>> {
+    let cycles = match harmonic_cycles(frequency, duration, harmonic, abort) {
+        Ok(cycles) => cycles,
+        Err(error) => return vec![Err(error); prepared.len()],
+    };
+    if harmonic != 0 {
+        basis.clear();
+        basis.extend(time.iter().map(|&instant| {
+            let (sine, cosine) = trapezoid_phase(instant, time[0], duration, cycles).sin_cos();
+            (cosine, sine)
+        }));
+    }
+    prepared
+        .iter()
+        .map(|waveform| {
+            // A waveform that could not be prepared reports its own error.
+            let Ok(SharedGridWaveform { scale, samples }) = waveform else {
+                return Ok((0.0, 0.0));
+            };
+            if *scale == 0.0 {
+                return Ok((0.0, 0.0));
+            }
+            let mut cosine_integral = 0.0;
+            let mut cosine_correction = 0.0;
+            let mut sine_integral = 0.0;
+            let mut sine_correction = 0.0;
+            for (index, &sample) in samples.iter().enumerate() {
+                let (cosine, sine) = if harmonic == 0 {
+                    (1.0, 0.0)
+                } else {
+                    basis[index]
+                };
+                compensated_add(
+                    &mut cosine_integral,
+                    &mut cosine_correction,
+                    sample * cosine,
+                );
+                if harmonic != 0 {
+                    compensated_add(&mut sine_integral, &mut sine_correction, sample * sine);
+                }
+            }
+            finish_component(
+                harmonic,
+                (cosine_integral, cosine_correction),
+                (sine_integral, sine_correction),
+                *scale,
+            )
+        })
+        .collect()
 }
 
 /// `int_0^1 e^{-j phi s} ds` and `int_0^1 s e^{-j phi s} ds` as `(re, im)`
@@ -1612,3 +1804,70 @@ impl FourierResult {
 //=============================================================================
 // Tests
 //=============================================================================
+
+#[cfg(test)]
+mod shared_grid_tests {
+    use super::*;
+
+    /// Integrating several waveforms on their shared grid together gives each
+    /// the components it gets alone, to the bit, and the error it meets alone.
+    #[test]
+    fn shared_grid_components_are_each_waveforms_own_to_the_bit() {
+        let period = 1.0e-3;
+        let fundamental = 1.0 / period;
+        // An uneven grid over one period, its ends included.
+        let time: Vec<Value> = (0..=40)
+            .map(|index| {
+                let phase = index as Value / 40.0;
+                period * (phase + 0.03 * (std::f64::consts::TAU * phase).sin())
+            })
+            .collect();
+        let wave = |scale: Value| -> Vec<Value> {
+            time.iter()
+                .map(|&t| {
+                    let phase = std::f64::consts::TAU * t / period;
+                    scale * (0.3 + phase.sin() + 0.2 * (3.0 * phase).cos()).max(0.0)
+                })
+                .collect()
+        };
+        let mut unrepresentable = wave(1.0);
+        unrepresentable[7] = Value::NAN;
+        let waveforms = [
+            wave(1.0),
+            wave(1e-300),
+            vec![0.0; time.len()],
+            unrepresentable,
+            wave(-3e5),
+        ];
+        let slices: Vec<&[Value]> = waveforms.iter().map(Vec::as_slice).collect();
+        let harmonics = 12;
+        let shared =
+            shared_grid_components(&time, &slices, period, fundamental, harmonics, &NoAbort);
+        assert_eq!(shared.len(), waveforms.len());
+        for (values, shared) in waveforms.iter().zip(&shared) {
+            let alone =
+                FourierQuadrature::new(&time, values, period, &NoAbort).and_then(|quadrature| {
+                    (0..=harmonics)
+                        .map(|harmonic| {
+                            quadrature.component(
+                                harmonic as Value * fundamental,
+                                harmonic,
+                                &NoAbort,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                });
+            match (alone, shared) {
+                (Ok(alone), Ok(shared)) => {
+                    assert_eq!(alone.len(), shared.len());
+                    for (alone, shared) in alone.iter().zip(shared) {
+                        assert_eq!(alone.0.to_bits(), shared.0.to_bits());
+                        assert_eq!(alone.1.to_bits(), shared.1.to_bits());
+                    }
+                }
+                (Err(alone), Err(shared)) => assert_eq!(&alone, shared),
+                (alone, shared) => panic!("alone {alone:?}, shared {shared:?}"),
+            }
+        }
+    }
+}

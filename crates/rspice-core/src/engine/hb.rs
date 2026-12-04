@@ -1277,6 +1277,20 @@ impl HbDriveTone {
     }
 }
 
+/// One retained waveform's HB coefficients from its Fourier components: the
+/// signed DC term, then half of each harmonic's peak magnitude at its phase.
+fn fill_orbit_spectrum(spectrum: &mut [Complex64], components: &[(Value, Value)]) {
+    for (harmonic, (coefficient, &(magnitude, phase))) in
+        spectrum.iter_mut().zip(components).enumerate()
+    {
+        *coefficient = if harmonic == 0 {
+            Complex64::new(magnitude, 0.0)
+        } else {
+            Complex64::from_polar(0.5 * magnitude, phase.to_radians())
+        };
+    }
+}
+
 impl Engine {
     /// Project an authenticated shooting-PSS orbit into the HB spectral basis
     /// used by periodic small-signal kernels. This is a representation change,
@@ -1292,7 +1306,7 @@ impl Engine {
         branch_names: &[String],
         abort: &dyn AbortSignal,
     ) -> Result<HbSolverState, SimulationError> {
-        use crate::analysis::fourier::{FourierError, FourierQuadrature};
+        use crate::analysis::fourier::FourierError;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -1435,20 +1449,23 @@ impl Engine {
                     "retained PSS branch projection allocation failed: {error}"
                 ))
             })?;
-        for (kind, target_names, source_names, waveforms, spectra) in [
-            (
-                "node",
-                node_names,
-                &result.node_names,
-                &result.waveforms,
-                &mut state.x[..],
-            ),
+        // Each node and physical branch is a generated site's rows or one
+        // retained waveform, found in order; the first without either ends
+        // the walk, as it ends the projection.
+        enum Source<'a> {
+            Site(&'a [Complex64]),
+            Waveform(usize),
+        }
+        let mut sources = Vec::new();
+        let mut waveforms: Vec<&[Value]> = Vec::new();
+        let mut missing = None;
+        'targets: for (kind, target_names, source_names, retained) in [
+            ("node", node_names, &result.node_names, &result.waveforms),
             (
                 "branch",
                 physical_branch_names,
                 &result.branch_names,
                 &result.branch_waveforms,
-                &mut state.mna_branch_currents[..physical_count],
             ),
         ] {
             let source_indices: std::collections::HashMap<_, _> = source_names
@@ -1456,37 +1473,58 @@ impl Engine {
                 .enumerate()
                 .map(|(index, name)| (name.to_ascii_uppercase(), index))
                 .collect();
-            for (target_name, spectrum) in target_names.iter().zip(spectra) {
+            for target_name in target_names {
                 if let Some((_, site)) = sites
                     .iter()
                     .find(|(name, _)| name.eq_ignore_ascii_case(target_name))
                 {
+                    sources.push(Source::Site(site));
+                    continue;
+                }
+                let Some(&source_index) = source_indices.get(&target_name.to_ascii_uppercase())
+                else {
+                    missing = Some(SimulationError::Circuit(format!(
+                        "periodic operating point has no waveform for dependent-circuit {kind} '{target_name}'"
+                    )));
+                    break 'targets;
+                };
+                sources.push(Source::Waveform(waveforms.len()));
+                waveforms.push(&retained[source_index].values);
+            }
+        }
+        // Integrate the retained samples directly: resampling can miss an
+        // entire narrow source pulse on the dependent collocation grid. Every
+        // waveform shares the orbit's grid, so they are integrated together.
+        let components = self.hb_orbit_components(
+            &result.time,
+            &waveforms,
+            analysis.period,
+            result.frequency,
+            config.num_harmonics,
+            abort,
+        )?;
+        for (source, spectrum) in sources.into_iter().zip(
+            state
+                .x
+                .iter_mut()
+                .chain(&mut state.mna_branch_currents[..physical_count]),
+        ) {
+            match source {
+                Source::Site(site) => {
                     for (coefficient, &value) in spectrum.iter_mut().zip(site) {
                         *coefficient = value;
                     }
-                    continue;
                 }
-                let source_index = source_indices.get(&target_name.to_ascii_uppercase())
-                    .copied().ok_or_else(|| SimulationError::Circuit(format!(
-                        "periodic operating point has no waveform for dependent-circuit {kind} '{target_name}'"
-                    )))?;
-                let waveform = &waveforms[source_index];
-                // Integrate the retained samples directly: resampling can miss
-                // an entire narrow source pulse on the dependent collocation grid.
-                let quadrature =
-                    FourierQuadrature::new(&result.time, &waveform.values, analysis.period, abort)
-                        .map_err(projection_error)?;
-                for (harmonic, coefficient) in spectrum.iter_mut().enumerate() {
-                    let (magnitude, phase) = quadrature
-                        .component(harmonic as Value * result.frequency, harmonic, abort)
-                        .map_err(projection_error)?;
-                    *coefficient = if harmonic == 0 {
-                        Complex64::new(magnitude, 0.0)
-                    } else {
-                        Complex64::from_polar(0.5 * magnitude, phase.to_radians())
-                    };
+                Source::Waveform(index) => {
+                    let components = components[index]
+                        .as_ref()
+                        .map_err(|error| projection_error(error.clone()))?;
+                    fill_orbit_spectrum(spectrum, components);
                 }
             }
+        }
+        if let Some(missing) = missing {
+            return Err(missing);
         }
         if !integral_names.is_empty() {
             let initial_integrals = integral_names
@@ -1520,23 +1558,20 @@ impl Engine {
                     .map(|(name, waveform)| (name.as_str(), waveform.values.as_slice())),
                 abort,
             )?;
-            for (values, spectrum) in integrals
-                .iter()
+            let integrals = integrals.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            let components = self.hb_orbit_components(
+                &result.time,
+                &integrals,
+                analysis.period,
+                result.frequency,
+                config.num_harmonics,
+                abort,
+            )?;
+            for (components, spectrum) in components
+                .into_iter()
                 .zip(&mut state.mna_branch_currents[physical_count..])
             {
-                let quadrature =
-                    FourierQuadrature::new(&result.time, values, analysis.period, abort)
-                        .map_err(projection_error)?;
-                for (harmonic, coefficient) in spectrum.iter_mut().enumerate() {
-                    let (magnitude, phase) = quadrature
-                        .component(harmonic as Value * result.frequency, harmonic, abort)
-                        .map_err(projection_error)?;
-                    *coefficient = if harmonic == 0 {
-                        Complex64::new(magnitude, 0.0)
-                    } else {
-                        Complex64::from_polar(0.5 * magnitude, phase.to_radians())
-                    };
-                }
+                fill_orbit_spectrum(spectrum, &components.map_err(projection_error)?);
             }
         }
         let rate_start = physical_count + integral_names.len();
@@ -1586,6 +1621,29 @@ impl Engine {
         state.residual_norm = analysis.final_residual;
         state.converged = true;
         Ok(state)
+    }
+
+    /// The Fourier components of retained orbit waveforms sampled on the
+    /// orbit's own grid `time`, at harmonics `0..=harmonics` of `frequency`,
+    /// spread over the run's worker pool where it has one.
+    fn hb_orbit_components(
+        &self,
+        time: &[Value],
+        waveforms: &[&[Value]],
+        period: Value,
+        frequency: Value,
+        harmonics: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<crate::analysis::fourier::SharedGridComponents, SimulationError> {
+        let integrate = || {
+            crate::analysis::fourier::shared_grid_components(
+                time, waveforms, period, frequency, harmonics, abort,
+            )
+        };
+        #[cfg(feature = "parallel")]
+        return self.install_parallel(integrate);
+        #[cfg(not(feature = "parallel"))]
+        Ok(integrate())
     }
 
     /// Run Harmonic Balance analysis
