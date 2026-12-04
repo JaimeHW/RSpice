@@ -350,12 +350,13 @@ fn plot_zoom_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<S
     })
 }
 
+/// Only a page with a drawn canvas in front has a zoom to report or reset.
 fn canvas_zoom_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<StatusText<'a>> {
     let zoom = zoom_factor(
         &app.state.design.symbol,
         &app.state.model,
         &app.state.workbench,
-    );
+    )?;
     Some(StatusText {
         text: Cow::Owned(format!("{}%", (zoom * 100.0).round())),
         mark: StatusMark::None,
@@ -1142,6 +1143,69 @@ mod tests {
         assert!(
             !said.iter().any(|text| text.contains("revision")),
             "{said:?}"
+        );
+    }
+
+    /// What the bar shows in `key`'s place: the first cell listed for it
+    /// that applies to the workspace in front and has something to say.
+    fn shown(app: &mut RSpiceApp, key: StatusKey) -> Option<String> {
+        let ctx = egui::Context::default();
+        let readings = status_readings(&mut app.state, EngineAvailability::Ready, &ctx);
+        let workspace = app.state.workbench.workspace;
+        STATUS_ORDER
+            .iter()
+            .filter(|cell| cell.key == key && cell.workspace.is_none_or(|own| own == workspace))
+            .find_map(|cell| (cell.content)(app, &readings))
+            .map(|text| text.text.into_owned())
+    }
+
+    /// The zoom chip reports and resets a canvas's zoom, so only a page with
+    /// a schematic or a symbol in front shows it.
+    #[test]
+    fn the_zoom_chip_shows_only_where_a_canvas_is_in_front() {
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        app.state.workbench.activate(Workspace::Design);
+        app.state.model.schematic.session.editor.zoom = 1.5;
+        assert_eq!(shown(&mut app, StatusKey::Zoom).as_deref(), Some("150%"));
+        for page in [
+            Workspace::Project,
+            Workspace::Simulate,
+            Workspace::Stimulus,
+            Workspace::Verify,
+            Workspace::Models,
+            Workspace::Netlist,
+        ] {
+            app.state.workbench.activate(page);
+            assert_eq!(shown(&mut app, StatusKey::Zoom), None, "{page:?}");
+        }
+    }
+
+    /// With no prompt showing, the prompt's place states the armed tool's
+    /// next step, and the zoom box armed from its command asks for the box.
+    #[test]
+    fn the_prompt_place_states_the_armed_tool_s_next_step() {
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        app.state.workbench.activate(Workspace::Design);
+        app.state.workbench.prompt = None;
+        assert_eq!(shown(&mut app, StatusKey::Prompt), None);
+        app.state
+            .model
+            .schematic
+            .arm_tool(rspice_app_state::state::Tool::Place(
+                rspice_app_state::state::ComponentType::Resistor,
+            ));
+        assert_eq!(
+            shown(&mut app, StatusKey::Prompt).as_deref(),
+            Some("Place resistor: click to place, R rotate, M mirror, Esc to stop")
+        );
+        app.state.model.schematic.cancel_tool();
+        app.execute_command_key(ids::ZOOM_BOX);
+        app.state.workbench.prompt = None;
+        assert_eq!(
+            shown(&mut app, StatusKey::Prompt).as_deref(),
+            Some("Drag a box to zoom to it")
         );
     }
 

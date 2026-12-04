@@ -165,34 +165,51 @@ fn symbol_selection_summary(symbol: &SymbolUiState, model: &Model) -> String {
     )
 }
 
-/// The canvas zoom behind the percentage chip: a symbol edited in place
-/// reads the in-place view, which frames its parent sheet. The Results
-/// workspace never reaches here — its chip reports plot magnification
-/// instead.
-pub fn zoom_factor(symbol: &SymbolUiState, model: &Model, wb: &WorkbenchSession) -> f64 {
-    let symbol_in_front = wb.workspace == Workspace::Design
-        && model.workspace.content.active_view_type() == Some(crate::state::ViewType::Symbol);
-    if symbol_in_front && let Some(session) = in_place_session(&symbol.in_place, model) {
-        session.zoom
-    } else if symbol_in_front {
-        f64::from(symbol.editor.zoom)
-    } else {
-        model.schematic.session.editor.zoom
+/// The canvas zoom behind the percentage chip, while a drawn canvas is in
+/// front: a schematic or testbench in Design, or a symbol in Design or
+/// Models, where a symbol edited in place reads the in-place view, which
+/// frames its parent sheet. A page with no canvas, or a source editor in
+/// front (whose text the zoom keys size), has no chip. The Results
+/// workspace never reaches here: its chip reports plot magnification.
+pub fn zoom_factor(symbol: &SymbolUiState, model: &Model, wb: &WorkbenchSession) -> Option<f64> {
+    if wb.active_source_editor.is_some() {
+        return None;
+    }
+    match (wb.workspace, model.workspace.content.active_view_type()) {
+        (Workspace::Design | Workspace::Models, Some(crate::state::ViewType::Symbol)) => Some(
+            in_place_session(&symbol.in_place, model)
+                .map_or(f64::from(symbol.editor.zoom), |session| session.zoom),
+        ),
+        (
+            Workspace::Design,
+            Some(crate::state::ViewType::Schematic | crate::state::ViewType::Testbench),
+        ) => Some(model.schematic.session.editor.zoom),
+        _ => None,
     }
 }
 
-/// What the armed symbol drawing tool takes next, while an editable symbol is
-/// the document in front: "Line: click the next point, Enter to finish".
+/// What the zoom box asks for while its command has it armed.
+const ZOOM_BOX_HINT: &str = "Drag a box to zoom to it";
+
+/// What the armed symbol drawing tool takes next, while a symbol is the
+/// document in front: "Line: click the next point, Enter to finish". An armed
+/// zoom box asks for its box, on a read-only symbol too.
 pub fn symbol_tool_hint(
     symbol: &SymbolUiState,
     model: &Model,
     wb: &WorkbenchSession,
 ) -> Option<&'static str> {
-    (wb.workspace == Workspace::Design
-        && model.workspace.content.active_view_type() == Some(crate::state::ViewType::Symbol)
-        && !model.active_view_read_only())
-    .then(|| symbol.editor.next_step())
-    .flatten()
+    if wb.workspace != Workspace::Design
+        || model.workspace.content.active_view_type() != Some(crate::state::ViewType::Symbol)
+    {
+        return None;
+    }
+    if symbol.editor.zoom_box.armed {
+        return Some(ZOOM_BOX_HINT);
+    }
+    (!model.active_view_read_only())
+        .then(|| symbol.editor.next_step())
+        .flatten()
 }
 
 /// What the armed schematic tool takes next, while a schematic or testbench
@@ -220,14 +237,18 @@ pub fn schematic_tool_hint(
         .flatten()
 }
 
-/// The hint for what the pointer carries or the tool armed. A paste or a
-/// duplicate floating on the pointer speaks first, since the next click
-/// places it whatever the tool. A read-only view arms nothing but the probe.
+/// The hint for what the pointer carries or the tool armed. An armed zoom
+/// box speaks first, since it takes the next drag, then a paste or a
+/// duplicate floating on the pointer, since the next click places it
+/// whatever the tool. A read-only view arms nothing but the probe.
 fn tool_hint(
     editor: &EditorSession,
     design: &DesignState,
     read_only: bool,
 ) -> Option<Cow<'static, str>> {
+    if editor.zoom_box.armed {
+        return Some(Cow::Borrowed(ZOOM_BOX_HINT));
+    }
     if let Some(floating) = &design.floating_paste {
         return Some(Cow::Borrowed(match floating.origin {
             FloatingPasteOrigin::Paste => {
@@ -591,6 +612,17 @@ mod tests {
         assert_eq!(
             tool_hint(&editor, &design, false).as_deref(),
             Some("Duplicate: click to place, R rotate, M mirror, Esc to cancel")
+        );
+    }
+
+    #[test]
+    fn an_armed_zoom_box_asks_for_its_box_whatever_the_tool() {
+        let mut editor = EditorSession::default();
+        editor.arm_tool(Tool::Place(ComponentType::Resistor));
+        editor.zoom_box.arm();
+        assert_eq!(
+            tool_hint(&editor, &DesignState::default(), true).as_deref(),
+            Some("Drag a box to zoom to it")
         );
     }
 
