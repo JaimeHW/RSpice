@@ -26,6 +26,7 @@ mod directive_note;
 mod disk;
 mod engine;
 mod memory;
+mod missing_models;
 mod model_files;
 mod name_fields;
 mod pipeline;

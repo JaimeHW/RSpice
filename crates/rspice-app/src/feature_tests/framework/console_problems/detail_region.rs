@@ -379,3 +379,109 @@ fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_act
     assert_eq!(listed.len(), 0, "a clear sheet has no finding");
     assert_eq!(listed.counts().warnings, 0);
 }
+
+/// Twelve zener diodes with no model are one finding, counted once. Its
+/// detail says why a zener needs a model of its own and that Select all
+/// reaches them, and offers Show first and Select all where Follow would
+/// stand. No line is drawn for each zener under it, while the canvas still
+/// marks every one of them as the finding's.
+#[test]
+fn twelve_zeners_with_no_model_are_one_finding_without_a_line_for_each() {
+    let mut state = open_state();
+    let ids = (1..=12)
+        .map(|index| {
+            let id = state
+                .model
+                .schematic
+                .add_component(ComponentType::Diode, Point::new(200 * index, 0));
+            let part = state
+                .model
+                .schematic
+                .document_mut_for_test()
+                .components
+                .iter_mut()
+                .find(|component| component.id == id)
+                .expect("the diode is drawn");
+            part.name = format!("D{index}");
+            part.value.clear();
+            part.symbol_variant = Some("zener".to_owned());
+            id
+        })
+        .collect::<Vec<_>>();
+    state.sync_active_schematic_to_workspace();
+    state
+        .check_active_cellview()
+        .expect("the checks run on the drawing");
+    let code = DrcViolationType::MissingModel.rule_code();
+    let finding = {
+        let listed = listing(&state);
+        let zeners = (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .filter(|row| row.message.contains("zener"))
+            .collect::<Vec<_>>();
+        let [row] = zeners.as_slice() else {
+            panic!("twelve zeners are one row: {:?}", zeners.len());
+        };
+        assert_eq!(
+            row.message,
+            "12 zener diodes have no model, so the design cannot run."
+        );
+        assert_eq!(
+            row.details,
+            "The standard SPICE diode has no breakdown voltage, so a zener diode needs a model \
+             of its own. Press Select all, then choose a model in the inspector. It goes to every \
+             selected part at once."
+        );
+        assert!(
+            row.related_places.is_empty(),
+            "no line for each zener under the finding"
+        );
+        (0..listed.len())
+            .filter_map(|index| listed.facet(index))
+            .zip((0..listed.len()).filter_map(|index| listed.row(index)))
+            .find(|(_, row)| row.message.contains("zener"))
+            .map(|(facet, _)| facet.id)
+            .expect("the zeners' finding is listed")
+    };
+    state.model.diagnostics.set_current_finding(Some(finding));
+    let facts = state.slot_facts();
+    let subject = state.model.workspace.content.active_schematic_reference();
+    let (_, marked) = state
+        .model
+        .current_finding_related_marks(&subject, facts)
+        .expect("the canvas marks the finding's other parts");
+    let record = state
+        .model
+        .diagnostics
+        .batches()
+        .flat_map(|batch| batch.records.iter())
+        .find(|record| record.canonical.code.as_ref() == code)
+        .expect("the finding is published")
+        .clone();
+    let mut covered = marked
+        .iter()
+        .map(|location| match location {
+            DrcLocation::Component { id, .. } => *id,
+            other => panic!("each mark is a zener: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    covered.push(match record.route {
+        Some(DiagnosticRoute::Anchor(rspice_app_state::diagnostics::LogAnchor::Schematic {
+            component: Some(id),
+            ..
+        })) => id,
+        ref route => panic!("the finding's own badge is on its first part: {route:?}"),
+    });
+    covered.sort_unstable();
+    assert_eq!(covered, ids, "the marks and the badge cover every zener");
+
+    let drawn = render(&mut state, sized(egui::RawInput::default()));
+    assert!(drawn.exact("Show first").is_some(), "{:?}", drawn.texts);
+    assert!(drawn.exact("Select all").is_some(), "{:?}", drawn.texts);
+    assert!(drawn.exact("Follow").is_none(), "{:?}", drawn.texts);
+    assert!(
+        !drawn.has("also has no model"),
+        "no zener has a line of its own: {:?}",
+        drawn.texts
+    );
+}

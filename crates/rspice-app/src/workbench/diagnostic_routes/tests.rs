@@ -771,3 +771,244 @@ fn a_sheet_overflow_finding_shows_the_first_object_or_reviews_them_all() {
         "the review of every object outside the area opens"
     );
 }
+
+/// Zener diodes with no model, drawn on two sheets of the open drawing: D1
+/// and D10 on Page 2, D2, D3 and D4 on Page 1, which is in view, beside an
+/// LED with no model on Page 1. Returns the zeners by name and the two
+/// sheets.
+fn zeners_on_two_sheets(
+    app: &mut RSpiceApp,
+) -> (
+    std::collections::HashMap<&'static str, u64>,
+    rspice_app_state::state::SheetId,
+    rspice_app_state::state::SheetId,
+) {
+    use rspice_app_state::state::SheetDefinition;
+
+    let mut place = |name: &'static str, variant: &str, x: i32| {
+        let id = app
+            .state
+            .model
+            .schematic
+            .add_component(ComponentType::Diode, Point::new(x, 0));
+        let part = app
+            .state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .iter_mut()
+            .find(|component| component.id == id)
+            .expect("the diode is drawn");
+        name.clone_into(&mut part.name);
+        part.value.clear();
+        part.symbol_variant = Some(variant.to_owned());
+        (name, id)
+    };
+    let zeners = [
+        place("D1", "zener", 0),
+        place("D2", "zener", 200),
+        place("D3", "zener", 400),
+        place("D4", "zener", 600),
+        place("D10", "zener", 800),
+    ]
+    .into_iter()
+    .collect::<std::collections::HashMap<_, _>>();
+    let led = place("D20", "led", 1000).1;
+    app.state.sync_active_schematic_to_workspace();
+    let key = app
+        .state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference()
+        .key();
+    let management = &mut app.state.model.workspace.content.design_management;
+    let first = management
+        .bootstrap_for_cell_view(
+            &key,
+            "Page 1",
+            [zeners["D2"], zeners["D3"], zeners["D4"], led],
+        )
+        .expect("a fresh cell view accepts its first governed sheet");
+    let catalog = management
+        .sheet_catalog_mut(&key)
+        .expect("the sheet catalog was just created");
+    let second = catalog
+        .create_sheet(
+            SheetDefinition {
+                name: "Page 2".to_owned(),
+            },
+            Some(first),
+        )
+        .expect("a second governed sheet inserts after the first");
+    catalog
+        .assign_objects(catalog.revision(), second, [zeners["D1"], zeners["D10"]])
+        .expect("two zeners belong to the second page");
+    catalog
+        .set_active(first)
+        .expect("the first page is in view");
+    (zeners, first, second)
+}
+
+/// A kind of part that needs a model is one finding, however many parts it
+/// counts, with Show first and Select all where other findings offer
+/// Follow. Show first brings forward the sheet of the first part in
+/// designator order and selects it; Select all selects every part of the
+/// kind on that sheet, frames them, and says how many more stand on other
+/// sheets. The parts are found again when it is followed, so one given a
+/// model since is left out.
+#[test]
+fn a_missing_model_finding_shows_the_first_part_or_selects_every_part_of_its_kind() {
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let (zeners, first, second) = zeners_on_two_sheets(&mut app);
+    app.state
+        .check_active_cellview()
+        .expect("the checks run on the drawing");
+    let code = DrcViolationType::MissingModel.rule_code();
+    let findings = app
+        .state
+        .model
+        .diagnostics
+        .batches()
+        .flat_map(|batch| batch.records.iter())
+        .filter(|record| record.canonical.code.as_ref() == code)
+        .cloned()
+        .collect::<Vec<_>>();
+    let rows = findings
+        .iter()
+        .map(|record| record.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "5 zener diodes have no model, so the design cannot run.",
+            "LED D20 has no model, so the design cannot run.",
+        ]
+    );
+    let labels = |index: usize| {
+        findings[index]
+            .verbs
+            .iter()
+            .map(|verb| verb.label.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(labels(0), ["Show first", "Select all"]);
+    assert_eq!(
+        labels(1),
+        ["Show first"],
+        "one part has nothing to select all of"
+    );
+    assert_eq!(
+        findings[0].related_places.len(),
+        4,
+        "the canvas marks every other zener"
+    );
+    let show_first = findings[0].verbs[0].route.clone();
+    let select_all = findings[0].verbs[1].route.clone();
+
+    app.state.workbench.activate(Workspace::Results);
+    app.state.model.diagnostics.request_route(show_first);
+    apply_pending(&context(), &mut app);
+    let selected = |app: &RSpiceApp| {
+        let mut selected = app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .components
+            .iter()
+            .copied()
+            .collect::<Vec<_>>();
+        selected.sort_unstable();
+        selected
+    };
+    assert_eq!(app.state.workbench.workspace, Workspace::Design);
+    assert_eq!(
+        rspice_app_sheets::workbench::app::actions::sheets::active_sheet_id(&app.state),
+        Some(second),
+        "the sheet that draws D1 is brought forward"
+    );
+    assert_eq!(
+        selected(&app),
+        [zeners["D1"]],
+        "D1 comes first by designator"
+    );
+    assert!(
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .center_request
+            .is_some(),
+        "and the canvas frames it"
+    );
+
+    app.state
+        .model
+        .activate_sheet(first, |_| {})
+        .expect("Page 1 comes forward again");
+    app.state.model.schematic.session.editor.selection.clear();
+    app.state
+        .model
+        .diagnostics
+        .request_route(select_all.clone());
+    apply_pending(&context(), &mut app);
+    assert_eq!(
+        rspice_app_sheets::workbench::app::actions::sheets::active_sheet_id(&app.state),
+        Some(second),
+        "Select all brings the first part's sheet forward"
+    );
+    let mut on_second = vec![zeners["D1"], zeners["D10"]];
+    on_second.sort_unstable();
+    assert_eq!(
+        selected(&app),
+        on_second,
+        "every zener on that sheet, no LED"
+    );
+    assert!(
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .zoom_request
+            .is_some()
+    );
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("Selected 2 zener diodes on Page 2. 3 more are on other sheets.")
+    );
+
+    // D1 given a model since: Select all finds the parts again and leaves it
+    // out, so the first is now D2, on Page 1.
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.id == zeners["D1"])
+        .expect("D1 is drawn")
+        .value = "BZX84C5V1".to_owned();
+    app.state.sync_active_schematic_to_workspace();
+    app.state.model.diagnostics.request_route(select_all);
+    apply_pending(&context(), &mut app);
+    let mut on_first = vec![zeners["D2"], zeners["D3"], zeners["D4"]];
+    on_first.sort_unstable();
+    assert_eq!(
+        rspice_app_sheets::workbench::app::actions::sheets::active_sheet_id(&app.state),
+        Some(first)
+    );
+    assert_eq!(selected(&app), on_first);
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("Selected 3 zener diodes on Page 1. 1 more is on another sheet.")
+    );
+}

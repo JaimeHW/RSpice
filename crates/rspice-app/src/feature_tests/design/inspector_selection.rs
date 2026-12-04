@@ -335,3 +335,67 @@ fn a_typed_shared_value_stays_with_its_selection() {
         assert_eq!(panel.value(*id), value, "nothing was written");
     }
 }
+
+/// Twelve zener diodes with no model share a Model row with Browse models
+/// beside it, which asks for a model rather than offering the standard
+/// defaults. The browser it opens gives the one model chosen there to every
+/// zener, and one undo takes it back from all of them.
+#[test]
+fn a_model_chosen_over_twelve_zeners_goes_to_every_one_as_one_undo_step() {
+    use rspice_app_design::workbench::app::dialogs::selection::shared_properties::apply_model_to_instances;
+
+    let (mut panel, ids) = Panel::selecting(&[(ComponentType::Diode, ""); 12]);
+    for component in &mut panel
+        .app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+    {
+        component.symbol_variant = Some("zener".to_owned());
+    }
+    panel.app.state.model.schematic.clear_undo_history();
+    panel.pass(Vec::new());
+    panel.pass(Vec::new());
+    let texts = panel.texts();
+    for expected in ["12 selected", "Model", "Choose a model"] {
+        assert!(texts.contains(&expected), "{expected:?}: {texts:?}");
+    }
+    assert!(
+        !texts.contains(&"SPICE defaults"),
+        "a zener does not run the standard defaults: {texts:?}"
+    );
+
+    panel.click("Browse models");
+    let state = &mut panel.app.state;
+    assert!(
+        state.design.selection_model.browser.open,
+        "Browse models opens the model browser over the selection"
+    );
+    let changed = apply_model_to_instances(
+        &state.design.selection_model,
+        &state.design.property_registry,
+        &mut state.model,
+        &mut state.workbench,
+        "zeners.lib",
+        "BZX84C5V1",
+    )
+    .expect("every zener takes the model");
+    assert_eq!(changed, 12);
+    for id in &ids {
+        assert_eq!(panel.value(*id), "BZX84C5V1");
+    }
+    assert!(panel.app.state.model.schematic.undo());
+    for id in &ids {
+        assert_eq!(
+            panel.value(*id),
+            "",
+            "one undo took it back from every zener"
+        );
+    }
+    assert!(
+        !panel.app.state.model.schematic.can_undo(),
+        "the choice was one step"
+    );
+}
