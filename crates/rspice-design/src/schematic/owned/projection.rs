@@ -1,9 +1,7 @@
 //! Materialize authored sheets and reference annotation for execution.
 
 use super::super::{
-    component::Component,
-    document::SchematicDocument,
-    identity::DocumentRepair,
+    component::Component, document::SchematicDocument, identity::DocumentRepair,
     net_label::NetLabel,
 };
 use super::Schematic;

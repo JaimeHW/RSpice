@@ -870,8 +870,7 @@ fn remove_from_design_management(
         );
         format!("Cannot delete {target}: Design Management still references it ({error}).")
     })?;
-    Ok(receipt.affected_sheet_catalogs != 0
-        || receipt.remapped_annotation_objects != 0)
+    Ok(receipt.affected_sheet_catalogs != 0 || receipt.remapped_annotation_objects != 0)
 }
 
 fn apply_design_management_removal(

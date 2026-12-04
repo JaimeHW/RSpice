@@ -9,8 +9,8 @@ use super::{
     },
     drawing::{
         ConductorInk, JunctionPaint, ProbeEmphasis, ProbeVisualStatus, bus_band_width_pt,
-        bus_tap_width_pt, chain_conductors, draw_bus, draw_bus_tap, draw_component,
-        draw_conductor, draw_hover_halo, draw_hover_outline, draw_junction, draw_no_connect_marks,
+        bus_tap_width_pt, chain_conductors, draw_bus, draw_bus_tap, draw_component, draw_conductor,
+        draw_hover_halo, draw_hover_outline, draw_junction, draw_no_connect_marks,
         draw_open_pin_marks, draw_probe, draw_wire_bridge, probe_world_bounds,
         stale_instance_palette,
     },

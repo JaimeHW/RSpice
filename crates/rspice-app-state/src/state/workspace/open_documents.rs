@@ -704,8 +704,7 @@ mod tests {
             scope: RenumberScope::All,
             order: RenumberOrder::AcrossThenDown,
             objects: vec![AnnotationObject {
-                object: SchematicObjectKey::new(&key, renamed)
-                    .expect("scoped annotation identity"),
+                object: SchematicObjectKey::new(&key, renamed).expect("scoped annotation identity"),
                 current_reference: "R42".to_owned(),
                 device_family: "R".to_owned(),
                 sheet_id: None,
