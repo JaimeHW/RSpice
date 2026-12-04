@@ -16,7 +16,8 @@ pub use body::{
     property_row_height, section_block_gap,
 };
 pub use captioned::{
-    PropertyRowCaption, property_row_captioned, property_row_flagged, property_row_input_captioned,
+    PropertyRowCaption, property_row_captioned, property_row_captioned_default,
+    property_row_flagged, property_row_input_captioned,
 };
 pub use form_rows::{
     field_refusal, fold_band_fill, fold_is_open, fold_pressed, group_fold, group_fold_across,
@@ -3102,9 +3103,12 @@ fn property_row_with_tone(
     let full_value = value;
     // Read-only property cells share the editable row's invariant geometry.
     // Both columns are one line and ellipsized so changing the selected object
-    // can never move the rows below it.
+    // can never move the rows below it. The value starts where a field's
+    // text does, so a fact and an edit in one column share one text edge.
     let (slot, response) = row_slot(ui, None, Sense::hover());
-    let value_rect = slot.value;
+    let value_rect = slot
+        .value
+        .with_min_x(slot.value.left() + tokens::FIELD_TEXT_INSET);
     let rect = slot.rect;
     let status_prefix = if mark.is_some() {
         PROBLEM_MARK_ADVANCE

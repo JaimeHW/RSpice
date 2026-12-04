@@ -609,7 +609,10 @@ fn identity_row(ui: &mut Ui, draft: &mut ComponentPropertyDraft, identity: Insta
                 .map(PropertyValue::display_string)
                 .or_else(|| identity.name.map(str::to_owned))
                 .unwrap_or_default();
-            if rspice_ui_kit::widgets::mono_input(ui, "Name", &mut name, width).changed() {
+            // In the value tone the fields below set a typed value in.
+            if rspice_ui_kit::widgets::mono_input_with_hint(ui, "Name", &mut name, "", width, None)
+                .changed()
+            {
                 draft.set_value("name", PropertyValue::String(name));
             }
         });

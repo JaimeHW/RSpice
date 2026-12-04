@@ -613,12 +613,25 @@ fn edit_row_in(
     let captioned = caption.unit.is_some() || caption.description.is_some();
     let editable = !cx.model.schematic_edit_read_only();
     if !editable {
+        // A value nobody set reads faint, as its empty field shows it where
+        // the document can be edited, never in an authored value's ink.
         let value = field_value(component, &field);
-        let shown = if value.is_empty() { hint } else { &value };
-        if captioned {
-            property_row_captioned(ui, label, shown, caption);
-        } else {
-            property_row(ui, label, shown);
+        let faint = crate::ui::tokens::Tokens::get(ui.ctx()).color.text_faint;
+        match (value.is_empty(), captioned) {
+            (false, true) => {
+                property_row_captioned(ui, label, &value, caption);
+            }
+            (false, false) => {
+                property_row(ui, label, &value);
+            }
+            (true, true) => {
+                crate::workbench::design_system::property_row_captioned_default(
+                    ui, label, hint, caption,
+                );
+            }
+            (true, false) => {
+                crate::workbench::design_system::property_row_toned(ui, label, hint, faint);
+            }
         }
         return (None, false);
     }

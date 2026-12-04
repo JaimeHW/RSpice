@@ -166,11 +166,42 @@ pub fn property_row_captioned(
     value: &str,
     caption: PropertyRowCaption<'_>,
 ) -> Response {
+    let tone = Tokens::get(ui.ctx()).color.text;
+    captioned_row(ui, label, value, caption, tone)
+}
+
+/// [`property_row_captioned`] for a value nobody set: `default`, the value
+/// that applies, faint, as an editable row shows it in its empty field.
+pub fn property_row_captioned_default(
+    ui: &mut Ui,
+    label: &str,
+    default: &str,
+    caption: PropertyRowCaption<'_>,
+) -> Response {
+    let tone = Tokens::get(ui.ctx()).color.text_faint;
+    captioned_row(ui, label, default, caption, tone)
+}
+
+/// A read-only captioned row with its value in `tone`, on the text edge of
+/// the fields beside it. An empty value states no unit.
+fn captioned_row(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    caption: PropertyRowCaption<'_>,
+    tone: egui::Color32,
+) -> Response {
     let t = Tokens::get(ui.ctx());
     let (slot, response) = row_slot(ui, None, Sense::hover());
     caption_label(ui, slot.label, label, caption.description);
-    let value_rect = slot.value;
+    let value_rect = slot
+        .value
+        .with_min_x(slot.value.left() + tokens::FIELD_TEXT_INSET);
     let value_column = value_rect.width();
+    let caption = PropertyRowCaption {
+        unit: caption.unit.filter(|_| !value.is_empty()),
+        ..caption
+    };
     let unit = unit_galley(ui, caption.unit, tokens::FS_1, t.color.text_faint);
     let unit_room = unit
         .as_ref()
@@ -178,14 +209,14 @@ pub fn property_row_captioned(
     // The body-sized mono value of the schematic inspector's read-only rows.
     let font = theme::mono(tokens::FS_1, FontWeight::Regular);
     let shown = elide_text(ui, value, &font, (value_column - unit_room).max(1.0));
-    let value_galley = ui.painter().layout_no_wrap(shown, font, t.color.text);
+    let value_galley = ui.painter().layout_no_wrap(shown, font, tone);
     let value_width = value_galley.size().x;
     let value_top = value_rect.center().y - value_galley.size().y * 0.5;
     let baseline = value_top + first_baseline(&value_galley);
     ui.painter().with_clip_rect(value_rect).galley(
         Pos2::new(value_rect.left(), value_top),
         value_galley,
-        t.color.text,
+        tone,
     );
     if let Some(galley) = unit {
         ui.painter().with_clip_rect(value_rect).galley(
