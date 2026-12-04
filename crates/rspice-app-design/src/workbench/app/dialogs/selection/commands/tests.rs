@@ -638,8 +638,11 @@ fn select_all_takes_every_class_the_filter_admits_including_annotations() {
     }
 }
 
+/// Select all on an empty sheet selects nothing and says nothing, as KiCad
+/// and Virtuoso do; the filter is named only when it kept out what the
+/// sheet holds.
 #[test]
-fn select_all_says_when_the_filter_admits_nothing() {
+fn select_all_names_the_filter_only_when_it_kept_something_out() {
     let mut state = DesignTestHost::default();
     state
         .model
@@ -655,7 +658,26 @@ fn select_all_says_when_the_filter_admits_nothing() {
         &mut state.model,
         &mut state.workbench
     ));
-    assert_eq!(last_prompt(&state), "Nothing matches the selection filter.");
+    assert!(state.workbench.prompt.is_none());
+
+    state
+        .model
+        .schematic
+        .add_wire(vec![Point::new(0, 0), Point::new(40, 0)])
+        .unwrap();
+    state.sync_active_schematic_to_workspace();
+    crate::schematic::view::sheet_visibility::SelectionFilterKind::WiresAndBuses
+        .flip(&mut state.design.schematic_selection_filter);
+    assert!(!select_all_schematic_objects(
+        state.design.schematic_selection_filter,
+        &mut state.model,
+        &mut state.workbench
+    ));
+    assert_eq!(
+        last_prompt(&state),
+        "Nothing selected: Edit, Selection filter keeps out everything on this sheet."
+    );
+    assert!(state.model.schematic.session.editor.selection.is_empty());
 }
 
 #[test]

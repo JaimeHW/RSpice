@@ -261,7 +261,9 @@ pub fn paste_schematic_clipboard(
     wb.prompt(message);
 }
 
-/// Select every object on the active sheet that `filter` admits.
+/// Select every object on the active sheet that `filter` admits. An empty
+/// sheet selects nothing and says nothing; the filter is named only when it
+/// kept out what the sheet holds.
 pub fn select_all_schematic_objects(
     filter: SchematicSelectionFilter,
     model: &mut Model,
@@ -270,7 +272,12 @@ pub fn select_all_schematic_objects(
     let selection = selectable_objects_on_active_sheet(filter, model);
     let count = selection.count();
     if count == 0 {
-        wb.prompt("Nothing matches the selection filter.");
+        let held = selectable_objects_on_active_sheet(SchematicSelectionFilter::default(), model);
+        if held.count() != 0 {
+            wb.prompt(
+                "Nothing selected: Edit, Selection filter keeps out everything on this sheet.",
+            );
+        }
         return false;
     }
     replace_schematic_selection(model, selection);
