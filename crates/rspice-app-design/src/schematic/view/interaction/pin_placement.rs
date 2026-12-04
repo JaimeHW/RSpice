@@ -38,6 +38,7 @@ pub(super) fn place_pending_port(state: &mut CanvasParts<'_>, grid_pos: Point) {
     let name = pending.name.clone();
     match state.model.schematic.place_pending_port(grid_pos, pending) {
         Ok(stable_id) => {
+            state.model.schematic.session.editor.selection.clear();
             let more = state
                 .model
                 .schematic

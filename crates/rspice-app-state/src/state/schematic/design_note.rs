@@ -48,7 +48,6 @@ impl SchematicState {
             (pending.text_size_percent, pending.align),
         )?;
         self.session.editor.selection.clear();
-        self.session.editor.selection.select_design_note(edit.value);
         self.finish_document_edit(edit.committed);
         if edit.committed {
             Ok(edit.value)

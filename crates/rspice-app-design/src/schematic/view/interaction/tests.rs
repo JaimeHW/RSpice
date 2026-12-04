@@ -2086,3 +2086,97 @@ fn automatic_t_marker_is_not_an_explicit_junction_toggle_target() {
     assert!(state.model.schematic.has_junction(point));
     assert!(!state.model.schematic.can_undo());
 }
+
+/// A placement leaves nothing selected, whatever it places: a part, a wire
+/// route, a label, a junction, a bus and a note each let go of what was
+/// selected before and do not take the selection themselves, so the next
+/// click places again and a stale selection is not what Delete or a turn
+/// acts on.
+#[test]
+fn a_placement_leaves_nothing_selected() {
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().wires = vec![
+        Wire::new(1, vec![Point::new(0, 20), Point::new(40, 20)]),
+        Wire::new(2, vec![Point::new(20, 0), Point::new(20, 40)]),
+    ];
+    state.model.schematic.init_undo_history();
+    let mut wrong = Vec::new();
+    let mut check = |state: &mut DesignTestHost, what: &str| {
+        let selection = &mut state.model.schematic.session.editor.selection;
+        if !selection.is_empty() {
+            wrong.push(format!("{what} left {selection:?} selected"));
+        }
+        selection.select_only_wire(1);
+    };
+    check(&mut state, "nothing");
+
+    state
+        .model
+        .schematic
+        .arm_tool(Tool::Place(ComponentType::Resistor));
+    place_component(
+        &mut canvas_parts(&mut state),
+        ComponentType::Resistor,
+        Point::new(200, 200),
+    );
+    assert_eq!(state.model.schematic.document().components.len(), 1);
+    check(&mut state, "a placed part");
+
+    state.model.schematic.arm_tool(Tool::Wire);
+    state.model.schematic.start_wire(Point::new(100, 100));
+    state.model.schematic.extend_wire(Point::new(140, 100));
+    state.model.schematic.extend_wire(Point::new(140, 140));
+    finish_wire_on_active_sheet(&mut state.model).expect("the route is drawn");
+    check(&mut state, "a drawn wire");
+
+    state.model.schematic.arm_tool(Tool::Label);
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .pending_net_label_sequence = Some(
+        rspice_schematic_editor::session::net_label_sequence::NetLabelSequence::repeating(
+            "OUT",
+            Default::default(),
+        ),
+    );
+    assert!(crate::workbench::app::place_sequenced_net_label_in(
+        &mut state.model,
+        &mut state.workbench,
+        false,
+        Point::new(120, 100),
+    ));
+    assert_eq!(state.model.schematic.document().net_labels.len(), 1);
+    check(&mut state, "a placed label");
+
+    state.model.schematic.arm_tool(Tool::Junction);
+    assert_eq!(
+        commit_explicit_junction(&mut canvas_parts(&mut state), Point::new(20, 20)),
+        JunctionPlacementOutcome::Placed(Point::new(20, 20))
+    );
+    check(&mut state, "a placed junction");
+
+    state
+        .model
+        .schematic
+        .add_bus(vec![Point::new(0, 300), Point::new(100, 300)], None)
+        .expect("the bus is drawn");
+    check(&mut state, "a drawn bus");
+
+    let pending = PendingDesignNotePlacement::new(
+        DesignNoteKind::PlainText,
+        "Bias network",
+        state.model.schematic.topology_version(),
+        &state.model.schematic.document().design_notes,
+    )
+    .unwrap()
+    .with_source(super::super::requests::editor_request_source(&state));
+    state.model.schematic.session.editor.pending_design_note = Some(pending);
+    state.model.schematic.session.editor.tool = Tool::DesignNote;
+    place_pending_design_note(&mut canvas_parts(&mut state), Point::new(20, 330));
+    assert_eq!(state.model.schematic.document().design_notes.len(), 1);
+    check(&mut state, "a placed note");
+
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

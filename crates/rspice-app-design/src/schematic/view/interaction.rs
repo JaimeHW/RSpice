@@ -788,6 +788,7 @@ pub(super) fn place_component(
                     connect_pins_inside_wires(workspace, schematic, id, &symbols);
                 });
             if changed {
+                state.model.schematic.session.editor.selection.clear();
                 log::info!("Placed library cell instance at {:?}", grid_pos);
             }
         }
@@ -803,6 +804,7 @@ pub(super) fn place_component(
                 },
             );
             if changed {
+                state.model.schematic.session.editor.selection.clear();
                 log::info!("Placed {:?} at {:?}", component_type, grid_pos);
             }
         }
@@ -1165,12 +1167,15 @@ fn commit_explicit_junction(
         return JunctionPlacementOutcome::Removed(target);
     }
 
-    state
+    if state
         .model
         .schematic
         .with_undo("place junction", |schematic| {
             schematic.add_junction(target);
-        });
+        })
+    {
+        state.model.schematic.session.editor.selection.clear();
+    }
     JunctionPlacementOutcome::Placed(target)
 }
 

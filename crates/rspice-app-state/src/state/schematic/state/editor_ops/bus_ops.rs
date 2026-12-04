@@ -22,7 +22,6 @@ impl SchematicState {
         }
         let edit = self.design.add_bus(points, declaration)?;
         self.session.editor.selection.clear();
-        self.session.editor.selection.select_bus(edit.value);
         self.finish_document_edit(edit.committed);
         Ok(edit.value)
     }
@@ -90,7 +89,6 @@ impl SchematicState {
             slice,
         )?;
         self.session.editor.selection.clear();
-        self.session.editor.selection.select_bus_tap(edit.value);
         self.finish_document_edit(edit.committed);
         Ok(edit.value)
     }
@@ -119,7 +117,6 @@ impl SchematicState {
             &pending.slice,
         )?;
         self.session.editor.selection.clear();
-        self.session.editor.selection.select_bus_tap(edit.value);
         self.finish_document_edit(edit.committed);
         Ok(edit.value)
     }

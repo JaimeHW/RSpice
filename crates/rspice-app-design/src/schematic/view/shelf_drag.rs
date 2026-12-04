@@ -158,6 +158,7 @@ pub(super) fn commit_shelf_drop(
     if !changed {
         return ShelfDropOutcome::ReadOnly;
     }
+    state.model.schematic.session.editor.selection.clear();
 
     if state.model.schematic.session.editor.tool.is_place_tool() {
         state.model.schematic.cancel_tool();

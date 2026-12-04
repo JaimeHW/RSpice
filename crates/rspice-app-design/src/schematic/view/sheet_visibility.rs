@@ -498,6 +498,9 @@ pub fn finish_wire_on_active_sheet(model: &mut Model) -> Option<u64> {
                 .follow_net_labels_to_attachment(&hidden, |part| symbols.resolved_symbol(part));
         }
     });
+    if drawn.is_some() {
+        model.schematic.session.editor.selection.clear();
+    }
     drawn
 }
 

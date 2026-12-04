@@ -104,13 +104,14 @@ fn one_drag_draws_a_rectangle_or_a_line_where_it_was_dragged() {
         assert_eq!(shapes[0].geometry, expected);
         assert_eq!(state.model.schematic.session.editor.tool, Tool::Select);
         assert!(
-            state
+            !state
                 .model
                 .schematic
                 .session
                 .editor
                 .selection
-                .has_documentation_shape(shapes[0].id)
+                .has_documentation_shape(shapes[0].id),
+            "{kind:?}: a placement leaves nothing selected"
         );
     }
 }

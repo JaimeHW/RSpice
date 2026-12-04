@@ -40,10 +40,6 @@ impl SchematicState {
         }
         let edit = self.design.place_documentation_shape(geometry)?;
         self.session.editor.selection.clear();
-        self.session
-            .editor
-            .selection
-            .select_documentation_shape(edit.value);
         self.finish_document_edit(edit.committed);
         if edit.committed {
             Ok(edit.value)

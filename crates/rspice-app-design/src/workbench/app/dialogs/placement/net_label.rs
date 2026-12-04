@@ -327,6 +327,7 @@ pub fn place_sequenced_net_label_in(
         wb.prompt(format!("{name} was not placed."));
         return true;
     }
+    model.schematic.session.editor.selection.clear();
     model.schematic.session.editor.pending_net_label_sequence =
         sequence.advance().then_some(sequence);
     sync_active_schematic(model, wb);
@@ -373,6 +374,7 @@ fn apply_commit(
     };
     match (changed, placed_id) {
         (true, Some(id)) => {
+            model.schematic.session.editor.selection.clear();
             // The tool stays armed with the next name, which the ghost shows.
             model.schematic.session.editor.pending_net_label_sequence = commit.following;
             sync_active_schematic(model, workbench);
