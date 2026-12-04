@@ -7,13 +7,10 @@
 //! same answer, or the class a part is filed under depends on which list it
 //! appears in.
 //!
-//! That is what had happened. The Models shelf classified a parsed card by
-//! its token and got `mosfet-n`; the Model Hub's part index classified the
-//! same card by rendering its model type's *display name* and got `NMOS`. One
-//! search box over both, one set of class chips over both, and two
-//! vocabularies underneath: searching `mosfet-n` found the pack's parts and
-//! not the project's, and searching `NMOS` found the project's and not the
-//! pack's.
+//! Classifying a card by its model type's *display name* instead gives `NMOS`
+//! where the token gives `mosfet-n`. Two vocabularies under one search box
+//! and one set of class chips means a search finds one list's parts and not
+//! the other's.
 //!
 //! [`DEVICE_CLASS`] is the mirror of the generator's table, and it lives here,
 //! beside the card it classifies, rather than beside either reader so there is
