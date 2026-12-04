@@ -913,6 +913,10 @@ fn command_name(command: &AnalysisCommand) -> &'static str {
         AnalysisCommand::Qpxf(_) => ".qpxf",
         AnalysisCommand::Qpnoise(_) => ".qpnoise",
         AnalysisCommand::Qpsp(_) => ".qpsp",
+        AnalysisCommand::Psp(card) => match card.carrier {
+            rspice_core::netlist::PspCarrier::Shooting => ".psp",
+            rspice_core::netlist::PspCarrier::HarmonicBalance => ".hbsp",
+        },
         AnalysisCommand::Sp { .. } => ".sp",
         AnalysisCommand::Stb { .. } => ".stb",
         AnalysisCommand::Disto { .. } => ".disto",
@@ -1797,6 +1801,19 @@ pub(crate) fn command_to_queue_item(
         }
         // `.ENVELOPE` and `.QPSP` stay refused: the queue carries an
         // `AnalysisSpec`, and neither has a manual-deck route yet.
+        // Simulate runs these from its own Analyses page, which states the
+        // ports and sidebands it reports.
+        AnalysisCommand::Psp(card) => Err(format!(
+            "{} is not read from a deck by Simulate; add {} on the Analyses page and \
+             remove the card",
+            command_name(command),
+            match card.carrier {
+                rspice_core::netlist::PspCarrier::Shooting => "Periodic S-parameters",
+                rspice_core::netlist::PspCarrier::HarmonicBalance => {
+                    "Large-signal S-parameters"
+                }
+            }
+        )),
         AnalysisCommand::Envelope(_) | AnalysisCommand::Qpsp(_) => Err(format!(
             "{} has no manual-deck queue route in this build",
             command_name(command)

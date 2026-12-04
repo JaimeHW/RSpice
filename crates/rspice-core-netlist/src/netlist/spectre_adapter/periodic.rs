@@ -44,6 +44,7 @@
 use std::collections::BTreeMap;
 
 mod quasi;
+mod scattering;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +52,7 @@ pub(super) use quasi::{
     lower_spectre_qpac, lower_spectre_qpnoise, lower_spectre_qpsp, lower_spectre_qpss,
     lower_spectre_qpxf,
 };
+pub(super) use scattering::lower_spectre_periodic_scattering;
 
 use super::values::card_value;
 use super::{
@@ -214,7 +216,7 @@ impl PeriodicSymbols {
     }
 
     /// Record what a periodic analysis says that another one reads: an
-    /// `hb`'s harmonic count, an `hbac`'s, `hbnoise`'s or `hbxf`'s sideband
+    /// `hb`'s harmonic count, an `hbac`'s, `hbnoise`'s, `hbsp`'s or `hbxf`'s sideband
     /// bound, and whether a `pss` solves an oscillator.
     pub(super) fn record_analysis(&mut self, instance: &SpectreInstance, line: usize) {
         let parameter = |name: &str| {
@@ -226,7 +228,7 @@ impl PeriodicSymbols {
         };
         match instance.master.as_str() {
             "hb" => {}
-            "hbac" | "hbnoise" => {
+            "hbac" | "hbnoise" | "hbsp" => {
                 self.harmonic_balance_sidebands
                     .push((line, parameter("maxsideband")));
                 return;

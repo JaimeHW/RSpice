@@ -30,6 +30,8 @@ pub(super) fn analysis_output_tag(analysis: &AnalysisCommand) -> Option<&'static
         AnalysisCommand::Qpxf(_) => Some("qpxf"),
         AnalysisCommand::Qpnoise(_) => Some("qpnoise"),
         AnalysisCommand::Qpsp(_) => Some("qpsp"),
+        // Refused before anything runs: no command-line document carries it.
+        AnalysisCommand::Psp(_) => None,
         AnalysisCommand::MonteCarlo(_) => Some("mc"),
         AnalysisCommand::Pss(_) => Some("pss"),
         AnalysisCommand::Pac(_) => Some("pac"),

@@ -1128,6 +1128,12 @@ impl<'a> RunContext<'a> {
             AnalysisCommand::Qpxf(card) => quasi_periodic::run_qpxf(self, card)?,
             AnalysisCommand::Qpnoise(card) => quasi_periodic::run_qpnoise(self, card)?,
             AnalysisCommand::Qpsp(card) => quasi_periodic::run_qpsp(self, card)?,
+            // Refused by the preflight before anything solves.
+            AnalysisCommand::Psp(card) => {
+                return Err(crate::commands::preflight::periodic_scattering_refusal(
+                    card,
+                ));
+            }
             AnalysisCommand::Sp { .. } => advanced::run_sparam_from_command(self, analysis)?,
             AnalysisCommand::Stb { .. } => frequency::run_stb(self, analysis)?,
             AnalysisCommand::Disto {

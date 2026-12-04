@@ -2926,6 +2926,9 @@ pub enum AnalysisCommand {
     Qpnoise(Box<super::QpnoiseCard>),
     /// Port scattering between the sidebands of an independent-phase QPSS orbit.
     Qpsp(Box<super::QpspCard>),
+    /// Port scattering between the sidebands of a periodic steady state:
+    /// `.PSP` around a shooting `.PSS`, `.HBSP` around an `.HB`.
+    Psp(Box<super::PspCard>),
 
     /// S-parameter analysis:
     /// `.SP DEC|LIN|OCT np fstart fstop [donoise] [PORT<k>=(<n+>[,<n->[,<z0>]]) ...]`
@@ -3720,6 +3723,8 @@ pub enum AnalysisCard {
     Qpxf,
     Qpnoise,
     Qpsp,
+    Psp,
+    Hbsp,
 }
 
 impl AnalysisCard {
@@ -3743,6 +3748,8 @@ impl AnalysisCard {
             Self::Qpxf => ".QPXF",
             Self::Qpnoise => ".QPNOISE",
             Self::Qpsp => ".QPSP",
+            Self::Psp => ".PSP",
+            Self::Hbsp => ".HBSP",
         }
     }
 }

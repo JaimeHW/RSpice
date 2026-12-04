@@ -149,6 +149,12 @@ pub fn matches_request(requested: PlannedAnalysisKind, planned: PlannedAnalysisK
 const SWEPT_TRANSFER_FUNCTION_UNMAPPED: &str = "This runner does not sweep a transfer \
      function; run the swept card from Simulate, or name an input source in place of the sweep.";
 
+/// `.PSP` and `.HBSP` run in core, and no shared result document carries
+/// their sideband scattering yet.
+const PERIODIC_SCATTERING_UNMAPPED: &str = "This runner has no result document for \
+     sideband S-parameters; add Periodic S-parameters or Large-signal S-parameters on the \
+     Simulate page, or remove the card.";
+
 /// Dot-command spelling and refusal reason for an authored card this build has
 /// no lossless result mapping for.
 ///
@@ -157,6 +163,9 @@ const SWEPT_TRANSFER_FUNCTION_UNMAPPED: &str = "This runner does not sweep a tra
 pub fn unmapped_deck_card(command: &AnalysisCommand) -> Option<(&'static str, &'static str)> {
     if let AnalysisCommand::Tf { sweep: Some(_), .. } = command {
         return Some((".TF", SWEPT_TRANSFER_FUNCTION_UNMAPPED));
+    }
+    if let AnalysisCommand::Psp(card) = command {
+        return Some((card.carrier.directive(), PERIODIC_SCATTERING_UNMAPPED));
     }
     let name = match command {
         AnalysisCommand::Qpss(_) => ".QPSS",
@@ -1015,6 +1024,19 @@ mod tests {
             Some("operating_point"),
             "an implicit operating point answers the operating_point request"
         );
+    }
+
+    #[test]
+    fn a_periodic_scattering_card_is_refused_before_it_runs() {
+        for card in [".PSP", ".HBSP"] {
+            let netlist = Netlist::parse(&format!(
+                "ports\nR1 a 0 50\nP1 a 0 PORT=1 Z0=50 DC 0\n.pss fund=1Meg\n.hb 1Meg\n\
+                 {card} LIN 2 1k 2k\n.end\n"
+            ))
+            .expect("the deck parses");
+            let refused = netlist.analyses.iter().find_map(unmapped_deck_card);
+            assert_eq!(refused, Some((card, PERIODIC_SCATTERING_UNMAPPED)));
+        }
     }
 
     #[test]

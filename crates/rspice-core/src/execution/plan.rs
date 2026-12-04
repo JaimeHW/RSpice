@@ -823,6 +823,22 @@ impl DeckPlan {
                                 required: "a preceding .PSS",
                             },
                         )?),
+                        AnalysisCommand::Psp(card) => {
+                            let (upstream, required) = match card.carrier {
+                                crate::netlist::PspCarrier::Shooting => {
+                                    (last_pss, "a preceding .PSS")
+                                }
+                                crate::netlist::PspCarrier::HarmonicBalance => {
+                                    (last_hb, "a preceding .HB")
+                                }
+                            };
+                            AnalysisRequest::new(kind).with_upstream(upstream.ok_or(
+                                DeckPlanError::MissingUpstreamAnalysis {
+                                    card: card.carrier.directive(),
+                                    required,
+                                },
+                            )?)
+                        }
                         AnalysisCommand::Envelope(_) => AnalysisRequest::new(kind).with_upstream(
                             last_hb.ok_or(DeckPlanError::MissingUpstreamAnalysis {
                                 card: ".ENVELOPE",
@@ -1571,6 +1587,10 @@ pub(super) fn analysis_kind(command: &crate::netlist::AnalysisCommand) -> Analys
         AnalysisCommand::Qpxf(_) => AnalysisKind::Qpxf,
         AnalysisCommand::Qpnoise(_) => AnalysisKind::Qpnoise,
         AnalysisCommand::Qpsp(_) => AnalysisKind::Qpsp,
+        AnalysisCommand::Psp(card) => match card.carrier {
+            crate::netlist::PspCarrier::Shooting => AnalysisKind::Psp,
+            crate::netlist::PspCarrier::HarmonicBalance => AnalysisKind::Hbsp,
+        },
         AnalysisCommand::Disto { .. } => AnalysisKind::Distortion,
         AnalysisCommand::Sp { .. } => AnalysisKind::Sp,
         AnalysisCommand::Noise { .. } | AnalysisCommand::NoiseData { .. } => AnalysisKind::Noise,

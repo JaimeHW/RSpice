@@ -49,6 +49,35 @@ fn a_loop_gain_around_a_shooting_steady_state_is_refused_with_its_alternatives()
 }
 
 #[test]
+fn a_periodic_scattering_card_names_the_page_that_runs_it() {
+    for (card, page) in [
+        (
+            ".psp lin 2 1k 2k",
+            ".psp is not read from a deck by Simulate; add Periodic \
+             S-parameters on the Analyses page and remove the card",
+        ),
+        (
+            ".hbsp lin 2 1k 2k",
+            ".hbsp is not read from a deck by Simulate; add \
+             Large-signal S-parameters on the Analyses page and remove the card",
+        ),
+    ] {
+        let errors = build_manual_deck_queue(
+            27.0,
+            &format!(
+                "ports\nV1 a 0 SIN(0 0.1 1Meg)\nR1 a b 50\nP1 b 0 PORT=1 Z0=50 DC 0\n\
+                 .pss fund=1Meg\n.hb 1Meg\n{card}\n.end\n"
+            ),
+        )
+        .expect_err("Simulate reads no periodic scattering card");
+        assert!(
+            errors.iter().any(|error| error.contains(page)),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn a_loop_transmission_is_refused_rather_than_reported_as_the_return_ratio() {
     let errors = build_manual_deck_queue(
         27.0,

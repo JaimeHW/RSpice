@@ -1,5 +1,6 @@
 //! Periodic port scattering from one authenticated circuit and linearization.
 
+mod card;
 mod noise;
 
 pub use noise::PspNoiseCorrelation;

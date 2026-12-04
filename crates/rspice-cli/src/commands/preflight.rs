@@ -101,6 +101,20 @@ fn dc_points(spec: DcSweepSpec, limits: ResourceLimits) -> Result<usize, CliErro
     Ok(values.len())
 }
 
+/// `.PSP` and `.HBSP` run in the engine, and no command-line result
+/// document carries their sideband scattering yet, so a deck holding one is
+/// refused before anything solves.
+pub(crate) fn periodic_scattering_refusal(card: &rspice_core::netlist::PspCard) -> CliError {
+    let (directive, page) = match card.carrier {
+        rspice_core::netlist::PspCarrier::Shooting => (".PSP", "Periodic S-parameters"),
+        rspice_core::netlist::PspCarrier::HarmonicBalance => (".HBSP", "Large-signal S-parameters"),
+    };
+    invalid(format!(
+        "the command line has no result document for {directive}'s sideband S-parameters; \
+         add {page} on the Simulate page, or remove the card"
+    ))
+}
+
 pub(crate) fn netlist(
     netlist: &Netlist,
     input: &Path,
@@ -246,6 +260,7 @@ fn analysis_request(
         AnalysisCommand::Qpss(card) => rspice_core::engine::QpssConfig::from_qpss_card(card)
             .map(|_| ())
             .map_err(CliError::from),
+        AnalysisCommand::Psp(card) => Err(periodic_scattering_refusal(card)),
         // Remaining typed cards validate their scalar contracts while parsing.
         _ => Ok(()),
     }
@@ -329,4 +344,41 @@ pub(crate) fn check_requests(
         }
     }
     Ok(deferred)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_periodic_scattering_card_is_refused_before_anything_solves() {
+        for (card, page) in [
+            (".PSP", "add Periodic S-parameters on the Simulate page"),
+            (
+                ".HBSP",
+                "add Large-signal S-parameters on the Simulate page",
+            ),
+        ] {
+            let deck = Netlist::parse(&format!(
+                "ports\nR1 a 0 50\nP1 a 0 PORT=1 Z0=50 DC 0\n.pss fund=1Meg\n.hb 1Meg\n\
+                 {card} LIN 2 1k 2k\n.end\n"
+            ))
+            .expect("the deck parses");
+            let error = netlist(
+                &deck,
+                Path::new("ports.cir"),
+                ResourceLimits::default(),
+                None,
+            )
+            .expect_err(card)
+            .to_string();
+            assert!(
+                error.contains(&format!(
+                    "the command line has no result document for {card}'s sideband \
+                     S-parameters; {page}, or remove the card"
+                )),
+                "{error}"
+            );
+        }
+    }
 }

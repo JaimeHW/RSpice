@@ -18,7 +18,7 @@ use crate::netlist::{HbxfCard, HbxfFrequencyAxis, HbxfOutput, HbxfSidebands, Hbx
 mod sampling;
 
 /// Read the shared `DEC|LIN|OCT np fstart fstop` sweep spec.
-fn card_sweep(
+pub(super) fn card_sweep(
     stream: &mut TokenStream,
     line: usize,
     params: &ParamContext,

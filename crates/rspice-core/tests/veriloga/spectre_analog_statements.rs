@@ -184,9 +184,9 @@ fn recognized_but_unsupported_constructs_say_why() {
             "zero-volt probe",
         ),
         (
-            "psp",
-            "simulator lang=spectre\npsp1 psp start=1 stop=1G dec=10\n",
-            "add Periodic S-parameters on the Simulate page",
+            "envlp",
+            "simulator lang=spectre\nenv1 envlp clockname=\"frf\" stop=1u\n",
+            "state the envelope in SPICE as .HB and .ENVELOPE FREEZE=",
         ),
         (
             "options",
@@ -263,22 +263,46 @@ fn periodic_analyses_lower_to_the_spice_cards_that_state_them() {
         .expect("each small-signal analysis binds to the steady state before it");
 }
 
-const SHOOTING_EVERY_SOURCE_TRANSFER_REFUSAL: &str = "Spectre's pxf analysis reports the \
-     transfer from every source into one output around a pss, and RSpice reads every source's \
-     transfer only around a harmonic-balance steady state; solve the steady state with hb and \
-     read the transfers with hbxf, or state each path as a .PXF card with INPUT= and FROM=PSS";
-
+/// Spectre's pxf reads the transfer from every source into one output
+/// around the pss before it, as the every-source `.PXF` does with
+/// `FROM=PSS`.
 #[test]
-fn every_source_transfers_around_a_pss_are_refused_with_what_to_write() {
-    let message = refuse(
+fn every_source_transfers_around_a_pss_lower_onto_the_every_source_pxf() {
+    let netlist = adapt(
         "pxf",
-        "simulator lang=spectre\npxf1 (out 0) pxf start=1k stop=1M dec=10\n",
+        "simulator lang=spectre\n\
+         V1 (in 0) vsource type=sine ampl=1 freq=1M\n\
+         R1 (in out) resistor r=1k\n\
+         C1 (out 0) capacitor c=1n\n\
+         pss1 pss fund=1M\n\
+         pxf1 (out 0) pxf start=1k stop=1M dec=10\n",
     );
+    let [AnalysisCommand::Pss(_), AnalysisCommand::Hbxf(card)] = netlist.analyses.as_slice() else {
+        panic!(
+            "a pss and its pxf lower to .PSS and .PXF: {:?}",
+            netlist.analyses
+        );
+    };
+    let written = Netlist::parse(
+        "pxf\nR1 out 0 1k\n.PSS FUND=1Meg\n\
+         .PXF DEC 10 1k 1Meg OUT=V(out) SOURCES=ALL MAXSIDEBAND=7 FROM=PSS\n.end\n",
+    )
+    .unwrap();
+    let [_, AnalysisCommand::Hbxf(expected)] = written.analyses.as_slice() else {
+        panic!("the hand-written cards parse: {:?}", written.analyses);
+    };
+    assert_eq!(card, expected);
+    // As a pac does, a pxf with no pss before it lowers, and the plan refuses
+    // it before anything solves.
+    let alone = adapt(
+        "pxf-alone",
+        "simulator lang=spectre\nR1 (out 0) resistor r=1k\npxf1 (out 0) pxf start=1k stop=1M dec=10\n",
+    );
+    let message = rspice_core::execution::DeckPlan::from_netlist(&alone, &Default::default())
+        .expect_err("a pxf with no pss before it has no steady state to read")
+        .to_string();
     assert!(
-        message.contains(&format!(
-            "unsupported native Spectre instance master 'pxf': \
-             {SHOOTING_EVERY_SOURCE_TRANSFER_REFUSAL}"
-        )),
+        message.contains(".PXF requires") && message.contains(".PSS"),
         "{message}"
     );
 }
@@ -381,11 +405,6 @@ fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
              vsource declared in this file",
         ),
         (
-            "pxf",
-            "pxf1 (in 0) pxf start=1k stop=1M dec=10",
-            "unsupported native Spectre instance master 'pxf'",
-        ),
-        (
             "pz",
             "pz1 pz start=1 stop=1G",
             "unknown native Spectre instance master 'pz'",
@@ -400,12 +419,13 @@ fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
     for (name, statement) in [
         ("hb", "hb1 hb fundfreqs=[1G] maxharms=[8]"),
         ("pss", "pss1 pss fund=1G harms=5"),
+        ("pxf", "pxf1 (in 0) pxf start=1k stop=1M dec=10"),
     ] {
         let netlist = adapt(&format!("va-analysis-{name}"), &deck(statement));
         assert!(
             matches!(
                 netlist.analyses.as_slice(),
-                [AnalysisCommand::Hb(_) | AnalysisCommand::Pss(_)]
+                [AnalysisCommand::Hb(_) | AnalysisCommand::Pss(_) | AnalysisCommand::Hbxf(_)]
             ),
             "'{name}' in a Verilog-A deck must lower to its analysis card, got: {:?}",
             netlist.analyses

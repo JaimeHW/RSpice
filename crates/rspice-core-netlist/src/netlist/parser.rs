@@ -180,6 +180,7 @@ mod model_references;
 #[doc(hidden)]
 pub mod monte_carlo_identity;
 mod periodic_cards;
+mod psp_card;
 mod pspice_stim;
 mod qpac_card;
 mod qpnoise_card;

@@ -1437,20 +1437,10 @@ spectre_constructs! {
         ["hbstb"],
     ),
     MasterPeriodicStability => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pstb"]),
-    MasterPeriodicScattering => (
-        SpectreNamespace::Master,
-        SpectreSupport::Unsupported(
-            "Spectre's psp analysis has no RSpice card to read it onto; remove it from the deck \
-             and add Periodic S-parameters on the Simulate page",
-        ),
-        ["psp"],
-    ),
+    MasterPeriodicScattering => (SpectreNamespace::Master, SpectreSupport::Lowered, ["psp"]),
     MasterHarmonicBalanceScattering => (
         SpectreNamespace::Master,
-        SpectreSupport::Unsupported(
-            "Spectre's hbsp analysis has no RSpice card to read it onto; remove it from the deck \
-             and add Large-signal S-parameters on the Simulate page",
-        ),
+        SpectreSupport::Lowered,
         ["hbsp"],
     ),
     MasterQpss => (SpectreNamespace::Master, SpectreSupport::Lowered, ["qpss"]),
@@ -2171,6 +2161,20 @@ fn lower_spectre_analysis(
         "qpnoise" => periodic::lower_spectre_qpnoise(instance, symbols, &mut parameters, line)?,
         "qpxf" => periodic::lower_spectre_qpxf(instance, symbols, &mut parameters, line)?,
         "qpsp" => periodic::lower_spectre_qpsp(instance, symbols, &mut parameters, line)?,
+        "psp" => periodic::lower_spectre_periodic_scattering(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            Carrier::Shooting,
+        )?,
+        "hbsp" => periodic::lower_spectre_periodic_scattering(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            Carrier::HarmonicBalance,
+        )?,
         _ => {
             return Err(unsupported_construct(
                 SpectreNamespace::Master,
@@ -2192,7 +2196,7 @@ const ANALYSIS_TOOL_CONTROLS: &[&str] = &["write", "writefinal", "annotate", "ti
 const LOWERED_ANALYSES: &[&str] = &[
     "tran", "dc", "ac", "noise", "sweep", "acmatch", "pss", "hb", "pac", "hbac", "pnoise",
     "hbnoise", "pxf", "hbxf", "sp", "stb", "hbstb", "pstb", "qpss", "qpac", "qpnoise", "qpxf",
-    "qpsp",
+    "qpsp", "psp", "hbsp",
 ];
 
 fn lower_spectre_transient(

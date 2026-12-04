@@ -374,6 +374,7 @@ mod tests {
             A::Qpxf(_) => "Qpxf",
             A::Qpnoise(_) => "Qpnoise",
             A::Qpsp(_) => "Qpsp",
+            A::Psp(_) => "Psp",
             A::Sp { .. } => "Sp",
             A::Stb { .. } => "Stb",
             A::Disto { .. } => "Disto",

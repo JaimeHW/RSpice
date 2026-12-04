@@ -15,7 +15,9 @@ use rspice_core::analysis::pac::PacConfig;
 use rspice_core::analysis::pss::PssConfig;
 use rspice_core::analysis::stb::StbConfig;
 use rspice_core::engine::{Engine, HbAnalysisResult, QpssConfig, SimulationConfig};
-use rspice_core::netlist::{AnalysisCommand, Netlist, PeriodicSourceSelector, StbCarrier};
+use rspice_core::netlist::{
+    AnalysisCommand, Netlist, PeriodicSourceSelector, PspCarrier, StbCarrier,
+};
 
 fn spectre(name: &str, source: &str) -> Netlist {
     Netlist::parse_with_path(
@@ -259,6 +261,43 @@ fn answers(netlist: &Netlist) -> Vec<(String, Vec<Complex64>)> {
                     .collect();
                 answers.push((".QPSP".to_owned(), values));
             }
+            AnalysisCommand::Psp(card) => {
+                let result = match card.carrier {
+                    PspCarrier::Shooting => engine.run_psp_card_from_pss_with_abort(
+                        netlist,
+                        card,
+                        shooting.as_ref().expect("a pss precedes the psp"),
+                        &NoAbort,
+                    ),
+                    PspCarrier::HarmonicBalance => engine.run_hbsp_card_from_hb_with_abort(
+                        netlist,
+                        card,
+                        &harmonic_balance
+                            .as_ref()
+                            .expect("an hb precedes the hbsp")
+                            .operating_point,
+                        &NoAbort,
+                    ),
+                }
+                .expect("periodic S-parameters solve");
+                let sidebands = usize::try_from(result.sideband_max - result.sideband_min + 1)
+                    .expect("a sideband window");
+                let channels = result.ports.len() * sidebands;
+                let values = result
+                    .data
+                    .iter()
+                    .flat_map(|matrix| {
+                        let mut values = vec![real(matrix.frequency)];
+                        for row in 1..=channels {
+                            for column in 1..=channels {
+                                values.push(matrix.get(row, column));
+                            }
+                        }
+                        values
+                    })
+                    .collect();
+                answers.push((card.carrier.directive().to_owned(), values));
+            }
             other => panic!("the deck holds no {other:?}"),
         }
     }
@@ -452,6 +491,65 @@ fn a_spectre_pxf_reads_every_source_around_the_pss_before_it() {
              .PXF LIN 4 100k 400k OUT=V(out) SOURCES=ALL MAXSIDEBAND=2 FROM=PSS\n"
         ),
     );
+}
+
+#[test]
+fn spectre_periodic_s_parameters_answer_what_their_spice_cards_answer() {
+    // A diode the LO pumps, between two 50 Ohm ports.
+    let mixer = "VLO (lo 0) vsource type=sine ampl=0.3 freq=1M sinedc=0.6 fundname=\"flo\"\n\
+                 R0 (lo a) resistor r=100\n\
+                 D1 (a 0) dm\n\
+                 R1 (p1 a) resistor r=50\n\
+                 R2 (a p2) resistor r=50\n\
+                 P1 (p1 0) port num=1\n\
+                 P2 (p2 0) port num=2\n\
+                 model dm diode is=1e-14 cjo=1p\n";
+    let spice_mixer = "VVLO lo 0 SIN(0.6 0.3 1Meg 0 0 0)\n\
+                       R0 lo a 100\n\
+                       D1 a 0 dm\n\
+                       R1 p1 a 50\n\
+                       R2 a p2 50\n\
+                       PP1 p1 0 PORT=1 Z0=50 DC 0\n\
+                       PP2 p2 0 PORT=2 Z0=50 DC 0\n\
+                       .model dm d(is=1e-14 cjo=1p)\n";
+    assert_same_answers(
+        "pumped-ports",
+        &format!(
+            "{mixer}pss1 pss fund=1M\n\
+             psp1 psp start=10k stop=100k lin=3 ports=[P2 P1] portharmsvec=[1 0 2 0] \
+             maxsideband=2 donoise=no\n"
+        ),
+        &format!("{spice_mixer}.PSS FUND=1Meg\n.PSP LIN 4 10k 100k PORTS=(2,1) MAXSIDEBAND=2\n"),
+    );
+    assert_same_answers(
+        "balanced-ports",
+        &format!(
+            "{mixer}hb1 hb funds=[\"flo\"] maxharms=[8]\n\
+             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 sweeptype=relative donoise=no\n"
+        ),
+        &format!(
+            "{spice_mixer}.HB 1Meg HARMS=8 SOURCE1=VVLO\n\
+             .HBSP LIN 4 10k 100k MAXSIDEBAND=2 FROM=HB\n"
+        ),
+    );
+    // Each card binds the steady state it names and is refused without one.
+    for (card, required) in [(".PSP", "a preceding .PSS"), (".HBSP", "a preceding .HB")] {
+        let other = if card == ".PSP" {
+            ".HB 1Meg"
+        } else {
+            ".PSS FUND=1Meg"
+        };
+        let error = rspice_core::execution::DeckPlan::from_netlist(
+            &spice(
+                "unbound",
+                &format!("{spice_mixer}{other}\n{card} LIN 2 1k 2k\n"),
+            ),
+            &Default::default(),
+        )
+        .expect_err("the card names a steady state the deck lacks")
+        .to_string();
+        assert!(error.contains(card) && error.contains(required), "{error}");
+    }
 }
 
 #[test]

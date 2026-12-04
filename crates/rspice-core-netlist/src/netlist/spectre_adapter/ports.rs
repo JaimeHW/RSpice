@@ -104,10 +104,10 @@ impl NetworkSymbols {
     }
 
     /// Record what an analysis says about the deck's ports: an `sp`'s or
-    /// `qpsp`'s port list, and whether it reads noise.
+    /// `qpsp`'s, `psp`'s or `hbsp`'s port list, and whether it reads noise.
     pub(super) fn record_analysis(&mut self, instance: &SpectreInstance, line: usize) {
         match instance.master.as_str() {
-            "sp" | "qpsp" => self.scattering.push(ScatteringStatement {
+            "sp" | "qpsp" | "psp" | "hbsp" => self.scattering.push(ScatteringStatement {
                 description: describe(instance),
                 master: instance.master.clone(),
                 line,
@@ -218,7 +218,7 @@ impl NetworkSymbols {
             }
         } else if !self.scattering.is_empty() {
             // Every port by its `num=`: what an `sp` without a list reads,
-            // and what a `qpsp` without one reads too.
+            // and what a periodic one without a list reads too.
             let every = sp.first().copied().or_else(|| {
                 self.scattering
                     .iter()
@@ -252,7 +252,7 @@ impl NetworkSymbols {
                 (Some(statement), false) => {
                     return Err(every_port_refusal(statement, &top));
                 }
-                // Only `qpsp`s that list their ports: they name them by
+                // Only periodic analyses that list their ports: they name them by
                 // number on the card, so any numbering serves.
                 (None, false) => {
                     for (index, port) in top.iter().enumerate() {

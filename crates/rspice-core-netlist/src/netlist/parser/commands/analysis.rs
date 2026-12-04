@@ -109,6 +109,8 @@ enum AnalysisHead {
     Qpxf,
     Qpac,
     Qpsp,
+    Psp,
+    Hbsp,
     Qpss,
     Hb,
     Pss,
@@ -334,6 +336,18 @@ pub static ANALYSIS_KEYWORDS: &[AnalysisKeyword] = &[
         "Quasi-periodic S-parameters.",
     ),
     card(
+        AnalysisHead::Psp,
+        &[".psp"],
+        "lin|dec|oct <points> <start> <stop> [ports=(…)] [maxsideband=<k>]",
+        "Periodic S-parameters around a .pss.",
+    ),
+    card(
+        AnalysisHead::Hbsp,
+        &[".hbsp"],
+        "lin|dec|oct <points> <start> <stop> [ports=(…)] [maxsideband=<k>]",
+        "Periodic S-parameters around an .hb.",
+    ),
+    card(
         AnalysisHead::Lin,
         &[".lin"],
         "[sparcalc=<0|1>] [<key>=<value> …]",
@@ -547,6 +561,22 @@ impl ParsedAnalysisCard {
             }
             AnalysisHead::Qpsp => {
                 analysis = Some(qpsp_card::parse(stream, line_num, params)?);
+            }
+            AnalysisHead::Psp => {
+                analysis = Some(psp_card::parse(
+                    stream,
+                    line_num,
+                    params,
+                    crate::netlist::PspCarrier::Shooting,
+                )?);
+            }
+            AnalysisHead::Hbsp => {
+                analysis = Some(psp_card::parse(
+                    stream,
+                    line_num,
+                    params,
+                    crate::netlist::PspCarrier::HarmonicBalance,
+                )?);
             }
             AnalysisHead::Qpss => {
                 analysis = Some(qpss_card::parse(stream, line_num, params)?);
