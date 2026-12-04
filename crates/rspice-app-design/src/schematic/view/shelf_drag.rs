@@ -113,7 +113,22 @@ impl SchematicShelfDragPayload {
             Self::Stimulus(placement) => {
                 format!("{} r{}", placement.definition(), placement.revision())
             }
-            Self::NativeDevice { model, .. } => model.clone(),
+            // The row's own name, and the card when it carries one: "Zener
+            // Diode", "Diode 1N4148".
+            Self::NativeDevice {
+                kind,
+                variant,
+                model,
+            } => {
+                let name = rspice_design::schematic::component_palette::part_kind_name(
+                    *kind,
+                    variant.as_deref(),
+                );
+                match model.trim() {
+                    "" => name.into_owned(),
+                    model => format!("{name} {model}"),
+                }
+            }
             Self::Supply { name, .. } => (*name).to_owned(),
         }
     }
@@ -230,7 +245,7 @@ pub(super) fn commit_shelf_drop(
         } => state
             .model
             .schematic
-            .with_undo(format!("drop {model}"), |schematic| {
+            .with_undo(format!("drop {label}"), |schematic| {
                 let id =
                     schematic.add_component_with_model(*kind, grid_pos, model, variant.as_deref());
                 connect_pins_inside_wires(workspace, schematic, id, &symbols);
@@ -807,6 +822,7 @@ mod tests {
         assert_eq!(placed.symbol_variant.as_deref(), Some("zener"));
         assert_eq!(placed.value, ComponentType::Diode.default_value());
         assert_eq!(placed.pos, Point::new(40, 40));
+        assert_eq!(state.prompt_text(), Some("Placed Zener Diode at (40, 40)."));
         assert!(state.model.schematic.undo());
         assert!(state.model.schematic.document().components.is_empty());
     }
@@ -832,6 +848,7 @@ mod tests {
         assert_eq!(placed.value, "1N4148");
         assert!(placed.library_cell.is_none());
         assert!(placed.symbol_variant.is_none());
+        assert_eq!(state.prompt_text(), Some("Placed Diode 1N4148 at (20, 0)."));
     }
 
     /// A rail dropped on a resistor's pin names the pin's net for the rail,
