@@ -953,11 +953,12 @@ pub(super) struct PortNoise {
 /// temperature and `TUNUSED=PORTS`: every other channel's termination at
 /// its own port's noise temperature, and the load silent on every sideband.
 ///
-/// Cadence's RF analysis user guide (6.2, appendix L) is narrower about the
-/// load: for PSP "The numerator contains all output noise, except noise
-/// from the output load at the output harmonic." Where the pump carries the
-/// load's other sidebands to the output, the cards leave out noise Spectre
-/// counts.
+/// The cards follow the reference's Nl, "noise at the output due to the
+/// output probe (the load)": the load's whole contribution at the output,
+/// from every sideband. Cadence's RF analysis user guide (6.2, appendix L)
+/// phrases the same numerator more narrowly, as all output noise "except
+/// noise from the output load at the output harmonic"; the reference's
+/// definition is the one the cards follow.
 pub(super) fn port_noise(
     analysis: &str,
     master: &str,
