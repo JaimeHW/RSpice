@@ -788,7 +788,8 @@ fn create_new_project_resets_project_owned_plan_and_model_context() {
             .get_library("stale_project_models")
             .is_none()
     );
-    assert!(state.model.model_library_manager.library_count() > 0);
+    // RSpice ships no model library, so a new project starts with none.
+    assert_eq!(state.model.model_library_manager.library_count(), 0);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

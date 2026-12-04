@@ -153,7 +153,6 @@ fn import_file(app: &mut RSpiceApp, folder: &Path, file: &str, card: &str) -> (S
 struct Libraries {
     app: RSpiceApp,
     folder: PathBuf,
-    built_in: String,
     found: String,
     changed: String,
     missing: String,
@@ -168,13 +167,6 @@ fn libraries() -> Libraries {
     app.state.project.project_page = ProjectPage::Dependencies;
     let model = &mut app.state.model;
     model.library_manager.add_library(Library::new("cells"));
-    let built_in = model
-        .model_library_manager
-        .libraries_sorted()
-        .into_iter()
-        .find(|library| matches!(library.source_authority, ModelSourceAuthority::BuiltIn))
-        .map(|library| library.name.clone())
-        .expect("a new project has the built-in library");
 
     let (found, _) = import_file(&mut app, &folder, "found.lib", "nfound");
     let (changed, changed_path) = import_file(&mut app, &folder, "changed.lib", "nchanged");
@@ -200,7 +192,6 @@ fn libraries() -> Libraries {
     Libraries {
         app,
         folder,
-        built_in,
         found,
         changed,
         missing,
@@ -227,24 +218,6 @@ fn a_design_library_is_in_the_project_in_every_place() {
         "In project",
         None,
     );
-    let _ = std::fs::remove_dir_all(libraries.folder);
-}
-
-/// The library RSpice ships simulates from its own models: it is built in,
-/// and nowhere says it cannot simulate.
-#[test]
-fn the_built_in_library_is_built_in_in_every_place() {
-    let mut libraries = libraries();
-    let name = libraries.built_in.clone();
-    assert_said(
-        &mut libraries.app,
-        DependencyLibrary::model(name),
-        "Built in",
-        None,
-    );
-    let ctx = offscreen();
-    let text = painted(&app_frame(&ctx, &mut libraries.app, Vec::new()));
-    assert!(!text.contains("cannot simulate"), "{text}");
     let _ = std::fs::remove_dir_all(libraries.folder);
 }
 
@@ -722,30 +695,6 @@ fn a_model_library_states_its_authority_digest_models_and_files_in_the_inspector
             && at.x0 >= heading.x0 - 1.0
             && at.x0 < heading.x1),
         "the file it was read from is stated under Files: {words:#?}"
-    );
-    let _ = std::fs::remove_dir_all(libraries.folder);
-}
-
-/// The built-in library ships with RSpice: it opens in Models, there is no
-/// file to show or read, and Change… and Remove… say why they are not taken.
-#[test]
-fn the_built_in_library_offers_only_to_open() {
-    let mut libraries = libraries();
-    let name = libraries.built_in.clone();
-    let ctx = offscreen();
-    let menu = open_menu(&ctx, &mut libraries.app, &name, "Model library");
-    assert_eq!(
-        offered(
-            &menu,
-            &[
-                "Open in Models",
-                "Show in folder",
-                "Change\u{2026}",
-                "Reload",
-                "Remove\u{2026}"
-            ]
-        ),
-        [Some(true), None, Some(false), None, Some(false)]
     );
     let _ = std::fs::remove_dir_all(libraries.folder);
 }

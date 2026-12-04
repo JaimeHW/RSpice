@@ -403,7 +403,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Edit symbol in place | edit-symbol-in-place | Shift+X | off: select one instance",
             "Create hierarchy… | create-hierarchy |  | off: select one or more instances, with no port, probe, bus, tap or piece of a wire",
             "Create symbol from schematic… | create-symbol-from-schematic |  | on",
-            "Symbol from model or subcircuit… | symbol-from-model |  | on",
+            "Symbol from model or subcircuit… | symbol-from-model |  | off: this project holds no model or subcircuit",
             "Update all instances | update-all-instances |  | off: every instance matches its master's current interface",
             "---",
             "Place >",
