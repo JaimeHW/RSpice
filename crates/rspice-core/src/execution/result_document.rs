@@ -187,6 +187,7 @@ mod monte_carlo;
 mod numeric_count;
 mod pac;
 mod payload;
+mod psp;
 mod pxf;
 mod quasi_periodic;
 mod sensitivity;
@@ -203,6 +204,7 @@ pub use crate::result_scalar::{
 };
 pub use frequency_table::{FrequencyTableColumn, FrequencyTableMetadata};
 pub use hbxf::HbxfPayload;
+pub use psp::{PspNoisePoint, PspNoiseRecord, PspPayload, PspPortRecord};
 pub use quasi_periodic::{QpacPayload, QpnoisePayload, QpspPayload, QpssPayload, QpxfPayload};
 use serde::{Deserialize, Serialize};
 
@@ -644,6 +646,7 @@ impl AnalysisResultDocument {
         pxf::validate(self, abort)?;
         quasi_periodic::validate_primary(self, limits, abort)?;
         hbxf::validate_primary(self, abort)?;
+        psp::validate_primary(self, abort)?;
         self.validate_impulses()?;
         frequency_table::validate(self, abort)?;
         stability::validate(self, abort)?;
@@ -731,6 +734,10 @@ impl AnalysisResultDocument {
             // The every-source `.PXF` reads only a harmonic-balance steady
             // state, and its document is meaningless without it.
             AnalysisResultKind::Hbxf => Some((true, &[AnalysisKind::HarmonicBalance])),
+            // Periodic S-parameters are read around the steady state their
+            // card names: a `.PSP` around a `.PSS`, an `.HBSP` around an `.HB`.
+            AnalysisResultKind::Psp => Some((true, &[AnalysisKind::Pss])),
+            AnalysisResultKind::Hbsp => Some((true, &[AnalysisKind::HarmonicBalance])),
             AnalysisResultKind::Qpac
             | AnalysisResultKind::Qpxf
             | AnalysisResultKind::Qpnoise

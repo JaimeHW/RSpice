@@ -863,6 +863,20 @@ fn document_for(kind: AnalysisResultKind) -> AnalysisResultDocument {
             &hbxf_result(),
             &crate::ResourceLimits::default(),
         ),
+        AnalysisResultKind::Psp => AnalysisResultDocument::from_psp(
+            instance(AnalysisKind::Psp),
+            instance(AnalysisKind::Pss),
+            &psp_result(),
+            &crate::ResourceLimits::default(),
+            &NoAbort,
+        ),
+        AnalysisResultKind::Hbsp => AnalysisResultDocument::from_hbsp(
+            instance(AnalysisKind::Hbsp),
+            instance(AnalysisKind::HarmonicBalance),
+            &psp_result(),
+            &crate::ResourceLimits::default(),
+            &NoAbort,
+        ),
         AnalysisResultKind::PNoise => AnalysisResultDocument::from_pnoise(
             instance(AnalysisKind::PNoise),
             &PeriodicNoiseResult::Spectral(pnoise_result()),
@@ -1199,6 +1213,82 @@ fn hbxf_result() -> crate::analysis::hbxf::HbxfResult {
             .collect(),
         solved_sideband_min: -3,
         solved_sideband_max: 3,
+    }
+}
+
+/// A two-port periodic scattering result over sidebands -1 to 1 at two
+/// offsets, with its noise waves and the noise parameters between port 1 and
+/// port 2 at the zero sideband.
+fn psp_result() -> crate::engine::PspAnalysisResult {
+    use crate::analysis::s_param::TwoPortNoise;
+    use crate::analysis::s_param::{
+        PeriodicPortNoiseParameters, PeriodicPortNoiseReference, PortRealization, SParameterPort,
+    };
+    use crate::engine::{PspNoiseCorrelation, PspNoiseParameters};
+    let port = |number: usize, node: &str| SParameterPort {
+        number,
+        source_name: format!("P{number}"),
+        node_pos: node.to_owned(),
+        node_neg: "0".to_owned(),
+        z0: 50.0,
+        realization: PortRealization::Thevenin,
+    };
+    let channels = 6;
+    let offsets = [1.0e4, 1.0e5];
+    let data = offsets
+        .iter()
+        .map(|&offset| {
+            let mut matrix = SMatrix::new(offset, channels);
+            for row in 1..=channels {
+                for column in 1..=channels {
+                    let index = (row * channels + column) as f64;
+                    matrix.set(row, column, Complex64::new(0.01 * index, -0.002 * index));
+                }
+            }
+            matrix
+        })
+        .collect();
+    let noise = offsets
+        .iter()
+        .map(|&frequency| PspNoiseCorrelation {
+            frequency,
+            wave_correlation: (0..channels)
+                .map(|row| {
+                    (0..channels)
+                        .map(|column| {
+                            let value = if row == column { 4.0e-21 } else { 1.0e-22 };
+                            Complex64::new(value, 0.0)
+                        })
+                        .collect()
+                })
+                .collect(),
+        })
+        .collect();
+    let points = offsets
+        .iter()
+        .map(|offset| PeriodicPortNoiseParameters {
+            single_sideband: TwoPortNoise {
+                noise_resistance: 20.0,
+                noise_factor: 2.0 + offset * 1.0e-6,
+                minimum_noise_factor: 1.5,
+                optimum_source_reflection: Complex64::new(0.2, -0.1),
+                valid: true,
+            },
+            double_sideband_noise_factor: None,
+        })
+        .collect();
+    crate::engine::PspAnalysisResult {
+        ports: vec![port(1, "IN"), port(2, "OUT")],
+        fundamental_freq: 1.0e6,
+        sideband_min: -1,
+        sideband_max: 1,
+        data,
+        noise: Some(noise),
+        termination_noise_temperatures_kelvin: vec![300.15, 300.15],
+        noise_parameters: Some(PspNoiseParameters {
+            reference: PeriodicPortNoiseReference::default(),
+            points,
+        }),
     }
 }
 

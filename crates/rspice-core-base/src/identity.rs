@@ -180,8 +180,10 @@ impl AnalysisKind {
             Self::Qpnoise => AnalysisResultKind::Qpnoise,
             Self::Qpsp => AnalysisResultKind::Qpsp,
             Self::Hbxf => AnalysisResultKind::Hbxf,
+            Self::Psp => AnalysisResultKind::Psp,
+            Self::Hbsp => AnalysisResultKind::Hbsp,
             // No shared result-document projection is implemented for these kinds.
-            Self::Optimize | Self::Psp | Self::Hbsp | Self::HbNoise => return None,
+            Self::Optimize | Self::HbNoise => return None,
         })
     }
 }
@@ -287,10 +289,12 @@ pub enum AnalysisResultKind {
     Qpnoise,
     Qpsp,
     Hbxf,
+    Psp,
+    Hbsp,
 }
 
 impl AnalysisResultKind {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::OperatingPoint,
         Self::DcSweep,
         Self::Ac,
@@ -321,6 +325,8 @@ impl AnalysisResultKind {
         Self::Qpnoise,
         Self::Qpsp,
         Self::Hbxf,
+        Self::Psp,
+        Self::Hbsp,
     ];
 
     pub const fn tag(self) -> &'static str {
@@ -355,6 +361,8 @@ impl AnalysisResultKind {
             Self::Qpnoise => "qpnoise",
             Self::Qpsp => "qpsp",
             Self::Hbxf => "hbxf",
+            Self::Psp => "psp",
+            Self::Hbsp => "hbsp",
         }
     }
 }

@@ -120,6 +120,8 @@ tagged_enum_adapter!(
         Qpnoise => "qpnoise",
         Qpsp => "qpsp",
         Hbxf => "hbxf",
+        Psp => "psp",
+        Hbsp => "hbsp",
     }
 );
 

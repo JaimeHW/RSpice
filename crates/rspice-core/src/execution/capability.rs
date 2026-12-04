@@ -137,7 +137,7 @@ const fn adapter_typed_axes() -> SurfaceCapability {
 ///
 /// Every constructor is deliberately visible in source: unsupported cells are
 /// declarations, never a wildcard/default inferred by the renderer.
-pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 30] = [
+pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 32] = [
     AnalysisResultCapability {
         result: AnalysisResultKind::OperatingPoint,
         cli: cli_mapped_axes(),
@@ -297,7 +297,20 @@ pub const ANALYSIS_CAPABILITY_MATRIX: [AnalysisResultCapability; 30] = [
         ),
         engine_adapter: adapter_typed_axes(),
     },
+    periodic_scattering_capability(AnalysisResultKind::Psp),
+    periodic_scattering_capability(AnalysisResultKind::Hbsp),
 ];
+
+const fn periodic_scattering_capability(result: AnalysisResultKind) -> AnalysisResultCapability {
+    AnalysisResultCapability {
+        result,
+        cli: cli_mapped_axes(),
+        wasm: SurfaceCapability::unsupported(
+            "the WASM frontend has no periodic S-parameter document adapter",
+        ),
+        engine_adapter: adapter_typed_axes(),
+    }
+}
 
 const fn quasiperiodic_capability(result: AnalysisResultKind) -> AnalysisResultCapability {
     AnalysisResultCapability {
@@ -512,9 +525,10 @@ mod tests {
                         | AnalysisResultKind::Qpxf
                         | AnalysisResultKind::Qpnoise
                         | AnalysisResultKind::Qpsp => surface != NonUiSurface::Cli,
-                        AnalysisResultKind::AcMatch | AnalysisResultKind::Hbxf => {
-                            surface == NonUiSurface::Wasm
-                        }
+                        AnalysisResultKind::AcMatch
+                        | AnalysisResultKind::Hbxf
+                        | AnalysisResultKind::Psp
+                        | AnalysisResultKind::Hbsp => surface == NonUiSurface::Wasm,
                         _ => false,
                     };
                     if declared_unsupported {

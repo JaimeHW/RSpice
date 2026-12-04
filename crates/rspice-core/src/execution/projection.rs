@@ -80,6 +80,8 @@ pub const fn projection_analysis_kind(kind: AnalysisResultKind) -> Option<Output
         | AnalysisResultKind::Qpnoise
         | AnalysisResultKind::Qpsp
         | AnalysisResultKind::Hbxf
+        | AnalysisResultKind::Psp
+        | AnalysisResultKind::Hbsp
         | AnalysisResultKind::DcMatch
         | AnalysisResultKind::AcMatch => None,
     }
