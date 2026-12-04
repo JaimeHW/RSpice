@@ -39,6 +39,24 @@ impl SchematicState {
         changed
     }
 
+    /// Leave the parts `ids` names out of simulation, or put them back, as
+    /// one undo step. Returns how many changed: none on a read-only view.
+    pub fn set_excluded_from_simulation(&mut self, ids: &[u64], excluded: bool) -> usize {
+        let description = if excluded {
+            "exclude from simulation"
+        } else {
+            "include in simulation"
+        };
+        let mut changed = 0;
+        self.with_undo(description, |schematic| {
+            changed = schematic.design.set_excluded_from_simulation(ids, excluded);
+            if changed > 0 {
+                schematic.session.is_dirty = true;
+            }
+        });
+        changed
+    }
+
     /// Check if a junction exists at a position
     pub fn has_junction(&self, pos: Point) -> bool {
         self.design

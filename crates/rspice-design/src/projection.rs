@@ -95,9 +95,12 @@ pub trait ProjectionSource: AsRef<SchematicDocument> {
         cell_view_key: &str,
     ) -> Result<ProjectedSchematic, DesignManagementError> {
         let source = self.projection_source();
-        let (document, repaired) = source
+        let (mut document, repaired) = source
             .schematic
             .materialize_design_management_schematic(design_management, cell_view_key)?;
+        // A part left out of simulation reaches no run, check or netlist
+        // view, and neither do its connections; the nets it touched stay.
+        document.drop_parts_excluded_from_simulation();
         Ok(ProjectedSchematic {
             document: Arc::new(document),
             content_digest: Arc::default(),

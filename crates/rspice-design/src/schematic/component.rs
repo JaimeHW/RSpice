@@ -4,6 +4,7 @@
 
 mod card_names;
 mod no_connect;
+mod simulation_exclusion;
 mod variant;
 mod written_name;
 pub use card_names::{
@@ -633,6 +634,12 @@ pub struct Component {
     /// node of its own it always was. See [`Component::is_no_connect`].
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     no_connect_pins: std::collections::BTreeSet<String>,
+
+    /// The author left this part out of simulation: it stays on the sheet,
+    /// drawn dimmed, and neither it nor its connections reach a netlist.
+    /// See [`Component::is_excluded_from_simulation`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    excluded_from_simulation: bool,
 }
 
 /// Component fields exactly as a project file on disk spells them.
@@ -680,6 +687,8 @@ struct PersistedComponent {
     bom: super::bom::BomFields,
     #[serde(default)]
     no_connect_pins: std::collections::BTreeSet<String>,
+    #[serde(default)]
+    excluded_from_simulation: bool,
 }
 
 fn source_symbol(document: SymbolDocument) -> Arc<ResolvedCellSymbol> {
@@ -722,6 +731,7 @@ impl From<PersistedComponent> for Component {
             stimulus_provenance: persisted.stimulus_provenance,
             bom: persisted.bom,
             no_connect_pins: persisted.no_connect_pins,
+            excluded_from_simulation: persisted.excluded_from_simulation,
         };
         component.adopt_params_multiplicity();
         component.adopt_engine_source_parameter_spellings();
@@ -761,6 +771,7 @@ impl Component {
             execution_terminal_layout: None,
             bom: super::bom::BomFields::default(),
             no_connect_pins: std::collections::BTreeSet::new(),
+            excluded_from_simulation: false,
         }
     }
 

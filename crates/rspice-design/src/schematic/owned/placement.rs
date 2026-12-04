@@ -78,6 +78,30 @@ impl Schematic {
         self.invalidate_topology();
         true
     }
+    /// Leave the parts `ids` names out of simulation, or put them back.
+    /// Returns how many changed.
+    pub fn set_excluded_from_simulation(&mut self, ids: &[u64], excluded: bool) -> usize {
+        // Found and checked before the document is written, so a request
+        // that changes nothing leaves the drawing's stamp alone.
+        let changing = self
+            .document
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(_, component)| {
+                ids.contains(&component.id) && component.is_excluded_from_simulation() != excluded
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if changing.is_empty() {
+            return 0;
+        }
+        for &index in &changing {
+            self.document.components[index].set_excluded_from_simulation(excluded);
+        }
+        self.invalidate_topology();
+        changing.len()
+    }
     pub fn add_junction(&mut self, pos: Point) -> (u64, bool) {
         let (id, inserted) =
             junction_edit::add_junction(&mut self.document, &mut self.identity, pos);

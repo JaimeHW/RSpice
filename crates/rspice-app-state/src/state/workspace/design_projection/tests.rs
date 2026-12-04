@@ -9,6 +9,7 @@
 use super::*;
 
 mod annotation;
+mod simulation_exclusion;
 
 use crate::state::{
     Cell, ComponentType, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
