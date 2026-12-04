@@ -10,6 +10,37 @@ pub struct TransformInputTransition<T = TransformCanvasSession> {
     pub expected: T,
     pub next: T,
     pub commit: bool,
+    /// A first click or drag missed what the transform carries, so nothing
+    /// started; the caller says how to start one.
+    pub missed: bool,
+}
+
+/// What a frame of pointer and keyboard input did to an armed transform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransformGesture {
+    /// Nothing to land; the draft may have changed.
+    Continue,
+    /// Land the transform.
+    Commit,
+    /// A first click or drag missed what the transform carries.
+    Missed,
+}
+
+impl TransformGesture {
+    pub(crate) fn transition<T: PartialEq + Clone>(
+        self,
+        expected: &T,
+        next: T,
+    ) -> Option<TransformInputTransition<T>> {
+        let commit = self == Self::Commit;
+        let missed = self == Self::Missed;
+        (commit || missed || next != *expected).then(|| TransformInputTransition {
+            expected: expected.clone(),
+            next,
+            commit,
+            missed,
+        })
+    }
 }
 
 pub(crate) fn retain_canvas_focus_from_pointer(response: &Response) {

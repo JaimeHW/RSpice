@@ -56,6 +56,7 @@ fn stretch_requests_recheck_source_target_and_policy_without_cancelling_a_replac
                 expected,
                 next,
                 commit: true,
+                missed: false,
             },
         );
         match change {

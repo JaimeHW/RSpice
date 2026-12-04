@@ -7,7 +7,8 @@ use super::{
     snap_resolution::resolve_grid_pointer,
     symbol_context::SchematicSymbolContext,
     transform_input::{
-        TransformInputTransition, consume_keyboard, retain_canvas_focus_from_pointer,
+        TransformGesture, TransformInputTransition, consume_keyboard,
+        retain_canvas_focus_from_pointer,
     },
     viewport::Viewport,
 };
@@ -48,7 +49,7 @@ pub fn input(
     sheet_variables: impl Fn() -> SheetTextVariables,
 ) -> Option<TransformInputTransition> {
     let mut next = view.canvas.clone();
-    let commit = apply_input(
+    apply_input(
         ui,
         response,
         viewport,
@@ -56,12 +57,8 @@ pub fn input(
         &view,
         &mut next,
         &sheet_variables,
-    );
-    (commit || next != *view.canvas).then(|| TransformInputTransition {
-        expected: view.canvas.clone(),
-        next,
-        commit,
-    })
+    )
+    .transition(view.canvas, next)
 }
 
 fn apply_input(
@@ -72,8 +69,9 @@ fn apply_input(
     view: &MoveInputView<'_>,
     draft: &mut TransformCanvasSession,
     sheet_variables: &impl Fn() -> SheetTextVariables,
-) -> bool {
+) -> TransformGesture {
     retain_canvas_focus_from_pointer(response);
+    let mut gesture = TransformGesture::Continue;
     let keys = consume_keyboard(
         ui,
         response.has_focus(),
@@ -97,7 +95,7 @@ fn apply_input(
         draft.preview_delta = typed;
     }
     if keys.commit {
-        return true;
+        return TransformGesture::Commit;
     }
 
     if response.drag_started_by(egui::PointerButton::Primary)
@@ -125,6 +123,8 @@ fn apply_input(
             draft.preview_delta = Point::origin();
             draft.pointer_drag = true;
             draft.preview_error = None;
+        } else if draft.anchor.is_none() {
+            gesture = TransformGesture::Missed;
         }
     }
 
@@ -152,7 +152,7 @@ fn apply_input(
 
     if response.drag_stopped_by(egui::PointerButton::Primary) && draft.pointer_drag {
         draft.pointer_drag = false;
-        return true;
+        return TransformGesture::Commit;
     }
 
     if response.clicked_by(egui::PointerButton::Primary)
@@ -170,7 +170,7 @@ fn apply_input(
                 point.x.saturating_sub(anchor.x),
                 point.y.saturating_sub(anchor.y),
             );
-            return true;
+            return TransformGesture::Commit;
         } else if pointer_is_in_frozen_move_selection(
             view,
             ui.ctx(),
@@ -183,6 +183,8 @@ fn apply_input(
             draft.anchor = Some(point);
             draft.preview_delta = Point::origin();
             draft.preview_error = None;
+        } else {
+            gesture = TransformGesture::Missed;
         }
     } else if !draft.pointer_drag
         && let (Some(anchor), Some(position)) = (draft.anchor, response.hover_pos())
@@ -199,7 +201,7 @@ fn apply_input(
             destination.y.saturating_sub(anchor.y),
         );
     }
-    false
+    gesture
 }
 
 fn pointer_is_in_frozen_move_selection(

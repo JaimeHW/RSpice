@@ -56,6 +56,7 @@ fn array_requests_recheck_the_source_draft_and_operation_without_cancelling_a_re
                 expected,
                 next,
                 commit: true,
+                missed: false,
             },
         );
         match change {

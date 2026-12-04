@@ -87,6 +87,9 @@ pub fn apply(
         return;
     }
     state.design.stretch_selection.canvas = request.transition.next;
+    if request.transition.missed {
+        state.prompt(super::move_interaction::START_FROM_THE_SELECTION);
+    }
     if request.transition.commit {
         commit_armed_stretch_selection(state, symbols);
     }

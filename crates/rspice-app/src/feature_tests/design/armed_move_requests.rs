@@ -62,6 +62,7 @@ fn move_requests_recheck_source_mode_and_draft_without_cancelling_a_replacement(
                 expected,
                 next,
                 commit: true,
+                missed: false,
             },
         );
         match change {

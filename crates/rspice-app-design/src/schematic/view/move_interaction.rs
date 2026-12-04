@@ -16,6 +16,10 @@ use rspice_schematic_editor::view::{
     transform_input::TransformInputTransition,
 };
 
+/// How an armed Move or Stretch starts, said on the status line when a
+/// first click or drag misses the selection.
+pub const START_FROM_THE_SELECTION: &str = "Drag the selection, or type dx dy.";
+
 pub(super) fn handle_armed_move_selection(
     ui: &Ui,
     response: &Response,
@@ -83,6 +87,9 @@ pub fn apply(
         return;
     }
     state.design.move_selection.canvas = request.transition.next;
+    if request.transition.missed {
+        state.prompt(START_FROM_THE_SELECTION);
+    }
     if request.transition.commit {
         commit_armed_move_selection(state, symbols);
     }
@@ -727,5 +734,128 @@ mod tests {
         );
         assert_eq!(state.model.schematic.session.editor.tool, Tool::Select);
         assert!(!state.model.schematic.can_undo());
+    }
+
+    /// Move armed over R1 and Stretch armed over a wire segment each wait
+    /// for the selection to be grabbed. A first click, then a first drag,
+    /// well away from it start nothing and move nothing, and each time the
+    /// status line says how to start.
+    #[test]
+    fn a_first_click_or_drag_off_the_selection_says_how_to_start() {
+        type Handler = fn(&Ui, &Response, &mut CanvasParts<'_>, &Viewport, &SchematicSymbolContext);
+        let mut moving = DesignTestHost::default();
+        moving
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .push(Component::new(1, ComponentType::Resistor, Point::origin()));
+        let editor = &mut moving.model.schematic.session.editor;
+        editor.selection.select_only_component(1);
+        moving.model.schematic.init_undo_history();
+        arm_test_move(&mut moving, crate::state::MoveSelectionMode::Connected);
+        let mut stretching =
+            crate::schematic::view::stretch_interaction::tests::selected_stretch_wire();
+        crate::workbench::app::arm_stretch_selection_in(
+            &mut stretching.design.stretch_selection,
+            &mut stretching.design.move_selection,
+            &mut stretching.design.array_selection,
+            stretching.design.schematic_visibility.wire_routing,
+            &mut stretching.model,
+            &mut stretching.workbench,
+        );
+        let cases: [(DesignTestHost, Handler); 2] = [
+            (moving, handle_armed_move_selection),
+            (
+                stretching,
+                crate::schematic::view::stretch_interaction::handle_armed_stretch_selection,
+            ),
+        ];
+
+        let off = egui::pos2(450.0, 300.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: off,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let click = vec![
+            vec![egui::Event::PointerMoved(off)],
+            vec![button(true)],
+            vec![button(false)],
+        ];
+        let drag = vec![
+            vec![button(true)],
+            vec![egui::Event::PointerMoved(off + egui::vec2(60.0, 40.0))],
+            vec![egui::Event::PointerButton {
+                pos: off + egui::vec2(60.0, 40.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ];
+        let geometry = |state: &DesignTestHost| {
+            let document = state.model.schematic.document();
+            (
+                document
+                    .components
+                    .iter()
+                    .map(|part| part.pos)
+                    .collect::<Vec<_>>(),
+                document
+                    .wires
+                    .iter()
+                    .map(|wire| wire.points.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for (mut state, handle) in cases {
+            let drawn = geometry(&state);
+            let symbols = schematic_symbol_context(&state);
+            let ctx = egui::Context::default();
+            for gesture in [&click, &drag] {
+                state.workbench.prompt = None;
+                for events in gesture.iter().cloned() {
+                    let _ = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(600.0, 400.0),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            egui::CentralPanel::default().show(ctx, |ui| {
+                                let bounds = ui.max_rect();
+                                let response = ui.interact(
+                                    bounds,
+                                    egui::Id::new("transform-canvas"),
+                                    // accessibility-pointer-shim: synthetic input for the transform handler test.
+                                    egui::Sense::click_and_drag(),
+                                );
+                                let viewport = Viewport {
+                                    offset: egui::Pos2::ZERO,
+                                    zoom: 1.0,
+                                    bounds,
+                                };
+                                handle(
+                                    ui,
+                                    &response,
+                                    &mut canvas_parts(&mut state),
+                                    &viewport,
+                                    &symbols,
+                                );
+                            });
+                        },
+                    );
+                }
+                assert_eq!(state.prompt_text(), Some(START_FROM_THE_SELECTION));
+                assert_eq!(geometry(&state), drawn);
+            }
+            assert!(state.design.move_selection.armed || state.design.stretch_selection.armed);
+            assert_eq!(state.design.move_selection.canvas.anchor, None);
+            assert_eq!(state.design.stretch_selection.canvas.gesture.anchor, None);
+        }
     }
 }

@@ -57,6 +57,7 @@ pub fn input(
         expected: view.canvas.clone(),
         next,
         commit,
+        missed: false,
     })
 }
 

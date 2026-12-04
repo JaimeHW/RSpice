@@ -5,7 +5,8 @@ use super::{
     design_view::DesignView,
     snap_resolution::resolve_grid_pointer,
     transform_input::{
-        TransformInputTransition, consume_keyboard, retain_canvas_focus_from_pointer,
+        TransformGesture, TransformInputTransition, consume_keyboard,
+        retain_canvas_focus_from_pointer,
     },
     viewport::Viewport,
 };
@@ -52,12 +53,7 @@ pub fn input(
 ) -> Option<TransformInputTransition<StretchCanvasSession>> {
     view.canvas.target?;
     let mut next = view.canvas.clone();
-    let commit = apply_input(ui, response, viewport, &view, &mut next);
-    (commit || next != *view.canvas).then(|| TransformInputTransition {
-        expected: view.canvas.clone(),
-        next,
-        commit,
-    })
+    apply_input(ui, response, viewport, &view, &mut next).transition(view.canvas, next)
 }
 
 fn apply_input(
@@ -66,8 +62,9 @@ fn apply_input(
     viewport: &Viewport,
     view: &StretchInputView<'_>,
     draft: &mut StretchCanvasSession,
-) -> bool {
+) -> TransformGesture {
     retain_canvas_focus_from_pointer(response);
+    let mut gesture = TransformGesture::Continue;
     let keys = consume_keyboard(
         ui,
         response.has_focus(),
@@ -89,7 +86,7 @@ fn apply_input(
         update_preview_delta(view, draft, target, Ok(typed));
     }
     if keys.commit {
-        return true;
+        return TransformGesture::Commit;
     }
 
     if response.drag_started_by(egui::PointerButton::Primary)
@@ -110,6 +107,8 @@ fn apply_input(
             draft.gesture.preview_delta = Point::origin();
             draft.gesture.pointer_drag = true;
             draft.gesture.preview_error = None;
+        } else if draft.gesture.anchor.is_none() {
+            gesture = TransformGesture::Missed;
         }
     }
 
@@ -140,7 +139,7 @@ fn apply_input(
 
     if response.drag_stopped_by(egui::PointerButton::Primary) && draft.gesture.pointer_drag {
         draft.gesture.pointer_drag = false;
-        return true;
+        return TransformGesture::Commit;
     }
 
     if response.clicked_by(egui::PointerButton::Primary)
@@ -155,12 +154,14 @@ fn apply_input(
         .snapped_position;
         if let (Some(anchor), Some(target)) = (draft.gesture.anchor, draft.target) {
             update_preview_delta(view, draft, target, checked_pointer_delta(anchor, point));
-            return true;
+            return TransformGesture::Commit;
         } else if let Some(target) = stretch_target_at(view, viewport, position) {
             draft.target = Some(target);
             draft.gesture.anchor = Some(point);
             draft.gesture.preview_delta = Point::origin();
             draft.gesture.preview_error = None;
+        } else {
+            gesture = TransformGesture::Missed;
         }
     } else if !draft.gesture.pointer_drag
         && let (Some(anchor), Some(position), Some(target)) =
@@ -181,7 +182,7 @@ fn apply_input(
         );
     }
 
-    false
+    gesture
 }
 
 fn checked_accumulate_delta(current: Point, step: Point) -> Result<Point, &'static str> {
