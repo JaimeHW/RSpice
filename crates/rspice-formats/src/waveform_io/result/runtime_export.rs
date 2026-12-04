@@ -120,7 +120,12 @@ pub fn project_sparameter_waveforms(
             temperature.to_string(),
         );
         for name in ["Fmin", "Rn", "Sopt"] {
-            let waveform = waveforms.get(name).ok_or_else(|| format!("Touchstone noise export requires two-port {name} data; use a result bundle for full port-noise covariance"))?;
+            let waveform = waveforms.get(name).ok_or_else(|| {
+                format!(
+                    "Touchstone holds noise only as a two-port's Fmin, Rn and Sopt, and this \
+                     result has no {name}; export it as CSV to keep the port noise."
+                )
+            })?;
             if waveform.y_values.len() != frequencies.len() {
                 return Err(format!(
                     "Touchstone noise waveform {name} does not match the frequency grid"

@@ -1727,8 +1727,9 @@ fn a_quasi_periodic_network_exports_its_zero_sideband_block_to_touchstone_alone(
         "Touchstone holds one wave per port, and this run reports its ports as differential \
          and common pairs; select CSV export."
     );
-    // With the zero pair, the file holds that two-port network alone.
-    let (_, io) = export("", &["(0,0)", "(1,1)"]);
+    // With the zero pair, the file holds that two-port network alone, and
+    // its completion line says where the conversion terms are kept.
+    let (state, io) = export("", &["(0,0)", "(1,1)"]);
     assert_eq!(io.dialog_titles.borrow().as_slice(), &["Export Touchstone"]);
     let text_files = io.text_files.borrow();
     assert_eq!(text_files[0].0, PathBuf::from("waveforms.s2p"));
@@ -1738,6 +1739,110 @@ fn a_quasi_periodic_network_exports_its_zero_sideband_block_to_touchstone_alone(
         .filter(|line| !line.starts_with(['!', '#', '[']) && !line.trim().is_empty())
         .count();
     assert_eq!(rows, 2, "{}", text_files[0].1);
+    assert!(
+        refusal(&state).ends_with("; CSV export keeps the terms at other sidebands)"),
+        "{}",
+        refusal(&state)
+    );
+}
+
+/// A periodic network's Touchstone file is its zero-sideband block, each port at its own
+/// harmonic, as Spectre writes one: one matrix per offset. The terms at other sidebands sit at
+/// other frequencies, so the completion line says CSV export keeps them, and CSV does.
+#[test]
+fn a_periodic_network_exports_its_zero_sideband_block_to_touchstone() {
+    let export = |kind: AnalysisType, window: i32, format: usize| {
+        let offsets = vec![1.0e4, 2.0e4];
+        let mut names = Vec::new();
+        for (output, input) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
+            names.push(format!("S{output}{input}"));
+            for k in -window..=window {
+                for m in -window..=window {
+                    names.push(format!("S{output}{input}[k={k:+},m={m:+}]"));
+                }
+            }
+        }
+        let waveforms = names
+            .iter()
+            .map(|name| {
+                complex_waveform(
+                    &format!("|{name}|"),
+                    name,
+                    offsets.clone(),
+                    vec![0.1, 0.2],
+                    vec![0.1, 0.2],
+                    vec![0.0, 0.0],
+                )
+            })
+            .collect::<Vec<_>>();
+        let network = AnalysisResult::new(1, kind, "periodic network")
+            .with_family_metadata(AnalysisResultFamilyMetadata::SParameter {
+                noise_reference_temperature_kelvin: None,
+                reference_impedances_ohm: vec![50.0, 50.0],
+            })
+            .with_waveforms(waveforms);
+        let mut run = SimulationRun::new(7);
+        run.add_analysis(network);
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        state.model.simulation.view.active_run_idx = Some(0);
+        state.model.simulation.view.active_analysis_idx = Some(0);
+        activate_result_document(&mut state, crate::workbench::ResultViewer::SParameters);
+        state
+            .model
+            .preferences
+            .set_choice(
+                crate::workbench::ChoicePreference::EngineeringExport,
+                format,
+            )
+            .unwrap();
+        let io = MockExportWorkflowIo::default();
+        action_export_dataset_with_io(
+            &mut state.results_parts(),
+            &io,
+            &DatasetExportChoice::default(),
+        );
+        (state, io)
+    };
+    let rows = |text: &str| {
+        text.lines()
+            .filter(|line| !line.starts_with(['!', '#', '[']) && !line.trim().is_empty())
+            .count()
+    };
+    for kind in [AnalysisType::Psp, AnalysisType::Hbsp] {
+        let (state, io) = export(kind, 1, 1);
+        assert_eq!(
+            io.dialog_titles.borrow().as_slice(),
+            &["Export Touchstone"],
+            "{kind:?}"
+        );
+        let text_files = io.text_files.borrow();
+        assert_eq!(text_files[0].0, PathBuf::from("waveforms.s2p"), "{kind:?}");
+        assert_eq!(rows(&text_files[0].1), 2, "{kind:?}: {}", text_files[0].1);
+        assert!(
+            refusal(&state).ends_with("; CSV export keeps the terms at other sidebands)"),
+            "{kind:?}: {}",
+            refusal(&state)
+        );
+        // CSV, the export the completion line names, writes every term.
+        let (_, io) = export(kind, 1, 0);
+        let datasets = io.datasets.borrow();
+        assert_eq!(datasets.len(), 1, "{kind:?}");
+        let names = datasets[0].signal_names();
+        assert!(
+            names.iter().any(|name| name.contains("S21[k=+1,m=-1]")),
+            "{kind:?}: {names:?}"
+        );
+    }
+    // A window of the zero sideband alone holds nothing the file leaves out.
+    let (state, io) = export(AnalysisType::Psp, 0, 1);
+    assert_eq!(io.dialog_titles.borrow().as_slice(), &["Export Touchstone"]);
+    assert_eq!(io.text_files.borrow()[0].0, PathBuf::from("waveforms.s2p"));
+    assert!(
+        !refusal(&state).contains("other sidebands"),
+        "{}",
+        refusal(&state)
+    );
 }
 
 #[test]

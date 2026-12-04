@@ -48,8 +48,12 @@ fn periodic_port_noise_export_preserves_spectra_and_reference_context() {
     let error = crate::io::WaveformWriter::new(crate::io::WaveformFormat::Touchstone)
         .write_text(&dataset)
         .unwrap_err();
+    // The refusal names the export that keeps the noise: CSV, which wrote it above.
     assert!(
-        error.to_string().contains("periodic cross-frequency noise"),
+        error.to_string().contains(
+            "Touchstone holds noise only as a two-port's Fmin, Rn and Sopt, so it cannot hold \
+             this periodic result's noise; select CSV export to keep it."
+        ),
         "{error}"
     );
 }

@@ -6,6 +6,18 @@ use super::{SignalType, TouchstoneError, WaveformDataset, WaveformSignal};
 
 pub(super) const REFERENCE_TEMPERATURE: f64 = 290.0;
 
+/// A periodic run's noise is its waves' correlations and its sidebands' noise figures, which a
+/// file holding two-port noise parameters has no place for. A result bundle carries no network
+/// analysis, so CSV is the export that keeps them.
+pub(super) const PERIODIC_NOISE_REFUSAL: &str = "Touchstone holds noise only as a two-port's \
+     Fmin, Rn and Sopt, so it cannot hold this periodic result's noise; select CSV export to keep \
+     it.";
+/// A result that states its noise reference without the parameters a Touchstone noise block
+/// holds: a network with other than two ports, or an export whose traces leave them out.
+pub(super) const MISSING_NOISE_PARAMETERS_REFUSAL: &str = "Touchstone holds noise only as a \
+     two-port's Fmin, Rn and Sopt, and this export carries none of them; select CSV export to \
+     keep the port noise.";
+
 pub(super) fn validate_frequencies(frequencies: &[f64]) -> Result<(), TouchstoneError> {
     if frequencies.is_empty()
         || frequencies.iter().any(|f| !f.is_finite() || *f < 0.0)
@@ -37,7 +49,7 @@ pub(super) fn noise_records_for_write(
             .find_map(|prefix| base.strip_prefix(prefix))
             .unwrap_or(base);
         if base.starts_with("pn_") || base.starts_with("cw") {
-            return Err("Touchstone cannot represent periodic cross-frequency noise correlations or conversion-channel noise parameters; export CSV or a result bundle to retain them".into());
+            return Err(PERIODIC_NOISE_REFUSAL.into());
         }
         let slot = match name.as_str() {
             "fmin" => 0,
@@ -55,7 +67,7 @@ pub(super) fn noise_records_for_write(
             .metadata
             .contains_key("noise_reference_temperature_kelvin")
         {
-            return Err("Touchstone noise export requires the two-port Fmin, Rn and complex Sopt traces; use a result bundle for full port-noise covariance".into());
+            return Err(MISSING_NOISE_PARAMETERS_REFUSAL.into());
         }
         return Ok(Vec::new());
     }
@@ -315,6 +327,37 @@ mod tests {
             format!(
                 "[Version] 2.0\n# MHz S RI R 75\n[Number of Ports] 2\n[Two-Port Data Order] 21_12\n[Number of Frequencies] 2\n[Number of Noise Frequencies] 3\n{reference}[Network Data]\n{network}[Noise Data]\n{noise}[End]\n"
             )
+        }
+    }
+
+    /// Noise a Touchstone file cannot hold is refused in words that name the export which
+    /// keeps it, never the result bundle, which carries no network at all.
+    #[test]
+    fn noise_touchstone_cannot_hold_is_refused_towards_csv() {
+        let noise = "1.5 3 0.45 60 0.2\n2 2 0.3 -137.25 0.2\n4 1 0.7 179.9 0.2\n";
+        let read = read_touchstone_bytes("noise.s2p", fixture(2, "", noise).as_bytes()).unwrap();
+        let write = |dataset: &WaveformDataset| {
+            WaveformWriter::new(WaveformFormat::Touchstone)
+                .write_text(dataset)
+                .unwrap_err()
+                .to_string()
+        };
+        let mut periodic = read.clone();
+        let mut correlation = periodic.signals[0].clone();
+        correlation.name = "Re(Cw1_2[k=+1,m=-1])".to_owned();
+        periodic.signals.push(correlation);
+        assert_eq!(write(&periodic), PERIODIC_NOISE_REFUSAL);
+        let mut stripped = read;
+        stripped.signals.retain(|signal| {
+            !matches!(
+                signal.name.to_ascii_lowercase().as_str(),
+                "fmin" | "rn" | "sopt_re" | "sopt_im"
+            )
+        });
+        assert_eq!(write(&stripped), MISSING_NOISE_PARAMETERS_REFUSAL);
+        for refusal in [PERIODIC_NOISE_REFUSAL, MISSING_NOISE_PARAMETERS_REFUSAL] {
+            assert!(refusal.contains("select CSV export"), "{refusal}");
+            assert!(!refusal.contains("bundle"), "{refusal}");
         }
     }
 

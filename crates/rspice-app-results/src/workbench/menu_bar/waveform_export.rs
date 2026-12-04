@@ -50,6 +50,9 @@ const TYPED_RESULT_TOUCHSTONE_REFUSAL: &str =
 /// terms between the zero sidebands, at the offset itself, are a Touchstone network.
 const QPSP_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one frequency per point, and this run \
      has no term between the zero sidebands; select CSV export.";
+/// A periodic network's Touchstone file is its zero-sideband block, each port at its own
+/// harmonic, as Spectre writes one; the completion line says where its other terms are kept.
+const OTHER_SIDEBANDS_CLAUSE: &str = "CSV export keeps the terms at other sidebands";
 /// A mixed-mode run's waves are differential and common pairs, which a Touchstone file, holding
 /// one wave per port, has no place for.
 const MIXED_MODE_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one wave per port, and this run \
@@ -1121,6 +1124,17 @@ fn export_touchstone(
         })
         .collect::<Vec<_>>();
     let quasi_periodic = member.0.analysis_type == crate::state::AnalysisType::Qpsp;
+    // A term at another sideband has no row in the file, which holds one frequency per point.
+    let other_sidebands = member.1.iter().any(|waveform| {
+        rspice_results::network_matrix::reads_another_sideband(
+            waveform
+                .complex
+                .as_ref()
+                .map_or(waveform.name.as_str(), |complex| {
+                    complex.source_name.as_str()
+                }),
+        )
+    });
     let mixed_mode = member.1.iter().any(|waveform| {
         waveform
             .complex
@@ -1186,7 +1200,12 @@ fn export_touchstone(
         let member = &members[0];
         let text = touchstone_text(member.analysis, &member.waveforms, version_two)?;
         std::io::Write::write_all(out, text.as_bytes()).map_err(|error| error.to_string())?;
-        Ok(text_detail(ports, &text))
+        let detail = text_detail(ports, &text);
+        Ok(if other_sidebands {
+            format!("{detail}; {OTHER_SIDEBANDS_CLAUSE}")
+        } else {
+            detail
+        })
     })
 }
 

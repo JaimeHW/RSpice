@@ -87,6 +87,28 @@ pub fn joins_one_sideband(name: &str) -> bool {
         .is_some_and(|(input, rest)| rest.is_empty() && input == output)
 }
 
+/// Whether a coefficient reads a wave at a sideband other than zero at
+/// either end: `S21[k=+1,m=+0]` and `S11[k=(1,-1),m=(1,-1)]` do, while a
+/// plain `S21` and `S21[k=+0,m=+0]` do not. Such a term sits at a frequency
+/// other than the swept offset, so a file holding one frequency per point
+/// has no place for it.
+pub fn reads_another_sideband(name: &str) -> bool {
+    let name = name.trim().trim_matches('|');
+    let Some((_, tail)) = name.split_once('[') else {
+        return false;
+    };
+    let Some((output, rest)) = tail
+        .strip_suffix(']')
+        .and_then(|tail| tail.strip_prefix("k="))
+        .and_then(Sideband::read)
+    else {
+        return false;
+    };
+    rest.strip_prefix(",m=")
+        .and_then(Sideband::read)
+        .is_some_and(|(input, rest)| rest.is_empty() && !(output.is_zero() && input.is_zero()))
+}
+
 /// One wave's sideband: a harmonic of a single carrier (`k=+1`), or a
 /// vector with one index per tone of a quasi-periodic lattice (`k=(1,-1)`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,6 +130,14 @@ impl Sideband {
         }
         let end = text.find(',').unwrap_or(text.len());
         Some((Self::Harmonic(text[..end].parse().ok()?), &text[end..]))
+    }
+
+    /// Whether this is the carrier's own sideband, at the swept offset.
+    fn is_zero(&self) -> bool {
+        match self {
+            Self::Harmonic(index) => *index == 0,
+            Self::Lattice(indices) => indices.iter().all(|index| *index == 0),
+        }
     }
 
     fn label(&self) -> String {
@@ -609,6 +639,26 @@ mod tests {
         }
         for name in ["S11[k=(1,-1),m=(0,0)]", "|S11[k=+1,m=0]|", "S11[k=(1,-1)]"] {
             assert!(!joins_one_sideband(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_a_term_away_from_the_zero_sidebands_reads_another_sideband() {
+        for name in [
+            "S21[k=+1,m=+0]",
+            "|Cw1_2[k=+0,m=-1]|",
+            "S11[k=(1,-1),m=(1,-1)]",
+            "S11[k=(0,0),m=(1,0)]",
+        ] {
+            assert!(reads_another_sideband(name), "{name}");
+        }
+        for name in [
+            "S21",
+            "|S21[k=+0,m=+0]|",
+            "S12[k=(0,0),m=(0,0)]",
+            "S11[k=+1]",
+        ] {
+            assert!(!reads_another_sideband(name), "{name}");
         }
     }
 
