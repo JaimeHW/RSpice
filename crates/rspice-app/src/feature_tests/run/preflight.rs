@@ -372,8 +372,9 @@ fn check_names_an_analysis_that_needs_another_and_opens_it() {
             issue.check == "Analyses"
                 && issue.observed == "Periodic AC needs a periodic steady state before it."
                 && issue.remediation
-                    == PreflightRemediation::SimulationPlan {
-                        analysis: Some(pac),
+                    == PreflightRemediation::AnalysisField {
+                        analysis: pac,
+                        field: "Uses".to_owned(),
                     }
         }),
         "{:?}",
@@ -2059,8 +2060,9 @@ fn app_with_an_unfinished_transient_beside_a_selected_operating_point() -> (
 }
 
 /// A finding about one analysis's configuration opens the Analyses page on
-/// that analysis. It used to open the page on whichever analysis was already
-/// selected, and the reader had to find the failing one in the list.
+/// that analysis, at the field it is about. It used to open the page on
+/// whichever analysis was already selected, and the reader had to find the
+/// failing one in the list.
 #[test]
 fn an_analysis_configuration_finding_opens_the_analysis_it_is_about() {
     let (mut app, transient, _) =
@@ -2074,8 +2076,9 @@ fn an_analysis_configuration_finding_opens_the_analysis_it_is_about() {
         .expect("the unfinished stop time blocks the run");
     assert_eq!(
         blocker.remediation,
-        PreflightRemediation::SimulationPlan {
-            analysis: Some(transient)
+        PreflightRemediation::AnalysisField {
+            analysis: transient,
+            field: "Stop time".to_owned(),
         }
     );
 

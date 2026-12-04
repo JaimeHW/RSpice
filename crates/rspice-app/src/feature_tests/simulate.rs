@@ -14,6 +14,7 @@ mod enabled_tests;
 mod engine_saves;
 mod excitations;
 mod field_editing;
+mod field_refusals;
 mod frame_cost;
 mod geometry;
 mod greyed_press;

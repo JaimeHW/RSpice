@@ -328,4 +328,39 @@ mod tests {
             vec![Some("From harmonic")]
         );
     }
+
+    /// A transient's two unreadable times are each refused at their own
+    /// field, and so are a periodic noise analysis's: the form of every kind
+    /// keys what it refuses, not only the AC's.
+    #[test]
+    fn each_kind_refuses_its_wrong_fields_at_their_rows() {
+        let setup = SimSetupState::new();
+        let transient = AnalysisDraft::Transient(TranSetup {
+            stop: "soon".to_owned(),
+            step: "fast".to_owned(),
+            ..TranSetup::default()
+        });
+        assert_eq!(
+            setup
+                .analysis_draft_refusals(&transient)
+                .iter()
+                .map(|refusal| refusal.field)
+                .collect::<Vec<_>>(),
+            vec![Some("Stop time"), Some("Step time")]
+        );
+
+        let mut pnoise = rspice_simulation_contract::pnoise_draft::PnoiseDialogState::default();
+        pnoise.ensure_initialized();
+        pnoise.start_freq = "fast".to_owned();
+        pnoise.max_sideband = "-1".to_owned();
+        let fields = setup
+            .analysis_draft_refusals(&AnalysisDraft::Pnoise(pnoise))
+            .into_iter()
+            .map(|refusal| refusal.field)
+            .collect::<Vec<_>>();
+        assert!(
+            fields.contains(&Some("Start")) && fields.contains(&Some("Max sideband")),
+            "{fields:?}"
+        );
+    }
 }
