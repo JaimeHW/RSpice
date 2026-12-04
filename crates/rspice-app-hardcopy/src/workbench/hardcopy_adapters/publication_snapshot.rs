@@ -408,7 +408,7 @@ pub fn engineering_publication(
             ComponentRecord {
                 reference: component.name.trim().to_owned(),
                 value: component.value.trim().to_owned(),
-                device: component.kind.display_name().to_owned(),
+                device: component.kind_name().into_owned(),
                 model: model_reference(component),
                 pins,
             }
@@ -460,7 +460,7 @@ fn model_reference(component: &crate::state::Component) -> Option<ModelReference
         .unwrap_or(binding.cell.as_str());
     Some(ModelReference {
         name: name.to_owned(),
-        device_class: component.kind.display_name().to_owned(),
+        device_class: component.kind_name().into_owned(),
         library: Some(binding.library.clone()),
     })
 }

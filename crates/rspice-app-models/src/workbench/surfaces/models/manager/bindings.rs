@@ -84,7 +84,7 @@ impl ConsumerIndex {
             let label = format!(
                 "{}{CONSUMER_FIELD}{}{CONSUMER_FIELD}({}, {})",
                 component.name,
-                component.kind.display_name(),
+                component.kind_name(),
                 component.pos.x,
                 component.pos.y
             );
