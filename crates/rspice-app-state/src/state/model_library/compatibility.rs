@@ -82,11 +82,12 @@ pub fn validate_component_model_compatibility(
         return Ok(());
     }
 
+    let family = actual.label();
     Err(format!(
-        "Model '{}' is a {}, which is incompatible with the selected {} instance.",
+        "Model '{}' is {} {family}, which is incompatible with the selected {} instance.",
         model.name,
-        actual.label(),
-        component.display_name()
+        rspice_design::schematic::component_palette::indefinite_article(family),
+        rspice_design::schematic::component_palette::primitive_name(component)
     ))
 }
 

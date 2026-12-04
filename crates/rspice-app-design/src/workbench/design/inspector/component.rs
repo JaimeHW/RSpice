@@ -1150,8 +1150,9 @@ pub fn change_source_function(
                     ("values", "were")
                 };
                 cx.wb.prompt(format!(
-                    "{} is now a {function} source. {dropped} {values} that {function} does not take {were} dropped.",
+                    "{} is now {} {function} source. {dropped} {values} that {function} does not take {were} dropped.",
                     component.name,
+                    rspice_schematic_editor::indefinite_article(function),
                 ));
             }
         }

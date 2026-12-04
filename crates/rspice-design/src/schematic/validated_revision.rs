@@ -918,7 +918,11 @@ fn component_name(component: &Component) -> String {
 fn component_detail(old: &Component, new: &Component) -> String {
     let mut parts = Vec::new();
     if old.kind != new.kind {
-        parts.push(format!("was a {}", old.kind_name()));
+        let kind = old.kind_name();
+        parts.push(format!(
+            "was {} {kind}",
+            crate::schematic::component_palette::indefinite_article(&kind)
+        ));
     }
     if old.name != new.name {
         parts.push(format!("renamed from {}", component_designator(old)));

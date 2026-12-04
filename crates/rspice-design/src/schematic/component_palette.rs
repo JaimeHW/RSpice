@@ -850,6 +850,40 @@ pub fn primitive_name(kind: ComponentType) -> &'static str {
         .map_or(kind.display_name(), |entry| entry.label)
 }
 
+/// The article a sentence sets before `name`, a part's name: "an" where the
+/// name is spoken starting with a vowel sound ("an Inductor", "an LED", "an
+/// NPN BJT"), else "a" ("a Resistor", "a PNP BJT").
+///
+/// A word starting with a vowel letter takes "an". An initialism, read
+/// letter by letter, takes "an" where its first letter's name starts with a
+/// vowel sound: A, E, F, H, I, L, M, N, O, R, S and X. A capitalised word
+/// read as a word, as a gate's or a source function's is, is a word.
+#[must_use]
+pub fn indefinite_article(name: &str) -> &'static str {
+    let first = name
+        .trim_start()
+        .split([' ', '-', '/', '('])
+        .next()
+        .unwrap_or_default();
+    let Some(letter) = first.chars().next() else {
+        return "a";
+    };
+    let initialism = first.chars().any(char::is_alphabetic)
+        && !first.chars().any(char::is_lowercase)
+        && !READ_AS_WORDS.contains(&first);
+    let vowel_sounds = if initialism { "AEFHILMNORSX" } else { "AEIOU" };
+    if vowel_sounds.contains(letter.to_ascii_uppercase()) {
+        "an"
+    } else {
+        "a"
+    }
+}
+
+/// Capitalised words a part's name or a source's function starts with that
+/// are read as words, not letter by letter, where the two would take
+/// different articles: "a NAND Gate", "a SIN source".
+const READ_AS_WORDS: &[&str] = &["NAND", "NOR", "SIN"];
+
 /// The name a palette row or [`UNSHELVED_SKINS`] gives `kind` drawn as
 /// `skin`.
 fn named_skin(kind: ComponentType, skin: &str) -> Option<&'static str> {
@@ -1003,5 +1037,30 @@ mod tests {
             part_kind_name(ComponentType::Diode, Some("power_rectifier")),
             "Diode (power rectifier)"
         );
+    }
+
+    /// A part's name takes the article its spoken sound asks for: a vowel
+    /// letter, or an initialism whose first letter's name starts with a
+    /// vowel sound, takes "an".
+    #[test]
+    fn a_part_name_takes_the_article_its_sound_asks_for() {
+        for (name, article) in [
+            ("Inductor", "an"),
+            ("LED", "an"),
+            ("NMOS", "an"),
+            ("NPN BJT", "an"),
+            ("Resistor", "a"),
+            ("Voltage Source", "a"),
+            ("Zener Diode", "a"),
+            ("Ideal Op-Amp", "an"),
+            ("PNP BJT", "a"),
+            ("N-JFET", "an"),
+            ("V-Switch (S)", "a"),
+            ("RF Port", "an"),
+            ("NAND Gate (event-driven)", "a"),
+            ("diode/varactor", "a"),
+        ] {
+            assert_eq!(indefinite_article(name), article, "{name}");
+        }
     }
 }

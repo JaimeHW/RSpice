@@ -325,7 +325,8 @@ fn consequence(component: &Component, definition: &StimulusDefinition) -> String
             let from = StimulusFamily::of(from).map_or("this", StimulusFamily::label);
             let to = StimulusFamily::of(to).map_or("that", StimulusFamily::label);
             format!(
-                "Re-places {reference} as a {to} source. One undo restores the {from} instance."
+                "Re-places {reference} as {} {to} source. One undo restores the {from} instance.",
+                rspice_schematic_editor::indefinite_article(to)
             )
         }
         AdoptionFit::Kind => definition.kind_refusal(component),

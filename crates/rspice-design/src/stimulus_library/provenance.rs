@@ -185,10 +185,12 @@ impl AdoptionFit {
         };
         let from = StimulusFamily::of(*from)?.label();
         let to = StimulusFamily::of(*to)?.label();
+        let article = crate::schematic::component_palette::indefinite_article;
+        let (a_to, a_from) = (article(to), article(from));
         Some(format!(
-            "Adopting a {to} definition onto a {from} source re-places the instance as {to} (new \
-             component type, symbol and property sheet); both terminals keep their nets. Undo \
-             restores the {from} instance."
+            "Adopting {a_to} {to} definition onto {a_from} {from} source re-places the instance as \
+             {to} (new component type, symbol and property sheet); both terminals keep their nets. \
+             Undo restores the {from} instance."
         ))
     }
 }
