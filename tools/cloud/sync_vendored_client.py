@@ -183,9 +183,13 @@ def sync(source: Path) -> int:
     upstream_files = dict(sorted(recorded.items()))
     patch = ROOT / PATCH_RELATIVE
     apply_vendor_patch(ROOT, patch)
-    for crate in VENDORED_CRATES:
-        for path in crate_files(ROOT / "crates" / crate):
-            recorded[path.relative_to(ROOT).as_posix()] = sha256_bytes(path.read_bytes())
+    # Record the files the patch left, not the upstream set merged with them:
+    # the reviewed patch may delete an upstream file, which must leave no entry.
+    recorded = {
+        path.relative_to(ROOT).as_posix(): sha256_bytes(path.read_bytes())
+        for crate in VENDORED_CRATES
+        for path in crate_files(ROOT / "crates" / crate)
+    }
 
     manifest = {
         "source_repository": SOURCE_REPOSITORY,
