@@ -218,7 +218,6 @@ fn draw_parent(
             wire_traces: HashMap::new(),
             probe_trace: &|_| None,
             open_pins: &HashMap::new(),
-            variant_marks: &HashMap::new(),
             stale_instances: &Default::default(),
             off_sheet_references: &Default::default(),
         },

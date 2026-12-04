@@ -8,11 +8,11 @@ use super::{
         world_bounds as documentation_shape_bounds,
     },
     drawing::{
-        ConductorInk, JunctionPaint, ProbeEmphasis, ProbeVisualStatus, VariantMark,
-        bus_band_width_pt, bus_tap_width_pt, chain_conductors, draw_bus, draw_bus_tap,
-        draw_component, draw_conductor, draw_hover_halo, draw_hover_outline, draw_junction,
-        draw_no_connect_marks, draw_open_pin_marks, draw_probe, draw_varied_component,
-        draw_wire_bridge, probe_world_bounds, stale_instance_palette,
+        ConductorInk, JunctionPaint, ProbeEmphasis, ProbeVisualStatus, bus_band_width_pt,
+        bus_tap_width_pt, chain_conductors, draw_bus, draw_bus_tap, draw_component,
+        draw_conductor, draw_hover_halo, draw_hover_outline, draw_junction, draw_no_connect_marks,
+        draw_open_pin_marks, draw_probe, draw_wire_bridge, probe_world_bounds,
+        stale_instance_palette,
     },
     net_labels::{NetLabelPaint, draw_net_label_attached, world_bounds as net_label_world_bounds},
     pointer_target::PointerTarget,
@@ -81,9 +81,6 @@ pub struct SceneOverlays<'a> {
     /// Each instance's open terminals (nothing meets them), which take the
     /// open-pin mark.
     pub open_pins: &'a HashMap<u64, Vec<Point>>,
-    /// The parts the chosen assembly variant changes, and how each is
-    /// marked; empty with the base design chosen.
-    pub variant_marks: &'a HashMap<u64, VariantMark>,
     /// The instances whose master's interface moved on since they were
     /// placed, which are drawn in the warning colour until updated.
     pub stale_instances: &'a HashSet<u64>,
@@ -337,31 +334,16 @@ pub fn draw_content(
             palette
         };
 
-        if let Some(mark) = overlays.variant_marks.get(&component.id) {
-            draw_varied_component(
-                painter,
-                viewport,
-                component,
-                is_selected,
-                symbol_library,
-                symbol_context,
-                view.parameter_labels,
-                palette,
-                mark,
-                (min, max),
-            );
-        } else {
-            draw_component(
-                painter,
-                viewport,
-                component,
-                is_selected,
-                symbol_library,
-                symbol_context,
-                view.parameter_labels,
-                palette,
-            );
-        }
+        draw_component(
+            painter,
+            viewport,
+            component,
+            is_selected,
+            symbol_library,
+            symbol_context,
+            view.parameter_labels,
+            palette,
+        );
         if let Some(open) = overlays.open_pins.get(&component.id) {
             draw_open_pin_marks(
                 painter,
@@ -761,7 +743,6 @@ mod band_tests {
                 wire_traces: HashMap::new(),
                 probe_trace: &|_| None,
                 open_pins: &HashMap::new(),
-                variant_marks: &HashMap::new(),
                 stale_instances: &HashSet::new(),
                 off_sheet_references: &HashMap::new(),
             },
@@ -895,7 +876,6 @@ mod hover_tests {
                 wire_traces: HashMap::new(),
                 probe_trace: &|_| None,
                 open_pins,
-                variant_marks: &HashMap::new(),
                 stale_instances: &HashSet::new(),
                 off_sheet_references: &HashMap::new(),
             },

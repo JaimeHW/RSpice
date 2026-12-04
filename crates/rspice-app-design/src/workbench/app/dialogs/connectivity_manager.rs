@@ -384,10 +384,9 @@ fn check_projected_open_view(
 }
 
 /// The open view exactly as the projection materialized it: multi-sheet pages
-/// namespaced apart, cross-sheet contracts realized, the active assembly
-/// variant applied. Every electrical statement the manager makes is read from
-/// this document, so the manager cannot report a net the generator will not
-/// emit.
+/// namespaced apart, cross-sheet contracts realized, annotation applied.
+/// Every electrical statement the manager makes is read from this document,
+/// so the manager cannot report a net the generator will not emit.
 fn projected_open_view<'a>(
     model: &Model,
     projection: &'a DesignProjection,
@@ -683,8 +682,7 @@ fn violation_targets_net(violation: &DrcViolation, net: &DesignNet) -> bool {
 /// Global-net rows over every view of the projected design.
 ///
 /// A global is a cross-view claim, so it can only be counted over the whole
-/// design at once — and only over the design as configured: an alias that a
-/// variant removes is not a shadow anybody has to review.
+/// design at once, and only over the design as configured.
 fn build_global_rows(
     model: &Model,
     policy: &ConnectivityPolicy,

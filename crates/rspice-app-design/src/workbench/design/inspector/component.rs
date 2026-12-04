@@ -66,7 +66,6 @@ pub fn component_panel(
     // puts it, so the fields start on one edge whichever part is selected.
     let labels = super::inspector_label_width(ui, contract.iter().map(|row| row.label.as_str()));
     crate::workbench::design_system::label_column(ui, labels, |ui| {
-        super::variant::variant_section(ui, cx, &component);
         identity_section_with(ui, cx, &component, &contract);
         simulation_exclusion_row(ui, cx, &[component.id]);
         terminals_section(ui, cx, &component, sheet);
