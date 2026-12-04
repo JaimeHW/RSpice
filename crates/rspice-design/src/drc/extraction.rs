@@ -937,7 +937,7 @@ fn extract_components(
         components.push(ComponentInfo {
             id: comp.id,
             name: comp.name.clone(),
-            component_type: comp.kind.spice_prefix().to_string(),
+            component_type: comp.kind_name().into_owned(),
             pins,
             is_voltage_source,
             series_resistance: comp

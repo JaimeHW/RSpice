@@ -15,6 +15,7 @@ pub struct ComponentInfo {
     /// Authored reference designator. Structural objects may legitimately
     /// leave this empty; emitted instances may not.
     pub name: String,
+    /// What kind of part it is, as the palette names it.
     pub component_type: String,
     pub pins: Vec<PinInfo>,
     pub is_voltage_source: bool,

@@ -925,14 +925,14 @@ fn validate_primitive_terminals(
         SchematicReplacementError::InvalidSourceContract {
             reason: format!(
                 "{} terminals do not match its built-in netlist symbol",
-                kind.display_name()
+                crate::schematic::component_palette::primitive_name(kind)
             ),
         }
     } else {
         SchematicReplacementError::InvalidTargetContract {
             reason: format!(
                 "{} terminals do not match its built-in netlist symbol",
-                kind.display_name()
+                crate::schematic::component_palette::primitive_name(kind)
             ),
         }
     })

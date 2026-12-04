@@ -1471,7 +1471,7 @@ impl Component {
             _ => {
                 return Err(format!(
                     "{} designators must begin with `{prefix}`.",
-                    self.kind.display_name()
+                    self.kind_name()
                 ));
             }
         };

@@ -129,7 +129,7 @@ impl ComponentType {
         {
             return Err(format!(
                 "{} designators must begin with `{prefix}`.",
-                self.display_name()
+                crate::schematic::component_palette::primitive_name(*self)
             ));
         }
         let suffix = &value[prefix.len()..];

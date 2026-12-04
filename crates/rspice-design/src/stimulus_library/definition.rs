@@ -43,7 +43,7 @@ impl std::fmt::Display for StimulusDefinitionError {
             Self::NotASource(kind) => write!(
                 formatter,
                 "{} is not an independent source, so it has no waveform to define",
-                kind.display_name()
+                crate::schematic::component_palette::primitive_name(*kind)
             ),
             Self::DuplicateName(name) => {
                 write!(formatter, "this project already defines '{name}'")

@@ -918,7 +918,7 @@ fn component_name(component: &Component) -> String {
 fn component_detail(old: &Component, new: &Component) -> String {
     let mut parts = Vec::new();
     if old.kind != new.kind {
-        parts.push(format!("was a {}", old.kind.display_name()));
+        parts.push(format!("was a {}", old.kind_name()));
     }
     if old.name != new.name {
         parts.push(format!("renamed from {}", component_designator(old)));
@@ -1000,7 +1000,7 @@ fn connection_changes(
 /// A component's designator, or its kind while it has none.
 fn component_designator(component: &Component) -> String {
     match component.name.trim() {
-        "" => component.kind.display_name().to_owned(),
+        "" => component.kind_name().into_owned(),
         designator => designator.to_owned(),
     }
 }
