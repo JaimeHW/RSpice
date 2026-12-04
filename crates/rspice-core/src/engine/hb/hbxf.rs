@@ -1,5 +1,5 @@
 //! Every source's periodic transfer into one output around a harmonic-balance
-//! steady state: the every-source form of `.PXF`.
+//! or shooting steady state: the every-source form of `.PXF`.
 //!
 //! One transposed solve per output frequency gives the adjoint `a` of the
 //! output read at sideband 0. The transfer from a source driven at input
@@ -49,18 +49,53 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
         let engine = self.resolved_for_netlist(netlist);
-        engine.run_hbxf_impl(netlist, card, operating_point, abort)
+        engine.run_hbxf_impl(
+            netlist,
+            card,
+            PacOperatingPoint::HarmonicBalance(operating_point),
+            abort,
+        )
+    }
+
+    /// Run one authored every-source `.PXF` card against a retained shooting
+    /// steady state, which is never re-solved. The orbit is projected onto
+    /// the same spectral basis `.PAC FROM=PSS` reads it on.
+    pub fn run_hbxf_card_from_pss_with_abort(
+        &self,
+        netlist: &Netlist,
+        card: &HbxfCard,
+        operating_point: &super::super::PssOperatingPoint,
+        abort: &dyn AbortSignal,
+    ) -> Result<HbxfResult, SimulationError> {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        let engine = self.resolved_for_netlist(netlist);
+        engine.run_hbxf_impl(
+            netlist,
+            card,
+            PacOperatingPoint::Shooting(operating_point),
+            abort,
+        )
     }
 
     fn run_hbxf_impl(
         &self,
         netlist: &Netlist,
         card: &HbxfCard,
-        operating_point: &HbOperatingPoint,
+        operating_point: PacOperatingPoint<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<HbxfResult, SimulationError> {
-        let fundamental_hz = operating_point.config().fundamental_freq;
-        let capacity = operating_point.spectral_harmonic_capacity();
+        let (fundamental_hz, capacity) = match &operating_point {
+            PacOperatingPoint::HarmonicBalance(point) => (
+                point.config().fundamental_freq,
+                point.spectral_harmonic_capacity(),
+            ),
+            PacOperatingPoint::Shooting(point) => (
+                point.analysis().result.frequency,
+                point.spectral_harmonic_capacity(),
+            ),
+        };
         let sidebands = reported_sidebands(&card.sidebands, capacity)?;
         let (Some(&first), Some(&last)) = (sidebands.first(), sidebands.last()) else {
             return Err(SimulationError::Circuit(
@@ -102,7 +137,7 @@ impl Engine {
         } = self.prepare_periodic_ac(
             netlist,
             &mut config,
-            Some(PacOperatingPoint::HarmonicBalance(operating_point)),
+            Some(operating_point),
             PeriodicAcOutput::SourceTransfers,
             abort,
         )?;

@@ -145,11 +145,8 @@ pub(super) fn run_pxf_card(ctx: &RunContext<'_>, card: &PxfCard) -> Result<(), C
     export_pxf(ctx, &artifact, path, upstream, card, &result)
 }
 
-/// Run one authored every-source `.PXF` card against the harmonic-balance
-/// carrier the plan bound it to.
-///
-/// There is no shooting branch here, and none is missing: the plan refuses the
-/// every-source form after a `.PSS`.
+/// Run one authored every-source `.PXF` card against the carrier the plan
+/// bound it to.
 pub(super) fn run_hbxf_card(ctx: &RunContext<'_>, card: &HbxfCard) -> Result<(), CliError> {
     let artifact = ctx.resolve_periodic_analysis("hbxf")?;
     preflight_periodic_sweep(ctx, &card.sweep, "PXF")?;
@@ -162,15 +159,23 @@ pub(super) fn run_hbxf_card(ctx: &RunContext<'_>, card: &HbxfCard) -> Result<(),
     }
     let result = {
         let periodic = ctx.periodic();
-        let Some((operating_point, _)) = periodic.hb(upstream) else {
+        if let Some(operating_point) = periodic.pss(upstream) {
+            ctx.engine.run_hbxf_card_from_pss_with_abort(
+                ctx.netlist,
+                card,
+                operating_point,
+                &crate::abort::ProcessAbort,
+            )
+        } else if let Some((operating_point, _)) = periodic.hb(upstream) {
+            ctx.engine.run_hbxf_card_from_hb_with_abort(
+                ctx.netlist,
+                card,
+                operating_point,
+                &crate::abort::ProcessAbort,
+            )
+        } else {
             return Err(missing_carrier(".PXF", artifact.analysis, upstream));
-        };
-        ctx.engine.run_hbxf_card_from_hb_with_abort(
-            ctx.netlist,
-            card,
-            operating_point,
-            &crate::abort::ProcessAbort,
-        )
+        }
     }
     .map_err(|error| map_advanced_simulation_error(ctx, "PXF", error))?;
     ensure_not_cancelled(ctx)?;

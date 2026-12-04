@@ -716,20 +716,38 @@ pub(crate) fn run_directive(
         }
         AnalysisCommand::Hbxf(card) => {
             let (upstream_id, upstream) = upstream_card(analysis, peers)?;
-            // The every-source form reads a harmonic-balance steady state
-            // only; the plan refuses it after a `.PSS`.
-            let AnalysisCommand::Hb(hb) = upstream else {
-                return Err(DirectiveFailure::ResultDocument(format!(
-                    "the canonical plan bound {id} to {upstream_id}, which is not a .HB carrier"
-                )));
+            // The every-source form takes the same two carriers `.PXF` does.
+            let result = match upstream {
+                AnalysisCommand::Pss(pss) => {
+                    let operating_point = engine.run_pss_operating_point_with_abort(
+                        netlist,
+                        PssConfig::from(pss.as_ref()),
+                        abort,
+                    )?;
+                    engine.run_hbxf_card_from_pss_with_abort(
+                        netlist,
+                        card,
+                        &operating_point,
+                        abort,
+                    )?
+                }
+                AnalysisCommand::Hb(hb) => {
+                    let carrier =
+                        engine.run_hb_with_abort(netlist, hb_config(netlist, hb)?, abort)?;
+                    engine.run_hbxf_card_from_hb_with_abort(
+                        netlist,
+                        card,
+                        &carrier.operating_point,
+                        abort,
+                    )?
+                }
+                _ => {
+                    return Err(DirectiveFailure::ResultDocument(format!(
+                        "the canonical plan bound {id} to {upstream_id}, which is not a periodic \
+                         carrier"
+                    )));
+                }
             };
-            let carrier = engine.run_hb_with_abort(netlist, hb_config(netlist, hb)?, abort)?;
-            let result = engine.run_hbxf_card_from_hb_with_abort(
-                netlist,
-                card,
-                &carrier.operating_point,
-                abort,
-            )?;
             AnalysisResultDocument::from_hbxf(
                 id,
                 upstream_id,

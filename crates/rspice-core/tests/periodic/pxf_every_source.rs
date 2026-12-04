@@ -287,6 +287,71 @@ fn every_source_matches_periodic_ac_from_each_source_on_the_matrix_free_solve() 
     }
 }
 
+/// Around a shooting steady state the transposed solve reads what periodic
+/// AC around the same orbit reads from each source: the output at sideband
+/// 0 from an input at sideband k is `H[0, k]` there too.
+#[test]
+fn every_source_around_a_shooting_steady_state_matches_periodic_ac_from_each_source() {
+    // Both solves read the same orbit and widen their windows to the same
+    // tolerances, so neither the orbit's accuracy nor the window's width shows
+    // in their agreement; both are kept loose, which keeps the run short.
+    let netlist = Netlist::parse(&format!(
+        "{DIODE_MIXER}.pxf lin 3 1.3e5 3.7e5 out=v(out) sources=all maxsideband={MAX_SIDEBAND} \
+         reltol=1e-6 abstol=1e-12\n.end\n"
+    ))
+    .expect("deck parses");
+    let engine = Engine::default();
+    let orbit = engine
+        .run_pss_operating_point_with_abort(
+            &netlist,
+            rspice_core::analysis::pss::PssConfig::new(F0).with_points_per_period(64),
+            &NoAbort,
+        )
+        .expect("shooting solves");
+    let result = engine
+        .run_hbxf_card_from_pss_with_abort(&netlist, &card(&netlist), &orbit, &NoAbort)
+        .expect("every-source .PXF solves around the orbit");
+    assert_eq!(
+        result.sidebands,
+        (-MAX_SIDEBAND..=MAX_SIDEBAND).collect::<Vec<_>>()
+    );
+    for (source_at, source) in result.sources.iter().enumerate() {
+        let config = PacConfig::new()
+            .with_fundamental(F0)
+            .with_sweep(0.13 * F0, 0.37 * F0, 3)
+            .with_sweep_type(PacSweepType::Linear)
+            .with_sidebands(-MAX_SIDEBAND, MAX_SIDEBAND)
+            .with_input_source(&source.name)
+            .with_output_node("out")
+            .with_tolerances(1e-6, 1e-12);
+        let pac = engine
+            .run_pac_from_pss_with_abort(&netlist, config, &orbit, &NoAbort)
+            .expect("periodic AC around the orbit")
+            .result;
+        assert_eq!(pac.frequencies, result.output_frequencies_hz);
+        let expected =
+            |point: usize, sideband: i32| pac.conversion_matrix.get(point, 0, sideband).unwrap();
+        let largest = (0..pac.frequencies.len())
+            .flat_map(|point| result.sidebands.iter().map(move |&k| (point, k)))
+            .map(|(point, k)| expected(point, k).norm())
+            .fold(0.0, f64::max);
+        assert!(largest > 0.0, "{} reaches the output", source.name);
+        for point in 0..pac.frequencies.len() {
+            for (at, &sideband) in result.sidebands.iter().enumerate() {
+                let adjoint = result.transfer(point, source_at, at).unwrap();
+                let error = (adjoint - expected(point, sideband)).norm() / largest;
+                assert!(
+                    error <= 1e-9,
+                    "from {} at sideband {sideband}, point {point}: transposed {adjoint}, \
+                     periodic AC {}, relative error {error:e}",
+                    source.name,
+                    expected(point, sideband)
+                );
+            }
+        }
+    }
+}
+
 //=============================================================================
 // With nothing pumped: ordinary AC
 //=============================================================================
@@ -637,49 +702,59 @@ fn plan(cards: &str) -> Result<DeckPlan, String> {
 }
 
 #[test]
-fn the_plan_binds_the_every_source_form_to_a_harmonic_balance_steady_state() {
-    for cards in [
-        ".hb 1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
-        ".pss fund=1meg\n.hb 1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
-        ".hb 1meg\n.pss fund=1meg\n.pxf lin 2 1k 2k out=v(out) sources=all from=hb\n",
+fn the_plan_binds_the_every_source_form_to_the_periodic_steady_state_it_names() {
+    for (cards, carrier) in [
+        (
+            ".hb 1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
+            "hb-001",
+        ),
+        (
+            ".pss fund=1meg\n.hb 1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
+            "hb-001",
+        ),
+        (
+            ".hb 1meg\n.pss fund=1meg\n.pxf lin 2 1k 2k out=v(out) sources=all from=hb\n",
+            "hb-001",
+        ),
+        (
+            ".pss fund=1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
+            "pss-001",
+        ),
+        (
+            ".hb 1meg\n.pss fund=1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
+            "pss-001",
+        ),
+        (
+            ".pss fund=1meg\n.hb 1meg\n.pxf lin 2 1k 2k out=v(out) sources=all from=pss\n",
+            "pss-001",
+        ),
     ] {
         let plan = plan(cards).unwrap_or_else(|error| panic!("{cards}: {error}"));
-        let hb = plan
+        let upstream = plan
             .analyses()
             .iter()
-            .find(|analysis| analysis.id().tag() == "hb-001")
-            .expect("the .HB is planned")
+            .find(|analysis| analysis.id().tag() == carrier)
+            .unwrap_or_else(|| panic!("{carrier} is planned"))
             .id();
         let every_source = plan
             .analyses()
             .iter()
             .find(|analysis| analysis.id().tag() == "hbxf-001")
             .expect("the every-source .PXF is planned");
-        assert_eq!(every_source.request().upstream(), Some(hb), "{cards}");
+        assert_eq!(every_source.request().upstream(), Some(upstream), "{cards}");
     }
 }
 
 #[test]
-fn the_plan_refuses_the_every_source_form_without_a_harmonic_balance_steady_state() {
-    let not_shooting = ".PXF SOURCES= reads every source from a harmonic-balance steady state \
-                        and cannot read a .PSS; author an .HB above it and write FROM=HB on the \
-                        card";
+fn the_plan_refuses_the_every_source_form_without_the_steady_state_it_names() {
     for (cards, refusal) in [
         (
             ".pxf lin 2 1k 2k out=v(out) sources=all\n",
-            ".PXF requires a preceding .HB in the same deck",
-        ),
-        (
-            ".pss fund=1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
-            not_shooting,
-        ),
-        (
-            ".hb 1meg\n.pss fund=1meg\n.pxf lin 2 1k 2k out=v(out) sources=all\n",
-            not_shooting,
+            ".PXF requires a preceding .PSS or .HB in the same deck",
         ),
         (
             ".hb 1meg\n.pxf lin 2 1k 2k out=v(out) sources=all from=pss\n",
-            not_shooting,
+            ".PXF requires a preceding .PSS in the same deck",
         ),
         (
             ".pss fund=1meg\n.pxf lin 2 1k 2k out=v(out) sources=all from=hb\n",

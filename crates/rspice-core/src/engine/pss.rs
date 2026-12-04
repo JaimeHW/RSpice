@@ -1600,6 +1600,7 @@ impl PssOperatingPoint {
             let name = match analysis {
                 AnalysisKind::PNoise => "oscillator PNOISE",
                 AnalysisKind::Pxf => "PXF",
+                AnalysisKind::Hbxf => "every-source PXF",
                 AnalysisKind::Psp => "PSP",
                 AnalysisKind::Stb => "a periodic STB",
                 _ => "PAC",

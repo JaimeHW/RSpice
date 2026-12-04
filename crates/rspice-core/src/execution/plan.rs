@@ -771,32 +771,15 @@ impl DeckPlan {
                             )?)
                         }
                         // The every-source `.PXF` reads its transposed solve
-                        // off a harmonic-balance steady state; a shooting
-                        // `.PSS` is refused rather than bound to it.
+                        // off either periodic carrier, as `.PXF` does.
                         AnalysisCommand::Hbxf(card) => {
-                            use crate::netlist::PeriodicSourceSelector;
-                            let upstream = match (card.source, last_periodic) {
-                                (PeriodicSourceSelector::Pss, _) => None,
-                                (PeriodicSourceSelector::Hb, _) | (_, None) => {
-                                    Some(last_hb.ok_or(DeckPlanError::MissingUpstreamAnalysis {
-                                        card: ".PXF",
-                                        required: "a preceding .HB",
-                                    })?)
-                                }
-                                (PeriodicSourceSelector::Preceding, Some(upstream)) => {
-                                    Some(upstream)
-                                }
-                            }
-                            .filter(|upstream| upstream.kind() == AnalysisKind::HarmonicBalance)
-                            .ok_or(
-                                DeckPlanError::UnsupportedUpstreamAnalysis {
-                                    card: ".PXF SOURCES=",
-                                    reason: "reads every source from a harmonic-balance steady \
-                                         state and cannot read a .PSS; author an .HB above it \
-                                         and write FROM=HB on the card",
-                                },
-                            )?;
-                            AnalysisRequest::new(kind).with_upstream(upstream)
+                            AnalysisRequest::new(kind).with_upstream(resolve_periodic_source(
+                                card.source,
+                                ".PXF",
+                                last_pss,
+                                last_hb,
+                                last_periodic,
+                            )?)
                         }
                         AnalysisCommand::Pnoise(card) => {
                             AnalysisRequest::new(kind).with_upstream(resolve_periodic_source(
