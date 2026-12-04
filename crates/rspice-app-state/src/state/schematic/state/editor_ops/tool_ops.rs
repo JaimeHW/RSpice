@@ -79,7 +79,7 @@ mod tests {
         let mut schematic = SchematicState::default();
         schematic.session.editor.pending_part_model = Some(PendingPartModel {
             tool: Tool::Place(ComponentType::Diode),
-            model: "RSPICE_ZENER".to_owned(),
+            model: "BZX84C5V1".to_owned(),
             variant: None,
         });
         schematic.arm_tool(Tool::Place(ComponentType::Diode));

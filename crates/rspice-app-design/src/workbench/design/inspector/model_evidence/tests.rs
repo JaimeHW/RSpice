@@ -30,6 +30,61 @@ fn missing_explicit_model_is_reported_as_unresolved_review_evidence() {
     assert_eq!(text, "Model vendor_npn not found in the loaded libraries");
 }
 
+/// A bare diode or transistor runs the standard SPICE defaults: there is no
+/// model to name and nothing wrong. Naming its generic card outright is as
+/// sound, though no library defines it, since the engine runs the defaults
+/// under that name.
+#[test]
+fn a_bare_device_and_its_generic_card_are_sound() {
+    let state = DesignTestHost::default();
+    let bare = Component::new(4, ComponentType::NpnBjt, crate::state::Point::origin())
+        .with_name_value("Q1", "");
+    assert_eq!(
+        component_model_evidence(&state.model, &bare),
+        ComponentModelEvidence {
+            model: None,
+            problem: None
+        }
+    );
+
+    let generic = Component::new(5, ComponentType::NpnBjt, crate::state::Point::origin())
+        .with_name_value("Q2", "npn");
+    let evidence = component_model_evidence(&state.model, &generic);
+    assert_eq!(evidence.model.as_deref(), Some("npn"));
+    assert_eq!(evidence.problem, None);
+
+    // Another family's generic card is not this device's.
+    let wrong = Component::new(6, ComponentType::NpnBjt, crate::state::Point::origin())
+        .with_name_value("Q3", "PNP");
+    assert!(
+        component_model_evidence(&state.model, &wrong)
+            .problem
+            .is_some()
+    );
+}
+
+/// A zener with no model cannot run, and the row says why in a sentence.
+#[test]
+fn a_zener_with_no_model_says_it_needs_one() {
+    let state = DesignTestHost::default();
+    let mut zener = Component::new(7, ComponentType::Diode, crate::state::Point::origin())
+        .with_name_value("D2", "");
+    zener.symbol_variant = Some("zener".to_owned());
+
+    let evidence = component_model_evidence(&state.model, &zener);
+
+    assert_eq!(evidence.model, None);
+    assert_eq!(
+        evidence.problem,
+        Some((
+            Problem::Failure,
+            "A zener diode needs a model, because the standard SPICE diode has no breakdown \
+             voltage."
+                .to_owned()
+        ))
+    );
+}
+
 #[test]
 fn a_model_resolves_only_from_a_file_its_library_records() {
     let mut state = DesignTestHost::default();

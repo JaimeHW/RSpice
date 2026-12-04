@@ -452,11 +452,12 @@ const CLASSIC_MOS_INSTANCE_PARAMETERS: &[&str] = &[
 
 /// The SPICE `LEVEL` of the model this instance runs.
 ///
-/// The card it binds, or — for a bare placement, which the netlister resolves
-/// onto its family's foundation card — that card's level.
+/// The card it binds, or — for a bare placement, which runs its family's
+/// generic card — the level that card runs.
 fn bound_model_spice_level(model: &Model, component: &Component) -> Option<u32> {
-    let (library, name) = catalog_model_location(model, component)
-        .or_else(|| foundation_default_model_location(model, component))?;
+    let Some((library, name)) = catalog_model_location(model, component) else {
+        return generic_model_spice_level(component);
+    };
     let model = model
         .model_library_manager
         .get_library(&library)?
@@ -470,26 +471,17 @@ fn bound_model_spice_level(model: &Model, component: &Component) -> Option<u32> 
     })
 }
 
-/// Where the foundation card a bare bulk-MOS placement runs on lives.
-fn foundation_default_model_location(
-    model: &Model,
-    component: &Component,
-) -> Option<(String, String)> {
-    let family = match component.kind {
-        ComponentType::Nmos => rspice_core::library::FoundationDeviceFamily::Nmos,
-        ComponentType::Pmos => rspice_core::library::FoundationDeviceFamily::Pmos,
-        _ => return None,
-    };
-    let provider = model
-        .model_library_manager
-        .effective_plan_definition_provider(
-            &model.sim_setup.model_bindings,
-            crate::state::model_library::ModelConsumerScope::PrimitiveModel,
-            family.default_model_name(),
-        )
-        .ok()
-        .flatten()?;
-    Some((provider.library, provider.definition))
+/// The level a bare bulk MOSFET runs. Its generic card names none, so the
+/// engine's default applies: LEVEL 1, Shichman-Hodges.
+fn generic_model_spice_level(component: &Component) -> Option<u32> {
+    use rspice_core::library::GenericDeviceFamily;
+    use rspice_design::schematic::component::UnchosenModel;
+    match component.unchosen_model()? {
+        UnchosenModel::StandardDefaults(GenericDeviceFamily::Nmos | GenericDeviceFamily::Pmos) => {
+            Some(1)
+        }
+        _ => None,
+    }
 }
 
 /// The instance parameters the bound model's level reads, or `None` when the
@@ -1266,6 +1258,17 @@ fn model_binding(
         let library = crate::state::parse_params_string(&component.params)
             .remove("model_library")
             .or_else(|| catalog_model_location(cx.model, component).map(|(library, _)| library));
+        // An empty field says what the device runs without a model: its
+        // family's standard defaults, or nothing until one is chosen.
+        let empty = match component.unchosen_model() {
+            Some(rspice_design::schematic::component::UnchosenModel::StandardDefaults(_)) => {
+                super::inline_instance::EmptyValue::Default(STANDARD_SPICE_DEFAULTS)
+            }
+            Some(rspice_design::schematic::component::UnchosenModel::MustBeChosen(_)) => {
+                super::inline_instance::EmptyValue::Prompt(CHOOSE_A_MODEL)
+            }
+            None => super::inline_instance::EmptyValue::Blank,
+        };
         let (rejection, browse) = edit_row_with_action(
             ui,
             cx,
@@ -1273,6 +1276,7 @@ fn model_binding(
             field.clone(),
             &row.label,
             library.as_deref(),
+            empty,
             crate::workbench::design_system::PropertyRowAction {
                 icon: crate::workbench::design_system::WorkbenchIcon::Models,
                 label: BROWSE_MODELS,
@@ -1323,6 +1327,12 @@ fn model_binding(
 
 /// What the Browse beside a model's name is called.
 pub const BROWSE_MODELS: &str = "Browse models";
+
+/// What an empty model field says a device with no model runs.
+pub const STANDARD_SPICE_DEFAULTS: &str = "SPICE defaults";
+
+/// What an empty model field says where the device cannot run without one.
+pub const CHOOSE_A_MODEL: &str = "Choose a model";
 
 /// Open the component editor on `component` with its model browser over it,
 /// as the editor's own Browse beside the model does: the model picked there

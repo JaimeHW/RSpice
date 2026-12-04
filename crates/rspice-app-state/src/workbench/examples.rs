@@ -358,10 +358,10 @@ fn build_voltage_divider(doc: &mut SchematicDocument) {
 fn build_common_emitter(doc: &mut SchematicDocument) {
     let mut id = 1u64;
 
-    // Q1 — C (280,140), B (240,180), E (280,220). The foundation NPN card,
-    // which every project resolves; no project defines a 2N2222.
-    let q1 = Component::new(id, ComponentType::NpnBjt, Point::new(260, 180))
-        .with_name_value("Q1", "RSPICE_NPN");
+    // Q1 — C (280,140), B (240,180), E (280,220). No model: it runs the
+    // standard SPICE NPN defaults, which need no library.
+    let q1 =
+        Component::new(id, ComponentType::NpnBjt, Point::new(260, 180)).with_name_value("Q1", "");
     id += 1;
     doc.components.push(q1);
 
@@ -456,29 +456,28 @@ fn build_cmos_inverter(doc: &mut SchematicDocument) {
     let mut id = 1u64;
 
     // A MOSFET's value is its model, the Model property; W and L are
-    // instance parameters with properties of their own. Both transistors run
-    // the foundation cards the built-in library ships.
+    // instance parameters with properties of their own. Neither transistor
+    // names a model, so both run the standard SPICE defaults.
     //
     // Pull-up PMOS — mirror_v puts S on top: S (260,80), G (220,120),
     // D (260,160), bulk (260,120).
     let mut mp = Component::new(id, ComponentType::Pmos, Point::new(240, 120))
         .with_mirror_v(true)
-        .with_name_value("MP", "RSPICE_PMOS");
+        .with_name_value("MP", "");
     mp.params = "w=2u l=0.18u".to_owned();
     id += 1;
     doc.components.push(mp);
 
     // Pull-down NMOS — D (260,200), G (220,240), S (260,280), bulk (260,240).
-    let mut mn = Component::new(id, ComponentType::Nmos, Point::new(240, 240))
-        .with_name_value("MN", "RSPICE_NMOS");
+    let mut mn =
+        Component::new(id, ComponentType::Nmos, Point::new(240, 240)).with_name_value("MN", "");
     mn.params = "w=1u l=0.18u".to_owned();
     id += 1;
     doc.components.push(mn);
 
-    // Supply — vertical at R0: + (360,60), − (360,100). The foundation cards
-    // threshold at ±1 V, so the rail sits well above |Vtn| + |Vtp|: at 1.8 V
-    // both transistors would be off around mid-rail and the output would float
-    // through every transition.
+    // Supply — vertical at R0: + (360,60), − (360,100). The standard defaults
+    // threshold at 0 V, so each transistor is off only with its gate at its
+    // own source's rail and the output swings from rail to rail.
     let vdd = Component::new(id, ComponentType::VoltageSource, Point::new(360, 80))
         .with_name_value("VDD", "3.3");
     id += 1;
@@ -572,17 +571,17 @@ fn build_cmos_inverter(doc: &mut SchematicDocument) {
 fn build_differential_pair(doc: &mut SchematicDocument) {
     let mut id = 1u64;
 
-    // Q1 — C (180,160), B (140,200), E (180,240). Both transistors take the
-    // foundation NPN card, which every project resolves.
-    let q1 = Component::new(id, ComponentType::NpnBjt, Point::new(160, 200))
-        .with_name_value("Q1", "RSPICE_NPN");
+    // Q1 — C (180,160), B (140,200), E (180,240). Neither transistor names a
+    // model, so both run the standard SPICE NPN defaults and match exactly.
+    let q1 =
+        Component::new(id, ComponentType::NpnBjt, Point::new(160, 200)).with_name_value("Q1", "");
     id += 1;
     doc.components.push(q1);
 
     // Q2 mirrored — C (300,160), B (340,200), E (300,240).
     let q2 = Component::new(id, ComponentType::NpnBjt, Point::new(320, 200))
         .with_mirror_h(true)
-        .with_name_value("Q2", "RSPICE_NPN");
+        .with_name_value("Q2", "");
     id += 1;
     doc.components.push(q2);
 

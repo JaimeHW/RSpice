@@ -17,6 +17,7 @@ use super::types::{
 use crate::connectivity::{ConnectivityAnchor, ConnectivityDiagnosticKind, ExtractedConnectivity};
 use crate::schematic::component::{CardRole, WrittenCard};
 use crate::schematic::port::PortDirection;
+use rspice_vocabulary::natural_order::natural_cmp;
 
 /// Where one connectivity diagnostic points, in the vocabulary a finding uses.
 pub(super) fn diagnostic_location(anchor: &ConnectivityAnchor) -> DrcLocation {
@@ -223,6 +224,7 @@ impl DrcChecker {
 
         if self.config.check_component_parameters && !super::stopped() {
             self.check_component_parameters(components, &mut result);
+            self.check_missing_models(components, &mut result);
         }
 
         if self.config.check_unknown_components && !super::stopped() {
@@ -379,6 +381,68 @@ impl DrcChecker {
                 );
             }
         }
+    }
+
+    /// Report, in one finding, every part that names no model where the
+    /// standard SPICE defaults would misdescribe it.
+    ///
+    /// The netlister writes no instance for such a part, so the run is
+    /// refused. The cause is one, so the finding is one: it names every such
+    /// part, points at the first and lists each other one beside it.
+    fn check_missing_models(&mut self, components: &[ComponentInfo], result: &mut DrcResult) {
+        let mut parts = components
+            .iter()
+            .filter(|component| component.model_required.is_some())
+            .collect::<Vec<_>>();
+        parts.sort_by(|left, right| {
+            natural_cmp(&component_identity(left), &component_identity(right))
+                .then(left.id.cmp(&right.id))
+        });
+        let Some((first, others)) = parts.split_first() else {
+            return;
+        };
+        let names = parts
+            .iter()
+            .map(|component| component_identity(component))
+            .collect::<Vec<_>>();
+        let message = match names.as_slice() {
+            [one] => format!(
+                "{one} has no model, so the design cannot run. Choose a model for it in the \
+                 inspector."
+            ),
+            _ => format!(
+                "{} have no model, so the design cannot run. Choose a model for each in the \
+                 inspector.",
+                listed(&names)
+            ),
+        };
+        let others = others
+            .iter()
+            .map(|component| {
+                DrcRelated::new(
+                    DrcLocation::Component {
+                        id: component.id,
+                        name: component.name.clone(),
+                    },
+                    DrcRelation::NoModel,
+                )
+            })
+            .collect();
+        let id = self.next_id();
+        self.add_instance_violation(
+            result,
+            DrcViolation::new(
+                id,
+                DrcViolationType::MissingModel,
+                message,
+                DrcLocation::Component {
+                    id: first.id,
+                    name: first.name.clone(),
+                },
+            )
+            .with_related(others),
+            false,
+        );
     }
 
     /// Report every emitted instance whose type resolves to nothing the deck

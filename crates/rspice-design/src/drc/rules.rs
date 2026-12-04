@@ -515,6 +515,20 @@ impl DrcViolationType {
                 max_severity: DrcSeverity::Critical,
                 waivable: false,
             },
+            Self::MissingModel => &DrcRule {
+                code: "DRC-MISSING-MODEL",
+                title: "Missing model",
+                explanation: "A part names no model, and the standard SPICE defaults would \
+                    misdescribe it: a zener diode would have no breakdown voltage, a Schottky \
+                    diode or an LED a silicon junction, a tunnel diode no negative resistance, \
+                    and a self-heating transistor a thermal terminal that joins nothing. The \
+                    deck cannot carry the part, so the run is refused. One finding names every \
+                    such part. Choose a model for each in the inspector.",
+                default_severity: DrcSeverity::Error,
+                floor: ENGINE_REFUSES,
+                max_severity: DrcSeverity::Critical,
+                waivable: false,
+            },
             Self::SymbolUnplacedPin => &DrcRule {
                 code: "SYMBOL-UNPLACED-PIN",
                 title: "Unplaced symbol pin",
@@ -665,6 +679,7 @@ mod tests {
             DrcViolationType::ValueOutOfRange => "DRC-VALUE-OUT-OF-RANGE",
             DrcViolationType::UnknownComponent => "DRC-UNKNOWN-COMPONENT",
             DrcViolationType::UnresolvedReference => "DRC-UNRESOLVED-REFERENCE",
+            DrcViolationType::MissingModel => "DRC-MISSING-MODEL",
             DrcViolationType::SymbolUnplacedPin => "SYMBOL-UNPLACED-PIN",
             DrcViolationType::SymbolOrphanedPin => "SYMBOL-ORPHANED-PIN",
             DrcViolationType::SymbolPinOffGrid => "SYMBOL-PIN-OFF-GRID",
@@ -784,6 +799,7 @@ mod tests {
             DrcViolationType::MissingGround,
             DrcViolationType::SourceToSource,
             DrcViolationType::VectorWidthMismatch,
+            DrcViolationType::MissingModel,
         ] {
             assert_eq!(rule.rule().floor, ENGINE_REFUSES, "{rule:?}");
         }

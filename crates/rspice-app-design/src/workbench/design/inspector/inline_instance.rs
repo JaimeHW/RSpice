@@ -542,10 +542,38 @@ pub fn edit_row_with_hint(
     edit_row_in(ui, cx, component, field, label, hint, caption, None).0
 }
 
+/// What an empty field with an action beside it shows in its value's place.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum EmptyValue<'a> {
+    /// Nothing.
+    #[default]
+    Blank,
+    /// What applies while the field is empty, a step below an authored value,
+    /// such as the standard defaults a device with no model runs.
+    Default(&'a str),
+    /// What the field asks for, in the faintest tone, where nothing applies
+    /// until it is filled.
+    Prompt(&'a str),
+}
+
+impl<'a> EmptyValue<'a> {
+    fn text(self) -> &'a str {
+        match self {
+            Self::Blank => "",
+            Self::Default(text) | Self::Prompt(text) => text,
+        }
+    }
+}
+
 /// An editable row with one action beside its field, such as Browse beside a
 /// model's name, and `note` muted after its value at rest, such as the
-/// library the model is bound from. Returns the row's refusal and whether the
-/// action was taken; a read-only document shows the value alone.
+/// library the model is bound from. `empty` is what the field shows while it
+/// holds nothing. Returns the row's refusal and whether the action was taken;
+/// a read-only document shows the value alone.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the row's component, field and label, the note after its value, what its empty value shows and its action"
+)]
 pub fn edit_row_with_action(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -553,6 +581,7 @@ pub fn edit_row_with_action(
     field: InlineEditField,
     label: &str,
     note: Option<&str>,
+    empty: EmptyValue<'_>,
     action: crate::workbench::design_system::PropertyRowAction<'_>,
 ) -> (Option<String>, bool) {
     edit_row_in(
@@ -561,9 +590,9 @@ pub fn edit_row_with_action(
         component,
         field,
         label,
-        "",
+        empty.text(),
         PropertyRowCaption::default(),
-        Some((action, note)),
+        Some((action, note, empty)),
     )
 }
 
@@ -578,6 +607,7 @@ fn edit_row_in(
     action: Option<(
         crate::workbench::design_system::PropertyRowAction<'_>,
         Option<&str>,
+        EmptyValue<'_>,
     )>,
 ) -> (Option<String>, bool) {
     let captioned = caption.unit.is_some() || caption.description.is_some();
@@ -613,16 +643,40 @@ fn edit_row_in(
 
     let (response, acted) = ui
         .push_id((component.id, &field), |ui| {
-            if let Some((action, note)) = action {
-                let (response, action) =
-                    crate::workbench::design_system::property_row_input_action_noted(
+            if let Some((action, note, empty)) = action {
+                // An empty field says what its emptiness means; a filled one
+                // states its note after the value instead.
+                let invalid = rejection.is_some();
+                let (response, action) = match empty {
+                    EmptyValue::Default(default) if buffer.is_empty() => {
+                        crate::workbench::design_system::property_row_input_action_with_default(
+                            ui,
+                            label,
+                            &mut buffer,
+                            default,
+                            invalid,
+                            action,
+                        )
+                    }
+                    EmptyValue::Prompt(prompt) if buffer.is_empty() => {
+                        crate::workbench::design_system::property_row_input_action_with_hint(
+                            ui,
+                            label,
+                            &mut buffer,
+                            prompt,
+                            invalid,
+                            action,
+                        )
+                    }
+                    _ => crate::workbench::design_system::property_row_input_action_noted(
                         ui,
                         label,
                         &mut buffer,
                         note,
-                        rejection.is_some(),
+                        invalid,
                         action,
-                    );
+                    ),
+                };
                 (response, action.clicked())
             } else if captioned {
                 let response = property_row_input_captioned(

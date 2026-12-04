@@ -19,7 +19,9 @@ use crate::hierarchy::{ConfigurationExecutionBinding, HierarchySource};
 use crate::properties::PropertyCatalog;
 use crate::properties::PropertyDefinition;
 use crate::properties::PropertyValue;
-use crate::schematic::component::{Component, LibraryCellInstance, WrittenCard, written_cards};
+use crate::schematic::component::{
+    Component, LibraryCellInstance, UnchosenModel, WrittenCard, written_cards,
+};
 use crate::schematic::component_references::{InstanceReference, resolve_instance_reference};
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::document::SchematicDocument;
@@ -882,6 +884,10 @@ fn extract_components(
             missing_parameters: missing_parameters(comp, &property_registry),
             out_of_range_parameters: out_of_range_parameters(comp, &property_registry),
             broken_references: broken_references(comp, &schematic.components),
+            model_required: match comp.unchosen_model() {
+                Some(UnchosenModel::MustBeChosen(requirement)) => Some(requirement),
+                _ => None,
+            },
             expression_reads: expression_reads(comp),
         });
     }

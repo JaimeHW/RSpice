@@ -256,7 +256,17 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         // Counting name matches reported "ambiguous" for every contested
         // definition — including ones the project had already resolved, which
         // is what execution and the Models workspace both actually run.
+        //
+        // A name no library defines is still sound when it is the device's
+        // generic card, `NPN` on a bipolar: the engine runs the standard
+        // defaults under it.
+        let generic = component
+            .generic_family()
+            .is_some_and(|family| family.model_name().eq_ignore_ascii_case(&model_name));
         let not_found = |model_name: String| {
+            if generic {
+                return ComponentModelEvidence::resolved(model_name);
+            }
             let text = format!("Model {model_name} not found in the loaded libraries");
             ComponentModelEvidence::failed(model_name, Problem::Failure, text)
         };
@@ -284,12 +294,38 @@ pub fn component_model_evidence(model: &Model, component: &Component) -> Compone
         };
     }
 
-    // A native device, or one whose model card the netlister writes from the
+    // A device the standard defaults would misdescribe cannot run until a
+    // model is chosen for it, and the row says why.
+    if let Some(rspice_design::schematic::component::UnchosenModel::MustBeChosen(requirement)) =
+        component.unchosen_model()
+    {
+        return ComponentModelEvidence {
+            model: None,
+            problem: Some((Problem::Failure, model_required_text(requirement))),
+        };
+    }
+
+    // A native device, a bare device that runs its family's standard
+    // defaults, or one whose model card the netlister writes from the
     // instance itself: there is no model to name.
     ComponentModelEvidence {
         model: None,
         problem: None,
     }
+}
+
+/// Why a device with no model needs one, as a sentence: "A zener diode needs
+/// a model, because the standard SPICE diode has no breakdown voltage."
+fn model_required_text(
+    requirement: rspice_design::schematic::component::ModelRequirement,
+) -> String {
+    let device = requirement.device();
+    let mut chars = device.chars();
+    let device = chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+        .unwrap_or_default();
+    format!("{device} needs a model, because {}.", requirement.reason())
 }
 
 /// A binned family is as sound as its least sound bin, since the instance's

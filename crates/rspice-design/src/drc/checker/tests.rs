@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::drc::input::{BrokenReference, ParameterRangeIssue, PinInfo};
+use crate::schematic::component::ModelRequirement;
 use crate::schematic::document::SchematicDocument;
 use crate::schematic::port::PortDirection;
 use rspice_design_model::Point;
@@ -89,6 +90,7 @@ fn resistor(id: u64, name: &str, pins: Vec<PinInfo>) -> ComponentInfo {
         out_of_range_parameters: Vec::new(),
         broken_references: Vec::new(),
         expression_reads: Vec::new(),
+        model_required: None,
     }
 }
 
@@ -112,6 +114,7 @@ fn vsource(id: u64, name: &str, plus_net: &str, minus_net: &str) -> ComponentInf
         out_of_range_parameters: Vec::new(),
         broken_references: Vec::new(),
         expression_reads: Vec::new(),
+        model_required: None,
     }
 }
 
@@ -138,6 +141,7 @@ fn interface_port(id: u64, net: &str, attached: bool) -> ComponentInfo {
         out_of_range_parameters: Vec::new(),
         broken_references: Vec::new(),
         expression_reads: Vec::new(),
+        model_required: None,
     }
 }
 
@@ -171,6 +175,7 @@ fn ground_symbol(id: u64, point: Point, attached: bool) -> ComponentInfo {
         out_of_range_parameters: Vec::new(),
         broken_references: Vec::new(),
         expression_reads: Vec::new(),
+        model_required: None,
     }
 }
 
@@ -909,6 +914,55 @@ fn unknown_component_requires_authoritative_resolution_and_honors_gate() {
     disabled.check_unknown_components = false;
     let result = check(&[unresolved], disabled);
     assert!(of_type(&result, DrcViolationType::UnknownComponent).is_empty());
+}
+
+/// Every part that must be given a model is named in one finding, in
+/// designator order, and the finding refuses the run.
+#[test]
+fn parts_with_no_model_are_named_in_one_finding() {
+    let needing = |id: u64, name: &str, requirement: ModelRequirement| {
+        let mut part = resistor(id, name, vec![]);
+        part.model_required = Some(requirement);
+        part
+    };
+    let config = DrcConfig {
+        check_missing_ground: false,
+        check_floating_nodes: false,
+        check_unconnected_pins: false,
+        ..DrcConfig::default()
+    };
+    let result = check(
+        &[
+            needing(7, "Q10", ModelRequirement::ThermalBjt),
+            needing(2, "D2", ModelRequirement::Zener),
+            resistor(1, "R1", vec![]),
+            needing(3, "D3", ModelRequirement::Led),
+        ],
+        config.clone(),
+    );
+    let missing = of_type(&result, DrcViolationType::MissingModel);
+    assert_eq!(missing.len(), 1, "{:?}", result.violations());
+    assert_eq!(
+        missing[0].message,
+        "D2, D3 and Q10 have no model, so the design cannot run. Choose a model for each in the \
+         inspector."
+    );
+    assert_eq!(
+        missing[0].location,
+        DrcLocation::Component {
+            id: 2,
+            name: "D2".to_owned()
+        }
+    );
+    assert_eq!(missing[0].related.len(), 2);
+    assert_eq!(missing[0].severity, DrcSeverity::Error);
+    assert!(result.has_errors());
+
+    let result = check(&[needing(5, "D5", ModelRequirement::Schottky)], config);
+    assert_eq!(
+        of_type(&result, DrcViolationType::MissingModel)[0].message,
+        "D5 has no model, so the design cannot run. Choose a model for it in the inspector."
+    );
 }
 
 /// The project's configured policy outranks the rule's own judgement, which

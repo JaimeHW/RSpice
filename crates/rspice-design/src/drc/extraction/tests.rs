@@ -1110,6 +1110,42 @@ fn instances_written_under_one_name_are_duplicates() {
     }
 }
 
+/// A drawn part the standard SPICE defaults would misdescribe is named by
+/// the missing-model finding until a model is chosen for it; a plain diode
+/// or transistor with no model runs the defaults and is not.
+#[test]
+fn parts_the_standard_defaults_would_misdescribe_are_named_until_given_a_model() {
+    let diode = |id: u64, name: &str, variant: &str, model: &str| {
+        let mut part = Component::new(id, ComponentType::Diode, Point::new(200 * id as i32, 0))
+            .with_name_value(name, model);
+        part.symbol_variant = Some(variant.to_owned());
+        part
+    };
+    let top = SchematicDocument {
+        components: vec![
+            diode(1, "D1", "default", ""),
+            diode(2, "D2", "zener", ""),
+            diode(3, "D3", "zener", "BZX84C5V1"),
+            diode(5, "D5", "led", ""),
+            Component::new(6, ComponentType::NpnBjt, Point::new(1200, 0)).with_name_value("Q1", ""),
+            Component::new(7, ComponentType::NpnBjt5, Point::new(1400, 0))
+                .with_name_value("Q2", ""),
+        ],
+        ..SchematicDocument::default()
+    };
+    let views = buffers([]);
+    let hierarchy = HierarchySource::from_buffers(&views);
+    let result = run_check_with_hierarchy(&top, &hierarchy, connectivity_only());
+    let missing = of_type(&result, DrcViolationType::MissingModel);
+    assert_eq!(missing.len(), 1, "{:?}", result.violations());
+    assert_eq!(
+        missing[0].message,
+        "D2, D5 and Q2 have no model, so the design cannot run. Choose a model for each in the \
+         inspector."
+    );
+    assert_eq!(missing[0].severity, DrcSeverity::Error);
+}
+
 /// A controlled source with an output limit or a polynomial is written as a
 /// behavioural card named after it — a limited `E1` is the card `B1` — so a
 /// drawn `B1` beside it is two `B1` cards, which the engine refuses.

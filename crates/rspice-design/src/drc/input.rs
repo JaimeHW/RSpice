@@ -4,7 +4,7 @@
 //! rules never see wires, junctions, or label positions, because judging those
 //! again would be a second extraction and two extractions disagree.
 
-use crate::schematic::component::WrittenCard;
+use crate::schematic::component::{ModelRequirement, WrittenCard};
 use crate::schematic::port::PortDirection;
 use rspice_design_model::Point;
 
@@ -72,6 +72,12 @@ pub struct ComponentInfo {
     /// not name exactly one instance of its cellview, so the deck cannot
     /// write them as an element the engine has.
     pub broken_references: Vec<BrokenReference>,
+    /// What the part is, where it names no model and the standard SPICE
+    /// defaults would misdescribe it, so the deck cannot carry it until a
+    /// model is chosen. Read through
+    /// [`crate::schematic::component::Component::unchosen_model`], the
+    /// question the netlister asks.
+    pub model_required: Option<ModelRequirement>,
     /// The nodes this instance's expression reads by name, as a behavioral
     /// source's `v(b7)` does: the deck spelling of each, once.
     pub expression_reads: Vec<String>,

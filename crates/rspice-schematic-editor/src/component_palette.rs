@@ -329,23 +329,23 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
         T::Diode,
         "Zener Diode",
         "zener",
-        Some("RSPICE_ZENER"),
+        None,
         &["zener", "avalanche", "voltage reference", "regulator"],
     ),
     variant(
         T::Diode,
         "Schottky Diode",
         "schottky",
-        Some("RSPICE_SCHOTTKY"),
+        None,
         &["schottky", "barrier diode", "rectifier"],
     ),
-    // One LED, red when placed. The green, blue and white cards are library
-    // parts of their own, and its model field takes any of them.
+    // A zener, a Schottky diode and an LED place with no model: the standard
+    // junction would misdescribe each, so the design check asks for one.
     variant(
         T::Diode,
         "LED",
         "led",
-        Some("RSPICE_LED_RED"),
+        None,
         &["led", "light emitting diode", "indicator", "red"],
     ),
     entry(

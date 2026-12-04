@@ -183,6 +183,10 @@ pub enum DrcViolationType {
     /// controlling element — by a reference that names no single instance of
     /// its cellview, so the deck has no element to write for it.
     UnresolvedReference,
+    /// A part that names no model where the standard SPICE defaults would
+    /// misdescribe it: a zener, Schottky, LED or tunnel diode, or a
+    /// self-heating transistor. The deck cannot carry it.
+    MissingModel,
 
     //-------------------------------------------------------------------------
     // Symbol Contract Issues
@@ -213,7 +217,7 @@ impl DrcViolationType {
     /// The array's fixed length does not make it exhaustive — a variant added
     /// to the enum and not here still compiles — so a test in `rules` holds it
     /// to the variants serde's derive declares.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::FloatingNode,
         Self::UnconnectedPin,
         Self::UndrivenInput,
@@ -248,6 +252,7 @@ impl DrcViolationType {
         Self::ValueOutOfRange,
         Self::UnknownComponent,
         Self::UnresolvedReference,
+        Self::MissingModel,
         Self::SymbolUnplacedPin,
         Self::SymbolOrphanedPin,
         Self::SymbolPinOffGrid,
@@ -292,7 +297,8 @@ impl DrcViolationType {
             Self::MissingParameter
             | Self::ValueOutOfRange
             | Self::UnknownComponent
-            | Self::UnresolvedReference => DrcRuleCategory::Component,
+            | Self::UnresolvedReference
+            | Self::MissingModel => DrcRuleCategory::Component,
             Self::SymbolUnplacedPin
             | Self::SymbolOrphanedPin
             | Self::SymbolPinOffGrid
@@ -385,6 +391,7 @@ impl DrcViolationType {
             Self::ValueOutOfRange => "Component value is outside expected range",
             Self::UnknownComponent => "Component type is not recognized",
             Self::UnresolvedReference => "Instance reference names no single instance",
+            Self::MissingModel => "Part needs a model and has none",
             Self::SymbolUnplacedPin => "Symbol pin is not placed",
             Self::SymbolOrphanedPin => "Symbol pin is not in the cell's interface",
             Self::SymbolPinOffGrid => "Symbol pin is off the terminal grid",
@@ -457,6 +464,7 @@ impl DrcViolationType {
             Self::ValueOutOfRange => "Check the parameter value is within valid range",
             Self::UnknownComponent => "Check the component type or define the model",
             Self::UnresolvedReference => "Name exactly one instance of this cellview",
+            Self::MissingModel => "Choose a model for each part in the inspector",
             Self::SymbolUnplacedPin => "Place the symbol pin on the terminal grid",
             Self::SymbolOrphanedPin => {
                 "Click the finding to select the pin and press Delete, or declare the port where \
@@ -641,6 +649,8 @@ pub enum DrcRelation {
     /// Geometry a tap ends on that is the wrong kind for it: a bus under a
     /// scalar tap, a wire under a multi-bit one.
     TapLanding,
+    /// Another part that names no model either.
+    NoModel,
 }
 
 impl DrcRelation {
@@ -661,6 +671,7 @@ impl DrcRelation {
             Self::GroundTie => "ties it to ground".to_owned(),
             Self::ConflictingBus => "declares it differently".to_owned(),
             Self::TapLanding => "where the tap ends".to_owned(),
+            Self::NoModel => "also has no model".to_owned(),
         }
     }
 }
