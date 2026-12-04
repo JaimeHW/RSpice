@@ -28,17 +28,36 @@ impl ShortcutKeyPress {
     }
 }
 
+/// What holds the keyboard outside the drawing canvas, as the resolver asks
+/// before it lets a context's keys act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KeyFocus {
+    /// Nothing does, or the canvas does: every key is the shell's.
+    #[default]
+    None,
+    /// A button, a table row or a switch does. The keys pressed without
+    /// Command or Option are its own, Space, Enter, the arrows and Delete
+    /// among them, and so are the keys it `takes` held with Command alone, a
+    /// table's Copy and Select all. The other keys held with Command or
+    /// Option are still the shell's, so Undo after a click on a row undoes,
+    /// as in KiCad and Virtuoso.
+    Widget { takes: &'static [Key] },
+    /// A text field does, or a widget that takes every key held with Command
+    /// itself: only the keys that act everywhere are the shell's.
+    Owner,
+}
+
 #[derive(Debug, Clone)]
 pub struct ShortcutInputSnapshot {
     key_presses: Vec<ShortcutKeyPress>,
-    non_canvas_focus: bool,
+    focus: KeyFocus,
 }
 
 impl ShortcutInputSnapshot {
-    pub fn from_input_state(input: &InputState, non_canvas_focus: bool) -> Self {
+    pub fn from_input_state(input: &InputState, focus: KeyFocus) -> Self {
         Self {
             key_presses: collect_key_presses(&input.events),
-            non_canvas_focus,
+            focus,
         }
     }
 
@@ -58,24 +77,35 @@ impl ShortcutInputSnapshot {
         &self.key_presses
     }
 
-    pub const fn has_non_canvas_focus(&self) -> bool {
-        self.non_canvas_focus
+    pub const fn focus(&self) -> KeyFocus {
+        self.focus
+    }
+
+    /// `events`, with a text field holding the keyboard when
+    /// `non_canvas_focus`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn from_events_for_test(events: &[Event], non_canvas_focus: bool) -> Self {
+        Self::held_for_test(
+            events,
+            if non_canvas_focus {
+                KeyFocus::Owner
+            } else {
+                KeyFocus::None
+            },
+        )
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn from_events_for_test(events: &[Event], non_canvas_focus: bool) -> Self {
+    pub fn held_for_test(events: &[Event], focus: KeyFocus) -> Self {
         Self {
             key_presses: collect_key_presses(events),
-            non_canvas_focus,
+            focus,
         }
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn empty_for_test(non_canvas_focus: bool) -> Self {
-        Self {
-            key_presses: Vec::new(),
-            non_canvas_focus,
-        }
+        Self::from_events_for_test(&[], non_canvas_focus)
     }
 }
 

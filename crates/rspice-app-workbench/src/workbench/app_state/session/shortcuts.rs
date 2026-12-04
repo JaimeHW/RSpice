@@ -27,7 +27,7 @@ pub use canvas_focus::{
 };
 pub use category::ShortcutCategory;
 pub use context_match::ShortcutContextMatch;
-pub use input_snapshot::ShortcutInputSnapshot;
+pub use input_snapshot::{KeyFocus, ShortcutInputSnapshot};
 pub use platform::runtime_command_platform;
 pub use resolver::ShortcutEnvironment;
 pub use resolver::ShortcutResolverState;

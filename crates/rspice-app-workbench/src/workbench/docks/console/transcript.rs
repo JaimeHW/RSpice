@@ -350,8 +350,14 @@ fn body(ui: &mut Ui, state: &impl ConsoleHost, view: &mut ConsoleView) -> Intent
         response.request_focus();
     }
     // After the press, so the frame a click gave the log focus records it: an
-    // Escape on the very next frame is still the log's.
+    // Escape on the very next frame is still the log's, and so are Select
+    // all, Copy and Find.
     report_escape_owner(&response);
+    rspice_ui_kit::input::claim_command_keys(
+        ui.ctx(),
+        response.id,
+        rspice_ui_kit::input::CommandKeys::Only(&[Key::A, Key::C, Key::F]),
+    );
     rows.store(ui.ctx());
     intent
 }

@@ -1355,6 +1355,11 @@ pub(crate) fn show_virtual_text_editor(
     }
     if response.has_focus() {
         claim_editing_keys(ui, editor_id, editable && !tab_moves_focus);
+        rspice_ui_kit::input::claim_command_keys(
+            ui.ctx(),
+            editor_id,
+            rspice_ui_kit::input::CommandKeys::All,
+        );
         announce_tab_mode_change(ui, editor_id, &response, tab_moves_focus, style);
     }
     let changed = session.model.revision() != initial_model_revision;

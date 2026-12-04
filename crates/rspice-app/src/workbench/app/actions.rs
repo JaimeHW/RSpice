@@ -16,13 +16,64 @@ use crate::workbench::commands::vocabulary::{CommandRegistry, ShellCommand};
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
+use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::{
-    ShortcutEnvironment, ShortcutInputSnapshot, ShortcutResolverState,
+    KeyFocus, ShortcutEnvironment, ShortcutInputSnapshot, ShortcutResolverState,
     engineering_canvas_has_focus, escape_owner_was_let_go, runtime_command_platform,
 };
+use rspice_ui_kit::input::{CommandKeys, command_keys_claimed};
 
 fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
     state.application_modal_open() || state.workbench.drawer.is_some() || Popup::is_any_open(ctx)
+}
+
+/// What holds the keyboard as this frame's keys are resolved.
+///
+/// A text field, or a widget that takes every key held with Command itself,
+/// keeps every key but those that act everywhere. An Escape that let go of a
+/// widget which takes Escape itself is that widget's key, as it would be had
+/// egui not dropped the focus first. Any other widget keeps the keys pressed
+/// without Command or Option and the Command keys it claimed, a table's Copy:
+/// a click on a table row, a tab or a switch leaves Undo and the other Edit
+/// keys acting on the document. Results says itself when its keys stand
+/// down: a plot reached by Tab keeps them all.
+fn key_focus(
+    state: &AppState,
+    ctx: &Context,
+    canvas_focus: bool,
+    source_editor_focus: bool,
+) -> KeyFocus {
+    if canvas_focus {
+        return KeyFocus::None;
+    }
+    let claimed = command_keys_claimed(ctx);
+    let widget = KeyFocus::Widget {
+        takes: match claimed {
+            Some(CommandKeys::Only(keys)) => keys,
+            Some(CommandKeys::All) | None => &[],
+        },
+    };
+    let results = &state.results.results;
+    if source_editor_focus
+        || ctx.text_edit_focused()
+        || claimed == Some(CommandKeys::All)
+        || escape_owner_was_let_go(ctx)
+    {
+        KeyFocus::Owner
+    } else if state.workbench.workspace == Workspace::Results {
+        if !rspice_app_results::workbench::documents::result_document::keys_stand_down(ctx, results)
+        {
+            KeyFocus::None
+        } else if results.session.marker_edit.is_some() {
+            KeyFocus::Owner
+        } else {
+            widget
+        }
+    } else if ctx.memory(|memory| memory.focused().is_some()) {
+        widget
+    } else {
+        KeyFocus::None
+    }
 }
 
 impl RSpiceApp {
@@ -54,33 +105,18 @@ impl RSpiceApp {
             self.state.shortcut_resolver.reset();
             return;
         }
-        // An Escape that let go of a widget which takes Escape itself is that
-        // widget's key, as it would be had egui not dropped the focus first.
-        // Results says itself when its keys stand down: a plot reached by
-        // Tab keeps them.
-        let focus_elsewhere = if self.state.workbench.workspace
-            == rspice_app_state::workbench::workspace::Workspace::Results
-        {
-            rspice_app_results::workbench::documents::result_document::keys_stand_down(
-                ctx,
-                &self.state.results.results,
-            )
-        } else {
-            ctx.memory(|memory| memory.focused().is_some())
-        };
-        let non_canvas_focus = (focus_elsewhere || escape_owner_was_let_go(ctx)) && !canvas_focus;
-        let snapshot =
-            ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, non_canvas_focus));
-        let injected_now =
-            ctx.input(|input| std::time::Duration::from_secs_f64(input.time.max(0.0)));
-        let profile = self.state.model.preferences.shortcuts().clone();
-        let platform = runtime_command_platform(ctx);
         // The editor the page drew last frame, as the menus also see it.
         let source_editor_focus = self
             .state
             .workbench
             .active_source_editor
             .is_some_and(|editor| ctx.memory(|memory| memory.has_focus(editor.id)));
+        let focus = key_focus(&self.state, ctx, canvas_focus, source_editor_focus);
+        let snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
+        let injected_now =
+            ctx.input(|input| std::time::Duration::from_secs_f64(input.time.max(0.0)));
+        let profile = self.state.model.preferences.shortcuts().clone();
+        let platform = runtime_command_platform(ctx);
         let environment = ShortcutEnvironment {
             workspace: self.state.workbench.workspace,
             active_view,
@@ -159,7 +195,8 @@ impl RSpiceApp {
             return;
         }
         let help = ShellCommand::HelpCenter.key();
-        let snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, true));
+        let snapshot =
+            ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, KeyFocus::Owner));
         let now = ctx.input(|input| std::time::Duration::from_secs_f64(input.time.max(0.0)));
         let environment = ShortcutEnvironment {
             workspace: self.state.workbench.workspace,

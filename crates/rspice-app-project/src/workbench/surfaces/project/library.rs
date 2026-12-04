@@ -433,9 +433,9 @@ fn resize_columns(
 
 /// Undo or Redo, pressed while a list holds the keyboard.
 ///
-/// The shell keeps Edit's keys from any control that holds the keyboard, as
-/// it must from a text field; a list edits no text, and a deletion made from
-/// the keyboard is one the reader undoes from it. Only the profile's own
+/// The shell's Edit keys act on a drawing or a result sheet, not on this
+/// page; a list edits no text, and a deletion made from the keyboard is one
+/// the reader undoes from it. Only the profile's own
 /// single-stroke bindings are taken, matched exactly, so Redo's Shift is
 /// never read as Undo.
 fn hand_on_undo(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {

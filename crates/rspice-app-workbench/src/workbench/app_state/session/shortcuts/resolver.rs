@@ -14,8 +14,8 @@ use crate::state::shortcuts::{
 };
 use crate::workbench::state::Workspace;
 
-use super::ShortcutInputSnapshot;
 use super::input_snapshot::ShortcutKeyPress;
+use super::{KeyFocus, ShortcutInputSnapshot};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShortcutEnvironment {
@@ -111,7 +111,7 @@ impl ShortcutResolverState {
                 catalog,
                 platform,
                 environment,
-                snapshot.has_non_canvas_focus(),
+                snapshot.focus(),
                 precedence,
                 single_key_policy,
                 &mut is_available,
@@ -177,7 +177,7 @@ impl ShortcutResolverState {
                     catalog,
                     platform,
                     environment,
-                    snapshot.has_non_canvas_focus(),
+                    snapshot.focus(),
                     precedence,
                     single_key_policy,
                     &mut is_available,
@@ -209,7 +209,7 @@ impl ShortcutResolverState {
                 catalog,
                 platform,
                 environment,
-                snapshot.has_non_canvas_focus(),
+                snapshot.focus(),
                 precedence,
                 single_key_policy,
                 &mut is_available,
@@ -222,7 +222,7 @@ impl ShortcutResolverState {
                 catalog,
                 platform,
                 environment,
-                snapshot.has_non_canvas_focus(),
+                snapshot.focus(),
                 precedence,
                 single_key_policy,
                 &mut is_available,
@@ -252,7 +252,7 @@ impl ShortcutResolverState {
                     catalog,
                     platform,
                     environment,
-                    snapshot.has_non_canvas_focus(),
+                    snapshot.focus(),
                     precedence,
                     single_key_policy,
                     &mut is_available,
@@ -370,7 +370,7 @@ fn analyze_prefix(
     catalog: &impl CommandCatalog,
     platform: CommandPlatform,
     environment: ShortcutEnvironment,
-    non_canvas_focus: bool,
+    focus: KeyFocus,
     precedence: ContextPrecedencePolicy,
     single_key_policy: SingleKeyCanvasPolicy,
     is_available: &mut impl FnMut(CommandKey) -> bool,
@@ -380,8 +380,9 @@ fn analyze_prefix(
         let Some(context) = catalog.context(command) else {
             continue;
         };
+        let held = context.suppressed_by_text_focus();
         if !context_is_active(context, environment)
-            || (non_canvas_focus && context.suppressed_by_text_focus())
+            || (held && focus == KeyFocus::Owner)
             || !is_available(command)
         {
             continue;
@@ -392,6 +393,7 @@ fn analyze_prefix(
             .enumerate()
         {
             if !binding.supports(platform)
+                || (held && !shell_key_beside(focus, binding.sequence()))
                 || !single_key_canvas_binding_allowed(
                     context,
                     binding.sequence(),
@@ -431,6 +433,20 @@ fn analyze_prefix(
         }
     }
     analysis
+}
+
+/// Whether `sequence` is still the shell's while `focus` holds the keyboard:
+/// beside a focused button, row or switch, a sequence that opens with a key
+/// held with Command or Option, unless the widget takes that key itself.
+fn shell_key_beside(focus: KeyFocus, sequence: &crate::state::shortcuts::ShortcutSequence) -> bool {
+    let KeyFocus::Widget { takes } = focus else {
+        return true;
+    };
+    sequence.strokes().first().is_some_and(|stroke| {
+        let taken =
+            stroke.primary() && !stroke.alt() && !stroke.shift() && takes.contains(&stroke.key());
+        (stroke.primary() || stroke.alt()) && !taken
+    })
 }
 
 /// Whether a bare single-key binding may fire on the surface in front of the

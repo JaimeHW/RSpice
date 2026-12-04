@@ -193,6 +193,43 @@ fn undo_and_redo_in_design_take_the_newest_step_across_the_drawing_and_the_setup
     );
 }
 
+/// A click on a row of the Setup tab leaves the keyboard with the row's
+/// table, and Undo still takes the drawing's step: only a text field keeps
+/// the Edit keys from the drawing.
+#[test]
+fn undo_after_a_click_on_a_setup_row_takes_the_drawing_step() {
+    let mut replay = design();
+    let wire = draw_a_wire(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
+    let ctx = replay.ctx();
+    assert!(
+        ctx.memory(|memory| memory.focused().is_some()) && !ctx.text_edit_focused(),
+        "the row's table holds the keyboard"
+    );
+
+    replay.key(Key::Z, PRIMARY);
+
+    assert!(
+        !wire_stands(&replay.app, wire),
+        "Undo takes the drawing step"
+    );
+}
+
+/// A text field on the Setup tab keeps the Edit keys: Undo there takes back
+/// the typing and leaves the drawing as it is.
+#[test]
+fn undo_in_a_setup_field_takes_back_the_typing_and_leaves_the_drawing() {
+    let mut replay = design();
+    let wire = draw_a_wire(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
+    type_into(&mut replay, "Stop time", "100n");
+
+    replay.key(Key::Z, PRIMARY);
+
+    assert!(wire_stands(&replay.app, wire), "the drawing step stays");
+    assert_eq!(planned_stop(&replay.app), PLANNED_STOP);
+}
+
 /// A step of the tests list is a setup step too: in Design, Undo takes a
 /// rename newer than the drawing's last step before that step.
 #[test]

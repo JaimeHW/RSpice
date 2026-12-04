@@ -19,8 +19,10 @@ use rspice_app_state::state::shortcuts::{
     ShortcutSequence, ShortcutStroke, SingleKeyCanvasPolicy,
 };
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::app_state::session::shortcuts::ShortcutInputSnapshot;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::resolver::*;
+use rspice_app_workbench::workbench::app_state::session::shortcuts::{
+    KeyFocus, ShortcutInputSnapshot,
+};
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 
 fn primary() -> Modifiers {
@@ -1041,6 +1043,52 @@ fn non_canvas_focus_suppresses_editor_but_not_global_context() {
         |_| true,
     );
     assert_eq!(global.command, Some(ShellCommand::CommandPalette.key()));
+}
+
+/// A button, a table row or a switch holding the keyboard keeps the keys
+/// pressed alone and the Command keys it takes itself; the shell's other
+/// Command keys still act, Undo first. A text field keeps them all.
+#[test]
+fn a_focused_widget_keeps_its_own_keys_and_leaves_undo_to_the_shell() {
+    let profile = ShortcutPreferences::default();
+    let table = KeyFocus::Widget {
+        takes: &[Key::A, Key::C],
+    };
+    let mut time = 0;
+    let mut resolve = |key: Key, modifiers: Modifiers, focus: KeyFocus| {
+        time += 1;
+        ShortcutResolverState::default()
+            .resolve(
+                &ShortcutInputSnapshot::held_for_test(&[event(key, modifiers, false)], focus),
+                &profile,
+                &CommandRegistry,
+                CommandPlatform::Desktop,
+                design(false),
+                Duration::from_millis(time),
+                |_| true,
+            )
+            .command
+    };
+
+    assert_eq!(resolve(Key::Z, primary(), table), Some(ids::UNDO));
+    assert_eq!(
+        resolve(Key::Z, primary() | Modifiers::SHIFT, table),
+        Some(ids::REDO)
+    );
+    assert_eq!(resolve(Key::V, primary(), table), Some(ids::PASTE));
+    assert_eq!(resolve(Key::C, primary(), table), None, "the table copies");
+    assert_eq!(resolve(Key::A, primary(), table), None, "and selects all");
+    assert_eq!(
+        resolve(Key::F8, Modifiers::NONE, table),
+        None,
+        "a key pressed alone is the table's"
+    );
+    assert_eq!(
+        resolve(Key::F8, Modifiers::NONE, KeyFocus::None),
+        Some(DesignCommand::NextViolation.key())
+    );
+    assert_eq!(resolve(Key::Z, primary(), KeyFocus::Owner), None);
+    assert_eq!(resolve(Key::Z, primary(), KeyFocus::None), Some(ids::UNDO));
 }
 
 #[test]

@@ -285,6 +285,42 @@ fn remove_events_at_indices(events: &mut Vec<Event>, indices: Vec<usize>) {
     });
 }
 
+/// The keys held with Command that a widget takes itself while it holds the
+/// keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandKeys {
+    /// Every one, as a text editor takes them.
+    All,
+    /// These keys, each held with Command alone: a table's Copy and Select
+    /// all.
+    Only(&'static [Key]),
+}
+
+/// Record that `owner` takes `keys` itself while it holds the keyboard.
+///
+/// The shell resolves its shortcuts before any widget is drawn, so a widget
+/// that acts on a key held with Command says so here, each pass it holds the
+/// keyboard, for the shortcut to stand down the next pass. A focused widget
+/// that records nothing, a button or a switch, keeps only the keys pressed
+/// without Command or Option.
+pub fn claim_command_keys(ctx: &Context, owner: Id, keys: CommandKeys) {
+    if ctx.memory(|memory| memory.has_focus(owner)) {
+        ctx.data_mut(|data| data.insert_temp(command_keys_id(), (owner, keys)));
+    }
+}
+
+/// The keys held with Command the widget holding the keyboard took for
+/// itself when last drawn, `None` when it took none.
+pub fn command_keys_claimed(ctx: &Context) -> Option<CommandKeys> {
+    let (owner, keys) = ctx.data(|data| data.get_temp::<(Id, CommandKeys)>(command_keys_id()))?;
+    ctx.memory(|memory| memory.has_focus(owner)).then_some(keys)
+}
+
+/// Where [`claim_command_keys`] keeps the last claim.
+fn command_keys_id() -> Id {
+    Id::new("rspice_ui_kit.command-keys")
+}
+
 /// Whether the Menu key went down this pass, while the window has the
 /// keyboard. egui has no name for the Menu key, so the keyboard's own state
 /// is read, once a pass however many controls ask; a press wakes the frame

@@ -2318,6 +2318,18 @@ impl<'a> DataTable<'a> {
                     },
                 );
             });
+            // Copy, and Select all where several rows select, are the table's
+            // own while it holds the keyboard; the shell's other keys held
+            // with Command, Undo first, still act.
+            crate::input::claim_command_keys(
+                ui.ctx(),
+                table_id,
+                crate::input::CommandKeys::Only(if self.multi {
+                    &[Key::A, Key::C]
+                } else {
+                    &[Key::C]
+                }),
+            );
             // A menu or a list open over the table owns the keyboard: the
             // table reads none of its keys until it closes.
             let mut keys = if popup_open_over(ui) {

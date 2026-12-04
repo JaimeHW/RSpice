@@ -941,13 +941,14 @@ fn the_canvas_tour_and_the_grid_stand_on_one_finding() {
 
 /// Clicking a row that leads somewhere follows it and hands the keyboard on:
 /// the table does not keep focus, so the shortcuts of the surface the route
-/// lands on are not held off by it. Next finding is the one checked; it is
-/// suppressed whenever anything outside the canvas holds focus.
+/// lands on are not held off by it. Next finding is the one checked: a key
+/// pressed alone, it is held off whenever anything outside the canvas holds
+/// focus.
 #[test]
 fn following_a_row_with_a_click_leaves_the_shortcuts_working() {
     use rspice_app_design::workbench::design::commands::DesignCommand;
     use rspice_app_workbench::workbench::app_state::session::shortcuts::{
-        ShortcutEnvironment, ShortcutInputSnapshot, runtime_command_platform,
+        KeyFocus, ShortcutEnvironment, ShortcutInputSnapshot, runtime_command_platform,
     };
 
     let mut state = state_with_design_findings();
@@ -968,9 +969,12 @@ fn following_a_row_with_a_click_leaves_the_shortcuts_working() {
         let mut command = None;
         let _ = harness.ctx.run_ui(keyed(egui::Key::CloseBracket), |ui| {
             let ctx = ui.ctx().clone();
-            let non_canvas_focus = ctx.memory(|memory| memory.focused().is_some());
-            let snapshot =
-                ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, non_canvas_focus));
+            let focus = if ctx.memory(|memory| memory.focused().is_some()) {
+                KeyFocus::Widget { takes: &[] }
+            } else {
+                KeyFocus::None
+            };
+            let snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
             let profile = state.model.preferences.shortcuts().clone();
             command = state
                 .shortcut_resolver
