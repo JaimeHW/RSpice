@@ -338,6 +338,11 @@ impl Linearization {
             )?;
             candidate
         } else {
+            // The rate column and the phase row border the operator.
+            self.reserve_direct(
+                self.structural_nonzeros(linear, abort)?
+                    .saturating_add(2 * (n + 1)),
+            )?;
             let mut entries = Vec::new();
             let mut unit = vec![Complex64::ZERO; n + 1];
             for column in 0..=n {

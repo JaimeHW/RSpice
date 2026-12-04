@@ -67,6 +67,19 @@ impl Workspace<'_> {
             .saturating_add(self.unknowns.saturating_mul(entries)))
     }
 
+    /// Budget a sparse direct factor of this Jacobian beside the workspace
+    /// and probe that this machine can reserve it.
+    fn reserve_direct(
+        &self,
+        evaluation: &evaluation::Evaluation,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), Error> {
+        let values = direct_values(self.structural_nonzeros(evaluation, abort)?, 1);
+        self.budget(values)?;
+        crate::analysis::confirm_working_values("quasi-periodic sparse factor", values)?;
+        Ok(())
+    }
+
     /// Whether a sparse direct factor of this Jacobian fits the result-value
     /// budget beside the workspace, and this machine can reserve it.
     pub(super) fn direct_fits(
@@ -74,10 +87,11 @@ impl Workspace<'_> {
         evaluation: &evaluation::Evaluation,
         abort: &dyn AbortSignal,
     ) -> Result<bool, Error> {
-        let values = direct_values(self.structural_nonzeros(evaluation, abort)?);
-        Ok(self.budget(values).is_ok()
-            && crate::analysis::confirm_working_values("quasi-periodic sparse factor", values)
-                .is_ok())
+        match self.reserve_direct(evaluation, abort) {
+            Ok(()) => Ok(true),
+            Err(Error::ResourceLimit(_) | Error::Allocation { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn correction(
@@ -89,6 +103,7 @@ impl Workspace<'_> {
         if self.config.linear.uses_krylov(size) {
             return self.iterative_correction(evaluation, abort);
         }
+        self.reserve_direct(evaluation, abort)?;
         let triplets = self.jacobian_triplets(evaluation, abort)?;
         let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
         drop(triplets);
@@ -99,10 +114,11 @@ impl Workspace<'_> {
             // capacitor-clock lattice failed its certificate on a one-ulp
             // change of one deck value while the dense retry certified.
             Err(SolverError::InaccurateSolution(_)) if size <= MAX_EXTENDED_UNKNOWNS => {
-                matrix.solve_dense_extended(&rhs)
+                self.budget(extended_values(size))?;
+                matrix.solve_dense_extended(&rhs)?
             }
-            result => result,
-        }?;
+            result => result?,
+        };
         check_abort(abort)?;
         Ok(correction)
     }

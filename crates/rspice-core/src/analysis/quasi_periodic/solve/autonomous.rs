@@ -133,6 +133,13 @@ impl Workspace<'_> {
         let mut rhs = coordinates::encode(&evaluation.residual);
         rhs.push(-phase_residual);
         if !self.config.linear.uses_krylov(size) {
+            // The frequency column and the phase row border the Jacobian.
+            let nonzeros = self
+                .structural_nonzeros(evaluation, abort)?
+                .saturating_add(size.saturating_mul(2));
+            let values = direct_values(nonzeros, 1);
+            self.budget(values)?;
+            crate::analysis::confirm_working_values("quasi-periodic sparse factor", values)?;
             let mut triplets = Vec::new();
             let mut direction = vec![0.0; size];
             for col in 0..size {
@@ -145,15 +152,17 @@ impl Workspace<'_> {
                 }));
             }
             let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
+            drop(triplets);
             let result = match matrix.solve(&rhs) {
                 // The sparse bordered factorization can lose accuracy for a
                 // near-neutral oscillator mode. Keep the extended-precision
                 // fallback bounded while covering moderate QP lattices.
                 Err(SolverError::InaccurateSolution(_)) if size <= MAX_EXTENDED_UNKNOWNS => {
-                    matrix.solve_dense_extended(&rhs)
+                    self.budget(extended_values(size))?;
+                    matrix.solve_dense_extended(&rhs)?
                 }
-                other => other,
-            }?;
+                other => other?,
+            };
             check_abort(abort)?;
             return Ok(result);
         }
@@ -271,7 +280,7 @@ fn workspace<'a>(
         limits.max_matrix_unknowns,
     )?;
     // Select and budget the backend for the bordered size, including its
-    // frequency unknown. Auto can cross the dense cutoff at this extra row.
+    // frequency unknown. Auto can cross the direct cutoff at this extra row.
     let mut linear = config.linear.clone();
     linear.method = if linear.uses_krylov(size) {
         QuasiPeriodicLinearMethod::Krylov

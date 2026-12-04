@@ -31,10 +31,19 @@ use crate::abort_signal::AbortSignal;
 use crate::{Complex64, ResourceKind, ResourceLimitError, ResourceLimits, Value};
 use std::sync::Arc;
 
-/// The size above which `Auto` takes the Krylov backend instead of a dense
-/// factorization: the point where the dense factor's cubic cost passes the
-/// iterative solve's. A solve that names `Direct` is dense at any size.
-const MAX_DENSE_UNKNOWNS: usize = 512;
+/// The size above which `Auto` takes the Krylov backend instead of the
+/// sparse direct solve. Retimed on the Gilbert mixer's .QPSS from its DC
+/// start with the factor budgeted by its sparse size, Krylov was faster at
+/// every size from 387 to 6665 coordinates (387: 0.04 s against 0.12 s; 903:
+/// 0.14 against 0.59; 3225: 1.6 against 9.0; 6665: 0.45 against 46.6), so a
+/// higher switch only costs time and a lower one saves a fraction of a
+/// second. Below it the direct solve is kept for its robustness: it needs no
+/// preconditioner or GMRES convergence, whose true residual stops at the
+/// matrix-vector rounding floor on an ill-conditioned operator (7e-9 against
+/// a 1e-10 tolerance on that mixer from a zero start), and it retries in
+/// extended precision up to `MAX_EXTENDED_UNKNOWNS`. A solve that names
+/// `Direct` takes it at any size.
+const MAX_DIRECT_UNKNOWNS: usize = 512;
 /// The largest direct system a sparse solve that fails its backward-error
 /// check retries with extended-precision dense elimination. The retry is
 /// O(n^3) and certified against the same matrix, so it is bounded while
@@ -46,10 +55,19 @@ const MAX_EXTENDED_UNKNOWNS: usize = 256;
 const DIRECT_FILL: usize = 5;
 
 /// Working values of a sparse direct solve with `nonzeros` structural
-/// entries: a value and a row index for each entry of the matrix and of its
-/// factor. The assembly triplets are released before the factor is built.
-pub(crate) fn direct_values(nonzeros: usize) -> usize {
-    nonzeros.saturating_mul(2 + 2 * DIRECT_FILL)
+/// entries of `value_words` words each (one real, two complex): a value and
+/// a row index for each entry of the matrix and of its factor. The assembly
+/// entries are released before the factor is built.
+pub(crate) fn direct_values(nonzeros: usize, value_words: usize) -> usize {
+    nonzeros
+        .saturating_mul(value_words + 1)
+        .saturating_mul(1 + DIRECT_FILL)
+}
+
+/// Working values of the extended-precision dense retry of a direct solve
+/// of `size` unknowns.
+pub(crate) fn extended_values(size: usize) -> usize {
+    size.saturating_mul(size).saturating_mul(24)
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -270,10 +288,11 @@ pub(crate) fn check_bordered_workload(
         ));
     }
     let size = unknowns.saturating_mul(grid.len()).saturating_add(border);
-    // A dense solve the user chose is taken at any size: its matrix is
-    // budgeted below and probed before the solve, so one this machine cannot
-    // hold is an allocation failure naming its bytes. `Auto` still switches
-    // to Krylov above the dense cutoff.
+    // A direct solve the user chose is taken at any size. Its sparse matrix
+    // and factor follow the circuit's derivative pattern, which is known
+    // only once the devices are sampled: every direct solve budgets them by
+    // their structural nonzeros and probes them before it assembles, so one
+    // this machine cannot hold is refused naming its bytes.
     ResourceLimitError::ensure(
         ResourceKind::MatrixUnknowns,
         size,
@@ -289,7 +308,7 @@ pub(crate) fn check_bordered_workload(
                 size.saturating_mul(linear.restart.saturating_mul(4).saturating_add(64)),
             )
     } else {
-        size.saturating_mul(size).saturating_mul(16)
+        0
     };
     let base_values = linear_values
         .saturating_add(size.saturating_mul(32))

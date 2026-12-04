@@ -500,24 +500,46 @@ fn qpss_constant_constraints_preserve_small_spectral_residuals() {
 }
 
 #[test]
-fn a_chosen_dense_solve_is_budgeted_past_the_auto_switch_not_refused() {
+fn qpss_direct_factor_is_budgeted_from_a_bound_on_the_assembled_jacobian() {
+    let config = QuasiPeriodicSolveConfig::default();
+    let mut work = workspace(&config);
+    let evaluation = coupled_evaluation(&mut work);
+    let assembled = work.jacobian_triplets(&evaluation, &NoAbort).unwrap().len();
+    let estimate = work.structural_nonzeros(&evaluation, &NoAbort).unwrap();
+    assert!(
+        assembled <= estimate,
+        "{assembled} entries over the estimate {estimate}"
+    );
+    work.value_limit = direct_values(estimate, 1);
+    assert!(work.direct_fits(&evaluation, &NoAbort).unwrap());
+    work.value_limit -= 1;
+    assert!(!work.direct_fits(&evaluation, &NoAbort).unwrap());
+}
+
+#[test]
+fn a_chosen_direct_solve_is_taken_past_the_auto_switch_and_holds_no_dense_budget() {
     let mut basis = QuasiPeriodicGridConfig::new(vec![1.0, std::f64::consts::SQRT_2], vec![16, 16]);
     basis.max_mixing_order = Some(16);
     let grid = Arc::new(
         QuasiPeriodicGrid::new_with_abort(basis, &ResourceLimits::default(), &NoAbort).unwrap(),
     );
-    // One unknown on 545 grid points: past the 512 at which `Auto` takes
-    // Krylov and an explicit `Direct` used to be refused. A full solve of this
-    // size (a cubic shunt driven at DC) gives 1.3413194066709104 on both
-    // backends, bit for bit, and x - 0.1 x^3 = 1.1 holds to 2.4e-6.
+    // One unknown on 545 grid points: past the point at which `Auto` takes
+    // Krylov. A full solve of this size (a cubic shunt driven at DC) gives
+    // 1.3413194066709104 on both backends, bit for bit, and
+    // x - 0.1 x^3 = 1.1 holds to 2.4e-6. The direct solve's sparse factor is
+    // budgeted from the derivative pattern once the devices are sampled, so
+    // its preflight holds less than the Krylov blocks and basis do.
     assert_eq!(grid.len(), 545);
     let direct = QuasiPeriodicLinearConfig {
         method: QuasiPeriodicLinearMethod::Direct,
         ..QuasiPeriodicLinearConfig::default()
     };
     assert!(!direct.uses_krylov(grid.len()));
-    let (base_values, _) = check_workload(1, &grid, &direct, &ResourceLimits::default())
-        .expect("a chosen dense solve is taken at any size");
-    assert!(base_values >= grid.len() * grid.len() * 16, "{base_values}");
-    assert!(QuasiPeriodicLinearConfig::default().uses_krylov(grid.len()));
+    let automatic = QuasiPeriodicLinearConfig::default();
+    assert!(automatic.uses_krylov(grid.len()));
+    let limits = ResourceLimits::default();
+    let (base_values, _) = check_workload(1, &grid, &direct, &limits)
+        .expect("a chosen direct solve is taken at any size");
+    let (krylov, _) = check_workload(1, &grid, &automatic, &limits).unwrap();
+    assert!(base_values < krylov, "{base_values} >= {krylov}");
 }

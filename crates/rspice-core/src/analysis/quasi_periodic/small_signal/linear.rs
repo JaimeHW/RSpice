@@ -159,6 +159,64 @@ pub(super) enum Operator {
 }
 
 impl Linearization {
+    /// The probed operator's structural nonzeros, bounded from the
+    /// derivative pattern before any column is formed: a derivative that
+    /// varies over the orbit couples every tone of its column coordinate to
+    /// every tone of its row; a stationary one, or a linear-network entry,
+    /// couples each tone only to itself. The diagonal is always stored.
+    pub(super) fn structural_nonzeros(
+        &self,
+        linear: &[Vec<LinearEntry>],
+        abort: &dyn AbortSignal,
+    ) -> Result<usize, Error> {
+        let entries = self.grid.len();
+        let mut pairs: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+        for (time, sample) in self.derivatives.iter().enumerate() {
+            if time.is_multiple_of(256) {
+                check_abort(abort)?;
+            }
+            for &(row, col, _) in sample.conductance.iter().chain(&sample.capacitance) {
+                pairs.insert((row, col), true);
+            }
+        }
+        let stationary = self
+            .stationary
+            .conductance
+            .iter()
+            .chain(&self.stationary.capacitance);
+        for &(row, col, _) in stationary {
+            pairs.entry((row, col)).or_default();
+        }
+        for matrix in linear {
+            check_abort(abort)?;
+            for &(row, col, _) in matrix {
+                pairs.entry((row, col)).or_default();
+            }
+        }
+        let varying = pairs.values().filter(|varies| **varies).count();
+        Ok(varying
+            .saturating_mul(entries)
+            .saturating_mul(entries)
+            .saturating_add((pairs.len() - varying).saturating_mul(entries))
+            .saturating_add(self.unknowns.saturating_mul(entries)))
+    }
+
+    /// Budget a sparse complex factor with `nonzeros` structural entries
+    /// beside this linearization's workspace, and probe it.
+    pub(super) fn reserve_direct(&self, nonzeros: usize) -> Result<(), Error> {
+        let values = super::super::solve::direct_values(nonzeros, 2);
+        ResourceLimitError::ensure(
+            ResourceKind::ResultValues,
+            self.base_values.saturating_add(values),
+            self.value_limit,
+        )?;
+        crate::analysis::confirm_working_values(
+            "quasi-periodic small-signal sparse factor",
+            values,
+        )?;
+        Ok(())
+    }
+
     /// Build an offset's operator once: probe the matrix, or build the
     /// Krylov preconditioner and certify the operator nonsingular with it.
     pub(super) fn operator(
@@ -171,6 +229,7 @@ impl Linearization {
     ) -> Result<Operator, Error> {
         let size = self.unknowns.saturating_mul(self.grid.len());
         if !config.linear.uses_krylov(size) {
+            self.reserve_direct(self.structural_nonzeros(linear, abort)?)?;
             let mut entries = Vec::new();
             let mut unit = vec![Complex64::ZERO; size];
             for column in 0..size {
@@ -266,9 +325,9 @@ impl Linearization {
                 let solution = match matrix.solve(rhs) {
                     Ok(solution) => solution,
                     // Homogeneous constraints can lose accuracy during sparse
-                    // elimination. The caller already bounds direct systems to 512
-                    // coordinates; account for the extended real-block workspace and
-                    // retain the same strict certificate on the rounded solution.
+                    // elimination. Account for the extended real-block workspace
+                    // and retain the same strict certificate on the rounded
+                    // solution.
                     Err(SolverError::InaccurateSolution(_)) => {
                         ResourceLimitError::ensure(
                             ResourceKind::ResultValues,

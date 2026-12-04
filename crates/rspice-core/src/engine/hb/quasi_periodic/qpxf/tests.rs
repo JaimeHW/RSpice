@@ -81,43 +81,33 @@ fn qpxf_engine_all_sources_and_current_output_match_rlc_above_dense_limit() {
             );
         }
     }
-    // A solve that names `Direct` is dense at any size: past the 512 unknowns
-    // at which `Auto` takes Krylov it gives the same transfers.
+    // A solve that names `Direct` is taken at any size: past the unknowns at
+    // which `Auto` takes Krylov it gives the same transfers. Its sparse
+    // factor is budgeted by its structural nonzeros, not as a dense matrix:
+    // every entry of this RLC is linear and couples each tone only to
+    // itself, so a value budget smaller than one dense complex matrix of its
+    // size holds it. The budget left to the transfer solve is what the
+    // operating point does not hold.
     let direct = || {
         let mut direct = request();
         direct.linear.method = QuasiPeriodicLinearMethod::Direct;
         direct
     };
-    let dense = engine
+    let size = point.spectra().len() * 125;
+    let mut sparse = crate::config::SimulationConfig::default();
+    sparse.resource_limits.max_result_values = size * size * 2;
+    let sparse = Engine::new(sparse)
         .run_qpxf_from_qpss_with_abort(&netlist, direct(), &point, &NoAbort)
         .unwrap();
-    assert_eq!(dense.transfers.len(), result.transfers.len());
-    for (dense, krylov) in dense.transfers.iter().zip(&result.transfers) {
-        for (d, k) in dense.values.iter().zip(&krylov.values) {
+    assert_eq!(sparse.transfers.len(), result.transfers.len());
+    for (sparse, krylov) in sparse.transfers.iter().zip(&result.transfers) {
+        for (d, k) in sparse.values.iter().zip(&krylov.values) {
             assert!((*d - *k).norm() < 1e-10, "{d:?} != {k:?}");
         }
     }
-    // Its complex matrix is budgeted like any workspace: a value budget that
-    // holds the Krylov blocks refuses it before any row exists. The budget
-    // left to the transfer solve is what the operating point does not hold.
     let mut limited = crate::config::SimulationConfig::default();
     limited.resource_limits.max_result_values = 2_000_000;
     let limited = Engine::new(limited);
-    let size = point.spectra().len() * 125;
-    let refusal = limited
-        .run_qpxf_from_qpss_with_abort(&netlist, direct(), &point, &NoAbort)
-        .err();
-    assert!(
-        matches!(
-            refusal,
-            Some(SimulationError::ResourceLimit(crate::ResourceLimitError {
-                resource: crate::ResourceKind::ResultValues,
-                requested,
-                ..
-            })) if requested >= size * size * 2
-        ),
-        "{refusal:?}"
-    );
     limited
         .run_qpxf_from_qpss_with_abort(&netlist, request(), &point, &NoAbort)
         .unwrap();

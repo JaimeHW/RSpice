@@ -327,39 +327,41 @@ fn qpss_krylov_large_two_tone_rc_crosses_direct_limit_with_analytic_spectrum() {
     engine
         .validate_qpss_operating_point_with_abort(&deck, &point, &NoAbort)
         .unwrap();
-    // A solve that names `Direct` is dense at any size: past the 512 unknowns
-    // at which `Auto` takes Krylov it gives the same spectrum.
+    // A solve that names `Direct` is taken at any size: past the unknowns at
+    // which `Auto` takes Krylov it gives the same spectrum. Its sparse factor
+    // is budgeted by its structural nonzeros, not as a dense matrix: every
+    // entry of this RC is linear and couples each tone only to itself, so a
+    // value budget smaller than one dense 675 x 675 complex matrix holds it.
     let mut direct = config.clone();
     direct.solver.linear.method = QuasiPeriodicLinearMethod::Direct;
-    let dense = engine.run_qpss(&deck, direct.clone()).unwrap();
+    let mut sparse = SimulationConfig::default();
+    sparse.resource_limits.max_result_values = 675 * 675 * 2;
+    let sparse = Engine::new(sparse).run_qpss(&deck, direct.clone()).unwrap();
     for tuple in [[1, 0], [0, 1]] {
         close(
-            coefficient(&dense, "out", &tuple),
+            coefficient(&sparse, "out", &tuple),
             coefficient(&point, "out", &tuple),
             1e-10,
         );
     }
-    // Its 675 x 675 complex matrix is budgeted like any workspace: a value
-    // budget that holds the Krylov blocks refuses it before any row exists.
     let mut limited = SimulationConfig::default();
     limited.resource_limits.max_result_values = 2_000_000;
-    let limited = Engine::new(limited);
-    assert!(matches!(
-        limited.run_qpss(&deck, direct),
-        Err(SimulationError::ResourceLimit(ResourceLimitError {
-            resource: ResourceKind::ResultValues,
-            requested,
-            limit: 2_000_000,
-        })) if requested >= 675 * 675 * 2
-    ));
     config.solver.linear.method = QuasiPeriodicLinearMethod::Krylov;
-    limited.run_qpss(&deck, config.clone()).unwrap();
+    Engine::new(limited)
+        .run_qpss(&deck, config.clone())
+        .unwrap();
     let mut limited = SimulationConfig::default();
     limited.resource_limits.max_result_values = 10000;
-    assert!(matches!(
-        Engine::new(limited).run_qpss(&deck, config),
-        Err(SimulationError::ResourceLimit(_))
-    ));
+    let limited = Engine::new(limited);
+    for config in [config, direct] {
+        assert!(matches!(
+            limited.run_qpss(&deck, config),
+            Err(SimulationError::ResourceLimit(ResourceLimitError {
+                resource: ResourceKind::ResultValues,
+                ..
+            }))
+        ));
+    }
 }
 
 #[test]

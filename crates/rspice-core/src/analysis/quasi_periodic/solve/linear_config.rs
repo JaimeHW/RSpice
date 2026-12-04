@@ -35,7 +35,7 @@ impl QuasiPeriodicLinearConfig {
     }
     pub(crate) fn uses_krylov(&self, size: usize) -> bool {
         self.method == QuasiPeriodicLinearMethod::Krylov
-            || (self.method == QuasiPeriodicLinearMethod::Auto && size > super::MAX_DENSE_UNKNOWNS)
+            || (self.method == QuasiPeriodicLinearMethod::Auto && size > super::MAX_DIRECT_UNKNOWNS)
     }
     pub(crate) fn validate(&self) -> Result<(), Error> {
         if !(8..=64).contains(&self.restart)
