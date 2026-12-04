@@ -2438,6 +2438,10 @@ fn lower_spectre_sweep(
 
 /// Read a Spectre frequency-sweep density as a canonical variation keyword
 /// and point count.
+///
+/// Spectre's `dec=` counts points per decade, as SPICE's `DEC` does. Its
+/// `lin=` counts the steps of a linear sweep, and SPICE's `LIN` counts its
+/// points, one more: `lin=10` from 1k to 11k is 11 points 1k apart.
 fn spectre_frequency_variation(
     instance: &SpectreInstance,
     parameters: &mut Vec<SpectreModelAssignment>,
@@ -2447,7 +2451,13 @@ fn spectre_frequency_variation(
     let linear = take_assignment(parameters, "lin");
     match (decade, linear) {
         (Some(decade), None) => Ok(("DEC", decade.value)),
-        (None, Some(linear)) => Ok(("LIN", linear.value)),
+        (None, Some(linear)) => Ok((
+            "LIN",
+            match linear.value.trim().parse::<u64>() {
+                Ok(steps) => (steps + 1).to_string(),
+                Err(_) => format!("{{({})+1}}", linear.value),
+            },
+        )),
         (Some(_), Some(_)) => Err(error(
             line,
             format!(
@@ -3795,7 +3805,7 @@ mod tests {
             ),
             (
                 "match1 (out) acmatch start=1 stop=1k lin=11",
-                ".ACMATCH LIN 11 1 1k OUT=V(out) CONTRIBUTORS=0",
+                ".ACMATCH LIN 12 1 1k OUT=V(out) CONTRIBUTORS=0",
             ),
             (
                 "match1 acmatch start=1 stop=1k dec=2 oprobe=V1",

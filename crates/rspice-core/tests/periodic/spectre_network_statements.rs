@@ -268,8 +268,34 @@ fn a_two_port_spectre_sp_answers_what_the_same_circuit_with_port_elements_answer
          R1 p1 mid 25\n\
          R2 mid 0 50\n\
          R3 mid p2 25\n\
-         .SP LIN 2 1e6 3e6\n",
+         .SP LIN 3 1e6 3e6\n",
     );
+    // Spectre's lin= counts steps: lin=4 from 1 MHz to 2 MHz is five points
+    // 250 kHz apart, which SPICE writes as LIN 5.
+    // One port: each frequency answers itself and S11.
+    let stepped = |deck: &Netlist| {
+        answers(deck)[0]
+            .1
+            .chunks(2)
+            .map(|matrix| matrix[0].re)
+            .collect::<Vec<_>>()
+    };
+    let lowered = stepped(&spectre(
+        "linear-steps",
+        "P1 (p1 0) port num=1\nR1 (p1 0) resistor r=25\nsp1 sp start=1M stop=2M lin=4\n",
+    ));
+    let written = stepped(&spice(
+        "linear-steps",
+        "PP1 p1 0 PORT=1 Z0=50 DC 0\nR1 p1 0 25\n.SP LIN 5 1Meg 2Meg\n",
+    ));
+    assert_eq!(lowered, written);
+    for (frequency, expected) in lowered.iter().zip([1.0e6, 1.25e6, 1.5e6, 1.75e6, 2.0e6]) {
+        assert!(
+            (frequency - expected).abs() <= 1e-12 * expected,
+            "{lowered:?}"
+        );
+    }
+    assert_eq!(lowered.len(), 5, "{lowered:?}");
     // A series resistor between 50 and 75 Ohm ports.
     assert_same_answers(
         "series",
@@ -280,7 +306,7 @@ fn a_two_port_spectre_sp_answers_what_the_same_circuit_with_port_elements_answer
         "PP1 p1 0 PORT=1 Z0=50 DC 0\n\
          PP2 p2 0 PORT=2 Z0=75 DC 0\n\
          R1 p1 p2 50\n\
-         .SP LIN 2 1e6 2e6\n",
+         .SP LIN 3 1e6 2e6\n",
     );
 
     // Each S-parameter is referred to its port's resistance.

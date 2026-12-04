@@ -145,7 +145,7 @@ fn an_sp_numbers_the_ports_by_its_list_or_else_by_num() {
         ),
         (
             "sp2 sp start=1e3 stop=1e6 lin=10 ports=[P2 P1]",
-            ".SP LIN 10 1e3 1e6",
+            ".SP LIN 11 1e3 1e6",
         ),
     ]);
     // Without a list, by num=.

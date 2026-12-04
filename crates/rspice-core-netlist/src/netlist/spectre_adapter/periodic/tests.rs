@@ -72,12 +72,20 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
             ".PSS FUND=1Meg\n\
              .PAC DEC 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=7 FROM=PSS",
         ),
+        // Spectre's lin= counts steps, and SPICE's LIN counts points, one
+        // more.
         (
             "pss1 pss fund=1M\n\
              pac1 pac start=1k stop=100k lin=5 sweeptype=relative relharmnum=2 maxsideband=3",
             ".PSS FUND=1Meg\n\
-             .PAC LIN 5 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=3 SWEEPTYPE=RELATIVE \
+             .PAC LIN 6 1k 100k INPUT=VVRF PACMAG=1 MAXSIDEBAND=3 SWEEPTYPE=RELATIVE \
              RELHARMNUM=2 FROM=PSS",
+        ),
+        (
+            "parameters steps=4\npss1 pss fund=1M\npac1 pac start=1k stop=5k lin=steps",
+            ".param steps=4\n\
+             .PSS FUND=1Meg\n\
+             .PAC LIN 5 1k 5k INPUT=VVRF PACMAG=1 MAXSIDEBAND=7 FROM=PSS",
         ),
         // An hbac reports as many sidebands as its hb keeps harmonics, and
         // no more when it asks for more; the hb keeps twice those harmonics,
