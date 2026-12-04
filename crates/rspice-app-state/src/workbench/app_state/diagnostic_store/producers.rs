@@ -349,7 +349,7 @@ fn remediation_key(remediation: &PreflightRemediation) -> String {
             analysis: Some(analysis),
         } => format!("simulation-plan:{analysis}"),
         PreflightRemediation::AnalysisField { analysis, field } => {
-            format!("simulation-plan:{analysis}:{field}")
+            format!("analysis-field:{analysis}:{field}")
         }
         PreflightRemediation::ConnectRules => "connect-rules".to_owned(),
         PreflightRemediation::ProjectTechnology => "project-technology".to_owned(),
