@@ -31,7 +31,7 @@ fn no_model_error(names: &[String], requirement: ModelRequirement) -> String {
             requirement.reason()
         ),
         _ => format!(
-            "{}, {} first, have no model, so the deck cannot carry them. {}",
+            "{} have no model, so the deck cannot carry them; the first is {}. {}",
             requirement.counted(names.len()),
             names.first().map_or("", String::as_str),
             requirement.need()

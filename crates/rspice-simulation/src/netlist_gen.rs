@@ -1609,9 +1609,9 @@ mod tests {
         assert_eq!(
             unmodelled,
             [
-                "12 zener diodes, D1 first, have no model, so the deck cannot carry them. The \
-                 standard SPICE diode has no breakdown voltage, so a zener diode needs a model of \
-                 its own.",
+                "12 zener diodes have no model, so the deck cannot carry them; the first is D1. \
+                 The standard SPICE diode has no breakdown voltage, so a zener diode needs a \
+                 model of its own.",
                 "D20 has no model, so the deck cannot carry it: it is an LED, and the standard \
                  SPICE diode is a silicon junction. Choose a model for it in the inspector.",
             ],
