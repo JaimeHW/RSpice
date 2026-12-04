@@ -339,6 +339,10 @@ pub struct NetlistGenerator<'a> {
     masters: Option<std::rc::Rc<MasterIndex<'a>>>,
     /// Typed defects raised while generating.
     defects: Vec<NetlistDefect>,
+    /// The placements left out because they must be given a model first,
+    /// by kind: each kind is stated as one error once the instances are
+    /// written, however many placements it counts.
+    unmodelled: BTreeMap<rspice_design::schematic::component::ModelRequirement, Vec<String>>,
     /// Which master each occurrence was emitted against.
     emission_map: EmissionMap,
     /// Each emitted master's net geometry, published by the definition pass.
@@ -369,6 +373,7 @@ impl<'a> NetlistGenerator<'a> {
             hierarchy_path: InstancePath::root(),
             masters: None,
             defects: Vec::new(),
+            unmodelled: BTreeMap::new(),
             emission_map: EmissionMap::default(),
             master_geometry: Vec::new(),
         }
@@ -478,6 +483,7 @@ impl<'a> NetlistGenerator<'a> {
         self.warnings.clear();
         self.errors.clear();
         self.defects.clear();
+        self.unmodelled.clear();
         self.emission_map = EmissionMap::default();
         self.master_geometry.clear();
         self.masters = None;
@@ -1574,6 +1580,41 @@ mod tests {
                 .errors
                 .iter()
                 .any(|error| error.starts_with("D2 has no model") && error.contains("zener")),
+            "{:?}",
+            generated.errors
+        );
+    }
+
+    /// Placements of one kind left out for want of a model are one error,
+    /// however many there are: it counts them and names the first.
+    #[test]
+    fn placements_that_need_a_model_are_one_error_per_kind() {
+        let diode = |id: u64, name: &str, variant: &str| {
+            let mut part = Component::new(id, ComponentType::Diode, Point::new(100 * id as i32, 0))
+                .with_name_value(name, "");
+            part.symbol_variant = Some(variant.to_owned());
+            part
+        };
+        let mut state = Schematic::default();
+        state.document_mut_for_test().components = (1..=12)
+            .map(|id| diode(id, &format!("D{id}"), "zener"))
+            .chain([diode(20, "D20", "led")])
+            .collect();
+        let generated = generate_netlist(&state);
+        let unmodelled = generated
+            .errors
+            .iter()
+            .filter(|error| error.contains("no model"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            unmodelled,
+            [
+                "12 zener diodes, D1 first, have no model, so the deck cannot carry them. The \
+                 standard SPICE diode has no breakdown voltage, so a zener diode needs a model of \
+                 its own.",
+                "D20 has no model, so the deck cannot carry it: it is an LED, and the standard \
+                 SPICE diode is a silicon junction. Choose a model for it in the inspector.",
+            ],
             "{:?}",
             generated.errors
         );

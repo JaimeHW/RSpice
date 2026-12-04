@@ -19,15 +19,24 @@ use rspice_design::schematic::component::{ModelRequirement, UnchosenModel};
 
 use super::*;
 
-/// Why the deck cannot carry `name`, a placement with no model that the
-/// standard defaults would misdescribe.
-fn no_model_error(name: &str, requirement: ModelRequirement) -> String {
-    format!(
-        "{name} has no model, so the deck cannot carry it: it is {}, and {}. Choose a model \
-         for it in the inspector.",
-        requirement.device(),
-        requirement.reason()
-    )
+/// Why the deck cannot carry `names`, the placements of `requirement`'s kind
+/// with no model, in designator order: one error for the kind, which names
+/// the one placement or counts them and names the first.
+fn no_model_error(names: &[String], requirement: ModelRequirement) -> String {
+    match names {
+        [name] => format!(
+            "{name} has no model, so the deck cannot carry it: it is {}, and {}. Choose a model \
+             for it in the inspector.",
+            requirement.device(),
+            requirement.reason()
+        ),
+        _ => format!(
+            "{}, {} first, have no model, so the deck cannot carry them. {}",
+            requirement.counted(names.len()),
+            names.first().map_or("", String::as_str),
+            requirement.need()
+        ),
+    }
 }
 
 /// A ` NAME=value` fragment for a switch model parameter the user left blank,
@@ -73,10 +82,21 @@ impl<'a> NetlistGenerator<'a> {
         match component.unchosen_model()? {
             UnchosenModel::StandardDefaults(family) => Some(family.model_name().to_owned()),
             UnchosenModel::MustBeChosen(requirement) => {
-                self.errors
-                    .push(no_model_error(&component.name, requirement));
+                self.unmodelled
+                    .entry(requirement)
+                    .or_default()
+                    .push(component.name.clone());
                 None
             }
+        }
+    }
+
+    /// State each kind of placement left out for want of a model as one
+    /// error, once the instances are written.
+    pub(super) fn state_unmodelled_placements(&mut self) {
+        for (requirement, mut names) in std::mem::take(&mut self.unmodelled) {
+            names.sort_by(|left, right| rspice_vocabulary::natural_order::natural_cmp(left, right));
+            self.errors.push(no_model_error(&names, requirement));
         }
     }
 

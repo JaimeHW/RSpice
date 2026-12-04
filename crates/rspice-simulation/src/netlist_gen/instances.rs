@@ -87,6 +87,7 @@ impl<'a> NetlistGenerator<'a> {
                 self.lines.push_for(line, origin);
             }
         }
+        self.state_unmodelled_placements();
 
         for (component, lines, nets) in self.collect_transformer_lines() {
             let origin = self.component_origin(&component, nets);
