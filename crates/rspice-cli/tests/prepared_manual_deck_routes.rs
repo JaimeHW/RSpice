@@ -10,6 +10,11 @@
 //! `rspice run` and through that route; the time axis and every node
 //! voltage and branch current are bit-identical, and every digital event
 //! falls at the same time with the same value.
+//!
+//! A deck's `.PSP` or `.HBSP` card gives the CLI's periodic S-parameter
+//! document the numbers the prepared route publishes, its noise traces and
+//! noise parameters included, and a Spectre `psp` or `hbsp` runs through the
+//! CLI to the numbers of the SPICE card it states.
 
 mod common;
 
@@ -19,6 +24,7 @@ use std::time::Duration;
 
 use common::{passed, run_to_json, test_dir};
 use rspice_core::abort_signal::NoAbort;
+use rspice_core::execution::result_document::{AnalysisResultDocument, AxisValues, SeriesValues};
 use rspice_core::netlist::IncludeProcessor;
 use rspice_simulation::analysis_preparation::AnalysisInputs;
 use rspice_simulation::error::SimulationError;
@@ -931,5 +937,246 @@ fn a_timer_sample_slews_to_its_closed_form() {
                 "out at {t:e} s is {got} V, the closed form {want} V"
             );
         }
+    }
+}
+
+//=============================================================================
+// Periodic scattering
+//=============================================================================
+
+/// A diode the LO pumps, between two 50 ohm ports at 290 K.
+const PUMPED_PORTS: &str = "pumped ports\n\
+VVLO lo 0 SIN(0.6 0.3 1Meg 0 0 0)\n\
+R0 lo a 100\n\
+D1 a 0 dm\n\
+R1 p1 a 50\n\
+R2 a p2 50\n\
+PP1 p1 0 PORT=1 Z0=50 NOISETEMP=290 DC 0\n\
+PP2 p2 0 PORT=2 Z0=50 NOISETEMP=290 DC 0\n\
+.model dm d(is=1e-14 cjo=1p)\n";
+
+/// The same circuit in Spectre.
+const SPECTRE_PUMPED_PORTS: &str = "simulator lang=spectre\n\
+VLO (lo 0) vsource type=sine ampl=0.3 freq=1M sinedc=0.6 fundname=\"flo\"\n\
+R0 (lo a) resistor r=100\n\
+D1 (a 0) dm\n\
+R1 (p1 a) resistor r=50\n\
+R2 (a p2) resistor r=50\n\
+P1 (p1 0) port num=1\n\
+P2 (p2 0) port num=2\n\
+model dm diode is=1e-14 cjo=1p\n";
+
+/// Traces by name, as (real, imaginary) samples, and the offsets they are at.
+type Traces = (Vec<f64>, HashMap<String, Vec<(f64, f64)>>);
+
+/// Every trace of the periodic S-parameter document `rspice run` writes for
+/// `deck` as its `artifact`, by its display name: the canonical name is
+/// folded to lower case.
+fn cli_traces(deck: &Path, artifact: &str) -> Traces {
+    let output = deck.with_extension("json");
+    passed(&run_to_json(deck, &output));
+    let stem = output
+        .file_stem()
+        .expect("an output stem")
+        .to_string_lossy();
+    let path = output.with_file_name(format!("{stem}.{artifact}.json"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    let document = AnalysisResultDocument::from_json(&text).expect("the CLI's document reads");
+    let AxisValues::Real { values: offsets } = document.axes()[0].values() else {
+        panic!("{artifact}: a real offset axis");
+    };
+    let traces = document
+        .signals()
+        .iter()
+        .map(|signal| {
+            let name = signal.descriptor().display_name().to_owned();
+            let samples = match signal.values() {
+                SeriesValues::Real { samples } => samples
+                    .iter()
+                    .map(|sample| (sample.expect("a value at every offset"), 0.0))
+                    .collect(),
+                SeriesValues::Complex { samples } => samples
+                    .iter()
+                    .map(|sample| {
+                        let sample = sample.expect("a value at every offset");
+                        (sample.real, sample.imaginary)
+                    })
+                    .collect(),
+                SeriesValues::Logic { .. } => panic!("{artifact}: {name} is a logic trace"),
+            };
+            (name, samples)
+        })
+        .collect();
+    (offsets.clone(), traces)
+}
+
+/// Every trace of the periodic S-parameter result the prepared route
+/// publishes for `deck`, under the name the CLI's document gives it: a
+/// trace between the zero sidebands has its plain name.
+fn prepared_traces(deck: &Path) -> Traces {
+    let results = prepared_manual_run(deck);
+    let (offsets, waveforms) = results
+        .iter()
+        .find_map(|result| match result {
+            SimulationResult::Ac {
+                frequencies,
+                waveforms,
+                ..
+            } if waveforms.contains_key("S21") => Some((frequencies, waveforms)),
+            _ => None,
+        })
+        .expect("the prepared route publishes the network");
+    let traces = waveforms
+        .iter()
+        .map(|(name, wave)| {
+            let name = name.strip_suffix("[k=+0,m=+0]").unwrap_or(name).to_owned();
+            let samples = (0..wave.y_values.len())
+                .map(|index| {
+                    (
+                        wave.y_values
+                            .sample(index)
+                            .expect("a value at every offset"),
+                        wave.y_imag
+                            .as_ref()
+                            .map_or(0.0, |imaginary| imaginary[index]),
+                    )
+                })
+                .collect();
+            (name, samples)
+        })
+        .collect();
+    (offsets.clone(), traces)
+}
+
+/// `got` has the traces of `want`, and no others, each to 1e-12 of its own
+/// largest magnitude, at the same offsets.
+fn assert_same_traces(label: &str, got: &Traces, want: &Traces) {
+    assert_eq!(got.0, want.0, "{label}: offsets");
+    let mut names = want.1.keys().collect::<Vec<_>>();
+    names.sort();
+    let mut other = got.1.keys().collect::<Vec<_>>();
+    other.sort();
+    assert_eq!(other, names, "{label}: trace names");
+    for name in names {
+        let (got, want) = (&got.1[name], &want.1[name]);
+        assert_eq!(got.len(), want.len(), "{label} {name}: sample count");
+        let scale = want
+            .iter()
+            .map(|(re, im)| re.hypot(*im))
+            .fold(0.0, f64::max);
+        for (index, ((re, im), (want_re, want_im))) in got.iter().zip(want).enumerate() {
+            assert!(
+                want_re.is_finite() && want_im.is_finite(),
+                "{label} {name}[{index}] is finite"
+            );
+            assert!(
+                (re - want_re).hypot(im - want_im) <= 1e-12 * scale,
+                "{label} {name}[{index}]: {re}{im:+}j, wanted {want_re}{want_im:+}j"
+            );
+        }
+    }
+}
+
+/// A `.PSP` card, its noise read between two sidebands with the image
+/// across, and a `.HBSP` card, its unused terminations at their ports'
+/// temperatures: the CLI's document has every coefficient, noise wave and
+/// noise parameter the prepared route publishes, to 1e-12.
+#[test]
+fn a_periodic_scattering_card_gives_the_numbers_the_prepared_route_gives() {
+    for (label, cards, artifact) in [
+        (
+            "psp",
+            ".PSS FUND=1Meg\n\
+             .PSP LIN 3 10k 100k MAXSIDEBAND=1 DONOISE=YES NOISEIN=1 NOISEOUT=2 \
+             NOISEINSIDEBAND=1 IMAGESIDEBAND=-1\n",
+            "psp-001",
+        ),
+        (
+            "hbsp",
+            ".HB 1Meg HARMS=8 SOURCE1=VVLO\n\
+             .HBSP LIN 3 10k 100k MAXSIDEBAND=1 DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=290 \
+             TUNUSED=PORTS FROM=HB\n",
+            "hbsp-001",
+        ),
+    ] {
+        let dir = test_dir(&format!("prepared_route_{label}"));
+        write(
+            dir.path(),
+            "deck.cir",
+            &format!("{PUMPED_PORTS}{cards}.end\n"),
+        );
+        let deck = dir.path().join("deck.cir");
+        let cli = cli_traces(&deck, artifact);
+        // Two ports at three sidebands: 36 coefficients and 36 noise waves.
+        let expected = ["S21", "S21[k=+1,m=-1]", "Cw2_1", "Cw2_1[k=+1,m=+0]", "PN_F"];
+        for name in expected {
+            assert!(cli.1.contains_key(name), "{label}: the CLI keeps {name}");
+        }
+        assert_eq!(
+            cli.1.keys().filter(|name| name.starts_with('S')).count(),
+            36,
+            "{label}"
+        );
+        assert_eq!(
+            cli.1.contains_key("PN_Fdsb"),
+            label == "psp",
+            "{label}: a double-sideband noise factor only with an image"
+        );
+        assert_same_traces(label, &cli, &prepared_traces(&deck));
+    }
+}
+
+/// A Spectre `psp` and `hbsp`, which compute port noise unless they say
+/// otherwise, run through `rspice run` to the document of the SPICE cards
+/// they state.
+#[test]
+fn a_spectre_periodic_scattering_deck_runs_through_the_cli_as_its_spice_cards() {
+    let noise = "MAXSIDEBAND=2 DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=290 TUNUSED=PORTS";
+    for (label, spectre, spice, artifact) in [
+        (
+            "psp",
+            "pss1 pss fund=1M\n\
+             psp1 psp start=10k stop=100k lin=3 portharmsvec=[0 0] maxsideband=2\n"
+                .to_owned(),
+            format!(".PSS FUND=1Meg\n.PSP LIN 4 10k 100k {noise}\n"),
+            "psp-001",
+        ),
+        (
+            "hbsp",
+            "hb1 hb funds=[\"flo\"] maxharms=[8]\n\
+             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 portharmsvec=[0 0]\n"
+                .to_owned(),
+            format!(".HB 1Meg HARMS=8 SOURCE1=VVLO\n.HBSP LIN 4 10k 100k {noise} FROM=HB\n"),
+            "hbsp-001",
+        ),
+    ] {
+        let dir = test_dir(&format!("spectre_{label}"));
+        write(
+            dir.path(),
+            "spectre.scs",
+            &format!("{SPECTRE_PUMPED_PORTS}{spectre}"),
+        );
+        write(
+            dir.path(),
+            "spice.cir",
+            &format!("{PUMPED_PORTS}{spice}.end\n"),
+        );
+        let lowered = cli_traces(&dir.path().join("spectre.scs"), artifact);
+        let written = cli_traces(&dir.path().join("spice.cir"), artifact);
+        for name in [
+            "S21[k=+2,m=-2]",
+            "Cw2_1",
+            "PN_F",
+            "PN_Fmin",
+            "PN_Rn",
+            "PN_Sopt",
+        ] {
+            assert!(
+                lowered.1.contains_key(name),
+                "{label}: the Spectre deck keeps {name}"
+            );
+        }
+        assert_same_traces(&format!("Spectre {label}"), &lowered, &written);
     }
 }
