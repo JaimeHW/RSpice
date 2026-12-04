@@ -52,6 +52,10 @@ struct SpectrePort {
     number: Option<String>,
     /// The subcircuit that declares the port, if one does.
     subcircuit: Option<String>,
+    /// The temperature its resistance makes its noise at, in kelvin, as a
+    /// card token; `None` when the port states it as RSpice cannot read,
+    /// which its own lowering refuses.
+    noise_temperature: Option<String>,
 }
 
 /// One `sp` or `qpsp` statement, as the port numbering reads it.
@@ -87,15 +91,35 @@ impl NetworkSymbols {
         subcircuit: Option<&str>,
     ) {
         match instance.master.as_str() {
-            "port" => self.ports.push(SpectrePort {
-                name: instance.name.clone(),
-                number: instance
-                    .parameters
-                    .iter()
-                    .find(|assignment| assignment.name.eq_ignore_ascii_case("num"))
-                    .map(|assignment| assignment.value.clone()),
-                subcircuit: subcircuit.map(str::to_owned),
-            }),
+            "port" => {
+                let lowered = |name: &str| {
+                    instance
+                        .parameters
+                        .iter()
+                        .find(|assignment| assignment.name.eq_ignore_ascii_case(name))
+                        .map(|assignment| SpectreModelAssignment {
+                            name: assignment.name.clone(),
+                            value: card_value(&assignment.value).into_owned(),
+                            written: assignment.written.clone(),
+                        })
+                };
+                self.ports.push(SpectrePort {
+                    name: instance.name.clone(),
+                    number: instance
+                        .parameters
+                        .iter()
+                        .find(|assignment| assignment.name.eq_ignore_ascii_case("num"))
+                        .map(|assignment| assignment.value.clone()),
+                    subcircuit: subcircuit.map(str::to_owned),
+                    noise_temperature: port_noise_temperature(
+                        &instance.name,
+                        lowered("isnoisy"),
+                        lowered("noisetemp"),
+                        0,
+                    )
+                    .ok(),
+                });
+            }
             "iprobe" => {
                 self.probes.insert(
                     instance.name.to_ascii_lowercase(),
@@ -263,6 +287,13 @@ impl NetworkSymbols {
         }
         self.numbers = numbers;
         Ok(())
+    }
+
+    /// The port element numbered `number`.
+    fn numbered(&self, number: usize) -> Option<&SpectrePort> {
+        self.ports
+            .iter()
+            .find(|port| self.number(&port.name) == Some(number))
     }
 
     /// The number the port element named `name` carries.
@@ -862,6 +893,112 @@ pub(super) fn qpsp_ports(
             })
         })
         .collect()
+}
+
+/// The `.QPSP` noise parameters for a `qpsp`'s port noise, when it computes
+/// any; `reported` are the port numbers it lists, empty for every port in
+/// number order.
+///
+/// Spectre's qpsp computes noise unless `donoise=no` (CHECKED, see
+/// `scattering`), and an `oprobe=` naming a port sets it yes. For its noise
+/// figure "the input is considered port 1 and the output is port 2", or
+/// the `oprobe=` port, and it reports F = (No^2 - Nl^2)/Ns^2, where Nl is
+/// the noise the output port, the load, puts at the output, and No counts
+/// the source's noise at its other sidebands (Cadence's qpsp reference,
+/// <https://wyz569.github.io/virtuoso/doc/spectreref/chap3_re_Quasi-Periodic_S-Parameter_Analysis_qpsp.html>,
+/// CHECKED). That is `.QPSP`'s noise factor with `TREF=` at port 1's noise
+/// temperature and `TUNUSED=PORTS`: every other channel's termination at
+/// its own port's noise temperature, and the load silent on every sideband.
+pub(super) fn qpsp_noise(
+    analysis: &str,
+    symbols: &SpectreSymbols,
+    reported: &[usize],
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<Option<String>, SpectreModelAdapterError> {
+    let donoise = take_assignment(parameters, "donoise");
+    let output = take_assignment(parameters, "oprobe");
+    if let Some(input) = take_assignment(parameters, "iprobe") {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} gives iprobe={}; Spectre's qpsp reference names no iprobe= and \
+                 reads port 1 as the input of its noise figure, so remove iprobe=",
+                input.written
+            ),
+        ));
+    }
+    let asked = output.is_some()
+        || donoise
+            .as_ref()
+            .is_none_or(|donoise| !unquoted(&donoise.value).eq_ignore_ascii_case("no"));
+    if !asked {
+        return Ok(None);
+    }
+    let network = &symbols.network;
+    let reported = if reported.is_empty() {
+        (1..=network.numbers.len()).collect::<Vec<_>>()
+    } else {
+        reported.to_vec()
+    };
+    if reported.len() < 2 {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} computes port noise over one port, and its noise figure reads port \
+                 1 in and port 2 out; give it two ports, or donoise=no"
+            ),
+        ));
+    }
+    let output_position = match output {
+        None => 2,
+        Some(probe) => match network
+            .number(unquoted(&probe.value))
+            .and_then(|number| reported.iter().position(|listed| *listed == number))
+        {
+            Some(0) => {
+                return Err(error(
+                    line,
+                    format!(
+                        "{analysis} gives oprobe={}, its port 1, which is the input of its \
+                         noise figure; name another of its ports",
+                        probe.written
+                    ),
+                ));
+            }
+            Some(index) => index + 1,
+            None => {
+                return Err(error(
+                    line,
+                    format!(
+                        "{analysis} gives oprobe={}, which is not one of its ports; RSpice's \
+                         .QPSP reads the noise output at a port, so name one",
+                        probe.written
+                    ),
+                ));
+            }
+        },
+    };
+    let source = network
+        .numbered(reported[0])
+        .expect("every reported port is numbered");
+    let Some(reference) = source.noise_temperature.as_deref() else {
+        // The port's own lowering says why.
+        return Ok(None);
+    };
+    if number(reference).is_some_and(|kelvin| kelvin <= 0.0) {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} reads port '{}' as the source of its noise figure, and it is \
+                 noiseless; give it a noisetemp= above absolute zero, or donoise=no",
+                source.name
+            ),
+        ));
+    }
+    Ok(Some(format!(
+        " DONOISE=YES NOISEIN=1 NOISEOUT={output_position} TREF={reference} TUNUSED=PORTS"
+    )))
 }
 
 /// Take a `qpsp`'s output-file settings, refusing the file.

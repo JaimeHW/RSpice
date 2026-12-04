@@ -271,11 +271,9 @@ pub(in super::super) fn lower_spectre_qpxf(
 /// Lower `qpsp` to `.QPSP`: the S-parameters of the ports it lists, in its
 /// order, each read at the swept frequency.
 ///
-/// RSpice reads the S-parameters of a Spectre `qpsp` alone. Spectre's `qpsp`
-/// also reads port noise unless `donoise=no` (CHECKED, see `scattering`), so a
-/// deck must say so, and
-/// `portharmsvec=` must put every port at sideband zero, which is what
-/// `.QPSP` reads.
+/// Its port noise lowers onto `.QPSP`'s noise parameters, as
+/// `ports::qpsp_noise` says, and `portharmsvec=` must put every port at
+/// sideband zero, which is what `.QPSP` reads.
 pub(in super::super) fn lower_spectre_qpsp(
     instance: &SpectreInstance,
     symbols: &SpectreSymbols,
@@ -287,21 +285,11 @@ pub(in super::super) fn lower_spectre_qpsp(
     let sweep = frequency_sweep(instance, parameters, line)?;
     symbols.periodic.preceding_quasi_periodic(instance, line)?;
     let numbers = ports::qpsp_ports(instance, symbols, parameters, line)?;
-    super::scattering::refuse_port_noise(&analysis, parameters, line)?;
-    // Spectre bounds only the noise computation with it.
+    let noise = ports::qpsp_noise(&analysis, symbols, &numbers, parameters, line)?;
+    // Spectre bounds only the noise computation with it, out to which the
+    // `.QPSS` keeps the large tone's harmonics when the qpsp computes noise;
+    // the noise folds over every sideband the `.QPSS` keeps.
     let _ = take_assignment(parameters, "clockmaxharm");
-    if let Some(probe) =
-        take_assignment(parameters, "oprobe").or_else(|| take_assignment(parameters, "iprobe"))
-    {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} names a noise probe with {}={}; RSpice reads the S-parameters of a \
-                 Spectre qpsp alone, so remove {}=",
-                probe.name, probe.written, probe.name
-            ),
-        ));
-    }
     if let Some(noisedata) = take_assignment(parameters, "noisedata")
         .filter(|value| !unquoted(&value.value).eq_ignore_ascii_case("no"))
     {
@@ -407,6 +395,9 @@ pub(in super::super) fn lower_spectre_qpsp(
                 .collect::<Vec<_>>()
                 .join(",")
         ));
+    }
+    if let Some(noise) = noise {
+        card.push_str(&noise);
     }
     card.push_str(" FROM=QPSS");
     Ok(card)

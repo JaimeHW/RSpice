@@ -313,18 +313,63 @@ fn a_qpsp_reads_its_ports_in_its_order_at_the_swept_frequency() {
     ));
     assert_eq!(lines[7], ".QPSP DEC 5 1e6 1e8 PORTS=(2,1) FROM=QPSS");
 
+    // Unless donoise=no, port noise between its port 1 and port 2, or the
+    // oprobe= port, its source at port 1's noise temperature; the large tone
+    // is kept out to clockmaxharm=, 7 unsaid.
+    let warm = circuit.replace(
+        "P2 (out 0) port num=2",
+        "P2 (out 0) port num=2 noisetemp=27",
+    );
+    let lines = lowered(&format!(
+        "{warm}\nqs1 qpsp start=1e6 stop=1e8 dec=5 ports=[P1 P2] portharmsvec=[0 0 0 0]"
+    ));
+    assert_eq!(lines[6], ".QPSS 1e9 1.1e9 HARMS=(7,2) HARMSTOL=1e-3");
+    assert_eq!(
+        lines[7],
+        ".QPSP DEC 5 1e6 1e8 PORTS=(1,2) DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=290 \
+         TUNUSED=PORTS FROM=QPSS"
+    );
+    let lines = lowered(&format!(
+        "{warm}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no oprobe=P1 ports=[P2 P1] \
+         portharmsvec=[0 0 0 0] clockmaxharm=4"
+    ));
+    assert_eq!(lines[6], ".QPSS 1e9 1.1e9 HARMS=(4,2) HARMSTOL=1e-3");
+    assert_eq!(
+        lines[7],
+        ".QPSP DEC 5 1e6 1e8 PORTS=(2,1) DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=300.15 \
+         TUNUSED=PORTS FROM=QPSS"
+    );
+    let message = refusal(&format!(
+        "{}\nqs1 qpsp start=1e6 stop=1e8 dec=5 ports=[P1 P2] portharmsvec=[0 0 0 0]",
+        circuit.replace("P1 (in 0) port num=1", "P1 (in 0) port num=1 isnoisy=no")
+    ));
+    assert!(
+        message.contains(
+            "reads port 'P1' as the source of its noise figure, and it is noiseless; give it a \
+             noisetemp= above absolute zero, or donoise=no"
+        ),
+        "{message}"
+    );
+
     for (statement, expected) in [
         (
-            "qs1 qpsp start=1e6 stop=1e8 dec=5",
-            "gives no donoise=, and Spectre runs the noise analysis unless donoise=no; \
-             RSpice's ports are noisy at the circuit temperature, not at Spectre's port noise \
-             temperature, so add donoise=no",
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 ports=[P1 P2] portharmsvec=[0 0 0 0] iprobe=P1",
+            "gives iprobe=P1; Spectre's qpsp reference names no iprobe= and reads port 1 as the \
+             input of its noise figure, so remove iprobe=",
         ),
         (
-            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=yes",
-            "gives donoise=yes, which runs the noise analysis; \
-             RSpice's ports are noisy at the circuit temperature, not at Spectre's port noise \
-             temperature, so give donoise=no",
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 ports=[P1 P2] portharmsvec=[0 0 0 0] oprobe=P1",
+            "gives oprobe=P1, its port 1, which is the input of its noise figure; name another \
+             of its ports",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 ports=[P1 P2] portharmsvec=[0 0 0 0] oprobe=R1",
+            "gives oprobe=R1, which is not one of its ports",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 ports=[P2] portharmsvec=[0 0]",
+            "computes port noise over one port, and its noise figure reads port 1 in and port 2 \
+             out; give it two ports, or donoise=no",
         ),
         (
             "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no noisedata=twoport",
@@ -421,6 +466,26 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
             ),
             ".HBSP DEC 5 1e4 1e5 MAXSIDEBAND=3 FROM=HB",
         ),
+        // maxsideband= bounds Spectre's noise alone, and these cards compute
+        // none, so the window widens to hold each harmonic a deck names.
+        (
+            format!(
+                "{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 3 2 0] \
+                 maxsideband=2"
+            ),
+            ".PSP DEC 5 1e4 1e5 MAXSIDEBAND=3 FROM=PSS",
+        ),
+        (
+            format!("{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no harmsvec=[0 -9]"),
+            ".PSP DEC 5 1e4 1e5 MAXSIDEBAND=9 FROM=PSS",
+        ),
+        (
+            format!(
+                "{harmonic_balance}\nhsp1 hbsp start=1e4 stop=1e5 dec=5 donoise=no \
+                 sweeptype=relative harmsvec=[0 5] maxsideband=3"
+            ),
+            ".HBSP DEC 5 1e4 1e5 MAXSIDEBAND=5 FROM=HB",
+        ),
     ] {
         let lines = lowered(&deck);
         assert_eq!(lines[6], card, "{deck}");
@@ -438,19 +503,31 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
          harmsvec=[1] maxsideband=3"
     ));
     assert!(lines[5].contains("HARMS=8"), "{}", lines[5]);
+    // Past the hb's own harmonics there is no sideband to read.
+    let message = refusal(&format!(
+        "{harmonic_balance}\nhsp1 hbsp start=1e4 stop=1e5 dec=5 donoise=no sweeptype=relative \
+         harmsvec=[0 -9]"
+    ));
+    assert!(
+        message.contains(
+            "places a port at harmonic -9 with harmsvec=[0 -9], beyond the 8 harmonics the hb \
+             before it keeps; give that hb maxharms=[9] or more"
+        ),
+        "{message}"
+    );
 
     for (statement, expected) in [
         (
             "psp1 psp start=1e4 stop=1e5 dec=5 portharmsvec=[1 0 2 0]",
             "gives no donoise=, and Spectre runs the noise analysis unless donoise=no; \
-             RSpice's ports are noisy at the circuit temperature, not at Spectre's port noise \
-             temperature, so add donoise=no",
+             RSpice's .PSP and .HBSP compute the S-parameters alone, without the port noise, so \
+             add donoise=no",
         ),
         (
             "psp1 psp start=1e4 stop=1e5 dec=5 donoise=yes portharmsvec=[1 0 2 0]",
             "gives donoise=yes, which runs the noise analysis; \
-             RSpice's ports are noisy at the circuit temperature, not at Spectre's port noise \
-             temperature, so give donoise=no",
+             RSpice's .PSP and .HBSP compute the S-parameters alone, without the port noise, so \
+             give donoise=no",
         ),
         (
             "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0 2 0] mode=mm",
@@ -468,12 +545,6 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
             "sweeps the absolute frequency at ports it places off harmonic zero with \
              portharmsvec=[1 1 2 0]; RSpice sweeps the offset from each port's harmonic, so give \
              sweeptype=relative",
-        ),
-        (
-            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 3 2 0] \
-             sweeptype=relative maxsideband=2",
-            "places a port at harmonic 3 with portharmsvec=[1 3 2 0], beyond the sidebands -2 to \
-             2 it reads; give maxsideband=3 or more",
         ),
         (
             "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0 2]",

@@ -277,6 +277,21 @@ impl PeriodicSymbols {
                 ));
                 return;
             }
+            // A qpsp's noise reads the large tone out to its clockmaxharm=;
+            // its S-parameters need no more than the qpss keeps.
+            "qpsp" => {
+                let quiet = parameter("donoise")
+                    .is_some_and(|donoise| unquoted(&donoise).eq_ignore_ascii_case("no"))
+                    && parameter("oprobe").is_none();
+                if !quiet {
+                    self.quasi_periodic_sidebands.push((
+                        line,
+                        parameter("clockmaxharm")
+                            .unwrap_or_else(|| DEFAULT_CLOCK_MAX_HARMONIC.to_owned()),
+                    ));
+                }
+                return;
+            }
             _ => return,
         }
         let array = |name: &str| parameter(name).map(|value| spectre_array(&value));

@@ -736,3 +736,55 @@ fn spectre_quasi_periodic_analyses_answer_what_their_spice_cards_answer() {
          .QPSP DEC 3 10k 1Meg PORTS=(2,1) FROM=QPSS\n",
     );
 }
+
+/// A qpsp's noise figure reads its port 1 as the source, at the port's
+/// 290 K, and leaves the load's noise out: a 50 Ohm series resistor between
+/// 50 Ohm ports, beside two tones it does not mix, has the noise factor
+/// 1 + T/290 K in a circuit at T.
+#[test]
+fn a_spectre_qpsp_refers_its_noise_figure_to_a_290_kelvin_input_port() {
+    let netlist = spectre(
+        "two-tone-noise",
+        "VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\"\n\
+         VLO (lo 0) vsource type=sine ampl=0.2 freq=1.1M fundname=\"flo\"\n\
+         R2 (in 0) resistor r=1k\n\
+         R3 (lo 0) resistor r=1k\n\
+         P1 (a 0) port num=1\n\
+         P2 (b 0) port num=2\n\
+         R1 (a b) resistor r=50\n\
+         qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[1 1]\n\
+         qs1 qpsp start=10k stop=1M dec=1 ports=[P1 P2] portharmsvec=[0 0 0 0] \
+         clockmaxharm=1\n",
+    );
+    let [AnalysisCommand::Qpss(qpss), AnalysisCommand::Qpsp(qpsp)] = netlist.analyses.as_slice()
+    else {
+        panic!("a .QPSS and a .QPSP: {:?}", netlist.analyses);
+    };
+    let kelvin = 300.0;
+    let engine = Engine::new(SimulationConfig {
+        temperature: kelvin,
+        ..SimulationConfig::default()
+    });
+    let steady = engine
+        .run_qpss_with_abort(
+            &netlist,
+            QpssConfig::from_qpss_card(qpss).expect("qpss configures"),
+            &NoAbort,
+        )
+        .expect("qpss solves");
+    let result = engine
+        .run_qpsp_card_from_qpss_with_abort(&netlist, qpsp, &steady, &NoAbort)
+        .expect("quasi-periodic S-parameters and noise solve");
+    let parameters = result
+        .noise_parameters
+        .expect("the qpsp computes port noise");
+    assert_eq!(parameters.len(), 3);
+    let expected = 1.0 + kelvin / 290.0;
+    for point in &parameters {
+        assert!(
+            (point.noise_factor - expected).abs() <= 1e-9 * expected,
+            "F = {}, closed form {expected}",
+            point.noise_factor
+        );
+    }
+}

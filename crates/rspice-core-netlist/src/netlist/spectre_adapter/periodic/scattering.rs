@@ -25,8 +25,8 @@ use super::{
 /// Lower `psp` to `.PSP` or `hbsp` to `.HBSP`: the S-parameters of the ports
 /// it lists, in its order, at every sideband within its `maxsideband=`.
 ///
-/// RSpice reads the S-parameters of these analyses alone, so a deck must say
-/// `donoise=no`, as for a `qpsp`.
+/// RSpice's `.PSP` and `.HBSP` compute the S-parameters alone, so a deck
+/// must say `donoise=no`.
 pub(in super::super) fn lower_spectre_periodic_scattering(
     instance: &SpectreInstance,
     symbols: &SpectreSymbols,
@@ -166,25 +166,50 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
             ));
         }
     };
-    // The window must hold each named harmonic; a bound written as an
-    // expression is left to the card to evaluate.
-    let window = bound.trim().parse::<i64>().ok();
-    let beyond = harmonics.iter().find_map(|harmonic| {
-        let harmonic = harmonic.trim().parse::<i64>().ok()?;
-        window
-            .filter(|window| harmonic.unsigned_abs() > window.unsigned_abs())
-            .map(|_| harmonic)
-    });
-    if let Some(harmonic) = beyond {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} places a port at harmonic {harmonic} with {written}, beyond the \
-                 sidebands -{bound} to {bound} it reads; give maxsideband={} or more",
-                harmonic.unsigned_abs()
-            ),
-        ));
-    }
+    // Spectre computes "all possible frequency-translating scattering
+    // parameters associated with the specified harmonics", and "maxsideband
+    // is only relevant to the noise computation features" (CHECKED, psp). The
+    // card reports every port at every sideband of its window, each port
+    // terminated in its resistance at every sideband as Spectre's port is, so
+    // a window that holds each named harmonic holds every translation among
+    // them; it widens past the bound to do so. A bound or harmonic written as
+    // an expression is left to the card to evaluate.
+    let farthest = harmonics
+        .iter()
+        .map(|harmonic| harmonic.trim().parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()
+        .and_then(|harmonics| {
+            harmonics
+                .into_iter()
+                .max_by_key(|harmonic| harmonic.unsigned_abs())
+        });
+    let bound = match (farthest, bound.trim().parse::<u64>().ok()) {
+        (Some(harmonic), Some(window)) if harmonic.unsigned_abs() > window => {
+            let widest = harmonic.unsigned_abs();
+            let kept = match carrier {
+                Carrier::Shooting => None,
+                Carrier::HarmonicBalance => symbols
+                    .periodic
+                    .preceding_harmonic_balance(instance, line)?
+                    .harmonics[0]
+                    .trim()
+                    .parse::<u64>()
+                    .ok(),
+            };
+            if let Some(kept) = kept.filter(|kept| widest > *kept) {
+                return Err(error(
+                    line,
+                    format!(
+                        "{analysis} places a port at harmonic {harmonic} with {written}, beyond \
+                         the {kept} harmonics the hb before it keeps; give that hb \
+                         maxharms=[{widest}] or more"
+                    ),
+                ));
+            }
+            widest.to_string()
+        }
+        _ => bound,
+    };
     if !relative && !harmonics.iter().all(|harmonic| is_literal_zero(harmonic)) {
         return Err(error(
             line,
@@ -236,10 +261,9 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
     Ok(card)
 }
 
-/// Refuse the port noise a Spectre `psp`, `hbsp` or `qpsp` computes unless
-/// it gives `donoise=no`: its `donoise=` is yes when unsaid (CHECKED). RSpice's
-/// ports are noisy at the circuit temperature, not at Spectre's port noise
-/// temperature.
+/// Refuse the port noise a Spectre `psp` or `hbsp` computes unless it gives
+/// `donoise=no`: its `donoise=` is yes when unsaid (CHECKED), as a `qpsp`'s
+/// is. RSpice's `.PSP` and `.HBSP` compute the S-parameters alone.
 pub(super) fn refuse_port_noise(
     analysis: &str,
     parameters: &mut Vec<SpectreModelAssignment>,
@@ -262,8 +286,8 @@ pub(super) fn refuse_port_noise(
     Err(error(
         line,
         format!(
-            "{analysis} {reason}; RSpice's ports are noisy at the circuit temperature, not at \
-             Spectre's port noise temperature, so {verb} donoise=no"
+            "{analysis} {reason}; RSpice's .PSP and .HBSP compute the S-parameters alone, \
+             without the port noise, so {verb} donoise=no"
         ),
     ))
 }
