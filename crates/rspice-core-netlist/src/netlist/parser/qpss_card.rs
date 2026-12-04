@@ -201,6 +201,21 @@ pub(super) fn parse(
                 line,
                 "MAXBACKTRACKS",
             )?,
+            "HARMSTOL" => bind_once(
+                &mut card.harmonic_tolerance,
+                card_number(
+                    stream,
+                    line,
+                    params,
+                    CARD,
+                    "HARMSTOL",
+                    "a tolerance between zero and one",
+                    |value| value > 0.0 && value < 1.0,
+                )?,
+                CARD,
+                line,
+                "HARMSTOL",
+            )?,
             "RELTOL" => bind_once(
                 &mut card.relative_tolerance,
                 positive(stream, line, params, "RELTOL")?,

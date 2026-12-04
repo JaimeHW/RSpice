@@ -382,3 +382,53 @@ fn qpss_krylov_nonlinear_bjt_agrees_with_direct_physical_solve() {
     }
     assert!(iterative.normalized_residual() <= 1.0);
 }
+
+#[test]
+fn qpss_harmonic_tolerance_doubles_the_first_tone_until_its_sidebands_settle() {
+    // A diode the first tone pumps: one harmonic of it is too few, and the
+    // count grows 1, 3, 7, ... until the sidebands within one harmonic agree
+    // with the next count's.
+    let deck = Netlist::parse(
+        "pumped diode\nV1 lo 0 SIN(0.65 0.1 1k)\nV2 in lo SIN(0 0.01 1414.213562373095)\n\
+         R1 in a 100\nD1 a out dm\nR2 out 0 100\n.model dm d(is=1e-14)\n.end\n",
+    )
+    .unwrap();
+    let engine = Engine::new(SimulationConfig::default());
+    let config = |harmonics: usize| {
+        let mut config = QpssConfig::new(
+            vec![1e3, std::f64::consts::SQRT_2 * 1e3],
+            vec![harmonics, 1],
+        );
+        config.initial_state = QpssInitialState::DcOperatingPoint;
+        config.solver.max_iterations = 200;
+        config
+    };
+    let solve = |harmonics: usize| engine.run_qpss(&deck, config(harmonics)).unwrap();
+    let tolerance = 1e-3;
+    let mut refined = config(1);
+    refined.harmonic_tolerance = Some(tolerance);
+    let point = engine.run_qpss(&deck, refined).unwrap();
+    let count = point.config().grid.harmonics[0];
+    let absolute = point.config().solver.voltage_absolute_tolerance;
+    let kept = [[0, 0], [1, 0], [0, 1], [1, -1], [1, 1], [-1, 1]];
+    let differs = |a: &QpssOperatingPoint, b: &QpssOperatingPoint| {
+        kept.iter().any(|tuple| {
+            let (a, b) = (coefficient(a, "out", tuple), coefficient(b, "out", tuple));
+            (a - b).norm() > tolerance * b.norm() + absolute
+        })
+    };
+    // One harmonic does not resolve the output, so the count went past 3.
+    assert!(differs(&solve(1), &solve(3)));
+    assert!(count >= 7 && (count + 1).is_power_of_two(), "{count}");
+    // The kept solve is the plain solve at the count it reached, and the
+    // count before it already agreed with it.
+    let (plain, before) = (solve(count), solve((count - 1) / 2));
+    for tuple in kept {
+        let (value, expected) = (
+            coefficient(&point, "out", &tuple),
+            coefficient(&plain, "out", &tuple),
+        );
+        close(value, expected, 1e-12 * (1.0 + expected.norm()));
+    }
+    assert!(!differs(&before, &point));
+}

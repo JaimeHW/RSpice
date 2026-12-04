@@ -7,7 +7,9 @@
 //! tone in time, so the small-signal analyses after it read that tone's
 //! sidebands out to their own `clockmaxharm=`, 7 when unsaid. `.QPSS` solves
 //! every tone by harmonic balance, so it keeps the large tone's harmonics out
-//! to the widest `clockmaxharm=` of the analyses that follow it, and each
+//! to the widest `clockmaxharm=` of the analyses that follow it, doubling
+//! them until the sidebands within that count agree to Spectre's default
+//! relative tolerance (`HARMSTOL=`), and each
 //! analysis reads the large tone's sidebands within its `clockmaxharm=` and
 //! every other tone's within the `qpss`'s `maxharms=`, numbering them as the
 //! several-tone `hb` analyses do.
@@ -117,8 +119,19 @@ pub(in super::super) fn lower_spectre_qpss(
         .map(|(frequency, _)| card_value(frequency))
         .collect::<Vec<_>>()
         .join(" ");
-    Ok(format!(".QPSS {frequencies} HARMS={}", tuple_text(&kept)))
+    // Spectre integrates the large tone in time, which resolves all its
+    // harmonics; `.QPSS` keeps the count it starts from only once the
+    // sidebands within it agree with twice as many to Spectre's default
+    // relative tolerance.
+    Ok(format!(
+        ".QPSS {frequencies} HARMS={} HARMSTOL={SPECTRE_DEFAULT_RELTOL}",
+        tuple_text(&kept)
+    ))
 }
+
+/// Spectre's default relative tolerance, which its time integration of a
+/// qpss's large tone resolves that tone's harmonics to.
+const SPECTRE_DEFAULT_RELTOL: &str = "1e-3";
 
 /// The lattice a `qpac`, `qpnoise` or `qpxf` reads around the `qpss` before
 /// it: the large tone's sidebands within its `clockmaxharm=`, and every other

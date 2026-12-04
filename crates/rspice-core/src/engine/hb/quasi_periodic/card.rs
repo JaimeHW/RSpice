@@ -12,6 +12,17 @@ impl QpssConfig {
     /// resource/degeneracy checks remain at execution.
     pub fn validate_configuration(&self) -> Result<(), SimulationError> {
         self.grid.validate().map_err(numerical_error)?;
+        if let Some(tolerance) = self.harmonic_tolerance {
+            if !(tolerance > 0.0 && tolerance < 1.0) {
+                return Err(invalid("HARMSTOL must lie between zero and one"));
+            }
+            if matches!(self.grid.sampling, QuasiPeriodicSampling::Exact(_)) {
+                return Err(invalid(
+                    "HARMSTOL chooses the first tone's harmonics, so POINTS cannot fix \
+                     its samples; give OVERSAMPLE or neither",
+                ));
+            }
+        }
         self.solver.validate().map_err(numerical_error)?;
         if let Some(oscillator) = &self.oscillator {
             oscillator.validate(&self.grid)?;
@@ -137,6 +148,7 @@ impl QpssConfig {
         if let Some(v) = card.relative_tolerance {
             config.solver.relative_tolerance = v;
         }
+        config.harmonic_tolerance = card.harmonic_tolerance;
         if let Some(v) = card.current_absolute_tolerance {
             config.solver.current_absolute_tolerance = v;
         }
@@ -177,6 +189,9 @@ impl QpssConfig {
         });
         if let Some(v) = self.grid.max_mixing_order {
             fields.push(format!("MAXMIXING={v}"));
+        }
+        if let Some(v) = self.harmonic_tolerance {
+            fields.push(format!("HARMSTOL={v}"));
         }
         fields.extend([
             format!(
@@ -297,6 +312,11 @@ mod tests {
                 [1, 0, 1]
             );
         }
+        let refined =
+            parse(".QPSS 1k 1.4142135623730951k HARMS=(3,1) OVERSAMPLE=(4,4) HARMSTOL=0.002")
+                .unwrap();
+        assert_eq!(refined.harmonic_tolerance, Some(0.002));
+        assert_eq!(refined, parse(&refined.to_spice().unwrap()).unwrap());
         let defaults = parse(".QPSS 1k 1.4142135623730951k").unwrap();
         assert_eq!(
             defaults,
@@ -331,12 +351,21 @@ mod tests {
             "KRYLOVCYCLES=0",
             "LINEARTOL=1",
             "HARMS=1 HARMS=2",
+            "HARMSTOL=0",
+            "HARMSTOL=1",
+            "HARMSTOL=1e-3 HARMSTOL=2e-3",
         ] {
             assert!(
                 parse(&format!(".QPSS 1k 1.4142135623730951k {suffix}")).is_err(),
                 "{suffix}"
             );
         }
+        let refused =
+            parse(".QPSS 1k 1.4142135623730951k HARMSTOL=1e-3 POINTS=(31,31)").unwrap_err();
+        assert!(
+            refused.contains("HARMSTOL chooses the first tone's harmonics"),
+            "{refused}"
+        );
         assert!(parse(".QPSS 1k").is_err());
         assert!(parse(".QPSS 1k 1k").is_err());
         let mut config = QpssConfig::new(vec![1e3, 1.414_213_562_373_095e3], vec![1, 1]);

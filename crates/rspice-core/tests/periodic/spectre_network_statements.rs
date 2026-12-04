@@ -652,7 +652,7 @@ fn spectre_quasi_periodic_analyses_answer_what_their_spice_cards_answer() {
         ),
         &format!(
             "{spice_circuit}\
-             .QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+             .QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3\n\
              .QPAC DEC 3 10k 1Meg SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-2,-2) \
              MAXLATTICE=(2,2) MAG=0.5 FROM=QPSS\n\
              .QPNOISE DEC 3 10k 1Meg OUT=V(out) OUTLATTICE=(0,0) MINLATTICE=(-2,-2) \
@@ -672,7 +672,7 @@ fn spectre_quasi_periodic_analyses_answer_what_their_spice_cards_answer() {
         ),
         &format!(
             "{spice_circuit}\
-             .QPSS 1Meg 1.1Meg HARMS=(7,2)\n\
+             .QPSS 1Meg 1.1Meg HARMS=(7,2) HARMSTOL=1e-3\n\
              .QPAC DEC 3 10k 1Meg SOURCE=VVRF INLATTICE=(0,0) MAG=0.5 FROM=QPSS\n"
         ),
     );
@@ -695,7 +695,7 @@ fn spectre_quasi_periodic_analyses_answer_what_their_spice_cards_answer() {
          R1 a b 100\n\
          R2 in a 1k\n\
          R3 lo b 1k\n\
-         .QPSS 1Meg 1.1Meg HARMS=(2,1)\n\
+         .QPSS 1Meg 1.1Meg HARMS=(2,1) HARMSTOL=1e-3\n\
          .QPSP DEC 3 10k 1Meg PORTS=(2,1) FROM=QPSS\n",
     );
 }

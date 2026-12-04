@@ -20,6 +20,7 @@ mod qpac;
 mod qpnoise;
 mod qpsp;
 mod qpxf;
+mod refine;
 mod sources;
 mod state;
 #[cfg(test)]
@@ -78,6 +79,11 @@ pub struct QpssConfig {
     pub initial_state: QpssInitialState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oscillator: Option<QpssOscillator>,
+    /// `HARMSTOL=`: the first tone's harmonic count in `grid` is a
+    /// starting point, doubled until the sidebands it keeps agree to this
+    /// relative tolerance; the solve keeps the count it reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harmonic_tolerance: Option<Value>,
 }
 
 impl QpssConfig {
@@ -88,6 +94,7 @@ impl QpssConfig {
             source_tones: Vec::new(),
             initial_state: QpssInitialState::Zero,
             oscillator: None,
+            harmonic_tolerance: None,
         }
     }
 }
@@ -168,6 +175,23 @@ impl Engine {
     }
 
     fn run_qpss_with_optional_dc_seed_and_abort(
+        &self,
+        netlist: &Netlist,
+        config: QpssConfig,
+        dc_seed: Option<&crate::engine::PeriodicDcOperatingPointSeed>,
+        abort: &dyn AbortSignal,
+    ) -> Result<QpssOperatingPoint, SimulationError> {
+        match config.harmonic_tolerance {
+            Some(tolerance) => {
+                config.validate_configuration()?;
+                self.run_qpss_refining_first_tone(netlist, config, tolerance, dc_seed, abort)
+            }
+            None => self.run_qpss_once(netlist, config, dc_seed, abort),
+        }
+    }
+
+    /// One solve at the configuration's own harmonic counts.
+    fn run_qpss_once(
         &self,
         netlist: &Netlist,
         config: QpssConfig,

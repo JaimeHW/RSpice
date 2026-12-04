@@ -507,35 +507,35 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
         // Each tone keeps its maxharms=, 1 when unsaid.
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]",
-            ".QPSS 1Meg 1.1Meg HARMS=(3,2)",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3",
         ),
         (
             "qp1 qpss funds=[\"flo\" \"frf\"]",
-            ".QPSS 1.1Meg 1Meg HARMS=(1,1)",
+            ".QPSS 1.1Meg 1Meg HARMS=(1,1) HARMSTOL=1e-3",
         ),
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2] harmonicbalance=no tstab=0",
-            ".QPSS 1Meg 1.1Meg HARMS=(3,2)",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3",
         ),
         // A qpac reads the large tone's sidebands within clockmaxharm=, 7
         // when unsaid, so the steady state keeps that tone out to 7.
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qa1 qpac start=1k stop=100k dec=5",
-            ".QPSS 1Meg 1.1Meg HARMS=(7,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(7,2) HARMSTOL=1e-3\n\
              .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MAG=1 FROM=QPSS",
         ),
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qa1 qpac start=1k stop=100k dec=5 clockmaxharm=2 freqaxis=absout",
-            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3\n\
              .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-2,-2) \
              MAXLATTICE=(2,2) MAG=1 FROM=QPSS",
         ),
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[10 2]\n\
              qa1 qpac start=1k stop=100k dec=5",
-            ".QPSS 1Meg 1.1Meg HARMS=(10,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(10,2) HARMSTOL=1e-3\n\
              .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-7,-2) \
              MAXLATTICE=(7,2) MAG=1 FROM=QPSS",
         ),
@@ -544,7 +544,7 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qa1 qpac start=1k stop=100k dec=5 sweeptype=relative relharmvec=[0 1] \
              clockmaxharm=1",
-            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3\n\
              .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,1) MINLATTICE=(-1,-1) \
              MAXLATTICE=(1,3) MAG=1 FROM=QPSS",
         ),
@@ -552,14 +552,14 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qn1 (out 0) qpnoise start=1k stop=100k dec=5 clockmaxharm=3 noiseout=usb",
-            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3\n\
              .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) FROM=QPSS",
         ),
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qn1 (out 0) qpnoise start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1 0] \
              clockmaxharm=1 iprobe=VRF refsideband=[-1 1] refsidebandoption=individual",
-            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3\n\
              .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(1,0) AXIS=OFFSET SOURCE=VVRF \
              INLATTICE=(0,1) MINLATTICE=(0,-2) MAXLATTICE=(2,2) FROM=QPSS",
         ),
@@ -567,7 +567,7 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
         (
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qx1 (out 0) qpxf start=1k stop=100k dec=5 freqaxis=out",
-            ".QPSS 1Meg 1.1Meg HARMS=(7,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(7,2) HARMSTOL=1e-3\n\
              .QPXF DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) SOURCES=ALL INLATTICES=ALL \
              FROM=QPSS",
         ),
@@ -575,7 +575,7 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qx1 qpxf start=1k stop=100k dec=5 probe=VLO clockmaxharm=1 freqaxis=out \
              stimuli=sources",
-            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2) HARMSTOL=1e-3\n\
              .QPXF DEC 5 1k 100k OUT=I(VVLO) OUTLATTICE=(0,0) SOURCES=ALL MAXORDERS=(1,2) \
              FROM=QPSS",
         ),
@@ -585,7 +585,7 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
             "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qa1 qpac start=1k stop=100k dec=5 clockmaxharm=4\n\
              qn1 (out 0) qpnoise start=1k stop=100k dec=5 clockmaxharm=5",
-            ".QPSS 1Meg 1.1Meg HARMS=(5,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(5,2) HARMSTOL=1e-3\n\
              .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-4,-2) \
              MAXLATTICE=(4,2) MAG=1 FROM=QPSS\n\
              .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) FROM=QPSS",
@@ -595,9 +595,9 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
              qa1 qpac start=1k stop=100k dec=5 clockmaxharm=5\n\
              qp2 qpss funds=[\"frf\" \"flo\"] maxharms=[2 1]\n\
              qn1 (out 0) qpnoise start=1k stop=100k dec=5 clockmaxharm=1",
-            ".QPSS 1Meg 1.1Meg HARMS=(5,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(5,2) HARMSTOL=1e-3\n\
              .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MAG=1 FROM=QPSS\n\
-             .QPSS 1Meg 1.1Meg HARMS=(2,1)\n\
+             .QPSS 1Meg 1.1Meg HARMS=(2,1) HARMSTOL=1e-3\n\
              .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) MINLATTICE=(-1,-1) \
              MAXLATTICE=(1,1) FROM=QPSS",
         ),
@@ -606,7 +606,7 @@ fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
             "parameters ch=9\n\
              qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
              qa1 qpac start=1k stop=100k dec=5 clockmaxharm=ch",
-            ".QPSS 1Meg 1.1Meg HARMS=(9,2)\n\
+            ".QPSS 1Meg 1.1Meg HARMS=(9,2) HARMSTOL=1e-3\n\
              .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-9,-2) \
              MAXLATTICE=(9,2) MAG=1 FROM=QPSS",
         ),

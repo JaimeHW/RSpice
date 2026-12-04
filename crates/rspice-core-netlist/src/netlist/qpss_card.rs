@@ -12,6 +12,9 @@ pub struct QpssCard {
     pub points: Option<Vec<usize>>,
     pub max_mixing_order: Option<usize>,
     pub relative_tolerance: Option<Value>,
+    /// `HARMSTOL=`: the first tone's `HARMS=` count is a starting point,
+    /// doubled until the sidebands it keeps agree to this tolerance.
+    pub harmonic_tolerance: Option<Value>,
     pub current_absolute_tolerance: Option<Value>,
     pub voltage_absolute_tolerance: Option<Value>,
     pub max_iterations: Option<usize>,

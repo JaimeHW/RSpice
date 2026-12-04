@@ -225,7 +225,7 @@ fn a_qpsp_reads_its_ports_in_its_order_at_the_swept_frequency() {
          portharmsvec=[0 0 0 0]"
     ));
     assert_eq!(lines[2], "PP1 in 0 PORT=1 Z0=50 DC 0");
-    assert_eq!(lines[6], ".QPSS 1e9 1.1e9 HARMS=(3,2)");
+    assert_eq!(lines[6], ".QPSS 1e9 1.1e9 HARMS=(3,2) HARMSTOL=1e-3");
     assert_eq!(lines[7], ".QPSP DEC 5 1e6 1e8 PORTS=(1,2) FROM=QPSS");
     let lines = lowered(&format!(
         "{circuit}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P2 P1] \

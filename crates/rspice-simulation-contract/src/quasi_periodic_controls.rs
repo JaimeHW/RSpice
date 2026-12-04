@@ -135,6 +135,7 @@ impl QpssControls {
             source_tones,
             initial_state: self.initial_state,
             oscillator: self.oscillator.clone(),
+            harmonic_tolerance: None,
         };
         config
             .validate_configuration()
