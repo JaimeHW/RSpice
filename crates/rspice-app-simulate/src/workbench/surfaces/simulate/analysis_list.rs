@@ -649,23 +649,19 @@ fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
     if renaming {
         name = name.editable();
     }
-    let mut settings = Cell::runs(row.settings.clone());
-    if let Some(problem) = &row.problem {
-        let mark = if row.enabled {
-            Problem::Failure
-        } else {
-            Problem::Warning
-        };
-        // Beside settings the reason stands at the cell's right end; a row
-        // with no settings to state reads the reason in their place.
-        let stated = row.settings.iter().any(|run| !run.text().trim().is_empty());
-        settings = if stated {
-            settings.state(problem.clone(), Some(mark))
-        } else {
-            Cell::problem(problem.clone(), mark)
+    // A row that cannot run reads why in place of its settings; a long
+    // reason is cut at the cell's end and said whole on hover.
+    let settings = match &row.problem {
+        Some(problem) => {
+            let mark = if row.enabled {
+                Problem::Failure
+            } else {
+                Problem::Warning
+            };
+            Cell::problem(problem.clone(), mark).hint(problem)
         }
-        .hint(problem);
-    }
+        None => Cell::runs(row.settings.clone()),
+    };
     let runs_at = match &row.runs_at_refusal {
         Some(refusal) => Cell::text(&row.runs_at)
             .marked(Problem::Failure)

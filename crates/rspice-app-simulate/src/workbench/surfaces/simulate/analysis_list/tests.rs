@@ -511,6 +511,62 @@ fn an_analysis_whose_form_is_incomplete_says_what_it_needs() {
     );
 }
 
+/// A refused analysis's Settings cell carries the refusal and its mark in
+/// place of the settings it would state; set right, the settings return.
+#[test]
+fn a_refused_row_reads_its_refusal_in_place_of_its_settings() {
+    let mut harness = SimulateTestHost::harness();
+    let set_stop = |stop: &str| {
+        let stop = stop.to_owned();
+        move |draft: &mut AnalysisDraft| {
+            if let AnalysisDraft::Ac(draft) = draft {
+                draft.fstart = "10k".to_owned();
+                draft.fstop = stop;
+                draft.points = "10".to_owned();
+            }
+        }
+    };
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    let (ac, _) = plan.insert(AnalysisKind::Ac).expect("AC inserts");
+    plan.edit(ac, set_stop("1k"))
+        .expect("the AC takes its band");
+
+    let shown = rows(&harness.model);
+    let problem = row(&shown, ac)
+        .problem
+        .clone()
+        .expect("a Stop below Start is refused on the row");
+    let cell = settings_cell(&shown, ac);
+    assert!(
+        cell.contains(&format!("text: {problem:?}"))
+            && cell.contains("Problem(Failure)")
+            && cell.contains("state: None"),
+        "the cell reads the refusal with its mark: {cell}"
+    );
+    assert!(
+        !cell.contains("/dec"),
+        "the cell states no settings beside the refusal: {cell}"
+    );
+
+    let plan = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("stable plan");
+    plan.edit(ac, set_stop("100k"))
+        .expect("the AC takes its band");
+    let shown = rows(&harness.model);
+    assert_eq!(row(&shown, ac).problem, None);
+    assert!(
+        settings_cell(&shown, ac).contains("/dec"),
+        "an analysis that can run states its settings"
+    );
+}
+
 /// Every kind with a field it cannot run without names that field on its
 /// row when it is left empty, each kind added as the catalogue adds it and
 /// bound to the analysis it uses. A refusal that names no such field reads
