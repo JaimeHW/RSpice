@@ -14,8 +14,8 @@ pub use validation::{
 };
 
 pub use wording::{
-    analysis_title, damage_details, error_sentence, issue_is_damage, issue_reason, issue_sentence,
-    prerequisite_need, spoken_list,
+    analysis_title, damage_details, error_sentence, issue_field, issue_is_damage, issue_reason,
+    issue_sentence, prerequisite_need, spoken_list,
 };
 
 use rspice_vocabulary::product::AnalysisInstanceId;

@@ -116,11 +116,7 @@ pub(in crate::workbench::surfaces::simulate) fn refusal_line(ui: &mut Ui, reason
     let (label_left, value_left) = control_columns(ui, width);
     let side = rspice_ui_kit::widgets::PROBLEM_MARK_SIDE;
     let advance = rspice_ui_kit::widgets::PROBLEM_MARK_ADVANCE;
-    let ink = if ui.data(|data| data.get_temp::<bool>(egui::Id::new(REFUSAL_INK))) == Some(true) {
-        t.color.err
-    } else {
-        t.color.text_dim
-    };
+    let ink = t.color.err;
     let room = (width - value_left - advance - label_left).max(1.0);
     let galley = ui.painter().layout(
         reason.to_owned(),
@@ -158,10 +154,28 @@ pub(in crate::workbench::surfaces::simulate) fn refusal_line(ui: &mut Ui, reason
     );
 }
 
-/// Prototype only: where a picture asks the refusal's sentence to be set in
-/// the problem colour rather than the mark alone carrying it.
-pub(in crate::workbench::surfaces::simulate) const REFUSAL_INK: &str =
-    "workbench.simulate.form.refusal-ink";
+/// What the form refuses in the row labelled `label` just drawn, on the line
+/// under it, for a row not drawn through [`field_cell`]; and where a followed
+/// finding is about that row, `control` brought into view with the keyboard
+/// in it.
+pub(in crate::workbench::surfaces::simulate) fn refusal_under(
+    ui: &mut Ui,
+    label: &str,
+    control: &Response,
+) {
+    if crate::workbench::surfaces::simulate::drafts::take_focus(ui, label) {
+        control.request_focus();
+        control.scroll_to_me(Some(Align::Center));
+    }
+    if let Some(reason) =
+        crate::workbench::surfaces::simulate::drafts::take_field_refusal(ui, label)
+    {
+        refusal_line(
+            ui,
+            &crate::workbench::surfaces::simulate::drafts::under_field(label, &reason),
+        );
+    }
+}
 
 /// [`field_cell`] whose row states a live fact about its value at the end of
 /// its label column, faint: how many of the design's names it offers, where
@@ -260,6 +274,15 @@ pub(super) fn full_width_field<R>(
         row.on_hover_text(helper);
     }
     let inner = add_control(&mut cell);
+    // What the form refuses in this field, on the line right under it.
+    if let Some(reason) =
+        crate::workbench::surfaces::simulate::drafts::take_field_refusal(ui, label)
+    {
+        refusal_line(
+            ui,
+            &crate::workbench::surfaces::simulate::drafts::under_field(label, &reason),
+        );
+    }
     ui.add_space(TALL_FIELD_GAP);
     inner
 }

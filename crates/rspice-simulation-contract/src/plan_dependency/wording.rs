@@ -46,6 +46,73 @@ pub const fn prerequisite_need(kind: AnalysisKind) -> &'static str {
     }
 }
 
+/// The field of the form of the analysis `id` that fixes `issue`, by the
+/// label the form draws it under: "Uses" for an analysis it builds on,
+/// "Start from" for the operating point a steady state may start from, and
+/// "Name" for a name another analysis has too. `None` for a finding no field
+/// of that form fixes: one about another analysis, damage, or the test as a
+/// whole.
+#[must_use]
+pub fn issue_field(
+    plan: &SimulationPlan,
+    issue: &AnalysisPlanIssue,
+    id: AnalysisInstanceId,
+) -> Option<&'static str> {
+    let instance = plan.instance(id)?;
+    let role = |prerequisite: AnalysisKind| {
+        if instance
+            .kind()
+            .optional_prerequisites()
+            .contains(&prerequisite)
+        {
+            "Start from"
+        } else {
+            "Uses"
+        }
+    };
+    let bound_role = |target: AnalysisInstanceId| {
+        instance
+            .dependencies()
+            .iter()
+            .find(|dependency| dependency.target() == target)
+            .map_or("Uses", |dependency| role(dependency.prerequisite()))
+    };
+    match issue {
+        AnalysisPlanIssue::DuplicateInstanceName { id: named, .. } if *named == id => Some("Name"),
+        AnalysisPlanIssue::MissingPrerequisite {
+            dependent,
+            prerequisite,
+        }
+        | AnalysisPlanIssue::UnexpectedDependencyRole {
+            dependent,
+            prerequisite,
+        }
+        | AnalysisPlanIssue::DuplicateDependencyRole {
+            dependent,
+            prerequisite,
+        }
+        | AnalysisPlanIssue::WrongDependencyKind {
+            dependent,
+            prerequisite,
+            ..
+        }
+        | AnalysisPlanIssue::IncompatibleDependencyConfiguration {
+            dependent,
+            prerequisite,
+            ..
+        } if *dependent == id => Some(role(*prerequisite)),
+        AnalysisPlanIssue::DanglingDependency { dependent, target }
+        | AnalysisPlanIssue::DisabledDependency { dependent, target }
+        | AnalysisPlanIssue::DependencyNotEarlier { dependent, target }
+        | AnalysisPlanIssue::NearerCarrier {
+            dependent, target, ..
+        } if *dependent == id => Some(bound_role(*target)),
+        AnalysisPlanIssue::SelfDependency { dependent } if *dependent == id => Some("Uses"),
+        AnalysisPlanIssue::DependencyCycle { members } if members.contains(&id) => Some("Uses"),
+        _ => None,
+    }
+}
+
 /// Whether `issue` is one only a damaged file or a fault can produce, rather
 /// than one an edit of the test leads to.
 #[must_use]

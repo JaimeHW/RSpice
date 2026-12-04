@@ -19,16 +19,17 @@ pub(in crate::workbench::surfaces::simulate) fn prerequisite_rows(
         if field.options.is_empty() {
             // A switched-off analysis blocks nothing yet, so its empty field
             // is stated, not warned about.
-            if field.bound || !selected.enabled {
-                super::super::property_row(ui, "Uses", &field.current);
+            let row = if field.bound || !selected.enabled {
+                super::super::property_row(ui, "Uses", &field.current)
             } else {
                 super::super::property_row_problem(
                     ui,
                     "Uses",
                     &field.current,
                     Some(super::super::Problem::Warning),
-                );
-            }
+                )
+            };
+            super::refusal_under(ui, "Uses", &row);
             continue;
         }
         let labels = field
@@ -36,8 +37,9 @@ pub(in crate::workbench::surfaces::simulate) fn prerequisite_rows(
             .iter()
             .map(|(label, _)| label.clone())
             .collect::<Vec<_>>();
-        if let Some(index) =
-            select_row(ui, selected, *prerequisite, "Uses", &field.current, &labels)
+        let picked = select_row(ui, selected, *prerequisite, "Uses", &field.current, &labels);
+        super::refusal_under(ui, "Uses", &picked.response);
+        if let Some(index) = picked.picked
             && let Some((_, asked)) = field.options.get(index)
         {
             requested = Some(*asked);
@@ -145,9 +147,10 @@ fn start_from_row(
         .iter()
         .find(|dependency| dependency.prerequisite() == prerequisite);
     if candidates.is_empty() && bound.is_none() {
-        super::super::property_row(ui, "Start from", OWN).on_hover_text(
+        let row = super::super::property_row(ui, "Start from", OWN).on_hover_text(
             "It finds its own DC point. An operating point earlier in this test can seed it instead.",
         );
+        super::refusal_under(ui, "Start from", &row);
         return None;
     }
     let current = bound.map_or(OWN, |dependency| {
@@ -160,7 +163,9 @@ fn start_from_row(
     let options = std::iter::once(OWN.to_owned())
         .chain(candidates.iter().map(|candidate| candidate.label.clone()))
         .collect::<Vec<_>>();
-    match select_row(ui, selected, prerequisite, "Start from", current, &options)? {
+    let picked = select_row(ui, selected, prerequisite, "Start from", current, &options);
+    super::refusal_under(ui, "Start from", &picked.response);
+    match picked.picked? {
         0 => bound.map(|_| super::super::AnalysisAction::StartFromOwnSolve { prerequisite }),
         index => candidates.get(index - 1).map(|candidate| {
             super::super::AnalysisAction::BindDependency {
@@ -171,7 +176,9 @@ fn start_from_row(
     }
 }
 
-/// One labelled select among the editor's rows, answering the option picked.
+/// One labelled select among the editor's rows, answering the option picked
+/// and the control, which a followed finding about the row gives the
+/// keyboard.
 fn select_row(
     ui: &mut Ui,
     selected: &super::super::SelectedAnalysis,
@@ -179,7 +186,7 @@ fn select_row(
     label: &str,
     current: &str,
     options: &[String],
-) -> Option<usize> {
+) -> crate::ui::widgets::SelectOutput {
     let salt = format!(
         "analysis.{}.prerequisite.{}",
         selected.id,
@@ -187,6 +194,6 @@ fn select_row(
     );
     rspice_ui_kit::panels::property_row_control(ui, label, |ui| {
         let width = super::choice_width(ui);
-        crate::ui::widgets::select(ui, &salt, label, current, options, width)
+        crate::ui::widgets::select_with_response(ui, &salt, label, current, options, width)
     })
 }

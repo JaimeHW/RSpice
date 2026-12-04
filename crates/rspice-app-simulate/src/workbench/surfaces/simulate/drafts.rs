@@ -110,7 +110,7 @@ pub(crate) fn take_field_refusal(ui: &Ui, label: &str) -> Option<String> {
 
 /// Whether the field labelled `label` is the one a followed finding is
 /// about: true once, for the field that takes it.
-fn take_focus(ui: &Ui, label: &str) -> bool {
+pub(crate) fn take_focus(ui: &Ui, label: &str) -> bool {
     ui.data_mut(|data| {
         let Some(mut refusals) = data.get_temp::<FieldRefusals>(refusals_slot()) else {
             return false;

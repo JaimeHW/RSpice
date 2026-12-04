@@ -296,6 +296,13 @@ pub(in crate::workbench::surfaces::simulate) fn wave_files(
         .data(|data| data.get_temp::<Grid>(id))
         .unwrap_or_default();
     sub_header_words(ui, "WAV files", &files.len().to_string());
+    // What the run refuses of the files, under their header; the table marks
+    // the cell it is about.
+    if let Some(reason) =
+        crate::workbench::surfaces::simulate::drafts::take_field_refusal(ui, "WAV files")
+    {
+        super::refusal_line(ui, &reason);
+    }
     if files.is_empty() && grid.adding.is_none() && grid.open.is_none() {
         grid.refused = None;
         crate::workbench::design_system::compact_empty_state_with_actions(

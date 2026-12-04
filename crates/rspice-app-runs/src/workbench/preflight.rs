@@ -983,6 +983,19 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                 .collect();
             for issue in plan.validation_issues() {
                 let (headline, required) = plan_issue_change(plan, &issue);
+                // A finding a field of the analysis's form fixes, as what it
+                // uses, opens the page on that field.
+                let analysis = issue_analysis(&issue);
+                let remediation = match analysis.and_then(|id| {
+                    rspice_simulation_contract::plan_dependency::issue_field(plan, &issue, id)
+                        .map(|field| (id, field))
+                }) {
+                    Some((analysis, field)) => PreflightRemediation::AnalysisField {
+                        analysis,
+                        field: field.to_owned(),
+                    },
+                    None => PreflightRemediation::SimulationPlan { analysis },
+                };
                 blockers.push(PreflightIssue {
                     check: "Analyses".to_owned(),
                     headline,
@@ -990,9 +1003,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                         plan, &issue,
                     ),
                     required,
-                    remediation: PreflightRemediation::SimulationPlan {
-                        analysis: issue_analysis(&issue),
-                    },
+                    remediation,
                 });
             }
             for instance in plan
@@ -1621,9 +1632,7 @@ fn in_a_sentence(text: &str) -> String {
 fn field_finding(name: &str, error: &str) -> (Option<String>, String) {
     let error = error.trim().trim_end_matches('.');
     let missing = match error {
-        "Probe source required" | "Choose the loop probe" => {
-            Some(("probe", "Choose the loop's probe to run"))
-        }
+        "This analysis has no probe" => Some(("probe", "Choose the loop's probe to run")),
         "sweep source is empty" => Some(("sweep source", "Choose the source to sweep")),
         "nested sweep source is empty" => {
             Some(("nested sweep source", "Choose the second source to sweep"))

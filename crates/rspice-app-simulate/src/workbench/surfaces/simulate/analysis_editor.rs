@@ -8,6 +8,7 @@ use crate::ui::widgets::problem_line;
 use crate::workbench::state::{DraftEdit, OpenDraft, OpenField, Workspace};
 use rspice_app_workbench::workbench::state::schematic_pick::PickRequest;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+use rspice_simulation_contract::field_refusal::FieldRefusal;
 use rspice_ui_kit::panels::{panel_body, section_header};
 
 #[derive(Clone)]
@@ -359,7 +360,8 @@ pub(super) fn analysis_editor(
     let mut name_commit = None;
     let envelope_sources = matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_))
         .then_some(&*dependency_sources);
-    // Each refusal about one field is stated under that field; the open
+    // Each refusal about one field is stated under that field, the plan's
+    // findings about what the analysis builds on under Uses; the open
     // field's own is keyed to it already. One no field of this form can fix
     // stands at the top, and so does a field's that no row drew last frame,
     // so no refusal goes unstated.
@@ -370,7 +372,10 @@ pub(super) fn analysis_editor(
     let mut keyed: Vec<(String, String)> = Vec::new();
     let mut top_refusal = None;
     let mut refused_fields = Vec::new();
-    for refusal in analysis_refusals(cx.model, &draft, envelope_sources) {
+    for refusal in plan_refusals(cx.model, &selected)
+        .into_iter()
+        .chain(analysis_refusals(cx.model, &draft, envelope_sources))
+    {
         refused_fields.extend(refusal.field);
         match refusal.field {
             Some(field) if !unstated.iter().any(|label| label == field) => {
@@ -408,7 +413,7 @@ pub(super) fn analysis_editor(
     let mut option_fields = analysis_form::options::OptionFields::default();
     let mut checkpoint_action = None;
 
-    let blocked = blocking_reason(cx.model, &selected, top_refusal.as_deref());
+    let blocked = top_refusal;
     let stated = blocked
         .iter()
         .map(String::as_str)
@@ -724,25 +729,32 @@ fn editor_band(ui: &mut Ui, selected: &SelectedAnalysis) {
     );
 }
 
-/// Why the analysis cannot run, where no field of its form can say it: what
-/// it uses that is wrong, what its own settings refuse on together, or the
-/// plan's first finding about it.
-fn blocking_reason(
-    model: &Model,
-    selected: &SelectedAnalysis,
-    validation_error: Option<&str>,
-) -> Option<String> {
-    if let Some(reason) = &selected.contextual_dependency_error {
-        return Some(reason.clone());
+/// What the plan refuses about the selected analysis: each finding about
+/// what it builds on at the field that rebinds it, and a finding no field of
+/// its form fixes (one about an analysis it uses, or the circuit's objection
+/// to the steady state it uses) about the analysis as a whole.
+fn plan_refusals(model: &Model, selected: &SelectedAnalysis) -> Vec<FieldRefusal> {
+    let plan = model.sim_setup.stable_analysis_plan().ok();
+    match plan {
+        Some(plan) if !selected.issues.is_empty() => selected
+            .issues
+            .iter()
+            .map(|issue| FieldRefusal {
+                field: rspice_simulation_contract::plan_dependency::issue_field(
+                    plan,
+                    issue,
+                    selected.id,
+                ),
+                reason: format_plan_issue(plan, issue),
+            })
+            .collect(),
+        _ => selected
+            .contextual_dependency_error
+            .clone()
+            .map(FieldRefusal::whole)
+            .into_iter()
+            .collect(),
     }
-    if let Some(error) = validation_error {
-        return Some(error.to_owned());
-    }
-    let plan = model.sim_setup.stable_analysis_plan().ok()?;
-    selected
-        .issues
-        .first()
-        .map(|issue| issue_reason(plan, issue))
 }
 
 /// The Name row: the analysis's name, typed in place. What is typed is held
@@ -852,8 +864,8 @@ fn netlist_block(ui: &mut Ui, statement: &Result<String, String>, stated: &[&str
 }
 
 /// What the deck writer says is missing, without the settings wrapper it
-/// puts on it: "Choose the loop probe" from "invalid PSTB settings: Choose
-/// the loop probe".
+/// puts on it: "This analysis has no probe" from "invalid PSTB settings:
+/// This analysis has no probe".
 fn netlist_reason(error: &str) -> &str {
     error
         .split_once(" settings: ")
@@ -864,7 +876,7 @@ fn netlist_reason(error: &str) -> &str {
 }
 
 /// Why the Netlist band has no line, as one sentence: "The netlist line
-/// cannot be written yet: choose the loop probe."
+/// cannot be written yet: this analysis has no probe."
 fn netlist_refusal(reason: &str) -> String {
     let mut characters = reason.chars();
     let reason: String = match (characters.next(), characters.next()) {
@@ -1257,29 +1269,41 @@ pub(super) fn analysis_validation_error(
 }
 
 /// Every refusal of `draft`, each keyed to its form's field where one field
-/// holds what is wrong; then what the circuit's sources refuse, about the
-/// settings together.
+/// holds what is wrong; then what the circuit's sources refuse, at the row
+/// that names the sources while the circuit lists them, and about the
+/// settings together while it cannot.
 pub(super) fn analysis_refusals(
     model: &Model,
     draft: &AnalysisDraft,
     envelope_sources: Option<&EnvelopeSourceCatalog>,
-) -> Vec<rspice_simulation_contract::field_refusal::FieldRefusal> {
+) -> Vec<FieldRefusal> {
     let refusals = model.sim_setup.analysis_draft_refusals(draft);
     if !refusals.is_empty() {
         return refusals;
     }
+    let at_sources = |field: &'static str, listed: bool, reason: String| {
+        if listed {
+            FieldRefusal::at(field, reason)
+        } else {
+            FieldRefusal::whole(reason)
+        }
+    };
     match (draft, envelope_sources) {
         (AnalysisDraft::Envelope(setup), Some(catalog)) => setup
             .to_config()
             .ok()
-            .and_then(|config| catalog.selection_error(&config.modulation_sources)),
+            .and_then(|config| catalog.selection_error(&config.modulation_sources))
+            .map(|reason| at_sources("Modulation sources", catalog.diagnostic.is_none(), reason)),
         (AnalysisDraft::Pss(setup), Some(catalog)) => catalog
             .dependency_repair_context()
             .validate_pss_sources(setup)
-            .err(),
+            .err()
+            .map(|reason| {
+                let listed = catalog.diagnostic.is_none() && catalog.netlist_source.is_some();
+                at_sources("Tones", listed, reason)
+            }),
         _ => None,
     }
-    .map(rspice_simulation_contract::field_refusal::FieldRefusal::whole)
     .into_iter()
     .collect()
 }
