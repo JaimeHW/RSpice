@@ -294,11 +294,14 @@ fn ladder_block_from(e: &mut Engineer, source: fn(&mut Engineer)) {
     e.transient("1u", "2u");
 }
 
-/// Right-clicking a drawn block's instance offers its two save rows, each
-/// the plan's rule for that block: a press sets the rule as one step of the
-/// setup's history, and one Undo takes it back. A source's menu has neither
-/// row. The instance's menu is taller than the surface egui first lays it
-/// out in, so the rows below the fold are scrolled to, as a reader does.
+/// Right-clicking a drawn block's instance offers its save rows, each the
+/// plan's rule for that block. Under the default Save all, which keeps every
+/// level, only Skip when saving is offered; once the save depth stops above
+/// the block, Save every level inside is offered too. A press sets the rule
+/// as one step of the setup's history, and one Undo takes it back. A
+/// source's menu has neither row. The instance's menu is taller than the
+/// surface egui first lays it out in, so the rows below the fold are
+/// scrolled to, as a reader does.
 #[test]
 fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
     use egui::accesskit::Role;
@@ -360,9 +363,22 @@ fn a_blocks_menu_keeps_it_at_every_level_and_one_undo_takes_it_back() {
     let x1 = centre(e, "x1");
     let shown = menu(e, x1);
     assert!(
+        row(&shown, "Skip when saving").is_some(),
+        "a drawn block's menu offers to skip it"
+    );
+    assert_eq!(
+        row(&shown, "Save every level inside"),
+        None,
+        "Save all keeps every level already, so the row would change nothing"
+    );
+    e.escape();
+
+    save_policy(e, |policy| policy.levels = Some(0));
+    let shown = menu(e, x1);
+    assert!(
         row(&shown, "Save every level inside").is_some()
             && row(&shown, "Skip when saving").is_some(),
-        "a drawn block's menu offers both rows"
+        "with only the top level saved, the block's menu offers both rows"
     );
     let over_the_menu = shown
         .iter()

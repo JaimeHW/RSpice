@@ -8,7 +8,7 @@
 
 use egui::{Context, Response};
 use rspice_simulation_contract::save_blocks::{
-    SaveBlockKeep, SaveBlockTarget, rule_for, with_rule,
+    BlockAt, SaveBlockKeep, SaveBlockTarget, keeps_block, rule_for, rule_in_force, with_rule,
 };
 
 use crate::state::command_catalog::CommandKey;
@@ -659,6 +659,8 @@ pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<Conte
                 }
                 // A repair, so offered only where there is something to repair.
                 ContextAction::UpdateAllInstanceInterfaces => !stale_instances(state).is_empty(),
+                // Offered only where it changes what a run keeps.
+                ContextAction::SaveEveryLevelInside => every_level_changes_what_is_kept(state),
                 // Pasting needs something to paste.
                 ContextAction::Paste => !state.design.schematic_clipboard.is_empty(),
                 // A set of objects holding no part has nothing to leave out.
@@ -1668,10 +1670,9 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
                 || subcircuit_source::selected_instance_subcircuit(state.model).is_some(),
             "Select one instance with a resolved schematic or subcircuit master",
         ),
-        ContextAction::SaveEveryLevelInside | ContextAction::SkipWhenSaving => (
-            block_rule(state).is_some(),
-            "Add an analysis first, then right-click an instance of a schematic block",
-        ),
+        ContextAction::SaveEveryLevelInside | ContextAction::SkipWhenSaving => {
+            (block_rule(state).is_some(), "Open a test first")
+        }
         ContextAction::OpenVerilogAView => (
             state.selected_veriloga_source().is_some(),
             "Select one Verilog-A instance whose view owns its module's source",
@@ -2160,12 +2161,57 @@ fn block_rule(state: &CanvasFacts<'_>) -> Option<Option<SaveBlockKeep>> {
     Some(rule_for(&payload.save_blocks, &SaveBlockTarget::Instance(block)).map(|rule| rule.keep))
 }
 
+/// Whether "Save every level inside" changes what a run keeps of the
+/// selected block: the block holds a rule of its own, which the row takes
+/// off or replaces, or the save choice and the rules around it leave the
+/// block out. Under the default Save all every level is kept already. With
+/// no test open the row stays, greyed, to say so.
+fn every_level_changes_what_is_kept(state: &CanvasFacts<'_>) -> bool {
+    let (Some(block), Some(own)) = (selected_block(state), block_rule(state)) else {
+        return true;
+    };
+    if own.is_some() {
+        return true;
+    }
+    let model = state.model;
+    let Some(payload) = model
+        .sim_setup
+        .stable_analysis_plan()
+        .ok()
+        .and_then(|plan| model.workspace.content.plan_data(plan.id()))
+    else {
+        return true;
+    };
+    let own_cell = state
+        .selected_hierarchy_master()
+        .map(|(_, master)| master.cell);
+    // The cell of each level down to the block's own: the masters descended
+    // through below the root, then the block's.
+    let cells: Vec<&str> = model
+        .workspace
+        .content
+        .hierarchy_stack
+        .iter()
+        .skip(1)
+        .map(|master| master.cell.as_str())
+        .chain(own_cell.as_deref())
+        .collect();
+    let around = rule_in_force(
+        &payload.save_blocks,
+        BlockAt {
+            path: &block,
+            cells: &cells,
+        },
+    );
+    !keeps_block(&model.sim_setup.save_policy, around, block.depth())
+}
+
 /// Turn the selected block's `keep` rule on, or off when it holds it: one
 /// step of the setup's history, as the Save panel's box takes it.
 fn set_block_rule(state: &mut CanvasParts<'_>, keep: SaveBlockKeep) {
     let facts = state.facts();
     let (Some(block), Some(held)) = (selected_block(&facts), block_rule(&facts)) else {
-        state.prompt("Add an analysis first, then right-click an instance of a schematic block.");
+        state.prompt("Open a test first.");
         return;
     };
     let Ok(plan_id) = state
