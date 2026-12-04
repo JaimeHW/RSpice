@@ -92,7 +92,7 @@ impl Tool {
             Tool::Junction => "Junction",
             Tool::DesignNote => "Text / note",
             Tool::DocumentationShape => "Documentation shape",
-            Tool::Place(kind) => kind.display_name(),
+            Tool::Place(kind) => crate::primitive_name(*kind),
             Tool::Probe => "Probe",
             Tool::Label => "Label",
             Tool::OffSheetConnector => "Off-sheet connector",

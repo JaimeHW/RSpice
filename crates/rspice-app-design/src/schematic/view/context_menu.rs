@@ -1326,9 +1326,10 @@ pub fn selection_summary(state: &CanvasFacts<'_>, target: ContextTarget) -> Stri
             .iter()
             .find(|component| component.id == id)
             .map(|component| {
+                let kind = component.kind_name();
                 let value = if component.value.trim().is_empty() {
                     component.library_cell.as_ref().map_or_else(
-                        || component.kind.display_name(),
+                        || kind.as_ref(),
                         |binding| {
                             binding
                                 .module_name

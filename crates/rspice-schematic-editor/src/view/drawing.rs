@@ -1215,7 +1215,7 @@ pub fn draw_symbol_resolution_error(
     painter.text(
         pos + egui::vec2(0.0, half + 4.0 * scale.max(0.5)),
         egui::Align2::CENTER_TOP,
-        format!("{}: {reason}", kind.display_name()),
+        format!("{}: {reason}", crate::primitive_name(kind)),
         egui::FontId::monospace(9.0 * scale.max(0.75)),
         color,
     );

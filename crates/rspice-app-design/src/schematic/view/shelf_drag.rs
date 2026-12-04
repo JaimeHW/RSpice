@@ -64,7 +64,7 @@ impl SchematicShelfDragPayload {
 
     fn placement_label(&self) -> String {
         match self {
-            Self::Primitive(kind) => kind.display_name().to_owned(),
+            Self::Primitive(kind) => rspice_schematic_editor::primitive_name(*kind).to_owned(),
             Self::LibraryCell(binding) => binding
                 .builtin_functional
                 .as_ref()
@@ -145,36 +145,35 @@ pub(super) fn commit_shelf_drop(
     // dropped across a wire sits in series instead of shorting both pins.
     let symbols = state.model.schematic_symbol_context();
     let workspace = &state.model.workspace;
-    let changed =
-        match payload {
-            SchematicShelfDragPayload::Primitive(kind) => state.model.schematic.with_undo(
-                format!("drop {}", kind.display_name()),
+    let changed = match payload {
+        SchematicShelfDragPayload::Primitive(kind) => state.model.schematic.with_undo(
+            format!("drop {}", rspice_schematic_editor::primitive_name(*kind)),
+            |schematic| {
+                let id = schematic.add_component(*kind, grid_pos);
+                connect_pins_inside_wires(workspace, schematic, id, &symbols);
+            },
+        ),
+        SchematicShelfDragPayload::LibraryCell(binding) => {
+            let binding = (**binding).clone();
+            state
+                .model
+                .schematic
+                .with_undo("drop library cell", |schematic| {
+                    let id = schematic.add_library_cell_component(grid_pos, binding);
+                    connect_pins_inside_wires(workspace, schematic, id, &symbols);
+                })
+        }
+        SchematicShelfDragPayload::Stimulus(placement) => {
+            let placement = (**placement).clone();
+            state.model.schematic.with_undo(
+                format!("drop {}", placement.definition()),
                 |schematic| {
-                    let id = schematic.add_component(*kind, grid_pos);
+                    let id = schematic.add_stimulus_component(&placement, grid_pos);
                     connect_pins_inside_wires(workspace, schematic, id, &symbols);
                 },
-            ),
-            SchematicShelfDragPayload::LibraryCell(binding) => {
-                let binding = (**binding).clone();
-                state
-                    .model
-                    .schematic
-                    .with_undo("drop library cell", |schematic| {
-                        let id = schematic.add_library_cell_component(grid_pos, binding);
-                        connect_pins_inside_wires(workspace, schematic, id, &symbols);
-                    })
-            }
-            SchematicShelfDragPayload::Stimulus(placement) => {
-                let placement = (**placement).clone();
-                state.model.schematic.with_undo(
-                    format!("drop {}", placement.definition()),
-                    |schematic| {
-                        let id = schematic.add_stimulus_component(&placement, grid_pos);
-                        connect_pins_inside_wires(workspace, schematic, id, &symbols);
-                    },
-                )
-            }
-        };
+            )
+        }
+    };
     if !changed {
         return ShelfDropOutcome::ReadOnly;
     }

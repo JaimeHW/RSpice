@@ -151,3 +151,54 @@ fn symbol_canvas_accessibility_label_reports_editing_contract() {
         "F fits the symbol: {label}"
     );
 }
+
+/// The canvas reads a part by its palette name, as the row that places it
+/// does: a selected zener with no value is "Zener Diode", and the place tool
+/// armed from the Zener Diode row is "Place Zener Diode", never the diode
+/// either is netlisted as.
+#[test]
+fn the_canvas_names_a_selected_and_an_armed_part_by_their_palette_names() {
+    let mut state = AppState::default();
+    let mut zener =
+        Component::new(1, ComponentType::Diode, Point::new(0, 0)).with_name_value("D1", "");
+    zener.symbol_variant = Some("zener".to_owned());
+    state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(zener);
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_component(1);
+    let status =
+        canvas::selection_accessibility_status(&canvas_accessibility_view(&state.canvas_facts()));
+    assert_eq!(status, "Selected instance D1, Zener Diode.");
+
+    let diode = rspice_app_state::state::Tool::Place(ComponentType::Diode);
+    state.model.schematic.session.editor.tool = diode;
+    state.model.schematic.session.editor.pending_part_model = Some(
+        rspice_schematic_editor::session::placement::PendingPartModel {
+            tool: diode,
+            model: String::new(),
+            variant: Some("zener".to_owned()),
+        },
+    );
+    let description = canvas::accessibility_description(
+        &canvas_accessibility_view(&state.canvas_facts()),
+        &schematic_accessibility_shortcuts(
+            &state.model,
+            command_registry(),
+            rspice_app_state::state::command_catalog::CommandPlatform::Desktop,
+            egui::os::OperatingSystem::Windows,
+        ),
+    );
+    assert!(
+        description.contains("Active tool: Place Zener Diode."),
+        "{description}"
+    );
+}

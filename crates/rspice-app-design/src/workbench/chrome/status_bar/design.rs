@@ -116,8 +116,9 @@ pub fn selection_summary(
             .map(|component| {
                 // A part without a name or a value (a ground, a port) reads
                 // by what it has, with no separator left hanging.
+                let kind = component.kind_name();
                 let name = if component.name.trim().is_empty() {
-                    component.kind.display_name()
+                    kind.as_ref()
                 } else {
                     component.name.as_str()
                 };

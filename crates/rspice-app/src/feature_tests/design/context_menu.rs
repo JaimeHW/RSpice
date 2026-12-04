@@ -1827,3 +1827,49 @@ fn a_pin_ends_no_connection_row_marks_the_pin_and_clears_it() {
     assert!(!marked(&app), "the second use cleared the mark");
     assert!(!frame(&mut app, Vec::new()).1, "and the row is unchecked");
 }
+
+/// The menu's header names a part with no value by its palette name, the
+/// name the row that placed it carries: a zener reads "Zener Diode", never
+/// the diode it is netlisted as, and a DC source "Voltage Source".
+#[test]
+fn the_header_names_a_bare_part_by_its_palette_name() {
+    let mut app = design_app();
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    let mut zener =
+        Component::new(51, ComponentType::Diode, Point::new(0, 0)).with_name_value("D1", "");
+    zener.symbol_variant = Some("zener".to_owned());
+    document.components.push(zener);
+    document.components.push(
+        Component::new(52, ComponentType::VoltageSource, Point::new(200, 0))
+            .with_name_value("V1", ""),
+    );
+    document.components.push(
+        Component::new(53, ComponentType::Resistor, Point::new(400, 0)).with_name_value("R1", "1k"),
+    );
+    app.state.sync_active_schematic_to_workspace();
+
+    let header = |app: &mut crate::workbench::RSpiceApp, id: u64| {
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_only_component(id);
+        let target = select_context_target(&mut app.state, Some(PointerTarget::Component(id)));
+        selection_summary(&app.state, target)
+    };
+    let zener = header(&mut app, 51);
+    assert!(
+        zener.starts_with("D1 \u{b7} Zener Diode \u{b7} "),
+        "{zener}"
+    );
+    let source = header(&mut app, 52);
+    assert!(
+        source.starts_with("V1 \u{b7} Voltage Source \u{b7} "),
+        "{source}"
+    );
+    let resistor = header(&mut app, 53);
+    assert!(resistor.starts_with("R1 \u{b7} 1k \u{b7} "), "{resistor}");
+}

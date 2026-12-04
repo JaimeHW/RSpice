@@ -90,10 +90,19 @@ fn accessibility_label() -> &'static str {
 }
 
 pub fn accessibility_description(view: &CanvasAccessibilityView<'_>, shortcuts: &str) -> String {
-    let tool = if view.editor.tool.is_place_tool() {
-        format!("Place {}", view.editor.tool.display_name())
-    } else {
-        view.editor.tool.display_name().to_owned()
+    // A part armed from a palette row is named as that row names it.
+    let tool = match view.editor.tool {
+        Tool::Place(kind) => {
+            let skin = view
+                .editor
+                .pending_part_model
+                .as_ref()
+                .filter(|armed| armed.tool == view.editor.tool)
+                .and_then(|armed| armed.variant.as_deref());
+            format!("Place {}", crate::part_kind_name(kind, skin))
+        }
+        tool if tool.is_place_tool() => format!("Place {}", tool.display_name()),
+        tool => tool.display_name().to_owned(),
     };
     let traversal_instruction = if view.editor.tool == Tool::DocumentationShape {
         " Arrow keys move the exact shape cursor. Space places a point. Enter completes a legal polygon or places the current point. Backspace removes the last point. Escape cancels."
@@ -152,11 +161,12 @@ pub fn selection_accessibility_status(view: &CanvasAccessibilityView<'_>) -> Str
         let name = component.name.trim();
         let name = if name.is_empty() { "unnamed" } else { name };
         let value = component.value.trim();
+        let kind = component.kind_name();
         let value = if !value.is_empty() {
             value
         } else {
             component.library_cell.as_ref().map_or_else(
-                || component.kind.display_name(),
+                || kind.as_ref(),
                 |binding| {
                     binding
                         .module_name

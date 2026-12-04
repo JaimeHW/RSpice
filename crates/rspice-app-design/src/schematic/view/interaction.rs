@@ -835,7 +835,10 @@ pub(super) fn place_component(
             let symbols = state.model.schematic_symbol_context();
             let workspace = &state.model.workspace;
             let changed = state.model.schematic.with_undo(
-                format!("place {}", component_type.display_name()),
+                format!(
+                    "place {}",
+                    rspice_schematic_editor::primitive_name(component_type)
+                ),
                 |schematic| {
                     let id = schematic.add_armed_component(component_type, grid_pos);
                     connect_pins_inside_wires(workspace, schematic, id, &symbols);
