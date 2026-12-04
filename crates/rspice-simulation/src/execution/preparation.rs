@@ -875,7 +875,7 @@ fn expand_manual_deck<R, A>(
         Vec::new,
         rspice_model_library::ModelExecutionPlan::model_cards,
     );
-    let composed = manual_deck::compose_manual_deck_source(source);
+    let composed = manual_deck::compose_manual_deck_file_source(source, manual.origin);
     PreparationError::check_abort(abort)?;
     let mut composed = crate::analysis_preparation::apply_reference_model_bindings_to_netlist(
         &composed,
@@ -1049,12 +1049,24 @@ pub fn build_prepared_manual_deck_with_abort<R, A>(
             return Err(inputs.too_big(unparsed_executable_source(error)));
         }
     };
+    // A warning names its card's line as the refusals do: in the file that
+    // wrote it, and in a Spectre root as the root counts it, without the
+    // title the expansion wrote.
+    let warning_lines = source_lines.as_ref().and_then(|(lines, expansion)| {
+        super::source_lines::aligned_line_map(lines, expansion, &expanded)
+    });
     let advisories = parsed
         .diagnostics
         .iter()
         .map(|diagnostic| match diagnostic.line {
             0 => diagnostic.message.clone(),
-            line => format!("line {line}: {}", diagnostic.message),
+            line => {
+                let warning = format!("line {line}: {}", diagnostic.message);
+                match &warning_lines {
+                    Some(lines) => super::source_lines::located_warning(warning, lines),
+                    None => warning,
+                }
+            }
         })
         .collect();
     let hierarchy = inputs.flattened(parsed, abort)?;
@@ -1831,4 +1843,5 @@ mod tests {
     }
 
     mod deck_scattering;
+    mod unsaved_spectre;
 }

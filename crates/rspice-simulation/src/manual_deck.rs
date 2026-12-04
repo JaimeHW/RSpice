@@ -946,6 +946,13 @@ fn command_name(command: &AnalysisCommand) -> &'static str {
 /// `simulator lang=` line names Spectre is given the card after a line that
 /// returns to SPICE.
 pub fn compose_manual_deck_source(source: &str) -> String {
+    compose_manual_deck_file_source(source, None)
+}
+
+/// [`compose_manual_deck_source`] for the deck saved at `origin`. A `.scs`
+/// file is Spectre from its first line, so one with no `simulator lang=`
+/// line ends in Spectre too.
+pub fn compose_manual_deck_file_source(source: &str, origin: Option<&std::path::Path>) -> String {
     if crate::netlist_preparation::terminal_end_card_offset(source).is_some() {
         return source.to_string();
     }
@@ -963,7 +970,11 @@ pub fn compose_manual_deck_source(source: &str) -> String {
             "simulator lang=spice" => Some(false),
             _ => None,
         })
-        .unwrap_or(false);
+        .unwrap_or_else(|| {
+            origin
+                .and_then(std::path::Path::extension)
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("scs"))
+        });
     let boundary = if ends_in_spectre {
         "simulator lang=spice\n"
     } else {

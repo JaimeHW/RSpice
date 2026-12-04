@@ -254,6 +254,9 @@ pub fn expand_manual_dependencies(
         return expand_stored_deck(source, stored, sealed_sources, rewrite, limits);
     }
     let Some(origin) = origin else {
+        if rspice_core::netlist::is_spectre_source(Path::new(""), source) {
+            return expand_unsaved_spectre_deck(source, sealed_sources, rewrite, limits);
+        }
         return Ok(ExpandedManualDependencies {
             expanded: source.to_owned(),
             canonical_origin: None,
@@ -360,6 +363,64 @@ fn first_unread(
         }
         other => other,
     }
+}
+
+/// The title of a Spectre deck with no file, which has no title line and no
+/// path to name.
+const UNSAVED_SPECTRE_TITLE: &str = "Spectre deck";
+
+/// Expand `source`, a deck with no file that switches to Spectre, from
+/// memory, as a deck the project keeps with no files is: only the expansion
+/// reads Spectre. It is read under a placeholder name that nothing shows:
+/// its lines are named by number alone, and its title names no path.
+fn expand_unsaved_spectre_deck(
+    source: &str,
+    sealed_sources: &SealedModelExecutionSources,
+    rewrite: &dyn Fn(&rspice_core::netlist::NetlistSourceLocation) -> Option<String>,
+    limits: rspice_core::ResourceLimits,
+) -> Result<ExpandedManualDependencies, PreparationError> {
+    let (root, files) = rspice_design::deck::stored_deck_sources("deck", source, &[]);
+    let bundle = sealed_sources
+        .relative_bundle_with(files)
+        .map_err(|error| PreparationError::new(PreparationStage::SourceChecks, error))?;
+    let mut processor = rspice_core::netlist::IncludeProcessor::new_sealed(&root, bundle)
+        .with_resource_limits(limits);
+    let (expanded, lines) = processor
+        .expand_content_rewriting_with_line_map_and_abort(
+            source,
+            &root,
+            &mut |location, _| rewrite(location),
+            &rspice_core::abort_signal::NoAbort,
+        )
+        .map_err(|error| unsaved_deck_refusal(error, &root))?;
+    // The expansion's first line is the title it writes for a Spectre root,
+    // which names the placeholder.
+    let body = expanded.split_once('\n').map_or("", |(_, body)| body);
+    Ok(ExpandedManualDependencies {
+        expanded: format!("{UNSAVED_SPECTRE_TITLE}\n{body}"),
+        canonical_origin: None,
+        dependencies: processor.resolved_dependencies().to_vec(),
+        source_lines: crate::execution::included_line_map(lines.in_memory(&root)),
+    })
+}
+
+/// The refusal of a deck with no file whose expansion failed. A failure the
+/// expansion placed at a line of the deck is that line's, in its own words
+/// without the placeholder path the deck was read under.
+fn unsaved_deck_refusal(
+    error: rspice_core::netlist::ParseWithAbortError,
+    root: &Path,
+) -> PreparationError {
+    use rspice_core::netlist::{ParseError, ParseWithAbortError};
+    let error = first_unread(error);
+    if let ParseWithAbortError::Parse(ParseError::Syntax { line, message }) = &error
+        && *line > 0
+    {
+        let placeholder = format!("{}:{line}: ", root.display());
+        let said = message.strip_prefix(&placeholder).unwrap_or(message);
+        return PreparationError::new(PreparationStage::SourceChecks, said).at_line(Some(*line));
+    }
+    PreparationError::new(PreparationStage::SourceChecks, error.to_string())
 }
 
 /// Expand a deck the project keeps as text through the files kept with it,

@@ -13,12 +13,28 @@ use std::sync::Arc;
 use crate::error::SimulationError;
 
 /// The map an expansion kept, when any of its lines came from an included
-/// file. A deck that included nothing reads as it always has.
+/// file, or when it wrote a Spectre root's title before the root's first
+/// line, so that every line stands one below the line that wrote it. A deck
+/// that included nothing reads as it always has.
 pub(crate) fn included_line_map(lines: ExpandedLineMap) -> Option<Arc<ExpandedLineMap>> {
     let root = lines.locate(1)?.path;
-    (1..=lines.len())
-        .any(|line| lines.locate(line).is_some_and(|origin| origin.path != root))
-        .then(|| Arc::new(lines))
+    (titled(&lines)
+        || (1..=lines.len())
+            .any(|line| lines.locate(line).is_some_and(|origin| origin.path != root)))
+    .then(|| Arc::new(lines))
+}
+
+/// Whether the expansion's first line is the title it wrote for a Spectre
+/// root, which stands before the root's first line, as its line 0.
+fn titled(lines: &ExpandedLineMap) -> bool {
+    lines.locate(1).is_some_and(|first| first.line == 0)
+}
+
+/// `line` of the expansion as a parse of the files counts it: the same, but
+/// for the title an expansion writes for a Spectre root, which a parse of
+/// the root itself never counts.
+fn counted(line: usize, lines: &ExpandedLineMap) -> usize {
+    line - usize::from(titled(lines))
 }
 
 /// The part of `lines`, made for the text `mapped`, that still describes
@@ -65,6 +81,16 @@ impl TaskSourceLocator {
         match &self.0 {
             Some(lines) => error.located_through(lines),
             None => error,
+        }
+    }
+
+    /// A line the task logged, naming the card it leads with, `line N: `, as
+    /// the run's own advisory of the same warning names it.
+    #[must_use]
+    pub fn locate_warning(&self, message: String) -> String {
+        match &self.0 {
+            Some(lines) => located_warning(message, lines),
+            None => message,
         }
     }
 }
@@ -135,6 +161,13 @@ pub(crate) fn located_parse_message(message: String, lines: &ExpandedLineMap) ->
     }
 }
 
+/// A parse warning the run words as the engine does, `line N: …`, naming the
+/// line a parse of the files names: an included card's file and line there,
+/// a root card's line less the title an expansion writes for a Spectre root.
+pub(crate) fn located_warning(message: String, lines: &ExpandedLineMap) -> String {
+    capability_message(message, lines)
+}
+
 /// `N` of an in-memory location, `line N`.
 fn expanded_line(location: &str) -> Option<usize> {
     location.strip_prefix("line ")?.parse().ok()
@@ -156,17 +189,20 @@ fn is_included(origin: &NetlistSourceLocation, lines: &ExpandedLineMap) -> bool 
 
 /// A parse error's message as a parse of the files words it. A syntax error
 /// in an included file names the file and its line there; one in the root
-/// keeps the line the parser counted, as the CLI's does. A refused capability
-/// names the file and line of its card wherever it is.
+/// keeps the line the parser counted, as the CLI's does, less the title an
+/// expansion writes for a Spectre root. A refused capability names the file
+/// and line of its card wherever it is.
 fn parse_message(message: String, lines: &ExpandedLineMap) -> String {
     if let Some((line, body)) = leading_line(&message, "Syntax error at line ")
         && let Some(origin) = lines.locate(line)
-        && is_included(&origin, lines)
     {
-        let prefix = format!("{origin}: ");
         let rest = &message[body..];
-        let rest = rest.strip_prefix(&prefix).unwrap_or(rest);
-        return format!("Syntax error at line {}: {prefix}{rest}", origin.line);
+        if is_included(&origin, lines) {
+            let prefix = format!("{origin}: ");
+            let rest = rest.strip_prefix(&prefix).unwrap_or(rest);
+            return format!("Syntax error at line {}: {prefix}{rest}", origin.line);
+        }
+        return format!("Syntax error at line {}: {rest}", counted(line, lines));
     }
     capability_message(message, lines)
 }
@@ -184,7 +220,7 @@ fn capability_message(message: String, lines: &ExpandedLineMap) -> String {
     if is_included(&origin, lines) || rest.starts_with("unsupported capability [") {
         format!("{origin}: {rest}")
     } else {
-        message
+        format!("line {}: {rest}", counted(line, lines))
     }
 }
 

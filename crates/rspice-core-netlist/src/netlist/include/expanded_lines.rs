@@ -85,6 +85,19 @@ impl ExpandedLineMap {
         })
     }
 
+    /// The same map with the lines `path` wrote placed in memory, named by
+    /// their number alone: a deck with no file is read under a placeholder
+    /// path, which no location names.
+    #[must_use]
+    pub fn in_memory(mut self, path: &Path) -> Self {
+        for run in &mut self.runs {
+            if run.path.as_deref() == Some(path) {
+                run.path = None;
+            }
+        }
+        self
+    }
+
     /// The map of the first `lines` expanded lines only.
     #[must_use]
     pub fn truncated(&self, lines: usize) -> Self {

@@ -1204,6 +1204,11 @@ impl IncludeProcessor {
     /// returns text for is replaced by that text. The expanded text alone
     /// cannot say which file wrote a line, so a caller that sealed a directive
     /// written in an included file rewrites it here, where it stands.
+    ///
+    /// The text is a deck in its own right, read again without its path, so
+    /// a native Spectre root, which has no title line, is given its title as
+    /// its first line: read that way, the text reads as the root reads with
+    /// its path, and no statement is taken for a title.
     pub fn expand_content_rewriting(
         &mut self,
         content: &str,
@@ -1260,6 +1265,14 @@ impl IncludeProcessor {
         self.resolved_dependencies.clear();
         let expanded = self.expand_content_mapped_with_abort(content, current_path, abort)?;
         let mut output = String::with_capacity(expanded.rendered_bytes);
+        if let Some(title) = expanded.implicit_title() {
+            // The title stands before the root's first line, as line 0.
+            output.push_str(title);
+            output.push('\n');
+            if let Some(lines) = lines.as_deref_mut() {
+                lines.push(&NetlistSourceLocation::in_file(current_path, 0));
+            }
+        }
         for item in &expanded.items {
             if let ExpandedSourceItem::Line { text, origin } = item {
                 let rewritten = rewrite(origin, text);
@@ -2685,6 +2698,52 @@ mod tests {
         );
         assert_eq!(offered.len(), plain.lines().count(), "{offered:?}");
         assert_eq!(processor.resolved_dependencies().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Spectre file has no title line, so its rewritten expansion, read
+    /// again without its path, would take its first statement for one. The
+    /// expansion writes the root's title first, and every line after it
+    /// still reads back to the line that wrote it.
+    #[test]
+    fn a_rewritten_spectre_root_is_titled_so_its_first_statement_stays_a_statement() {
+        let dir = unique_include_temp_dir("spectre-title");
+        std::fs::create_dir_all(&dir).expect("create the Spectre fixture");
+        let root = dir.join("divider.scs");
+        let deck = "v1 (a 0) vsource dc=1\nr1 (a b) resistor r=1k\nr2 (b 0) resistor r=1k\n";
+        std::fs::write(&root, deck).expect("write the Spectre root");
+        let with_path = crate::netlist::Netlist::parse_with_path(deck, &root)
+            .expect("the root parses with its path");
+        let (text, lines) = IncludeProcessor::new(&root)
+            .expand_content_rewriting_with_line_map_and_abort(
+                deck,
+                &root,
+                &mut |_, _| None,
+                &NoAbort,
+            )
+            .expect("the root expands");
+        assert_eq!(
+            text.lines().next(),
+            Some(with_path.title.as_str()),
+            "{text}"
+        );
+        let without_path = crate::netlist::Netlist::parse(&text).expect("the text parses");
+        assert_eq!(without_path.title, with_path.title);
+        assert_eq!(
+            without_path.elements.len(),
+            3,
+            "{:?}",
+            without_path.elements
+        );
+        assert_eq!(lines.len(), text.lines().count());
+        assert_eq!(
+            lines.locate(1),
+            Some(NetlistSourceLocation::in_file(&root, 0))
+        );
+        assert_eq!(
+            lines.locate(2),
+            Some(NetlistSourceLocation::in_file(&root, 1))
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

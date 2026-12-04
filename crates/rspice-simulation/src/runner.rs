@@ -396,7 +396,17 @@ impl SimulationRunner {
     /// own bound is inside the queue, so a solver that never stops talking
     /// cannot grow this without limit.
     pub fn drain_engine_log(&self) -> Vec<EngineLogLine> {
-        crate::engine_log::lock_queue(&self.engine_log).drain()
+        let mut lines = crate::engine_log::lock_queue(&self.engine_log).drain();
+        // A parse warning the task logs names its card's line as the run's
+        // advisory of it does, so the Console can leave out the repeat.
+        for line in &mut lines {
+            if line.origin == crate::engine_log::EngineLogOrigin::Engine {
+                line.message = self
+                    .source_locator
+                    .locate_warning(std::mem::take(&mut line.message));
+            }
+        }
+        lines
     }
 
     /// Take what the finished task raised and went on to complete with.
