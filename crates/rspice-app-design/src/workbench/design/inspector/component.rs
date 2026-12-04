@@ -1267,13 +1267,15 @@ fn model_binding(
             .remove("model_library")
             .or_else(|| catalog_model_location(cx.model, component).map(|(library, _)| library));
         // An empty field says what the device runs without a model: its
-        // family's standard defaults, or nothing until one is chosen.
-        let empty = match component.unchosen_model() {
-            Some(rspice_design::schematic::component::UnchosenModel::StandardDefaults(_)) => {
-                super::inline_instance::EmptyValue::Default(STANDARD_SPICE_DEFAULTS)
+        // family's standard defaults, or nothing until one is chosen. The
+        // component editor's model field says the same, from the same call.
+        let empty = match rspice_schematic_editor::property_values::empty_model_stand_in(component)
+        {
+            Some(rspice_ui_kit::widgets::EmptyStandIn::Default(text)) => {
+                super::inline_instance::EmptyValue::Default(text)
             }
-            Some(rspice_design::schematic::component::UnchosenModel::MustBeChosen(_)) => {
-                super::inline_instance::EmptyValue::Prompt(CHOOSE_A_MODEL)
+            Some(rspice_ui_kit::widgets::EmptyStandIn::Prompt(text)) => {
+                super::inline_instance::EmptyValue::Prompt(text)
             }
             None => super::inline_instance::EmptyValue::Blank,
         };
@@ -1336,11 +1338,7 @@ fn model_binding(
 /// What the Browse beside a model's name is called.
 pub const BROWSE_MODELS: &str = "Browse models";
 
-/// What an empty model field says a device with no model runs.
-pub const STANDARD_SPICE_DEFAULTS: &str = "SPICE defaults";
-
-/// What an empty model field says where the device cannot run without one.
-pub const CHOOSE_A_MODEL: &str = "Choose a model";
+pub use rspice_schematic_editor::property_values::{CHOOSE_A_MODEL, STANDARD_SPICE_DEFAULTS};
 
 /// What a table says of a device that names no model and cannot run
 /// without one.

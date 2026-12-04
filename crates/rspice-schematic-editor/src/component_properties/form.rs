@@ -839,6 +839,29 @@ fn property_span(definition: &PropertyDefinition) -> usize {
     if composite_default { 2 } else { 1 }
 }
 
+/// The part `draft` edits, as far as a value editor asks of it: its kind and
+/// the drawing its Symbol row holds, which together say what an empty model
+/// field runs.
+fn drafted_part(
+    draft: &ComponentPropertyDraft,
+) -> Option<rspice_design::schematic::component::Component> {
+    let kind = draft.component_type?;
+    let mut part = rspice_design::schematic::component::Component::new(
+        0,
+        kind,
+        rspice_design_model::Point::origin(),
+    );
+    part.symbol_variant = match draft.get_value("symbol") {
+        Some(PropertyValue::Enum { selected, .. })
+            if !selected.is_empty() && selected != "default" =>
+        {
+            Some(selected.clone())
+        }
+        _ => None,
+    };
+    Some(part)
+}
+
 /// Total height of one field block at `width`, including however many hint
 /// rows its longest current message needs.
 fn field_block_height(
@@ -995,6 +1018,7 @@ fn render_property_field(
             .component_type
             .is_some_and(|kind| kind.is_pwl_file_source());
     let has_browser = def.name == "model" || picks_data_file;
+    let part = drafted_part(draft);
 
     ui.set_width(width);
     let check = is_check(def);
@@ -1031,7 +1055,7 @@ fn render_property_field(
             editor_width,
             quantity_policy,
             number_locale,
-            draft.component_type,
+            part.as_ref(),
         );
         changed_value = editor.changed;
         numeric_text = editor.numeric_text;

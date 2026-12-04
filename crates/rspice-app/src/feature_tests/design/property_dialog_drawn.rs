@@ -999,3 +999,43 @@ fn a_symbol_named_by_the_palette_stores_its_drawings_key() {
         "{stored:?}"
     );
 }
+
+/// A bare part's Model field reads as the inspector's does: "Choose a
+/// model" on a zener, which the standard diode misdescribes, and "SPICE
+/// defaults" on an NPN, which runs them. Neither reads its family's generic
+/// card, a name the part does not store, and opening the editor writes
+/// nothing into the field.
+#[test]
+fn a_bare_parts_model_field_says_what_it_runs_as_the_inspector_does() {
+    let mut zener =
+        Component::new(48, ComponentType::Diode, Point::new(4, 8)).with_name_value("D1", "");
+    zener.symbol_variant = Some("zener".to_owned());
+    let npn = Component::new(49, ComponentType::NpnBjt, Point::new(4, 8)).with_name_value("Q1", "");
+    for (part, says, card) in [
+        (zener, "Choose a model", "D"),
+        (npn, "SPICE defaults", "npn"),
+    ] {
+        let ctx = egui::Context::default();
+        rspice_app_workbench::ui::Theme::default().apply(&ctx);
+        let (state, shapes) = drawn_editor_of(&ctx, part);
+        let painted: Vec<String> = super::raster_review::painted_text(&shapes)
+            .into_iter()
+            .map(|text| text.text)
+            .collect();
+        let field = painted.iter().skip_while(|text| *text != "Model").nth(1);
+        assert_eq!(field.map(String::as_str), Some(says), "{painted:?}");
+        assert!(
+            !painted.iter().any(|text| text == card),
+            "{card} is not shown: {painted:?}"
+        );
+        let draft = &state.design.tabbed_property_dialog.draft;
+        assert!(!draft.has_modifications());
+        assert!(
+            draft
+                .get_value("model")
+                .is_none_or(|value| value == &PropertyValue::String(String::new())),
+            "{:?}",
+            draft.get_value("model")
+        );
+    }
+}

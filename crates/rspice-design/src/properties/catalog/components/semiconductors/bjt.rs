@@ -5,7 +5,7 @@ use super::*;
 impl PropertyCatalog {
     /// Register BJT (NPN/PNP) with commercial-grade parameters
     pub(super) fn register_bjt(&mut self) {
-        let mut npn = self.create_bjt_sheet("Q1", "npn");
+        let mut npn = self.create_bjt_sheet("Q1");
         npn.add(symbol_variant_property(
             "Symbol",
             "Schematic symbol skin for this BJT",
@@ -14,7 +14,7 @@ impl PropertyCatalog {
         ));
         self.sheets.insert(ComponentType::NpnBjt, npn);
 
-        let mut pnp = self.create_bjt_sheet("Q1", "pnp");
+        let mut pnp = self.create_bjt_sheet("Q1");
         pnp.add(symbol_variant_property(
             "Symbol",
             "Schematic symbol skin for this BJT",
@@ -27,17 +27,17 @@ impl PropertyCatalog {
         // standard BJT instance parameters; the extra terminals are
         // resolved by the model card (GP substrate or VBIC thermal).
         self.sheets
-            .insert(ComponentType::NpnBjt4, self.create_bjt_sheet("Q1", "npn"));
+            .insert(ComponentType::NpnBjt4, self.create_bjt_sheet("Q1"));
         self.sheets
-            .insert(ComponentType::PnpBjt4, self.create_bjt_sheet("Q1", "pnp"));
+            .insert(ComponentType::PnpBjt4, self.create_bjt_sheet("Q1"));
         self.sheets
-            .insert(ComponentType::NpnBjt5, self.create_bjt_sheet("Q1", "npn"));
+            .insert(ComponentType::NpnBjt5, self.create_bjt_sheet("Q1"));
         self.sheets
-            .insert(ComponentType::PnpBjt5, self.create_bjt_sheet("Q1", "pnp"));
+            .insert(ComponentType::PnpBjt5, self.create_bjt_sheet("Q1"));
     }
 
     /// Create a BJT property sheet with commercial-grade parameters
-    fn create_bjt_sheet(&self, default_name: &str, default_model: &str) -> PropertySheet {
+    fn create_bjt_sheet(&self, default_name: &str) -> PropertySheet {
         let mut sheet = PropertySheet::new();
 
         // Instance category
@@ -53,15 +53,7 @@ impl PropertyCatalog {
         );
 
         // Model category
-        sheet.add(
-            PropertyDefinition::new("model")
-                .with_display_name("Model")
-                .with_description("BJT model name from library")
-                .with_type(PropertyType::String)
-                .with_default(PropertyValue::string(default_model))
-                .with_order(10)
-                .with_category("Model"),
-        );
+        sheet.add(model_property("BJT model name from library"));
 
         // Geometry category
         sheet.add(

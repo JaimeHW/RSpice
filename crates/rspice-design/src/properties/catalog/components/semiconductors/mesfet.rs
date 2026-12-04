@@ -6,10 +6,7 @@ impl PropertyCatalog {
     /// Register MESFET/HFET (N/P) property sheets. Level selection (legacy,
     /// MESA, HFET1/2) rides on the bound model card, not the instance.
     pub(super) fn register_mesfet(&mut self) {
-        for (kind, default_model) in [
-            (ComponentType::Nmesfet, "nmf"),
-            (ComponentType::Pmesfet, "pmf"),
-        ] {
+        for kind in [ComponentType::Nmesfet, ComponentType::Pmesfet] {
             let mut sheet = PropertySheet::new();
 
             sheet.add(
@@ -22,17 +19,9 @@ impl PropertyCatalog {
                     .with_category("Instance")
                     .required(),
             );
-            sheet.add(
-                PropertyDefinition::new("model")
-                    .with_display_name("Model")
-                    .with_description(
-                        "MESFET model from library (NMF/PMF; NHFET/PHFET or LEVEL=5/6 for HFET)",
-                    )
-                    .with_type(PropertyType::String)
-                    .with_default(PropertyValue::string(default_model))
-                    .with_order(10)
-                    .with_category("Model"),
-            );
+            sheet.add(model_property(
+                "MESFET model from library (NMF/PMF; NHFET/PHFET or LEVEL=5/6 for HFET)",
+            ));
             sheet.add(
                 PropertyDefinition::new("area")
                     .with_display_name("Area factor")

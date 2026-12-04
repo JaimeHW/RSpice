@@ -20,15 +20,7 @@ impl PropertyCatalog {
         );
 
         // Model category
-        diode.add(
-            PropertyDefinition::new("model")
-                .with_display_name("Model")
-                .with_description("Diode model name from library")
-                .with_type(PropertyType::String)
-                .with_default(PropertyValue::string("D"))
-                .with_order(10)
-                .with_category("Model"),
-        );
+        diode.add(model_property("Diode model name from library"));
 
         // Geometry category
         diode.add(

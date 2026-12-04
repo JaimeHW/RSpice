@@ -13,18 +13,18 @@ enum Bulk {
 impl PropertyCatalog {
     /// Register MOSFET (NMOS/PMOS) with all Spectre-compatible parameters
     pub(super) fn register_mosfet(&mut self) {
-        let nmos = self.create_mosfet_sheet("M1", "nmos", Bulk::Bulk);
+        let nmos = self.create_mosfet_sheet("M1", Bulk::Bulk);
         self.sheets.insert(ComponentType::Nmos, nmos);
 
-        let pmos = self.create_mosfet_sheet("M1", "pmos", Bulk::Bulk);
+        let pmos = self.create_mosfet_sheet("M1", Bulk::Bulk);
         self.sheets.insert(ComponentType::Pmos, pmos);
 
         // SOI devices run the bulk instance set plus the body and
         // self-heating terms only the B3SOI builder reads; the rest of the
         // SOI physics (SOIMOD, body tie) rides on the model card.
-        let nmos_soi = self.create_mosfet_sheet("M1", "nmossoi", Bulk::Soi);
+        let nmos_soi = self.create_mosfet_sheet("M1", Bulk::Soi);
         self.sheets.insert(ComponentType::NmosSoi, nmos_soi);
-        let pmos_soi = self.create_mosfet_sheet("M1", "pmossoi", Bulk::Soi);
+        let pmos_soi = self.create_mosfet_sheet("M1", Bulk::Soi);
         self.sheets.insert(ComponentType::PmosSoi, pmos_soi);
 
         self.register_vdmos();
@@ -34,10 +34,7 @@ impl PropertyCatalog {
     /// diode, drift resistance, thermal network) live on the VDMOS model
     /// card, so the instance sheet stays lean.
     fn register_vdmos(&mut self) {
-        for (kind, default_model) in [
-            (ComponentType::NVdmos, "nvdmos"),
-            (ComponentType::PVdmos, "pvdmos"),
-        ] {
+        for kind in [ComponentType::NVdmos, ComponentType::PVdmos] {
             let mut sheet = PropertySheet::new();
 
             sheet.add(
@@ -50,15 +47,7 @@ impl PropertyCatalog {
                     .with_category("Instance")
                     .required(),
             );
-            sheet.add(
-                PropertyDefinition::new("model")
-                    .with_display_name("Model")
-                    .with_description("VDMOS model name from device library")
-                    .with_type(PropertyType::String)
-                    .with_default(PropertyValue::string(default_model))
-                    .with_order(10)
-                    .with_category("Model"),
-            );
+            sheet.add(model_property("VDMOS model name from device library"));
             sheet.add(
                 PropertyDefinition::new("w")
                     .with_display_name("Width scale")
@@ -160,12 +149,7 @@ impl PropertyCatalog {
     }
 
     /// Create a MOSFET property sheet with commercial-grade parameters
-    fn create_mosfet_sheet(
-        &self,
-        default_name: &str,
-        default_model: &str,
-        bulk: Bulk,
-    ) -> PropertySheet {
+    fn create_mosfet_sheet(&self, default_name: &str, bulk: Bulk) -> PropertySheet {
         let mut sheet = PropertySheet::new();
 
         // =========================================================================
@@ -185,15 +169,7 @@ impl PropertyCatalog {
         // =========================================================================
         // Model Category (order 10-19)
         // =========================================================================
-        sheet.add(
-            PropertyDefinition::new("model")
-                .with_display_name("Model")
-                .with_description("MOSFET model name from PDK library")
-                .with_type(PropertyType::String)
-                .with_default(PropertyValue::string(default_model))
-                .with_order(10)
-                .with_category("Model"),
-        );
+        sheet.add(model_property("MOSFET model name from PDK library"));
 
         // =========================================================================
         // Geometry Category (order 20-39)

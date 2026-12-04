@@ -83,6 +83,47 @@ fn mono_well(ui: &mut Ui, label: &str, value: &mut String, hint: &str, width: f3
     response
 }
 
+/// What an empty [`mono_input_standing_in`] shows in place of a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyStandIn<'a> {
+    /// The value that applies while the field is empty, such as the standard
+    /// defaults a device with no model runs: a step below an authored value.
+    Default(&'a str),
+    /// What the field asks for, where nothing applies until it is filled:
+    /// the faintest tone, so it never reads as a value.
+    Prompt(&'a str),
+}
+
+/// [`mono_input`] whose empty field shows `stand_in`, in the tone the
+/// inspector's property rows give the same words.
+pub fn mono_input_standing_in(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut String,
+    width: f32,
+    stand_in: EmptyStandIn<'_>,
+) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (hint, tone) = match stand_in {
+        EmptyStandIn::Default(text) => (text, t.color.text_dim),
+        EmptyStandIn::Prompt(text) => (text, t.color.text_faint),
+    };
+    // egui paints a hint in the weak text colour and overwrites any colour
+    // given to the hint itself, so the tone is stated on the style for the
+    // length of the put.
+    let restored = ui.visuals_mut().weak_text_color.replace(tone);
+    let response = ui.add_sized(
+        vec2(width, t.metrics.ctl_h),
+        crate::panels::hinted_edit(value, hint)
+            .font(theme::field_mono())
+            .vertical_align(egui::Align::Center)
+            .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 4)),
+    );
+    ui.visuals_mut().weak_text_color = restored;
+    name_control(ui, &response, label);
+    response
+}
+
 /// A single-line text field `width` wide at the control height of `ui`, with
 /// its text centred in it.
 ///

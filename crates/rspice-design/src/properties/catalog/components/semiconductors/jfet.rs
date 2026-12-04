@@ -5,7 +5,7 @@ use super::*;
 impl PropertyCatalog {
     /// Register JFET (NJFET/PJFET) with commercial-grade parameters
     pub(super) fn register_jfet(&mut self) {
-        let mut njfet = self.create_jfet_sheet("J1", "njfet");
+        let mut njfet = self.create_jfet_sheet("J1");
         njfet.add(symbol_variant_property(
             "Symbol",
             "Schematic symbol skin for this JFET",
@@ -14,7 +14,7 @@ impl PropertyCatalog {
         ));
         self.sheets.insert(ComponentType::Njfet, njfet);
 
-        let mut pjfet = self.create_jfet_sheet("J1", "pjfet");
+        let mut pjfet = self.create_jfet_sheet("J1");
         pjfet.add(symbol_variant_property(
             "Symbol",
             "Schematic symbol skin for this JFET",
@@ -25,7 +25,7 @@ impl PropertyCatalog {
     }
 
     /// Create a JFET property sheet with commercial-grade parameters
-    fn create_jfet_sheet(&self, default_name: &str, default_model: &str) -> PropertySheet {
+    fn create_jfet_sheet(&self, default_name: &str) -> PropertySheet {
         let mut sheet = PropertySheet::new();
 
         // Instance category
@@ -41,15 +41,7 @@ impl PropertyCatalog {
         );
 
         // Model category
-        sheet.add(
-            PropertyDefinition::new("model")
-                .with_display_name("Model")
-                .with_description("JFET model name from library")
-                .with_type(PropertyType::String)
-                .with_default(PropertyValue::string(default_model))
-                .with_order(10)
-                .with_category("Model"),
-        );
+        sheet.add(model_property("JFET model name from library"));
 
         // Geometry category
         sheet.add(

@@ -10,11 +10,13 @@ use egui::{Sense, Ui, pos2, vec2};
 use rspice_design::properties::value::{
     parse_expression_source, parse_number_source, property_quantity_kind,
 };
+use rspice_design::schematic::component::{Component, UnchosenModel};
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets::{
-    chip, mono_input_with_hint, select_mono_with_response, select_with_response,
+    EmptyStandIn, chip, mono_input_standing_in, mono_input_with_hint, select_mono_with_response,
+    select_with_response,
 };
 use rspice_vocabulary::property::{DisplayMode, PropertyDefinition, PropertyType, PropertyValue};
 use rspice_vocabulary::quantity::{
@@ -238,8 +240,24 @@ impl ValueEditorOutput {
     }
 }
 
-/// Render the appropriate value editor for a property type, for a part of
-/// `kind` when the form edits one.
+/// What an empty model field says a device with no model runs.
+pub const STANDARD_SPICE_DEFAULTS: &str = "SPICE defaults";
+
+/// What an empty model field says where the device cannot run without one.
+pub const CHOOSE_A_MODEL: &str = "Choose a model";
+
+/// What the empty model field of `part` shows: the standard defaults its
+/// family runs, or a prompt where it cannot run without a model of its own.
+/// `None` for a part that takes no model, or names one.
+pub fn empty_model_stand_in(part: &Component) -> Option<EmptyStandIn<'static>> {
+    match part.unchosen_model()? {
+        UnchosenModel::StandardDefaults(_) => Some(EmptyStandIn::Default(STANDARD_SPICE_DEFAULTS)),
+        UnchosenModel::MustBeChosen(_) => Some(EmptyStandIn::Prompt(CHOOSE_A_MODEL)),
+    }
+}
+
+/// Render the appropriate value editor for a property type, for `part` when
+/// the form edits one.
 ///
 /// An empty value shows `hint` in its place, faint: the value that applies
 /// while the field is empty.
@@ -258,7 +276,7 @@ pub fn render_value_editor(
     width: f32,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
-    kind: Option<ComponentType>,
+    part: Option<&Component>,
 ) -> ValueEditorOutput {
     if def.read_only || def.display_mode == DisplayMode::Readonly {
         let t = Tokens::get(ui.ctx());
@@ -294,7 +312,14 @@ pub fn render_value_editor(
             quantity_policy,
             number_locale,
         ),
-        PropertyType::String => render_string_editor(ui, def, current, hint, width),
+        PropertyType::String => {
+            // An empty model field says what the part runs without one, as
+            // the inspector's does.
+            let stand_in = part
+                .filter(|_| def.name == "model")
+                .and_then(empty_model_stand_in);
+            render_string_editor(ui, def, current, hint, width, stand_in)
+        }
         PropertyType::Expression => render_expression_editor(
             ui,
             def,
@@ -305,7 +330,9 @@ pub fn render_value_editor(
             quantity_policy,
             number_locale,
         ),
-        PropertyType::Enum => render_enum_editor(ui, def, current, width, kind),
+        PropertyType::Enum => {
+            render_enum_editor(ui, def, current, width, part.map(|part| part.kind))
+        }
         PropertyType::Boolean => render_boolean_editor(ui, def, current, width),
     }
 }
@@ -366,6 +393,7 @@ fn render_string_editor(
     current: &PropertyValue,
     hint: &str,
     width: f32,
+    stand_in: Option<EmptyStandIn<'_>>,
 ) -> ValueEditorOutput {
     let text = match current {
         PropertyValue::String(s) => s.clone(),
@@ -373,7 +401,12 @@ fn render_string_editor(
     };
 
     let mut new_text = text.clone();
-    let response = mono_input_with_hint(ui, &def.display_name, &mut new_text, hint, width, None);
+    let response = match stand_in {
+        Some(stand_in) => {
+            mono_input_standing_in(ui, &def.display_name, &mut new_text, width, stand_in)
+        }
+        None => mono_input_with_hint(ui, &def.display_name, &mut new_text, hint, width, None),
+    };
     if response.changed() && new_text != text {
         return ValueEditorOutput::control(response.id, Some(PropertyValue::String(new_text)));
     }
