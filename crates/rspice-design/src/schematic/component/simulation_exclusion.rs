@@ -60,21 +60,20 @@ mod tests {
     use rspice_design_model::Point;
 
     fn drawing() -> SchematicDocument {
-        let mut document = SchematicDocument::default();
-        document.components = vec![
-            Component::new(1, ComponentType::Resistor, Point::new(0, 0))
-                .with_name_value("R1", "1k"),
-            Component::new(2, ComponentType::Resistor, Point::new(100, 0))
-                .with_name_value("R2", "2k"),
-        ];
-        document
-            .wires
-            .push(Wire::new(10, vec![Point::new(40, 0), Point::new(80, 0)]));
-        document.connections = vec![
-            WireConnection::new(10, 0, 1, "-"),
-            WireConnection::new(10, 1, 2, "+"),
-        ];
-        document
+        SchematicDocument {
+            components: vec![
+                Component::new(1, ComponentType::Resistor, Point::new(0, 0))
+                    .with_name_value("R1", "1k"),
+                Component::new(2, ComponentType::Resistor, Point::new(100, 0))
+                    .with_name_value("R2", "2k"),
+            ],
+            wires: vec![Wire::new(10, vec![Point::new(40, 0), Point::new(80, 0)])],
+            connections: vec![
+                WireConnection::new(10, 0, 1, "-"),
+                WireConnection::new(10, 1, 2, "+"),
+            ],
+            ..SchematicDocument::default()
+        }
     }
 
     #[test]
