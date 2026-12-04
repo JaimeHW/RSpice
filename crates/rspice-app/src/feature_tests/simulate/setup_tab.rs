@@ -18,7 +18,7 @@ use super::commit_rule::{
     PLANNED_STOP, analyses_page, field_and_focus, planned_stop, press_run_control, ran_to,
     run_to_its_end, type_into,
 };
-use crate::feature_tests::replay::{PRIMARY, Replay, only};
+use crate::feature_tests::replay::{Control, PRIMARY, Replay, only};
 use crate::workbench::RSpiceApp;
 
 /// The commit rule's circuit and plan, in Design with the Inspector tab
@@ -408,11 +408,9 @@ fn outputs(app: &RSpiceApp) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Delete on a selected output row of the Setup tab deletes the output, as
-/// it deletes an analysis or a variable there, and one Undo brings it back.
-#[test]
-fn delete_on_a_selected_output_row_deletes_the_output() {
-    let mut replay = design();
+/// The Setup tab with the active test's output `vout` listed, and its row
+/// pressed: where the row stands.
+fn select_the_output_row(replay: &mut Replay) -> egui::Pos2 {
     let model = &mut replay.app.state.model;
     let plan = rspice_app_simulate::workbench::surfaces::simulate::fixtures::plan_id(model);
     let output = rspice_app_state::state::SavedOutput::new(
@@ -433,10 +431,28 @@ fn delete_on_a_selected_output_row_deletes_the_output() {
         .find(|control| control.label.starts_with("Outputs: vout"))
         .unwrap_or_else(|| panic!("the Setup tab lists the output"));
     replay.click(&row.label, row.role);
+    row.center
+}
 
-    replay.key(Key::Delete, Modifiers::NONE);
+/// Whether the Setup tab draws the output row.
+fn draws_the_output(controls: &[Control]) -> bool {
+    controls
+        .iter()
+        .any(|control| control.label.starts_with("Outputs: vout"))
+}
 
+/// Delete on a selected output row of the Setup tab deletes the output, as
+/// it deletes an analysis or a variable there, and one Undo brings it back.
+#[test]
+fn delete_on_a_selected_output_row_deletes_the_output() {
+    let mut replay = design();
+    select_the_output_row(&mut replay);
+
+    let drawn = replay.key(Key::Delete, Modifiers::NONE);
+
+    assert!(!draws_the_output(&drawn), "the row is gone from the tab");
     assert!(outputs(&replay.app).is_empty(), "the output is gone");
-    replay.key(Key::Z, PRIMARY);
+    let drawn = replay.key(Key::Z, PRIMARY);
+    assert!(draws_the_output(&drawn), "one Undo draws the row again");
     assert_eq!(outputs(&replay.app), ["vout"], "one Undo brings it back");
 }
