@@ -150,8 +150,9 @@ impl FourierConfig {
             refused.refuse("Periods", "Number of periods must be at least 1");
         }
         let available = self.periods_in_window();
-        if refused.reads(&["Fundamental", "From", "To", "Periods"]) && !available.is_finite()
-            || available + 16.0 * f64::EPSILON * available.abs() < self.num_periods as f64
+        if refused.reads(&["Fundamental", "From", "To", "Periods"])
+            && (!available.is_finite()
+                || available + 16.0 * f64::EPSILON * available.abs() < self.num_periods as f64)
         {
             refused.refuse(
                 "Periods",
