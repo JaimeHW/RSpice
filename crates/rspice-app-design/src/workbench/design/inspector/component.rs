@@ -35,10 +35,17 @@ pub fn component_panel(
     if !routes.is_empty() {
         buttons.push(crate::workbench::design_system::title_menu_button());
     }
+    // A part with no name of its own, a ground, is titled by what it is.
+    let kind = component_title_kind(&component);
+    let (title, kind) = if component.name.trim().is_empty() {
+        (kind.as_str(), None)
+    } else {
+        (component.name.as_str(), Some(kind.as_str()))
+    };
     let pressed = object_title_with(
         ui,
-        &component.name,
-        Some(&component_title_kind(&component)),
+        title,
+        kind,
         (occurrence != "/").then_some(occurrence.as_str()),
         buttons,
     );
@@ -156,7 +163,10 @@ fn identity_section_with(
         .library_cell
         .as_ref()
         .is_some_and(|binding| binding.is_executable_builtin());
-    if !runs_contract && !value_is_a_parameter(cx.state, cx.model, component) {
+    if !runs_contract
+        && takes_a_value(cx.model, component)
+        && !value_is_a_parameter(cx.state, cx.model, component)
+    {
         let value_rejection = edit_row(ui, cx, component, InlineEditField::Value, "Value");
         field_rejection_slot(
             ui,
@@ -217,6 +227,14 @@ pub(super) fn simulation_exclusion_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeatur
             &mut *cx.handles.run_controller,
         );
     }
+}
+
+/// Whether the instance's card takes a value at all. A ground is node 0,
+/// and a schematic block's card names its cell and its parameters; neither
+/// has a value to set, unless an older drawing left one to read.
+fn takes_a_value(model: &Model, component: &Component) -> bool {
+    component.kind != ComponentType::Ground
+        && (!component.value.trim().is_empty() || !model.instantiates_schematic_view(component))
 }
 
 /// What the title band's buttons and menu can do for one instance.
@@ -819,8 +837,6 @@ fn parameters_section_with(
     contract: &[InlineParameterContract],
 ) {
     let editable = !cx.model.schematic_edit_read_only();
-    section_header_words(ui, "Parameters", (!editable).then_some("read-only"));
-    source_function_row(ui, cx, component, editable);
     // Every parameter the component editor offers is present, in its groups,
     // even on a freshly placed instance whose parameter string is still
     // empty. Values the sheet does not declare follow, and are never hidden.
@@ -830,6 +846,24 @@ fn parameters_section_with(
         .filter(|row| !row.is_identity())
         .cloned()
         .collect::<Vec<_>>();
+    let raw_field = InlineEditField::Parameters;
+    let raw_editor_active = cx
+        .wb
+        .inline_edit
+        .buffer_for(component.id, &raw_field)
+        .is_some();
+    // A ground, and a schematic block that declares no parameter, has nothing
+    // to set: no section, rather than a box of raw text it does not hold.
+    let holds_raw_text = !component.params.trim().is_empty() || raw_editor_active;
+    if parameter_contract.is_empty()
+        && !holds_raw_text
+        && (component.kind == ComponentType::Ground
+            || cx.model.instantiates_schematic_view(component))
+    {
+        return;
+    }
+    section_header_words(ui, "Parameters", (!editable).then_some("read-only"));
+    source_function_row(ui, cx, component, editable);
     // Where the sheet has a model row, it binds the model in its group, with
     // Browse beside it as in the component editor; otherwise the binding is
     // stated above the rows.
@@ -844,12 +878,6 @@ fn parameters_section_with(
         model_binding(ui, cx, component, evidence, None);
     }
 
-    let raw_field = InlineEditField::Parameters;
-    let raw_editor_active = cx
-        .wb
-        .inline_edit
-        .buffer_for(component.id, &raw_field)
-        .is_some();
     if parameter_contract.is_empty() || raw_editor_active {
         let rejection = edit_row_with_hint(
             ui,
@@ -1256,7 +1284,13 @@ fn model_binding(
             browse_component_model(cx, component.id);
         }
         field_rejection_slot(ui, cx.wb, component.id, &field, rejection.as_deref());
-    } else if let Some(model) = evidence.model.as_deref() {
+    } else if let Some(model) = evidence
+        .model
+        .as_deref()
+        .filter(|_| !cx.model.instantiates_schematic_view(component))
+    {
+        // A schematic block runs its own drawing, which its Library cell and
+        // View rows name; it has no model.
         property_row(ui, "Model", model);
     }
     if let Some((problem, text)) = evidence.problem.as_ref() {

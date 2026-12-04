@@ -62,6 +62,13 @@ impl Model {
             .is_some_and(|(_, view)| view.view_type.is_hdl_source())
     }
 
+    /// Whether `component` is an instance of a schematic view: a block whose
+    /// netlist is its own drawing, with no model or value of its own.
+    pub fn instantiates_schematic_view(&self, component: &Component) -> bool {
+        self.bound_view(component)
+            .is_some_and(|(_, view)| view.view_type == crate::state::ViewType::Schematic)
+    }
+
     /// Whether `component`'s property sheet is its module's compiled contract.
     pub fn has_compiled_parameter_sheet(&self, component: &Component) -> bool {
         self.bound_view(component)
