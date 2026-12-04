@@ -287,7 +287,7 @@ pub(crate) fn tests_list(
             actions.push(TestsAction::SetEnabled(list.targets(row.id), on));
         }
         match shown.renamed {
-            Some(EditOutcome::Commit) => {
+            Some(EditOutcome::Commit | EditOutcome::Left) => {
                 if let Some(field) = list.rename.take() {
                     actions.push(TestsAction::CommitName(field.id, field.text));
                 }

@@ -445,7 +445,9 @@ fn variables_table(
         .editing(editor)
         .show(ui, |index| cells[index].clone());
     match response.edited {
-        Some(EditOutcome::Commit) => acts.extend(panel.value.take().map(Act::CommitValue)),
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
+            acts.extend(panel.value.take().map(Act::CommitValue))
+        }
         Some(EditOutcome::Cancel) => acts.push(Act::CancelValue),
         None => {}
     }

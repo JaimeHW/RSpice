@@ -302,13 +302,9 @@ fn rename_field(
             .margin(egui::Margin::symmetric(RENAME_MARGIN, 0))
             .desired_width(field.width()),
     );
-    response.lost_focus().then(|| {
-        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-            EditOutcome::Cancel
-        } else {
-            EditOutcome::Commit
-        }
-    })
+    response
+        .lost_focus()
+        .then(|| EditOutcome::of_lost_focus(ui))
 }
 
 /// The lead's check box in `slot`: its target the box and the row's inset

@@ -440,7 +440,7 @@ fn rules(ui: &mut Ui, limits: &mut Option<SoaDialogState>, request: Option<BarRe
         state.selection = None;
     }
     match response.edited {
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(cell) = open.take()
                 && cell.text.trim() != cell.seed.trim()
             {

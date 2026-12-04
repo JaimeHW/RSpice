@@ -677,7 +677,9 @@ pub(super) fn show(
         ));
     }
     match response.edited.or(response.head_edited) {
-        Some(EditOutcome::Commit) => acts.extend(page.open.take().map(Act::Commit)),
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
+            acts.extend(page.open.take().map(Act::Commit))
+        }
         Some(EditOutcome::Cancel) => acts.extend(page.open.take().map(Act::Cancel)),
         None => {}
     }

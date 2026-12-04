@@ -1325,13 +1325,9 @@ impl DataTable<'_> {
             ui.memory_mut(|memory| memory.surrender_focus(id));
             return (Some(EditOutcome::Commit), onward);
         }
-        let outcome = response.lost_focus().then(|| {
-            if ui.input(|input| input.key_pressed(Key::Escape)) {
-                EditOutcome::Cancel
-            } else {
-                EditOutcome::Commit
-            }
-        });
+        let outcome = response
+            .lost_focus()
+            .then(|| EditOutcome::of_lost_focus(ui));
         (outcome, None)
     }
 

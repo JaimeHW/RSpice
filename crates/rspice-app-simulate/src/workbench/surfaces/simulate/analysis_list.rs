@@ -872,7 +872,7 @@ pub(super) fn analysis_list(
         actions.push(ListAction::StartRename(named.id));
     }
     match response.edited {
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(field) = list.rename.take() {
                 actions.push(ListAction::CommitName(field.id, field.text));
             }

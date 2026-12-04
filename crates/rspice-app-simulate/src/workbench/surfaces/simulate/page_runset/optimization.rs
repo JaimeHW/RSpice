@@ -557,7 +557,7 @@ fn goals(
 
     match response.edited {
         Some(EditOutcome::Cancel) => open = None,
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(typed) = open.take()
                 && commit_number(cx, &rows, &typed).is_err()
             {

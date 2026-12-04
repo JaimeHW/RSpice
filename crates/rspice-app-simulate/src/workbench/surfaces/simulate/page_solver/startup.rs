@@ -527,7 +527,9 @@ fn table(
 
     let mut acts = Vec::new();
     match response.edited {
-        Some(EditOutcome::Commit) => acts.extend(grid.open.take().map(Act::Commit)),
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
+            acts.extend(grid.open.take().map(Act::Commit))
+        }
         Some(EditOutcome::Cancel) => acts.extend(grid.open.take().map(Act::Cancel)),
         None => {}
     }

@@ -1050,10 +1050,29 @@ pub struct HeadEditor<'a> {
 /// How an open cell was closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditOutcome {
-    /// Enter, Tab, or the field let go of the keyboard: apply what was typed.
+    /// Enter or Tab: apply what was typed, and carry on to what comes next.
     Commit,
+    /// The field let go of the keyboard some other way, most often to a
+    /// click elsewhere: apply what was typed, and open nothing after it.
+    Left,
     /// Escape: leave the value as it was.
     Cancel,
+}
+
+impl EditOutcome {
+    /// How a field that let go of the keyboard this frame was closed: by
+    /// Escape, by Enter, or some other way, a click elsewhere most often.
+    pub(crate) fn of_lost_focus(ui: &Ui) -> Self {
+        ui.input(|input| {
+            if input.key_pressed(Key::Escape) {
+                Self::Cancel
+            } else if input.key_pressed(Key::Enter) {
+                Self::Commit
+            } else {
+                Self::Left
+            }
+        })
+    }
 }
 
 /// A cell, by its row in the page's own order and, when the reader pointed

@@ -426,6 +426,50 @@ fn a_clicked_cell_shows_no_box_and_the_arrows_ring_the_cursor_in_grey() {
 }
 
 #[test]
+fn a_cell_closed_by_a_click_elsewhere_reports_it_was_left_and_enter_commits() {
+    let ctx = context();
+    let columns = named_columns();
+    let mut state = TableState::default();
+    let mut text = String::from("1.0");
+    let draw = |state: &mut TableState, focus: bool, text: &mut String, events| {
+        frame(&ctx, WIDTH, events, |ui| {
+            DataTable::new("leave", &columns, 4)
+                .state(state)
+                .editing(Some(CellEditor {
+                    row: 1,
+                    column: 1,
+                    text: &mut *text,
+                    focus,
+                }))
+                .show(ui, editable_row)
+        })
+    };
+    let (_, geometry, _) = draw(&mut state, true, &mut text, Vec::new());
+    let name = cell(&geometry, 0);
+    let row_three = geometry.one("table.line.3").expect("row 3");
+    let _ = draw(&mut state, false, &mut text, Vec::new());
+    let edited = [
+        click(Pos2::new(name.center().x, row_three.center().y)),
+        Vec::new(),
+    ]
+    .into_iter()
+    .find_map(|events| draw(&mut state, false, &mut text, events).0.edited);
+    assert_eq!(
+        edited,
+        Some(EditOutcome::Left),
+        "a click elsewhere leaves the cell"
+    );
+
+    let _ = draw(&mut state, true, &mut text, Vec::new());
+    let (response, _, _) = draw(&mut state, false, &mut text, vec![key(Key::Enter)]);
+    assert_eq!(
+        response.edited,
+        Some(EditOutcome::Commit),
+        "Enter commits it"
+    );
+}
+
+#[test]
 fn the_selection_follows_its_row_through_a_sort_and_a_refreshed_run() {
     let mut table = Keyed::new(9);
     let _ = table.click_row(4);

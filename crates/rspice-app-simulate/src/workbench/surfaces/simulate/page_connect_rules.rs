@@ -853,7 +853,7 @@ fn run_table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, block: &RunConnectRu
 
     let mut edits = Vec::new();
     match response.edited {
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(closed) = open.take()
                 && closed.text != closed.was
                 && let Some((statement, column)) = settable(block, closed.row, closed.column)

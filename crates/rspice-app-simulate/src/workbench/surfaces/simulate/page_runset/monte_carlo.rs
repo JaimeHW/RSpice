@@ -658,7 +658,7 @@ fn parameters(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, digits: usize) {
 
     match response.edited {
         Some(EditOutcome::Cancel) => open = None,
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(typed) = open.take()
                 && commit_sigma(cx, &typed).is_err()
             {

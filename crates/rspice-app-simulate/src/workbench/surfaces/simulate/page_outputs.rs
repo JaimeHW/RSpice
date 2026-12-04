@@ -591,7 +591,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         ));
     }
     match response.edited {
-        Some(EditOutcome::Commit) => acts.extend(open.take().map(Act::Commit)),
+        Some(EditOutcome::Commit | EditOutcome::Left) => acts.extend(open.take().map(Act::Commit)),
         Some(EditOutcome::Cancel) => acts.extend(open.take().map(Act::Cancel)),
         None => {}
     }

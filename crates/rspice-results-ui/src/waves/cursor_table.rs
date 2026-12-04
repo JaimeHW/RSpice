@@ -1084,7 +1084,7 @@ fn paint_table(
     }
     match response.edited {
         Some(EditOutcome::Cancel) => draft = None,
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(open) = draft.take()
                 && open.text.trim() != open.seed.trim()
                 && let Some(reading) = table.columns.get(open.column)

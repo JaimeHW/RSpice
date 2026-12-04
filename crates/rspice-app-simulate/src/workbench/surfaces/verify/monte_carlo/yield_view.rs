@@ -389,7 +389,7 @@ pub(in super::super) fn yield_view(
     }
     match response.edited {
         Some(EditOutcome::Cancel) => draft = None,
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             asked.committed = draft
                 .take()
                 .filter(|open| open.text.trim() != open.seed.trim())

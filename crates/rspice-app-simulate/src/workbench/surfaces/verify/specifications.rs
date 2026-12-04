@@ -345,7 +345,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
 
     match response.edited {
         Some(EditOutcome::Cancel) => draft = None,
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(open) = draft.take()
                 && open.text.trim() != open.seed.trim()
                 && let Some(index) = view.row(&open.measurement)

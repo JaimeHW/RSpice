@@ -772,7 +772,7 @@ fn table(ui: &mut Ui, page: &Page) -> Option<Asked> {
     }
     match response.edited {
         Some(EditOutcome::Cancel) => draft = None,
-        Some(EditOutcome::Commit) => {
+        Some(EditOutcome::Commit | EditOutcome::Left) => {
             if let Some(open) = draft.take()
                 && let Some(row) = page.rows.get(open.row)
                 && let (Some(id), Some((expression, _))) = (row.kept, &row.definition)
