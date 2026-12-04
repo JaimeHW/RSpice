@@ -11,6 +11,7 @@ use super::{
     movement::orthogonal_route_for_corresponding_points,
     rotation::Rotation,
     selection::Selection,
+    wire::WireSegment,
 };
 use rspice_design_model::Point;
 
@@ -432,7 +433,9 @@ fn map_shape_points(geometry: &mut DocumentationShapeGeometry, map: impl Fn(Poin
 /// Carry every unselected wire point that sat on a moved position to where
 /// that position went. A square wire is rerouted with square corners, as
 /// Move reroutes it, and the part connections that index its points follow.
-/// Returns each wire it laid again with the vertices it had.
+/// A leg at the end of an unselected wire that a turned wire lies along
+/// comes off ([`retract_legs_along`]). Returns each wire it laid again with the
+/// vertices it had.
 fn follow_with_unselected_wires(
     document: &mut SchematicDocument,
     selection: &Selection,
@@ -445,41 +448,103 @@ fn follow_with_unselected_wires(
             .find(|(before, _)| before == point)
             .map(|(_, after)| *after)
     };
+    let turned_runs: Vec<WireSegment> = document
+        .wires
+        .iter()
+        .filter(|wire| selection.has_wire(wire.id))
+        .flat_map(|wire| wire.segments())
+        .collect();
     for index in 0..document.wires.len() {
         let wire = &document.wires[index];
         if selection.has_wire(wire.id) {
             continue;
         }
+        let wire_id = wire.id;
         let followed: Vec<Point> = wire
             .points
             .iter()
             .map(|point| moved_to(point).unwrap_or(*point))
             .collect();
-        if followed == wire.points {
+        // A wire nothing moved is laid again only where a turned wire came
+        // to lie along its end.
+        let (mut route, mut point_indices) = if followed == wire.points {
+            (followed, (0..wire.points.len()).collect())
+        } else {
+            let rerouted = wire.is_orthogonal().then(|| {
+                orthogonal_route_for_corresponding_points(
+                    document,
+                    wire_id,
+                    &wire.points,
+                    &followed,
+                )
+            });
+            match rerouted {
+                Some(Ok(rerouted)) => rerouted,
+                Some(Err(_)) | None => {
+                    relaid.push((wire_id, wire.points.clone()));
+                    document.wires[index].points = followed;
+                    continue;
+                }
+            }
+        };
+        let connections = &document.connections;
+        let pinned = |vertex: usize| {
+            connections.iter().any(|connection| {
+                connection.wire_id == wire_id
+                    && point_indices.get(connection.point_index) == Some(&vertex)
+            })
+        };
+        let kept = retract_legs_along(&route, &turned_runs, pinned);
+        if kept != (0..route.len()) {
+            route = route[kept.clone()].to_vec();
+            for moved_to in &mut point_indices {
+                *moved_to = (*moved_to).clamp(kept.start, kept.end - 1) - kept.start;
+            }
+        }
+        if route == document.wires[index].points {
             continue;
         }
-        let wire_id = wire.id;
-        relaid.push((wire_id, wire.points.clone()));
-        let rerouted = wire.is_orthogonal().then(|| {
-            orthogonal_route_for_corresponding_points(document, wire_id, &wire.points, &followed)
-        });
-        match rerouted {
-            Some(Ok((route, point_indices))) => {
-                for connection in document
-                    .connections
-                    .iter_mut()
-                    .filter(|connection| connection.wire_id == wire_id)
-                {
-                    if let Some(&moved) = point_indices.get(connection.point_index) {
-                        connection.point_index = moved;
-                    }
-                }
-                document.wires[index].points = route;
+        relaid.push((wire_id, document.wires[index].points.clone()));
+        for connection in document
+            .connections
+            .iter_mut()
+            .filter(|connection| connection.wire_id == wire_id)
+        {
+            if let Some(&moved) = point_indices.get(connection.point_index) {
+                connection.point_index = moved;
             }
-            Some(Err(_)) | None => document.wires[index].points = followed,
         }
+        document.wires[index].points = route;
     }
     relaid
+}
+
+/// The vertices of `route`, an unselected wire after a turn, left once each
+/// leg at either end lying along one of `runs`, the turned wires' runs,
+/// comes off, until a leg leaves them or one leg is left: a wire whose end
+/// swung round onto a turned wire's far end would otherwise come back along
+/// it to its own run, and a turned wire can come to lie along a wire that
+/// ends on it; either way two wires would lie on each other. The end then
+/// meets the turned wire where the wire leaves it. An end a pin holds
+/// (`pinned`) stays.
+fn retract_legs_along(
+    route: &[Point],
+    runs: &[WireSegment],
+    pinned: impl Fn(usize) -> bool,
+) -> std::ops::Range<usize> {
+    let along = |from: Point, to: Point| {
+        runs.iter()
+            .any(|run| run.contains_point(from) && run.contains_point(to))
+    };
+    let mut end = route.len();
+    while end > 2 && along(route[end - 1], route[end - 2]) && !pinned(end - 1) {
+        end -= 1;
+    }
+    let mut start = 0;
+    while end - start > 2 && along(route[start], route[start + 1]) && !pinned(start) {
+        start += 1;
+    }
+    start..end
 }
 
 /// The names the deck writes every loop probe drawn on this sheet under, which

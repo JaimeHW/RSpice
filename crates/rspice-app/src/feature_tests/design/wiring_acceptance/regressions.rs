@@ -591,3 +591,92 @@ fn aligning_parts_keeps_a_selected_probe_on_its_pin() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A lone straight wire flipped along its own run, or turned twice, lies
+/// where it lay. The wire that met its end swung round onto the far end and
+/// came back along the flipped wire to its own run: two wires lay on each
+/// other there, and a later click or drag picked the hidden one. After the
+/// flip the wire on the end keeps its course; after two turns it still meets
+/// the turned wire and lies on no other wire. One undo takes each turn back.
+#[test]
+fn a_wire_flipped_along_its_run_leaves_the_wire_on_its_end_in_place() {
+    let mut wrong = Vec::new();
+    for turns in [
+        &[SelectionTransform::MirrorVertical][..],
+        &[SelectionTransform::RotateClockwise; 2][..],
+        &[SelectionTransform::RotateCounterClockwise; 2][..],
+    ] {
+        let mut bench = Bench::new(&[]);
+        bench.draw_wire(&[p(200, 340), p(200, 400)]);
+        bench.draw_wire(&[p(200, 400), p(380, 400)]);
+        let flipped = wire_with_end(&bench, p(200, 340));
+        let drawn = bench.state().model.schematic.document().wires.clone();
+        bench.select(|selection| selection.select_wire(flipped));
+        for turn in turns {
+            bench.turn_selection(*turn);
+        }
+        let document = bench.state().model.schematic.document();
+        let turned = document.wires.iter().find(|wire| wire.id == flipped);
+        let follower = document.wires.iter().find(|wire| wire.id != flipped);
+        let (Some(turned), Some(follower)) = (turned, follower) else {
+            panic!("{turns:?} lost a wire:\n{}", bench.describe());
+        };
+        let mut ends =
+            [turned.points[0], turned.points[turned.points.len() - 1]].map(|end| (end.x, end.y));
+        ends.sort_unstable();
+        if ends != [(200, 340), (200, 400)] {
+            wrong.push(format!("{turns:?} moved the wire:\n{}", bench.describe()));
+        }
+        let meets = [
+            follower.points[0],
+            follower.points[follower.points.len() - 1],
+        ]
+        .into_iter()
+        .any(|end| turned.contains_point(end));
+        if !meets || doubled_stretch(document.wires.iter().map(|wire| wire.points.as_slice())) {
+            wrong.push(format!("{turns:?} left:\n{}", bench.describe()));
+        }
+        if turns.len() == 1 && follower.points != [p(200, 400), p(380, 400)] {
+            wrong.push(format!(
+                "the flip moved the wire on its end:\n{}",
+                bench.describe()
+            ));
+        }
+        for _ in turns {
+            bench.undo();
+        }
+        if bench.state().model.schematic.document().wires != drawn {
+            wrong.push(format!("undoing {turns:?} left:\n{}", bench.describe()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Whether two of `wires`, each its vertices, square and on the 10 grid,
+/// run along the same stretch.
+fn doubled_stretch<'a>(wires: impl IntoIterator<Item = &'a [Point]>) -> bool {
+    let mut stretches = std::collections::HashSet::new();
+    for points in wires {
+        let mut own = std::collections::HashSet::new();
+        for leg in points.windows(2) {
+            let step = Point::new(
+                (leg[1].x - leg[0].x).signum() * 10,
+                (leg[1].y - leg[0].y).signum() * 10,
+            );
+            let mut at = leg[0];
+            while at != leg[1] {
+                let next = Point::new(at.x + step.x, at.y + step.y);
+                own.insert((
+                    (at.x.min(next.x), at.y.min(next.y)),
+                    (at.x.max(next.x), at.y.max(next.y)),
+                ));
+                at = next;
+            }
+        }
+        if !stretches.is_disjoint(&own) {
+            return true;
+        }
+        stretches.extend(own);
+    }
+    false
+}
