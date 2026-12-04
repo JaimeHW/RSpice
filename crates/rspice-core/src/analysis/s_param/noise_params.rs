@@ -2,7 +2,8 @@
 //! Norton current-noise correlation matrix.
 //!
 //! These are the Maas/ngspice `.SP donoise` equations, normalized by `4*k*T`
-//! at the actual circuit temperature. The quantities produced are the ones an
+//! at the source temperature the noise figure refers to (the circuit's unless
+//! port 1 states NOISETEMP=). The quantities produced are the ones an
 //! RF designer expects on a datasheet:
 //!
 //! - `Rn`   — equivalent noise resistance
@@ -50,7 +51,7 @@ impl TwoPortNoise {
 /// current-noise covariance `Cy`.
 ///
 /// `input_reference_impedance` is port 1's reference impedance and
-/// `temperature` the circuit temperature in kelvin. Both matrices are 2x2,
+/// `temperature` the source temperature in kelvin. Both matrices are 2x2,
 /// indexed `[row][column]`.
 pub fn derive_two_port_noise(
     admittance: &[Vec<Complex64>],

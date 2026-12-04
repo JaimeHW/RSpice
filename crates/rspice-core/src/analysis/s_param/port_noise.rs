@@ -89,7 +89,8 @@ pub(crate) enum PortNoiseAssemblyError {
 /// One `.SP DONOISE` run's assembled port-noise evidence.
 #[derive(Debug, Clone)]
 pub struct PortNoiseAssembly {
-    /// Circuit temperature the noise parameters were derived at, in kelvin.
+    /// Temperature the noise parameters refer to, in kelvin: port 1's
+    /// termination noise temperature, the circuit's unless it states NOISETEMP=.
     pub reference_temperature_kelvin: Value,
     /// Validated correlation sweep, one point per swept frequency, in the
     /// exact shape the shared port-noise result document accepts.

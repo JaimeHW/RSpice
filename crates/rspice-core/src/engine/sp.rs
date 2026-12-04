@@ -216,6 +216,13 @@ impl Engine {
             engine.config().temperature,
             crate::constants::celsius_to_kelvin,
         );
+        // The noise figure refers to the source port 1 is: its termination's
+        // noise temperature, the circuit's unless the port states one.
+        let reference_temperature = if do_noise {
+            termination_noise_temperature(&ac_bias, &rf_ports[0], temperature)?
+        } else {
+            temperature
+        };
         let (noise_bias, mut noise_matrix, noise_linearization) =
             if let Some(circuit) = noise_circuit {
                 let names = ports
@@ -305,7 +312,7 @@ impl Engine {
                             std::slice::from_ref(&matrix),
                             count,
                             vec![point],
-                            temperature,
+                            reference_temperature,
                             abort,
                         )
                         .map_err(map_port_noise_error)?,
@@ -518,6 +525,44 @@ pub(crate) fn card_frequency_grid(
 }
 
 /// Read the termination from the same small-signal storage used by AC stamping.
+/// The temperature a port's termination makes its noise at: the circuit's
+/// `ambient`, unless the port states `NOISETEMP=`.
+pub(super) fn termination_noise_temperature(
+    circuit: &crate::CircuitData,
+    port: &MaterializedRfPort,
+    ambient: Value,
+) -> Result<Value, SimulationError> {
+    let named = |names: &[String]| {
+        names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(&port.termination))
+    };
+    let (kelvin, noisy) = if let Some(index) = named(&circuit.resistors.names) {
+        (
+            circuit.resistor_noise_temperature(index, ambient),
+            circuit.resistors.noisy[index],
+        )
+    } else if let Some(index) = named(&circuit.resistor_branches.names) {
+        (
+            circuit.resistor_branches.noise_temperature(index, ambient),
+            circuit.resistor_branches.noisy[index],
+        )
+    } else {
+        return Err(SimulationError::Circuit(format!(
+            "SP port '{}' is missing its realized termination '{}'",
+            port.port.source_name, port.termination
+        )));
+    };
+    if !noisy || !kelvin.is_finite() || kelvin <= 0.0 {
+        return Err(SimulationError::Circuit(format!(
+            ".SP DONOISE refers its noise figure to the noise of port 1, and port '{}' \
+             is noiseless; give it a NOISETEMP= above absolute zero",
+            port.port.source_name
+        )));
+    }
+    Ok(kelvin)
+}
+
 pub(super) fn termination_impedance(
     circuit: &crate::CircuitData,
     port: &MaterializedRfPort,
@@ -671,6 +716,85 @@ mod tests {
             assert!(parameters.valid, "an assembled figure is always physical");
             assert!(parameters.noise_factor >= 1.0 - 1.0e-9);
         }
+    }
+
+    /// A series resistance R between two R0 ports has the noise factor
+    /// 1 + (R/R0)(T/T0): its noise at the circuit's T over the source port's
+    /// at T0. NOISETEMP= sets T0; without it T0 is the circuit's.
+    #[test]
+    fn the_noise_figure_refers_to_the_input_port_noise_temperature() {
+        let factor = |ports: &str, circuit_celsius: &str| {
+            let deck = format!(
+                "series resistor\nP1 p1 0 PORT=1 Z0=50 {ports}\nP2 p2 0 PORT=2 Z0=50 {ports}\n\
+                 R1 p1 p2 50\n.temp {circuit_celsius}\n.sp lin 1 1meg 1meg 1\n.end\n"
+            );
+            let netlist = Netlist::parse(&deck).expect("deck parses");
+            let run = Engine::new(SimulationConfig::default())
+                .run_sp_with_abort(&netlist, &sp_card(&netlist), &NoAbort)
+                .expect(".SP DONOISE runs");
+            let noise = run.port_noise.expect("the card requested port noise");
+            noise.two_port.expect("two ports")[0].noise_factor
+        };
+        for (ports, celsius, expected) in [
+            ("NOISETEMP=290", "16.85", 2.0),
+            ("NOISETEMP=290", "26.85", 1.0 + 300.0 / 290.0),
+            ("", "26.85", 2.0),
+        ] {
+            let actual = factor(ports, celsius);
+            assert!(
+                (actual - expected).abs() <= 1e-9 * expected,
+                "{ports} at {celsius} C: F = {actual}, closed form {expected}"
+            );
+        }
+        let netlist = Netlist::parse(
+            "cold source\nP1 p1 0 PORT=1 NOISETEMP=0\nP2 p2 0 PORT=2\nR1 p1 p2 50\n\
+             .sp lin 1 1meg 1meg 1\n.end\n",
+        )
+        .expect("deck parses");
+        let refused = Engine::new(SimulationConfig::default())
+            .run_sp_with_abort(&netlist, &sp_card(&netlist), &NoAbort)
+            .expect_err("a noiseless port 1 has no noise figure")
+            .to_string();
+        assert!(refused.contains("port 'P1' is noiseless"), "{refused}");
+    }
+
+    /// The port's resistance makes its noise at NOISETEMP= in every noise
+    /// analysis: across a noiseless matched load, its 4kTR0 is quartered by
+    /// the divider, at whatever the circuit's temperature is.
+    #[test]
+    fn a_port_resistance_makes_its_noise_at_its_noise_temperature() {
+        let output_noise = |noisetemp: &str| {
+            // R1 first, so `in` is node 1.
+            let netlist = Netlist::parse(&format!(
+                "port noise\nR1 in 0 50 noisy=0\nP1 in 0 PORT=1 Z0=50 {noisetemp}\n.end\n"
+            ))
+            .expect("deck parses");
+            Engine::new(SimulationConfig::default())
+                .run_noise(&netlist, 1, &[1.0e3], 300.15)
+                .expect(".NOISE runs")[0]
+                .output_noise_density
+        };
+        let quarter = |kelvin: f64| crate::constants::K_BOLTZMANN * kelvin * 50.0;
+        for kelvin in [0.0, 290.0, 600.0] {
+            let actual = output_noise(&format!("NOISETEMP={kelvin}"));
+            assert!(
+                (actual - quarter(kelvin)).abs() <= 1e-9 * quarter(290.0),
+                "NOISETEMP={kelvin}: {actual} V^2/Hz, closed form {}",
+                quarter(kelvin)
+            );
+        }
+        let ambient = output_noise("");
+        assert!((ambient - quarter(300.15)).abs() <= 1e-9 * quarter(300.15));
+        let netlist = Netlist::parse("cold\nR1 in 0 50\nP1 in 0 PORT=1 NOISETEMP=-1\n.end\n")
+            .expect("the port elaborates when the circuit is built");
+        let refused = Engine::new(SimulationConfig::default())
+            .run_noise(&netlist, 1, &[1.0e3], 300.15)
+            .expect_err("a negative noise temperature is refused")
+            .to_string();
+        assert!(
+            refused.contains("non-negative finite NOISETEMP"),
+            "{refused}"
+        );
     }
 
     #[test]

@@ -6937,6 +6937,7 @@ fn parse_xyce_port_tail(
     let mut z0 = 50.0;
     let mut portnum = None;
     let mut power = None;
+    let mut noise_temperature = None;
     let mut frequency = None;
     let mut phase = None;
     let mut source_tokens = Vec::new();
@@ -6987,6 +6988,14 @@ fn parse_xyce_port_tail(
                             return reject("a finite");
                         }
                         phase = Some(value);
+                    }
+                    // The temperature, in kelvin, the reference resistance
+                    // makes its noise at; the circuit's when unsaid.
+                    "NOISETEMP" => {
+                        if !value.is_finite() || value < 0.0 {
+                            return reject("a non-negative finite");
+                        }
+                        noise_temperature = Some(value);
                     }
                     _ => {
                         if !value.is_finite() || value < 1.0 || value.fract().abs() > 1e-12 {
@@ -7048,7 +7057,12 @@ fn parse_xyce_port_tail(
             value: z0,
             value_expr: None,
             model: None,
-            instance_params: Vec::new(),
+            // At absolute zero the reference resistance is noiseless.
+            instance_params: match noise_temperature {
+                Some(kelvin) if kelvin > 0.0 => vec![("NOISETEMP".to_owned(), kelvin)],
+                Some(_) => vec![("NOISY".to_owned(), 0.0)],
+                None => Vec::new(),
+            },
             deferred_params: Vec::new(),
         },
         nodes: vec![node_pos, internal_node],
@@ -7064,7 +7078,7 @@ fn parse_xyce_port_tail(
 fn is_xyce_port_assignment(raw: &str) -> bool {
     matches!(
         raw.to_ascii_uppercase().as_str(),
-        "PORT" | "PORTNUM" | "Z0" | "PWR" | "POWER" | "FREQ" | "FREQUENCY" | "PHASE"
+        "PORT" | "PORTNUM" | "Z0" | "PWR" | "POWER" | "FREQ" | "FREQUENCY" | "PHASE" | "NOISETEMP"
     )
 }
 

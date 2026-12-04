@@ -7862,7 +7862,11 @@ impl Engine {
                                 reported_resistance: resolved.reported_resistance,
                             },
                         );
-                        if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
+                        if let Some(kelvin) = instance_param(instance_params, &["NOISETEMP"]) {
+                            circuit
+                                .resistor_branches
+                                .set_last_absolute_noise_temperature(kelvin);
+                        } else if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
                             let temp_k = crate::constants::celsius_to_kelvin(temp);
                             circuit
                                 .resistor_branches
@@ -7912,8 +7916,12 @@ impl Engine {
                     // Retain that resolved absolute value directly: forming
                     // the ambient-relative difference first loses all low
                     // bits when CKTtemp is extreme. Without TEMP, DTEMP stays
-                    // an ordinary ambient-relative offset.
-                    if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
+                    // an ordinary ambient-relative offset. An RF port's
+                    // reference resistance makes its noise at the port's own
+                    // temperature, `P ... NOISETEMP=` in kelvin.
+                    if let Some(kelvin) = instance_param(instance_params, &["NOISETEMP"]) {
+                        circuit.set_last_resistor_absolute_noise_temperature(kelvin);
+                    } else if let Some(temp) = instance_param(instance_params, &["TEMP"]) {
                         let temp_k = crate::constants::celsius_to_kelvin(temp);
                         circuit.set_last_resistor_absolute_noise_temperature(
                             temp_k + resolved.tnom_celsius,
