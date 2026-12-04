@@ -7,38 +7,15 @@
 # descriptive and cannot add themselves to a product artifact.
 
 [summary]
-packs = 2
-files = 2
-bytes = 23805
-models = 21
-subcircuits = 25
-models_top_level = 21
-subcircuits_top_level = 25
-shipped_packs = 1
-tiers = { own = 2 }
-
-[[pack]]
-id = "rspice-foundation"
-name = "RSpice foundation models"
-category = "builtin"
-originator = "RSpice project"
-path = "foundation"
-url = ""
-pin = ""
-spdx = "LicenseRef-RSpice"
-tier = "own"
-redistributable = true
-devices = ["diode", "bjt", "jfet", "mosfet"]
-corners = []
-entry = "lib/foundation.lib"
+packs = 1
 files = 1
-bytes = 3943
-models = 21
-subcircuits = 0
-models_top_level = 21
-subcircuits_top_level = 0
-lib_sections = 0
-digest = ""
+bytes = 19862
+models = 0
+subcircuits = 25
+models_top_level = 0
+subcircuits_top_level = 25
+shipped_packs = 0
+tiers = { own = 1 }
 
 [[pack]]
 id = "rspice-functional"

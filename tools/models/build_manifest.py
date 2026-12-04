@@ -259,9 +259,11 @@ def load_shipping_ids() -> list[str]:
         data = tomllib.load(handle)
     if data.get("schema") != 1:
         raise ValueError(f"{SHIPPING} must declare schema = 1")
+    # An empty allowlist is a release that ships no model pack: RSpice runs
+    # the standard SPICE defaults for a device with no chosen model.
     ids = data.get("packs")
-    if not isinstance(ids, list) or not ids:
-        raise ValueError(f"{SHIPPING} must contain a non-empty packs array")
+    if not isinstance(ids, list):
+        raise ValueError(f"{SHIPPING} must contain a packs array")
     if any(not isinstance(pack_id, str) or not pack_id.strip() for pack_id in ids):
         raise ValueError(f"{SHIPPING} pack IDs must be non-empty strings")
     if len(set(ids)) != len(ids):

@@ -1,7 +1,7 @@
 # SPICE model library
 
-RSpice's shipped SPICE model packs. Every pack in this tree is authored by the
-RSpice project; the repository carries no third-party SPICE model libraries.
+RSpice's SPICE model packs. Every pack in this tree is authored by the RSpice
+project; the repository carries no third-party SPICE model libraries.
 Verilog-A compact models live separately in [`models/veriloga/`](../veriloga/).
 
 ## Layout
@@ -15,12 +15,15 @@ models/spice/
   PACKS.tsv           generated pack index in runtime TSV form
   CATALOG.tsv         generated part index of this tree
   LICENSE-AUDIT.tsv   generated per-file restriction findings
-  foundation/         small RSpice-authored pack compiled into the binary
+  functional/         RSpice-authored functional parts compiled into the binary
 ```
 
-`foundation` holds `lib/` with authored model cards. Its generic cards are the
-only SPICE pack compiled into RSpice and the only pack named by
-`SHIPPING.toml`.
+`functional` holds `lib/` with the functional parts placed from the Component
+shelf. It is compiled into RSpice rather than shipped as a pack, and
+`SHIPPING.toml` names no pack: RSpice ships no model library of its own. A
+diode, transistor or FET with no chosen model runs the standard SPICE
+defaults, an empty card of its type that the engine supplies wherever the deck
+defines no model of that name.
 
 ## Licensing
 
@@ -69,6 +72,6 @@ regenerating on Windows and Linux produces identical output.
 ## Packaging notes
 
 Native release packaging copies only `SHIPPING.toml`, the two shipped indexes,
-and the allowlisted pack directories. Browser and mobile builds receive the
-same foundation source through `rspice-core`; they do not carry a separate
-pack tree.
+and the allowlisted pack directories, of which there are none. Browser and
+mobile builds receive the same functional source through `rspice-core`; they
+do not carry a separate pack tree.

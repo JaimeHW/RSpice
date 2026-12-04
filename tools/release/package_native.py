@@ -122,8 +122,9 @@ def model_tree_payloads() -> list[Payload]:
         raise PackageError(f"model shipping allowlist missing: {shipping}")
     with shipping.open("rb") as handle:
         policy = tomllib.load(handle)
+    # An empty allowlist ships the indexes and no pack.
     pack_ids = policy.get("packs")
-    if policy.get("schema") != 1 or not isinstance(pack_ids, list) or not pack_ids:
+    if policy.get("schema") != 1 or not isinstance(pack_ids, list):
         raise PackageError("models/spice/SHIPPING.toml must declare schema 1 and packs")
     if any(
         not isinstance(pack_id, str)

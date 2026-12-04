@@ -3,5 +3,4 @@
 # models/subcircuits count every definition; the _top columns exclude
 # those private to a .SUBCKT body and are the user-facing part counts.
 # id	category	path	tier	spdx	redistributable	entry	models	subcircuits	models_top	subcircuits_top	files	bytes	devices	name
-rspice-foundation	builtin	foundation	own	LicenseRef-RSpice	1	lib/foundation.lib	21	0	21	0	1	3943	diode,bjt,jfet,mosfet	RSpice foundation models
 rspice-functional	builtin	functional	own	LicenseRef-RSpice	1	lib/functional.lib	0	25	0	25	1	19862	opamp,comparator,timer,logic,crystal,varistor,fuse,relay,optocoupler,diac,scr,triac,igbt	RSpice functional parts

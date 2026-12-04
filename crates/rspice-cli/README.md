@@ -815,8 +815,9 @@ budgets apply, and Ctrl-C cancels compilation.
 
 `rspice models` lists the SPICE model packs shipped beside the binary, or the
 tree `--models-dir DIR` or `RSPICE_MODELS_DIR` names: a directory holding
-`PACKS.tsv` and `CATALOG.tsv`. The foundation library is compiled in, so
-simulation does not need this tree; only this command does.
+`PACKS.tsv` and `CATALOG.tsv`. A device with no chosen model runs the
+standard SPICE defaults, so simulation does not need this tree; only this
+command does.
 
 | Option | Effect |
 | :--- | :--- |

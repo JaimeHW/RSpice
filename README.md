@@ -212,11 +212,14 @@ foundry model libraries and macromodels use, lowering them to canonical SPICE
 with unsupported semantics raised as errors rather than guessed. LTspice `.raw`
 files can be read back for comparison.
 
-One small, generic pack, [foundation](models/spice/foundation/), is compiled
-into every product build; `models/spice/SHIPPING.toml` is the sole allowlist,
-and release tooling fails closed on any pack it does not name. Everything under
-`models/spice/` is authored by the RSpice project, so the repository carries no
-third-party SPICE libraries. Projects can import their own model sources.
+RSpice ships no model library of its own. A diode, transistor or FET placed
+with no model runs the standard SPICE defaults, as LTspice's default devices
+do; a zener, Schottky diode, LED or self-heating transistor must be given a
+model before the design runs. `models/spice/SHIPPING.toml` is the sole
+allowlist for packs in release artifacts, names none, and release tooling
+fails closed on any pack it does not name. Everything under `models/spice/` is
+authored by the RSpice project, so the repository carries no third-party SPICE
+libraries. Projects can import their own model sources.
 
 ## Interfaces
 

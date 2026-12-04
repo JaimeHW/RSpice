@@ -92,8 +92,6 @@ class NativeReleasePackageTests(unittest.TestCase):
                     "models/spice/SHIPPED-CATALOG.tsv",
                     "models/spice/SHIPPED-PACKS.tsv",
                     "models/spice/SHIPPING.toml",
-                    "models/spice/foundation/lib/foundation.lib",
-                    "models/spice/foundation/pack.toml",
                 ],
             )
             self.assertFalse(
@@ -206,24 +204,24 @@ class NativeReleasePackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             spice = root / "models" / "spice"
-            source = spice / "foundation" / "lib" / "foundation.lib"
+            source = spice / "sample" / "lib" / "sample.lib"
             source.parent.mkdir(parents=True)
             source.write_text(".model D D\n", encoding="utf-8")
-            (spice / "foundation" / "pack.toml").write_text("", encoding="utf-8")
+            (spice / "sample" / "pack.toml").write_text("", encoding="utf-8")
             (spice / "SHIPPING.toml").write_text(
-                'schema = 1\npacks = ["rspice-foundation"]\n', encoding="utf-8"
+                'schema = 1\npacks = ["rspice-sample"]\n', encoding="utf-8"
             )
             (spice / "SHIPPED-PACKS.tsv").write_text(
-                "rspice-foundation\tbuiltin\tfoundation\town\tLicenseRef-RSpice\t1\t"
-                "lib/foundation.lib\t1\t0\t1\t0\t1\t11\tdiode\tFoundation\n",
+                "rspice-sample\tbuiltin\tsample\town\tLicenseRef-RSpice\t1\t"
+                "lib/sample.lib\t1\t0\t1\t0\t1\t11\tdiode\tSample\n",
                 encoding="utf-8",
             )
             (spice / "SHIPPED-CATALOG.tsv").write_text(
-                "D\tmodel\tdiode\trspice-foundation\tlib/foundation.lib\t1\t0\ttop\n",
+                "D\tmodel\tdiode\trspice-sample\tlib/sample.lib\t1\t0\ttop\n",
                 encoding="utf-8",
             )
             (spice / "LICENSE-AUDIT.tsv").write_text(
-                "foundation\tlib/foundation.lib\tmarker\trestricted\t1\t1\tevidence\n",
+                "sample\tlib/sample.lib\tmarker\trestricted\t1\t1\tevidence\n",
                 encoding="utf-8",
             )
 
