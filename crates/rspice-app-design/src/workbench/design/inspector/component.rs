@@ -91,8 +91,10 @@ pub(super) fn containing_occurrence_path(model: &Model) -> String {
     model.workspace.content.occurrence_path().to_string()
 }
 
-/// What a component is, for its title: a built-in's catalog name, a generated
-/// module's name, a cell instance's cell, else its device kind.
+/// What a component is, for its title and wherever a part's kind is named:
+/// a built-in's catalog name, a generated module's name, a cell instance's
+/// cell, else the name of the palette row that places its device in its
+/// drawing ("Zener Diode").
 pub fn component_title_kind(component: &Component) -> String {
     let binding = component.library_cell.as_ref();
     if let Some(descriptor) = binding
@@ -114,7 +116,13 @@ pub fn component_title_kind(component: &Component) -> String {
         return descriptor.module_name.to_owned();
     }
     binding.map_or_else(
-        || component.kind.display_name().to_owned(),
+        || {
+            rspice_schematic_editor::part_kind_name(
+                component.kind,
+                component.symbol_variant.as_deref(),
+            )
+            .into_owned()
+        },
         |binding| binding.cell.clone(),
     )
 }
@@ -1390,6 +1398,14 @@ fn parameter_row(
         );
         return None;
     }
+    // Where the drawing cannot be chosen, the row still names it, never
+    // its key.
+    if is_symbol_choice(component, &row.key) && !(row.editable && editable) {
+        let skin = field_value(component, &field);
+        let name = rspice_schematic_editor::part_kind_name(component.kind, Some(skin.as_str()));
+        property_row(ui, &row.label, &name);
+        return None;
+    }
     if !row.editable {
         let value = field_value(component, &field);
         let shown = if value.is_empty() { &row.hint } else { &value };
@@ -1459,7 +1475,9 @@ fn check_row(
 
 /// A parameter with a fixed set of options: a drop-down of them, which
 /// commits when one is chosen. A value outside the set stays the row's value,
-/// so the row says what the instance holds.
+/// so the row says what the instance holds. The symbol a part is drawn with
+/// names each drawing as the palette names the part it draws ("Zener
+/// Diode"), and stores its key.
 fn choice_row(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -1479,12 +1497,20 @@ fn choice_row(
         .find(|option| option.eq_ignore_ascii_case(current.trim()))
         .cloned()
         .unwrap_or_else(|| current.trim().to_owned());
+    let skins = is_symbol_choice(component, &row.key);
+    let named = |option: &str| {
+        if skins {
+            rspice_schematic_editor::part_kind_name(component.kind, Some(option)).into_owned()
+        } else {
+            option.to_owned()
+        }
+    };
     let mut choices = options
         .iter()
-        .map(|option| (option.clone(), option.clone()))
+        .map(|option| (option.clone(), named(option)))
         .collect::<Vec<_>>();
     if !selected.is_empty() && !options.contains(&selected) {
-        choices.push((selected.clone(), selected.clone()));
+        choices.push((selected.clone(), named(&selected)));
     }
     if property_row_combo(
         ui,

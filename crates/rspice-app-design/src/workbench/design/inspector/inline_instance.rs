@@ -13,7 +13,7 @@ use rspice_vocabulary::property::{deck_number_spelling, list_elements};
 
 /// Whether `key` is the choice of symbol a family part is drawn with, which
 /// the part holds as its symbol variant.
-fn is_symbol_choice(component: &Component, key: &str) -> bool {
+pub(super) fn is_symbol_choice(component: &Component, key: &str) -> bool {
     key == "symbol" && component.kind != ComponentType::CellInstance
 }
 
