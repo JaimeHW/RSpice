@@ -1,5 +1,6 @@
 //! Complex translated F/Q linearization around a real independent-phase orbit.
 mod adjoint;
+mod certificate;
 mod linear;
 mod operator;
 mod phase;

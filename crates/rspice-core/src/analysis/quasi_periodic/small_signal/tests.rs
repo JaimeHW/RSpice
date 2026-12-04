@@ -128,6 +128,79 @@ fn qpac_complex_coupling_and_charge_translation_match_analytic_polynomial_convol
     }
 }
 
+/// Both equations of the singular polynomial are one phase-varying
+/// equation, so its shifted operator has a null space at every offset. The
+/// Krylov route refuses that operator by its certificate before any drive.
+#[test]
+fn qpac_krylov_certificate_refuses_a_singular_shifted_operator() {
+    let grid = basis();
+    let orbit = orbit(&grid);
+    let mut config = QuasiPeriodicAcConfig::default();
+    config.linear.method = QuasiPeriodicLinearMethod::Krylov;
+    let mut circuit = Polynomial { singular: true };
+    let mut work = Linearization::prepare(
+        &mut circuit,
+        grid,
+        &orbit,
+        &config,
+        &ResourceLimits::default(),
+        &NoAbort,
+    )
+    .unwrap();
+    for offset in [0.0, 0.3] {
+        let refusal = work.translate(&circuit, offset, &NoAbort).err();
+        assert!(
+            matches!(
+                &refusal,
+                Some(Error::Numerical(reason))
+                    if reason.contains("could not certify a nonsingular translated operator")
+            ),
+            "{refusal:?}"
+        );
+    }
+}
+
+/// No GMRES solve meets a relative residual of 1e-300, so the first solve
+/// of the condition estimate misses it and the estimate cannot decide on
+/// this nonsingular operator. The sparse factor decides when it fits the
+/// budget; the refusal names the budget when it does not.
+#[test]
+fn qpac_krylov_certificate_falls_back_to_the_factor_when_an_estimate_solve_misses_its_tolerance() {
+    let grid = basis();
+    let orbit = orbit(&grid);
+    let mut config = QuasiPeriodicAcConfig::default();
+    config.linear.method = QuasiPeriodicLinearMethod::Krylov;
+    config.linear.relative_tolerance = 1e-300;
+    let mut circuit = Polynomial { singular: false };
+    let mut work = Linearization::prepare(
+        &mut circuit,
+        grid,
+        &orbit,
+        &config,
+        &ResourceLimits::default(),
+        &NoAbort,
+    )
+    .unwrap();
+    assert!(work.translate(&circuit, 0.3, &NoAbort).is_ok());
+    // One value short of the sparse factor; the frequency-domain entries
+    // still fit.
+    let (_, linear) = work
+        .translated_entries(&circuit, 0.3, None, &NoAbort)
+        .unwrap();
+    let nonzeros = work.structural_nonzeros(&linear, &NoAbort).unwrap();
+    work.value_limit = work.base_values + super::super::solve::direct_values(nonzeros, 2) - 1;
+    let refusal = work.translate(&circuit, 0.3, &NoAbort).err();
+    assert!(
+        matches!(
+            &refusal,
+            Some(Error::Numerical(reason))
+                if reason.contains("could not certify a nonsingular translated operator")
+                    && reason.contains("does not fit the result-value budget")
+        ),
+        "{refusal:?}"
+    );
+}
+
 #[test]
 fn qpac_refuses_singular_unexcited_operator_and_honors_abort_and_budget() {
     let grid = basis();

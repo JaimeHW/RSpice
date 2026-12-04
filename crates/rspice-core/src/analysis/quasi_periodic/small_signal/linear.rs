@@ -1,6 +1,6 @@
 //! Strict direct and bounded-memory complex Krylov solves.
 use super::*;
-use crate::numerics::krylov::{GmresError, try_gmres_with_abort};
+use crate::numerics::krylov::{GmresError, GmresOutcome, try_gmres_with_abort};
 use crate::solver::{ComplexMatrix, SolverError, StaticMatrix};
 use std::collections::BTreeMap;
 
@@ -230,78 +230,42 @@ impl Linearization {
         let size = self.unknowns.saturating_mul(self.grid.len());
         if !config.linear.uses_krylov(size) {
             self.reserve_direct(self.structural_nonzeros(linear, abort)?)?;
-            let mut entries = Vec::new();
-            let mut unit = vec![Complex64::ZERO; size];
-            for column in 0..size {
-                unit[column] = Complex64::ONE;
-                let values = self.apply(frequencies, linear, &unit, abort)?;
-                unit[column] = Complex64::ZERO;
-                for (row, value) in values.into_iter().enumerate() {
-                    if value != Complex64::ZERO {
-                        entries.push((row, column, value));
-                    }
-                }
-            }
-            check_abort(abort)?;
+            let entries = self.assemble(frequencies, linear, abort)?;
             return Ok(Operator::Direct(Box::new(matrix(size, &entries)?)));
         }
         let mut blocks = Blocks::build(self, frequencies, linear, abort)?;
-        // A compatible RHS, including zero, does not prove the operator is
-        // invertible. Require ||D A B D^-1 - I||_infinity < 1/2 using inverse columns
-        // retained one at a time. No regularized factor is a certificate.
+        // The factored frequency blocks are the whole operator when no
+        // derivative varies over the orbit; otherwise a condition estimate,
+        // or the sparse factor, must show the operator nonsingular.
         if !blocks.exact {
-            let mut certified = false;
-            for use_krylov in [false, true] {
-                let mut row_bounds = vec![0.0; size];
-                let mut unit = vec![Complex64::ZERO; size];
-                let mut qualified = true;
-                for column in 0..size {
-                    check_abort(abort)?;
-                    unit[column] = Complex64::ONE;
-                    let inverse = if use_krylov {
-                        self.krylov(
-                            frequencies,
-                            linear,
-                            divisors,
-                            &unit,
-                            &mut blocks,
-                            config,
-                            abort,
-                        )?
-                    } else {
-                        blocks.apply(&unit, divisors, abort)?
-                    };
-                    let applied =
-                        self.apply_equilibrated(frequencies, linear, divisors, &inverse, abort)?;
-                    unit[column] = Complex64::ZERO;
-                    for (row, (bound, value)) in row_bounds.iter_mut().zip(applied).enumerate() {
-                        let target = if row == column {
-                            Complex64::ONE
-                        } else {
-                            Complex64::ZERO
-                        };
-                        *bound += (value - target).norm()
-                            + 1024.0 * Value::EPSILON * (1.0 + value.norm());
-                        if !bound.is_finite() || *bound >= 0.5 {
-                            qualified = false;
-                        }
-                    }
-                    if !qualified {
-                        break;
-                    }
-                }
-                if qualified {
-                    certified = true;
-                    break;
-                }
-            }
-            if !certified {
-                return Err(Error::Numerical(
-                    "QPAC could not certify a nonsingular translated operator".into(),
-                ));
-            }
+            self.certify_translated(frequencies, linear, divisors, &mut blocks, config, abort)?;
         }
         Ok(Operator::Krylov(blocks))
+    }
+
+    /// The operator's nonzero entries in this orientation, formed one
+    /// column at a time.
+    pub(super) fn assemble(
+        &mut self,
+        frequencies: &[Value],
+        linear: &[Vec<LinearEntry>],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<LinearEntry>, Error> {
+        let size = self.unknowns.saturating_mul(self.grid.len());
+        let mut entries = Vec::new();
+        let mut unit = vec![Complex64::ZERO; size];
+        for column in 0..size {
+            unit[column] = Complex64::ONE;
+            let values = self.apply(frequencies, linear, &unit, abort)?;
+            unit[column] = Complex64::ZERO;
+            for (row, value) in values.into_iter().enumerate() {
+                if value != Complex64::ZERO {
+                    entries.push((row, column, value));
+                }
+            }
+        }
+        check_abort(abort)?;
+        Ok(entries)
     }
 
     /// Solve one drive against an offset's operator.
@@ -367,7 +331,34 @@ impl Linearization {
         config: &QuasiPeriodicAcConfig,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Complex64>, Error> {
-        let outcome = try_gmres_with_abort(
+        let outcome = self.gmres(frequencies, linear, divisors, rhs, blocks, config, abort)?;
+        if !outcome.converged {
+            return Err(Error::Numerical(format!(
+                "QPAC Krylov solve did not converge after {} steps (relative residual {:e})",
+                outcome.iterations, outcome.relative_residual
+            )));
+        }
+        Ok(outcome.solution)
+    }
+
+    /// GMRES on this orientation's equilibrated operator D^-1 A, right
+    /// preconditioned by its frequency blocks, for a right-hand side
+    /// already divided by D. The caller judges convergence.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "numerical API keeps independent circuit, spectral, and resource inputs explicit"
+    )]
+    pub(super) fn gmres(
+        &mut self,
+        frequencies: &[Value],
+        linear: &[Vec<LinearEntry>],
+        divisors: &[Value],
+        rhs: &[Complex64],
+        blocks: &mut Blocks,
+        config: &QuasiPeriodicAcConfig,
+        abort: &dyn AbortSignal,
+    ) -> Result<GmresOutcome, Error> {
+        try_gmres_with_abort(
             &mut |v| self.apply_equilibrated(frequencies, linear, divisors, v, abort),
             &mut |v| blocks.apply(v, divisors, abort),
             rhs,
@@ -380,13 +371,6 @@ impl Linearization {
             GmresError::Aborted => Error::Aborted,
             GmresError::Operator(error) => error,
             GmresError::InvalidData(reason) => Error::Numerical(reason.into()),
-        })?;
-        if !outcome.converged {
-            return Err(Error::Numerical(format!(
-                "QPAC Krylov solve did not converge after {} steps (relative residual {:e})",
-                outcome.iterations, outcome.relative_residual
-            )));
-        }
-        Ok(outcome.solution)
+        })
     }
 }
