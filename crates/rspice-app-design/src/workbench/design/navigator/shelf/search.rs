@@ -4,7 +4,10 @@
 //! alphanumerics, so `op amp`, `opamp` and `Op-Amp` are one word, and a label
 //! or keyword matches only from the start of one of its words: `led` finds
 //! `LED` and never `Coupled` or `Controlled`. Part numbers are the exception,
-//! because `1N4148` is one token whose middle a reader may well type.
+//! because `1N4148` is one token whose middle a reader may well type. A query
+//! of several words that does not match as one also matches a row that
+//! answers every word, in any of its terms: `npn transistor` finds the NPN
+//! row, whose label says NPN and whose keywords say transistor.
 //!
 //! The navigator tree beside the shelf filters the design in front of the
 //! reader and keeps its own plain substring filter.
@@ -13,6 +16,8 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfQuery {
     folded: String,
+    /// Each word of a query of several, folded; empty for a single word.
+    words: Vec<String>,
 }
 
 /// How well one row answered a query; lower is better.
@@ -47,8 +52,17 @@ pub struct ShelfTerms<'a> {
 
 impl ShelfQuery {
     pub fn new(raw: &str) -> Self {
+        let mut words = raw
+            .split_whitespace()
+            .map(|word| fold(word).0)
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>();
+        if words.len() < 2 {
+            words.clear();
+        }
         Self {
             folded: fold(raw).0,
+            words,
         }
     }
 
@@ -92,7 +106,32 @@ impl ShelfQuery {
                 label_trails,
             })
         });
-        worded.chain(numbered).min()
+        worded
+            .chain(numbered)
+            .min()
+            .or_else(|| self.rank_each_word(terms))
+    }
+
+    /// The rank of a row that answers every word of a query of several, each
+    /// in any of its terms: the weakest word's, never better than a word
+    /// prefix, since no one term answered the whole query.
+    fn rank_each_word(&self, terms: &ShelfTerms<'_>) -> Option<MatchRank> {
+        if self.words.is_empty() {
+            return None;
+        }
+        let mut weakest: Option<MatchRank> = None;
+        for word in &self.words {
+            let rank = Self {
+                folded: word.clone(),
+                words: Vec::new(),
+            }
+            .rank(terms)?;
+            weakest = Some(weakest.map_or(rank, |kept| kept.max(rank)));
+        }
+        weakest.map(|rank| MatchRank {
+            tier: rank.tier.max(MatchTier::WordPrefix),
+            ..rank
+        })
     }
 
     fn worded_tier(&self, text: &str) -> Option<MatchTier> {

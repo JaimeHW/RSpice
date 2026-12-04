@@ -30,3 +30,24 @@ fn exact_beats_a_word_prefix_beats_a_part_number() {
     // Separators fold away on both sides.
     assert_eq!(tier("d-1n_4148", part()), Some(MatchTier::PartNumberPrefix));
 }
+
+/// A query of several words finds a row that answers each word in any of
+/// its terms. "npn transistor" found nothing, because the query was read as
+/// the one word "npntransistor".
+#[test]
+fn several_words_find_a_row_that_answers_each_of_them() {
+    let npn = || ShelfTerms {
+        label: "NPN BJT",
+        keywords: &["q", "bjt", "npn", "bipolar", "transistor"],
+        part_numbers: &[],
+    };
+    let tier = |query: &str, terms: ShelfTerms<'_>| {
+        ShelfQuery::new(query).rank(&terms).map(|rank| rank.tier)
+    };
+    assert_eq!(tier("npn transistor", npn()), Some(MatchTier::WordPrefix));
+    assert_eq!(tier("transistor npn", npn()), Some(MatchTier::WordPrefix));
+    assert_eq!(tier("bipolar tr", npn()), Some(MatchTier::WordPrefix));
+    assert_eq!(tier("npn diode", npn()), None, "every word must answer");
+    // Words that run together still match as one word.
+    assert_eq!(tier("npn bjt", npn()), Some(MatchTier::Exact));
+}
