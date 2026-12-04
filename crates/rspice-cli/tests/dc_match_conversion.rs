@@ -28,8 +28,12 @@ fn run(
 ) -> PathBuf {
     let (s1, s2) = if changed { (5, 20) } else { (10, 10) };
     std::fs::write(dir.join(format!("{name}.scs")), format!("parameters p=1000 q=2000\nstatistics {{\n mismatch {{\n vary p dist=gauss std={s1}\n vary q dist=gauss std={s2}\n }}\n}}\n")).unwrap();
+    // A scope pairs only with the variables it reads. B1 reads what its
+    // expression names; C1 reads p and q through its capacitance, and a
+    // capacitor is open at the operating point, so its two pairs are real
+    // contributors that measure exactly zero; R1 reads neither.
     let deck = dir.join(format!("{name}.sp"));
-    std::fs::write(&deck, format!("Linear mismatch\n.include \"{name}.scs\"\nB1 out 0 V={{{expression}}}\nR1 out 0 1k\n.DCMATCH OUT=V(out) {card}\n.end\n")).unwrap();
+    std::fs::write(&deck, format!("Linear mismatch\n.include \"{name}.scs\"\nB1 out 0 V={{{expression}}}\nR1 out 0 1k\nC1 out 0 {{(p+q)*1e-15}}\n.DCMATCH OUT=V(out) {card}\n.end\n")).unwrap();
     let destination = dir.join(format!("{name}.{extension}"));
     let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
         .args(["--quiet", "run"])
@@ -109,6 +113,8 @@ fn contributor_changes_cannot_hide_behind_equal_total_spread_in_any_format() {
             }
         }
         assert_eq!(column(&table, "sigma_multiplier")["values"], json!([3.0]));
+        // B1 (2*p+q) and C1 each read p and q, and R1 reads neither: two
+        // scopes times two variables.
         assert_eq!(
             column(&table, "retained_contributors")["values"],
             json!([4.0])
@@ -150,6 +156,18 @@ fn mismatch_projection_preserves_zero_spread_trimmed_reports_and_scope_identity(
         "json",
         "json",
     );
+    // B1 is a constant, so only C1 reads p and q: a zero total spread that
+    // still lists two contributors, each a measured zero with a zero share.
+    let report = common::read_json(&zero);
+    let entries = report["payload"]["contributors"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{report}");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry["contribution"] == json!(0.0) && entry["share"] == json!(0.0)),
+        "{report}"
+    );
+    assert_eq!(report["payload"]["sigmaTotal"], json!(0.0));
     let changed = run(
         &dir,
         "zero-changed",
@@ -186,6 +204,8 @@ fn mismatch_projection_preserves_zero_spread_trimmed_reports_and_scope_identity(
             "scope" => {
                 // Relabel a zero-displacement contributor so the numerical
                 // scope totals remain valid and only the identity changes.
+                // Ranked last is one of C1's pairs, which read a variable
+                // and measure zero.
                 let entry = document["payload"]["contributors"]
                     .as_array_mut()
                     .unwrap()
@@ -234,6 +254,11 @@ fn mismatch_projection_limits_precision_and_name_collisions_preserve_output() {
     let config = dir.join("limits.toml");
     for limit in ["max_result_values", "max_external_data_values"] {
         // Allow the compact report; deny the expanded identities and columns.
+        // The four contributors (B1 and C1, each with p and q) keep five
+        // report scalars and four values each: 5 + 4 * 4 = 21. The flat table
+        // is the point axis and five scalars, six report constants (output,
+        // multiplier, four counts) and five columns per contributor (its
+        // identity marker and four metrics): 1 + 5 + 6 + 5 * 4 = 32.
         std::fs::write(&config, format!("[resources]\n{limit}=30\n")).unwrap();
         std::fs::write(&destination, "previous").unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
@@ -374,6 +399,8 @@ fn native_mismatch_projection_checks_its_budget_and_records_manifest_units() {
     let typed = source(&dir, "source", false);
     let deck = dir.join("source.sp");
     let config = dir.join("limits.toml");
+    // The typed report fits; its flat table, 1 + 5 + 6 + 5 * 4 = 32 values for
+    // four contributors (B1 and C1, each with p and q), does not.
     std::fs::write(&config, "[resources]\nmax_external_data_values=30\n").unwrap();
     let destination = dir.join("protected.csv");
     std::fs::write(&destination, "previous").unwrap();

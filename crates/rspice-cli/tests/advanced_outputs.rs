@@ -769,12 +769,23 @@ fn a_dcmatch_card_runs_and_publishes_its_typed_document() {
     );
 
     // The ranked contributor table is the payload's own, and the shares of
-    // the six evaluated (instance, variable) pairs account for all of the
-    // variance.
+    // the evaluated pairs account for all of the variance. A scope pairs
+    // only with the variables it reads: R1 reads r1v, R2 reads r2v and V1
+    // reads neither, so two scopes of one variable each make two rows.
     let contributors = document["payload"]["contributors"]
         .as_array()
         .unwrap_or_else(|| panic!("the mismatch payload carries no contributors: {document:#}"));
-    assert_eq!(contributors.len(), 6, "{document:#}");
+    let mut owners: Vec<(&str, &str)> = contributors
+        .iter()
+        .map(|entry| {
+            (
+                entry["instance"].as_str().expect("named instance"),
+                entry["parameter"].as_str().expect("named parameter"),
+            )
+        })
+        .collect();
+    owners.sort_unstable();
+    assert_eq!(owners, [("R1", "R1V"), ("R2", "R2V")], "{document:#}");
     let shares: f64 = contributors
         .iter()
         .map(|entry| entry["share"].as_f64().expect("numeric share"))
@@ -842,9 +853,11 @@ fn dcmatch_control_routes_publish_the_direct_report_and_presentations() {
             .unwrap();
             assert_eq!(print["scalars"].as_array().unwrap().len(), 2);
             assert_eq!(print["traces"][0]["y"]["unit"], "V");
+            // One contribution per contributor: R1 with r1v and R2 with r2v,
+            // the only scopes that read a declared variable.
             assert_eq!(
                 print["traces"][0]["y"]["samples"].as_array().unwrap().len(),
-                6
+                2
             );
         }
     }
