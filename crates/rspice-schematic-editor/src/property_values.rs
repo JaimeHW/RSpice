@@ -13,7 +13,9 @@ use rspice_design::properties::value::{
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
-use rspice_ui_kit::widgets::{chip, mono_input_with_hint, select_mono_with_response};
+use rspice_ui_kit::widgets::{
+    chip, mono_input_with_hint, select_mono_with_response, select_with_response,
+};
 use rspice_vocabulary::property::{DisplayMode, PropertyDefinition, PropertyType, PropertyValue};
 use rspice_vocabulary::quantity::{
     ESeries, QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale,
@@ -518,7 +520,14 @@ fn render_enum_editor(
         );
         control_id = first;
     } else {
-        let output = select_mono_with_response(
+        // A drawing's name is words, set as the inspector's Symbol row sets
+        // it; any other option is a token the netlist reads.
+        let select = if skins.is_some() {
+            select_with_response
+        } else {
+            select_mono_with_response
+        };
+        let output = select(
             ui,
             &format!("property-enum-{}", def.name),
             &def.display_name,
