@@ -184,9 +184,9 @@ fn recognized_but_unsupported_constructs_say_why() {
             "zero-volt probe",
         ),
         (
-            "sp",
-            "simulator lang=spectre\nsp1 sp start=1 stop=1G dec=10\n",
-            "no port mapping is defined",
+            "psp",
+            "simulator lang=spectre\npsp1 psp start=1 stop=1G dec=10\n",
+            "add Periodic S-parameters on the Simulate page",
         ),
         (
             "options",
@@ -283,23 +283,68 @@ fn every_source_transfers_around_a_pss_are_refused_with_what_to_write() {
     );
 }
 
-const HARMONIC_BALANCE_LOOP_GAIN_REFUSAL: &str = "hbstb is a harmonic-balance loop-gain \
-     analysis RSpice cannot yet read from a Spectre deck; state it in SPICE as .HB and .STB \
-     FROM=HB instead";
-
+/// A Spectre deck's loop gains, S-parameters and quasi-periodic statements
+/// reach the engine as the SPICE cards that state them, each small-signal
+/// one bound to the steady state before it: `stb` and `hbstb` as `.STB` at
+/// the iprobe, `sp` as `.SP` over the ports, `qpss` as `.QPSS`, and `qpac`,
+/// `qpnoise`, `qpxf` and `qpsp` around it.
 #[test]
-fn a_harmonic_balance_loop_gain_is_refused_with_the_spice_cards_that_state_it() {
-    let message = refuse(
-        "hbstb",
-        "simulator lang=spectre\nhbstb1 hbstb start=1k stop=1G dec=10 probe=vprobe\n",
+fn loop_gain_scattering_and_quasi_periodic_analyses_lower_to_the_cards_that_state_them() {
+    let netlist = adapt(
+        "port-and-quasi-periodic-analyses",
+        "simulator lang=spectre\n\
+         VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=1\n\
+         VLO (lo 0) vsource type=sine ampl=1 freq=1.1M fundname=\"flo\"\n\
+         IPRB0 (in a) iprobe\n\
+         P1 (a 0) port num=1\n\
+         P2 (out 0) port num=2\n\
+         R1 (a out) resistor r=1k\n\
+         R2 (lo out) resistor r=1k\n\
+         C1 (out 0) capacitor c=1n\n\
+         stb1 stb start=1k stop=100k dec=5 probe=IPRB0\n\
+         sp1 sp start=1k stop=100k dec=5\n\
+         hb1 hb funds=[\"frf\"] maxharms=[4]\n\
+         hs1 hbstb start=1k stop=100k dec=5 probe=IPRB0\n\
+         qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+         qa1 qpac start=1k stop=100k dec=5 clockmaxharm=3\n\
+         qx1 (out 0) qpxf start=1k stop=100k dec=5 clockmaxharm=3\n\
+         qs1 qpsp start=1k stop=100k dec=5 donoise=no\n",
     );
-    assert!(
-        message.contains(&format!(
-            "unsupported native Spectre instance master 'hbstb': \
-             {HARMONIC_BALANCE_LOOP_GAIN_REFUSAL}"
-        )),
-        "{message}"
+    let kinds = netlist
+        .analyses
+        .iter()
+        .map(|analysis| match analysis {
+            AnalysisCommand::Stb { probe, carrier, .. } => {
+                assert_eq!(probe, "VIPRB0");
+                match carrier {
+                    rspice_core::netlist::StbCarrier::OperatingPoint => ".STB",
+                    rspice_core::netlist::StbCarrier::HarmonicBalance => ".STB FROM=HB",
+                }
+            }
+            AnalysisCommand::Sp { .. } => ".SP",
+            AnalysisCommand::Hb(_) => ".HB",
+            AnalysisCommand::Qpss(_) => ".QPSS",
+            AnalysisCommand::Qpac(_) => ".QPAC",
+            AnalysisCommand::Qpxf(_) => ".QPXF",
+            AnalysisCommand::Qpsp(_) => ".QPSP",
+            other => panic!("a statement lowered to {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            ".STB",
+            ".SP",
+            ".HB",
+            ".STB FROM=HB",
+            ".QPSS",
+            ".QPAC",
+            ".QPXF",
+            ".QPSP"
+        ]
     );
+    rspice_core::execution::DeckPlan::from_netlist(&netlist, &Default::default())
+        .expect("each small-signal analysis binds to the steady state before it");
 }
 
 /// A deck that compiles Verilog-A hands every master it does not know to the
@@ -327,7 +372,8 @@ fn an_analysis_in_a_deck_that_declares_verilog_a_is_never_a_module_instance() {
         (
             "hbstb",
             "hbstb1 hbstb start=1k stop=1G dec=10 probe=vprobe",
-            HARMONIC_BALANCE_LOOP_GAIN_REFUSAL,
+            "Spectre hbstb analysis 'hbstb1' names probe=vprobe, which is not an iprobe or a \
+             vsource declared in this file",
         ),
         (
             "pxf",

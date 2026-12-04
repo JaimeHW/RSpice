@@ -1,0 +1,494 @@
+//! A Spectre deck's ports, current probes, S-parameter and loop-gain
+//! analyses, and quasi-periodic analyses run as the SPICE cards that state
+//! them. Each Spectre deck below answers what its hand-written SPICE spelling
+//! answers, to 1e-12 relative, analysis by analysis; and a port answers what
+//! Spectre's port means: each level it states is the voltage it puts across
+//! a load equal to its reference resistance, and its S-parameters are
+//! referred to that resistance.
+
+use std::path::Path;
+
+use num_complex::Complex64;
+use rspice_core::abort_signal::NoAbort;
+use rspice_core::analysis::harmonic_balance::HbConfig;
+use rspice_core::analysis::pac::PacConfig;
+use rspice_core::analysis::pss::PssConfig;
+use rspice_core::analysis::stb::StbConfig;
+use rspice_core::engine::{Engine, HbAnalysisResult, QpssConfig, SimulationConfig};
+use rspice_core::netlist::{AnalysisCommand, Netlist, StbCarrier};
+
+fn spectre(name: &str, source: &str) -> Netlist {
+    Netlist::parse_with_path(
+        &format!("simulator lang=spectre\n{source}"),
+        Path::new(&format!("{name}.scs")),
+    )
+    .unwrap_or_else(|error| panic!("the Spectre deck '{name}' lowers: {error}"))
+}
+
+fn spice(name: &str, source: &str) -> Netlist {
+    Netlist::parse(&format!("{name} in SPICE\n{source}.end\n"))
+        .unwrap_or_else(|error| panic!("the SPICE deck '{name}' parses: {error}"))
+}
+
+/// Every number each small-signal analysis of `netlist` answers, one list for
+/// each, solved around the steady state before it.
+fn answers(netlist: &Netlist) -> Vec<(String, Vec<Complex64>)> {
+    let engine = Engine::default();
+    let real = |value: f64| Complex64::new(value, 0.0);
+    let mut harmonic_balance: Option<HbAnalysisResult> = None;
+    let mut shooting = None;
+    let mut quasi_periodic = None;
+    let mut answers = Vec::new();
+    for analysis in &netlist.analyses {
+        match analysis {
+            AnalysisCommand::Sp { .. } => {
+                let run = engine
+                    .run_sp_with_abort(netlist, analysis, &NoAbort)
+                    .expect(".SP runs");
+                let ports = run.scattering.num_ports;
+                let values = run
+                    .scattering
+                    .data
+                    .iter()
+                    .flat_map(|matrix| {
+                        let mut values = vec![real(matrix.frequency)];
+                        for row in 1..=ports {
+                            for column in 1..=ports {
+                                values.push(matrix.get(row, column));
+                            }
+                        }
+                        values
+                    })
+                    .collect();
+                answers.push((".SP".to_owned(), values));
+            }
+            AnalysisCommand::Stb { carrier, .. } => {
+                let config = StbConfig::try_from(analysis).expect("the card is a configuration");
+                let run = match carrier {
+                    StbCarrier::OperatingPoint => {
+                        engine.run_stb_with_abort(netlist, config, &NoAbort)
+                    }
+                    StbCarrier::HarmonicBalance => engine.run_stb_from_hb_with_abort(
+                        netlist,
+                        config,
+                        &harmonic_balance
+                            .as_ref()
+                            .expect("an hb precedes the loop gain")
+                            .operating_point,
+                        &NoAbort,
+                    ),
+                }
+                .expect(".STB runs");
+                let values = run
+                    .frequencies
+                    .iter()
+                    .map(|&frequency| real(frequency))
+                    .chain(run.loop_gains.iter().copied())
+                    .collect();
+                answers.push((format!(".STB {carrier:?}"), values));
+            }
+            AnalysisCommand::Hb(card) => {
+                let config = HbConfig::from_hb_card(card, &netlist.options).expect("hb configures");
+                harmonic_balance = Some(
+                    engine
+                        .run_hb_with_abort(netlist, config, &NoAbort)
+                        .expect("hb solves"),
+                );
+            }
+            AnalysisCommand::Pss(card) => {
+                shooting = Some(
+                    engine
+                        .run_pss_operating_point_with_abort(
+                            netlist,
+                            PssConfig::from(card.as_ref()),
+                            &NoAbort,
+                        )
+                        .expect("pss solves"),
+                );
+            }
+            AnalysisCommand::Pac(card) => {
+                let run = engine
+                    .run_pac_from_pss_with_abort(
+                        netlist,
+                        PacConfig::from(card.as_ref()),
+                        shooting.as_ref().expect("a pss precedes the pac"),
+                        &NoAbort,
+                    )
+                    .expect("periodic AC solves");
+                let result = &run.result;
+                let values = (0..result.frequencies.len())
+                    .flat_map(|index| {
+                        let mut values = vec![real(result.frequencies[index])];
+                        values.extend(
+                            result
+                                .get_sideband_data(index, 0)
+                                .expect("sideband zero is reported")
+                                .node_voltages
+                                .iter()
+                                .copied(),
+                        );
+                        values
+                    })
+                    .collect();
+                answers.push((".PAC".to_owned(), values));
+            }
+            AnalysisCommand::Qpss(card) => {
+                let config = QpssConfig::from_qpss_card(card).expect("qpss configures");
+                quasi_periodic = Some(
+                    engine
+                        .run_qpss_with_abort(netlist, config, &NoAbort)
+                        .expect("qpss solves"),
+                );
+            }
+            AnalysisCommand::Qpac(card) => {
+                let result = engine
+                    .run_qpac_card_from_qpss_with_abort(
+                        netlist,
+                        card,
+                        quasi_periodic.as_ref().expect("a qpss precedes the qpac"),
+                        &NoAbort,
+                    )
+                    .expect("quasi-periodic AC solves");
+                let values = result
+                    .unit_solutions
+                    .iter()
+                    .flat_map(|solution| {
+                        std::iter::once(real(solution.offset_hz))
+                            .chain(solution.spectra.iter().flatten().copied())
+                    })
+                    .collect();
+                answers.push((".QPAC".to_owned(), values));
+            }
+            AnalysisCommand::Qpnoise(card) => {
+                let result = engine
+                    .run_qpnoise_card_from_qpss_with_abort(
+                        netlist,
+                        card,
+                        quasi_periodic
+                            .as_ref()
+                            .expect("a qpss precedes the qpnoise"),
+                        &NoAbort,
+                    )
+                    .expect("quasi-periodic noise solves");
+                let values = result
+                    .outputs
+                    .iter()
+                    .flat_map(|output| output.frequencies_hz.iter().map(|&f| real(f)))
+                    .chain(
+                        result
+                            .total_covariances
+                            .iter()
+                            .flat_map(|covariance| covariance.values.iter().copied()),
+                    )
+                    .collect();
+                answers.push((".QPNOISE".to_owned(), values));
+            }
+            AnalysisCommand::Qpxf(card) => {
+                let result = engine
+                    .run_qpxf_card_from_qpss_with_abort(
+                        netlist,
+                        card,
+                        quasi_periodic.as_ref().expect("a qpss precedes the qpxf"),
+                        &NoAbort,
+                    )
+                    .expect("quasi-periodic transfer solves");
+                let values = result
+                    .transfers
+                    .iter()
+                    .flat_map(|transfer| {
+                        transfer
+                            .input_lattice
+                            .iter()
+                            .map(|&harmonic| real(f64::from(harmonic)))
+                            .chain(transfer.values.iter().copied())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                answers.push((".QPXF".to_owned(), values));
+            }
+            AnalysisCommand::Qpsp(card) => {
+                let result = engine
+                    .run_qpsp_card_from_qpss_with_abort(
+                        netlist,
+                        card,
+                        quasi_periodic.as_ref().expect("a qpss precedes the qpsp"),
+                        &NoAbort,
+                    )
+                    .expect("quasi-periodic S-parameters solve");
+                let values = result
+                    .ports
+                    .iter()
+                    .map(|_| real(1.0))
+                    .chain(result.scattering.iter().flatten().copied())
+                    .collect();
+                answers.push((".QPSP".to_owned(), values));
+            }
+            other => panic!("the deck holds no {other:?}"),
+        }
+    }
+    answers
+}
+
+/// Assert that the Spectre deck answers what its SPICE spelling answers, each
+/// number to 1e-12 of the largest its analysis answers.
+fn assert_same_answers(name: &str, spectre_deck: &str, spice_deck: &str) {
+    let lowered = answers(&spectre(name, spectre_deck));
+    let written = answers(&spice(name, spice_deck));
+    assert_eq!(
+        lowered.iter().map(|(kind, _)| kind).collect::<Vec<_>>(),
+        written.iter().map(|(kind, _)| kind).collect::<Vec<_>>(),
+        "{name}"
+    );
+    for ((kind, lowered), (_, written)) in lowered.iter().zip(&written) {
+        assert_eq!(lowered.len(), written.len(), "{name} {kind}");
+        let scale = written.iter().map(|value| value.norm()).fold(0.0, f64::max);
+        assert!(scale > 0.0, "{name} {kind} answers nothing");
+        for (index, (lowered, written)) in lowered.iter().zip(written).enumerate() {
+            assert!(
+                (lowered - written).norm() <= 1e-12 * scale,
+                "{name} {kind} answer {index}: {lowered} against {written}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_two_port_spectre_sp_answers_what_the_same_circuit_with_port_elements_answers() {
+    // A 25-50-25 tee between 50 Ohm ports, numbered by the sp's list.
+    assert_same_answers(
+        "tee",
+        "P1 (p1 0) port num=1\n\
+         P2 (p2 0) port num=2\n\
+         R1 (p1 mid) resistor r=25\n\
+         R2 (mid 0) resistor r=50\n\
+         R3 (mid p2) resistor r=25\n\
+         sp1 sp start=1e6 stop=3e6 lin=2 ports=[P2 P1]\n",
+        "PP1 p1 0 PORT=2 Z0=50 DC 0\n\
+         PP2 p2 0 PORT=1 Z0=50 DC 0\n\
+         R1 p1 mid 25\n\
+         R2 mid 0 50\n\
+         R3 mid p2 25\n\
+         .SP LIN 2 1e6 3e6\n",
+    );
+    // A series resistor between 50 and 75 Ohm ports.
+    assert_same_answers(
+        "series",
+        "P1 (p1 0) port num=1\n\
+         P2 (p2 0) port num=2 r=75 ro=75\n\
+         R1 (p1 p2) resistor r=50\n\
+         sp1 sp start=1e6 stop=2e6 lin=2\n",
+        "PP1 p1 0 PORT=1 Z0=50 DC 0\n\
+         PP2 p2 0 PORT=2 Z0=75 DC 0\n\
+         R1 p1 p2 50\n\
+         .SP LIN 2 1e6 2e6\n",
+    );
+
+    // Each S-parameter is referred to its port's resistance.
+    let netlist = spectre(
+        "series-closed-form",
+        "P1 (p1 0) port num=1\n\
+         P2 (p2 0) port num=2 r=75 ro=75\n\
+         R1 (p1 p2) resistor r=50\n\
+         sp1 sp start=1e6 stop=2e6 lin=2\n",
+    );
+    let (_, values) = &answers(&netlist)[0];
+    let (z1, z2, r) = (50.0_f64, 75.0_f64, 50.0_f64);
+    let total = r + z1 + z2;
+    let expected = [
+        (r + z2 - z1) / total,
+        2.0 * (z1 * z2).sqrt() / total,
+        2.0 * (z1 * z2).sqrt() / total,
+        (r + z1 - z2) / total,
+    ];
+    for matrix in values.chunks(5) {
+        for (value, expected) in matrix[1..].iter().zip(expected) {
+            assert!(
+                (value - Complex64::new(expected, 0.0)).norm() <= 1e-9,
+                "{value} against {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_spectre_loop_gain_breaks_its_loop_at_the_iprobe_it_names() {
+    let loop_body = "E1 (eo 0 ctrl 0) vcvs gain=-2\n\
+                     IPRB0 (eo x) iprobe\n\
+                     R1 (x ctrl) resistor r=1k\n\
+                     C1 (ctrl 0) capacitor c=159.154943091895n\n";
+    let spice_loop = "E1 eo 0 ctrl 0 -2\n\
+                      VIPRB0 eo x 0\n\
+                      R1 x ctrl 1k\n\
+                      C1 ctrl 0 159.154943091895n\n";
+    assert_same_answers(
+        "loop",
+        &format!("{loop_body}stb1 stb start=10 stop=100k dec=20 probe=IPRB0\n"),
+        &format!("{spice_loop}.STB DEC 20 10 100k PROBE=VIPRB0\n"),
+    );
+    // Around a one-tone hb's steady state.
+    assert_same_answers(
+        "pumped-loop",
+        &format!(
+            "VRF (drv 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\"\n\
+             R9 (drv eo) resistor r=10k\n\
+             {loop_body}\
+             hb1 hb funds=[\"frf\"] maxharms=[4]\n\
+             hs1 hbstb start=10 stop=100k dec=20 probe=IPRB0\n"
+        ),
+        &format!(
+            "VVRF drv 0 SIN(0 0.1 1Meg 0 0 0)\n\
+             R9 drv eo 10k\n\
+             {spice_loop}\
+             .HB 1Meg HARMS=4 SOURCE1=VVRF\n\
+             .STB DEC 20 10 100k PROBE=VIPRB0 FROM=HB\n"
+        ),
+    );
+}
+
+#[test]
+fn a_port_puts_each_level_it_states_across_a_matched_load() {
+    // 0.5 V across the matched load at the operating point.
+    let netlist = spectre(
+        "matched-dc",
+        "P1 (in 0) port dc=0.5\n\
+         R1 (in 0) resistor r=50\n",
+    );
+    let operating_point = Engine::new(SimulationConfig::default())
+        .run_dc_op(&netlist)
+        .expect("the operating point solves");
+    let level = operating_point
+        .try_voltage_named("in")
+        .expect("in is a node");
+    assert!((level - 0.5).abs() <= 1e-12, "V(in) = {level}");
+
+    // And the periodic drive its pacmag= states, around a pss of its own
+    // sine.
+    let spectre_deck = "P1 (in 0) port type=sine ampl=0.1 freq=1M pacmag=0.5\n\
+                        R1 (in 0) resistor r=50\n\
+                        pss1 pss fund=1M\n\
+                        pac1 pac start=10k stop=1M dec=3\n";
+    assert_same_answers(
+        "matched-pac",
+        spectre_deck,
+        "PP1 in 0 Z0=50 SIN(0 0.2 1Meg 0 0 0)\n\
+         R1 in 0 50\n\
+         .PSS FUND=1Meg\n\
+         .PAC DEC 3 10k 1Meg INPUT=PP1 PACMAG=1 MAXSIDEBAND=7 FROM=PSS\n",
+    );
+    let netlist = spectre("matched-pac", spectre_deck);
+    let engine = Engine::default();
+    let mut carrier = None;
+    for analysis in &netlist.analyses {
+        match analysis {
+            AnalysisCommand::Pss(card) => {
+                carrier = Some(
+                    engine
+                        .run_pss_operating_point_with_abort(
+                            &netlist,
+                            PssConfig::from(card.as_ref()),
+                            &NoAbort,
+                        )
+                        .expect("pss solves"),
+                );
+            }
+            AnalysisCommand::Pac(card) => {
+                let run = engine
+                    .run_pac_from_pss_with_abort(
+                        &netlist,
+                        PacConfig::from(card.as_ref()),
+                        carrier.as_ref().expect("a pss precedes the pac"),
+                        &NoAbort,
+                    )
+                    .expect("periodic AC solves");
+                let result = &run.result;
+                let input = result
+                    .node_names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case("in"))
+                    .expect("every node is reported");
+                for (index, &frequency) in result.frequencies.iter().enumerate() {
+                    let level = result
+                        .get_sideband_data(index, 0)
+                        .expect("sideband zero is reported")
+                        .node_voltages[input];
+                    assert!(
+                        (level - Complex64::new(0.5, 0.0)).norm() <= 1e-6,
+                        "at {frequency} Hz the matched load takes {level}, not pacmag=0.5"
+                    );
+                }
+            }
+            other => panic!("the deck holds no {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn spectre_quasi_periodic_analyses_answer_what_their_spice_cards_answer() {
+    let circuit = "VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=0.5\n\
+                   VLO (lo 0) vsource type=sine ampl=0.2 freq=1.1M fundname=\"flo\"\n\
+                   R1 (in out) resistor r=1k\n\
+                   R2 (lo out) resistor r=1k\n\
+                   C1 (out 0) capacitor c=1n\n";
+    let spice_circuit = "VVRF in 0 SIN(0 0.1 1Meg 0 0 0)\n\
+                         VVLO lo 0 SIN(0 0.2 1.1Meg 0 0 0)\n\
+                         R1 in out 1k\n\
+                         R2 lo out 1k\n\
+                         C1 out 0 1n\n";
+    assert_same_answers(
+        "two-tone",
+        &format!(
+            "{circuit}\
+             qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=10k stop=1M dec=3 clockmaxharm=2\n\
+             qn1 (out 0) qpnoise start=10k stop=1M dec=3 clockmaxharm=2\n\
+             qx1 (out 0) qpxf start=10k stop=1M dec=3 clockmaxharm=1\n"
+        ),
+        &format!(
+            "{spice_circuit}\
+             .QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+             .QPAC DEC 3 10k 1Meg SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-2,-2) \
+             MAXLATTICE=(2,2) MAG=0.5 FROM=QPSS\n\
+             .QPNOISE DEC 3 10k 1Meg OUT=V(out) OUTLATTICE=(0,0) MINLATTICE=(-2,-2) \
+             MAXLATTICE=(2,2) FROM=QPSS\n\
+             .QPXF DEC 3 10k 1Meg OUT=V(out) OUTLATTICE=(0,0) SOURCES=ALL MAXORDERS=(1,2) \
+             FROM=QPSS\n"
+        ),
+    );
+    // The large tone kept out to the widest clock harmonic its analyses
+    // read, 7 when unsaid.
+    assert_same_answers(
+        "two-tone-default-clock",
+        &format!(
+            "{circuit}\
+             qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=10k stop=1M dec=3\n"
+        ),
+        &format!(
+            "{spice_circuit}\
+             .QPSS 1Meg 1.1Meg HARMS=(7,2)\n\
+             .QPAC DEC 3 10k 1Meg SOURCE=VVRF INLATTICE=(0,0) MAG=0.5 FROM=QPSS\n"
+        ),
+    );
+    // The S-parameters of the ports a qpsp lists, in its order.
+    assert_same_answers(
+        "two-tone-ports",
+        "VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\"\n\
+         VLO (lo 0) vsource type=sine ampl=0.2 freq=1.1M fundname=\"flo\"\n\
+         P1 (a 0) port num=1\n\
+         P2 (b 0) port num=2\n\
+         R1 (a b) resistor r=100\n\
+         R2 (in a) resistor r=1k\n\
+         R3 (lo b) resistor r=1k\n\
+         qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[2 1]\n\
+         qs1 qpsp start=10k stop=1M dec=3 donoise=no ports=[P2 P1]\n",
+        "VVRF in 0 SIN(0 0.1 1Meg 0 0 0)\n\
+         VVLO lo 0 SIN(0 0.2 1.1Meg 0 0 0)\n\
+         PP1 a 0 PORT=1 Z0=50 DC 0\n\
+         PP2 b 0 PORT=2 Z0=50 DC 0\n\
+         R1 a b 100\n\
+         R2 in a 1k\n\
+         R3 lo b 1k\n\
+         .QPSS 1Meg 1.1Meg HARMS=(2,1)\n\
+         .QPSP DEC 3 10k 1Meg PORTS=(2,1) FROM=QPSS\n",
+    );
+}
