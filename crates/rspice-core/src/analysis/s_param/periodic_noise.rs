@@ -147,17 +147,107 @@ pub fn derive_periodic_port_noise_with_abort(
     let image = request
         .image_sideband
         .map(|band| channel(request.input_port, band));
+    derive_port_noise_between_channels_with_abort(
+        scattering,
+        [
+            [intrinsic[input][input], intrinsic[input][output]],
+            [intrinsic[output][input], intrinsic[output][output]],
+        ],
+        PortNoiseChannels {
+            input,
+            output,
+            image,
+        },
+        references[request.input_port - 1],
+        PortNoiseTemperatures {
+            reference_kelvin: request.reference_temperature_kelvin,
+            termination_kelvin: request.termination_temperature_kelvin,
+        },
+        boltzmann,
+        abort,
+    )
+}
+
+/// The wave channels one set of port-noise parameters is read between, as
+/// zero-based positions in the scattering matrix's channel order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortNoiseChannels {
+    pub input: usize,
+    pub output: usize,
+    /// A second desired input channel, whose source sits at the reference
+    /// temperature; DSB gain is the sum of the two signal power gains.
+    pub image: Option<usize>,
+}
+
+/// The source temperature the noise figure refers to, and that of every
+/// other, matched, channel's termination.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PortNoiseTemperatures {
+    pub reference_kelvin: Value,
+    /// Zero disables the other channels' noise; it does not change their
+    /// impedance.
+    pub termination_kelvin: Value,
+}
+
+/// Noise parameters between two channels of any frequency-converting
+/// network, whatever names its channels: `intrinsic` is the selected
+/// (input, output) block of the intrinsic noise-wave covariance in W/Hz, and
+/// `scattering` the whole matrix, so that every other channel's termination
+/// noise, image conversion included, reaches the output through it.
+pub fn derive_port_noise_between_channels_with_abort(
+    scattering: &SMatrix,
+    intrinsic: [[Complex64; 2]; 2],
+    channels: PortNoiseChannels,
+    input_reference_ohm: Value,
+    temperatures: PortNoiseTemperatures,
+    boltzmann: Value,
+    abort: &dyn AbortSignal,
+) -> Result<PeriodicPortNoiseParameters, super::NetworkError> {
+    use super::NetworkError;
+    let failure = |message: &str| NetworkError::NumericalFailure(message.into());
+    if abort.is_aborted() {
+        return Err(NetworkError::Aborted);
+    }
+    let count = scattering.num_ports();
+    let PortNoiseChannels {
+        input,
+        output,
+        image,
+    } = channels;
+    if input >= count || output >= count || image.is_some_and(|image| image >= count) {
+        return Err(failure("noise channels are outside the scattering matrix"));
+    }
+    if input == output || image.is_some_and(|image| image == input || image == output) {
+        return Err(failure(
+            "noise input, output and image must be distinct channels",
+        ));
+    }
+    if !boltzmann.is_finite() || boltzmann <= 0.0 {
+        return Err(failure(
+            "noise Boltzmann constant must be finite and positive",
+        ));
+    }
+    if !input_reference_ohm.is_finite() || input_reference_ohm <= 0.0 {
+        return Err(failure(
+            "periodic noise requires positive finite wave impedances",
+        ));
+    }
+    if !temperatures.termination_kelvin.is_finite() || temperatures.termination_kelvin < 0.0 {
+        return Err(failure(
+            "unused-channel noise temperature must be finite and nonnegative",
+        ));
+    }
     let selected = [input, output];
-    let thermal = boltzmann * request.reference_temperature_kelvin;
+    let thermal = boltzmann * temperatures.reference_kelvin;
     if !thermal.is_finite() || thermal <= 0.0 {
         return Err(failure("reference noise power is outside the finite range"));
     }
     let mut covariance = [[Complex64::ZERO; 2]; 2];
     for r in 0..2 {
         for c in 0..2 {
-            let mut sum = intrinsic[selected[r]][selected[c]];
+            let mut sum = intrinsic[r][c];
             let mut correction = Complex64::ZERO;
-            for j in 0..channels {
+            for j in 0..count {
                 if j.is_multiple_of(256) && abort.is_aborted() {
                     return Err(NetworkError::Aborted);
                 }
@@ -165,9 +255,9 @@ pub fn derive_periodic_port_noise_with_abort(
                     continue;
                 }
                 let temperature = if image == Some(j) {
-                    request.reference_temperature_kelvin
+                    temperatures.reference_kelvin
                 } else {
-                    request.termination_temperature_kelvin
+                    temperatures.termination_kelvin
                 };
                 let term = scattering.get(selected[r] + 1, j + 1)
                     * scattering.get(selected[c] + 1, j + 1).conj()
@@ -181,7 +271,7 @@ pub fn derive_periodic_port_noise_with_abort(
     let transfer = scattering.get(output + 1, input + 1);
     let reflection = scattering.get(input + 1, input + 1);
     let single_sideband = wave_noise_parameters(reflection, transfer, covariance,
-        references[request.input_port - 1]).ok_or_else(|| failure(
+        input_reference_ohm).ok_or_else(|| failure(
             "selected periodic noise channels do not have finite physical noise parameters (check forward conversion gain)"))?;
     let double_sideband_noise_factor = image
         .map(|image| {

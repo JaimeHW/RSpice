@@ -41,7 +41,10 @@ pub use qpnoise::{
     QpnoiseReference, QpnoiseRequest, QpnoiseResultMetadata, QpnoiseSourceLayout, QpnoiseSources,
     QpnoiseSpectrumLayout, QpnoiseTransferMetadata, QpnoiseUnavailable, QpnoiseValue,
 };
-pub use qpsp::{QpspAnalysisResult, QpspLattices, QpspPort, QpspRequest};
+pub use qpsp::{
+    QpspAnalysisResult, QpspLattices, QpspNoiseParameters, QpspNoiseReference, QpspPort,
+    QpspRequest,
+};
 pub use qpxf::{
     QpxfAnalysisResult, QpxfFrequencyAxis, QpxfGroupDelay, QpxfInputLattices, QpxfInputSource,
     QpxfOutput, QpxfQuantity, QpxfRequest, QpxfResultMetadata, QpxfSources, QpxfTransfer,

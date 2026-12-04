@@ -30,6 +30,37 @@ fn request_fields(card: &QpspCard) -> Result<QpspRequest, SimulationError> {
     if let Some(v) = card.voltage_absolute_tolerance {
         solver.voltage_absolute_tolerance = v;
     }
+    let defaults = QpspNoiseReference::default();
+    let noise_reference = match (card.noise_input_port, card.noise_output_port) {
+        (Some(input_port), Some(output_port)) => Some(QpspNoiseReference {
+            input_port,
+            output_port,
+            input_lattice: card.noise_input_lattice.clone(),
+            output_lattice: card.noise_output_lattice.clone(),
+            reference_temperature_kelvin: card
+                .reference_temperature
+                .unwrap_or(defaults.reference_temperature_kelvin),
+            termination_temperature_kelvin: card
+                .unused_temperature
+                .unwrap_or(defaults.termination_temperature_kelvin),
+            image_lattice: card.image_lattice.clone(),
+        }),
+        (None, None)
+            if card.noise_input_lattice.is_none()
+                && card.noise_output_lattice.is_none()
+                && card.image_lattice.is_none()
+                && card.reference_temperature.is_none()
+                && card.unused_temperature.is_none() =>
+        {
+            None
+        }
+        _ => {
+            return Err(qpsp_error(
+                "noise parameters are read between the channels NOISEIN= and NOISEOUT= name; \
+                 give both",
+            ));
+        }
+    };
     Ok(QpspRequest {
         offsets_hz: Vec::new(),
         ports: card.ports.clone(),
@@ -39,6 +70,9 @@ fn request_fields(card: &QpspCard) -> Result<QpspRequest, SimulationError> {
             QpspCardLattices::All => QpspLattices::All,
         },
         solver,
+        mixed_mode: card.mixed_mode.unwrap_or(false),
+        noise_correlations: card.donoise.unwrap_or(false),
+        noise_reference,
     })
 }
 
@@ -83,6 +117,7 @@ impl QpspRequest {
     /// and every solver setting written out.
     pub fn to_spice(&self) -> Result<String, SimulationError> {
         self.validate()?;
+        let noise = self.noise_reference.as_ref();
         Ok(QpspCard {
             sweep: QpacSweep::Explicit(self.offsets_hz.clone()),
             ports: self.ports.clone(),
@@ -91,6 +126,15 @@ impl QpspRequest {
                 QpspLattices::Listed(tuples) => QpspCardLattices::Listed(tuples.clone()),
                 QpspLattices::All => QpspCardLattices::All,
             },
+            mixed_mode: self.mixed_mode.then_some(true),
+            donoise: self.noise_correlations.then_some(true),
+            noise_input_port: noise.map(|reference| reference.input_port),
+            noise_output_port: noise.map(|reference| reference.output_port),
+            noise_input_lattice: noise.and_then(|reference| reference.input_lattice.clone()),
+            noise_output_lattice: noise.and_then(|reference| reference.output_lattice.clone()),
+            image_lattice: noise.and_then(|reference| reference.image_lattice.clone()),
+            reference_temperature: noise.map(|reference| reference.reference_temperature_kelvin),
+            unused_temperature: noise.map(|reference| reference.termination_temperature_kelvin),
             linear_solver: Some(
                 match self.solver.linear.method {
                     QuasiPeriodicLinearMethod::Auto => "AUTO",

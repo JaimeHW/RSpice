@@ -121,6 +121,7 @@ impl Engine {
             &mut solver,
             point,
             grid,
+            &[],
             abort,
         )?;
         if producer != state::Producer::capture(netlist, &engine.config, point.config())? {
@@ -130,17 +131,29 @@ impl Engine {
         Ok(sources)
     }
 
+    /// Every noise mechanism of the circuit but the resistors named in
+    /// `excluded_resistors`, which a caller accounts for itself: QPSP's port
+    /// terminations, whose noise its channels' terminations already carry.
     pub(super) fn prepare_quasi_periodic_noise_sources(
         &self,
         circuit: &CircuitData,
         solver: &mut HbSolver,
         point: &QpssOperatingPoint,
         grid: Arc<QuasiPeriodicGrid>,
+        excluded_resistors: &[String],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Source>, SimulationError> {
         self.validate_cyclostationary_noise_circuit(circuit, "qpnoise")?;
         let mut catalog = Catalog::default();
-        self.quasi_periodic_resistor_noise(circuit, solver, point, &grid, &mut catalog, abort)?;
+        self.quasi_periodic_resistor_noise(
+            circuit,
+            solver,
+            point,
+            &grid,
+            excluded_resistors,
+            &mut catalog,
+            abort,
+        )?;
         let compact = solver
             .quasi_periodic_device_noise_sources_with_abort(
                 grid.clone(),
@@ -159,15 +172,25 @@ impl Engine {
         Ok(catalog.sources)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the circuit, its orbit, the exclusions and the catalog are independent inputs"
+    )]
     fn quasi_periodic_resistor_noise(
         &self,
         circuit: &CircuitData,
         solver: &HbSolver,
         point: &QpssOperatingPoint,
         grid: &QuasiPeriodicGrid,
+        excluded_resistors: &[String],
         catalog: &mut Catalog,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
+        let excluded = |name: &str| {
+            excluded_resistors
+                .iter()
+                .any(|excluded| excluded.eq_ignore_ascii_case(name))
+        };
         let nodes = circuit.num_nodes();
         let ambient = self.config.temperature;
         let kb = pnoise_physical_constants(self.config.spice_dialect).boltzmann;
@@ -200,6 +223,7 @@ impl Engine {
             check_abort(abort)?;
             if !circuit.resistors.noisy[i]
                 || Self::bsim4_owns_periodic_resistor_noise(circuit, &circuit.resistors.names[i])
+                || excluded(&circuit.resistors.names[i])
             {
                 continue;
             }
@@ -284,7 +308,8 @@ impl Engine {
             .map_err(|e| error(e.to_string()))?;
         for i in 0..circuit.resistor_branches.len() {
             check_abort(abort)?;
-            if !circuit.resistor_branches.noisy[i] {
+            if !circuit.resistor_branches.noisy[i] || excluded(&circuit.resistor_branches.names[i])
+            {
                 continue;
             }
             let name = &circuit.resistor_branches.names[i];

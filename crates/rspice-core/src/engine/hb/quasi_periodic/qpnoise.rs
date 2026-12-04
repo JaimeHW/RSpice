@@ -107,6 +107,7 @@ impl Engine {
                 &mut solver,
                 point,
                 grid.clone(),
+                &[],
                 abort,
             )?)?;
         let reference = if let Some(figure) = &request.noise_figure {

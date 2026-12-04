@@ -1,7 +1,10 @@
 //! `.QPSP LIN|DEC|OCT np start stop` or `.QPSP LIST=(offset,...)`, then
-//! `[PORTS=(n,...)] [LATTICES=((k1,k2,...),...)|ALL]` and the `.QPAC` solver keywords.
+//! `[PORTS=(n,...)] [LATTICES=((k1,k2,...),...)|ALL]`, the port-noise and
+//! mixed-mode keywords `[MIXEDMODE=YES] [DONOISE=YES] [NOISEIN=n NOISEOUT=n]
+//! [NOISEINLATTICE=(k...)] [NOISEOUTLATTICE=(k...)] [IMAGELATTICE=(k...)]
+//! [TREF=K] [TUNUSED=K]`, and the `.QPAC` solver keywords.
 use super::analysis_card_scan::{
-    at_card_end, at_keyword, bind_once, card_choice, card_count, card_error, card_list,
+    at_card_end, at_keyword, bind_once, card_bool, card_choice, card_count, card_error, card_list,
     card_number, card_signed, take_keyword,
 };
 use super::*;
@@ -42,6 +45,26 @@ fn tolerance(
         "a positive tolerance",
         |v| v > 0.0,
     )
+}
+
+/// One sideband, `(k1,k2,...)`, with a coordinate for each of at least two
+/// tones.
+fn sideband(
+    stream: &mut TokenStream,
+    line: usize,
+    params: &ParamContext,
+    field: &'static str,
+) -> Result<Vec<i32>, ParseError> {
+    let tuple = card_list(stream, line, CARD, |s| {
+        card_signed(s, line, params, CARD, field, i32::MIN)
+    })?;
+    if tuple.len() < 2 {
+        return Err(error(
+            line,
+            format!("{field}= needs one coordinate per .QPSS tone, at least two"),
+        ));
+    }
+    Ok(tuple)
 }
 
 pub(super) fn parse(
@@ -141,6 +164,85 @@ pub(super) fn parse(
                 };
                 bind_once(&mut lattices, selected, CARD, line, "LATTICES")?;
             }
+            "MIXEDMODE" => bind_once(
+                &mut card.mixed_mode,
+                card_bool(stream, line, CARD, "MIXEDMODE")?,
+                CARD,
+                line,
+                "MIXEDMODE",
+            )?,
+            "DONOISE" => bind_once(
+                &mut card.donoise,
+                card_bool(stream, line, CARD, "DONOISE")?,
+                CARD,
+                line,
+                "DONOISE",
+            )?,
+            "NOISEIN" => bind_once(
+                &mut card.noise_input_port,
+                card_count(stream, line, params, CARD, "NOISEIN", 1)?,
+                CARD,
+                line,
+                "NOISEIN",
+            )?,
+            "NOISEOUT" => bind_once(
+                &mut card.noise_output_port,
+                card_count(stream, line, params, CARD, "NOISEOUT", 1)?,
+                CARD,
+                line,
+                "NOISEOUT",
+            )?,
+            "NOISEINLATTICE" => bind_once(
+                &mut card.noise_input_lattice,
+                sideband(stream, line, params, "NOISEINLATTICE")?,
+                CARD,
+                line,
+                "NOISEINLATTICE",
+            )?,
+            "NOISEOUTLATTICE" => bind_once(
+                &mut card.noise_output_lattice,
+                sideband(stream, line, params, "NOISEOUTLATTICE")?,
+                CARD,
+                line,
+                "NOISEOUTLATTICE",
+            )?,
+            "IMAGELATTICE" => bind_once(
+                &mut card.image_lattice,
+                sideband(stream, line, params, "IMAGELATTICE")?,
+                CARD,
+                line,
+                "IMAGELATTICE",
+            )?,
+            "TREF" => bind_once(
+                &mut card.reference_temperature,
+                card_number(
+                    stream,
+                    line,
+                    params,
+                    CARD,
+                    "TREF",
+                    "a positive temperature in kelvin",
+                    |v| v > 0.0,
+                )?,
+                CARD,
+                line,
+                "TREF",
+            )?,
+            "TUNUSED" => bind_once(
+                &mut card.unused_temperature,
+                card_number(
+                    stream,
+                    line,
+                    params,
+                    CARD,
+                    "TUNUSED",
+                    "a temperature in kelvin, zero or above",
+                    |v| v >= 0.0,
+                )?,
+                CARD,
+                line,
+                "TUNUSED",
+            )?,
             "SOLVER" => bind_once(
                 &mut card.linear_solver,
                 card_choice(stream, line, CARD, "SOLVER", &["AUTO", "DIRECT", "KRYLOV"])?,
@@ -209,6 +311,20 @@ pub(super) fn parse(
     }
     card.ports = ports.unwrap_or_default();
     card.lattices = lattices.unwrap_or_default();
+    let parameters = card.noise_input_lattice.is_some()
+        || card.noise_output_lattice.is_some()
+        || card.image_lattice.is_some()
+        || card.reference_temperature.is_some()
+        || card.unused_temperature.is_some();
+    if (parameters || card.noise_input_port.is_some() || card.noise_output_port.is_some())
+        && (card.noise_input_port.is_none() || card.noise_output_port.is_none())
+    {
+        return Err(error(
+            line,
+            "noise parameters are read between the channels NOISEIN= and NOISEOUT= name; give \
+             both",
+        ));
+    }
     // The list reader refuses an empty list, so a listed selection has a first sideband.
     if let QpspCardLattices::Listed(tuples) = &card.lattices
         && let Some(first) = tuples.first()

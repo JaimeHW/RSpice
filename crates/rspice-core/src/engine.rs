@@ -176,6 +176,7 @@ pub use hb::{
     QpnoiseOutput, QpnoiseOutputSpectrum, QpnoiseQuantity, QpnoiseReference, QpnoiseRequest,
     QpnoiseResultMetadata, QpnoiseSourceLayout, QpnoiseSources, QpnoiseSpectrumLayout,
     QpnoiseTransferMetadata, QpnoiseUnavailable, QpnoiseValue, QpspAnalysisResult, QpspLattices,
+    QpspNoiseParameters, QpspNoiseReference,
     QpspPort, QpspRequest, QpssConfig, QpssInitialState, QpssOperatingPoint,
     QpssOperatingPointMetadata, QpssOscillator, QpssOscillatorSeed, QpssSourceTone,
     QpxfAnalysisResult, QpxfFrequencyAxis, QpxfGroupDelay, QpxfInputLattices, QpxfInputSource,

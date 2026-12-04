@@ -8,6 +8,8 @@ use crate::engine::PspAnalysisResult;
 use crate::netlist::AnalysisCommand;
 use std::f64::consts::{SQRT_2, TAU};
 
+mod noise;
+
 const F1: Value = 1e6;
 const F2: Value = SQRT_2 * 1e6;
 
@@ -33,6 +35,9 @@ fn request(offsets: &[Value], lattices: QpspLattices) -> QpspRequest {
         ports: Vec::new(),
         lattices,
         solver: QuasiPeriodicAcConfig::default(),
+        mixed_mode: false,
+        noise_correlations: false,
+        noise_reference: None,
     }
 }
 
@@ -642,6 +647,16 @@ P2 b 0 portnum=2 z0=50
     let point = engine
         .run_qpss(&netlist, QpssConfig::from_qpss_card(card).unwrap())
         .unwrap();
+    // Port noise and mixed mode change nothing: the steady state is refused.
+    let mut noisy = request(&[0.0], QpspLattices::Zero);
+    noisy.mixed_mode = true;
+    noisy.noise_correlations = true;
+    noisy.noise_reference = Some(QpspNoiseReference::default());
+    assert_eq!(
+        refusal(&netlist, &engine, &point, noisy),
+        "QPSP: the .QPSS before it has a free-running tone (OSCTONE=), and QPSP runs only on \
+         a driven steady state; drive that tone with a source and remove OSCTONE="
+    );
     assert_eq!(
         refusal(
             &netlist,
@@ -690,6 +705,12 @@ fn a_qpsp_card_resolves_its_sweep_as_sp_does_and_writes_back_the_same_request() 
         request,
         QpspRequest::from_qpsp_card(&parse(".QPSP LIST=(0,250,1e5) LATTICES=ALL")).unwrap(),
         QpspRequest::from_qpsp_card(&parse(".QPSP LIN 3 0 2MEG")).unwrap(),
+        QpspRequest::from_qpsp_card(&parse(
+            ".QPSP LIN 2 1k 2k MIXEDMODE=YES DONOISE=YES NOISEIN=1 NOISEOUT=3 \
+             NOISEOUTLATTICE=(1,-1) IMAGELATTICE=(-1,1) TREF=300 TUNUSED=0",
+        ))
+        .unwrap(),
+        QpspRequest::from_qpsp_card(&parse(".QPSP LIN 2 1k 2k DONOISE=YES")).unwrap(),
     ] {
         let written = request.to_spice().unwrap();
         assert_eq!(

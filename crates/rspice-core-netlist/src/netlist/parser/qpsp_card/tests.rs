@@ -18,6 +18,10 @@ fn a_qpsp_card_reads_back_as_the_card_it_writes() {
         ".QPSP OCT 2 8 32 LATTICES=((0,0),(1,-1),(-1,1))",
         ".QPSP LIST=(0,1000,25000) LATTICES=ALL SOLVER=KRYLOV KRYLOVRESTART=12 KRYLOVCYCLES=7",
         ".QPSP LIN 2 1 2 LATTICES=((0,0,0)) LINEARTOL=1e-11 IABSTOL=1e-14 VABSTOL=1e-11 FROM=QPSS",
+        ".QPSP LIN 1 1k 1k MIXEDMODE=YES DONOISE=NO",
+        ".QPSP LIN 1 1k 1k DONOISE=YES NOISEIN=1 NOISEOUT=2",
+        ".QPSP LIN 1 1k 1k MIXEDMODE=1 DONOISE=YES NOISEIN=1 NOISEOUT=3 \
+         NOISEINLATTICE=(-1,0) NOISEOUTLATTICE=(1,-1) IMAGELATTICE=(1,0) TREF=300.15 TUNUSED=0",
     ] {
         let parsed = card(line).unwrap();
         let written = parsed.to_spice();
@@ -37,6 +41,29 @@ fn a_qpsp_card_reads_back_as_the_card_it_writes() {
         card(".QPSP LIST=(10,20) LATTICES=ALL").unwrap().lattices,
         QpspCardLattices::All
     );
+    assert_eq!(default.mixed_mode, None);
+    assert_eq!(default.donoise, None);
+    assert_eq!(default.noise_input_port, None);
+}
+
+#[test]
+fn a_qpsp_card_reads_its_port_noise_and_mixed_mode_keywords() {
+    let parsed = card(
+        ".QPSP LIN 1 1k 1k MIXEDMODE=YES DONOISE=YES NOISEIN=1 NOISEOUT=3 \
+         NOISEINLATTICE=(-1,0) NOISEOUTLATTICE=(1,-1) IMAGELATTICE=(1,0) TREF=300.15 TUNUSED=0",
+    )
+    .unwrap();
+    assert_eq!(parsed.mixed_mode, Some(true));
+    assert_eq!(parsed.donoise, Some(true));
+    assert_eq!(
+        (parsed.noise_input_port, parsed.noise_output_port),
+        (Some(1), Some(3))
+    );
+    assert_eq!(parsed.noise_input_lattice, Some(vec![-1, 0]));
+    assert_eq!(parsed.noise_output_lattice, Some(vec![1, -1]));
+    assert_eq!(parsed.image_lattice, Some(vec![1, 0]));
+    assert_eq!(parsed.reference_temperature, Some(300.15));
+    assert_eq!(parsed.unused_temperature, Some(0.0));
 }
 
 #[test]
@@ -67,6 +94,32 @@ fn a_qpsp_card_refuses_what_it_cannot_run_with_what_to_change() {
             "sideband (1,0) is listed twice in LATTICES=",
         ),
         (".QPSP LIN 1 1 1 MAG=1", "MAG"),
+        (".QPSP LIN 1 1 1 MIXEDMODE=MAYBE", "MIXEDMODE"),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES NOISEIN=0 NOISEOUT=2",
+            "NOISEIN",
+        ),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES NOISEIN=1",
+            "noise parameters are read between the channels NOISEIN= and NOISEOUT= name; give \
+             both",
+        ),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES TREF=300",
+            "NOISEIN= and NOISEOUT= name; give both",
+        ),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES NOISEIN=1 NOISEOUT=2 NOISEINLATTICE=(1)",
+            "NOISEINLATTICE= needs one coordinate per .QPSS tone, at least two",
+        ),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=0",
+            "TREF",
+        ),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES NOISEIN=1 NOISEOUT=2 TUNUSED=-1",
+            "TUNUSED",
+        ),
     ] {
         let error = card(line).expect_err(line);
         assert!(error.contains(expected), "{line}: {error}");
