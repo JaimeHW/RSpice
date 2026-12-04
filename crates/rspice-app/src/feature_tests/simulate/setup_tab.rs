@@ -215,6 +215,29 @@ fn undo_after_a_click_on_a_setup_row_takes_the_drawing_step() {
     );
 }
 
+/// Select all from a focused row of the Setup tab is the row's table's own:
+/// that table selects one row, so the key does nothing, and the drawing
+/// behind stays as it was, as a focused list on the Mac keeps Cmd+A.
+#[test]
+fn select_all_from_a_setup_row_leaves_the_drawing_unselected() {
+    let mut replay = design();
+    draw_a_wire(&mut replay);
+    open_transient_on_the_setup_tab(&mut replay);
+
+    replay.key(Key::A, PRIMARY);
+
+    let selection = &replay.app.state.model.schematic.session.editor.selection;
+    assert!(
+        selection.is_empty(),
+        "the drawing stays unselected, {} selected",
+        selection.count()
+    );
+    assert_eq!(
+        replay.app.state.workbench.design_dock_page,
+        DesignDockPage::Setup
+    );
+}
+
 /// A text field on the Setup tab keeps the Edit keys: Undo there takes back
 /// the typing and leaves the drawing as it is.
 #[test]

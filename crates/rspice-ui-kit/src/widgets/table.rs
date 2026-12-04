@@ -1399,7 +1399,7 @@ impl Keys {
             let f2 = take(Key::F2);
             let delete = take(Key::Delete);
             let space = input.modifiers.is_none() && input.key_pressed(Key::Space);
-            let all = multi && input.consume_key(Modifiers::COMMAND, Key::A);
+            let all = input.consume_key(Modifiers::COMMAND, Key::A) && multi;
             let menu = input.consume_key(Modifiers::SHIFT, Key::F10) || menu_key;
             let typed = input
                 .events
@@ -2318,17 +2318,15 @@ impl<'a> DataTable<'a> {
                     },
                 );
             });
-            // Copy, and Select all where several rows select, are the table's
-            // own while it holds the keyboard; the shell's other keys held
-            // with Command, Undo first, still act.
+            // Copy and Select all are the table's own while it holds the
+            // keyboard, as in a focused list on the Mac: Select all selects
+            // every row where several select and does nothing where one
+            // does, never reaching the drawing behind. The shell's other
+            // keys held with Command, Undo first, still act.
             crate::input::claim_command_keys(
                 ui.ctx(),
                 table_id,
-                crate::input::CommandKeys::Only(if self.multi {
-                    &[Key::A, Key::C]
-                } else {
-                    &[Key::C]
-                }),
+                crate::input::CommandKeys::Only(&[Key::A, Key::C]),
             );
             // A menu or a list open over the table owns the keyboard: the
             // table reads none of its keys until it closes.
