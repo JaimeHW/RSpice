@@ -15,82 +15,200 @@ use super::fonts;
 use super::palette::{ContrastInks, INSTRUMENT_DARK, INSTRUMENT_LIGHT, Palette, high_contrast};
 use super::tokens::{self, Density, Direction, Metrics, Mode, Tokens};
 
-/// Paint the design-system keyboard focus indicator for a custom widget.
-/// Stock egui widgets draw their own focus state; painter-backed controls
-/// must call this after their normal content so focus is never hidden by fill.
+/// Paint the design-system keyboard focus indicator for a custom widget, while
+/// [`focus_is_visible`] says its focus shows: focus the keyboard moved there
+/// is ringed, and focus a pointer press gave is not. Stock egui widgets draw
+/// their own focus state; painter-backed controls must call this after their
+/// normal content so focus is never hidden by fill, and on every frame they
+/// are drawn, focused or not.
 pub fn paint_focus_ring(ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
-    if !response.has_focus() || !ui.is_rect_visible(rect) {
+    if !focus_is_visible(ui.ctx(), response) || !ui.is_rect_visible(rect) {
         return;
     }
+    paint_focus_frame(ui, ui.painter(), rect);
+}
+
+/// The keyboard focus ring inside `rect`, through `painter`: for a control
+/// that decides itself when its focus shows, as a table's cell cursor does.
+pub fn paint_focus_frame(ui: &egui::Ui, painter: &egui::Painter, rect: egui::Rect) {
     let tokens = Tokens::get(ui.ctx());
-    ui.painter().rect_stroke(
-        rect.shrink(1.0),
+    let ring = rect.shrink(1.0);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::probe::probe(ui, "focus.ring", ring);
+    painter.rect_stroke(
+        ring,
         tokens.radius,
-        Stroke::new(2.0, tokens.color.accent),
+        focus_ring_stroke(&tokens),
         egui::StrokeKind::Inside,
     );
 }
 
+/// What a keyboard focus ring is drawn with: two points of a light neutral
+/// grey, the first step of the grey ramp above `border_strong` that stands
+/// 3:1 off every ground the palette paints, as a browser's `:focus-visible`
+/// outline stands off the page. Never the accent, which marks selection and
+/// the primary action.
+#[must_use]
+pub fn focus_ring_stroke(tokens: &Tokens) -> Stroke {
+    Stroke::new(2.0, tokens.color.text_faint)
+}
+
 /// Whether a widget's keyboard focus should show, decided the way a browser
-/// decides `:focus-visible`: focus that Tab moved there shows, and focus a
-/// pointer press gave does not. For surfaces that take focus on every press so
-/// their shortcuts work, such as the drawing canvases, where a ring would frame
-/// the work for as long as anyone used it.
+/// decides `:focus-visible`: focus the keyboard moved there shows, and focus a
+/// pointer press gave does not. The keys that move focus are Tab, F6 and the
+/// arrows that move a table's cell cursor ([`note_keyboard_focus`]); a press
+/// anywhere hides the ring again until one of them is pressed.
 ///
 /// Call it every frame the widget is drawn, not only while it is focused, so it
 /// sees the input that moved focus.
 pub fn focus_is_visible(ctx: &Context, response: &egui::Response) -> bool {
-    let tab_moved_focus = tab_moved_focus_last(ctx);
-    let id = response.id.with("focus-visible");
-    if !response.has_focus() {
-        ctx.data_mut(|data| data.remove::<bool>(id));
-        return false;
-    }
-    // A press on the focused widget takes the ring away again.
-    let pressed_here =
-        response.contains_pointer() && ctx.input(|input| input.pointer.any_pressed());
-    let visible = match ctx.data(|data| data.get_temp::<bool>(id)) {
-        Some(visible) => visible && !pressed_here,
-        None => tab_moved_focus && !pressed_here,
-    };
-    ctx.data_mut(|data| data.insert_temp(id, visible));
-    visible
+    // First, so the input of this frame is read whether or not the widget
+    // holds focus.
+    let keyboard = keyboard_moved_focus_last(ctx);
+    keyboard && response.has_focus()
 }
 
-/// Whether the last input that moves focus was Tab rather than a pointer press.
-fn tab_moved_focus_last(ctx: &Context) -> bool {
-    #[derive(Clone, Copy, Default)]
-    struct Modality {
-        frame: Option<u64>,
-        tab: bool,
-    }
-    let id = egui::Id::new("rspice.focus-modality");
+/// The keyboard moved focus within a control that reads its own keys: the
+/// arrows moving a table's cell cursor. Focus shows from here until a pointer
+/// press.
+pub fn note_keyboard_focus(ctx: &Context) {
+    // The frame's own input is read first, so a press earlier in it does not
+    // take back what the arrows did.
+    let _ = keyboard_moved_focus_last(ctx);
+    let frame = ctx.cumulative_frame_nr();
+    let modality = Modality {
+        frame,
+        keyboard: true,
+    };
+    ctx.data_mut(|data| data.insert_temp(modality_id(), Some(modality)));
+}
+
+/// Which input last moved focus, as read on `frame`.
+#[derive(Clone, Copy, Default)]
+struct Modality {
+    frame: u64,
+    keyboard: bool,
+}
+
+fn modality_id() -> egui::Id {
+    egui::Id::new("rspice.focus-modality")
+}
+
+/// Whether the last input that moved focus was the keyboard, Tab or F6, or
+/// arrows a control noted, rather than a pointer press. Reads each frame's
+/// input once, on the first call of the frame.
+#[must_use]
+pub fn keyboard_moved_focus_last(ctx: &Context) -> bool {
+    let id = modality_id();
     let frame = ctx.cumulative_frame_nr();
     let mut modality = ctx
-        .data(|data| data.get_temp::<Modality>(id))
-        .unwrap_or_default();
-    if modality.frame != Some(frame) {
+        .data(|data| data.get_temp::<Option<Modality>>(id))
+        .flatten();
+    if modality.is_none_or(|modality| modality.frame != frame) {
+        let mut keyboard = modality.is_some_and(|modality| modality.keyboard);
         ctx.input(|input| {
             for event in &input.events {
                 match event {
                     egui::Event::Key {
-                        key: egui::Key::Tab,
+                        key: egui::Key::Tab | egui::Key::F6,
                         pressed: true,
                         ..
-                    } => modality.tab = true,
+                    } => keyboard = true,
                     egui::Event::PointerButton { pressed: true, .. }
                     | egui::Event::Touch {
                         phase: egui::TouchPhase::Start,
                         ..
-                    } => modality.tab = false,
+                    } => keyboard = false,
                     _ => {}
                 }
             }
         });
-        modality.frame = Some(frame);
+        modality = Some(Modality { frame, keyboard });
         ctx.data_mut(|data| data.insert_temp(id, modality));
     }
-    modality.tab
+    modality.is_some_and(|modality| modality.keyboard)
+}
+
+/// The kit's work around each pass to show keyboard focus as it means to.
+/// Before the pass it reads which input moved focus, before any control takes
+/// the keys; after it, a text field open for typing is given back the border
+/// it has when idle, where egui draws the field's frame in the selection
+/// colour. The caret marks where typing goes.
+struct FocusPlugin;
+
+impl egui::Plugin for FocusPlugin {
+    fn debug_name(&self) -> &'static str {
+        "RSpice keyboard focus"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let _ = keyboard_moved_focus_last(ui.ctx());
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        idle_border_on_open_field(ui.ctx());
+    }
+}
+
+/// Give the focused text field its idle border back: egui draws a text field
+/// holding the keyboard framed in `selection.stroke`, whose colour is also
+/// the ink of selected text and of selected labels, so the frame is changed
+/// where it was painted rather than in the style. Only the focused field's
+/// own frame is touched: a rectangle on its layer, exactly its rect, stroked
+/// in the selection stroke.
+fn idle_border_on_open_field(ctx: &Context) {
+    let Some(id) = ctx.memory(egui::Memory::focused) else {
+        return;
+    };
+    if egui::text_edit::TextEditState::load(ctx, id).is_none() {
+        return;
+    }
+    // Reading a widget's response applies egui's rule that a press elsewhere
+    // takes the keyboard from it once more, now after the pass, when a field
+    // given the keyboard this pass, as a form opening on a click gives it,
+    // would lose it again. The rule is held off while the field is read.
+    let surrender = ctx.options_mut(|options| {
+        std::mem::replace(
+            &mut options.input_options.surrender_focus_on,
+            egui::SurrenderFocusOn::Never,
+        )
+    });
+    let field = ctx.read_response(id);
+    ctx.options_mut(|options| options.input_options.surrender_focus_on = surrender);
+    let Some(field) = field else {
+        return;
+    };
+    let style = ctx.global_style();
+    let open = style.visuals.selection.stroke;
+    let idle = if field.hovered() {
+        style.visuals.widgets.hovered.bg_stroke
+    } else {
+        style.visuals.widgets.inactive.bg_stroke
+    };
+    if open == idle {
+        return;
+    }
+    ctx.graphics_mut(|graphics| {
+        let Some(list) = graphics.get_mut(field.layer_id) else {
+            return;
+        };
+        let frames = list
+            .all_entries()
+            .enumerate()
+            .filter(|(_, clipped)| {
+                matches!(&clipped.shape, egui::Shape::Rect(frame)
+                    if frame.stroke == open && frame.rect == field.rect)
+            })
+            .map(|(index, _)| egui::layers::ShapeIdx(index))
+            .collect::<Vec<_>>();
+        for index in frames {
+            list.mutate_shape(index, |clipped| {
+                if let egui::Shape::Rect(frame) = &mut clipped.shape {
+                    frame.stroke = idle;
+                }
+            });
+        }
+    });
 }
 
 /// The user-selected theme. Cheap to copy and compare; persisted with the
@@ -110,15 +228,19 @@ pub enum EngineeringCanvasTheme {
 /// Paint the mockup's standard 2 px keyboard outline with a 2 px exterior gap.
 /// Use the inset helper above only for dense tabular/tab-strip controls whose
 /// canonical contract explicitly keeps the indicator inside their bounds.
+/// Like the inset ring, it shows only while [`focus_is_visible`] says so.
 pub fn paint_focus_ring_outset(ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
-    if !response.has_focus() || !ui.is_rect_visible(rect) {
+    if !focus_is_visible(ui.ctx(), response) || !ui.is_rect_visible(rect) {
         return;
     }
     let tokens = Tokens::get(ui.ctx());
+    let ring = rect.expand(4.0);
+    #[cfg(any(test, feature = "test-support"))]
+    crate::probe::probe(ui, "focus.ring", ring);
     ui.painter().rect_stroke(
-        rect.expand(4.0),
+        ring,
         tokens.radius + 4.0,
-        Stroke::new(2.0, tokens.color.accent),
+        focus_ring_stroke(&tokens),
         egui::StrokeKind::Inside,
     );
 }
@@ -248,8 +370,9 @@ impl Theme {
         ctx.data_mut(|data| data.insert_temp(system_contrast_id(), inks));
     }
 
-    /// Apply the theme to an egui context: install fonts (once), map tokens
-    /// onto the egui style, and publish the tokens for custom widgets.
+    /// Apply the theme to an egui context: install fonts (once) and the
+    /// keyboard focus pass, map tokens onto the egui style, and publish the
+    /// tokens for custom widgets.
     pub fn apply(self, ctx: &Context) {
         let fonts_installed_key = egui::Id::new("rspice.fonts.installed");
         let fonts_installed: bool =
@@ -258,6 +381,8 @@ impl Theme {
             fonts::install(ctx);
             ctx.data_mut(|d| d.insert_temp(fonts_installed_key, true));
         }
+        // egui adds a plugin once: a theme applied again adds nothing.
+        ctx.add_plugin(FocusPlugin);
 
         let t = self.tokens_on_host(ctx);
         ctx.set_global_style(build_style(&t));
@@ -714,5 +839,278 @@ mod tests {
 
         focus_frame(&ctx, press(true));
         assert_eq!(settle(&ctx, press(false)), (true, false));
+    }
+
+    #[test]
+    fn f6_shows_the_ring_of_a_canvas_a_press_focused() {
+        let ctx = Context::default();
+        focus_frame(&ctx, Vec::new());
+        focus_frame(&ctx, press(true));
+        assert_eq!(settle(&ctx, press(false)), (true, false));
+
+        let f6 = vec![egui::Event::Key {
+            key: egui::Key::F6,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }];
+        assert_eq!(settle(&ctx, f6), (true, true));
+    }
+
+    /// Every rectangle a pass painted, with the stroke it was drawn in.
+    fn stroked_rects(output: &egui::FullOutput) -> Vec<(egui::Rect, Stroke)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(shape) => Some((shape.rect, shape.stroke)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A kit button that keeps the keyboard once pressed, as many controls
+    /// do, above a text field, in a themed context.
+    struct Controls {
+        ctx: Context,
+        text: String,
+        button: egui::Rect,
+        field: egui::Rect,
+        /// Whether the button and the field hold the keyboard.
+        focus: (bool, bool),
+    }
+
+    impl Controls {
+        fn new() -> Self {
+            let ctx = Context::default();
+            Theme::default().apply(&ctx);
+            let mut controls = Self {
+                ctx,
+                text: String::from("10u"),
+                button: egui::Rect::NOTHING,
+                field: egui::Rect::NOTHING,
+                focus: (false, false),
+            };
+            controls.pass(Vec::new());
+            controls
+        }
+
+        fn pass(&mut self, events: Vec<egui::Event>) -> (egui::FullOutput, crate::probe::Geometry) {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let Self {
+                ctx,
+                text,
+                button,
+                field,
+                focus,
+            } = self;
+            crate::probe::pass(ctx, input, |ui| {
+                let pressed = crate::widgets::Button::new("Add output").show(ui);
+                if pressed.clicked() {
+                    pressed.request_focus();
+                }
+                let typed = ui.add(egui::TextEdit::singleline(text));
+                (*button, *field) = (pressed.rect, typed.rect);
+                *focus = (pressed.has_focus(), typed.has_focus());
+            })
+        }
+
+        /// A click at `at`, then the pointer gone so nothing shows hovered.
+        fn click(&mut self, at: egui::Pos2) {
+            self.pass(
+                press(true)
+                    .into_iter()
+                    .map(|event| moved_to(event, at))
+                    .collect(),
+            );
+            self.pass(
+                press(false)
+                    .into_iter()
+                    .map(|event| moved_to(event, at))
+                    .collect(),
+            );
+            self.pass(vec![egui::Event::PointerGone]);
+        }
+
+        /// The frame after the input settled, with the pointer away.
+        fn settled(&mut self) -> (egui::FullOutput, crate::probe::Geometry) {
+            self.pass(vec![egui::Event::PointerGone]);
+            self.pass(Vec::new())
+        }
+    }
+
+    fn moved_to(event: egui::Event, at: egui::Pos2) -> egui::Event {
+        match event {
+            egui::Event::PointerMoved(_) => egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                button,
+                pressed,
+                modifiers,
+                ..
+            } => egui::Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers,
+            },
+            other => other,
+        }
+    }
+
+    #[test]
+    fn a_pressed_button_keeps_the_keyboard_without_any_ring() {
+        let mut controls = Controls::new();
+        controls.click(controls.button.center());
+        let (output, geometry) = controls.settled();
+
+        assert_eq!(
+            controls.focus,
+            (true, false),
+            "the press focused the button"
+        );
+        assert_eq!(
+            geometry.all("focus.ring"),
+            Vec::new(),
+            "a press draws no ring"
+        );
+        let accent = Tokens::get(&controls.ctx).color.accent;
+        assert!(
+            !stroked_rects(&output)
+                .iter()
+                .any(|(_, stroke)| stroke.width > 0.0 && stroke.color == accent),
+            "nothing is outlined in the accent"
+        );
+    }
+
+    #[test]
+    fn tab_rings_the_button_it_reaches_in_a_neutral_grey() {
+        let mut controls = Controls::new();
+        controls.pass(tab());
+        let (output, geometry) = controls.settled();
+
+        assert_eq!(controls.focus, (true, false), "Tab reached the button");
+        let ring = geometry.one("focus.ring").expect("Tab shows the ring");
+        assert!(
+            ring.contains_rect(controls.button),
+            "the ring goes round the button"
+        );
+        let tokens = Tokens::get(&controls.ctx);
+        let stroke = focus_ring_stroke(&tokens);
+        assert_eq!(stroke.color, tokens.color.text_faint, "the ring is grey");
+        assert_ne!(stroke.color, tokens.color.accent, "never the accent");
+        assert!(
+            stroked_rects(&output).contains(&(ring, stroke)),
+            "the ring is painted in the focus stroke"
+        );
+    }
+
+    /// Whether the field's own frame was painted in `stroke`.
+    fn field_framed_in(controls: &Controls, output: &egui::FullOutput, stroke: Stroke) -> bool {
+        stroked_rects(output).contains(&(controls.field, stroke))
+    }
+
+    #[test]
+    fn a_clicked_text_field_keeps_its_idle_border_and_draws_no_ring() {
+        let mut controls = Controls::new();
+        controls.click(controls.field.center());
+        let (output, geometry) = controls.settled();
+
+        assert_eq!(controls.focus, (false, true), "the click opened the field");
+        let style = controls.ctx.global_style();
+        assert!(
+            field_framed_in(&controls, &output, style.visuals.widgets.inactive.bg_stroke),
+            "the open field keeps the border it has when idle"
+        );
+        assert!(
+            !field_framed_in(&controls, &output, style.visuals.selection.stroke),
+            "the open field is not framed in the selection colour"
+        );
+        assert_eq!(geometry.all("focus.ring"), Vec::new());
+    }
+
+    /// A form that opens on a click gives its field the keyboard in the pass
+    /// of the click, away from the field; the field keeps it, and what is
+    /// typed next lands in it.
+    #[test]
+    fn a_field_given_the_keyboard_on_a_press_elsewhere_keeps_it() {
+        let ctx = Context::default();
+        Theme::default().apply(&ctx);
+        let id = egui::Id::new("focus-tests.opened-field");
+        let mut text = String::new();
+        let mut pass = |events: Vec<egui::Event>, give_keyboard: bool| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut focused = false;
+            let _ = ctx.run_ui(input, |ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                if give_keyboard {
+                    field.request_focus();
+                }
+                focused = field.has_focus();
+            });
+            focused
+        };
+        let away = egui::pos2(300.0, 250.0);
+        pass(Vec::new(), false);
+        pass(
+            press(true)
+                .into_iter()
+                .map(|event| moved_to(event, away))
+                .collect(),
+            false,
+        );
+        pass(
+            press(false)
+                .into_iter()
+                .map(|event| moved_to(event, away))
+                .collect(),
+            true,
+        );
+        assert!(
+            pass(Vec::new(), false),
+            "the field kept the keyboard it was given"
+        );
+        pass(vec![egui::Event::Text("GAIN".to_owned())], false);
+        assert_eq!(text, "GAIN", "what was typed landed in it");
+    }
+
+    #[test]
+    fn a_text_field_tab_reaches_keeps_its_idle_border_too() {
+        let mut controls = Controls::new();
+        controls.pass(tab());
+        controls.pass(tab());
+        let (output, geometry) = controls.settled();
+
+        assert_eq!(
+            controls.focus,
+            (false, true),
+            "the second Tab reached the field"
+        );
+        let style = controls.ctx.global_style();
+        assert!(field_framed_in(
+            &controls,
+            &output,
+            style.visuals.widgets.inactive.bg_stroke
+        ));
+        assert!(!field_framed_in(
+            &controls,
+            &output,
+            style.visuals.selection.stroke
+        ));
+        assert_eq!(geometry.all("focus.ring"), Vec::new(), "the caret marks it");
     }
 }

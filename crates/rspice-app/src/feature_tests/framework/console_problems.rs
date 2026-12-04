@@ -1459,14 +1459,14 @@ fn the_focus_ring_shows_after_tab_and_not_after_a_press() {
     let mut state = state_with_findings(5);
     let order = reported(&state);
     state.model.diagnostics.set_current_finding(Some(order[2]));
-    let accent = rspice_app_workbench::ui::tokens::Tokens::default()
-        .color
-        .accent;
+    let focus = rspice_app_workbench::ui::theme::focus_ring_stroke(
+        &rspice_app_workbench::ui::tokens::Tokens::default(),
+    );
     let ring = |render: &Render| {
         render
             .outlines
             .iter()
-            .find(|(_, stroke)| *stroke == egui::Stroke::new(2.0, accent))
+            .find(|(_, stroke)| *stroke == focus)
             .map(|(rect, _)| *rect)
     };
 

@@ -510,7 +510,7 @@ mod tests {
             .nodes
             .iter()
             .find(|(_, node)| node.role() == Role::ListBox);
-        let ring = Stroke::new(2.0, Tokens::get(ctx).color.accent);
+        let ring = theme::focus_ring_stroke(&Tokens::get(ctx));
         let mut rings = Vec::new();
         let mut shapes: Vec<egui::Shape> = output
             .shapes

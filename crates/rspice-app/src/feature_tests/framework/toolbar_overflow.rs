@@ -28,7 +28,8 @@ struct Strip {
     ctx: egui::Context,
     app: RSpiceApp,
     layout: LayoutSpec,
-    accent: egui::Color32,
+    /// What the design system draws a keyboard focus ring with.
+    ring: Stroke,
 }
 
 /// What one frame published and painted.
@@ -65,12 +66,12 @@ impl Strip {
         ctx.enable_accesskit();
         let app = RSpiceApp::test_instance();
         let layout = LayoutSpec::resolve(390.0, 844.0, &app.state.workbench);
-        let accent = Tokens::get(&ctx).color.accent;
+        let ring = rspice_app_workbench::ui::theme::focus_ring_stroke(&Tokens::get(&ctx));
         let mut strip = Self {
             ctx,
             app,
             layout,
-            accent,
+            ring,
         };
         strip.frame(Vec::new());
         strip
@@ -135,7 +136,7 @@ impl Strip {
                 ))
             })
             .collect();
-        let ring = Stroke::new(2.0, self.accent);
+        let ring = self.ring;
         let mut rings = Vec::new();
         let mut shapes: Vec<egui::Shape> = output
             .shapes

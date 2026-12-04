@@ -291,7 +291,9 @@ pub(super) struct RowPlace<'g> {
     pub(super) geometry: &'g Columns,
     pub(super) height: f32,
     pub(super) selected: bool,
-    pub(super) selected_column: Option<usize>,
+    /// The column of the table's cell cursor on this row, while the
+    /// keyboard moved the table's focus: its cell is boxed when it edits.
+    pub(super) cursor_column: Option<usize>,
     /// The table has state: it, not each row, holds the keyboard.
     pub(super) stateful: bool,
     /// Where the body ends in view, in screen points.
@@ -448,7 +450,7 @@ impl DataTable<'_> {
             geometry,
             height,
             selected,
-            selected_column,
+            cursor_column,
             stateful,
             bottom,
         } = place;
@@ -966,18 +968,14 @@ impl DataTable<'_> {
                     let _ = cell_response.on_hover_text(tip);
                 }
             }
-            // The row's wash is the selection. A cell is boxed only where it
-            // edits, so the box says what Enter opens; a cell that only reads
-            // is marked by its row alone.
-            if selected_column == Some(column_index) && cell.editable {
+            // The row's wash is the selection. Where the keyboard moved the
+            // table's focus, the cursor's cell is boxed in the focus ring when
+            // it edits, so the box says what Enter opens; a cell that only
+            // reads is marked by its row alone.
+            if cursor_column == Some(column_index) && cell.editable {
                 #[cfg(any(test, feature = "test-support"))]
                 crate::probe::probe(ui, "table.cell_box", cell_rect);
-                ui.painter().with_clip_rect(clip).rect_stroke(
-                    cell_rect.shrink(0.5),
-                    0.0,
-                    egui::Stroke::new(1.0, t.color.accent),
-                    egui::StrokeKind::Inside,
-                );
+                theme::paint_focus_frame(ui, &ui.painter().with_clip_rect(clip), cell_rect);
             }
         }
         if self.lead_gutter > 0.0 {

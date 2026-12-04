@@ -364,6 +364,68 @@ fn enter_or_f2_open_a_cell_tab_moves_on_and_escape_leaves_it() {
 }
 
 #[test]
+fn a_clicked_cell_shows_no_box_and_the_arrows_ring_the_cursor_in_grey() {
+    let ctx = context();
+    let columns = named_columns();
+    let mut state = TableState::default();
+    let draw = |state: &mut TableState, events| {
+        frame(&ctx, WIDTH, events, |ui| {
+            DataTable::new("cursor", &columns, 4)
+                .state(state)
+                .cell_selection()
+                .show(ui, editable_row)
+        })
+    };
+    let (_, geometry, _) = draw(&mut state, Vec::new());
+    let value = cell(&geometry, 1);
+    let row_one = geometry.one("table.line.1").expect("row 1");
+    let _ = draw(
+        &mut state,
+        click(Pos2::new(value.center().x, row_one.center().y)),
+    );
+    let _ = draw(&mut state, vec![Event::PointerGone]);
+    let (_, geometry, _) = draw(&mut state, Vec::new());
+    assert_eq!(
+        (state.selected_row(), state.selected_column()),
+        (Some(1), Some(1)),
+        "the click put the cursor on the cell"
+    );
+    assert_eq!(
+        geometry.one("table.cell_box"),
+        None,
+        "a click draws no box round the cell"
+    );
+    assert_eq!(geometry.all("focus.ring"), Vec::new());
+
+    let (_, geometry, output) = draw(&mut state, vec![key(Key::ArrowRight)]);
+    assert_eq!(state.selected_column(), Some(2), "Right moved the cursor");
+    let cursor = geometry
+        .one("table.cell_box")
+        .expect("the arrows show the cursor");
+    let ring = geometry.one("focus.ring").expect("drawn as the focus ring");
+    assert!(cursor.contains_rect(ring));
+    let stroke = crate::theme::focus_ring_stroke(&crate::tokens::Tokens::get(&ctx));
+    assert!(
+        output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            egui::Shape::Rect(shape) if shape.rect == ring && shape.stroke == stroke
+        )),
+        "the cursor is ringed in the neutral focus stroke"
+    );
+
+    let _ = draw(
+        &mut state,
+        click(Pos2::new(value.center().x, row_one.center().y)),
+    );
+    let (_, geometry, _) = draw(&mut state, vec![Event::PointerGone]);
+    assert_eq!(
+        geometry.one("table.cell_box"),
+        None,
+        "a press hides the cursor again"
+    );
+}
+
+#[test]
 fn the_selection_follows_its_row_through_a_sort_and_a_refreshed_run() {
     let mut table = Keyed::new(9);
     let _ = table.click_row(4);

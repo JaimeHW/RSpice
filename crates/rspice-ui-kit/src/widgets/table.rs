@@ -2383,6 +2383,9 @@ impl<'a> DataTable<'a> {
                 // The arrows moved the selection, not the keyboard focus:
                 // the frame the table took focus it had no filter yet.
                 ui.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
+                // The keyboard moves the cell cursor: from here the table
+                // shows its focus, as it does where Tab brought it.
+                theme::note_keyboard_focus(ui.ctx());
             }
             if let Some(step_by) = keys.step {
                 let page = ((memory.height.max(row_h) / row_h).floor() as usize).max(1);
@@ -2487,6 +2490,10 @@ impl<'a> DataTable<'a> {
             copy |= keys.copy;
             keyed_menu = keys.menu && state.selection.is_some();
         }
+        // The selected cell is boxed while the keyboard moved the table's
+        // focus, Tab or the arrows, so the box says what Enter opens; a cell
+        // a pointer chose is marked by its row alone.
+        let cursor_shown = focused && theme::keyboard_moved_focus_last(ui.ctx());
         // Ctrl+C, or the page's own Copy, copies the selected rows under
         // their heads.
         if copy
@@ -2656,7 +2663,9 @@ impl<'a> DataTable<'a> {
                                     geometry: &geometry,
                                     height: line_h,
                                     selected: marked.is_some() || chosen.contains(&index),
-                                    selected_column: marked.and_then(|selection| selection.column),
+                                    cursor_column: marked
+                                        .and_then(|selection| selection.column)
+                                        .filter(|_| cursor_shown),
                                     stateful: state.is_some(),
                                     bottom: top + viewport.max.y,
                                 },
@@ -2760,7 +2769,9 @@ impl<'a> DataTable<'a> {
                                 geometry: &geometry,
                                 height: line_h,
                                 selected: marked.is_some() || chosen.contains(&index),
-                                selected_column: marked.and_then(|selection| selection.column),
+                                cursor_column: marked
+                                    .and_then(|selection| selection.column)
+                                    .filter(|_| cursor_shown),
                                 stateful: state.is_some(),
                                 bottom: block.bottom(),
                             },
