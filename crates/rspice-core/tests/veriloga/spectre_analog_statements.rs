@@ -287,64 +287,68 @@ fn every_source_transfers_around_a_pss_are_refused_with_what_to_write() {
 /// reach the engine as the SPICE cards that state them, each small-signal
 /// one bound to the steady state before it: `stb` and `hbstb` as `.STB` at
 /// the iprobe, `sp` as `.SP` over the ports, `qpss` as `.QPSS`, and `qpac`,
-/// `qpnoise`, `qpxf` and `qpsp` around it.
+/// `qpnoise`, `qpxf` and `qpsp` around it. A one-tone hb reads only a deck
+/// whose sources declare that one fundamental, so the quasi-periodic
+/// statements, which read two, have a deck of their own.
 #[test]
 fn loop_gain_scattering_and_quasi_periodic_analyses_lower_to_the_cards_that_state_them() {
-    let netlist = adapt(
-        "port-and-quasi-periodic-analyses",
+    let loop_gain = adapt(
+        "port-and-loop-gain-analyses",
         "simulator lang=spectre\n\
          VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=1\n\
-         VLO (lo 0) vsource type=sine ampl=1 freq=1.1M fundname=\"flo\"\n\
          IPRB0 (in a) iprobe\n\
          P1 (a 0) port num=1\n\
          P2 (out 0) port num=2\n\
          R1 (a out) resistor r=1k\n\
-         R2 (lo out) resistor r=1k\n\
          C1 (out 0) capacitor c=1n\n\
          stb1 stb start=1k stop=100k dec=5 probe=IPRB0\n\
          sp1 sp start=1k stop=100k dec=5\n\
          hb1 hb funds=[\"frf\"] maxharms=[4]\n\
-         hs1 hbstb start=1k stop=100k dec=5 probe=IPRB0\n\
+         hs1 hbstb start=1k stop=100k dec=5 probe=IPRB0\n",
+    );
+    let quasi_periodic = adapt(
+        "port-and-quasi-periodic-analyses",
+        "simulator lang=spectre\n\
+         VRF (in 0) vsource type=sine ampl=0.1 freq=1M fundname=\"frf\" pacmag=1\n\
+         VLO (lo 0) vsource type=sine ampl=1 freq=1.1M fundname=\"flo\"\n\
+         P1 (in a) port num=1\n\
+         P2 (out 0) port num=2\n\
+         R1 (a out) resistor r=1k\n\
+         R2 (lo out) resistor r=1k\n\
+         C1 (out 0) capacitor c=1n\n\
          qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
          qa1 qpac start=1k stop=100k dec=5 clockmaxharm=3\n\
          qx1 (out 0) qpxf start=1k stop=100k dec=5 clockmaxharm=3\n\
          qs1 qpsp start=1k stop=100k dec=5 donoise=no\n",
     );
-    let kinds = netlist
-        .analyses
-        .iter()
-        .map(|analysis| match analysis {
-            AnalysisCommand::Stb { probe, carrier, .. } => {
-                assert_eq!(probe, "VIPRB0");
-                match carrier {
-                    rspice_core::netlist::StbCarrier::OperatingPoint => ".STB",
-                    rspice_core::netlist::StbCarrier::HarmonicBalance => ".STB FROM=HB",
+    let kinds = |netlist: &Netlist| {
+        netlist
+            .analyses
+            .iter()
+            .map(|analysis| match analysis {
+                AnalysisCommand::Stb { probe, carrier, .. } => {
+                    assert_eq!(probe, "VIPRB0");
+                    match carrier {
+                        rspice_core::netlist::StbCarrier::OperatingPoint => ".STB",
+                        rspice_core::netlist::StbCarrier::HarmonicBalance => ".STB FROM=HB",
+                    }
                 }
-            }
-            AnalysisCommand::Sp { .. } => ".SP",
-            AnalysisCommand::Hb(_) => ".HB",
-            AnalysisCommand::Qpss(_) => ".QPSS",
-            AnalysisCommand::Qpac(_) => ".QPAC",
-            AnalysisCommand::Qpxf(_) => ".QPXF",
-            AnalysisCommand::Qpsp(_) => ".QPSP",
-            other => panic!("a statement lowered to {other:?}"),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        kinds,
-        [
-            ".STB",
-            ".SP",
-            ".HB",
-            ".STB FROM=HB",
-            ".QPSS",
-            ".QPAC",
-            ".QPXF",
-            ".QPSP"
-        ]
-    );
-    rspice_core::execution::DeckPlan::from_netlist(&netlist, &Default::default())
-        .expect("each small-signal analysis binds to the steady state before it");
+                AnalysisCommand::Sp { .. } => ".SP",
+                AnalysisCommand::Hb(_) => ".HB",
+                AnalysisCommand::Qpss(_) => ".QPSS",
+                AnalysisCommand::Qpac(_) => ".QPAC",
+                AnalysisCommand::Qpxf(_) => ".QPXF",
+                AnalysisCommand::Qpsp(_) => ".QPSP",
+                other => panic!("a statement lowered to {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(kinds(&loop_gain), [".STB", ".SP", ".HB", ".STB FROM=HB"]);
+    assert_eq!(kinds(&quasi_periodic), [".QPSS", ".QPAC", ".QPXF", ".QPSP"]);
+    for netlist in [&loop_gain, &quasi_periodic] {
+        rspice_core::execution::DeckPlan::from_netlist(netlist, &Default::default())
+            .expect("each small-signal analysis binds to the steady state before it");
+    }
 }
 
 /// A deck that compiles Verilog-A hands every master it does not know to the
