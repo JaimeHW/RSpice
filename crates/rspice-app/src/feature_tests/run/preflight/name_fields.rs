@@ -351,3 +351,72 @@ fn a_rename_on_the_schematic_carries_the_tests_names_in_one_undo() {
         .expect("the rename is redone");
     assert_eq!(noise_names(&app).1, "VS", "Redo carries the names again");
 }
+
+/// A rename made with one test open carries the names the other tests give
+/// as well: a second test's noise output follows the block. One Undo, made
+/// with the second test open, takes the name back in both.
+#[test]
+fn a_rename_carries_the_names_every_test_gives() {
+    let mut app = with_noise(rc_block_at_root(), "x1.out");
+    let first = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("a stable plan")
+        .id();
+    let second = app
+        .state
+        .model
+        .sim_setup
+        .duplicate_plan(first, "Second")
+        .expect("the test copies")
+        .cloned_plan_id;
+    let open = |app: &mut RSpiceApp, plan| {
+        app.state
+            .model
+            .sim_setup
+            .activate_plan(plan)
+            .expect("the test opens");
+    };
+    open(&mut app, first);
+    let block = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "X1")
+        .cloned()
+        .expect("the root holds X1");
+
+    assert!(
+        app.state
+            .model
+            .rename_component_transaction(&block, "X2".to_owned())
+            .expect("the block is renamed")
+    );
+
+    assert_eq!(
+        noise_names(&app).0,
+        "x2.out",
+        "the open test's output follows"
+    );
+    open(&mut app, second);
+    assert_eq!(
+        noise_names(&app).0,
+        "x2.out",
+        "the other test's output follows"
+    );
+    app.state
+        .undo_project_design()
+        .expect("the rename is undone");
+    assert_eq!(
+        noise_names(&app).0,
+        "x1.out",
+        "Undo takes the open test's back"
+    );
+    open(&mut app, first);
+    assert_eq!(noise_names(&app).0, "x1.out", "and the other test's");
+}

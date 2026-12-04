@@ -5,58 +5,65 @@
 //! moves an instance, every such name that reaches through it follows in the
 //! same step as the rename, `x1.out` becoming `x2.out` when X1 becomes X2,
 //! in the spelling it was written in: the design's address (`/X1/out`) or
-//! the deck's (`x1.out`). Undo moves them back and Redo forward again, each
-//! through a plan transaction of its own, so the plan's revision only moves
-//! forward. The active test is the one carried; another test's setup is not
-//! loaded and keeps its names.
+//! the deck's (`x1.out`). Every test carries its own names, the open one and
+//! each one put away, as every test's saved outputs follow the rename, so no
+//! test is left naming an instance that is gone. Undo moves them back and
+//! Redo forward again, whichever test is open then, each test through a
+//! plan transaction of its own, so a plan's revision only moves forward.
 
 use rspice_design::references::{PathMappings, remap_instance_probes_many};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::design_names::DesignNameKind;
-use rspice_simulation_contract::run_set::AxisTarget;
+use rspice_simulation_contract::options::SimulationOptions;
+use rspice_simulation_contract::plan_model::SimulationPlan;
+use rspice_simulation_contract::run_set::{AxisTarget, RunSetState};
+use rspice_simulation_contract::setup_state::SimulationSetup;
 use rspice_vocabulary::hierarchy_path::ProbeTarget;
 use rspice_vocabulary::raw_probe::{device_current_probe, validate_raw_probe};
 
 use super::*;
-use crate::product::SimulationPlanId;
 use crate::simulation::plan::OptionsDialogState;
 use crate::workbench::app_state::sim_setup::SimSetupState;
 
-/// The instance paths a rename moves under the active test's design, and the
-/// test whose names they carry.
+/// The instance paths a rename moves under the simulated design.
 #[derive(Debug, Clone)]
 pub(super) struct SetupRename {
-    plan: SimulationPlanId,
     paths: PathMappings,
 }
 
-/// The test's setup with the rename's names moved, ready to adopt.
+/// The tests' setup with the rename's names moved, ready to adopt.
 pub(super) struct RenamedSetup {
     setup: SimSetupState,
-    receipt: String,
+    /// The open test's plan receipt, when its own names moved.
+    receipt: Option<String>,
+}
+
+/// What a rename moves in one test's setup, each part `None` when no name
+/// in it moves.
+struct MovedNames {
+    analyses: Option<SimulationPlan>,
+    run_set: Option<RunSetState>,
+    options: Option<SimulationOptions>,
 }
 
 impl SetupRename {
-    /// The rename of `paths` for the active test, when there is one and the
-    /// rename moves an instance under its design.
+    /// The rename of `paths`, when a test is open and the rename moves an
+    /// instance under the simulated design.
     pub(super) fn new(state: &Model, paths: PathMappings) -> Option<Self> {
-        let (plan, _) = state.active_plan_revision()?;
-        (!paths.is_empty()).then_some(Self { plan, paths })
+        state.active_plan_revision()?;
+        (!paths.is_empty()).then_some(Self { paths })
     }
 
-    /// The active test's setup with every name the rename reaches moved,
-    /// `forward` from the old names to the new or back, committed as one
-    /// plan change named `detail`. `None` when another test is active or no
-    /// name moves.
+    /// Every test's setup with each name the rename reaches moved, `forward`
+    /// from the old names to the new or back, each test whose names move
+    /// committed as one plan change named `detail`. `None` when no name
+    /// moves in any test.
     pub(super) fn prepare(
         &self,
         state: &Model,
         forward: bool,
         detail: &str,
     ) -> Result<Option<RenamedSetup>, String> {
-        if state.active_plan_revision().map(|(plan, _)| plan) != Some(self.plan) {
-            return Ok(None);
-        }
         let paths: PathMappings = if forward {
             self.paths.clone()
         } else {
@@ -67,74 +74,140 @@ impl SetupRename {
         };
         let refused = |error: String| format!("The test's names cannot follow the rename: {error}");
         let mut setup = state.sim_setup.clone();
-
-        let plan = setup.stable_analysis_plan().map_err(refused)?;
-        let mut analyses = plan.clone();
-        let mut analyses_moved = false;
-        for instance in plan.instances() {
-            let mut draft = instance.draft().clone();
-            if moved_draft(&mut draft, &paths).map_err(refused)? {
-                analyses
-                    .edit(instance.id(), |held| *held = draft)
-                    .map_err(|error| refused(error.to_string()))?;
-                analyses_moved = true;
-            }
-        }
-
-        let mut targets_moved = false;
-        for dimension in &mut setup.run_set.dimensions {
-            targets_moved |= moved_target(&mut dimension.target, &paths).map_err(refused)?;
-        }
-
-        let mut options = setup.options.clone();
-        let mut options_moved = false;
-        for row in options
-            .initial_conditions
-            .iter_mut()
-            .chain(options.nodesets.iter_mut())
+        let open = setup.stable_analysis_plan().map_err(refused)?;
+        let open_id = open.id();
+        let mut receipt = None;
+        if let Some(names) =
+            moved_names(open, &setup.run_set, &setup.options, &paths).map_err(refused)?
         {
-            if let Some(net) = moved_name(&row.net, false, &paths).map_err(refused)? {
-                row.net = net;
-                options_moved = true;
+            if let Some(options) = &names.options {
+                setup.session.options_draft = OptionsDialogState::from_options(options);
             }
-        }
-        if options_moved {
-            setup.commit_options(&options);
-            setup.session.options_draft = OptionsDialogState::from_options(&options);
+            receipt = Some(adopt_names(&mut setup.setup, names, detail).map_err(refused)?);
         }
 
-        if !(analyses_moved || targets_moved || options_moved) {
+        let mut stored_moved = false;
+        for stored in state.sim_setup.inactive_plans() {
+            let document = stored.to_document();
+            let Some(names) = moved_names(
+                &document.analysis_plan,
+                &document.run_set,
+                &document.options,
+                &paths,
+            )
+            .map_err(refused)?
+            else {
+                continue;
+            };
+            // A test put away takes its names open in a copy of the setup,
+            // then goes back to its place, the open test opening again.
+            let mut candidate = setup.setup.clone();
+            candidate
+                .activate_plan(stored.id())
+                .map_err(|error| refused(error.to_string()))?;
+            adopt_names(&mut candidate, names, detail).map_err(refused)?;
+            candidate
+                .activate_plan(open_id)
+                .map_err(|error| refused(error.to_string()))?;
+            setup.setup = candidate;
+            stored_moved = true;
+        }
+
+        if receipt.is_none() && !stored_moved {
             return Ok(None);
         }
-        // The analyses commit with the plan's revision, which stamps them, so
-        // they are the transaction itself when the rename moves one.
-        let receipt = if analyses_moved {
-            setup
-                .validate_plan_catalog()
-                .map_err(|error| refused(error.to_string()))?;
-            setup
-                .stable_analysis_plan_mut()
-                .map_err(refused)?
-                .restore_analyses(&analyses, detail)
-                .map_err(|error| refused(error.to_string()))?
-        } else {
-            setup
-                .commit_active_plan_configuration_change(detail)
-                .map_err(|error| refused(error.to_string()))?
-        };
-        Ok(Some(RenamedSetup {
-            setup,
-            receipt: receipt.status_line(),
-        }))
+        Ok(Some(RenamedSetup { setup, receipt }))
     }
 }
 
 impl RenamedSetup {
-    /// Make the moved setup the test's.
+    /// Make the moved setup the tests'.
     pub(super) fn adopt(self, state: &mut Model) {
         state.sim_setup = self.setup;
-        state.record_plan_receipt(self.receipt);
+        if let Some(receipt) = self.receipt {
+            state.record_plan_receipt(receipt);
+        }
     }
+}
+
+/// What the rename moves in one test's analyses `plan`, `run_set` and
+/// `options`; `None` when it moves no name there.
+fn moved_names(
+    plan: &SimulationPlan,
+    run_set: &RunSetState,
+    options: &SimulationOptions,
+    paths: &PathMappings,
+) -> Result<Option<MovedNames>, String> {
+    let mut analyses = plan.clone();
+    let mut analyses_moved = false;
+    for instance in plan.instances() {
+        let mut draft = instance.draft().clone();
+        if moved_draft(&mut draft, paths)? {
+            analyses
+                .edit(instance.id(), |held| *held = draft)
+                .map_err(|error| error.to_string())?;
+            analyses_moved = true;
+        }
+    }
+
+    let mut run_set = run_set.clone();
+    let mut targets_moved = false;
+    for dimension in &mut run_set.dimensions {
+        targets_moved |= moved_target(&mut dimension.target, paths)?;
+    }
+
+    let mut options = options.clone();
+    let mut options_moved = false;
+    for row in options
+        .initial_conditions
+        .iter_mut()
+        .chain(options.nodesets.iter_mut())
+    {
+        if let Some(net) = moved_name(&row.net, false, paths)? {
+            row.net = net;
+            options_moved = true;
+        }
+    }
+
+    if !(analyses_moved || targets_moved || options_moved) {
+        return Ok(None);
+    }
+    Ok(Some(MovedNames {
+        analyses: analyses_moved.then_some(analyses),
+        run_set: targets_moved.then_some(run_set),
+        options: options_moved.then_some(options),
+    }))
+}
+
+/// Make `names` the open test's in `setup`, as one plan change named
+/// `detail`; the change's receipt.
+fn adopt_names(
+    setup: &mut SimulationSetup,
+    names: MovedNames,
+    detail: &str,
+) -> Result<String, String> {
+    if let Some(run_set) = names.run_set {
+        setup.run_set = run_set;
+    }
+    if let Some(options) = &names.options {
+        setup.commit_options(options);
+    }
+    // The analyses commit with the plan's revision, which stamps them, so
+    // they are the transaction itself when the rename moves one.
+    let receipt = if let Some(analyses) = names.analyses {
+        setup
+            .validate_plan_catalog()
+            .map_err(|error| error.to_string())?;
+        setup
+            .stable_analysis_plan_mut()?
+            .restore_analyses(&analyses, detail)
+            .map_err(|error| error.to_string())?
+    } else {
+        setup
+            .commit_active_plan_configuration_change(detail)
+            .map_err(|error| error.to_string())?
+    };
+    Ok(receipt.status_line())
 }
 
 /// Move every name field of `draft` the rename reaches. Whether one moved.

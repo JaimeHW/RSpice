@@ -1,5 +1,5 @@
 //! One publication boundary for a component name and the live references
-//! carried with it, the active test's own names among them. History owns
+//! carried with it, every test's own names among them. History owns
 //! exact affected content, never retained runs.
 
 use super::reference_preparation::{reference_from_key, validate_reference_document};
@@ -18,7 +18,7 @@ pub struct ComponentRenameRecord {
     after: BTreeMap<String, SchematicSnapshot>,
     references: ReferenceChanges,
     annotation: Option<AnnotationChange>,
-    /// The active test's names the rename carries: its analyses, run-set
+    /// The tests' names the rename carries: each test's analyses, run-set
     /// targets, initial conditions and node sets.
     setup: Option<SetupRename>,
 }
