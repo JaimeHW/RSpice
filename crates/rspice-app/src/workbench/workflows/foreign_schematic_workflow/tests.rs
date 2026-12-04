@@ -544,9 +544,14 @@ fn an_analysis_the_plan_refuses_stays_on_the_sheet() {
 /// A drawing folder with an LTspice schematic, a symbol RSpice has no part
 /// for beside it, and a model file it includes.
 fn drawing_folder() -> PathBuf {
+    // The clock ticks in microseconds on macOS, so two tests starting
+    // together would share one folder and one's cleanup would take the
+    // other's drawings: each folder is numbered as well.
+    static FOLDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let folder = std::env::temp_dir().join(format!(
-        "rspice-ltspice-import-{}-{}",
+        "rspice-ltspice-import-{}-{}-{}",
         std::process::id(),
+        FOLDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system time after epoch")
@@ -1210,6 +1215,14 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
             .map(|plan| plan.name().to_string())
             .collect::<Vec<_>>()
     };
+    let simulated = |app: &RSpiceApp| {
+        app.state
+            .model
+            .workspace
+            .content
+            .simulation_root_reference()
+            .cell
+    };
 
     import_foreign_schematic_file(
         &mut app,
@@ -1222,6 +1235,14 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         analyses(&app),
         ("one".to_owned(), vec!["Operating point".to_owned()])
     );
+    let library = app
+        .state
+        .model
+        .workspace
+        .content
+        .active_view
+        .library
+        .clone();
 
     let mut asked = Vec::new();
     let said = import_foreign_schematic_file(
@@ -1238,10 +1259,12 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         asked,
         [PlanQuestion {
             title: "Import LTspice Schematic".to_owned(),
-            description: "The analyses of two.asc (Transient) would replace the active plan \
-                          \u{201c}one\u{201d} (Operating point), which the project runs. Replace \
-                          it, or keep it and add them as the plan \u{201c}two\u{201d}?"
-                .to_owned(),
+            description: format!(
+                "The analyses of two.asc (Transient) would replace the active plan \
+                 \u{201c}one\u{201d} (Operating point), and the project would simulate \
+                 {library}/two/schematic in place of {library}/one/schematic. Replace them, or \
+                 keep them and add the analyses as the plan \u{201c}two\u{201d}?"
+            ),
             keep: "Keep \u{201c}one\u{201d}".to_owned(),
         }]
     );
@@ -1251,6 +1274,11 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         "the kept plan is the one Run runs"
     );
     assert_eq!(others(&app), ["Default plan", "two"]);
+    assert_eq!(
+        simulated(&app),
+        "one",
+        "the kept plan runs the design it ran"
+    );
     assert!(
         said.ends_with("1 part; its 1 analysis is the plan `two`, and `one` stays active."),
         "{said}"
@@ -1267,6 +1295,11 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
     assert_eq!(
         analyses(&app),
         ("three".to_owned(), vec!["Transient".to_owned()])
+    );
+    assert_eq!(
+        simulated(&app),
+        "three",
+        "a replaced plan runs the drawing whose analyses it took"
     );
     let mut kept = others(&app);
     kept.sort();
