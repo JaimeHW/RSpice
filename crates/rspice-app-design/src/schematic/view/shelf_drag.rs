@@ -784,6 +784,97 @@ mod tests {
         assert!(!state.model.schematic.can_undo());
     }
 
+    /// A variant row dropped on the sheet places its device with the
+    /// row's own skin and card, as a click on the row and then the sheet
+    /// does, and one undo takes it back.
+    #[test]
+    fn a_variant_row_dropped_on_the_sheet_places_its_skin_and_card() {
+        let mut state = DesignTestHost::default();
+        state.model.schematic.init_undo_history();
+        let payload = SchematicShelfDragPayload::NativeDevice {
+            kind: ComponentType::Diode,
+            variant: Some("zener".to_owned()),
+            model: ComponentType::Diode.default_value().to_owned(),
+        };
+
+        assert_eq!(
+            commit_shelf_drop(&mut canvas_parts(&mut state), &payload, Point::new(40, 40)),
+            ShelfDropOutcome::Placed
+        );
+
+        let placed = &state.model.schematic.document().components[0];
+        assert_eq!(placed.kind, ComponentType::Diode);
+        assert_eq!(placed.symbol_variant.as_deref(), Some("zener"));
+        assert_eq!(placed.value, ComponentType::Diode.default_value());
+        assert_eq!(placed.pos, Point::new(40, 40));
+        assert!(state.model.schematic.undo());
+        assert!(state.model.schematic.document().components.is_empty());
+    }
+
+    /// A library part whose card a native device carries drops as that
+    /// device with the card as its value, not as a generic instance.
+    #[test]
+    fn a_library_parts_card_dropped_places_the_device_it_names() {
+        let mut state = DesignTestHost::default();
+        let payload = SchematicShelfDragPayload::part(&PartPlacement::NativeDevice {
+            component_type: ComponentType::Diode,
+            variant: None,
+            model: "1N4148".to_owned(),
+        });
+
+        assert_eq!(
+            commit_shelf_drop(&mut canvas_parts(&mut state), &payload, Point::new(20, 0)),
+            ShelfDropOutcome::Placed
+        );
+
+        let placed = &state.model.schematic.document().components[0];
+        assert_eq!(placed.kind, ComponentType::Diode);
+        assert_eq!(placed.value, "1N4148");
+        assert!(placed.library_cell.is_none());
+        assert!(placed.symbol_variant.is_none());
+    }
+
+    /// A rail dropped on a resistor's pin names the pin's net for the rail,
+    /// as the armed rail does when the pin is clicked; one undo takes the
+    /// label back.
+    #[test]
+    fn a_rail_dropped_on_a_pin_names_the_pins_net() {
+        let mut state = DesignTestHost::default();
+        state
+            .model
+            .schematic
+            .document_mut_for_test()
+            .components
+            .push(
+                Component::new(1, ComponentType::Resistor, Point::origin())
+                    .with_name_value("R1", "1k"),
+            );
+        state.model.schematic.init_undo_history();
+        let pin = state.model.schematic.document().components[0].terminal_positions()[0].1;
+        let payload = SchematicShelfDragPayload::Supply {
+            name: "VDD",
+            kind: NetLabelKind::Supply {
+                glyph: rspice_design::schematic::net_label::SupplyGlyph::Bar,
+            },
+        };
+
+        assert_eq!(
+            commit_shelf_drop(&mut canvas_parts(&mut state), &payload, pin),
+            ShelfDropOutcome::Placed
+        );
+
+        let connectivity = extract_with_hierarchy(&state.model.schematic, None);
+        let nets = connectivity
+            .terminals
+            .iter()
+            .filter(|terminal| terminal.component_id == 1)
+            .map(|terminal| terminal.net_name.as_str())
+            .collect::<Vec<_>>();
+        assert!(nets.contains(&"VDD"), "the pin's net is the rail: {nets:?}");
+        assert!(state.model.schematic.undo());
+        assert!(state.model.schematic.document().net_labels.is_empty());
+    }
+
     #[test]
     fn focused_click_placement_consumes_direct_r_and_m_canvas_gestures() {
         let ctx = Context::default();
