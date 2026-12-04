@@ -1,8 +1,7 @@
-//! Materialize authored sheets, variants and reference annotation for execution.
+//! Materialize authored sheets and reference annotation for execution.
 
 use super::super::{
-    component::{Component, LibraryCellInstance},
-    component_type::ComponentType,
+    component::Component,
     document::SchematicDocument,
     identity::DocumentRepair,
     net_label::NetLabel,
@@ -12,10 +11,10 @@ use rspice_design_model::{
     Point,
     design_management::{
         CrossSheetPortAnchor, CrossSheetPortEndpoint, DesignManagementCatalog,
-        DesignManagementError, SchematicObjectKey, SheetCatalog, SheetId, VariantObjectOverride,
+        DesignManagementError, SchematicObjectKey, SheetCatalog, SheetId,
     },
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 impl Schematic {
     pub fn materialize_design_management_schematic(
@@ -111,34 +110,9 @@ impl Schematic {
             }
         }
 
-        let active_variant = design_management
-            .variants()
-            .active()
-            .map(|variant| design_management.variants().resolve(variant.id()))
-            .transpose()?;
-        if let Some(resolved) = &active_variant {
-            let mut do_not_populate = HashSet::new();
-            for component in &projected.components {
-                if matches!(
-                    resolved.override_for(cell_view_key, component.id)?,
-                    Some(VariantObjectOverride::DoNotPopulate { .. })
-                ) {
-                    do_not_populate.insert(component.id);
-                }
-            }
-            projected
-                .components
-                .retain(|component| !do_not_populate.contains(&component.id));
-            projected
-                .connections
-                .retain(|connection| !do_not_populate.contains(&connection.component_id));
-        }
-
         // Old project files can retain an approved journal before its names
         // were written into the buffers. Resolve all original component names
         // together so swaps and structural references retain their targets.
-        // Annotation describes the authored device; substitutions below can
-        // turn that primitive into a cell with a different emitted prefix.
         let annotation = design_management.annotation();
         let names = if annotation.journal().is_empty() {
             BTreeMap::new()
@@ -170,52 +144,6 @@ impl Schematic {
                 )?;
         }
 
-        if let Some(resolved) = &active_variant {
-            for component in &mut projected.components {
-                let Some(override_value) = resolved.override_for(cell_view_key, component.id)?
-                else {
-                    continue;
-                };
-                match override_value {
-                    VariantObjectOverride::DoNotPopulate { .. } => {
-                        // Removed before reference preparation.
-                    }
-                    VariantObjectOverride::Fitted { value_override } => {
-                        // The authored part with another value: its binding
-                        // and its pins stay exactly as drawn.
-                        if let Some(value) = value_override {
-                            component.value.clone_from(value);
-                        }
-                    }
-                    VariantObjectOverride::Substitute { replacement } => {
-                        crate::parameters::validate_parameter_text(&component.params).map_err(
-                            |reason| DesignManagementError::InvalidReplacementParameters {
-                                object: SchematicObjectKey::new(cell_view_key, component.id)
-                                    .expect("validated override owner"),
-                                reason,
-                            },
-                        )?;
-                        let prior = component.library_cell.take();
-                        let mut binding = LibraryCellInstance::new(
-                            replacement.library.clone(),
-                            replacement.cell.clone(),
-                            replacement.view.clone(),
-                        );
-                        if let Some(prior) = prior {
-                            binding.terminal_order = prior.terminal_order;
-                            binding.terminal_dirs = prior.terminal_dirs;
-                            binding.interface_bound = prior.interface_bound;
-                        }
-                        binding.model_section.clone_from(&replacement.model_section);
-                        component.kind = ComponentType::CellInstance;
-                        component.library_cell = Some(binding);
-                        if let Some(value) = &replacement.value_override {
-                            component.value.clone_from(value);
-                        }
-                    }
-                }
-            }
-        }
         let repaired = identity.repair_document(&mut projected);
         Ok((projected, repaired))
     }
@@ -411,6 +339,7 @@ fn projected_cross_sheet_anchor(
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::component_type::ComponentType;
     use super::super::super::wire::Wire;
     use super::*;
     use rspice_design_model::design_management::{

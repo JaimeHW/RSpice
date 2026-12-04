@@ -156,17 +156,11 @@ pub fn materialize_authoritative_source_binding(
         [&view.metadata, &cell.metadata],
         &["netlist.template", "netlist_template"],
     );
-    materialized.inherit_variant_model_section(placed);
     materialized.model_card = placed.model_card.clone();
-    materialized.model_section = placed
-        .variant_model_section()
-        .map(str::to_owned)
-        .or_else(|| {
-            metadata_value(
-                [&view.metadata, &cell.metadata],
-                &["netlist.section", "model.section"],
-            )
-        });
+    materialized.model_section = metadata_value(
+        [&view.metadata, &cell.metadata],
+        &["netlist.section", "model.section"],
+    );
     materialized.reference_prefix = metadata_value(
         [&view.metadata, &cell.metadata],
         &["reference.prefix", "reference_prefix"],

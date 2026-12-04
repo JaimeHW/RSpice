@@ -5,13 +5,11 @@
 mod card_names;
 mod no_connect;
 mod simulation_exclusion;
-mod variant;
 mod written_name;
 pub use card_names::{
     CardRole, CouplingCard, CouplingCards, CouplingRefusal, CouplingSource, SourceParasitic,
     SourceParasitics, TransformerCards, WrittenCard, coupling_cards, written_cards,
 };
-pub use variant::PreparedVariantReplacement;
 pub use written_name::{BehavioralLowering, component_for_engine_device};
 
 use super::component_type::ComponentType;
@@ -66,11 +64,6 @@ pub struct LibraryCellInstance {
     /// card, and the card names the module and carries its model parameters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_card: Option<String>,
-    /// Variant section captured by the execution projection. It overrides
-    /// view defaults, but an explicit configuration override still wins.
-    /// Persisted placement metadata cannot acquire this authority.
-    #[serde(skip)]
-    variant_model_section: Option<String>,
     /// The module as its source declares it, set where an execution binding
     /// gives the deck another name for it. Only the deck's comment reads it.
     #[serde(skip)]
@@ -232,7 +225,6 @@ impl LibraryCellInstance {
             netlist_template: None,
             model_section: None,
             model_card: None,
-            variant_model_section: None,
             source_module: None,
             reference_prefix: None,
             parameter_order: Vec::new(),
@@ -600,12 +592,6 @@ pub struct Component {
     #[serde(default)]
     pub library_cell: Option<LibraryCellInstance>,
 
-    /// Source pin offsets retained by an immutable execution projection when
-    /// a variant replaces this component's master. These never enter authored
-    /// documents; replacement artwork must not move an existing connection.
-    #[serde(skip)]
-    execution_terminal_layout: Option<Vec<(String, Point)>>,
-
     /// Typed instance multiplicity emitted as `m=` on a cell instance line.
     ///
     /// `None` is the engine's implicit one. Holding the value here instead of
@@ -726,7 +712,6 @@ impl From<PersistedComponent> for Component {
             mirror_h: persisted.mirror_h,
             mirror_v: persisted.mirror_v,
             library_cell: persisted.library_cell,
-            execution_terminal_layout: None,
             multiplicity: persisted.multiplicity,
             stimulus_provenance: persisted.stimulus_provenance,
             bom: persisted.bom,
@@ -768,7 +753,6 @@ impl Component {
             library_cell: None,
             multiplicity: None,
             stimulus_provenance: None,
-            execution_terminal_layout: None,
             bom: super::bom::BomFields::default(),
             no_connect_pins: std::collections::BTreeSet::new(),
             excluded_from_simulation: false,
@@ -972,21 +956,6 @@ impl Component {
         &self,
         resolved_symbol: Option<&crate::resolved_symbol::ResolvedCellSymbol>,
     ) -> Vec<(String, Point)> {
-        if let Some(layout) = &self.execution_terminal_layout {
-            return layout
-                .iter()
-                .map(|(name, offset)| {
-                    let transformed = self.transform_point(*offset);
-                    (
-                        name.clone(),
-                        Point::new(
-                            self.pos.x.saturating_add(transformed.x),
-                            self.pos.y.saturating_add(transformed.y),
-                        ),
-                    )
-                })
-                .collect();
-        }
         if self.kind == ComponentType::CellInstance
             && let Some(resolved_symbol) = self.source_symbol().or(resolved_symbol)
         {
@@ -1018,12 +987,6 @@ impl Component {
     /// Drawing and terminal extraction both read this, so the symbol and
     /// the connectivity can never disagree.
     pub fn instance_pin_layout(&self) -> Vec<(Option<String>, Point)> {
-        if let Some(layout) = &self.execution_terminal_layout {
-            return layout
-                .iter()
-                .map(|(name, point)| (Some(name.clone()), *point))
-                .collect();
-        }
         self.instance_block_pins()
             .into_iter()
             .map(|pin| ((!pin.name.is_empty()).then_some(pin.name), pin.offset))

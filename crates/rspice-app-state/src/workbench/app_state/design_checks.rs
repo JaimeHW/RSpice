@@ -1413,8 +1413,8 @@ fn design_check_input_digest(
         &config.deck_reads,
     );
     // Each cellview is digested as projected, not as stored: a page
-    // assignment or a variant changes what was checked without touching a
-    // single schematic, and only the cellviews read carry theirs in. The
+    // assignment changes what was checked without touching a single
+    // schematic, and only the cellviews read carry theirs in. The
     // configuration enters through the bindings it decided.
     let material = serde_json::to_vec(&(
         model.workspace.content.project.id(),

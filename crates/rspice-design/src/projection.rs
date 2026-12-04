@@ -13,11 +13,9 @@
 //! session ends, so `content_version` moves after the edit is already
 //! visible; `topology_version` deliberately ignores property edits;
 //! `ConnectivityContract` carries no revision at all; and
-//! `DesignManagementCatalog::variants_mut`/`annotation_mut` hand out
-//! unrestricted `&mut` without advancing the catalog revision — the two
-//! surfaces that preview a candidate by cloning the workspace mutate through
-//! exactly those. A counter-keyed memo therefore serves a stale design, which
-//! is the one failure this value must not have.
+//! `DesignManagementCatalog::annotation_mut` hands out unrestricted `&mut`
+//! without advancing the catalog revision. A counter-keyed memo therefore
+//! serves a stale design, which is the one failure this value must not have.
 //!
 //! So each cell view and each authority is digested, and the digests key both
 //! the projection and the per-cell-view materialization. A digest is taken
@@ -41,21 +39,15 @@ use crate::configuration_set::ConfigurationSetCatalog;
 use crate::connectivity_contract::ConnectivityContract;
 use crate::hierarchy::{
     ConfigurationExecutionPlan, HierarchyContext, HierarchyDocuments, HierarchyResolution,
-    HierarchySchematic, HierarchySourceFiles, find_cell, find_library, find_view,
-    hierarchy_stop_view, materialize_authoritative_source_binding, resolve_hierarchy,
+    HierarchySchematic, HierarchySourceFiles, resolve_hierarchy,
 };
 use crate::library::LibraryCatalog;
 use crate::project_sources::ProjectSourceRegistry;
-use crate::schematic::{
-    component::{LibraryCellInstance, PreparedVariantReplacement},
-    document::SchematicDocument,
-    owned::Schematic,
-};
+use crate::schematic::{document::SchematicDocument, owned::Schematic};
 use crate::stamped::Stamped;
-use crate::symbol_resolver::SymbolResolver;
 use rspice_design_model::{
     cell_view::CellViewRef,
-    design_management::{DesignManagementCatalog, DesignManagementError, VariantObjectOverride},
+    design_management::{DesignManagementCatalog, DesignManagementError},
 };
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision, ProjectId};
 
@@ -115,7 +107,7 @@ pub trait ProjectionSource: AsRef<SchematicDocument> {
     }
 }
 
-/// Immutable execution content, shared by cached projections until a variant changes it.
+/// Immutable execution content, shared by cached projections until its source changes.
 #[derive(Debug, Clone)]
 pub struct ProjectedSchematic {
     document: Arc<SchematicDocument>,
@@ -124,8 +116,7 @@ pub struct ProjectedSchematic {
     left_out: Arc<Vec<crate::schematic::component::Component>>,
     /// The document's digest, taken on first demand and shared by every
     /// clone of this materialization, so a projection rebuilt around an
-    /// unchanged cell view does not digest it again. A variant replacement
-    /// makes a new document and, with it, a new slot.
+    /// unchanged cell view does not digest it again.
     content_digest: Arc<OnceLock<Option<ContentDigest>>>,
     modified: bool,
     current_file: Option<PathBuf>,
@@ -180,11 +171,6 @@ impl ProjectedSchematic {
 
     pub const fn topology_version(&self) -> u64 {
         self.topology_version
-    }
-
-    fn apply_variant_replacement(&mut self, prepared: PreparedVariantReplacement) {
-        prepared.apply_to(Arc::make_mut(&mut self.document));
-        self.content_digest = Arc::default();
     }
 }
 
@@ -765,16 +751,8 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             .borrow_mut()
             .retain(|cell_view_key, _| schematic_buffers.contains_key(cell_view_key));
 
-        self.materialize_variant_bindings(
-            libraries,
-            active_reference,
-            active_schematic,
-            &mut schematic_buffers,
-        )?;
-
-        // Resolve the exact circuit that the netlister receives. Variants can
-        // remove instances, replace masters or introduce new child instances;
-        // the raw authored hierarchy is not their execution authority.
+        // Resolve the exact circuit that the netlister receives: the projected
+        // documents, their pages laid apart and their annotation applied.
         let documents = ProjectedDocuments(&schematic_buffers);
         let (resolution, plan) = resolve_hierarchy(
             HierarchyContext {
@@ -804,121 +782,6 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             ));
         }
         Ok(projection)
-    }
-
-    /// Pin geometry belongs to the authored occurrence. Apply it after the
-    /// per-document materialization cache: library symbols and other masters'
-    /// live interfaces participate in the complete projection key, not in one
-    /// document's source-only memo key.
-    fn materialize_variant_bindings(
-        &self,
-        libraries: &LibraryCatalog,
-        active_reference: &CellViewRef,
-        active_schematic: &impl ProjectionSource,
-        projected: &mut HashMap<String, ProjectedSchematic>,
-    ) -> Result<(), ConfigurationExecutionPlanError> {
-        let variants = self.design_management.variants();
-        let Some(active_variant) = variants.active_variant_id() else {
-            return Ok(());
-        };
-        let variant = variants.resolve(active_variant).map_err(|error| {
-            ConfigurationExecutionPlanError::DesignManagement(error.to_string())
-        })?;
-        let source_symbols = SymbolResolver::new(libraries, self.schematic_buffers)
-            .with_active_schematic(active_reference, active_schematic.as_ref());
-        let target_symbols = SymbolResolver::new(libraries, projected);
-        let mut updates = Vec::new();
-        for (object, change) in &variant.overrides {
-            let VariantObjectOverride::Substitute { replacement } = change else {
-                continue;
-            };
-            let refusal = |reason: String| {
-                ConfigurationExecutionPlanError::DesignManagement(format!(
-                    "Replacement of {} object {}: {reason}",
-                    object.cell_view_key(),
-                    object.object_id()
-                ))
-            };
-            let (key, projected_document) = projected
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(object.cell_view_key()))
-                .ok_or_else(|| refusal("source document is unavailable".to_owned()))?;
-            let source_document = if key.eq_ignore_ascii_case(&active_reference.key()) {
-                active_schematic.as_ref()
-            } else {
-                self.schematic_buffers
-                    .get(key)
-                    .ok_or_else(|| refusal("authored document is unavailable".to_owned()))?
-                    .document()
-            };
-            let source = source_document
-                .components
-                .iter()
-                .find(|component| component.id == object.object_id())
-                .ok_or_else(|| refusal("source component is unavailable".to_owned()))?;
-            let projected_component = projected_document
-                .document()
-                .components
-                .iter()
-                .find(|component| component.id == source.id)
-                .ok_or_else(|| refusal("projected component is unavailable".to_owned()))?;
-            let source_symbol = source
-                .library_cell
-                .as_ref()
-                .and_then(|binding| source_symbols.resolve_binding(binding));
-            let variant_source = source
-                .variant_source(source_symbol.as_ref())
-                .map_err(&refusal)?;
-            let target_reference =
-                CellViewRef::new(&replacement.library, &replacement.cell, &replacement.view);
-            let mut target_binding = LibraryCellInstance::new(
-                &target_reference.library,
-                &target_reference.cell,
-                &target_reference.view,
-            );
-            let mut target_view_type = None;
-            if let Some(library) = find_library(libraries, &target_reference.library)
-                && let Some(cell) = find_cell(library, &target_reference.cell)
-                && let Some(view) = find_view(cell, &target_reference.view)
-            {
-                if hierarchy_stop_view(view.view_type) {
-                    target_binding = materialize_authoritative_source_binding(
-                        &target_binding,
-                        library,
-                        cell,
-                        view,
-                        self.project_id,
-                        self.project_sources,
-                        libraries,
-                    )
-                    .map_err(&refusal)?;
-                }
-                target_view_type = Some(view.view_type);
-            }
-            target_binding = target_binding
-                .with_variant_model_section(replacement.model_section.as_deref(), target_view_type)
-                .map_err(&refusal)?;
-            let target_symbol =
-                target_symbols
-                    .resolve_binding(&target_binding)
-                    .ok_or_else(|| {
-                        refusal(format!(
-                            "{} has no resolved pin contract",
-                            target_reference.display_path()
-                        ))
-                    })?;
-            let replacement = variant_source
-                .prepare_replacement(projected_component, target_binding, &target_symbol)
-                .map_err(&refusal)?;
-            updates.push((key.clone(), replacement));
-        }
-        for (key, replacement) in updates {
-            projected
-                .get_mut(&key)
-                .expect("prepared document")
-                .apply_variant_replacement(replacement);
-        }
-        Ok(())
     }
 
     /// One cell view's design-management projection, reused while its source

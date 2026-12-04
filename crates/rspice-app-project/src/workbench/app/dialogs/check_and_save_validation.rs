@@ -1055,7 +1055,7 @@ pub fn run_design_checks(
 ///
 /// The configured root is checked as Check Design checks it. Every other
 /// document the save writes is checked as the projection materialized it —
-/// multi-sheet pages namespaced apart, the active variant applied — because
+/// multi-sheet pages namespaced apart and annotation applied — because
 /// that is the document a run would read: for its own findings where the
 /// root's walk reaches it, since that walk states what lies below it, bound
 /// as the configuration binds it; through everything it places where the

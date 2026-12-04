@@ -3,8 +3,6 @@
 
 use super::*;
 
-#[path = "tests/variants.rs"]
-mod variants;
 use crate::simulation::netlist_gen::generate_netlist;
 use crate::state::{
     Cell, CellViewRef, ConfigurationSetCatalog, ConfigurationSetDefinition,
