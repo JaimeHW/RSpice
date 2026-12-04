@@ -634,7 +634,14 @@ fn forget_what_is_gone(
 
 /// A command row of the row menu, with its key beside it when it has one.
 fn menu_item(ui: &mut Ui, label: &str, key: &str, enabled: bool) -> bool {
-    let response = ui.add_enabled(enabled, egui::Button::new(label).shortcut_text(key));
+    // One line a row: the menu grows to its longest entry rather than
+    // wrapping it.
+    let response = ui.add_enabled(
+        enabled,
+        egui::Button::new(label)
+            .shortcut_text(key)
+            .wrap_mode(egui::TextWrapMode::Extend),
+    );
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(label);
         if !key.is_empty() {
