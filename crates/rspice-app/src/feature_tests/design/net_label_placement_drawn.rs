@@ -568,6 +568,80 @@ fn a_label_put_down_on_a_pin_end_reads_away_from_the_part() {
     assert_eq!(label_names(&app), ["N0"], "each placement is one step");
 }
 
+/// A label put down on a pin end letters its name beyond the pin, clear of
+/// the part: left of a pin that points left, right of one that points
+/// right, over one that points up and under one that points down, however
+/// the part is turned. A part drawn off the grid and snapped to it with its
+/// labels selected keeps each name beyond its pin.
+#[test]
+fn a_label_on_a_pin_end_letters_its_name_beyond_the_pin() {
+    use rspice_schematic_editor::view::net_labels::world_bounds;
+
+    let mut wrong = Vec::new();
+    for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+        for snapped in [false, true] {
+            let at = if snapped {
+                Point::new(203, 97)
+            } else {
+                Point::new(200, 100)
+            };
+            let mut bench = Bench::new(&[("r1", ComponentType::Resistor, at, rotation)]);
+            let resistor = bench.state().model.schematic.document().components[0].id;
+            for (end, name) in ends_of(&bench.app, resistor).into_iter().zip(["a", "b"]) {
+                commit_entry(&mut bench.app.state, end, name);
+            }
+            if snapped {
+                let labels: Vec<u64> = bench
+                    .state()
+                    .model
+                    .schematic
+                    .document()
+                    .net_labels
+                    .iter()
+                    .map(|label| label.id)
+                    .collect();
+                bench.select(|selection| {
+                    selection.select_component(resistor);
+                    for label in &labels {
+                        selection.select_net_label(*label);
+                    }
+                });
+                bench.command("snap-selection-to-grid");
+            }
+            let ends = ends_of(&bench.app, resistor);
+            let middle = Point::new((ends[0].x + ends[1].x) / 2, (ends[0].y + ends[1].y) / 2);
+            let snap = if snapped { ", snapped" } else { "" };
+            for label in &bench.state().model.schematic.document().net_labels {
+                let case = format!("{} on r1 turned {rotation:?}{snap}", label.name);
+                let anchor = label.pos;
+                if !ends.contains(&anchor) {
+                    wrong.push(format!(
+                        "{case} stands at {anchor:?}, off the pins {ends:?}"
+                    ));
+                    continue;
+                }
+                let (min, max) = world_bounds(label);
+                let beyond = match (
+                    (anchor.x - middle.x).signum(),
+                    (anchor.y - middle.y).signum(),
+                ) {
+                    (-1, 0) => max.x <= anchor.x,
+                    (1, 0) => min.x >= anchor.x,
+                    (0, -1) => max.y <= anchor.y,
+                    _ => min.y >= anchor.y,
+                };
+                if !beyond {
+                    wrong.push(format!(
+                        "{case}: its name stands over {min:?}..{max:?}, toward the part from \
+                         its pin at {anchor:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A label dragged by itself onto a pin end turns to read away from the
 /// part, in the drag's one step; dragged off it again onto open sheet, it
 /// keeps the side it has.
@@ -651,12 +725,6 @@ fn labelled_resistor(rotation: Rotation) -> (Bench, u64, [u64; 2]) {
         bench.place_label(first, "in"),
         bench.place_label(second, "out"),
     ];
-    let state = bench.state_mut();
-    state
-        .model
-        .schematic
-        .turn_net_labels_to_attachment(&labels, |_| false, |_| None);
-    state.sync_active_schematic_to_workspace();
     bench.forget_history();
     (bench, resistor, labels)
 }

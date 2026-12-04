@@ -22,7 +22,7 @@ use rspice_app_design::workbench::app::{
 use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::state::{
     BusDeclaration, BusSlice, BusTapOrientation, Cell, CellViewRef, ComponentType, Library,
-    MoveSelectionMode, Point, Rotation, Selection, SheetDefinition, SheetId, View, ViewType,
+    MoveSelectionMode, Point, Rotation, Selection, SheetDefinition, SheetId, Tool, View, ViewType,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
@@ -321,16 +321,39 @@ impl Bench {
         id
     }
 
-    /// A click with the net-label tool at `at`, naming the net `name`.
+    /// A click with the net-label tool at `at`, naming the net `name`: the
+    /// label's entry opened there and committed, so the label reads on the
+    /// side the tool gives it. The bench's tool comes back afterwards, with
+    /// no next name armed.
     pub(super) fn place_label(&mut self, at: Point, name: &str) -> u64 {
-        let mut id = 0;
-        self.app
-            .state
-            .model
-            .schematic
-            .with_undo("place net label", |schematic| {
-                id = schematic.add_net_label(at, name.to_owned());
-            });
+        use rspice_app_design::workbench::app::dialogs::placement::net_label::{
+            DraftValidation, open_net_label_placement_in, tests as entry,
+        };
+        let state = &mut self.app.state;
+        let tool = std::mem::replace(&mut state.model.schematic.session.editor.tool, Tool::Label);
+        let dialog_modal_open = state.dialog_modal_open();
+        assert!(
+            open_net_label_placement_in(
+                &mut state.design.net_label_placement,
+                &mut state.model,
+                &mut state.workbench,
+                dialog_modal_open,
+                at,
+            ),
+            "the label entry opens at {at:?}"
+        );
+        state.design.net_label_placement.name = name.to_owned();
+        let DraftValidation::Valid(commit) =
+            entry::validate_draft(&state.design.net_label_placement, &state.model)
+        else {
+            panic!("{name} is a net name the entry takes");
+        };
+        let id = entry::apply_commit(&mut state.model, &mut state.workbench, *commit)
+            .unwrap_or_else(|reason| panic!("the label {name} was not placed: {reason}"));
+        state.design.net_label_placement.close();
+        let editor = &mut state.model.schematic.session.editor;
+        editor.pending_net_label_sequence = None;
+        editor.tool = tool;
         self.end_frame();
         id
     }
