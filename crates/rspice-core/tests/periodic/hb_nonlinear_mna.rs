@@ -190,10 +190,12 @@ D1 out 0 DMOD
     // Independent Xyce Level-1 oracle: Model::processParams replaces an
     // omitted NBV with N (N_DEV_Diode.C, `if (!given("NBV")) NBV=N;`), the
     // breakdown branch is -IS*exp(-(BV+Vd)/(NBV*Vt)), and the low IBV above
-    // (below IS*BV/Vt) leaves the matched knee at the authored 5 V.
+    // (below IS*BV/Vt) leaves the matched knee at the authored 5 V. Xyce
+    // loads its device GMIN (1e-12 S by default) beside the junction in
+    // every region, breakdown included (`gmin*Vd`), as harmonic balance does.
     let xyce_vt: f64 = (1.3806226e-23 / 1.6021918e-19) * 300.15;
     let nbv = 1.48;
-    let expected_source_current = 1.0e-6 * (0.1 / (nbv * xyce_vt)).exp();
+    let expected_source_current = 1.0e-6 * (0.1 / (nbv * xyce_vt)).exp() + 1.0e-12 * 5.1;
     let actual_source_current = source.coefficients[0].re;
     assert!(
         (actual_source_current - expected_source_current).abs()
@@ -546,9 +548,11 @@ D1 node 0 dm
             (fundamental.norm() - 2e-3).abs() < 1e-14,
             "the authored SIN amplitude must survive the certified update, got {fundamental}"
         );
+        // The load is R1 and the diode's junction GMIN of 1e-12 S; at a few
+        // millivolts its IS=1e-30 junction carries nothing beside them.
         let current = &hb.result.mna_branch_currents[0].coefficients;
         for (harmonic, &current) in current.iter().enumerate() {
-            let load = coefficient(&hb, "node", harmonic) / 1e3;
+            let load = coefficient(&hb, "node", harmonic) * (1e-3 + 1e-12);
             assert!(
                 (current + load).norm() < 1e-15,
                 "harmonic {harmonic} source current {current} does not close KCL against {load}"

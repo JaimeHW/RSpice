@@ -1068,8 +1068,11 @@ fn zero_ohm_constraints_preserve_currents_without_spurious_charge_modes() {
             .find(|(name, _)| name.eq_ignore_ascii_case("r1 flicker"))
             .unwrap()
             .1[0];
+        // The 2 Ohm AC resistance, the two capacitances and the diode's
+        // junction GMIN of 1e-12 S in parallel.
         let expected = (4.0 + 1.0 / 9.75 + 1.0 / 10.25)
-            / (1.0 + (std::f64::consts::TAU * 0.25 * 2.0 * 1.001e-6).powi(2));
+            / ((1.0 + 2.0 * 1e-12_f64).powi(2)
+                + (std::f64::consts::TAU * 0.25 * 2.0 * 1.001e-6).powi(2));
         assert!(
             (flicker / expected - 1.0).abs() < 2e-12,
             "{flicker} vs {expected}"

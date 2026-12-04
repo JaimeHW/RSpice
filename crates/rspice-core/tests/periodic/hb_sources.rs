@@ -406,7 +406,7 @@ rfloat f1 f2 1k
 #[test]
 fn nonlinear_hb_is_certified_without_a_final_gmin_shunt() {
     let deck = "\
-* Reverse-biased weak diode selects nonlinear HB without loading the node.
+* Reverse-biased weak diode selects nonlinear HB; only its GMIN loads the node.
 i1 0 out dc 1p
 r1 out 0 1e12
 d1 0 out dweak
@@ -422,10 +422,13 @@ d1 0 out dweak
         .expect("nonlinear high-impedance HB converges");
     let dc = coefficient(&result, "out", 0);
 
+    // 1 pA into 1 TOhm beside the diode's junction GMIN of 1e-12 S, the
+    // operating point's own law: any continuation shunt left in place would
+    // pull the node below 0.5 V.
     assert!(result.converged);
     assert!(
-        (dc.re - 1.0).abs() <= 1.0e-6,
-        "1 pA through 1 TOhm must remain 1 V after nonlinear HB, got {dc}"
+        (dc.re - 0.5).abs() <= 1.0e-6,
+        "1 pA through 1 TOhm and 1e-12 S must be 0.5 V after nonlinear HB, got {dc}"
     );
     assert_eq!(dc.im, 0.0);
 }

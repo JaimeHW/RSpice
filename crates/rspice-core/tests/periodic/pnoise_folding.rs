@@ -1221,13 +1221,14 @@ fn native_vbic_periodic_noise_matches_stationary_physical_sources() {
     }
 }
 
-/// Twenty diode-RC stages at zero bias attenuate each stage's noise by about
-/// seventeen decades, so the sources nearest the drive reach the output below
-/// binary64's range. Those contributions are negligible, not invalid: they
-/// round to subnormals or to zero, and the total is the sum of the rest.
+/// Twenty-four diode-RC stages at zero bias, each junction with GMIN beside
+/// it, attenuate each stage's noise by nearly sixteen decades, so the sources
+/// nearest the drive reach the output below binary64's range. Those
+/// contributions are negligible, not invalid: they round to subnormals or to
+/// zero, and the total is the sum of the rest.
 #[test]
 fn noise_contributions_below_the_binary64_range_round_and_the_total_is_their_sum() {
-    let stages = 20;
+    let stages = 24;
     let mut deck = String::from("underflowing ladder\nV1 n0 0 DC 0 SIN(0 0.5 1meg) AC 1\n");
     for i in 0..stages {
         let j = i + 1;
@@ -1278,8 +1279,10 @@ fn noise_contributions_below_the_binary64_range_round_and_the_total_is_their_sum
         );
     }
 
-    // ngspice-46, `noise v(n20) V1 dec 1 1e3 1e4` on the same deck with
-    // `.options temp=27`, prints onoise_spectrum in V/sqrt(Hz).
+    // ngspice-46, `noise v(n24) V1 dec 1 1e3 1e4` on the same deck with
+    // `.options temp=27`, prints onoise_spectrum in V/sqrt(Hz); the stages
+    // nearest the drive add nothing it can print, so twenty stages print the
+    // same.
     let ngspice46 = [1.287480451403e-08, 1.287455292444e-08];
     let stationary = engine
         .run_noise_named_with_input_source_and_abort(

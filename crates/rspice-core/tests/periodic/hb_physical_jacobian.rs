@@ -1,5 +1,6 @@
-//! Regression oracles ensuring HB/PAC linearizes the authored device law,
-//! without inserting solver-conditioning conductance into the physical model.
+//! Regression oracles ensuring HB/PAC linearizes the authored device law with
+//! the deck's junction GMIN beside it, as DC and AC load it, and inserts no
+//! other solver-conditioning conductance into the physical model.
 
 use num_complex::Complex64;
 use rspice_core::analysis::pac::{PacConfig, PacSweepType};
@@ -14,6 +15,16 @@ fn pac_transfer(deck: &str, input: &str, output: &str) -> Complex64 {
 }
 
 fn pac_transfer_sidebands(deck: &str, input: &str, output: &str, sidebands: i32) -> Complex64 {
+    pac_transfer_in(SimulationConfig::default(), deck, input, output, sidebands)
+}
+
+fn pac_transfer_in(
+    simulation: SimulationConfig,
+    deck: &str,
+    input: &str,
+    output: &str,
+    sidebands: i32,
+) -> Complex64 {
     let netlist = Netlist::parse(deck).expect("physical-Jacobian deck parses");
     let config = PacConfig::new()
         .with_fundamental(F0)
@@ -23,7 +34,7 @@ fn pac_transfer_sidebands(deck: &str, input: &str, output: &str, sidebands: i32)
         .with_tolerances(1.0e-10, 1.0e-15)
         .with_input_source(input)
         .with_output_node(output);
-    Engine::new(SimulationConfig::default())
+    Engine::new(simulation)
         .run_pac(&netlist, config)
         .expect("static PAC derivative solve completes")
         .result
@@ -48,11 +59,16 @@ fn ac_voltage(deck: &str, output: &str) -> Complex64 {
 }
 
 #[test]
-fn cutoff_devices_do_not_shunt_a_very_high_impedance_pac_load() {
+fn cutoff_devices_shunt_a_very_high_impedance_pac_load_by_gmin_alone() {
     const LOAD: f64 = 1.0e15;
+    const GMIN: f64 = 1.0e-12;
+    // Each case names the GMIN conductances its device lays from the load to
+    // AC ground: one beside a diode or a JFET gate-drain junction, two from
+    // a level-1 drain, beside its bulk junction and across its channel.
     let cases = [
         (
             "diode",
+            1.0,
             "\
 * reverse-biased zero-IS diode on a high-impedance node
 IIN 0 out DC 0
@@ -65,6 +81,7 @@ RLOAD out 0 1e15
         ),
         (
             "cutoff MOS",
+            2.0,
             "\
 * cutoff zero-leakage MOS on a high-impedance node
 IIN 0 out DC 0
@@ -77,6 +94,7 @@ RLOAD out 0 1e15
         ),
         (
             "cutoff JFET",
+            1.0,
             "\
 * cutoff zero-leakage JFET on a high-impedance node
 IIN 0 out DC 0
@@ -89,6 +107,7 @@ RLOAD out 0 1e15
         ),
         (
             "zero-KP active MOS",
+            2.0,
             "\
 * zero-KP active MOS on a high-impedance node
 IIN 0 out DC 0
@@ -101,6 +120,7 @@ RLOAD out 0 1e15
         ),
         (
             "zero-BETA active JFET",
+            1.0,
             "\
 * zero-BETA active JFET on a high-impedance node
 IIN 0 out DC 0
@@ -113,8 +133,18 @@ RLOAD out 0 1e15
         ),
     ];
 
-    for (kind, deck) in cases {
+    // With no GMIN at all, junction or nodal, nothing shunts the load.
+    let mut without_gmin = SimulationConfig::default();
+    without_gmin.convergence_config.gmin_target = 0.0;
+    without_gmin.convergence_config.junction_gmin_target = 0.0;
+    for (kind, shunts, deck) in cases {
         let transfer = pac_transfer(deck, "IIN", "out");
+        let expected = Complex64::new(1.0 / (1.0 / LOAD + shunts * GMIN), 0.0);
+        assert!(
+            (transfer - expected).norm() <= 1.0e-9 * expected.norm(),
+            "{kind} shunts the load beyond its GMIN: got {transfer}, want {expected}"
+        );
+        let transfer = pac_transfer_in(without_gmin.clone(), deck, "IIN", "out", 0);
         let expected = Complex64::new(LOAD, 0.0);
         assert!(
             (transfer - expected).norm() <= 1.0e-9 * LOAD,
@@ -348,8 +378,11 @@ fn native_gp_pac_includes_private_base_charge_and_branch_equations() {
         let deck = format!(
             "GP PAC RC oracle\nV1 in 0 DC -1\nQ1 0 in 0 qm AREA=2 M=3\n.model qm NPN(LEVEL=1 IS=0 {base} CJE=100p CJC=200p MJE=0 MJC=0 XCJC=.25)\n.end\n"
         );
-        let expected =
-            Complex64::new(1.0, 0.0) / Complex64::new(1.0, std::f64::consts::TAU * OFFSET * 150e-9);
+        // Each of the M=3 devices puts RB/AREA = 500 Ohm in front of its two
+        // junctions, each with GMIN = 1e-12 S beside it: 1e-9 of damping.
+        let damping = 500.0 * 2.0 * 1e-12;
+        let expected = Complex64::new(1.0, 0.0)
+            / Complex64::new(1.0 + damping, std::f64::consts::TAU * OFFSET * 150e-9);
         // The 65-sideband private-base circuit crosses the automatic Krylov
         // threshold, exercising the full-MNA periodic preconditioner too.
         for sidebands in [0, 32] {

@@ -21,7 +21,16 @@ const TEMPERATURE: f64 = 300.15;
 const RSH: f64 = 1.0e-6;
 const RD: f64 = 1.0e3;
 const GM: f64 = 5.0e-4;
-const GAIN: f64 = -GM * RD;
+/// The quiescent drain current, KP/2 * (VIN - VTO)^2, and the drain voltage.
+const ID: f64 = 1.25e-4;
+const VDRAIN: f64 = 2.0 - RD * ID;
+/// SPICE's default junction GMIN.
+const GMIN: f64 = 1.0e-12;
+/// The drain's small-signal conductance: RD and the two GMIN conductances
+/// every analysis loads there, beside the drain-bulk junction and, in the
+/// default dialect, across the level-1 channel.
+const G_DRAIN: f64 = 1.0 / RD + 2.0 * GMIN;
+const GAIN: f64 = -GM / G_DRAIN;
 
 fn static_mos_deck(with_ac_drive: bool) -> String {
     let input = if with_ac_drive {
@@ -202,7 +211,7 @@ fn retained_hb_pac_preserves_exact_clamps_branches_and_ac_gain() {
     );
     assert_relative(
         hb.operating_point.mna_branch_spectral_state()[vdd][0].re,
-        -1.25e-4,
+        -(ID + 2.0 * GMIN * VDRAIN),
         1.0e-8,
         "retained HB VDD DC branch current",
     );
@@ -230,9 +239,10 @@ fn retained_hb_pac_preserves_exact_clamps_branches_and_ac_gain() {
     );
 }
 
+/// Each noise current into the drain's conductance. GMIN carries no noise.
 fn expected_noise() -> (f64, f64, f64) {
-    let resistor = 4.0 * K_BOLTZMANN * TEMPERATURE * RD;
-    let channel = (8.0 / 3.0) * K_BOLTZMANN * TEMPERATURE * GM * RD * RD;
+    let resistor = 4.0 * K_BOLTZMANN * TEMPERATURE / RD / (G_DRAIN * G_DRAIN);
+    let channel = (8.0 / 3.0) * K_BOLTZMANN * TEMPERATURE * GM / (G_DRAIN * G_DRAIN);
     (resistor, channel, resistor + channel)
 }
 
