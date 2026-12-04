@@ -903,8 +903,8 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, act: Act, variables: &[VariableRow]) 
                 delete_analyses(cx, &[id]);
             }
             SetupRow::Variable(id) => page_variables::delete_variables(cx, &[id]),
-            // An output is deleted on the Outputs page, with its limits.
-            SetupRow::Output(_) => {}
+            // An output goes with its limits, as on the Outputs page.
+            SetupRow::Output(id) => page_outputs::delete_outputs(cx, &[id]),
         },
         Act::Menu(..) => {}
     }

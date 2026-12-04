@@ -375,6 +375,14 @@ pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     }
 }
 
+/// Delete the outputs `ids` and the limits on them, as one step of Undo,
+/// as the page's own Delete does: the Setup tab's Delete on an output row.
+pub(crate) fn delete_outputs(cx: &mut Cx<'_, SimulateFeature>, ids: &[SavedOutputId]) {
+    if let Some(plan_id) = edit::plan_id(cx.model) {
+        edit::delete(cx, plan_id, ids);
+    }
+}
+
 /// The Save button's hover: under "Save all" with a choice changed, a
 /// sentence of what a run keeps: the node voltages' levels, then with which
 /// currents and, when kept, each device's power and operating-point

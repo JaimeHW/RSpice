@@ -284,3 +284,21 @@ fn the_plot_tick_is_one_step_of_undo() {
         "one Undo ticks it again"
     );
 }
+
+/// Delete on a selected output row deletes the output, as it deletes an
+/// analysis or a variable, and one Undo brings it back.
+#[test]
+fn delete_on_an_output_row_deletes_the_output() {
+    let mut harness = seeded();
+    let id = output_rows(&harness.model)[0].id;
+
+    apply(&mut harness.cx(), Act::Delete(SetupRow::Output(id)), &[]);
+
+    assert!(output_rows(&harness.model).is_empty(), "the output is gone");
+    harness.model.undo_simulation_setup();
+    assert_eq!(
+        output_rows(&harness.model).len(),
+        1,
+        "one Undo brings it back"
+    );
+}
