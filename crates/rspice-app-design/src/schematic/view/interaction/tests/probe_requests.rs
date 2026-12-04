@@ -692,3 +692,78 @@ fn a_cell_open_on_its_own_is_not_probed_as_the_simulated_root() {
         state.prompt_text()
     );
 }
+
+/// Nets A and B on the drawing, and a run of it whose operating point,
+/// the analysis shown, holds `shown` and whose transient holds `other`.
+fn two_nets_and_a_run(shown: &[&str], other: &[&str]) -> DesignTestHost {
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.wires.clear();
+    for (id, y, name) in [(91, 20, "A"), (93, 60, "B")] {
+        document
+            .wires
+            .push(Wire::new(id, vec![Point::new(0, y), Point::new(80, y)]));
+        document
+            .net_labels
+            .push(NetLabel::new(id + 1, Point::new(70, y), name));
+    }
+    state.sync_active_schematic_to_workspace();
+    state.model.schematic.init_undo_history();
+    let waves = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| RetainedTrace::new(*name, vec![0.0, 1.0], vec![0.0, 1.0], "#ffffff"))
+            .collect::<Vec<_>>()
+    };
+    let mut run = crate::state::SimulationRun::new(1);
+    run.add_analysis(
+        crate::state::AnalysisResult::new(1, crate::state::AnalysisType::DcOp, "OP")
+            .with_waveforms(waves(shown)),
+    );
+    run.add_analysis(
+        crate::state::AnalysisResult::new(2, crate::state::AnalysisType::Transient, "TRAN")
+            .with_waveforms(waves(other)),
+    );
+    state.model.simulation.retained.runs.insert(0, run);
+    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.view.active_analysis_idx = Some(0);
+    state
+}
+
+/// A two-net probe plots its difference on the analysis both nets' traces
+/// come from, as a single net's probe follows its trace, not on the
+/// analysis shown; two nets held only in different analyses plot nothing,
+/// and the status line says why.
+#[test]
+fn a_two_net_probe_plots_where_its_nets_are() {
+    let drag = |state: &mut DesignTestHost| {
+        let symbol_context = schematic_symbol_context(state);
+        probe_difference(
+            &mut canvas_parts(state),
+            Point::new(40, 20),
+            Point::new(40, 60),
+            &symbol_context,
+        );
+        state
+            .workbench
+            .outbox
+            .peek::<PlotProbedDifference>()
+            .map(|probed| probed.on)
+    };
+
+    let mut state = two_nets_and_a_run(&[], &["V(A)", "V(B)"]);
+    let run = &state.model.simulation.retained.runs[0];
+    let transient = rspice_results::result_presentation::AnalysisPresentationKey::new(
+        run.dataset_id,
+        &run.analyses[1],
+    );
+    assert_eq!(drag(&mut state), Some(DifferencePlot::Analysis(transient)));
+
+    let mut state = two_nets_and_a_run(&["V(A)"], &["V(B)"]);
+    assert_eq!(drag(&mut state), None);
+    assert_eq!(
+        state.prompt_text(),
+        Some("V(A) - V(B) is not plotted: V(A) and V(B) are in different analyses of the run.")
+    );
+}

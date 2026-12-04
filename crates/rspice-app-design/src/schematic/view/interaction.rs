@@ -2666,7 +2666,25 @@ fn probe_difference_steps(
         .filter(|((_, spelling, _), trace)| !ground(spelling) && trace.is_none())
         .map(|((_, spelling, _), _)| *spelling)
         .collect();
-    let shown = shown_analysis(state.model);
+    // The difference goes on the analysis its nets' traces come from, as a
+    // single net's probe follows its trace there: two nets the run holds
+    // only in different analyses have no difference to plot.
+    let held = traces
+        .each_ref()
+        .map(|trace| trace.as_ref().map(|trace| trace.analysis_key()));
+    let held = match held {
+        [Some(plus_on), Some(minus_on)] if plus_on != minus_on => {
+            state.prompt(format!(
+                "{expression} is not plotted: {} and {} are in different analyses of the run.",
+                plus.display(),
+                minus.display()
+            ));
+            return None;
+        }
+        [Some(on), _] | [None, Some(on)] => Some(on),
+        [None, None] => None,
+    };
+    let shown = held.or_else(|| shown_analysis(state.model));
     if read_only {
         // A view that may not write the design plots what the run holds.
         match shown.filter(|_| missing.is_empty()) {
