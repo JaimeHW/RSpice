@@ -306,8 +306,9 @@ fn qpss_krylov_refuses_singular_zero_residual_and_observes_cancellation() {
         .evaluate(&mut SingularVarying, &seed, &sources, true, &NoAbort)
         .unwrap();
     assert_eq!(evaluation.merit, 0.0);
-    // The sparse factor refuses it, and so does the Krylov condition
-    // estimate taken when the factor does not fit the budget.
+    // The condition estimate refuses it. Where a stalled solve leaves the
+    // estimate undecided, the sparse factor refuses it when the budget holds
+    // it, and the refusal stands when the budget does not.
     for value_limit in [work.value_limit, 0] {
         work.value_limit = value_limit;
         assert!(
@@ -425,9 +426,27 @@ fn qpss_condition_estimate_finds_the_largest_column() {
 }
 
 #[test]
-fn qpss_krylov_certifies_a_nonsingular_varying_jacobian_by_factor_and_by_estimate() {
+fn qpss_krylov_certifies_a_nonsingular_varying_jacobian_by_estimate_without_the_factor() {
     let mut config = QuasiPeriodicSolveConfig::default();
     config.linear.method = QuasiPeriodicLinearMethod::Krylov;
+    let mut work = workspace(&config);
+    let evaluation = coupled_evaluation(&mut work);
+    let size = 2 * work.grid.len();
+    // No budget for the factor: the estimate alone decides.
+    work.value_limit = 0;
+    assert!(!work.direct_fits(&evaluation, &NoAbort).unwrap());
+    let estimated = work.iterative_correction(&evaluation, &NoAbort).unwrap();
+    assert_eq!(estimated, vec![0.0; size]);
+}
+
+#[test]
+fn qpss_krylov_certificate_falls_back_to_the_factor_when_an_estimate_solve_misses_its_tolerance() {
+    let mut config = QuasiPeriodicSolveConfig::default();
+    config.linear.method = QuasiPeriodicLinearMethod::Krylov;
+    // No GMRES solve meets a relative residual of 1e-300, so the first
+    // solve of the condition estimate misses it and the estimate cannot
+    // decide on this nonsingular operator.
+    config.linear.relative_tolerance = 1e-300;
     let mut work = workspace(&config);
     let evaluation = coupled_evaluation(&mut work);
     let size = 2 * work.grid.len();
@@ -435,9 +454,16 @@ fn qpss_krylov_certifies_a_nonsingular_varying_jacobian_by_factor_and_by_estimat
     let factored = work.iterative_correction(&evaluation, &NoAbort).unwrap();
     assert_eq!(factored, vec![0.0; size]);
     work.value_limit = 0;
-    assert!(!work.direct_fits(&evaluation, &NoAbort).unwrap());
-    let estimated = work.iterative_correction(&evaluation, &NoAbort).unwrap();
-    assert_eq!(estimated, vec![0.0; size]);
+    let refusal = work.iterative_correction(&evaluation, &NoAbort);
+    assert!(
+        matches!(
+            &refusal,
+            Err(Error::Numerical(reason))
+                if reason.contains("could not certify a nonsingular")
+                    && reason.contains("does not fit the result-value budget")
+        ),
+        "{refusal:?}"
+    );
 }
 
 #[test]

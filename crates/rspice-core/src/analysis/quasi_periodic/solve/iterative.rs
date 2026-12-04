@@ -249,9 +249,11 @@ impl Workspace<'_> {
     /// refused when it is singular or singular to working precision.
     ///
     /// Constant derivatives make the factored frequency blocks the whole
-    /// Jacobian. Otherwise the sparse factor decides when it fits the
-    /// budget; past it, or when the factor loses accuracy, a 1-norm
-    /// condition estimate from a handful of Krylov solves does.
+    /// Jacobian. Otherwise a 1-norm condition estimate from a handful of
+    /// Krylov solves decides. When one of its solves misses the authored
+    /// linear tolerance the estimate cannot decide, and the sparse factor
+    /// does if it fits the budget: a missed tolerance alone never refuses an
+    /// operator the factor accepts.
     fn certify_iterative_inverse(
         &mut self,
         evaluation: &Evaluation,
@@ -267,12 +269,21 @@ impl Workspace<'_> {
                 "an equation or a coordinate holds no entry; look for a floating node or a source loop",
             ));
         };
-        if self.direct_fits(evaluation, abort)?
-            && self.certify_with_factor(evaluation, &scales, abort)?
-        {
+        let Some(residual) =
+            self.certify_with_estimate(evaluation, blocks, divisors, &scales, abort)?
+        else {
             return Ok(());
-        }
-        self.certify_with_estimate(evaluation, blocks, divisors, &scales, abort)
+        };
+        let factor = if !self.direct_fits(evaluation, abort)? {
+            "its sparse factor does not fit the result-value budget"
+        } else if self.certify_with_factor(evaluation, &scales, abort)? {
+            return Ok(());
+        } else {
+            "its sparse factor lost accuracy"
+        };
+        Err(uncertified(&format!(
+            "a Krylov solve for its condition estimate stopped at relative residual {residual:e} and {factor}; increase restart vectors or cycles, or use the direct solver"
+        )))
     }
 
     /// Column and row multipliers, one per real coordinate, that equilibrate
@@ -453,9 +464,11 @@ impl Workspace<'_> {
     /// Estimate both 1-norms of the equilibrated Jacobian R J C without
     /// forming a column: products with J and its transpose, then Krylov
     /// solves with each. Every solve must meet the authored linear
-    /// tolerance, as every Newton correction of this backend did; a
-    /// singular operator leaves some right-hand side outside its range, and
-    /// that solve stalls.
+    /// tolerance, as every Newton correction of this backend did. A
+    /// singular operator leaves some right-hand side outside its range and
+    /// that solve stalls, but so can a nonsingular one GMRES converges on
+    /// too slowly: `Some` with the relative residual a solve stopped at
+    /// when the estimate cannot decide.
     fn certify_with_estimate(
         &mut self,
         evaluation: &Evaluation,
@@ -463,7 +476,7 @@ impl Workspace<'_> {
         divisors: &[Value],
         scales: &Scales,
         abort: &dyn AbortSignal,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<Value>, Error> {
         let size = self.unknowns * self.grid.len();
         let entries = self.grid.len();
         let times = |a: &[Value], b: &[Value]| -> Vec<Value> {
@@ -484,6 +497,7 @@ impl Workspace<'_> {
         // divisors D: J^-1 z solves it for z / D, and J^-T z is its
         // transpose's solution for z, divided by D.
         let divisor = |coordinate: usize| divisors[coordinate / entries];
+        let mut missed = None;
         let inverse_norm = estimate_one_norm(size, &mut |x, transpose| {
             let rhs: Vec<_> = (0..size)
                 .map(|i| {
@@ -497,10 +511,11 @@ impl Workspace<'_> {
             let outcome =
                 self.iterative_candidate(evaluation, blocks, divisors, &rhs, transpose, abort)?;
             if !outcome.converged {
-                return Err(uncertified(&format!(
-                    "a Krylov solve for its condition estimate stopped at relative residual {:e}; increase restart vectors or cycles, or use the direct solver",
-                    outcome.relative_residual
-                )));
+                // Stop the estimate; the caller decides another way.
+                missed = Some(outcome.relative_residual);
+                return Err(uncertified(
+                    "a condition-estimate solve missed its tolerance",
+                ));
             }
             let solution = real(&outcome.solution)?;
             Ok((0..size)
@@ -512,8 +527,12 @@ impl Workspace<'_> {
                     }
                 })
                 .collect())
-        })?;
-        refuse_singular(norm, inverse_norm)
+        });
+        match inverse_norm {
+            Ok(inverse_norm) => refuse_singular(norm, inverse_norm).map(|()| None),
+            Err(_) if missed.is_some() => Ok(missed),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn iterative_correction(
