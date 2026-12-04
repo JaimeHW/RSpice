@@ -32,6 +32,7 @@ mod library_reference_edit;
 mod physical_layout_edit;
 mod project_properties_edit;
 mod reference_preparation;
+mod renumber;
 mod setup_rename;
 mod simulation_setup;
 mod stimulus_readoption;
@@ -43,6 +44,7 @@ pub use hierarchy_extraction::validate_hierarchy_target_unreferenced;
 #[cfg(any(test, feature = "test-support"))]
 pub use library_operation::DRAWINGS_TAKEN;
 pub use library_operation::LibraryOperationStart;
+pub use renumber::RenumberExtent;
 pub use simulation_setup::{SetupParts, SetupSnapshot};
 pub use veriloga_build::{VerilogABuildSettingsHistoryEntry, VerilogAModuleBinding};
 

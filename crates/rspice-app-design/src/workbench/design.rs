@@ -72,6 +72,7 @@ use crate::workbench::app::dialogs::placement::builtin_xspice::BuiltinXspicePlac
 use crate::workbench::app::dialogs::placement::bus_tap::open_bus_tap;
 use crate::workbench::app::dialogs::placement::pin_port::open_create_pins;
 use crate::workbench::app::dialogs::property_dialog::PropertyDialog;
+use crate::workbench::app::dialogs::renumber;
 use crate::workbench::app::dialogs::replace_instance::{
     NoReplacement, ReplaceInstance, open_replace_instance_dialog, replace_instance_available,
     replace_instance_refusal,
@@ -290,6 +291,8 @@ impl CommandSet for DesignCommand {
             Self::RenameSelection => {
                 Some("select one editable component, net label, or declared bus")
             }
+            Self::RenumberParts => (!(schematic && renumber::renumber_available(reads.model)))
+                .then_some("open an editable schematic"),
             Self::ReplaceInstance | Self::CreateHierarchy if !schematic => {
                 Some("open an editable schematic or testbench")
             }
@@ -800,6 +803,7 @@ impl CommandSet for DesignCommand {
                 cx.model,
                 cx.platform,
             ),
+            Self::RenumberParts => renumber::open_renumber_dialog(&mut cx.state.renumber_parts),
             Self::RenameSelection => {
                 rename::open_selected_object_rename(
                     &mut cx.state.rename_selection,
@@ -1575,6 +1579,11 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_rename_selection_dialog,
     },
     FeatureDialog {
+        key: DialogKey("design.renumber_parts"),
+        is_open: |design| design.renumber_parts.open,
+        render: DesignFeature::render_renumber_dialog,
+    },
+    FeatureDialog {
         key: DialogKey("design.shared_properties"),
         is_open: |design| design.shared_properties.open,
         render: DesignFeature::render_shared_properties_dialog,
@@ -1839,6 +1848,11 @@ impl DesignFeature {
             cx.wb,
             ctx,
         );
+    }
+
+    /// Renumber parts.
+    fn render_renumber_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
+        renumber::render_renumber_dialog(&mut cx.state.renumber_parts, cx.model, cx.wb, ctx);
     }
 
     /// Properties, for the instances selected together.

@@ -57,6 +57,8 @@ pub enum DesignCommand {
     ReviewComments,
     /// Rename the one selected object.
     RenameSelection,
+    /// Open Renumber parts over the drawing in front.
+    RenumberParts,
     /// Open Replace instance on the selected instance.
     ReplaceInstance,
     /// Open Create hierarchy over the selection.
@@ -457,7 +459,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 111] = [
+    pub const ALL: [Self; 112] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -474,6 +476,7 @@ impl DesignCommand {
         Self::RuleSetup,
         Self::ReviewComments,
         Self::RenameSelection,
+        Self::RenumberParts,
         Self::ReplaceInstance,
         Self::CreateHierarchy,
         Self::SymbolFromModel,
@@ -590,6 +593,7 @@ impl DesignCommand {
             Self::RuleSetup => CommandKey::new("design-rule-setup"),
             Self::ReviewComments => CommandKey::new("review-comments"),
             Self::RenameSelection => CommandKey::new("rename-selection"),
+            Self::RenumberParts => CommandKey::new("renumber-parts"),
             Self::ReplaceInstance => CommandKey::new("replace-instance"),
             Self::CreateHierarchy => CommandKey::new("create-hierarchy"),
             Self::SymbolFromModel => CommandKey::new("symbol-from-model"),
@@ -862,6 +866,13 @@ impl DesignCommand {
             Self::RuleSetup => ("Design rule setup\u{2026}", "Design", project, design, NONE),
             Self::ReviewComments => ("Review comments\u{2026}", "Design", project, design, NONE),
             Self::RenameSelection => ("Rename…", "Edit", edits, edit, RENAME_SELECTION),
+            Self::RenumberParts => (
+                "Renumber parts\u{2026}",
+                "Design",
+                project_edits,
+                design,
+                NONE,
+            ),
             Self::ReplaceInstance => ("Replace instance\u{2026}", "Edit", edits, canvas, NONE),
             Self::CreateHierarchy => (
                 "Create hierarchy\u{2026}",

@@ -517,6 +517,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::CreateHierarchy.key(),
     DesignCommand::SymbolFromModel.key(),
     ProjectCommand::CreateSymbol.key(),
+    DesignCommand::RenumberParts.key(),
     DesignCommand::SelectionBulkEdit.key(),
     DesignCommand::ConnectivityManager.key(),
     DesignCommand::HighlightNet.key(),

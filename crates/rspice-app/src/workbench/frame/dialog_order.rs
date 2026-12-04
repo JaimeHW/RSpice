@@ -333,6 +333,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.rename_selection")),
     },
     DialogSpec {
+        key: DialogKey("design.renumber_parts"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("design.renumber_parts"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.renumber_parts")),
+    },
+    DialogSpec {
         key: DialogKey("design.shared_properties"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("design.shared_properties"))),

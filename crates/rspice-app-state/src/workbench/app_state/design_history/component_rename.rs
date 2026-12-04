@@ -6,7 +6,9 @@ use super::reference_preparation::{reference_from_key, validate_reference_docume
 use super::setup_rename::{RenamedSetup, SetupRename};
 use super::*;
 use crate::state::workspace::PreparedReferences;
-use crate::state::{AnnotationState, Component, SchematicObjectKey};
+use crate::state::{
+    AnnotationState, Component, RenumberPreview, RenumberRequest, SchematicObjectKey,
+};
 
 #[derive(Debug, Clone)]
 pub struct ComponentRenameRecord {
@@ -27,6 +29,18 @@ struct AnnotationChange {
     after: AnnotationState,
     before_revision: ObjectRevision,
     after_revision: ObjectRevision,
+}
+
+/// What a published rename records in the annotation journal.
+pub(super) enum RenameJournal<'a> {
+    /// Manual renames, each keyed by its cell view: the instance, its old
+    /// name and its new one.
+    Manual(&'a [(String, u64, String, String)]),
+    /// A renumbering, as it was worked out.
+    Renumbering {
+        preview: &'a RenumberPreview,
+        request: &'a RenumberRequest,
+    },
 }
 
 pub(super) struct PreparedComponentRename {
@@ -88,12 +102,12 @@ impl Model {
             document,
             BTreeMap::from([(key.clone(), before)]),
             BTreeMap::from([(key.clone(), after_schematic)]),
-            &[(
+            RenameJournal::Manual(&[(
                 key,
                 expected.id,
                 expected.name.clone(),
                 candidate.name.clone(),
-            )],
+            )]),
             description,
         )
     }
@@ -172,7 +186,13 @@ impl Model {
             .keys()
             .find(|key| key.eq_ignore_ascii_case(&document.key()))
             .map_or_else(|| Ok(document.clone()), |key| reference_from_key(key))?;
-        self.publish_component_renames(document, before, after, &renames, "replace")?;
+        self.publish_component_renames(
+            document,
+            before,
+            after,
+            RenameJournal::Manual(&renames),
+            "replace",
+        )?;
         Ok(changed)
     }
 
@@ -220,20 +240,26 @@ impl Model {
             .map(|key| reference_from_key(key))
             .transpose()?
             .unwrap_or(active);
-        self.publish_component_renames(document, before, after, &[], description)?;
+        self.publish_component_renames(
+            document,
+            before,
+            after,
+            RenameJournal::Manual(&[]),
+            description,
+        )?;
         Ok(changed)
     }
 
     /// Publish `after` over `before`, cell view by cell view, as one project
     /// step named for `document`, with every reference that names a renamed
-    /// instance carried along and each rename, keyed by its cell view,
-    /// recorded as a manual reference edit.
-    fn publish_component_renames(
+    /// instance carried along and the renames recorded in the annotation
+    /// journal as `journal` says.
+    pub(super) fn publish_component_renames(
         &mut self,
         document: CellViewRef,
         before: BTreeMap<String, SchematicState>,
         after: BTreeMap<String, SchematicState>,
-        renames: &[(String, u64, String, String)],
+        journal: RenameJournal<'_>,
         description: &str,
     ) -> Result<bool, String> {
         let transaction = self.prepare_schematic_reference_transaction(before, after)?;
@@ -246,15 +272,25 @@ impl Model {
         let annotation_before = self.workspace.content.design_management.annotation();
         let mut annotation_after = annotation_before.clone();
         let mut annotated = false;
-        for (key, id, old, new) in renames {
-            annotated |= annotation_after
-                .commit_manual_reference_edit(
-                    SchematicObjectKey::new(key, *id).map_err(|error| error.to_string())?,
-                    old,
-                    new,
-                )
-                .map_err(|error| error.to_string())?
-                .is_some();
+        match journal {
+            RenameJournal::Manual(renames) => {
+                for (key, id, old, new) in renames {
+                    annotated |= annotation_after
+                        .commit_manual_reference_edit(
+                            SchematicObjectKey::new(key, *id).map_err(|error| error.to_string())?,
+                            old,
+                            new,
+                        )
+                        .map_err(|error| error.to_string())?
+                        .is_some();
+                }
+            }
+            RenameJournal::Renumbering { preview, request } => {
+                annotation_after
+                    .commit_renumbering(preview, request)
+                    .map_err(|error| error.to_string())?;
+                annotated = true;
+            }
         }
         let annotation = if annotated {
             Some(AnnotationChange {

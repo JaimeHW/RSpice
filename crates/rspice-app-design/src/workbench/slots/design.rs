@@ -138,6 +138,10 @@ pub struct DesignState {
     pub rename_selection:
         crate::workbench::app::dialogs::selection::rename::RenameSelectionDialogState,
 
+    /// Renumber parts: the scope, the order and the parts that keep their
+    /// names.
+    pub renumber_parts: crate::workbench::app::dialogs::renumber::RenumberDialogState,
+
     /// Find over the whole design, and its Replace row.
     pub find_replace: crate::workbench::app::dialogs::find_replace::FindState,
 

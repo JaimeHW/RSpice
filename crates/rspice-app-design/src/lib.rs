@@ -183,6 +183,7 @@ pub mod workbench {
             pub mod object_properties;
             pub mod placement;
             pub mod property_dialog;
+            pub mod renumber;
             pub mod replace_instance;
             pub mod rule_setup;
             pub mod selection;

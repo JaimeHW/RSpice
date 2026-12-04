@@ -48,6 +48,7 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     assert_blocks_shortcuts(|dialogs| dialogs.project.copy_cell_dialog = true);
     assert_blocks_shortcuts(|dialogs| dialogs.project.rename_cell_dialog = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.rename_selection.open = true);
+    assert_blocks_shortcuts(|dialogs| dialogs.design.renumber_parts.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.create_model_bound_symbol.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_import.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_parameter_form.open = true);
@@ -454,6 +455,9 @@ const DIALOG_GATE: &[DialogRow] = &[
             .design
             .object_properties
             .open_bus(&bus, edit_authority().source, String::new());
+    }),
+    ("renumber_parts", |dialogs| {
+        dialogs.design.renumber_parts.open = true;
     }),
     ("rename_selection", |dialogs| {
         dialogs.design.rename_selection.open = true

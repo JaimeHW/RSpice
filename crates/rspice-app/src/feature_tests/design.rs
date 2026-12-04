@@ -65,6 +65,7 @@ mod property_edit;
 mod raster_review;
 mod rename;
 mod rename_transactions;
+mod renumber;
 mod replace_instance_drawn;
 mod rule_setup_drawn;
 mod scene;

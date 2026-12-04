@@ -1229,6 +1229,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "properties"),
             ("lib.rs", "property_dialog"),
             ("lib.rs", "property_edit"),
+            ("lib.rs", "renumber"),
             ("lib.rs", "replace_instance"),
             ("lib.rs", "rule_setup"),
             ("lib.rs", "schematic"),
