@@ -85,6 +85,8 @@ pub(super) enum ShelfDropOutcome {
     Placed,
     ReadOnly,
     RequiresConfiguration,
+    /// The device asks for its vector widths first; its form is open.
+    AsksForWidths,
 }
 
 pub(super) fn can_accept_shelf_drop(
@@ -117,6 +119,24 @@ pub(super) fn commit_shelf_drop(
         SchematicShelfDragPayload::Primitive(ComponentType::Port | ComponentType::CellInstance)
     ) {
         return ShelfDropOutcome::RequiresConfiguration;
+    }
+    // A built-in XSPICE device whose vector ports take a width asks for
+    // them first, as a click on its row does: the form opens and arms the
+    // device on the cursor, as Virtuoso's Create Instance form does for a
+    // cell dragged in from the library.
+    if let SchematicShelfDragPayload::LibraryCell(binding) = payload
+        && let Some(device) = binding.builtin_xspice.as_ref()
+    {
+        let stable_id = device.stable_id.clone();
+        let fixed = crate::workbench::design::navigator::shelf::place_builtin_xspice(
+            state.design,
+            state.model,
+            state.workbench,
+            &stable_id,
+        );
+        if fixed.is_none() && state.design.builtin_xspice_placement.open {
+            return ShelfDropOutcome::AsksForWidths;
+        }
     }
 
     let label = payload.placement_label();
@@ -657,6 +677,36 @@ mod tests {
         assert!(schematic.document().components.is_empty());
         assert!(!schematic.session.is_dirty);
         assert!(!schematic.can_undo());
+    }
+
+    /// A gate whose inputs take a count, dropped from the shelf, opens the
+    /// same width form a click on its row opens, and places nothing until
+    /// the form is answered.
+    #[test]
+    fn an_xspice_device_dropped_from_the_shelf_asks_for_its_widths_first() {
+        let descriptor = crate::state::engine_only_xspice_devices()
+            .iter()
+            .find(|descriptor| {
+                crate::state::builtin_xspice_vector_ports(descriptor)
+                    .is_ok_and(|ports| ports.iter().any(|port| port.maximum != Some(port.minimum)))
+            })
+            .expect("a device with a sizable vector port");
+        let binding =
+            crate::state::builtin_xspice_library_binding(descriptor).expect("a default binding");
+        let payload = SchematicShelfDragPayload::library_cell(binding);
+        let mut state = DesignTestHost::default();
+        state.model.schematic.init_undo_history();
+
+        assert_eq!(
+            commit_shelf_drop(&mut canvas_parts(&mut state), &payload, Point::new(40, 40)),
+            ShelfDropOutcome::AsksForWidths
+        );
+
+        let form = &state.design.builtin_xspice_placement;
+        assert!(form.open, "the width form is open");
+        assert_eq!(form.stable_id, descriptor.stable_id);
+        assert!(state.model.schematic.document().components.is_empty());
+        assert!(!state.model.schematic.can_undo());
     }
 
     #[test]
