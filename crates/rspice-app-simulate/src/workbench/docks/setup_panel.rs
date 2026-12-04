@@ -184,11 +184,12 @@ pub fn show(cx: &mut Cx<'_, SimulateFeature>, ui: &mut Ui) {
 }
 
 /// The page's columns: the names at the width the three tables share, then
-/// what each row holds, which takes the rest.
+/// what each row holds, which takes the rest to the dock's edge, so the
+/// three tables end on one line whatever their values.
 fn columns(first_head: &str, first: f32, last_head: &str, last_align: Align) -> [Column; 2] {
     [
         Column::words(first_head, first).unsortable(),
-        Column::name(last_head, LAST_MIN_W)
+        Column::reading(last_head, LAST_MIN_W)
             .align(last_align)
             .unsortable(),
     ]
@@ -261,10 +262,8 @@ fn analyses_table(
     first: f32,
     acts: &mut Vec<Act>,
 ) {
-    // The settings read from the left; their head stands right, as the
-    // Value heads of the tables under it do.
-    let [name, settings] = columns("Analyses", first, "Settings", Align::Left);
-    let columns = [name, settings.head_align(Align::Right)];
+    // The settings read from the left, under a head on the same edge.
+    let columns = columns("Analyses", first, "Settings", Align::Left);
     let named = rows
         .iter()
         .map(|row| SetupRow::Analysis(row.id))
