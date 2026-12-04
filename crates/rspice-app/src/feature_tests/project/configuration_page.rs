@@ -217,41 +217,6 @@ fn the_default_states_the_built_in_lists() {
     );
 }
 
-/// The band counts the circuit the variant populates, not every instance
-/// the schematic draws.
-#[test]
-fn the_band_counts_only_the_populated_variant() {
-    let mut app = reference_app();
-    hierarchy_reference::omit_missing_instance(&mut app.state);
-    let expected = app
-        .state
-        .model
-        .workspace
-        .design_projection(
-            &app.state.model.library_manager,
-            &app.state.model.workspace.content.active_view,
-            &app.state.model.schematic,
-        )
-        .unwrap()
-        .hierarchy_resolution()
-        .clone();
-    let authored = app.state.model.workspace.resolve_hierarchy_with_active(
-        &app.state.model.library_manager,
-        &app.state.model.workspace.content.active_view,
-        &app.state.model.schematic,
-    );
-    assert_ne!(authored.total_instances, expected.total_instances);
-    assert!(expected.is_valid());
-    let total = expected.total_instances;
-    for width in [1000.0, 1440.0] {
-        let shown = frame(&mut app, width);
-        assert!(
-            shown.reports(&format!("{total} instances bound")),
-            "the {width}px band must count {total} instances"
-        );
-    }
-}
-
 /// The candidate hierarchy is resolved when what it depends on changes, and
 /// a frame that changes nothing resolves nothing.
 #[test]

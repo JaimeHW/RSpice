@@ -33,33 +33,6 @@ fn hierarchical_instances_validate_without_an_open_property_dialog() {
 }
 
 #[test]
-fn omitted_instances_do_not_reappear_in_validated_save_hierarchy_findings() {
-    let mut state = crate::workbench::examples::hierarchy_reference::build().state;
-    let baseline = CheckAndSaveValidationReport::validate(&state).unwrap();
-    assert!(
-        baseline
-            .blockers()
-            .iter()
-            .all(|finding| finding.source != "hierarchy")
-    );
-    crate::workbench::examples::hierarchy_reference::omit_missing_instance(&mut state);
-    let authored = serde_json::to_value(&state.model.schematic).unwrap();
-    let report = CheckAndSaveValidationReport::validate(&state).unwrap();
-    assert!(
-        report
-            .blockers()
-            .iter()
-            .all(|finding| finding.source != "hierarchy"),
-        "{:?}",
-        report.blockers()
-    );
-    assert_eq!(
-        serde_json::to_value(&state.model.schematic).unwrap(),
-        authored
-    );
-}
-
-#[test]
 fn validation_is_deterministic_and_stales_after_design_change() {
     let mut state = AppState::default();
     run_design_checks_in(&mut state);

@@ -679,74 +679,32 @@ mod tests {
         );
     }
     #[test]
-    fn design_management_projection_applies_active_variant_and_annotation() {
+    fn design_management_projection_applies_annotation() {
         use crate::state::{ComponentType, Point, SchematicState};
-        use std::collections::BTreeMap;
 
         use crate::state::{
-            AnnotationObject, AnnotationPosition, AssemblyVariantDraft, ComponentSubstitution,
-            RenumberOrder, RenumberRequest, RenumberScope, SchematicObjectKey, VariantInheritance,
-            VariantObjectOverride, VariantQualificationPlan, VariantQualificationState,
+            AnnotationObject, AnnotationPosition, RenumberOrder, RenumberRequest, RenumberScope,
+            SchematicObjectKey,
         };
 
         let mut workspace = ProjectWorkspace::default();
         let key = CellViewRef::default_top().key();
         let mut schematic = SchematicState::default();
-        let substituted = schematic.add_component(ComponentType::Resistor, Point::new(10, 10));
-        let omitted = schematic.add_component(ComponentType::Capacitor, Point::new(20, 10));
+        let renamed = schematic.add_component(ComponentType::Resistor, Point::new(10, 10));
+        let kept = schematic.add_component(ComponentType::Capacitor, Point::new(20, 10));
         schematic
             .document_mut_for_test()
             .components
             .iter_mut()
-            .find(|component| component.id == substituted)
+            .find(|component| component.id == renamed)
             .unwrap()
             .name = "R42".to_owned();
-        let variant = workspace
-            .content
-            .design_management
-            .variants_mut()
-            .create(AssemblyVariantDraft {
-                name: "Automotive".to_owned(),
-                parent_id: None,
-                inheritance: VariantInheritance::OverrideChangedObjectsOnly,
-                qualification_plan: VariantQualificationPlan::InvalidateAffectedTests,
-                overrides: BTreeMap::from([
-                    (
-                        SchematicObjectKey::new(&key, substituted)
-                            .expect("scoped substituted identity"),
-                        VariantObjectOverride::Substitute {
-                            replacement: ComponentSubstitution {
-                                library: "qualified".to_owned(),
-                                cell: "resistor_aecq".to_owned(),
-                                view: "schematic".to_owned(),
-                                value_override: Some("2 kohm".to_owned()),
-                                model_section: Some("automotive".to_owned()),
-                                port_equivalence_digest: Some(ContentDigest::from_bytes([9; 32])),
-                                qualification: VariantQualificationState::Current,
-                            },
-                        },
-                    ),
-                    (
-                        SchematicObjectKey::new(&key, omitted).expect("scoped omitted identity"),
-                        VariantObjectOverride::DoNotPopulate {
-                            approval_reference: "ECO-104".to_owned(),
-                        },
-                    ),
-                ]),
-            })
-            .expect("create governed variant");
-        workspace
-            .content
-            .design_management
-            .variants_mut()
-            .set_active(variant)
-            .expect("activate variant");
 
         let request = RenumberRequest {
             scope: RenumberScope::All,
             order: RenumberOrder::AcrossThenDown,
             objects: vec![AnnotationObject {
-                object: SchematicObjectKey::new(&key, substituted)
+                object: SchematicObjectKey::new(&key, renamed)
                     .expect("scoped annotation identity"),
                 current_reference: "R42".to_owned(),
                 device_family: "R".to_owned(),
@@ -774,62 +732,17 @@ mod tests {
 
         let projected = workspace
             .materialize_design_management_schematic(&key, &schematic)
-            .expect("materialize variant and annotation");
-        assert!(
+            .expect("materialize annotation");
+        let component = |id| {
             projected
                 .document()
                 .components
                 .iter()
-                .all(|component| component.id != omitted)
-        );
-        assert!(
-            projected
-                .document()
-                .connections
-                .iter()
-                .all(|connection| connection.component_id != omitted)
-        );
-        let component = projected
-            .document()
-            .components
-            .iter()
-            .find(|component| component.id == substituted)
-            .expect("substituted component");
-        let binding = component
-            .library_cell
-            .as_ref()
-            .expect("qualified cell binding");
-        assert_eq!(binding.library, "qualified");
-        assert_eq!(binding.cell, "resistor_aecq");
-        assert_eq!(component.value, "2 kohm");
-        assert_eq!(binding.model_section.as_deref(), Some("automotive"));
-        assert!(!component.params.contains("model_section="));
-        assert_eq!(component.name, "R1");
-
-        schematic
-            .document_mut_for_test()
-            .components
-            .iter_mut()
-            .find(|component| component.id == substituted)
-            .unwrap()
-            .params = "note='unterminated".to_owned();
-        let error = workspace
-            .materialize_design_management_schematic(&key, &schematic)
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            crate::state::DesignManagementError::InvalidReplacementParameters { .. }
-        ));
-        assert!(error.to_string().contains("unterminated"));
-        assert_eq!(
-            schematic
-                .document()
-                .components
-                .iter()
-                .find(|component| component.id == substituted)
-                .unwrap()
-                .params,
-            "note='unterminated"
-        );
+                .find(|component| component.id == id)
+                .expect("every drawn part is projected")
+        };
+        assert_eq!(component(renamed).name, "R1");
+        assert_eq!(component(renamed).kind, ComponentType::Resistor);
+        assert_eq!(component(kept).kind, ComponentType::Capacitor);
     }
 }

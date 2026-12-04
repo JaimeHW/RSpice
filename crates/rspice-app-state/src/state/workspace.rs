@@ -57,7 +57,7 @@ pub use rspice_simulation_contract::saved_output::{
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
-use crate::product::{AnalysisInstanceId, ContentDigest, DesignVariableId, SimulationPlanId};
+use crate::product::{AnalysisInstanceId, DesignVariableId, SimulationPlanId};
 use crate::state::schematic::SchematicEditorRef;
 #[cfg(test)]
 use crate::state::{Cell, View};

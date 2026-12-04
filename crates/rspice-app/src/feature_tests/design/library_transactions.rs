@@ -298,7 +298,7 @@ fn canonical_cell_collisions_reject_copy_and_rename_without_partial_mutation() {
 }
 
 #[test]
-fn copy_cell_regenerates_design_management_sheet_and_port_ids_without_cloning_variants() {
+fn copy_cell_regenerates_design_management_sheet_and_port_ids() {
     let mut state = state_with_work_cell("amp");
     let main_component = state
         .model
@@ -368,28 +368,6 @@ fn copy_cell_regenerates_design_management_sheet_and_port_ids_without_cloning_va
             },
         })
         .expect("reviewed cross-sheet move");
-    let variant_id = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants_mut()
-        .create(rspice_app_state::state::AssemblyVariantDraft {
-            name: "Industrial".to_owned(),
-            parent_id: None,
-            inheritance: rspice_app_state::state::VariantInheritance::OverrideChangedObjectsOnly,
-            qualification_plan:
-                rspice_app_state::state::VariantQualificationPlan::InvalidateAffectedTests,
-            overrides: std::collections::BTreeMap::from([(
-                rspice_app_state::state::SchematicObjectKey::new(&owner, main_component)
-                    .expect("scoped source object"),
-                rspice_app_state::state::VariantObjectOverride::DoNotPopulate {
-                    approval_reference: "ECO-42".to_owned(),
-                },
-            )]),
-        })
-        .expect("source variant");
-
     let source_sheet_ids = state
         .model
         .workspace
@@ -439,32 +417,10 @@ fn copy_cell_regenerates_design_management_sheet_and_port_ids_without_cloning_va
     assert!(copied_sheet_ids.is_disjoint(&source_sheet_ids));
     assert_eq!(copied_port_ids.len(), source_port_ids.len());
     assert!(copied_port_ids.is_disjoint(&source_port_ids));
-
-    let resolved = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants()
-        .resolve(variant_id)
-        .expect("source variant remains resolvable");
-    assert!(
-        resolved
-            .override_for(&owner, main_component)
-            .expect("source key is valid")
-            .is_some()
-    );
-    assert!(
-        resolved
-            .override_for(&copied_owner, main_component)
-            .expect("copied key is valid")
-            .is_none(),
-        "copying a cell must not silently clone project assembly-variant ownership"
-    );
 }
 
 #[test]
-fn rename_cell_remaps_design_management_scoped_variant_and_annotation_ownership() {
+fn rename_cell_remaps_design_management_sheet_and_annotation_ownership() {
     let mut state = state_with_work_cell("amp");
     let object_id = state
         .model
@@ -480,31 +436,11 @@ fn rename_cell_remaps_design_management_scoped_variant_and_annotation_ownership(
         .expect("source sheet catalog");
     let old_object = rspice_app_state::state::SchematicObjectKey::new(&old_owner, object_id)
         .expect("source scoped object");
-    let variant_id = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants_mut()
-        .create(rspice_app_state::state::AssemblyVariantDraft {
-            name: "Industrial".to_owned(),
-            parent_id: None,
-            inheritance: rspice_app_state::state::VariantInheritance::OverrideChangedObjectsOnly,
-            qualification_plan:
-                rspice_app_state::state::VariantQualificationPlan::InvalidateAffectedTests,
-            overrides: std::collections::BTreeMap::from([(
-                old_object.clone(),
-                rspice_app_state::state::VariantObjectOverride::DoNotPopulate {
-                    approval_reference: "ECO-17".to_owned(),
-                },
-            )]),
-        })
-        .expect("source variant");
     let renumber_request = rspice_app_state::state::RenumberRequest {
         scope: rspice_app_state::state::RenumberScope::All,
         order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
         objects: vec![rspice_app_state::state::AnnotationObject {
-            object: old_object.clone(),
+            object: old_object,
             current_reference: "R9".to_owned(),
             device_family: "R".to_owned(),
             sheet_id: Some(sheet_id),
@@ -555,26 +491,6 @@ fn rename_cell_remaps_design_management_scoped_variant_and_annotation_ownership(
         Some(sheet_id),
         "renaming ownership must preserve stable sheet identity"
     );
-    let resolved = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants()
-        .resolve(variant_id)
-        .expect("renamed variant remains resolvable");
-    assert!(
-        resolved
-            .override_for(&old_owner, object_id)
-            .expect("old key is valid")
-            .is_none()
-    );
-    assert!(
-        resolved
-            .override_for(&new_owner, object_id)
-            .expect("new key is valid")
-            .is_some()
-    );
     assert!(
         state
             .model
@@ -610,22 +526,6 @@ fn rename_cell_publishes_scoped_design_management_remaps_without_a_sheet_catalog
     let old_object = rspice_app_state::state::SchematicObjectKey::new(&old_owner, object_id)
         .expect("source scoped object");
     let designs = &mut state.model.workspace.content.design_management;
-    let variant_id = designs
-        .variants_mut()
-        .create(rspice_app_state::state::AssemblyVariantDraft {
-            name: "Industrial".to_owned(),
-            parent_id: None,
-            inheritance: rspice_app_state::state::VariantInheritance::OverrideChangedObjectsOnly,
-            qualification_plan:
-                rspice_app_state::state::VariantQualificationPlan::InvalidateAffectedTests,
-            overrides: std::collections::BTreeMap::from([(
-                old_object.clone(),
-                rspice_app_state::state::VariantObjectOverride::DoNotPopulate {
-                    approval_reference: "ECO-18".to_owned(),
-                },
-            )]),
-        })
-        .expect("source variant");
     let renumber_request = rspice_app_state::state::RenumberRequest {
         scope: rspice_app_state::state::RenumberScope::All,
         order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
@@ -652,26 +552,6 @@ fn rename_cell_publishes_scoped_design_management_remaps_without_a_sheet_catalog
         .expect("cell rename succeeds");
 
     let new_owner = CellViewRef::new("work", "amp_rev_c", "schematic").key();
-    let resolved = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants()
-        .resolve(variant_id)
-        .expect("renamed variant remains resolvable");
-    assert!(
-        resolved
-            .override_for(&old_owner, object_id)
-            .expect("old key is valid")
-            .is_none()
-    );
-    assert!(
-        resolved
-            .override_for(&new_owner, object_id)
-            .expect("new key is valid")
-            .is_some()
-    );
     assert!(
         state
             .model

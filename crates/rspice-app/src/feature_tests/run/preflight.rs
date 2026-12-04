@@ -36,7 +36,6 @@ mod setup_page;
 mod specifications;
 mod startup;
 mod steady_state;
-mod variants;
 mod waivers;
 
 impl RSpiceApp {

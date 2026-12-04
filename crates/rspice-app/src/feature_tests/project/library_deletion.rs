@@ -797,7 +797,7 @@ fn deleting_instanced_non_active_schematic_invalidates_runs() {
 }
 
 #[test]
-fn deleting_cell_blocks_live_variant_then_removes_and_tombstones_design_management_ownership() {
+fn deleting_cell_removes_and_tombstones_design_management_ownership() {
     let mut state = state_with_open_amp_cell();
     let object_id = state.model.schematic.document().components[0].id;
     let owner = CellViewRef::new("work", "amp", "schematic").key();
@@ -810,26 +810,6 @@ fn deleting_cell_blocks_live_variant_then_removes_and_tombstones_design_manageme
         .expect("owned sheet catalog");
     let object = rspice_app_state::state::SchematicObjectKey::new(&owner, object_id)
         .expect("scoped schematic object");
-    let variant_id = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants_mut()
-        .create(rspice_app_state::state::AssemblyVariantDraft {
-            name: "Industrial".to_owned(),
-            parent_id: None,
-            inheritance: rspice_app_state::state::VariantInheritance::OverrideChangedObjectsOnly,
-            qualification_plan:
-                rspice_app_state::state::VariantQualificationPlan::InvalidateAffectedTests,
-            overrides: std::collections::BTreeMap::from([(
-                object.clone(),
-                rspice_app_state::state::VariantObjectOverride::DoNotPopulate {
-                    approval_reference: "ECO-23".to_owned(),
-                },
-            )]),
-        })
-        .expect("live variant");
     let renumber_request = rspice_app_state::state::RenumberRequest {
         scope: rspice_app_state::state::RenumberScope::All,
         order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
@@ -858,62 +838,8 @@ fn deleting_cell_blocks_live_variant_then_removes_and_tombstones_design_manageme
         .annotation_mut()
         .commit_renumbering(&preview, &renumber_request)
         .expect("reviewed annotation");
-    let catalog_before_blocked_delete = state.model.workspace.content.design_management.clone();
     let mut app = app_with_state(state);
 
-    app.state.project.pending_delete_cell = Some(("work".to_owned(), "amp".to_owned()));
-    process_pending(&mut app);
-
-    assert!(
-        app.state
-            .model
-            .library_manager
-            .get_library("work")
-            .and_then(|library| library.get_cell("amp"))
-            .is_some(),
-        "a live scoped variant must block the library mutation"
-    );
-    assert_eq!(
-        app.state.model.workspace.content.design_management, catalog_before_blocked_delete,
-        "blocked deletion must not partially mutate governed design state"
-    );
-    assert!(app.state.workbench.prompt.as_ref().is_some_and(|prompt| {
-        prompt.text.contains("Cannot delete cell 'work/amp'")
-            && prompt
-                .text
-                .contains("Design Management still references it")
-    }));
-
-    let variant_revision = app
-        .state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants()
-        .find(variant_id)
-        .expect("variant remains after blocked delete")
-        .revision();
-    app.state
-        .model
-        .workspace
-        .content
-        .design_management
-        .variants_mut()
-        .update(
-            variant_id,
-            variant_revision,
-            rspice_app_state::state::AssemblyVariantDraft {
-                name: "Industrial".to_owned(),
-                parent_id: None,
-                inheritance:
-                    rspice_app_state::state::VariantInheritance::OverrideChangedObjectsOnly,
-                qualification_plan:
-                    rspice_app_state::state::VariantQualificationPlan::InvalidateAffectedTests,
-                overrides: std::collections::BTreeMap::new(),
-            },
-        )
-        .expect("variant reference is reviewed away");
     let annotation_journal_len = app
         .state
         .model
