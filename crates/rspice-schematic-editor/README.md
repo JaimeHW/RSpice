@@ -19,7 +19,7 @@ anything. The crate stands apart so that boundary can be enforced:
 | `session` | `EditorSession`, the per-document interaction state: selection, active tool, unfinished wire and bus gestures, zoom and pan, clipboard, armed placements, the snap engine and net highlighting. None of it is saved with the design |
 | `requests` | `EditorRequest` and `EditorRequestSource`: an editor intent bound to the project, document, epochs and versions it was produced against |
 | `symbols` | `SymbolLibrary`: the embedded component artwork from `rspice-design`, with cached flattened geometry for interactive painting |
-| `component_palette` | The placeable device kinds, grouped into the sections the palette shows |
+| `component_palette` (from `rspice-design`) | The placeable device kinds, grouped into the sections the palette shows, re-exported from the design model, which names every placed part by them |
 | `symbol_editor` | The symbol editor's canvas, viewport and hit testing, pointer interaction, clipboard commands, inspector and publication form, over a caller-owned `SymbolDocument` draft |
 | `component_properties`, `object_properties` | Component-parameter and object-property drafts and their forms, which prepare a validated field delta without mutating the design |
 | `property_values` | Typed value editors for property rows: mono inputs for numbers, strings and expressions, chips for small enums, checks for booleans |
@@ -54,7 +54,8 @@ anything. The crate stands apart so that boundary can be enforced:
 - `requests::EditorRequest` with `EditorRequestSource`, which the host compares
   with its current owners before applying.
 - `component_palette` for the placeable device kinds, grouped into palette
-  sections.
+  sections, and `part_kind_name` for the name a placed part goes by; both
+  re-exported from `rspice-design`.
 - `symbol_editor::draw_canvas` and `symbol_editor::interaction::edit_canvas`
   with a `SymbolEditorSession`.
 

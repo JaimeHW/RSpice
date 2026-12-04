@@ -3,7 +3,6 @@
 pub mod annotations;
 pub mod bus_geometry;
 pub mod bus_tap_placement;
-mod component_palette;
 pub mod component_properties;
 pub mod net_label_placement;
 pub mod object_properties;
@@ -19,7 +18,7 @@ pub mod vector_preview;
 pub mod view;
 pub mod xspice_placement;
 
-pub use component_palette::{
+pub use rspice_design::schematic::component_palette::{
     ComponentCategory, ComponentPaletteEntry, ComponentPaletteSection, PaletteRow,
     SupplyPaletteEntry, component_palette, device_class_keywords, palette_rows, part_kind_name,
     primitive_name, supply_palette,

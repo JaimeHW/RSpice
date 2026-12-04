@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod clipboard_edit;
 pub mod component;
 pub mod component_category;
+pub mod component_palette;
 pub mod component_display;
 pub mod component_edit;
 pub mod component_references;

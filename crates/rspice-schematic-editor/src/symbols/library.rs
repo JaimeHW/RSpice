@@ -234,7 +234,7 @@ mod tests {
 #[cfg(test)]
 mod browser_audit {
     use super::*;
-    use crate::component_palette;
+    use rspice_design::schematic::component_palette::component_palette;
     use rspice_design::schematic::component_type::ComponentType;
 
     /// Endpoints reachable by the pen in a path (segment ends only).

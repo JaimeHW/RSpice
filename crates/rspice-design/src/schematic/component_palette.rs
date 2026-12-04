@@ -9,13 +9,14 @@
 
 use std::borrow::Cow;
 
-pub use rspice_design::schematic::component_category::ComponentCategory;
-use rspice_design::schematic::component_type::ComponentType;
-use rspice_design::schematic::device_catalog::{
+pub use crate::schematic::component_category::ComponentCategory;
+use crate::schematic::component::Component;
+use crate::schematic::component_type::ComponentType;
+use crate::schematic::device_catalog::{
     CatalogXspiceDeviceDescriptor, engine_only_xspice_devices,
 };
-use rspice_design::schematic::functional_catalog::{FunctionalPartDescriptor, functional_parts};
-use rspice_design::schematic::net_label::{NetLabelKind, SupplyGlyph};
+use crate::schematic::functional_catalog::{FunctionalPartDescriptor, functional_parts};
+use crate::schematic::net_label::{NetLabelKind, SupplyGlyph};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComponentPaletteEntry {
@@ -834,6 +835,15 @@ pub fn part_kind_name(kind: ComponentType, skin: Option<&str>) -> Cow<'static, s
     )
 }
 
+impl Component {
+    /// What kind of part this is, wherever the product names it: the
+    /// [`part_kind_name`] of its type and the skin it is drawn with.
+    #[must_use]
+    pub fn kind_name(&self) -> Cow<'static, str> {
+        part_kind_name(self.kind, self.symbol_variant.as_deref())
+    }
+}
+
 /// The label of the row that places `kind` in its own drawing, else the
 /// type's display name.
 pub fn primitive_name(kind: ComponentType) -> &'static str {
@@ -931,7 +941,7 @@ pub fn device_class_keywords(class: &str) -> &'static [&'static str] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_design::properties::{PropertyCatalog, PropertyValue};
+    use crate::properties::{PropertyCatalog, PropertyValue};
 
     /// Every palette row names the part it places by its own label, so a
     /// part reads the same placed as it did on the shelf.
