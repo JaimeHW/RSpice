@@ -326,7 +326,10 @@ fn every_shelf_entry_kind_round_trips_through_its_stored_key() {
         ShelfEntry::Primitive(ComponentType::Resistor),
         ShelfEntry::Primitive(ComponentType::Ground),
         ShelfEntry::Variant("Zener Diode".to_owned()),
-        ShelfEntry::LibraryPart("1N4148".to_owned()),
+        ShelfEntry::LibraryPart {
+            library: "vendor diodes".to_owned(),
+            part: "1N4148".to_owned(),
+        },
         ShelfEntry::BuiltinXspice("gain".to_owned()),
         ShelfEntry::GeneratedVerilogA("bsimcmg".to_owned()),
         ShelfEntry::Supply("VDD".to_owned()),

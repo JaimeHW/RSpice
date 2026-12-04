@@ -562,7 +562,10 @@ fn shelf_selection_returns_to_canvas_without_hiding_desktop_dock() {
             Tool::Place(ComponentType::CellInstance),
         ),
         (
-            ShelfEntry::LibraryPart("BZX84C5V1".to_owned()),
+            ShelfEntry::LibraryPart {
+                library: "proving_parts".to_owned(),
+                part: "BZX84C5V1".to_owned(),
+            },
             "BZX84C5V1",
             Tool::Place(ComponentType::Diode),
         ),
@@ -1138,7 +1141,10 @@ fn the_history_outlasts_the_band_and_stops_at_its_own_cap() {
     );
 
     let mut app = RSpiceApp::test_instance();
-    let part = |index: usize| ShelfEntry::LibraryPart(format!("PART{index}"));
+    let part = |index: usize| ShelfEntry::LibraryPart {
+        library: "vendor".to_owned(),
+        part: format!("PART{index}"),
+    };
     for index in 0..RECENT_STORED + 4 {
         record_placement(&mut app.state.model, &part(index));
     }
@@ -1399,5 +1405,46 @@ fn an_empty_stimulus_library_paints_no_section() {
     assert!(
         !paints_line(&text, "Stimulus library"),
         "an unauthored library must leave the shelf as it was: {text}"
+    );
+}
+
+/// Two model libraries that both hold a part of one name list it twice, each
+/// row naming its library, and the second row places the second library's
+/// part: its file, not the first library's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_part_two_libraries_hold_names_its_library_and_places_from_it() {
+    let mut shelf = ShelfHarness::opened();
+    for name in ["vendor_a", "vendor_b"] {
+        shelf
+            .app
+            .state
+            .model
+            .model_library_manager
+            .add_library(retained_model_library(name));
+    }
+    shelf.app.state.design.placement_query = "PROVING_DIV".to_owned();
+
+    let mut shelf = shelf.settled();
+    let (text, runs) = shelf.frame(Vec::new());
+    for meta in ["subckt \u{00b7} vendor_a", "subckt \u{00b7} vendor_b"] {
+        assert!(paints_line(&text, meta), "{meta} in {text}");
+    }
+    let row = run_rect(&runs, "subckt \u{00b7} vendor_b").expect("the second row is drawn");
+    let _ = shelf.frame(click_events(row.center()));
+
+    let armed = shelf
+        .app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .pending_library_cell
+        .as_ref()
+        .expect("the click armed the part");
+    assert_eq!(
+        (armed.binding.library.as_str(), armed.binding.cell.as_str()),
+        ("vendor_b", "PROVING_DIV")
     );
 }

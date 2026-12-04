@@ -96,7 +96,10 @@ fn the_shelf_set_survives_the_restart_boundary_the_workbench_actually_crosses() 
     );
     record_placement(
         &mut app.state.model,
-        &ShelfEntry::LibraryPart("1N4148".to_owned()),
+        &ShelfEntry::LibraryPart {
+            library: "vendor".to_owned(),
+            part: "1N4148".to_owned(),
+        },
     );
     record_placement(
         &mut app.state.model,

@@ -21,13 +21,28 @@ pub(super) fn apply_library_part_row(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryPartRow {
     pub part_id: String,
+    /// The library holding the part, compiled in or the project's.
+    pub library: String,
     /// The part's device class, in the index's vocabulary.
     pub(in crate::workbench::design::navigator) device: String,
     /// The project library holding the part, or nothing for a built-in one.
     pub(in crate::workbench::design::navigator) source: String,
-    /// The meta column: the part's device class.
+    /// The meta column: the part's device class, and the library holding
+    /// it where another library holds a part of the same name.
     pub meta: String,
     pub action: LibraryPartAction,
+}
+
+impl LibraryPartRow {
+    /// The shelf entry a pin, a recent placement or a search hit keeps this
+    /// part by: its library and its id, so a part another library also
+    /// names is never placed in its stead.
+    pub(in crate::workbench::design::navigator) fn entry(&self) -> ShelfEntry {
+        ShelfEntry::LibraryPart {
+            library: self.library.clone(),
+            part: self.part_id.clone(),
+        }
+    }
 }
 
 /// Where one library-part click goes.
@@ -70,13 +85,21 @@ pub(in crate::workbench::design::navigator) fn shelf_rows(
     /// rendering decision, and the footer says when it bit.
     const SHELF_ROWS: usize = 200;
 
+    // The index is in part order, so parts of one name stand together.
+    let shared: std::collections::HashSet<&str> = index
+        .windows(2)
+        .filter(|pair| pair[0].part_id == pair[1].part_id)
+        .map(|pair| pair[0].part_id.as_str())
+        .collect();
     index
         .iter()
         .filter(|part| {
             library_part_rank(query, &part.part_id, &part.device, part_source(part)).is_some()
         })
         .take(SHELF_ROWS)
-        .filter_map(|part| library_part_row(libraries, part))
+        .filter_map(|part| {
+            library_part_row(libraries, part, shared.contains(part.part_id.as_str()))
+        })
         .collect()
 }
 
@@ -103,12 +126,18 @@ pub(super) fn library_part_rank(
     })
 }
 
-/// One shelf row, with the route its click takes.
+/// One shelf row, with the route its click takes. A part whose name another
+/// library holds too (`shared`) names its library, or the two rows would
+/// read alike.
 ///
 /// The part comes out of the same library set this frame read, so a library
 /// that is not in it means the part and the set disagree — the part is dropped
 /// rather than offered against bytes that are not there.
-fn library_part_row(libraries: &[&ModelLibrary], part: &LibraryPart) -> Option<LibraryPartRow> {
+fn library_part_row(
+    libraries: &[&ModelLibrary],
+    part: &LibraryPart,
+    shared: bool,
+) -> Option<LibraryPartRow> {
     let holder = libraries
         .iter()
         .copied()
@@ -119,11 +148,17 @@ fn library_part_row(libraries: &[&ModelLibrary], part: &LibraryPart) -> Option<L
     };
     Some(LibraryPartRow {
         part_id: part.part_id.clone(),
+        library: part.library.clone(),
         device: part.device.clone(),
         source: part_source(part).to_owned(),
         // A part that is here and placeable is the normal case; where it
-        // came from is the Models workspace's business.
-        meta: part.device.clone(),
+        // came from is the Models workspace's business, unless the name
+        // alone cannot tell two libraries' parts apart.
+        meta: if shared {
+            format!("{} \u{00b7} {}", part.device, part.library)
+        } else {
+            part.device.clone()
+        },
         action,
     })
 }
@@ -182,11 +217,7 @@ pub(super) fn library_parts_section(
         if response.clicked() {
             requested = Some(row.clone());
         }
-        shelf_pin_context_menu(
-            &response,
-            model,
-            &ShelfEntry::LibraryPart(row.part_id.clone()),
-        );
+        shelf_pin_context_menu(&response, model, &row.entry());
     }
     requested
 }

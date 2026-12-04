@@ -406,8 +406,14 @@ pub enum ShelfEntry {
     /// A palette row that places a primitive with a symbol skin and model,
     /// by its label.
     Variant(String),
-    /// A model-library part, by the id the unified index publishes.
-    LibraryPart(String),
+    /// A model-library part, by the library holding it and the id the
+    /// unified index publishes: two libraries may hold parts of one name.
+    /// A card armed from elsewhere names no library, as the placed
+    /// instance names the card alone.
+    LibraryPart {
+        library: String,
+        part: String,
+    },
     /// A built-in XSPICE code model, by its registry stable id.
     BuiltinXspice(String),
     /// A functional part, by its catalog stable id.
@@ -462,7 +468,9 @@ impl ShelfEntry {
                 format!("primitive{SHELF_ENTRY_FIELD}{name}")
             }
             Self::Variant(label) => format!("variant{SHELF_ENTRY_FIELD}{label}"),
-            Self::LibraryPart(part) => format!("part{SHELF_ENTRY_FIELD}{part}"),
+            Self::LibraryPart { library, part } => {
+                format!("part{SHELF_ENTRY_FIELD}{library}{SHELF_ENTRY_FIELD}{part}")
+            }
             Self::BuiltinXspice(id) => format!("xspice{SHELF_ENTRY_FIELD}{id}"),
             Self::Functional(id) => format!("functional{SHELF_ENTRY_FIELD}{id}"),
             Self::GeneratedVerilogA(model) => format!("veriloga{SHELF_ENTRY_FIELD}{model}"),
@@ -487,7 +495,10 @@ impl ShelfEntry {
                     .ok()?,
             ),
             "variant" => Self::Variant(fields.next()?.to_owned()),
-            "part" => Self::LibraryPart(fields.next()?.to_owned()),
+            "part" => Self::LibraryPart {
+                library: fields.next()?.to_owned(),
+                part: fields.next()?.to_owned(),
+            },
             "xspice" => Self::BuiltinXspice(fields.next()?.to_owned()),
             "functional" => Self::Functional(fields.next()?.to_owned()),
             "veriloga" => Self::GeneratedVerilogA(fields.next()?.to_owned()),
@@ -600,7 +611,10 @@ fn armed_shelf_entry(model: &Model) -> Option<ShelfEntry> {
         if let Some(entry) = variant_entry(kind, armed.variant.as_deref(), &armed.model) {
             return Some(ShelfEntry::Variant(entry.label.to_owned()));
         }
-        return Some(ShelfEntry::LibraryPart(armed.model.clone()));
+        return Some(ShelfEntry::LibraryPart {
+            library: String::new(),
+            part: armed.model.clone(),
+        });
     }
     // A stimulus definition is armed on the same tool as its family's
     // primitive, and it is not one: crediting the primitive would fill the
@@ -756,8 +770,10 @@ fn resolve_shelf_entry(
                 arm: ShelfArm::Variant(row),
             })
         }
-        ShelfEntry::LibraryPart(part) => {
-            let row = library_parts.iter().find(|row| row.part_id == *part)?;
+        ShelfEntry::LibraryPart { library, part } => {
+            let row = library_parts.iter().find(|row| {
+                row.part_id == *part && (library.is_empty() || row.library == *library)
+            })?;
             // A refused part has no placement to offer, so it is absent here
             // rather than pinned as a permanently disabled row.
             if matches!(row.action, LibraryPartAction::Refused(_)) {
@@ -2092,11 +2108,7 @@ pub fn shelf_hits(
                     });
                 }
             }
-            _ => offer(
-                &mut hits,
-                rank,
-                ShelfEntry::LibraryPart(row.part_id.clone()),
-            ),
+            _ => offer(&mut hits, rank, row.entry()),
         }
     }
     for candidate in cells {
