@@ -48,7 +48,10 @@ const SP: &str = "sp1 sp start=1e6 stop=1e9 dec=10";
 fn a_port_is_a_source_of_twice_its_levels_behind_its_reference_resistance() {
     // Unsaid, a port is 50 Ohm and silent.
     assert_cards(&[
-        ("P1 (in 0) port num=1", "PP1 in 0 PORT=1 Z0=50 DC 0"),
+        (
+            "P1 (in 0) port num=1",
+            "PP1 in 0 PORT=1 Z0=50 NOISETEMP=290 DC 0",
+        ),
         ("R1 (in 0) resistor r=50", ""),
         (SP, ".SP DEC 10 1e6 1e9"),
     ]);
@@ -56,7 +59,7 @@ fn a_port_is_a_source_of_twice_its_levels_behind_its_reference_resistance() {
     assert_cards(&[
         (
             "P1 (in 0) port r=75 ro=75 num=1 dc=0.5 mag=1 phase=30",
-            "PP1 in 0 PORT=1 Z0=75 DC 1 AC 2 30",
+            "PP1 in 0 PORT=1 Z0=75 NOISETEMP=290 DC 1 AC 2 30",
         ),
         (SP, ".SP DEC 10 1e6 1e9"),
     ]);
@@ -64,14 +67,14 @@ fn a_port_is_a_source_of_twice_its_levels_behind_its_reference_resistance() {
         (
             "P1 (in 0) port num=1 type=sine sinedc=0.1 ampl=0.25 freq=1e9 delay=1n damp=0 \
              sinephase=90",
-            "PP1 in 0 PORT=1 Z0=50 SIN(0.2 0.5 1e9 1n 0 90)",
+            "PP1 in 0 PORT=1 Z0=50 NOISETEMP=290 SIN(0.2 0.5 1e9 1n 0 90)",
         ),
         (SP, ""),
     ]);
     assert_cards(&[
         (
             "P1 (in 0) port num=1 type=pulse val0=0 val1=1 rise=1n fall=1n width=5n period=10n",
-            "PP1 in 0 PORT=1 Z0=50 PULSE(0 2 0 1n 1n 5n 10n)",
+            "PP1 in 0 PORT=1 Z0=50 NOISETEMP=290 PULSE(0 2 0 1n 1n 5n 10n)",
         ),
         (SP, ""),
     ]);
@@ -80,21 +83,24 @@ fn a_port_is_a_source_of_twice_its_levels_behind_its_reference_resistance() {
         ("parameters lev=0.3", ""),
         (
             "P1 (in 0) port num=1 dc=lev",
-            "PP1 in 0 PORT=1 Z0=50 DC {2*(lev)}",
+            "PP1 in 0 PORT=1 Z0=50 NOISETEMP=290 DC {2*(lev)}",
         ),
         (SP, ""),
     ]);
     // Without an S-parameter analysis the number means nothing.
     assert_cards(&[
-        ("P1 (in 0) port num=3 dc=1", "PP1 in 0 Z0=50 DC 2"),
+        (
+            "P1 (in 0) port num=3 dc=1",
+            "PP1 in 0 Z0=50 NOISETEMP=290 DC 2",
+        ),
         ("tran1 tran stop=1u", ""),
     ]);
-    // The settings that only shape its noise change nothing without a noise
-    // analysis, and ro= equal to r= is the one resistance.
+    // ro= equal to r= is the one resistance, and noisetemp= in degrees
+    // Celsius is the noise temperature in kelvin.
     assert_cards(&[
         (
             "P1 (in 0) port num=1 r=50 ro=50 isnoisy=yes noisetemp=290 x=0 m=1",
-            "PP1 in 0 PORT=1 Z0=50 DC 0",
+            "PP1 in 0 PORT=1 Z0=50 NOISETEMP=563.15 DC 0",
         ),
         (SP, ""),
     ]);
@@ -122,7 +128,10 @@ fn a_port_drives_the_power_its_dbm_names_into_a_matched_load() {
 #[test]
 fn a_port_carries_its_periodic_drive_doubled() {
     assert_cards(&[
-        ("P1 (in 0) port num=1 pacmag=0.5", "PP1 in 0 Z0=50 DC 0"),
+        (
+            "P1 (in 0) port num=1 pacmag=0.5",
+            "PP1 in 0 Z0=50 NOISETEMP=290 DC 0",
+        ),
         ("R1 (in 0) resistor r=50", ""),
         ("pss1 pss fund=1e9", ".PSS FUND=1e9"),
         (
@@ -133,11 +142,76 @@ fn a_port_carries_its_periodic_drive_doubled() {
 }
 
 #[test]
+fn a_port_makes_its_noise_at_its_noise_temperature() {
+    // 290 K unsaid; noiseless for isnoisy=no or at absolute zero or below.
+    for (port, temperature) in [
+        ("P1 (in 0) port", "290"),
+        ("P1 (in 0) port noisetemp=16.85", "290"),
+        ("P1 (in 0) port isnoisy=no noisetemp=100", "0"),
+        ("P1 (in 0) port noisetemp=-300", "0"),
+        ("P1 (in 0) port noisetemp=tport", "{max(0,(tport)+273.15)}"),
+    ] {
+        let lines = lowered(&format!(
+            "parameters tport=27\nV1 (a 0) vsource mag=1\nR2 (a in) resistor r=50\n\
+             {port}\nR1 (in 0) resistor r=1k\nn1 (in 0) noise start=1 stop=1e6 dec=5 iprobe=V1"
+        ));
+        let card = lines
+            .iter()
+            .find(|line| line.starts_with("PP1 "))
+            .unwrap_or_else(|| panic!("{port}: {lines:?}"));
+        assert_eq!(
+            card,
+            &format!("PP1 in 0 Z0=50 NOISETEMP={temperature} DC 0"),
+            "{port}"
+        );
+    }
+    let message = refusal("P1 (in 0) port isnoisy=maybe");
+    assert!(
+        message.contains("gives isnoisy=maybe; Spectre reads isnoisy= as yes or no"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_sp_computes_port_noise_for_donoise_or_an_output_probe() {
+    let two_port = "P1 (in 0) port num=1\nP2 (out 0) port num=2\nR1 (in out) resistor r=100";
+    for (statement, card) in [
+        ("sp1 sp start=1e6 stop=1e9 dec=10", ".SP DEC 10 1e6 1e9"),
+        (
+            "sp1 sp start=1e6 stop=1e9 dec=10 donoise=no iprobe=P1",
+            ".SP DEC 10 1e6 1e9",
+        ),
+        (
+            "sp1 sp start=1e6 stop=1e9 dec=10 donoise=yes",
+            ".SP DEC 10 1e6 1e9 DONOISE",
+        ),
+        (
+            "sp1 sp start=1e6 stop=1e9 dec=10 oprobe=P2 iprobe=P1",
+            ".SP DEC 10 1e6 1e9 DONOISE",
+        ),
+    ] {
+        let lines = lowered(&format!("{two_port}\n{statement}"));
+        assert_eq!(lines[3], card, "{statement}");
+    }
+    // The list's order numbers the ports, so it can put the probes at 1 and 2.
+    let lines = lowered(&format!(
+        "{two_port}\nsp1 sp start=1e6 stop=1e9 dec=10 ports=[P2 P1] oprobe=P1 iprobe=P2"
+    ));
+    assert_eq!(lines[3], ".SP DEC 10 1e6 1e9 DONOISE");
+}
+
+#[test]
 fn an_sp_numbers_the_ports_by_its_list_or_else_by_num() {
     // The list's order is the ports' numbering.
     assert_cards(&[
-        ("P1 (in 0) port num=1", "PP1 in 0 PORT=2 Z0=50 DC 0"),
-        ("P2 (out 0) port num=2", "PP2 out 0 PORT=1 Z0=50 DC 0"),
+        (
+            "P1 (in 0) port num=1",
+            "PP1 in 0 PORT=2 Z0=50 NOISETEMP=290 DC 0",
+        ),
+        (
+            "P2 (out 0) port num=2",
+            "PP2 out 0 PORT=1 Z0=50 NOISETEMP=290 DC 0",
+        ),
         ("R1 (in out) resistor r=100", ""),
         (
             "sp1 sp start=1e6 stop=1e9 dec=10 ports=[P2 P1]",
@@ -150,8 +224,14 @@ fn an_sp_numbers_the_ports_by_its_list_or_else_by_num() {
     ]);
     // Without a list, by num=.
     assert_cards(&[
-        ("P1 (in 0) port num=2", "PP1 in 0 PORT=2 Z0=50 DC 0"),
-        ("P2 (out 0) port num=1", "PP2 out 0 PORT=1 Z0=50 DC 0"),
+        (
+            "P1 (in 0) port num=2",
+            "PP1 in 0 PORT=2 Z0=50 NOISETEMP=290 DC 0",
+        ),
+        (
+            "P2 (out 0) port num=1",
+            "PP2 out 0 PORT=1 Z0=50 NOISETEMP=290 DC 0",
+        ),
         ("R1 (in out) resistor r=100", ""),
         (
             "sp1 sp start=1e6 stop=1e9 dec=10 donoise=no mode=ss paramtype=s datafmt=touchstone",
@@ -224,7 +304,7 @@ fn a_qpsp_reads_its_ports_in_its_order_at_the_swept_frequency() {
         "{circuit}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P1 P2] \
          portharmsvec=[0 0 0 0]"
     ));
-    assert_eq!(lines[2], "PP1 in 0 PORT=1 Z0=50 DC 0");
+    assert_eq!(lines[2], "PP1 in 0 PORT=1 Z0=50 NOISETEMP=290 DC 0");
     assert_eq!(lines[6], ".QPSS 1e9 1.1e9 HARMS=(3,2) HARMSTOL=1e-3");
     assert_eq!(lines[7], ".QPSP DEC 5 1e6 1e8 PORTS=(1,2) FROM=QPSS");
     let lines = lowered(&format!(
@@ -459,12 +539,6 @@ fn a_port_rspice_cannot_read_as_spectre_means_it_is_refused_by_name() {
              at the top of the deck",
         ),
         (
-            "P1 (in 0) port\nR1 (in 0) resistor r=1k\nn1 (in 0) noise start=1 stop=1e6 dec=5",
-            "Spectre port 'P1' makes its noise at 290 K unless noisetemp= or isnoisy= says \
-             otherwise, and RSpice's port makes the noise of its resistance at the circuit's \
-             temperature, so Spectre noise analysis 'n1' would read it otherwise than Spectre",
-        ),
-        (
             "P1 (in 0) port r=75",
             "Spectre port 'P1' gives r=75 and no ro=; Spectre's documentation gives ro=",
         ),
@@ -555,8 +629,21 @@ fn an_sp_or_stb_rspice_cannot_read_as_spectre_means_it_is_refused_by_name() {
             "lists port 'P1' twice in ports=; list each port once",
         ),
         (
-            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 donoise=yes"),
-            "asks for port noise with donoise=yes; Spectre refers it to 290 K",
+            format!(
+                "{two_port}P3 (out 0) port num=3\nsp1 sp start=1e6 stop=1e9 dec=10 donoise=yes"
+            ),
+            "Spectre sp analysis 'sp1' computes port noise over 3 ports; RSpice's .SP gives the \
+             noise figure of a two-port, port 1 in and port 2 out, so give the sp two ports",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 oprobe=P1"),
+            "gives oprobe=P1, port 1, as its noise output; RSpice's .SP reads port 1 as the \
+             input of the noise figure and port 2 as its output, so number P1 as port 2",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 donoise=yes iprobe=R1"),
+            "gives iprobe=R1, which is not one of its ports; RSpice's .SP reads the noise \
+             input at a port, so name one",
         ),
         (
             format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 mode=mm"),

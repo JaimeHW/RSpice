@@ -411,6 +411,42 @@ fn a_two_port_spectre_sp_answers_what_the_same_circuit_with_port_elements_answer
     }
 }
 
+/// Spectre's port makes its noise at 290 K unless it says otherwise, so a
+/// 50 Ohm series resistor between 50 Ohm ports has the noise factor
+/// 1 + T/290 K: 3 dB in a 290 K circuit, and more in a warmer one.
+#[test]
+fn a_spectre_sp_refers_its_noise_figure_to_a_290_kelvin_input_port() {
+    let netlist = spectre(
+        "series-noise",
+        "P1 (p1 0) port num=1\n\
+         P2 (p2 0) port num=2\n\
+         R1 (p1 p2) resistor r=50\n\
+         sp1 sp start=1e6 stop=2e6 lin=2 donoise=yes\n",
+    );
+    for (kelvin, expected) in [(290.0, 2.0), (300.0, 1.0 + 300.0 / 290.0)] {
+        let engine = Engine::new(SimulationConfig {
+            temperature: kelvin,
+            ..SimulationConfig::default()
+        });
+        let run = engine
+            .run_sp_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+            .expect(".SP runs");
+        let two_port = run
+            .port_noise
+            .expect("donoise=yes computes port noise")
+            .two_port
+            .expect("two ports");
+        assert_eq!(two_port.len(), 3);
+        for point in &two_port {
+            assert!(
+                (point.noise_factor - expected).abs() <= 1e-9 * expected,
+                "{kelvin} K: F = {}, closed form {expected}",
+                point.noise_factor
+            );
+        }
+    }
+}
+
 #[test]
 fn a_spectre_loop_gain_breaks_its_loop_at_the_iprobe_it_names() {
     let loop_body = "E1 (eo 0 ctrl 0) vcvs gain=-2\n\

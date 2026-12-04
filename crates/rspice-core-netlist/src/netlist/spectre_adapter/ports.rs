@@ -15,9 +15,14 @@
 //! number, so it may list them in any order. With no S-parameter analysis
 //! the numbers mean nothing, and the port elements carry none.
 //!
-//! Around a noise analysis a port is refused: Spectre's port makes its noise
-//! at 290 K, and RSpice's makes the noise of its resistance at the circuit's
-//! temperature.
+//! A port makes the noise of its resistance at its own noise temperature,
+//! `noisetemp=` in degrees Celsius, and at 290 K when it gives none. CHECKED
+//! against Cadence's port reference,
+//! <https://wyz569.github.io/virtuoso/doc/spectremod/Chap1_re_Independent_Resistive_Source_port_.html>:
+//! "If not specified, the noise temperature is taken to be 290 K." A port
+//! with `isnoisy=no`, or at absolute zero or below, is noiseless. The port
+//! element carries that temperature in kelvin as `NOISETEMP=`, so every
+//! noise analysis reads the port as Spectre does.
 //!
 //! An `iprobe` is a 0 V source: its current is positive flowing in at its
 //! first terminal, as a voltage source's is at its positive one.
@@ -70,8 +75,6 @@ pub(super) struct NetworkSymbols {
     probes: HashMap<String, String>,
     /// Every `sp` and `qpsp`, in deck order.
     scattering: Vec<ScatteringStatement>,
-    /// How a refusal names the first statement that reads noise.
-    noise: Option<String>,
     /// The number each port element carries, by lowercase port name.
     numbers: HashMap<String, usize>,
 }
@@ -103,8 +106,8 @@ impl NetworkSymbols {
         }
     }
 
-    /// Record what an analysis says about the deck's ports: an `sp`'s or
-    /// `qpsp`'s, `psp`'s or `hbsp`'s port list, and whether it reads noise.
+    /// Record what an analysis says about the deck's ports: an `sp`'s,
+    /// `qpsp`'s, `psp`'s or `hbsp`'s port list.
     pub(super) fn record_analysis(&mut self, instance: &SpectreInstance, line: usize) {
         match instance.master.as_str() {
             "sp" | "qpsp" | "psp" | "hbsp" => self.scattering.push(ScatteringStatement {
@@ -117,9 +120,6 @@ impl NetworkSymbols {
                     .find(|assignment| assignment.name.eq_ignore_ascii_case("ports"))
                     .map(|assignment| spectre_array(&assignment.value)),
             }),
-            "noise" | "pnoise" | "hbnoise" | "qpnoise" => {
-                self.noise.get_or_insert_with(|| describe(instance));
-            }
             _ => {}
         }
     }
@@ -266,7 +266,7 @@ impl NetworkSymbols {
     }
 
     /// The number the port element named `name` carries.
-    fn number(&self, name: &str) -> Option<usize> {
+    pub(super) fn number(&self, name: &str) -> Option<usize> {
         self.numbers.get(&name.to_ascii_lowercase()).copied()
     }
 }
@@ -392,6 +392,45 @@ fn amplitude_for_power(r: &str, dbm: &str) -> String {
     }
 }
 
+/// Kelvin less degrees Celsius.
+const CELSIUS_ZERO_KELVIN: f64 = 273.15;
+
+/// The temperature, in kelvin, a port makes the noise of its resistance at,
+/// as a card token: 290 K unless `noisetemp=` gives one in degrees Celsius,
+/// and zero, noiseless, for `isnoisy=no` or at absolute zero or below.
+fn port_noise_temperature(
+    port: &str,
+    isnoisy: Option<SpectreModelAssignment>,
+    noisetemp: Option<SpectreModelAssignment>,
+    line: usize,
+) -> Result<String, SpectreModelAdapterError> {
+    if let Some(isnoisy) = isnoisy {
+        let value = unquoted(&isnoisy.value);
+        if value.eq_ignore_ascii_case("no") {
+            return Ok("0".to_owned());
+        }
+        if !value.eq_ignore_ascii_case("yes") {
+            return Err(error(
+                line,
+                format!(
+                    "{port} gives isnoisy={}; Spectre reads isnoisy= as yes or no, so give one",
+                    isnoisy.written
+                ),
+            ));
+        }
+    }
+    Ok(match noisetemp {
+        None => "290".to_owned(),
+        Some(celsius) => match number(&celsius.value) {
+            Some(celsius) => number_text((celsius + CELSIUS_ZERO_KELVIN).max(0.0)),
+            None => format!(
+                "{{max(0,({})+{CELSIUS_ZERO_KELVIN})}}",
+                bare(&celsius.value)
+            ),
+        },
+    })
+}
+
 /// Lower `port` to RSpice's RF port element.
 pub(super) fn lower_spectre_port(
     instance: &SpectreInstance,
@@ -424,18 +463,6 @@ pub(super) fn lower_spectre_port(
             ),
         ));
     }
-    if let Some(noise) = &network.noise {
-        return Err(error(
-            line,
-            format!(
-                "{port} makes its noise at 290 K unless noisetemp= or isnoisy= says otherwise, and \
-                 RSpice's port makes the noise of its resistance at the circuit's temperature, so \
-                 {noise} would read it otherwise than Spectre; write the port as a vsource behind a \
-                 resistor, whose noise both read at the circuit's temperature"
-            ),
-        ));
-    }
-
     // Every value below lands on the element card itself.
     let mut parameters = instance
         .parameters
@@ -450,11 +477,14 @@ pub(super) fn lower_spectre_port(
             written: assignment.written.clone(),
         })
         .collect::<Vec<_>>();
-    // The number is the deck's, read before any statement lowered; without
-    // a noise analysis the noise settings change nothing.
-    for name in ["num", "isnoisy", "noisetemp"] {
-        let _ = take_assignment(&mut parameters, name);
-    }
+    // The number is the deck's, read before any statement lowered.
+    let _ = take_assignment(&mut parameters, "num");
+    let noise_temperature = port_noise_temperature(
+        &port,
+        take_assignment(&mut parameters, "isnoisy"),
+        take_assignment(&mut parameters, "noisetemp"),
+        line,
+    )?;
 
     let resistance = take_assignment(&mut parameters, "r");
     let r = resistance
@@ -567,7 +597,10 @@ pub(super) fn lower_spectre_port(
     if let Some(number) = network.number(&instance.name) {
         card.push_str(&format!(" PORT={number}"));
     }
-    card.push_str(&format!(" Z0={}", card_value(&r)));
+    card.push_str(&format!(
+        " Z0={} NOISETEMP={noise_temperature}",
+        card_value(&r)
+    ));
     if dc_type {
         card.push_str(&format!(" DC {waveform}"));
     } else {
@@ -665,23 +698,7 @@ pub(super) fn lower_spectre_sp(
             ),
         ));
     }
-    let noise = match take_assignment(parameters, "donoise") {
-        Some(donoise) if !unquoted(&donoise.value).eq_ignore_ascii_case("no") => Some(donoise),
-        _ => None,
-    };
-    let probe =
-        take_assignment(parameters, "oprobe").or_else(|| take_assignment(parameters, "iprobe"));
-    if let Some(asked) = noise.or(probe) {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} asks for port noise with {}={}; Spectre refers it to 290 K, the noise \
-                 temperature of its ports, and RSpice to the circuit's temperature, so the noise \
-                 figures would differ; remove {}=",
-                asked.name, asked.written, asked.name
-            ),
-        ));
-    }
+    let noise = sp_noise(&analysis, symbols, parameters, line)?;
     if let Some(noisedata) = take_assignment(parameters, "noisedata")
         .filter(|value| !unquoted(&value.value).eq_ignore_ascii_case("no"))
     {
@@ -719,7 +736,78 @@ pub(super) fn lower_spectre_sp(
         ));
     }
     refuse_output_file(&analysis, parameters, line)?;
-    Ok(format!(".SP {sweep}"))
+    Ok(if noise {
+        format!(".SP {sweep} DONOISE")
+    } else {
+        format!(".SP {sweep}")
+    })
+}
+
+/// Whether an `sp` computes port noise, which `.SP DONOISE` computes as
+/// Spectre does when the noise figure reads port 1 in and port 2 out.
+///
+/// Spectre's sp computes noise for `donoise=yes`, and for an `oprobe=`
+/// that names a port; `donoise=` is `no` when unsaid. `oprobe=` names the
+/// output and `iprobe=` the input; `.SP`'s two-port noise figure reads
+/// port 1 as its input and port 2 as its output, with no other port.
+fn sp_noise(
+    analysis: &str,
+    symbols: &SpectreSymbols,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<bool, SpectreModelAdapterError> {
+    let donoise = take_assignment(parameters, "donoise");
+    let output = take_assignment(parameters, "oprobe");
+    let input = take_assignment(parameters, "iprobe");
+    let asked = output.is_some()
+        || donoise
+            .as_ref()
+            .is_some_and(|donoise| !unquoted(&donoise.value).eq_ignore_ascii_case("no"));
+    if !asked {
+        return Ok(false);
+    }
+    let network = &symbols.network;
+    if network.numbers.len() != 2 {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} computes port noise over {} ports; RSpice's .SP gives the noise \
+                 figure of a two-port, port 1 in and port 2 out, so give the sp two ports",
+                network.numbers.len()
+            ),
+        ));
+    }
+    for (probe, role, expected) in [(&input, "input", 1), (&output, "output", 2)] {
+        let Some(probe) = probe else {
+            continue;
+        };
+        let name = unquoted(&probe.value);
+        match network.number(name) {
+            Some(number) if number == expected => {}
+            Some(number) => {
+                return Err(error(
+                    line,
+                    format!(
+                        "{analysis} gives {}={}, port {number}, as its noise {role}; RSpice's \
+                         .SP reads port 1 as the input of the noise figure and port 2 as its \
+                         output, so number {} as port {expected}",
+                        probe.name, probe.written, probe.written
+                    ),
+                ));
+            }
+            None => {
+                return Err(error(
+                    line,
+                    format!(
+                        "{analysis} gives {}={}, which is not one of its ports; RSpice's .SP \
+                         reads the noise {role} at a port, so name one",
+                        probe.name, probe.written
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// The port numbers a `qpsp` lists, in its order, as `.QPSP PORTS=` writes
