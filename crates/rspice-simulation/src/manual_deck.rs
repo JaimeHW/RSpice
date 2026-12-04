@@ -1312,14 +1312,6 @@ pub(crate) fn command_to_queue_item(
             pair,
             carrier,
         } => {
-            // The queue's specification names no carrier, so a loop measured
-            // around a `.HB` steady state would run as an operating-point one.
-            if *carrier == rspice_core::netlist::StbCarrier::HarmonicBalance {
-                return Err(format!(
-                    "{} FROM=HB has no manual-deck queue route in this build",
-                    command_name(command)
-                ));
-            }
             let probe_pair =
                 pair.as_ref()
                     .map(|pair| rspice_simulation_contract::stb_draft::StbProbePair {
@@ -1337,21 +1329,30 @@ pub(crate) fn command_to_queue_item(
                 .as_ref()
                 .map(|pair| format!(" probe2={} loop={}", pair.second, pair.loop_mode.keyword()))
                 .unwrap_or_default();
+            let spec = AnalysisSpec::Stb {
+                probe_node: probe.clone(),
+                start_freq: *start_freq,
+                stop_freq: *stop_freq,
+                sweep: frequency_sweep(*variation),
+                points_per_decade: *points,
+                compute_nyquist: *compute_nyquist,
+                probe_pair,
+            };
+            // The loop measured around the `.HB` steady state is its own
+            // request, which the task preparation binds to that `.HB`.
+            let (spec, carrier) = match carrier {
+                rspice_core::netlist::StbCarrier::OperatingPoint => (spec, ""),
+                rspice_core::netlist::StbCarrier::HarmonicBalance => {
+                    (spec.around_harmonic_balance(), " FROM=HB")
+                }
+            };
             Ok(QueuedAnalysis {
                 numeric_override: None,
-                spec: AnalysisSpec::Stb {
-                    probe_node: probe.clone(),
-                    start_freq: *start_freq,
-                    stop_freq: *stop_freq,
-                    sweep: frequency_sweep(*variation),
-                    points_per_decade: *points,
-                    compute_nyquist: *compute_nyquist,
-                    probe_pair,
-                },
+                spec,
                 config: None,
                 spec_options,
                 analysis_line: format!(
-                    ".stb {} {} {} {} probe={}{second} NYQUIST={}",
+                    ".stb {} {} {} {} probe={}{second} NYQUIST={}{carrier}",
                     frequency_sweep(*variation).runner_keyword(),
                     points,
                     start_freq,

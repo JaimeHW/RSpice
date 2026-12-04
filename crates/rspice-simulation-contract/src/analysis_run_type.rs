@@ -66,6 +66,8 @@ pub enum AnalysisRunType {
     Hbac,
     AcMismatch,
     Qpsp,
+    /// Loop gain around a harmonic-balance steady state
+    Hbstb,
 }
 
 impl AnalysisRunType {
@@ -108,6 +110,7 @@ impl AnalysisRunType {
             AnalysisRunType::Hbac => "HBAC",
             AnalysisRunType::AcMismatch => "AC Mismatch Contribution",
             AnalysisRunType::Qpsp => "QPSP",
+            AnalysisRunType::Hbstb => "HBSTB",
         }
     }
 }

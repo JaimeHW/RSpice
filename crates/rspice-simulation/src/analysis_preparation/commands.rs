@@ -41,6 +41,13 @@ fn analysis_card<R, A>(
             };
             build_stb_command(state.schematic, draft)
         }
+        AnalysisSpec::Hbstb { .. } => {
+            let AnalysisDraft::Hbstb(draft) = draft else {
+                return Err("HBSTB specification requires its authored draft".into());
+            };
+            stb_card_config(state.schematic, draft)
+                .map(|config| config.to_spice_around_harmonic_balance())
+        }
         AnalysisSpec::HarmonicBalance { .. } => {
             let AnalysisDraft::HarmonicBalance(draft) = draft else {
                 return Err("Harmonic balance specification requires its authored draft".into());
@@ -138,6 +145,15 @@ fn build_stb_command(
     schematic: &rspice_design::schematic::document::SchematicDocument,
     draft: &rspice_simulation_contract::stb_draft::StbDialogState,
 ) -> Result<String, String> {
+    stb_card_config(schematic, draft).map(|config| config.to_spice())
+}
+
+/// The loop-stability configuration a card is written from, its probe named
+/// as the deck writes it.
+fn stb_card_config(
+    schematic: &rspice_design::schematic::document::SchematicDocument,
+    draft: &rspice_simulation_contract::stb_draft::StbDialogState,
+) -> Result<rspice_simulation_contract::stb_draft::StbConfig, String> {
     let mut stb_state = draft.clone();
     stb_state.ensure_initialized();
     let mut stb_cfg = stb_state
@@ -161,7 +177,7 @@ fn build_stb_command(
     if let Some(error) = stb_cfg.deleted_probe_error(&placed) {
         return Err(error);
     }
-    Ok(stb_cfg.to_spice())
+    Ok(stb_cfg)
 }
 
 fn build_harmonic_balance_command(

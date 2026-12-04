@@ -766,6 +766,15 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             points_per_decade,
             compute_nyquist,
             probe_pair,
+        }
+        | AnalysisSpec::Hbstb {
+            probe_node,
+            start_freq,
+            stop_freq,
+            sweep,
+            points_per_decade,
+            compute_nyquist,
+            probe_pair,
         } => {
             writer.string(probe_node);
             writer.f64(*start_freq);

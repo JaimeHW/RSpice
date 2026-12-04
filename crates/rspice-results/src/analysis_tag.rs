@@ -102,6 +102,8 @@ pub enum CanonicalAnalysisKind {
     Hbac,
     AcMismatch,
     Qpsp,
+    /// Loop gain around a harmonic-balance steady state.
+    Hbstb,
 }
 
 impl CanonicalAnalysisKind {
@@ -110,7 +112,7 @@ impl CanonicalAnalysisKind {
     /// This is what makes the protocol closed without a second literal:
     /// [`Self::from_tag`] searches this array, so a tag is acceptable exactly
     /// when some kind claims it.
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::DcOp,
         Self::DcSweep,
         Self::Ac,
@@ -149,6 +151,7 @@ impl CanonicalAnalysisKind {
         Self::Hbac,
         Self::AcMismatch,
         Self::Qpsp,
+        Self::Hbstb,
     ];
 
     /// The numeric tag stamped into prepared snapshots and receipts.
@@ -197,6 +200,7 @@ impl CanonicalAnalysisKind {
             Self::Hbac => 37,
             Self::AcMismatch => 38,
             Self::Qpsp => 39,
+            Self::Hbstb => 40,
         }
     }
 
@@ -285,7 +289,10 @@ impl CanonicalAnalysisKind {
             Self::Pnoise => AnalysisType::Pnoise,
             Self::Pxf => AnalysisType::Pxf,
             Self::Pstb => AnalysisType::Pstb,
-            Self::Stb => AnalysisType::Stb,
+            // The loop gain around a harmonic-balance steady state is the
+            // same loop gain, margins and contour as at the operating point,
+            // so it is kept and drawn as a stability result.
+            Self::Stb | Self::Hbstb => AnalysisType::Stb,
             Self::MonteCarlo => AnalysisType::MonteCarlo,
             Self::Parametric => AnalysisType::Parametric,
             Self::Corner => AnalysisType::Corner,
@@ -337,7 +344,7 @@ mod tests {
             assert!(CanonicalAnalysisKind::from_tag(removed).is_none());
         }
         let highest = CanonicalAnalysisKind::ALL[CanonicalAnalysisKind::ALL.len() - 1].tag();
-        assert_eq!(highest, 39);
+        assert_eq!(highest, 40);
         assert!(CanonicalAnalysisKind::from_tag(highest + 1).is_none());
         assert!(CanonicalAnalysisKind::from_tag(u8::MAX).is_none());
     }

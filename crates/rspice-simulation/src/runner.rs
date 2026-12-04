@@ -1154,6 +1154,11 @@ fn initial_status_for_spec(
             stop_freq,
             ..
         }
+        | AnalysisSpec::Hbstb {
+            start_freq,
+            stop_freq,
+            ..
+        }
         | AnalysisSpec::SParameter {
             start_freq,
             stop_freq,

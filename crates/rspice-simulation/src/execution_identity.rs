@@ -1030,6 +1030,7 @@ pub const fn canonical_analysis_kind(spec: &AnalysisSpec) -> CanonicalAnalysisKi
         AnalysisSpec::Pxf => CanonicalAnalysisKind::Pxf,
         AnalysisSpec::Pstb => CanonicalAnalysisKind::Pstb,
         AnalysisSpec::Stb { .. } => CanonicalAnalysisKind::Stb,
+        AnalysisSpec::Hbstb { .. } => CanonicalAnalysisKind::Hbstb,
         AnalysisSpec::MonteCarlo { .. } => CanonicalAnalysisKind::MonteCarlo,
         AnalysisSpec::Parametric => CanonicalAnalysisKind::Parametric,
         AnalysisSpec::Optimization { .. } => CanonicalAnalysisKind::Optimization,

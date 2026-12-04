@@ -77,7 +77,7 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
         AnalysisDraft::Pss(pss) => {
             format!("f0 {} · {} harmonics", pss.fund_freq, pss.num_harmonics)
         }
-        AnalysisDraft::Stb(stb) => format!(
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => format!(
             "{} · {} -> {}",
             stb.probe_source, stb.start_freq, stb.stop_freq
         ),
@@ -218,7 +218,7 @@ fn draft_validation_error(draft: &AnalysisDraft, reference_celsius: f64) -> Opti
         AnalysisDraft::PoleZero(pz) => pz.to_config().err(),
         AnalysisDraft::Sensitivity(sens) => sens.to_config().err(),
         AnalysisDraft::Pss(pss) => pss.to_config().err(),
-        AnalysisDraft::Stb(stb) => stb.to_config().err(),
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => stb.to_config().err(),
         AnalysisDraft::HarmonicBalance(hb) => hb.to_config().err(),
         // Design-blind, and it says so: this checks the sweep, the impedance
         // and the ad-hoc table the draft owns, and leaves the placed-port

@@ -280,6 +280,7 @@ fn output_kind_supports_run_type(kind: SavedOutputKind, run_type: AnalysisRunTyp
                 | AnalysisRunType::DcSweep
                 | AnalysisRunType::Ac
                 | AnalysisRunType::Stb
+                | AnalysisRunType::Hbstb
                 | AnalysisRunType::Transient
                 | AnalysisRunType::Noise
                 | AnalysisRunType::MonteCarlo

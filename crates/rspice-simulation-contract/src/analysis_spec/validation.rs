@@ -33,7 +33,7 @@ impl AnalysisSpec {
             AnalysisSpec::HarmonicBalance { .. } => periodic::validate(self),
             AnalysisSpec::Sensitivity { .. } => config::validate(self),
             AnalysisSpec::PoleZero { .. } => config::validate(self),
-            AnalysisSpec::Stb { .. } => frequency::validate(self),
+            AnalysisSpec::Stb { .. } | AnalysisSpec::Hbstb { .. } => frequency::validate(self),
             AnalysisSpec::SParameter { .. } => frequency::validate(self),
             AnalysisSpec::Envelope { .. } => periodic::validate(self),
             AnalysisSpec::Fourier { .. } => post_process::validate(self),

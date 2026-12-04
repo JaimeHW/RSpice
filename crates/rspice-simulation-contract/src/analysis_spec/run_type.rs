@@ -44,6 +44,7 @@ impl AnalysisSpec {
             AnalysisSpec::AcMismatch { .. } => AnalysisRunType::AcMismatch,
             AnalysisSpec::Fft { .. } => AnalysisRunType::Fft,
             AnalysisSpec::Hbac => AnalysisRunType::Hbac,
+            AnalysisSpec::Hbstb { .. } => AnalysisRunType::Hbstb,
         }
     }
 }

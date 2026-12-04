@@ -29,6 +29,28 @@ pub(super) fn run_frequency_spec(
         AnalysisSpec::Pxf => run_pxf(netlist, options, dependencies, context),
         AnalysisSpec::Pnoise => run_pnoise(netlist, options, dependencies, context),
         AnalysisSpec::Pstb => run_pstb(netlist, options, dependencies, context),
+        AnalysisSpec::Hbstb {
+            probe_node,
+            start_freq,
+            stop_freq,
+            sweep,
+            points_per_decade,
+            compute_nyquist,
+            probe_pair,
+        } => run_hbstb(
+            netlist,
+            core_stb_config(StbRequest {
+                probe_node,
+                start_freq,
+                stop_freq,
+                sweep,
+                points_per_decade,
+                compute_nyquist,
+                probe_pair,
+            }),
+            dependencies,
+            context,
+        ),
         spec @ (AnalysisSpec::SParameter { .. }
         | AnalysisSpec::Tf { .. }
         | AnalysisSpec::Stb { .. }) => {
@@ -124,29 +146,60 @@ pub(super) fn run_small_signal_spec(
             points_per_decade,
             compute_nyquist,
             probe_pair,
-        } => {
-            let mut config = rspice_core::analysis::stb::StbConfig::new()
-                .with_sweep(start_freq, stop_freq, points_per_decade)
-                .with_sweep_type(stb_sweep_type(sweep))
-                .with_probe(&probe_node)
-                .with_nyquist(compute_nyquist);
-            if let Some(pair) = probe_pair {
-                config = config.with_probe_pair(
-                    &pair.second,
-                    match pair.loop_mode {
-                        rspice_simulation_contract::stb_draft::StbLoop::Differential => {
-                            rspice_core::netlist::StbLoopMode::Differential
-                        }
-                        rspice_simulation_contract::stb_draft::StbLoop::CommonMode => {
-                            rspice_core::netlist::StbLoopMode::CommonMode
-                        }
-                    },
-                );
-            }
-            run_stb(netlist, config, bias, context)
-        }
+        } => run_stb(
+            netlist,
+            core_stb_config(StbRequest {
+                probe_node,
+                start_freq,
+                stop_freq,
+                sweep,
+                points_per_decade,
+                compute_nyquist,
+                probe_pair,
+            }),
+            bias,
+            context,
+        ),
         other => Err(super::misrouted_spec_error("frequency", &other)),
     }
+}
+
+/// A loop-stability request's settings, wherever its loop is measured.
+struct StbRequest {
+    probe_node: String,
+    start_freq: f64,
+    stop_freq: f64,
+    sweep: FrequencySweep,
+    points_per_decade: usize,
+    compute_nyquist: bool,
+    probe_pair: Option<rspice_simulation_contract::stb_draft::StbProbePair>,
+}
+
+/// The engine's configuration for `request`.
+fn core_stb_config(request: StbRequest) -> rspice_core::analysis::stb::StbConfig {
+    let mut config = rspice_core::analysis::stb::StbConfig::new()
+        .with_sweep(
+            request.start_freq,
+            request.stop_freq,
+            request.points_per_decade,
+        )
+        .with_sweep_type(stb_sweep_type(request.sweep))
+        .with_probe(&request.probe_node)
+        .with_nyquist(request.compute_nyquist);
+    if let Some(pair) = request.probe_pair {
+        config = config.with_probe_pair(
+            &pair.second,
+            match pair.loop_mode {
+                rspice_simulation_contract::stb_draft::StbLoop::Differential => {
+                    rspice_core::netlist::StbLoopMode::Differential
+                }
+                rspice_simulation_contract::stb_draft::StbLoop::CommonMode => {
+                    rspice_core::netlist::StbLoopMode::CommonMode
+                }
+            },
+        );
+    }
+    config
 }
 
 struct SParameterRequest {
@@ -1049,6 +1102,44 @@ fn pnoise_phase_contributor_shares_are_measurements_not_density_curves() {
             .unwrap();
         assert!((value - expected).abs() < 1e-12);
     }
+}
+
+/// The loop gain around the harmonic-balance steady state the plan bound the
+/// request to, reported as every loop gain is.
+fn run_hbstb(
+    netlist: &str,
+    mut config: rspice_core::analysis::stb::StbConfig,
+    dependencies: &ResolvedExecutionDependencies,
+    context: svc_runner::ServiceContext<'_>,
+) -> Result<SimulationResult, SimulationError> {
+    let abort = context.abort;
+    config.carrier = rspice_core::netlist::StbCarrier::HarmonicBalance;
+    let hb_state = dependencies.hb_state().map_err(|error| {
+        SimulationError::InvalidConfig(format!(
+            "HBSTB harmonic-balance dependency is unavailable: {error}"
+        ))
+    })?;
+    let data = super::run_abort_aware_service(abort, || {
+        let circuit = materialize_periodic_consumer(
+            hb_state.environment(),
+            netlist,
+            context.source_path,
+            dependencies,
+            context.limits,
+            abort,
+        )?;
+        svc_runner::run_stb_analysis_from_hb_on_materialized(
+            &circuit,
+            config,
+            hb_state.operating_point(),
+            context,
+        )
+    })?;
+    super::ensure_not_aborted(abort)?;
+    Ok(SimulationResult::Stb {
+        measurements: stb_margin_measurements(&data.margins),
+        response: std::sync::Arc::new(data),
+    })
 }
 
 fn run_stb(

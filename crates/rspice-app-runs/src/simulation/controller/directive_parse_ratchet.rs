@@ -49,7 +49,7 @@ R2 n_out 0 10k
 /// or ask for something no default can invent — and which ones those are is
 /// [`KINDS_THAT_STATE_NO_DIRECTIVE`], not something the reader has to work out
 /// from the gap.
-const KINDS_THAT_EMIT_A_DIRECTIVE: usize = 30;
+const KINDS_THAT_EMIT_A_DIRECTIVE: usize = 31;
 
 /// The kinds whose default draft reaches no directive, and what they are
 /// waiting for.
@@ -448,6 +448,77 @@ fn a_harmonic_balance_ac_relative_sweep_round_trips_through_the_deck_reader() {
         .expect("the configuration was found above");
     assert_eq!(pac.relative_harmonic, Some(2));
     assert_eq!(pac.carrier, PeriodicCarrier::Hb);
+}
+
+/// The loop gain around the harmonic balance writes `.STB`'s card carried by
+/// the `.HB`, and the deck reader reads that card back as the analysis that
+/// wrote it, broken at the probe and swept over the band the form named.
+#[test]
+fn a_harmonic_balance_loop_gain_round_trips_through_the_deck_reader() {
+    use crate::simulation::plan::AnalysisDraft;
+
+    let mut hbstb_draft = fixture_draft(AnalysisKind::Hbstb);
+    let AnalysisDraft::Hbstb(hbstb) = &mut hbstb_draft else {
+        panic!("the harmonic-balance loop-gain kind carries a loop-stability draft");
+    };
+    hbstb.initialized = true;
+    hbstb.probe_source = "LPRB".to_owned();
+    hbstb.start_freq = "10".to_owned();
+    hbstb.stop_freq = "1Meg".to_owned();
+    hbstb.num_points = "5".to_owned();
+
+    let controller = SimulationController::new();
+    let state = engine_facing_state();
+    let hbstb_directive = controller
+        .analysis_draft_directive(&state.model, &hbstb_draft)
+        .expect("a harmonic-balance loop-gain draft emits a card");
+    assert_eq!(
+        hbstb_directive, ".stb dec 5 10 1000000 probe=LPRB NYQUIST=yes FROM=HB",
+        "the card is .STB's, carried by the harmonic balance"
+    );
+
+    let hb_directive = controller
+        .analysis_draft_directive(
+            &engine_facing_state().model,
+            &fixture_draft(AnalysisKind::HarmonicBalance),
+        )
+        .expect("an HB draft emits a card");
+    let deck = format!("{FIXTURE_DECK}{hb_directive}\n{hbstb_directive}\n.end\n");
+    rspice_core::netlist::parse_netlist(&deck)
+        .unwrap_or_else(|error| panic!("the engine must read the deck back: {error}\n{deck}"));
+    let queue = super::manual_deck::build_manual_deck_queue(
+        state.model.sim_setup.reference_pvt.temperature_celsius,
+        &deck,
+    )
+    .unwrap_or_else(|errors| panic!("the deck reader refused: {}", errors.join("; ")));
+    assert!(
+        !queue
+            .iter()
+            .any(|queued| matches!(queued.spec, AnalysisSpec::Stb { .. })),
+        "the card does not read back as a loop measured at the operating point"
+    );
+    let queued = queue
+        .iter()
+        .find(|queued| matches!(queued.spec, AnalysisSpec::Hbstb { .. }))
+        .unwrap_or_else(|| panic!("the deck reader recovers the loop gain: {queue:?}"));
+    let AnalysisSpec::Hbstb {
+        probe_node,
+        start_freq,
+        stop_freq,
+        points_per_decade,
+        ..
+    } = &queued.spec
+    else {
+        unreachable!("found by its variant above");
+    };
+    assert!(probe_node.eq_ignore_ascii_case("LPRB"), "{probe_node}");
+    assert_eq!((*start_freq, *stop_freq), (10.0, 1.0e6));
+    assert_eq!(*points_per_decade, 5);
+    assert!(
+        queued.analysis_line.ends_with(" FROM=HB"),
+        "{}",
+        queued.analysis_line
+    );
 }
 
 /// Every `.PXF` and `.PSTB` control the form holds reaches the engine's own

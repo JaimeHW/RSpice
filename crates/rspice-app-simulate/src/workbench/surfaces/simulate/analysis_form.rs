@@ -168,6 +168,9 @@ pub(super) fn form(
             locale,
         ),
         AnalysisDraft::Stb(setup) => stb::fields(ui, setup, names, policy, locale),
+        AnalysisDraft::Hbstb(setup) => {
+            stb::harmonic_balance_fields(ui, setup, names, policy, locale)
+        }
         AnalysisDraft::HarmonicBalance(setup) => {
             harmonic_balance::fields(ui, setup, names, policy, locale)
         }

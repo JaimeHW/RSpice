@@ -184,6 +184,12 @@ impl StbConfig {
         )
     }
 
+    /// The same directive measuring the loop around the steady state of the
+    /// `.HB` before it rather than at the operating point.
+    pub fn to_spice_around_harmonic_balance(&self) -> String {
+        format!("{} FROM=HB", self.to_spice())
+    }
+
     /// The probe the engine breaks the loop at, and for a differential
     /// probe its second half and the loop the pair measures.
     pub fn probes(&self) -> (String, Option<StbProbePair>) {
@@ -363,6 +369,18 @@ mod tests {
         assert_eq!(
             config.to_spice(),
             ".stb dec 10 1 1000000000 probe=LSTB NYQUIST=yes"
+        );
+    }
+
+    /// Around a harmonic-balance steady state the card is `.STB`'s own,
+    /// with the carrier its parser reads, `FROM=HB`, last.
+    #[test]
+    fn the_harmonic_balance_directive_is_the_stb_card_from_hb() {
+        let config = StbConfig::default();
+
+        assert_eq!(
+            config.to_spice_around_harmonic_balance(),
+            ".stb dec 10 1 1000000000 probe=LSTB NYQUIST=yes FROM=HB"
         );
     }
 

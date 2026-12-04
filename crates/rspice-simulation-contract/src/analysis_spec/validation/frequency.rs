@@ -18,6 +18,14 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
             points_per_decade,
             probe_pair,
             ..
+        }
+        | AnalysisSpec::Hbstb {
+            probe_node,
+            start_freq,
+            stop_freq,
+            points_per_decade,
+            probe_pair,
+            ..
         } => {
             if probe_node.trim().is_empty() {
                 return Err("STB probe_node is required".to_string());

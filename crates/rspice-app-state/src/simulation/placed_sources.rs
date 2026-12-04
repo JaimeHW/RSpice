@@ -957,7 +957,9 @@ fn source_role(draft: &AnalysisDraft, reference: &str, drive: SourceDrive) -> &'
                 None
             }
         }),
-        AnalysisDraft::Stb(stb) => named(&stb.probe_source, "loop probe source"),
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => {
+            named(&stb.probe_source, "loop probe source")
+        }
         AnalysisDraft::TransferFunction(xf) => named(&xf.input_source, "transfer-function input"),
         AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => {
             named(&pac.input_source, "periodic AC input")

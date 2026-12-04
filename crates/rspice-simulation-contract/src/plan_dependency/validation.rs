@@ -105,6 +105,7 @@ pub fn dependency_configuration_issue(
         dependent,
         AnalysisDraft::Pac(_)
             | AnalysisDraft::Hbac(_)
+            | AnalysisDraft::Hbstb(_)
             | AnalysisDraft::Pnoise(_)
             | AnalysisDraft::Pxf(_)
     ) && matches!(prerequisite, AnalysisDraft::HarmonicBalance(_))
@@ -228,6 +229,10 @@ pub fn periodic_state_requirement(
             .to_config()
             .map(|_| ("HBAC", false))
             .map_err(|detail| format!("HBAC configuration is invalid: {detail}")),
+        AnalysisDraft::Hbstb(draft) => draft
+            .to_config()
+            .map(|_| ("HBSTB", false))
+            .map_err(|detail| format!("HBSTB configuration is invalid: {detail}")),
         AnalysisDraft::Pxf(draft) => draft
             .to_config()
             .map(|_| ("PXF", false))

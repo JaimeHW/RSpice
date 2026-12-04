@@ -84,7 +84,7 @@ pub fn required_artifact_kinds(
         // A recorded FFT reads the spectrum its transient already solved, so
         // it binds the same trajectory a Fourier analysis does.
         AnalysisSpec::Fourier { .. } | AnalysisSpec::Fft { .. } => TRANSIENT,
-        AnalysisSpec::Hbsp { .. } | AnalysisSpec::Hbnoise { .. } => HB,
+        AnalysisSpec::Hbsp { .. } | AnalysisSpec::Hbnoise { .. } | AnalysisSpec::Hbstb { .. } => HB,
         AnalysisSpec::Qpac { .. }
         | AnalysisSpec::Qpnoise { .. }
         | AnalysisSpec::Qpxf { .. }
@@ -175,7 +175,7 @@ pub fn validate_prepared_dependency_contract_with_options(
     }
     if matches!(
         consumer,
-        AnalysisSpec::Hbsp { .. } | AnalysisSpec::Hbnoise { .. }
+        AnalysisSpec::Hbsp { .. } | AnalysisSpec::Hbnoise { .. } | AnalysisSpec::Hbstb { .. }
     ) {
         return match producer {
             AnalysisSpec::HarmonicBalance { .. } => Ok(()),

@@ -731,6 +731,7 @@ pub(super) fn executes_via_spec(spec: &AnalysisSpec) -> bool {
             | AnalysisSpec::Pxf
             | AnalysisSpec::Pstb
             | AnalysisSpec::Stb { .. }
+            | AnalysisSpec::Hbstb { .. }
             | AnalysisSpec::MonteCarlo { .. }
             | AnalysisSpec::Parametric
             | AnalysisSpec::Pss { .. }

@@ -687,9 +687,48 @@ pub enum AnalysisSpec {
     /// Periodic AC on a harmonic-balance steady state. Its settings travel
     /// as PAC's, with the carrier fixed to the harmonic balance.
     Hbac,
+    /// Stability analysis around a harmonic-balance steady state: the loop
+    /// broken at the probe for the swept frequency, sideband zero, alone.
+    /// Its settings are [`Self::Stb`]'s.
+    Hbstb {
+        probe_node: String,
+        start_freq: f64,
+        stop_freq: f64,
+        sweep: FrequencySweep,
+        points_per_decade: usize,
+        compute_nyquist: bool,
+        probe_pair: Option<crate::stb_draft::StbProbePair>,
+    },
 }
 
 impl AnalysisSpec {
+    /// This loop-stability request measured around the harmonic-balance
+    /// steady state rather than the operating point. Any other request is
+    /// returned as it is.
+    #[must_use]
+    pub fn around_harmonic_balance(self) -> Self {
+        match self {
+            Self::Stb {
+                probe_node,
+                start_freq,
+                stop_freq,
+                sweep,
+                points_per_decade,
+                compute_nyquist,
+                probe_pair,
+            } => Self::Hbstb {
+                probe_node,
+                start_freq,
+                stop_freq,
+                sweep,
+                points_per_decade,
+                compute_nyquist,
+                probe_pair,
+            },
+            other => other,
+        }
+    }
+
     /// Canonical fresh operating-point request used by imported `.OP` decks.
     #[must_use]
     pub fn dc_op() -> Self {

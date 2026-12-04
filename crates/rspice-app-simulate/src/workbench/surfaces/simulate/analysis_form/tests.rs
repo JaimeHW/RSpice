@@ -275,7 +275,7 @@ fn select_graded_sweep_mode(draft: &mut AnalysisDraft, mode: usize) -> bool {
         AnalysisDraft::Ac(setup) => setup.sweep = mode,
         AnalysisDraft::Disto(setup) => setup.sweep.sweep = mode,
         AnalysisDraft::AcMismatch(setup) => setup.sweep.sweep = mode,
-        AnalysisDraft::Stb(setup) => setup.sweep_type_idx = mode,
+        AnalysisDraft::Stb(setup) | AnalysisDraft::Hbstb(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::SParameter(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::Pac(setup) | AnalysisDraft::Hbac(setup) => setup.sweep_type_idx = mode,
         AnalysisDraft::Pnoise(setup) => setup.sweep_type_idx = mode,
@@ -372,6 +372,7 @@ fn every_graded_sweep_form_names_what_a_point_is() {
             AnalysisKind::Hbac,
             AnalysisKind::AcMismatch,
             AnalysisKind::Qpsp,
+            AnalysisKind::Hbstb,
         ],
         "a new graded sweep form has to be added to `select_graded_sweep_mode` \
              before this test can see it"
@@ -406,9 +407,10 @@ fn every_catalog_kind_draws_a_form() {
     );
 }
 
-/// Both loop-stability forms designate their probe the same way.
+/// Every loop-stability form designates its probe the same way.
 ///
-/// STB and PSTB break the same loop at the same element, and for a long time
+/// STB, its loop around a harmonic-balance steady state, and PSTB break the
+/// same loop at the same element, and for a long time
 /// only one of them said so: PSTB's probe was free text, so a name that
 /// matched nothing on the drawing produced a run that failed in the solver
 /// against a source the schematic had never held. Rendering both and reading
@@ -432,7 +434,7 @@ fn both_loop_stability_forms_offer_the_probes_the_drawing_holds() {
         names: &design,
         variables: &[],
     };
-    for kind in [AnalysisKind::Stb, AnalysisKind::Pstb] {
+    for kind in [AnalysisKind::Stb, AnalysisKind::Hbstb, AnalysisKind::Pstb] {
         let (_, painted) = render_analysis_form(AnalysisDraft::for_kind(kind), names);
         assert!(
             painted.iter().any(|line| line == "Probe"),

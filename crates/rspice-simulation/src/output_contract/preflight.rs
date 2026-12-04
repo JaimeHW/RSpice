@@ -547,6 +547,7 @@ fn stores_complex_components(kind: SavedOutputKind, run_type: AnalysisRunType) -
                     | AnalysisRunType::Pxf
                     | AnalysisRunType::Pstb
                     | AnalysisRunType::Stb
+                    | AnalysisRunType::Hbstb
                     | AnalysisRunType::SParameter
                     | AnalysisRunType::Hbsp
                     | AnalysisRunType::Psp

@@ -40,7 +40,7 @@ mod soa;
 mod sparameter;
 pub(crate) use sparameter::run_sparameter_analysis_with_bias;
 mod stb;
-pub(crate) use stb::run_stb_analysis_with_bias;
+pub(crate) use stb::{run_stb_analysis_from_hb_on_materialized, run_stb_analysis_with_bias};
 mod sweeps;
 #[cfg(test)]
 pub(crate) mod test_entry;

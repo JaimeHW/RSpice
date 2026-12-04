@@ -22,6 +22,7 @@ pub fn execution_resource_policy_blocker(
             | AnalysisSpec::PoleZero { .. }
             | AnalysisSpec::Sensitivity { .. }
             | AnalysisSpec::Stb { .. }
+            | AnalysisSpec::Hbstb { .. }
             | AnalysisSpec::SParameter { .. }
             | AnalysisSpec::Tf { .. }
             | AnalysisSpec::Disto { .. }

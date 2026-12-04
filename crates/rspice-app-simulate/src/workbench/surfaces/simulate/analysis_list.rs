@@ -139,6 +139,7 @@ pub(super) fn family_glyph(kind: AnalysisKind) -> WorkbenchIcon {
         | AnalysisKind::HarmonicBalance
         | AnalysisKind::Pac
         | AnalysisKind::Hbac
+        | AnalysisKind::Hbstb
         | AnalysisKind::Pnoise
         | AnalysisKind::Pxf
         | AnalysisKind::Psp

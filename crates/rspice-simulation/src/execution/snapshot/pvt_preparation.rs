@@ -175,6 +175,7 @@ pub(super) fn expand_pvt_point_tasks(
                 | AnalysisSpec::Qpsp { .. }
                 | AnalysisSpec::Pac
                 | AnalysisSpec::Hbac
+                | AnalysisSpec::Hbstb { .. }
                 | AnalysisSpec::Pxf
                 | AnalysisSpec::Pnoise
                 | AnalysisSpec::Pstb

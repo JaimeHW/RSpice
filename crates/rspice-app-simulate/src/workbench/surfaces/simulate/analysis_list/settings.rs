@@ -278,7 +278,7 @@ pub(in crate::workbench::surfaces::simulate) fn settings_runs(
             runs.labelled("settle", &pss.tstab, "s");
             runs.named("oscillator", &pss.osc_node);
         }
-        AnalysisDraft::Stb(stb) => {
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => {
             runs.named("probe", &stb.probe_source);
             match stb.pair {
                 Some(StbLoop::Differential) => {

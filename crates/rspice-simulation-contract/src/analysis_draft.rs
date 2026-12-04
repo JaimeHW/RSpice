@@ -109,6 +109,10 @@ pub enum AnalysisDraft {
     /// PAC's draft, always carried by the harmonic-balance steady state.
     #[serde(rename = "hbac")]
     Hbac(PacDialogState),
+    /// The loop-stability draft, its loop gain measured around the
+    /// harmonic-balance steady state rather than the operating point.
+    #[serde(rename = "hbstb")]
+    Hbstb(StbDialogState),
 }
 
 macro_rules! initialized_default {
@@ -164,6 +168,7 @@ impl AnalysisDraft {
             AnalysisKind::AcData => Self::AcData(AcDataDraft::default()),
             AnalysisKind::Fft => Self::Fft(FftDraft::default()),
             AnalysisKind::Hbac => Self::Hbac(PacDialogState::on_harmonic_balance()),
+            AnalysisKind::Hbstb => Self::Hbstb(initialized_default!(StbDialogState)),
         }
     }
 
@@ -263,6 +268,7 @@ impl AnalysisDraft {
             Self::AcData(_) => AnalysisKind::AcData,
             Self::Fft(_) => AnalysisKind::Fft,
             Self::Hbac(_) => AnalysisKind::Hbac,
+            Self::Hbstb(_) => AnalysisKind::Hbstb,
         }
     }
 
@@ -319,7 +325,7 @@ impl AnalysisDraft {
         const EITHER_PERIODIC_SOLVE: &[AnalysisKind] =
             &[AnalysisKind::Pss, AnalysisKind::HarmonicBalance];
         const HB: &[AnalysisKind] = &[AnalysisKind::HarmonicBalance];
-        if matches!(self, Self::Hbac(_)) {
+        if matches!(self, Self::Hbac(_) | Self::Hbstb(_)) {
             HB
         } else if self.periodic_carrier().is_some() {
             EITHER_PERIODIC_SOLVE
@@ -375,7 +381,9 @@ impl AnalysisDraft {
             Self::Pac(draft) => Some(PeriodicCarrier::at(draft.carrier_idx)),
             Self::Pxf(draft) => Some(PeriodicCarrier::at(draft.carrier_idx)),
             Self::Pnoise(draft) => Some(PeriodicCarrier::at(draft.carrier_idx)),
-            Self::Hbac(_) => Some(PeriodicCarrier::Hb),
+            // `.STB FROM=HB` binds the nearest preceding `.HB`, as `.PAC
+            // FROM=HB` does.
+            Self::Hbac(_) | Self::Hbstb(_) => Some(PeriodicCarrier::Hb),
             _ => None,
         }
     }
@@ -396,7 +404,7 @@ impl AnalysisDraft {
             Self::PoleZero(state) => state.initialized = true,
             Self::Sensitivity(state) => state.initialized = true,
             Self::Pss(state) => state.initialized = true,
-            Self::Stb(state) => state.initialized = true,
+            Self::Stb(state) | Self::Hbstb(state) => state.initialized = true,
             Self::HarmonicBalance(state) => state.initialized = true,
             Self::SParameter(state) => state.initialized = true,
             Self::Pac(state) => state.initialized = true,

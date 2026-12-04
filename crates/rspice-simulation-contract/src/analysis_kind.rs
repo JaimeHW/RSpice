@@ -82,11 +82,13 @@ pub enum AnalysisKind {
     Hbac,
     #[serde(rename = "qpsp")]
     Qpsp,
+    #[serde(rename = "hbstb")]
+    Hbstb,
 }
 
 impl AnalysisKind {
     /// All plan-recognized kinds in the stable historical-index order.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 33] = [
         Self::OperatingPoint,
         Self::Transient,
         Self::Ac,
@@ -119,6 +121,7 @@ impl AnalysisKind {
         Self::Hbac,
         Self::AcMismatch,
         Self::Qpsp,
+        Self::Hbstb,
     ];
 
     /// The catalogue's order: group by group, in [`Self::group`]'s order, and
@@ -127,7 +130,7 @@ impl AnalysisKind {
     ///
     /// Monte Carlo is not offered: it is a run mode of Corners & sweeps, where
     /// every analysis of the plan runs per trial.
-    pub const MANIFEST_ORDER: [Self; 32] = [
+    pub const MANIFEST_ORDER: [Self; 33] = [
         // Core
         Self::OperatingPoint,
         Self::DcSweep,
@@ -149,6 +152,7 @@ impl AnalysisKind {
         Self::HarmonicBalance,
         Self::Pac,
         Self::Hbac,
+        Self::Hbstb,
         Self::Pnoise,
         Self::Pxf,
         Self::Psp,
@@ -202,6 +206,7 @@ impl AnalysisKind {
             Self::Fft => "fft",
             Self::Hbac => "hbac",
             Self::Qpsp => "qpsp",
+            Self::Hbstb => "hbstb",
         }
     }
 
@@ -241,6 +246,7 @@ impl AnalysisKind {
             Self::Hbac => 29,
             Self::AcMismatch => 30,
             Self::Qpsp => 31,
+            Self::Hbstb => 32,
         }
     }
 
@@ -279,6 +285,7 @@ impl AnalysisKind {
             Self::Fft => "FFT spectrum",
             Self::Hbac => "Harmonic-balance AC",
             Self::Qpsp => "Quasi-periodic S-parameters",
+            Self::Hbstb => "Harmonic-balance loop gain",
         }
     }
 
@@ -300,7 +307,7 @@ impl AnalysisKind {
             Self::PoleZero => ".pz",
             Self::Sensitivity => ".sens",
             Self::Pss => ".pss",
-            Self::Stb => ".stb",
+            Self::Stb | Self::Hbstb => ".stb",
             Self::HarmonicBalance => ".hb",
             Self::SParameter => ".sp",
             Self::Pac | Self::Hbac => ".pac",
@@ -357,6 +364,7 @@ impl AnalysisKind {
             Self::AcData => "ACTAB",
             Self::Fft => "FFT",
             Self::Hbac => "HBAC",
+            Self::Hbstb => "HBSTB",
         }
     }
 
@@ -408,6 +416,10 @@ impl AnalysisKind {
             Self::Envelope => "A modulated carrier followed over many periods",
             Self::Pac => "Small-signal response around a periodic steady state",
             Self::Hbac => "Small-signal response around a harmonic-balance steady state",
+            Self::Hbstb => {
+                "Loop gain, phase margin and gain margin at a probe, around a harmonic-balance \
+                 steady state"
+            }
             Self::Pnoise => "Noise of a periodically driven circuit, with folding",
             Self::Pxf => "Gain from one input to one output, sideband to sideband, around a PSS",
             Self::Pstb => "Stability of a periodically driven loop, broken at a probe",
@@ -446,6 +458,7 @@ impl AnalysisKind {
             | Self::HarmonicBalance
             | Self::Pac
             | Self::Hbac
+            | Self::Hbstb
             | Self::Pnoise
             | Self::Pxf
             | Self::Psp
@@ -515,6 +528,7 @@ impl AnalysisKind {
             Self::DcMismatch => CanonicalAnalysisKind::DcMismatch,
             Self::Hbac => CanonicalAnalysisKind::Hbac,
             Self::AcMismatch => CanonicalAnalysisKind::AcMismatch,
+            Self::Hbstb => CanonicalAnalysisKind::Hbstb,
         }
     }
 
@@ -562,6 +576,7 @@ impl AnalysisKind {
             self,
             Self::Pac
                 | Self::Hbac
+                | Self::Hbstb
                 | Self::Pxf
                 | Self::Pnoise
                 | Self::Pstb
@@ -590,7 +605,7 @@ impl AnalysisKind {
 
         match self {
             Self::Pac | Self::Pnoise | Self::Pxf | Self::Pstb | Self::Psp => PSS,
-            Self::Hbsp | Self::Hbnoise | Self::Hbac => HB,
+            Self::Hbsp | Self::Hbnoise | Self::Hbac | Self::Hbstb => HB,
             Self::Qpac | Self::Qpnoise | Self::Qpxf | Self::Qpsp => QPSS,
             Self::Fourier | Self::Fft => TRAN,
             Self::OperatingPoint
@@ -695,6 +710,7 @@ mod tests {
         for kind in [
             AnalysisKind::Pac,
             AnalysisKind::Hbac,
+            AnalysisKind::Hbstb,
             AnalysisKind::Pnoise,
             AnalysisKind::Pxf,
             AnalysisKind::Pstb,
@@ -741,6 +757,7 @@ mod tests {
             (AnalysisKind::Hbsp, AnalysisKind::HarmonicBalance),
             (AnalysisKind::Hbnoise, AnalysisKind::HarmonicBalance),
             (AnalysisKind::Hbac, AnalysisKind::HarmonicBalance),
+            (AnalysisKind::Hbstb, AnalysisKind::HarmonicBalance),
             (AnalysisKind::Qpac, AnalysisKind::Qpss),
             (AnalysisKind::Qpnoise, AnalysisKind::Qpss),
             (AnalysisKind::Qpxf, AnalysisKind::Qpss),
@@ -799,10 +816,11 @@ mod tests {
         assert_eq!(manifest[10], AnalysisKind::AcMismatch);
         assert_eq!(manifest[13], AnalysisKind::AcData);
         assert_eq!(manifest[17], AnalysisKind::Hbac);
-        assert_eq!(manifest[24], AnalysisKind::Envelope);
-        assert_eq!(manifest[28], AnalysisKind::Qpxf);
-        assert_eq!(manifest[29], AnalysisKind::Qpsp);
-        assert_eq!(manifest[31], AnalysisKind::Fft);
+        assert_eq!(manifest[18], AnalysisKind::Hbstb);
+        assert_eq!(manifest[25], AnalysisKind::Envelope);
+        assert_eq!(manifest[29], AnalysisKind::Qpxf);
+        assert_eq!(manifest[30], AnalysisKind::Qpsp);
+        assert_eq!(manifest[32], AnalysisKind::Fft);
         let identities = manifest
             .into_iter()
             .map(AnalysisKind::stable_id)
