@@ -1009,6 +1009,9 @@ pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, mut presses: BarPre
     if let Some(query) = presses.filter.take() {
         cx.state.variables.table.filter = query;
     }
+    // An Add asked for while the page was not drawn, the Setup tab's,
+    // stands until it is.
+    presses.add |= cx.state.variables.pressed.add;
     cx.state.variables.pressed = presses;
 }
 
@@ -1687,6 +1690,15 @@ fn add_new(
 pub(crate) fn reveal(cx: &mut Cx<'_, SimulateFeature>, name: String) {
     cx.state.selected_design_variable = Some(name);
     cx.state.variables.reveal = true;
+}
+
+/// Open the Variables page with a new variable begun, as its Add variable
+/// begins one: the Setup tab's Add variable.
+pub(crate) fn add_on_the_page(cx: &mut Cx<'_, SimulateFeature>) {
+    use crate::workbench::simulate::commands::SimulateCommand;
+    // Held until the page draws: opening it lets go of a row held open.
+    cx.state.variables.pressed.add = true;
+    cx.execute(SimulateCommand::Page(SimulationPage::Variables).key());
 }
 
 /// Give the design's name at `at` among those no variable defines the value

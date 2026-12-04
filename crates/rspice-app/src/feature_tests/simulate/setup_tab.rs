@@ -486,3 +486,80 @@ fn delete_after_escape_from_an_output_rows_menu_deletes_the_output() {
     assert!(!draws_the_output(&drawn), "the row is gone from the tab");
     assert!(outputs(&replay.app).is_empty(), "the output is gone");
 }
+
+/// The active test's variables, as name and value.
+fn variables(app: &RSpiceApp) -> Vec<(String, String)> {
+    let model = &app.state.model;
+    let plan = rspice_app_simulate::workbench::surfaces::simulate::fixtures::plan_id(model);
+    model
+        .workspace
+        .content
+        .plan_data(plan)
+        .map(|payload| {
+            payload
+                .design_variables
+                .iter()
+                .map(|variable| (variable.name.clone(), variable.expression.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A press on the Variables head of the Setup tab opens its menu, whose
+/// Add variable opens the Variables page with a new row begun: a name and
+/// a value typed there make the variable.
+#[test]
+fn the_variables_head_adds_a_variable_on_its_page() {
+    let mut replay = design();
+    replay.click("Setup", Role::Tab);
+
+    replay.click("Variables, column menu", Role::Button);
+    replay.click("Add variable\u{2026}", Role::Button);
+    replay.type_text("RL");
+    replay.key(Key::Enter, Modifiers::NONE);
+    replay.type_text("10k");
+    replay.key(Key::Enter, Modifiers::NONE);
+
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(
+        replay.app.state.simulate.simulation_page,
+        rspice_app_state::state::SimulationPage::Variables
+    );
+    assert_eq!(
+        variables(&replay.app),
+        [("RL".to_owned(), "10k".to_owned())]
+    );
+}
+
+/// A press on the Outputs head opens its menu, whose Add output opens the
+/// Outputs page with a new row begun: a name and an expression typed there
+/// make the output.
+#[test]
+fn the_outputs_head_adds_an_output_on_its_page() {
+    let mut replay = design();
+    replay.click("Setup", Role::Tab);
+
+    replay.click("Outputs, column menu", Role::Button);
+    replay.click("Add output\u{2026}", Role::Button);
+    replay.type_text("vout");
+    replay.key(Key::Enter, Modifiers::NONE);
+    replay.type_text("V(out)");
+    replay.key(Key::Enter, Modifiers::NONE);
+
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Simulate);
+    assert_eq!(outputs(&replay.app), ["vout"]);
+}
+
+/// A press on the Analyses head opens its menu, whose Add analysis opens
+/// the list of analyses over the drawing.
+#[test]
+fn the_analyses_head_opens_the_list_of_analyses_over_the_drawing() {
+    let mut replay = design();
+    replay.click("Setup", Role::Tab);
+
+    replay.click("Analyses, column menu", Role::Button);
+    replay.click("Add analysis\u{2026}", Role::Button);
+
+    assert!(replay.app.state.model.sim_setup.session.palette_open);
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Design);
+}

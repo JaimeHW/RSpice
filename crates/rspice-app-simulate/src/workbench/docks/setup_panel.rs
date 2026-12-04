@@ -44,6 +44,7 @@ const ANALYSES_AFTER: &str = "workbench.design.setup.analyses-after";
 const VARIABLES: &str = "workbench.design.setup.variables";
 const OUTPUTS: &str = "workbench.design.setup.outputs";
 const MENU: &str = "workbench.design.setup.menu";
+const SECTION_MENU: &str = "workbench.design.setup.section-menu";
 /// The least the last column narrows to before a table scrolls sideways.
 const LAST_MIN_W: f32 = 96.0;
 
@@ -65,6 +66,16 @@ pub struct SetupPanelState {
     refused: Option<RefusedValue>,
     /// The row whose menu is up, and where.
     menu: Option<(SetupRow, Pos2)>,
+    /// The section whose head band's menu is up, and where.
+    section_menu: Option<(Section, Pos2)>,
+}
+
+/// One of the page's three tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Analyses,
+    Variables,
+    Outputs,
 }
 
 /// A row of the page, by what it names.
@@ -124,6 +135,7 @@ enum Act {
     CancelValue,
     Delete(SetupRow),
     Menu(SetupRow, Pos2),
+    SectionMenu(Section, Pos2),
 }
 
 /// Open Design's Setup page beside the drawing.
@@ -175,6 +187,7 @@ pub fn show(cx: &mut Cx<'_, SimulateFeature>, ui: &mut Ui) {
     variables_table(ui, cx, &variables, &variable_cells, first, &mut acts);
     outputs_table(ui, cx, &outputs, &output_cells, first, &mut acts);
     row_menu(ui, cx, &analyses, &variables, &outputs, &mut acts);
+    section_menu(ui, cx, &acts);
     if !acts.is_empty() {
         ui.ctx().request_repaint();
     }
@@ -187,11 +200,13 @@ pub fn show(cx: &mut Cx<'_, SimulateFeature>, ui: &mut Ui) {
 /// what each row holds, which takes the rest to the dock's edge, so the
 /// three tables end on one line whatever their values.
 fn columns(first_head: &str, first: f32, last_head: &str, last_align: Align) -> [Column; 2] {
+    // A press on either head opens the section's menu, which adds to it.
     [
-        Column::words(first_head, first).unsortable(),
+        Column::words(first_head, first).unsortable().menu(),
         Column::reading(last_head, LAST_MIN_W)
             .align(last_align)
-            .unsortable(),
+            .unsortable()
+            .menu(),
     ]
 }
 
@@ -218,8 +233,12 @@ fn row_key(row: SetupRow) -> RowKey {
 }
 
 /// What a table reported, as the page's acts on the rows `rows` names: a
-/// click selects, a menu asks for its row, Delete deletes the selected row.
-fn common_acts(response: &TableResponse, rows: &[SetupRow], acts: &mut Vec<Act>) {
+/// click selects, a menu asks for its row, Delete deletes the selected row,
+/// and a press on the head asks for the menu of `section`.
+fn common_acts(response: &TableResponse, section: Section, rows: &[SetupRow], acts: &mut Vec<Act>) {
+    if let Some((_, at)) = response.head_menu {
+        acts.push(Act::SectionMenu(section, at));
+    }
     if let Some(row) = response.clicked.and_then(|index| rows.get(index)) {
         acts.push(Act::Select(Some(*row)));
     }
@@ -301,7 +320,7 @@ fn analyses_table(
             // closes them.
             acts.push(Act::ToggleOpen(rows[range.start + index].id));
         }
-        common_acts(&response, part_rows, acts);
+        common_acts(&response, Section::Analyses, part_rows, acts);
         if response.delete
             && let Some(row) = table_row(&cx.state.setup_panel, part_rows, after)
         {
@@ -435,7 +454,7 @@ fn variables_table(
     {
         acts.push(Act::OpenValue(row.id));
     }
-    common_acts(&response, &named, acts);
+    common_acts(&response, Section::Variables, &named, acts);
     if response.delete
         && panel.value.is_none()
         && let Some(row) = panel
@@ -588,7 +607,7 @@ fn outputs_table(
     {
         acts.push(Act::Plot(row.id, on));
     }
-    common_acts(&response, &named, acts);
+    common_acts(&response, Section::Outputs, &named, acts);
     if response.delete
         && let Some(row) = panel
             .outputs
@@ -829,6 +848,55 @@ fn row_menu(
     }
 }
 
+/// The menu a section's head asked for: its Add, which opens the Simulate
+/// page's own way of adding one, the analysis list over the drawing.
+fn section_menu(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, acts: &[Act]) {
+    let id = egui::Id::new(SECTION_MENU);
+    let asked = acts.iter().find_map(|act| match act {
+        Act::SectionMenu(section, at) => Some((*section, *at)),
+        _ => None,
+    });
+    if let Some(asked) = asked {
+        cx.state.setup_panel.section_menu = Some(asked);
+    }
+    let Some((section, position)) = cx.state.setup_panel.section_menu else {
+        return;
+    };
+    if asked.is_none() && !egui::Popup::is_id_open(ui.ctx(), id) {
+        cx.state.setup_panel.section_menu = None;
+        return;
+    }
+    let label = match section {
+        Section::Analyses => {
+            use crate::workbench::framework::feature::CommandSet;
+            SimulateCommand::AddAnalysis.spec().label
+        }
+        Section::Variables => "Add variable\u{2026}",
+        Section::Outputs => "Add output\u{2026}",
+    };
+    let mut add = false;
+    crate::ui::widgets::menu_popup_at(
+        id,
+        ui.ctx().clone(),
+        egui::PopupAnchor::Position(position),
+        egui::LayerId::new(egui::Order::Foreground, id),
+    )
+    .layout(egui::Layout::top_down_justified(egui::Align::Min))
+    .open_memory(asked.is_some().then_some(egui::SetOpenCommand::Bool(true)))
+    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    .show(|ui| add = menu_item(ui, label, "", true));
+    if add || !egui::Popup::is_id_open(ui.ctx(), id) {
+        cx.state.setup_panel.section_menu = None;
+    }
+    if add {
+        match section {
+            Section::Analyses => cx.execute(SimulateCommand::AddAnalysis.key()),
+            Section::Variables => page_variables::add_on_the_page(cx),
+            Section::Outputs => page_outputs::add_on_the_page(cx),
+        }
+    }
+}
+
 /// Plot the output's traces from the newest run in the dock under the
 /// drawing.
 fn plot_in_dock(cx: &mut Cx<'_, SimulateFeature>, analysis_index: usize, waveforms: &[usize]) {
@@ -918,7 +986,7 @@ fn apply(cx: &mut Cx<'_, SimulateFeature>, act: Act, variables: &[VariableRow]) 
             // An output goes with its limits, as on the Outputs page.
             SetupRow::Output(id) => page_outputs::delete_outputs(cx, &[id]),
         },
-        Act::Menu(..) => {}
+        Act::Menu(..) | Act::SectionMenu(..) => {}
     }
 }
 

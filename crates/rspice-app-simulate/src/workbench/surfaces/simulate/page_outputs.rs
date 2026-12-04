@@ -383,6 +383,16 @@ pub(crate) fn delete_outputs(cx: &mut Cx<'_, SimulateFeature>, ids: &[SavedOutpu
     }
 }
 
+/// Open the Outputs page with a new output begun, as its Add output begins
+/// one: the Setup tab's Add output.
+pub(crate) fn add_on_the_page(cx: &mut Cx<'_, SimulateFeature>) {
+    use crate::state::SimulationPage;
+    use crate::workbench::simulate::commands::SimulateCommand;
+    // Held until the page draws: opening it lets go of a row held open.
+    cx.state.outputs.pressed.add = true;
+    cx.execute(SimulateCommand::Page(SimulationPage::Outputs).key());
+}
+
 /// The Save button's hover: under "Save all" with a choice changed, a
 /// sentence of what a run keeps: the node voltages' levels, then with which
 /// currents and, when kept, each device's power and operating-point
@@ -424,6 +434,9 @@ pub(super) fn hold_presses(cx: &mut Cx<'_, SimulateFeature>, mut presses: BarPre
     if let Some(query) = presses.filter.take() {
         cx.state.outputs.table.filter = query;
     }
+    // An Add asked for while the page was not drawn, the Setup tab's,
+    // stands until it is.
+    presses.add |= cx.state.outputs.pressed.add;
     cx.state.outputs.pressed = presses;
 }
 
