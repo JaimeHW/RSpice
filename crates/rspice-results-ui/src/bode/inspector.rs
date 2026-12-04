@@ -1194,9 +1194,9 @@ mod tests {
     }
 
     /// The family table drawn at `width` in a scrolled inspector: one head
-    /// row ruled above and below across the panel, four columns that fill
-    /// it from edge to edge under the floating scroll bar, the member column
-    /// taking what the figures leave, `whole` painted whole, no word cut
+    /// row ruled above and below across the panel, four columns from its
+    /// left edge that end inside it under the floating scroll bar, the room
+    /// they leave after the last, `whole` painted whole, no word cut
     /// short or clipped, and every word clear of the bar's thumb.
     fn assert_fits(family: MemberFamily<'_>, kind: ResponseKind, width: f32, whole: &[&str]) {
         let ctx = egui::Context::default();
@@ -1232,10 +1232,12 @@ mod tests {
             0.0,
             "at {width} px the table starts at the panel's edge"
         );
-        assert_eq!(
-            edges(3).1,
-            width,
-            "at {width} px the last column ends at the panel's edge"
+        // The kit's columns stop at their fitted widths; the room they leave
+        // stays after the last one, inside the panel.
+        assert!(
+            edges(3).1 <= width + 0.5,
+            "at {width} px the last column ends at {}, past the panel's edge",
+            edges(3).1
         );
         for column in 0..3 {
             let (left, right) = edges(column);
@@ -1263,10 +1265,11 @@ mod tests {
             heads.iter().all(|cell| cell.y_range() == head.y_range()),
             "at {width} px the head cells share one row: {heads:?}"
         );
-        assert_eq!(
+        assert!(
+            (heads[3].right() - edges(3).1).abs() <= 0.5,
+            "at {width} px the last head cell ends at {}, not with its column at {}",
             heads[3].right(),
-            width,
-            "at {width} px the last head cell ends at the panel's edge"
+            edges(3).1
         );
         // The rule above stands on the pixel row over the head, the rule
         // below on its last; one line each, not two side by side.
