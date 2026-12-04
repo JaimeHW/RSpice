@@ -23,6 +23,18 @@ pub struct EditorRequestSource {
     pub sheet: Option<(Option<SheetId>, u64)>,
 }
 
+impl EditorRequestSource {
+    /// Whether `other` names the same drawing and sheet, whatever was
+    /// edited there since: a request that carries nothing bound to the
+    /// drawing's objects, as an armed note does, still lands in it.
+    pub fn same_place(&self, other: &Self) -> bool {
+        self.project == other.project
+            && self.document == other.document
+            && self.occurrence == other.occurrence
+            && self.sheet.map(|(sheet, _)| sheet) == other.sheet.map(|(sheet, _)| sheet)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorAction {
     DeleteSelection,

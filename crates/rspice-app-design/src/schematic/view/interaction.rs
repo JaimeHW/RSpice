@@ -865,12 +865,14 @@ fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
         state.model.schematic.cancel_tool();
         return;
     };
+    // A note holds nothing of the drawing it was armed on, so an edit made
+    // there since does not stop it; another drawing or sheet does.
     let authority_matches = pending
         .source
         .as_ref()
-        .is_some_and(|source| *source == super::requests::editor_request_source(state));
+        .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
     if state.schematic_edit_read_only() || !authority_matches {
-        state.prompt("Note not placed: the active schematic changed. Reopen Place text or note.");
+        state.prompt("Note not placed: it was armed on another drawing. Place text or note again.");
         state.model.schematic.cancel_tool();
         return;
     }
@@ -923,12 +925,13 @@ fn handle_documentation_shape_click(
         state.model.schematic.cancel_tool();
         return;
     };
+    // Nor does a shape, whose points are drawn where it lands.
     let authority_matches = pending
         .source
         .as_ref()
-        .is_some_and(|source| *source == super::requests::editor_request_source(state));
+        .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
     if state.schematic_edit_read_only() || !authority_matches {
-        state.prompt("Shape not placed: the active schematic changed. Choose the shape again.");
+        state.prompt("Shape not placed: it was armed on another drawing. Choose the shape again.");
         state.model.schematic.cancel_tool();
         return;
     }

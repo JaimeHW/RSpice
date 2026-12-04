@@ -134,12 +134,13 @@ pub fn placement_source<'a>(
     if model.schematic_edit_read_only() {
         return Err("The active schematic is read-only.".to_owned());
     }
-    let source = dialog.source.as_ref().ok_or_else(|| {
-        "The bus-tap placement context is unavailable. Close and reopen Place bus tap.".to_owned()
-    })?;
+    let source = dialog
+        .source
+        .as_ref()
+        .ok_or_else(|| "Open Place bus tap again from the bus.".to_owned())?;
     if source != &crate::workbench::app::schematic_editor_request_source(model) {
         return Err(
-            "The schematic source or editing scope changed. Close and reopen Place bus tap."
+            "The drawing changed while Place bus tap was open. Open it again from the bus."
                 .to_owned(),
         );
     }
