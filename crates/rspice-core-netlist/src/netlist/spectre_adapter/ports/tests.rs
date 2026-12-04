@@ -210,11 +210,12 @@ fn a_qpsp_reads_its_ports_in_its_order_at_the_swept_frequency() {
                    R2 (lo out) resistor r=1k\n\
                    qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]";
     let lines = lowered(&format!(
-        "{circuit}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no"
+        "{circuit}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P1 P2] \
+         portharmsvec=[0 0 0 0]"
     ));
     assert_eq!(lines[2], "PP1 in 0 PORT=1 Z0=50 DC 0");
     assert_eq!(lines[6], ".QPSS 1e9 1.1e9 HARMS=(3,2)");
-    assert_eq!(lines[7], ".QPSP DEC 5 1e6 1e8 FROM=QPSS");
+    assert_eq!(lines[7], ".QPSP DEC 5 1e6 1e8 PORTS=(1,2) FROM=QPSS");
     let lines = lowered(&format!(
         "{circuit}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P2 P1] \
          portharmsvec=[0 0 0 0] freqaxis=out sweeptype=absolute clockmaxharm=3"
@@ -244,14 +245,22 @@ fn a_qpsp_reads_its_ports_in_its_order_at_the_swept_frequency() {
         (
             "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P1 P2] portharmsvec=[1 0 0 0]",
             "reads its ports at the sidebands portharmsvec=[1 0 0 0] names; RSpice's .QPSP reads \
-             every port at the swept frequency, sideband zero",
+             every port at the swept frequency, sideband zero, so give portharmsvec= zeros",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P1 P2]",
+            "gives no portharmsvec=, and Spectre's documentation does not say which sideband a \
+             qpsp reads its ports at without one; RSpice's .QPSP reads every port at the swept \
+             frequency, so list the ports in ports= and give portharmsvec= a zero for each tone \
+             at each port",
         ),
         (
             "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no harmsvec=[1 0]",
             "adds the sidebands harmsvec=[1 0] to its ports",
         ),
         (
-            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no file=\"s.s2p\"",
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P1 P2] portharmsvec=[0 0 0 0] \
+             file=\"s.s2p\"",
             "writes its S-parameters to file=\"s.s2p\"; RSpice keeps them with the run's results",
         ),
     ] {

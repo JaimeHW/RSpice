@@ -240,7 +240,9 @@ pub(in super::super) fn lower_spectre_qpxf(
 /// order, each read at the swept frequency.
 ///
 /// RSpice reads the S-parameters of a Spectre `qpsp` alone. Spectre's `qpsp`
-/// also reads port noise unless `donoise=no`, so a deck must say so.
+/// also reads port noise unless `donoise=no`, so a deck must say so, and
+/// `portharmsvec=` must put every port at sideband zero, which is what
+/// `.QPSP` reads.
 pub(in super::super) fn lower_spectre_qpsp(
     instance: &SpectreInstance,
     symbols: &SpectreSymbols,
@@ -313,21 +315,6 @@ pub(in super::super) fn lower_spectre_qpsp(
             ),
         ));
     }
-    if let Some(sidebands) = take_assignment(parameters, "portharmsvec").filter(|sidebands| {
-        !spectre_array(&sidebands.value)
-            .iter()
-            .all(|sideband| is_literal_zero(sideband))
-    }) {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} reads its ports at the sidebands portharmsvec={} names; RSpice's \
-                 .QPSP reads every port at the swept frequency, sideband zero, so remove \
-                 portharmsvec= or give it zeros",
-                sidebands.written
-            ),
-        ));
-    }
     if let Some(sidebands) = take_assignment(parameters, "harmsvec") {
         return Err(error(
             line,
@@ -337,6 +324,37 @@ pub(in super::super) fn lower_spectre_qpsp(
                 sidebands.written
             ),
         ));
+    }
+    // Spectre's documentation names no sideband for a port that
+    // `portharmsvec=` leaves unsaid, so the deck must say zero.
+    match take_assignment(parameters, "portharmsvec") {
+        Some(sidebands)
+            if !spectre_array(&sidebands.value)
+                .iter()
+                .all(|sideband| is_literal_zero(sideband)) =>
+        {
+            return Err(error(
+                line,
+                format!(
+                    "{analysis} reads its ports at the sidebands portharmsvec={} names; RSpice's \
+                     .QPSP reads every port at the swept frequency, sideband zero, so give \
+                     portharmsvec= zeros",
+                    sidebands.written
+                ),
+            ));
+        }
+        Some(_) => {}
+        None => {
+            return Err(error(
+                line,
+                format!(
+                    "{analysis} gives no portharmsvec=, and Spectre's documentation does not say \
+                     which sideband a qpsp reads its ports at without one; RSpice's .QPSP reads \
+                     every port at the swept frequency, so list the ports in ports= and give \
+                     portharmsvec= a zero for each tone at each port"
+                ),
+            ));
+        }
     }
     // With every port at sideband zero, a sweep relative to the port sideband
     // is an absolute one, and the input, output and absolute input

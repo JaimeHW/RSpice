@@ -480,7 +480,7 @@ fn spectre_quasi_periodic_analyses_answer_what_their_spice_cards_answer() {
          R2 (in a) resistor r=1k\n\
          R3 (lo b) resistor r=1k\n\
          qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[2 1]\n\
-         qs1 qpsp start=10k stop=1M dec=3 donoise=no ports=[P2 P1]\n",
+         qs1 qpsp start=10k stop=1M dec=3 donoise=no ports=[P2 P1] portharmsvec=[0 0 0 0]\n",
         "VVRF in 0 SIN(0 0.1 1Meg 0 0 0)\n\
          VVLO lo 0 SIN(0 0.2 1.1Meg 0 0 0)\n\
          PP1 a 0 PORT=1 Z0=50 DC 0\n\

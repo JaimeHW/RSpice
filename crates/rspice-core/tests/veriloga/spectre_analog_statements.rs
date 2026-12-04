@@ -319,7 +319,7 @@ fn loop_gain_scattering_and_quasi_periodic_analyses_lower_to_the_cards_that_stat
          qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
          qa1 qpac start=1k stop=100k dec=5 clockmaxharm=3\n\
          qx1 (out 0) qpxf start=1k stop=100k dec=5 clockmaxharm=3\n\
-         qs1 qpsp start=1k stop=100k dec=5 donoise=no\n",
+         qs1 qpsp start=1k stop=100k dec=5 donoise=no ports=[P1 P2] portharmsvec=[0 0 0 0]\n",
     );
     let kinds = |netlist: &Netlist| {
         netlist
