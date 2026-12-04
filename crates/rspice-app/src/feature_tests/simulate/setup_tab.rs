@@ -563,3 +563,19 @@ fn the_analyses_head_opens_the_list_of_analyses_over_the_drawing() {
     assert!(replay.app.state.model.sim_setup.session.palette_open);
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Design);
 }
+
+/// The Edit menu names a step taken on the Setup tab for the page that
+/// lists what it changed, not for the Simulate page last open: an output
+/// deleted there is an Outputs edit.
+#[test]
+fn the_edit_menu_names_a_setup_tab_step_for_what_it_changed() {
+    let mut replay = design();
+    select_the_output_row(&mut replay);
+
+    replay.key(Key::Delete, Modifiers::NONE);
+
+    assert_eq!(
+        Host::menu_label(&replay.app, ids::UNDO),
+        "Undo Outputs edit"
+    );
+}

@@ -1061,13 +1061,19 @@ fn set_plot(cx: &mut Cx<'_, SimulateFeature>, id: SavedOutputId, on: bool) {
         if on { "Plotted" } else { "Stopped plotting" },
         output.name
     );
-    commit_plan_change(cx, plan_id, &detail, move |workspace, plan_id| {
-        workspace
-            .content
-            .replace_saved_output(plan_id, id, output)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
-    });
+    commit_plan_change(
+        cx,
+        plan_id,
+        SimulationPage::Outputs,
+        &detail,
+        move |workspace, plan_id| {
+            workspace
+                .content
+                .replace_saved_output(plan_id, id, output)
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        },
+    );
 }
 
 #[cfg(test)]

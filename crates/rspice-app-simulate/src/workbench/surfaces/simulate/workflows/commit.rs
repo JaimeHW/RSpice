@@ -10,19 +10,24 @@ use super::*;
 /// a rejected edit leaves no partial state behind and reports why. Every
 /// registry edit routes through here, which is what makes "an edit produces a
 /// receipt and invalidates preflight" one rule rather than a convention each
-/// page repeats. Returns whether the transaction was adopted, which lets a
-/// caller that renamed a record carry the selection onto its new name.
+/// page repeats. The step of Undo is named for `page`, the page that lists
+/// what changed, wherever the edit was made. Returns whether the
+/// transaction was adopted, which lets a caller that renamed a record carry
+/// the selection onto its new name.
 pub(crate) fn commit_plan_change(
     cx: &mut Cx<'_, SimulateFeature>,
     plan_id: crate::product::SimulationPlanId,
+    page: crate::state::SimulationPage,
     detail: &str,
     change: impl FnOnce(
         &mut crate::state::ProjectWorkspace,
         crate::product::SimulationPlanId,
     ) -> Result<(), String>,
 ) -> bool {
-    let page = cx.state.simulation_page.label();
-    match cx.model.commit_plan_payload(plan_id, detail, page, change) {
+    match cx
+        .model
+        .commit_plan_payload(plan_id, detail, page.label(), change)
+    {
         Ok(()) => {
             crate::workbench::simulate::invalidate_preflight(cx);
             true

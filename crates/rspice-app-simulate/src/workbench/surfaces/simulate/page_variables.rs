@@ -1924,10 +1924,16 @@ pub(super) fn commit(
     if let (None, Some(reach)) = (reach_in(&cx.model.workspace), reach_in(&prepared)) {
         return Err(reach.sentence(cx.model.sim_setup.active_plan_name().as_str()));
     }
-    if commit_plan_change(cx, plan_id, detail, move |workspace, _| {
-        *workspace = prepared;
-        Ok(())
-    }) {
+    if commit_plan_change(
+        cx,
+        plan_id,
+        SimulationPage::Variables,
+        detail,
+        move |workspace, _| {
+            *workspace = prepared;
+            Ok(())
+        },
+    ) {
         Ok(())
     } else {
         Err("The test's setup did not take the change.".to_owned())

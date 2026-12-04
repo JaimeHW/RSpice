@@ -123,16 +123,22 @@ fn apply_block_rules(
         Some(SaveBlockKeep::Skip) => format!("A run skips {named} when saving."),
         None => format!("Keep and Depth decide what a run saves of {named}."),
     };
-    commit_plan_change(cx, plan_id, &detail, |workspace, plan_id| {
-        let payload = workspace
-            .content
-            .plan_data_mut(plan_id)
-            .ok_or_else(|| "The open test has no outputs record.".to_owned())?;
-        for target in targets {
-            payload.save_blocks = with_rule(&payload.save_blocks, target, keep);
-        }
-        Ok(())
-    });
+    commit_plan_change(
+        cx,
+        plan_id,
+        SimulationPage::Outputs,
+        &detail,
+        |workspace, plan_id| {
+            let payload = workspace
+                .content
+                .plan_data_mut(plan_id)
+                .ok_or_else(|| "The open test has no outputs record.".to_owned())?;
+            for target in targets {
+                payload.save_blocks = with_rule(&payload.save_blocks, target, keep);
+            }
+            Ok(())
+        },
+    );
 }
 
 /// Apply one choice of the Save panel as one step of Undo.
@@ -1089,10 +1095,16 @@ fn commit(
         .content
         .validate_simulation_configuration()
         .map_err(|error| plain(&error))?;
-    if commit_plan_change(cx, plan_id, detail, move |workspace, _| {
-        *workspace = prepared;
-        Ok(())
-    }) {
+    if commit_plan_change(
+        cx,
+        plan_id,
+        SimulationPage::Outputs,
+        detail,
+        move |workspace, _| {
+            *workspace = prepared;
+            Ok(())
+        },
+    ) {
         let model = &mut *cx.model;
         model
             .simulation

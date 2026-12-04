@@ -18,7 +18,7 @@ use egui::Ui;
 
 use crate::io::file_exchange::{self, FileKind};
 use crate::product::SimulationPlanId;
-use crate::state::{DesignVariable, DesignVariableDefect, DesignVariableQuantity};
+use crate::state::{DesignVariable, DesignVariableDefect, DesignVariableQuantity, SimulationPage};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Dialog, DialogSize, select};
@@ -954,12 +954,18 @@ fn commit_selected_rows(
         cx.model.record_plan_receipt(detail.clone());
         return Ok(detail);
     }
-    commit_plan_change(cx, plan_id, &detail, move |workspace, plan_id| {
-        workspace
-            .content
-            .add_design_variables(plan_id, variables)
-            .map_err(|error| error.to_string())
-    });
+    commit_plan_change(
+        cx,
+        plan_id,
+        SimulationPage::Variables,
+        &detail,
+        move |workspace, plan_id| {
+            workspace
+                .content
+                .add_design_variables(plan_id, variables)
+                .map_err(|error| error.to_string())
+        },
+    );
 
     let status = &cx.model.analysis_lifecycle_status;
     if status.is_refusal() {
