@@ -1437,34 +1437,46 @@ fn check_stimuli(
     }
 }
 
-/// Lower `hbxf` to `.PXF` with `SOURCES=ALL` around a one-tone `hb`, or to
-/// `.QPXF` with `SOURCES=ALL` around a several-tone one.
+/// Lower `pxf` to `.PXF` with `SOURCES=ALL` around a `pss`, and `hbxf` to
+/// it around a one-tone `hb` or to `.QPXF` with `SOURCES=ALL` around a
+/// several-tone one.
 ///
 /// Spectre's analysis reads the transfer from every independent source, at
 /// each input sideband, into one output at the swept frequency: the node or
 /// node pair it names, or the current through the voltage source `probe=`
 /// names. Input sideband `k` drives at the output frequency plus `k`
-/// fundamentals, which is how both cards count it.
-pub(super) fn lower_spectre_hbxf(
+/// fundamentals, which is how both cards count it. Around a `pss` it reads
+/// sidebands -7 to 7 unless told, and around an `hb` as many as the `hb`
+/// keeps harmonics.
+pub(super) fn lower_spectre_source_transfers(
     instance: &SpectreInstance,
     symbols: &SpectreSymbols,
     parameters: &mut Vec<SpectreModelAssignment>,
     line: usize,
+    carrier: Carrier,
 ) -> Result<String, SpectreModelAdapterError> {
     let analysis = describe(instance);
     let output = transfer_output(&analysis, instance, symbols, parameters, line)?;
     let sweep = frequency_sweep(instance, parameters, line)?;
     check_stimuli(&analysis, parameters, line)?;
     let axis = take_assignment(parameters, "freqaxis");
-    let hb = symbols
-        .periodic
-        .preceding_harmonic_balance(instance, line)?;
-    if hb.quasi_periodic() {
-        let lattice = Lattice::around_harmonic_balance(hb, parameters);
-        return lower_quasi_periodic_transfer(
-            instance, &lattice, parameters, &sweep, &output, axis, line,
-        );
-    }
+    // The harmonics the steady state keeps, which bound the sidebands read
+    // around an `hb`; a shooting orbit keeps every harmonic.
+    let kept = match carrier {
+        Carrier::Shooting => None,
+        Carrier::HarmonicBalance => {
+            let hb = symbols
+                .periodic
+                .preceding_harmonic_balance(instance, line)?;
+            if hb.quasi_periodic() {
+                let lattice = Lattice::around_harmonic_balance(hb, parameters);
+                return lower_quasi_periodic_transfer(
+                    instance, &lattice, parameters, &sweep, &output, axis, line,
+                );
+            }
+            Some(hb.harmonics[0].clone())
+        }
+    };
     let axis = match axis {
         None => None,
         Some(axis) => match unquoted(&axis.value).to_ascii_lowercase().as_str() {
@@ -1482,7 +1494,6 @@ pub(super) fn lower_spectre_hbxf(
             }
         },
     };
-    let kept = &hb.harmonics[0];
     let sidebands = match (
         take_assignment(parameters, "maxsideband"),
         take_assignment(parameters, "sidevec"),
@@ -1509,7 +1520,7 @@ pub(super) fn lower_spectre_hbxf(
             }
             // The `hb` keeps the harmonics for every sideband it keeps; one
             // past them would read a frequency it does not hold.
-            let beyond = integer(kept).and_then(|kept| {
+            let beyond = kept.as_deref().and_then(integer).and_then(|kept| {
                 sidebands.iter().find_map(|sideband| {
                     let sideband = sideband.trim().parse::<i64>().ok()?;
                     (sideband.unsigned_abs() > kept).then_some(sideband)
@@ -1523,7 +1534,8 @@ pub(super) fn lower_spectre_hbxf(
                          the {kept} harmonics the hb before it keeps; RSpice reads no sideband \
                          past them, so give that hb maxharms=[{}] or more",
                         listed.written,
-                        sideband.unsigned_abs()
+                        sideband.unsigned_abs(),
+                        kept = kept.as_deref().unwrap_or_default(),
                     ),
                 ));
             }
@@ -1536,10 +1548,20 @@ pub(super) fn lower_spectre_hbxf(
                     .join(",")
             )
         }
-        (Some(bound), None) => format!(" MAXSIDEBAND={}", card_value(&at_most(&bound.value, kept))),
-        (None, None) => format!(" MAXSIDEBAND={}", card_value(kept)),
+        (Some(bound), None) => format!(
+            " MAXSIDEBAND={}",
+            card_value(&match &kept {
+                Some(kept) => at_most(&bound.value, kept),
+                None => bound.value,
+            })
+        ),
+        (None, None) => format!(
+            " MAXSIDEBAND={}",
+            card_value(kept.as_deref().unwrap_or(SHOOTING_DEFAULT_MAX_SIDEBAND))
+        ),
     };
-    let harmonic = relative_harmonic(instance, parameters, line, Carrier::HarmonicBalance, false)?;
+    let oscillator = carrier == Carrier::Shooting && symbols.periodic.follows_an_oscillator(line);
+    let harmonic = relative_harmonic(instance, parameters, line, carrier, oscillator)?;
     let mut card = format!(".PXF {sweep} OUT={output} SOURCES=ALL{sidebands}");
     if let Some(harmonic) = harmonic {
         card.push_str(&format!(
@@ -1550,7 +1572,7 @@ pub(super) fn lower_spectre_hbxf(
     if let Some(axis) = axis {
         card.push_str(&format!(" FREQAXIS={axis}"));
     }
-    card.push_str(" FROM=HB");
+    card.push_str(&format!(" FROM={}", carrier.selector()));
     Ok(card)
 }
 

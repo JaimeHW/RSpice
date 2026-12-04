@@ -210,6 +210,26 @@ fn each_periodic_statement_reads_as_the_card_its_dot_spelling_writes() {
             ".HB 1Meg HARMS=6 SOURCE1=VVRF\n\
              .PXF DEC 5 1k 100k OUT=V(out) SOURCES=ALL MAXSIDEBAND=3 FROM=HB",
         ),
+        // Around a pss, sidebands -7 to 7 unless told, and relative to the
+        // first harmonic around an oscillator.
+        (
+            "pss1 pss fund=1M\npx1 (out 0) pxf start=1k stop=100k dec=5",
+            ".PSS FUND=1Meg\n\
+             .PXF DEC 5 1k 100k OUT=V(out) SOURCES=ALL MAXSIDEBAND=7 FROM=PSS",
+        ),
+        (
+            "pss1 pss fund=1M\n\
+             px1 pxf start=1k stop=100k dec=5 probe=VDD maxsideband=3 freqaxis=out \
+             stimuli=sources",
+            ".PSS FUND=1Meg\n\
+             .PXF DEC 5 1k 100k OUT=I(VVDD) SOURCES=ALL MAXSIDEBAND=3 FREQAXIS=OUT FROM=PSS",
+        ),
+        (
+            "pss1 (out 0) pss fund=1M\npx1 (out 0) pxf start=1k stop=100k dec=5 sidevec=[1 -1]",
+            ".PSS FUND=1Meg OSCNODE=out\n\
+             .PXF DEC 5 1k 100k OUT=V(out) SOURCES=ALL SIDEBANDS=(1,-1) SWEEPTYPE=RELATIVE \
+             RELHARMNUM=1 FROM=PSS",
+        ),
     ] {
         assert_eq!(
             format!("{:?}", analyses(statements)),
@@ -825,11 +845,10 @@ fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
              pn1 (out 0) pnoise start=1k stop=1M dec=5 sweeptype=relative relharmnum=2",
             "sweeps relative to harmonic 2 of an oscillator",
         ),
-        // RSpice reads every source's transfer around harmonic balance only.
         (
-            "pss1 pss fund=1M\npx1 (out 0) pxf start=1k stop=1M dec=5",
-            "unsupported native Spectre instance master 'pxf': Spectre's pxf analysis reports the \
-             transfer from every source into one output around a pss",
+            "pss1 pss fund=1M\npx1 (out 0) pxf start=1k stop=1M dec=5 stimuli=nodes_and_terminals",
+            "RSpice reads the transfer from every independent source, which is Spectre's \
+             stimuli=sources",
         ),
         (
             "hb1 hb funds=[\"frf\"]\nhx1 hbxf start=1k stop=1M dec=5",

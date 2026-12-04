@@ -15,7 +15,7 @@ use rspice_core::analysis::pac::PacConfig;
 use rspice_core::analysis::pss::PssConfig;
 use rspice_core::analysis::stb::StbConfig;
 use rspice_core::engine::{Engine, HbAnalysisResult, QpssConfig, SimulationConfig};
-use rspice_core::netlist::{AnalysisCommand, Netlist, StbCarrier};
+use rspice_core::netlist::{AnalysisCommand, Netlist, PeriodicSourceSelector, StbCarrier};
 
 fn spectre(name: &str, source: &str) -> Netlist {
     Netlist::parse_with_path(
@@ -137,6 +137,36 @@ fn answers(netlist: &Netlist) -> Vec<(String, Vec<Complex64>)> {
                     })
                     .collect();
                 answers.push((".PAC".to_owned(), values));
+            }
+            AnalysisCommand::Hbxf(card) => {
+                let run = match card.source {
+                    PeriodicSourceSelector::Pss => engine.run_hbxf_card_from_pss_with_abort(
+                        netlist,
+                        card,
+                        shooting.as_ref().expect("a pss precedes the transfers"),
+                        &NoAbort,
+                    ),
+                    _ => engine.run_hbxf_card_from_hb_with_abort(
+                        netlist,
+                        card,
+                        &harmonic_balance
+                            .as_ref()
+                            .expect("an hb precedes the transfers")
+                            .operating_point,
+                        &NoAbort,
+                    ),
+                }
+                .expect("every-source transfer solves");
+                let mut values = Vec::new();
+                for (point, &frequency) in run.output_frequencies_hz.iter().enumerate() {
+                    values.push(real(frequency));
+                    for source in 0..run.sources.len() {
+                        for sideband in 0..run.sidebands.len() {
+                            values.push(run.transfer(point, source, sideband).expect("reported"));
+                        }
+                    }
+                }
+                answers.push((".PXF SOURCES=ALL".to_owned(), values));
             }
             AnalysisCommand::Qpss(card) => {
                 let config = QpssConfig::from_qpss_card(card).expect("qpss configures");
@@ -391,6 +421,35 @@ fn a_spectre_loop_gain_breaks_its_loop_at_the_iprobe_it_names() {
              {spice_loop}\
              .PSS FUND=1Meg\n\
              .STB DEC 20 10 100k PROBE=VIPRB0 FROM=PSS\n"
+        ),
+    );
+}
+
+#[test]
+fn a_spectre_pxf_reads_every_source_around_the_pss_before_it() {
+    let mixer = "VLO (lo 0) vsource type=sine ampl=0.1 freq=1M sinedc=0.6\n\
+                 VRF (in lo) vsource dc=0\n\
+                 R1 (in a) resistor r=100\n\
+                 D1 (a out) dm\n\
+                 R2 (out 0) resistor r=1k\n\
+                 C1 (out 0) capacitor c=100p\n\
+                 model dm diode is=1e-14 cjo=1p\n";
+    let spice_mixer = "VVLO lo 0 SIN(0.6 0.1 1Meg 0 0 0)\n\
+                       VVRF in lo DC 0\n\
+                       R1 in a 100\n\
+                       D1 a out dm\n\
+                       R2 out 0 1k\n\
+                       C1 out 0 100p\n\
+                       .model dm d(is=1e-14 cjo=1p)\n";
+    assert_same_answers(
+        "pumped-transfers",
+        &format!(
+            "{mixer}pss1 pss fund=1M\n\
+             px1 (out 0) pxf start=100k stop=400k lin=3 maxsideband=2\n"
+        ),
+        &format!(
+            "{spice_mixer}.PSS FUND=1Meg\n\
+             .PXF LIN 4 100k 400k OUT=V(out) SOURCES=ALL MAXSIDEBAND=2 FROM=PSS\n"
         ),
     );
 }
