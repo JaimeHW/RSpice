@@ -269,6 +269,8 @@ fn a_removed_steady_state_is_stated_under_uses() {
             .expect("the stored plan lists its analyses")
             .retain(|instance| instance.get("id") != Some(&pss_key));
         *plan = serde_json::from_value(stored).expect("the plan reads back without the PSS");
+        // What serde skips is restored, as a project load restores it.
+        plan.prepare_after_restore();
         pac
     });
 
