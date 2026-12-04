@@ -16,27 +16,52 @@ use crate::workbench::app::dialogs::selection::shared_properties::{
 /// The selected instances as a table: each one's name, kind and value. A
 /// press on a row narrows the selection to that instance.
 pub(super) fn instance_table(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, selected: &[&Component]) {
-    use rspice_ui_kit::widgets::table::{CELL_PAD, Cell, Column, DataTable, TableState};
-    // The kinds start where a form's fields start, so the table and the form
-    // under it read down one edge.
-    let name_width = (crate::workbench::design_system::field_text_offset(ui) - CELL_PAD)
-        .max(INSTANCE_NAME_MIN_W);
-    let columns = [
-        Column::words("Instance", name_width).unsortable(),
-        Column::words("Kind", INSTANCE_KIND_W).unsortable(),
-        Column::name("Value", 0.0).unsortable(),
-    ];
+    use rspice_ui_kit::widgets::table::{
+        CELL_PAD, Cell, Column, DataTable, TableState, fitted_standard_width, spare_width,
+    };
     let rows = selected
         .iter()
         .map(|component| {
             vec![
                 Cell::text(component.name.clone())
                     .hint(format!("Reduce the selection to {}", component.name)),
-                Cell::text(part_kind(component)),
-                Cell::text(part_value(cx.state, component)),
+                Cell::text(component_title_kind(component)),
+                instance_value(cx.state, component),
             ]
         })
         .collect::<Vec<_>>();
+    // The Kind column is as wide as the longest kind selected, and the
+    // values take the rest. Each kind is measured once, however many parts
+    // share it.
+    let kinds = rows
+        .iter()
+        .map(|row| row[1].text.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(Cell::text)
+        .collect::<Vec<_>>();
+    let kind_width = fitted_standard_width(ui, "Kind", &kinds);
+    // The kinds start where a form's fields start, so the table and the form
+    // under it read down one edge, where that leaves the values room to show
+    // whole; else the names give up what the values need, down to their own
+    // width.
+    let aligned = (crate::workbench::design_system::field_text_offset(ui) - CELL_PAD)
+        .max(INSTANCE_NAME_MIN_W);
+    let whole = [
+        Column::words("Instance", aligned),
+        Column::words("Kind", kind_width),
+        Column::words(
+            "Value",
+            fitted_standard_width(ui, "Value", rows.iter().map(|row| &row[2])),
+        ),
+    ];
+    let names = fitted_standard_width(ui, "Instance", rows.iter().map(|row| &row[0]));
+    let name_width = (aligned + spare_width(ui, &whole).min(0.0)).max(names.min(aligned));
+    let columns = [
+        Column::words("Instance", name_width).unsortable(),
+        Column::words("Kind", kind_width).unsortable(),
+        Column::name("Value", 0.0).unsortable(),
+    ];
     // A press narrows the selection, not the table's: it keeps none of its
     // own between frames.
     let mut state = TableState::default();
@@ -53,8 +78,36 @@ pub(super) fn instance_table(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, select
 /// The narrowest the Instance column is drawn, for a panel too narrow to
 /// align the kinds with the form's fields.
 const INSTANCE_NAME_MIN_W: f32 = 64.0;
-/// The Kind column's width: a card letter and a source's function.
-const INSTANCE_KIND_W: f32 = 72.0;
+
+/// A selected part's value, for its row of the instance table: as
+/// [`part_value`] reads it, and for a part whose value is its model, the
+/// model it names. A part that names none says what it runs without one,
+/// in the words its own Model field uses: "SPICE defaults", muted, or "No
+/// model" in the error tone where it cannot run without one.
+pub(super) fn instance_value(
+    design: &DesignState,
+    component: &Component,
+) -> rspice_ui_kit::widgets::table::Cell {
+    use rspice_design::schematic::component::UnchosenModel;
+    use rspice_ui_kit::widgets::table::{Cell, TextRun, Tone};
+    match component.unchosen_model() {
+        Some(UnchosenModel::StandardDefaults(_)) => {
+            Cell::runs(vec![TextRun::Muted(STANDARD_SPICE_DEFAULTS.to_owned())])
+        }
+        Some(UnchosenModel::MustBeChosen(_)) => Cell::text(NO_MODEL).toned(Tone::Error),
+        None => {
+            let value = part_value(design, component);
+            if value.is_empty() {
+                Cell::text(
+                    rspice_design::schematic::component::explicit_component_model(component)
+                        .unwrap_or_default(),
+                )
+            } else {
+                Cell::text(value)
+            }
+        }
+    }
+}
 
 /// The properties the selected instances share, on the same form rows a
 /// single part's panel draws, grouped and folded as its are. Nothing is

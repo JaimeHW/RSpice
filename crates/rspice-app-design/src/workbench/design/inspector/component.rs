@@ -1342,6 +1342,10 @@ pub const STANDARD_SPICE_DEFAULTS: &str = "SPICE defaults";
 /// What an empty model field says where the device cannot run without one.
 pub const CHOOSE_A_MODEL: &str = "Choose a model";
 
+/// What a table says of a device that names no model and cannot run
+/// without one.
+pub const NO_MODEL: &str = "No model";
+
 /// Open the component editor on `component` with its model browser over it,
 /// as the editor's own Browse beside the model does: the model picked there
 /// fills the editor's Model field, and OK binds it as one undo step.

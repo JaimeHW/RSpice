@@ -1000,8 +1000,8 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
 }
 
 /// The pins on a net as a table: each pin as the canvas names it ("VDD +"),
-/// and the part it belongs to by its kind and value ("V DC · 3.3 V"). A
-/// press on a row selects that part.
+/// and the part it belongs to by its kind and value ("Voltage Source ·
+/// 3.3 V"). A press on a row selects that part.
 fn connected_terminals_table(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,
@@ -1058,14 +1058,15 @@ fn connected_terminals_table(
 const NET_TERMINAL_MIN_W: f32 = 64.0;
 
 /// A part by its kind and value, for a row that names it beside one of its
-/// pins: "R · 100 kΩ", "V DC · 3.3 V", "M · nch", by [`part_kind`] and
-/// [`part_value`]. A cell instance is its cell alone.
+/// pins: "Resistor · 100 kΩ", "Voltage Source · 3.3 V", "NMOS · nch", by
+/// [`component_title_kind`] and [`part_value`]. A cell instance is its cell
+/// alone.
 pub fn part_summary(
     design: &DesignState,
     component: &Component,
 ) -> Vec<rspice_ui_kit::widgets::table::TextRun> {
     use rspice_ui_kit::widgets::table::TextRun;
-    let kind = part_kind(component);
+    let kind = component_title_kind(component);
     let value = part_value(design, component);
     if value.is_empty() || component.kind == ComponentType::CellInstance {
         return vec![TextRun::Value(kind)];
@@ -1094,23 +1095,6 @@ pub fn part_value(design: &DesignState, component: &Component) -> String {
             crate::workbench::docks::inspector::compact_readout(number, &unit)
         }
         _ => value.to_owned(),
-    }
-}
-
-/// What kind of part `component` is, in the fewest words a schematic reader
-/// knows it by: the letter its netlist card starts with, with a source's
-/// function after it ("R", "V DC"), or the cell a cell instance places.
-pub fn part_kind(component: &Component) -> String {
-    if component.library_cell.is_some() {
-        return component_title_kind(component);
-    }
-    let letter = component.kind.spice_prefix();
-    if letter.is_empty() {
-        return component.kind.display_name().to_owned();
-    }
-    match rspice_design::stimulus_library::definition::StimulusFamily::of(component.kind) {
-        Some(family) => format!("{letter} {}", family.label()),
-        None => letter.to_owned(),
     }
 }
 
