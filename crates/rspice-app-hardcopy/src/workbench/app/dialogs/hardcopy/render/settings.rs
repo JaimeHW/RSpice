@@ -1362,6 +1362,25 @@ const fn color_mapping_short_label(mapping: ColorMapping) -> &'static str {
     }
 }
 
+/// A length as a sentence states it: hundredths of an inch, as the printable
+/// area reads, or tenths of a millimetre, as the printer's own refusal does.
+/// `up` rounds away from zero, else toward it.
+fn readable_length(micrometres: u64, unit: LengthUnit, up: bool) -> String {
+    let step = match unit {
+        LengthUnit::Inches => 254,
+        LengthUnit::Millimetres => 100,
+    };
+    let steps = if up {
+        micrometres.div_ceil(step)
+    } else {
+        micrometres / step
+    };
+    match unit {
+        LengthUnit::Inches => format!("{}.{:02}", steps / 100, steps % 100),
+        LengthUnit::Millimetres => format!("{}.{}", steps / 10, steps % 10),
+    }
+}
+
 impl HardcopyDialogState {
     /// What the footer says when the page asks the printer for more than it
     /// can do: marks nearer the paper's edge than it prints, or an edge it
@@ -1369,13 +1388,12 @@ impl HardcopyDialogState {
     pub(super) fn printer_margin_warning(&self) -> Option<String> {
         let unit = unit_label(self.display_unit);
         if let Some(shortfall) = self.preview_printer_shortfall() {
-            let length = |micrometres: u64| {
-                format_length_local(Length::from_micrometres(micrometres), self.display_unit)
-            };
+            // The ink rounds toward the edge and the margin away from it, so
+            // a mark inside the margin never reads as level with it.
             return Some(format!(
                 "Marks fall {} {unit} from the paper's edge, and this printer can't print within {} {unit}. Choose Narrow margins and Fit to page.",
-                length(shortfall.ink_um()),
-                length(shortfall.margin_um())
+                readable_length(shortfall.ink_um(), self.display_unit, false),
+                readable_length(shortfall.margin_um(), self.display_unit, true)
             ));
         }
         self.printer_area_unstated().then(|| {
