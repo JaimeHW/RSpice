@@ -591,8 +591,6 @@ impl AnalysisKind {
         match self {
             Self::Pac | Self::Pnoise | Self::Pxf | Self::Pstb | Self::Psp => PSS,
             Self::Hbsp | Self::Hbnoise | Self::Hbac => HB,
-            Self::Qpac | Self::Qpnoise | Self::Qpxf => QPSS,
-            Self::Hbsp | Self::Hbnoise => HB,
             Self::Qpac | Self::Qpnoise | Self::Qpxf | Self::Qpsp => QPSS,
             Self::Fourier | Self::Fft => TRAN,
             Self::OperatingPoint
