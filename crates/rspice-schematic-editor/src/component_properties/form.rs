@@ -975,8 +975,8 @@ fn render_property_field(
         // it was eight short, so the row ran past the column's edge and every
         // grid after it was laid out that much wider than the ones above.
         let editor_width = if check {
-            // A check's target is a control-high square, its box at the start.
-            Tokens::get(ui.ctx()).metrics.ctl_h
+            // A check is the kit's switch, its name after it.
+            rspice_ui_kit::widgets::SWITCH_WIDTH
         } else if has_browser {
             (ui.available_width() - browse_button.measured_width(ui) - ui.spacing().item_spacing.x)
                 .max(60.0)
@@ -997,8 +997,6 @@ fn render_property_field(
         numeric_parse_error = editor.parse_error;
         editor_id = editor.control_id;
         if check {
-            // The name follows the box, not the rest of its square target.
-            ui.add_space(CHECK_BOX_SIDE - Tokens::get(ui.ctx()).metrics.ctl_h);
             let rest = ui.available_width();
             field_caption(ui, def, is_modified, error.is_some(), rest);
         }
