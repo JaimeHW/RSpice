@@ -655,10 +655,7 @@ pub fn draw_probe(
         text_colour,
     );
     let pad = PROBE_TAG_PAD_WU * zoom;
-    let tag = Rect::from_min_max(
-        corner - Vec2::new(0.0, galley.size().y + 2.0 * pad.y),
-        corner + Vec2::new(galley.size().x + 2.0 * pad.x, 0.0),
-    );
+    let tag = probe_tag(corner, galley.size(), zoom);
     let rounding = 2.0 * zoom;
     if emphasis != ProbeEmphasis::Plain {
         draw_probe_emphasis(
@@ -685,6 +682,16 @@ pub fn draw_probe(
         );
     }
     painter.galley(tag.min + pad, galley, text_colour);
+}
+
+/// The tag of a probe's flag on screen, holding a name laid out `text`
+/// big, from `corner`, where the stem meets its lower left corner.
+fn probe_tag(corner: Pos2, text: Vec2, zoom: f32) -> Rect {
+    let pad = PROBE_TAG_PAD_WU * zoom;
+    Rect::from_min_max(
+        corner - Vec2::new(0.0, text.y + 2.0 * pad.y),
+        corner + Vec2::new(text.x + 2.0 * pad.x, 0.0),
+    )
 }
 
 /// The ring around a probe's flag that says it is selected, under the
@@ -745,23 +752,34 @@ pub fn probe_drawn_bounds(probe: &SchematicProbe, status: ProbeVisualStatus) -> 
     probe.drawn_bounds(probe_flag_name(probe).chars().count() + status.suffix().chars().count())
 }
 
-/// Resolve a retained probe marker in screen space. The minimum radius keeps
-/// markers usable when zoomed far out while the upper range still follows the
+/// Resolve a retained probe marker in screen space: its dot, or the tag
+/// with its name [`draw_probe`] paints. The minimum radius keeps the dot
+/// usable when zoomed far out while the upper range still follows the
 /// authored drawing scale.
 pub fn probe_at_screen(
     viewport: &Viewport,
     probes: &[SchematicProbe],
     pointer: Pos2,
 ) -> Option<u64> {
-    let radius = (PROBE_RADIUS * viewport.zoom).max(8.0) + 4.0;
+    let zoom = viewport.zoom;
+    let radius = (PROBE_RADIUS * zoom).max(8.0) + 4.0;
     probes
         .iter()
         .enumerate()
         .filter_map(|(index, probe)| {
-            let distance_sq = viewport
-                .schematic_to_screen(probe.position)
-                .distance_sq(pointer);
-            (distance_sq <= radius * radius).then_some((distance_sq, index, probe.id))
+            let at = viewport.schematic_to_screen(probe.position);
+            let characters = probe_flag_name(probe).chars().count() as f32;
+            let text = Vec2::new(
+                SMALL_TEXT_GLYPH_WORLD * characters,
+                SMALL_TEXT_WORLD * label_layout::LINE_BOX_EM,
+            ) * zoom;
+            let tag = probe_tag(at + PROBE_STEM_WU * zoom, text, zoom);
+            let to_dot = at.distance_sq(pointer);
+            (to_dot <= radius * radius || tag.contains(pointer)).then_some((
+                to_dot.min(tag.distance_sq_to_pos(pointer)),
+                index,
+                probe.id,
+            ))
         })
         .min_by(|left, right| {
             left.0
@@ -1968,6 +1986,35 @@ mod tests {
             assert_eq!(
                 probe_at_screen(&viewport, std::slice::from_ref(&probe), pointer),
                 Some(8)
+            );
+        }
+    }
+
+    /// The name tag up and right of a probe's dot is what the eye goes to;
+    /// a click on it took nothing once the tag stood clear of the circle
+    /// round the dot. It takes the probe at every working zoom, and a click
+    /// past the tag's end still takes nothing.
+    #[test]
+    fn a_click_on_a_probes_name_takes_the_probe() {
+        let probe = SchematicProbe::new(8, Point::new(10, 20), "V(OUT)", None).unwrap();
+        for zoom in [1.0, 2.0, 4.0] {
+            let viewport = Viewport {
+                offset: Pos2::new(7.0, 11.0),
+                zoom,
+                bounds: Rect::from_min_size(Pos2::new(100.0, 200.0), Vec2::splat(400.0)),
+            };
+            let at = viewport.schematic_to_screen(probe.position);
+            let on_name = at + Vec2::new(17.0, -14.0) * zoom;
+            let past_name = at + Vec2::new(40.0, -14.0) * zoom;
+            assert_eq!(
+                probe_at_screen(&viewport, std::slice::from_ref(&probe), on_name),
+                Some(8),
+                "a click on the name at zoom {zoom}"
+            );
+            assert_eq!(
+                probe_at_screen(&viewport, std::slice::from_ref(&probe), past_name),
+                None,
+                "a click past the name at zoom {zoom}"
             );
         }
     }
