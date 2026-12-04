@@ -206,7 +206,8 @@ fn check_is_one_command_and_nothing_else_offers_a_validate() {
 }
 
 /// An analysis whose stop time does not read is what the analysis's own
-/// Validate button refused. Check finds it, against that analysis's row.
+/// Validate button refused. Check finds it, against that analysis's Stop time
+/// field.
 #[test]
 fn check_finds_what_an_analysis_validate_found() {
     use rspice_app_state::simulation::plan::AnalysisDraft;
@@ -239,8 +240,9 @@ fn check_finds_what_an_analysis_validate_found() {
         .expect("Check keeps what it found");
     assert!(
         report.blockers.iter().any(|issue| issue.remediation
-            == PreflightRemediation::SimulationPlan {
-                analysis: Some(transient)
+            == PreflightRemediation::AnalysisField {
+                analysis: transient,
+                field: "Stop time".to_owned(),
             }),
         "{:?}",
         report.blockers

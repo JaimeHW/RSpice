@@ -2,8 +2,8 @@
 //! the draft itself.
 
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-use rspice_simulation_contract::drafts::AcSetup;
-use rspice_simulation_contract::field_refusal::{FieldRefusal, sweep_point_label};
+use rspice_simulation_contract::drafts::{AcSetup, DcSetup, TranSetup};
+use rspice_simulation_contract::field_refusal::{FieldRefusal, Refusals, sweep_point_label};
 
 use super::SimSetupState;
 use crate::quantity::spice_value::parse_spice_value_checked as parse;
@@ -19,21 +19,17 @@ impl SimSetupState {
     }
 
     /// Every problem in one instance draft, each keyed to the field of its
-    /// form that holds it where one field does. A kind whose fields are not
-    /// read one by one yet states its first problem, about the settings
-    /// together.
+    /// form that holds it where one field does; a problem with the settings
+    /// together names no field. What the draft alone refuses comes first, so
+    /// the first problem is the one the controller meets.
     pub fn analysis_draft_refusals(&self, draft: &AnalysisDraft) -> Vec<FieldRefusal> {
-        if let Some(error) = draft.manifest_configuration_error() {
-            return vec![FieldRefusal::whole(error)];
-        }
-        match draft {
-            AnalysisDraft::Ac(ac) => ac_refusals(ac),
-            AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => pac.field_refusals(),
-            _ => draft_validation_error(draft, self.reference_pvt.temperature_celsius)
-                .map(FieldRefusal::whole)
-                .into_iter()
-                .collect(),
-        }
+        let mut refused = Refusals::default();
+        refused.extend(draft.manifest_refusals());
+        refused.extend(draft_refusals(
+            draft,
+            self.reference_pvt.temperature_celsius,
+        ));
+        refused.into_vec()
     }
 
     /// One-line mono summary of one instance draft, for list rows.
@@ -165,115 +161,101 @@ fn draft_summary(draft: &AnalysisDraft, reference_celsius: f64) -> String {
     }
 }
 
-fn draft_validation_error(draft: &AnalysisDraft, reference_celsius: f64) -> Option<String> {
-    let field = |name: &str, error: String| Some(format!("{name}: {error}"));
+/// Every refusal of one draft's own settings, each at the field of its form
+/// that holds it where one does: the same reads the controller performs when
+/// it builds the run plan.
+fn draft_refusals(draft: &AnalysisDraft, reference_celsius: f64) -> Vec<FieldRefusal> {
     match draft {
         AnalysisDraft::OperatingPoint(op) => {
             let mut op = op.clone();
             op.temperature = operating_point_temperature(&op, reference_celsius);
-            op.to_config().err()
+            op.field_refusals()
         }
-        AnalysisDraft::Transient(tran) => {
-            if let Err(e) = parse(&tran.stop) {
-                return field("stop time", e);
-            }
-            if let Err(e) = parse(&tran.step) {
-                return field("step time", e);
-            }
-            if let Err(e) = parse(&tran.start) {
-                return field("start time", e);
-            }
-            let max = tran.max_step.trim();
-            if !max.is_empty()
-                && !max.eq_ignore_ascii_case("auto")
-                && let Err(e) = parse(max)
-            {
-                return field("max step", e);
-            }
-            None
-        }
-        AnalysisDraft::Ac(ac) => sweep_error(ac),
-        AnalysisDraft::DcSweep(dc) => {
-            if dc.source.trim().is_empty() {
-                return Some("sweep source is empty".to_owned());
-            }
-            if let Err(e) = parse(&dc.start) {
-                return field("start", e);
-            }
-            if let Err(e) = parse(&dc.stop) {
-                return field("stop", e);
-            }
-            if let Err(e) = parse(&dc.step) {
-                return field("step", e);
-            }
-            if dc.nested {
-                if dc.source2.trim().is_empty() {
-                    return Some("nested sweep source is empty".to_owned());
-                }
-                if let Err(e) = parse(&dc.start2) {
-                    return field("nested start", e);
-                }
-                if let Err(e) = parse(&dc.stop2) {
-                    return field("nested stop", e);
-                }
-                if let Err(e) = parse(&dc.step2) {
-                    return field("nested step", e);
-                }
-            }
-            None
-        }
-        AnalysisDraft::Noise(noise) => {
-            if noise.output.trim().is_empty() {
-                return Some("output node is empty".to_owned());
-            }
-            if let Err(e) = parse(&noise.fstart) {
-                return field("start frequency", e);
-            }
-            if let Err(e) = parse(&noise.fstop) {
-                return field("stop frequency", e);
-            }
-            points_error(&noise.points)
-        }
-        AnalysisDraft::PoleZero(pz) => pz.to_config().err(),
-        AnalysisDraft::Sensitivity(sens) => sens.to_config().err(),
-        AnalysisDraft::Pss(pss) => pss.to_config().err(),
-        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => stb.to_config().err(),
-        AnalysisDraft::HarmonicBalance(hb) => hb.to_config().err(),
+        AnalysisDraft::Transient(tran) => transient_refusals(tran),
+        AnalysisDraft::Ac(ac) => sweep_refusals(ac, true),
+        AnalysisDraft::DcSweep(dc) => dc_sweep_refusals(dc),
+        AnalysisDraft::PoleZero(pz) => pz.field_refusals(),
+        AnalysisDraft::Sensitivity(sens) => sens.field_refusals(),
+        AnalysisDraft::Pss(pss) => pss.field_refusals(),
+        AnalysisDraft::Stb(stb) | AnalysisDraft::Hbstb(stb) => stb.field_refusals(),
+        AnalysisDraft::HarmonicBalance(hb) => hb.field_refusals(),
         // Design-blind, and it says so: this checks the sweep, the impedance
         // and the ad-hoc table the draft owns, and leaves the placed-port
         // roster to the dispatching path that can read the design.
-        AnalysisDraft::SParameter(sp) => sp.to_config(None).err(),
-        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => pac.to_config().err(),
-        AnalysisDraft::Pnoise(pnoise) => pnoise.to_config().err(),
-        AnalysisDraft::Pxf(pxf) => pxf.to_config().err(),
-        AnalysisDraft::Pstb(pstb) => pstb.to_config().err(),
-        AnalysisDraft::TransferFunction(xf) => xf.to_config().err(),
-        AnalysisDraft::Envelope(envelope) => envelope.to_config().err(),
-        AnalysisDraft::Fourier(fourier) => fourier.to_config().err(),
+        AnalysisDraft::SParameter(sp) => sp.field_refusals(None),
+        AnalysisDraft::Pac(pac) | AnalysisDraft::Hbac(pac) => pac.field_refusals(),
+        AnalysisDraft::Pnoise(pnoise) => pnoise.field_refusals(),
+        AnalysisDraft::Pxf(pxf) => pxf.field_refusals(),
+        AnalysisDraft::Pstb(pstb) => pstb.field_refusals(),
+        AnalysisDraft::TransferFunction(xf) => xf.field_refusals(),
+        AnalysisDraft::Envelope(envelope) => envelope.field_refusals(),
+        AnalysisDraft::Fourier(fourier) => fourier.field_refusals(),
         AnalysisDraft::Disto(disto) => {
-            if let Some(error) = sweep_error(&disto.sweep) {
-                return Some(error);
-            }
+            let mut refused = Refusals::default();
+            refused.extend(sweep_refusals(&disto.sweep, false));
             let ratio = disto.f2_over_f1.trim();
             if !ratio.is_empty() && !ratio.eq_ignore_ascii_case("auto") {
                 match parse(ratio) {
                     Ok(value) if value.is_finite() && value > 0.0 && value < 1.0 => {}
                     Ok(_) => {
-                        return Some("f2/f1 ratio: must be strictly between 0 and 1".to_owned());
+                        refused.refuse("f2/f1", "f2/f1 ratio: must be strictly between 0 and 1")
                     }
-                    Err(error) => return field("f2/f1 ratio", error),
+                    Err(error) => refused.refuse("f2/f1", format!("f2/f1 ratio: {error}")),
                 }
             }
-            None
+            refused.into_vec()
         }
-        _ => None,
+        // The noise draft's fields are read with the drafts the plan reads
+        // from the draft alone.
+        _ => Vec::new(),
     }
 }
 
-/// An AC sweep's refusals, each keyed to its field: Start and Stop that do
-/// not read, a Stop below Start, and a point count that is not a whole
-/// number above zero.
-fn ac_refusals(ac: &AcSetup) -> Vec<FieldRefusal> {
+/// The value `text` reads as, or why not, as "stop time: <reason>".
+fn read_value(name: &str, text: &str) -> Result<(), String> {
+    parse(text)
+        .map(drop)
+        .map_err(|error| format!("{name}: {error}"))
+}
+
+/// A transient's times, each at its field.
+fn transient_refusals(tran: &TranSetup) -> Vec<FieldRefusal> {
+    let mut refused = Refusals::default();
+    refused.check("Stop time", read_value("stop time", &tran.stop));
+    refused.check("Step time", read_value("step time", &tran.step));
+    refused.check("Start time", read_value("start time", &tran.start));
+    let max = tran.max_step.trim();
+    if !max.is_empty() && !max.eq_ignore_ascii_case("auto") {
+        refused.check("Max step", read_value("max step", max));
+    }
+    refused.into_vec()
+}
+
+/// A DC sweep's source and values, each at its field: the nested sweep's
+/// rows carry the form's " 2".
+fn dc_sweep_refusals(dc: &DcSetup) -> Vec<FieldRefusal> {
+    let mut refused = Refusals::default();
+    if dc.source.trim().is_empty() {
+        refused.refuse("Source", "sweep source is empty");
+    }
+    refused.check("Start", read_value("start", &dc.start));
+    refused.check("Stop", read_value("stop", &dc.stop));
+    refused.check("Step", read_value("step", &dc.step));
+    if dc.nested {
+        if dc.source2.trim().is_empty() {
+            refused.refuse("Source 2", "nested sweep source is empty");
+        }
+        refused.check("Start 2", read_value("nested start", &dc.start2));
+        refused.check("Stop 2", read_value("nested stop", &dc.stop2));
+        refused.check("Step 2", read_value("nested step", &dc.step2));
+    }
+    refused.into_vec()
+}
+
+/// A frequency sweep's refusals, each keyed to its field: Start and Stop
+/// that do not read, a point count that is not a whole number above zero,
+/// and, where `ordered`, a Stop below Start.
+fn sweep_refusals(ac: &AcSetup, ordered: bool) -> Vec<FieldRefusal> {
     let mut refused = Vec::new();
     let start = parse(&ac.fstart)
         .map_err(|e| refused.push(FieldRefusal::at("Start", format!("start frequency: {e}"))))
@@ -281,7 +263,8 @@ fn ac_refusals(ac: &AcSetup) -> Vec<FieldRefusal> {
     let stop = parse(&ac.fstop)
         .map_err(|e| refused.push(FieldRefusal::at("Stop", format!("stop frequency: {e}"))))
         .ok();
-    if let (Some(start), Some(stop)) = (start, stop)
+    if ordered
+        && let (Some(start), Some(stop)) = (start, stop)
         && stop < start
     {
         refused.push(FieldRefusal::at("Stop", "Stop must not be below Start"));
@@ -297,23 +280,6 @@ fn ac_refusals(ac: &AcSetup) -> Vec<FieldRefusal> {
         ));
     }
     refused
-}
-
-fn sweep_error(ac: &AcSetup) -> Option<String> {
-    if let Err(e) = parse(&ac.fstart) {
-        return Some(format!("start frequency: {e}"));
-    }
-    if let Err(e) = parse(&ac.fstop) {
-        return Some(format!("stop frequency: {e}"));
-    }
-    points_error(&ac.points)
-}
-
-fn points_error(points: &str) -> Option<String> {
-    match points.trim().parse::<usize>() {
-        Ok(count) if count > 0 => None,
-        _ => Some(format!("points: '{points}' is not a positive integer")),
-    }
 }
 
 #[cfg(test)]
