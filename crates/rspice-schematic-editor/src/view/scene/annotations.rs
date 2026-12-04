@@ -73,13 +73,21 @@ const CLEARANCE_PT: f32 = 2.0;
 const LABEL_GAP_WU: f32 = 3.0;
 const CORNER_OFFSET_WU: f32 = 4.0;
 const BODY_GAP_WU: f32 = 4.0;
+/// A net's badge within this gap of the net's wires, anchor or label reads
+/// as that net's; one standing farther draws a leader to the net, in world
+/// units. Every spot a net's badge is first offered lies within it.
+const NEAR_RING_WU: f32 = 6.0;
+/// How far a net's badge looks for a clear spot past the ones it is first
+/// offered, in the badge's own heights.
+const WIDE_REACH_HEIGHTS: f32 = 6.0;
 /// How far a wire and a bus reach either side of their centrelines, in
 /// world units: a bus draws a strand either side of its centreline.
 const WIRE_REACH_WU: f32 = WIRE_WIDTH_WORLD * 0.5;
 const BUS_REACH_WU: f32 = BUS_STRAND_OFFSET_WORLD + BUS_STRAND_WIDTH_WORLD * 0.5;
 /// A named net's first candidates stand by its label (after it, before it,
-/// above it) and letter its value alone; the rest name the net.
-const BESIDE_LABEL_SPOTS: usize = 3;
+/// above it, under its name) and letter its value alone; the rest name the
+/// net.
+const BESIDE_LABEL_SPOTS: usize = 4;
 
 /// Whose geometry an obstacle is. A badge may stand against its own
 /// subject's, closer than the clearance, but never on it.
@@ -180,23 +188,148 @@ pub struct Obstacle {
 }
 
 /// One badge to place: its priority, stable key, candidate rects in order
-/// of preference, and its subject's own geometry, which it may stand
-/// against but not on.
+/// of preference, its subject's own geometry, which it may stand against
+/// but not on, and, for a net's badge, the net it is tied to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BadgeLayoutInput {
     pub class: u8,
     pub key: String,
     pub candidates: Vec<Rect>,
     pub own: Vec<ObstacleOwner>,
+    pub tether: Option<Tether>,
 }
 
-/// Where a badge landed: the index of its input, which of its candidates,
-/// and its rect.
+/// The net a net's badge belongs to, in world units, and the badge's size
+/// at a spot away from the net's label. A tied badge is never dropped:
+/// with no clear candidate it takes the nearest clear spot within reach,
+/// drawing a leader to the net when that spot stands past the near ring.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tether {
+    pub anchor: Pos2,
+    /// The net's wire segments on the sheet.
+    pub wires: Vec<(Pos2, Pos2)>,
+    /// The bounds of the label that names the net there.
+    pub label: Option<Rect>,
+    pub size: Vec2,
+}
+
+impl Tether {
+    /// How far `rect` stands from the net: its wires, anchor and label.
+    fn distance(&self, rect: Rect) -> f32 {
+        let label = self.label.map_or(f32::INFINITY, |label| {
+            let gap = |low: f32, high: f32| low.max(high).max(0.0);
+            Vec2::new(
+                gap(label.min.x - rect.max.x, rect.min.x - label.max.x),
+                gap(label.min.y - rect.max.y, rect.min.y - label.max.y),
+            )
+            .length()
+        });
+        self.wires
+            .iter()
+            .map(|&(from, to)| segment_distance(rect, from, to))
+            .fold(rect.distance_to_pos(self.anchor).min(label), f32::min)
+    }
+
+    /// The spots of the tied badge's size past its candidates, nearest the
+    /// net first: a lattice around the anchor and the label, a badge height
+    /// across and half of one down, out to the reach. Of spots equally
+    /// near, the one after or under comes first.
+    fn wide_spots(&self) -> Vec<Rect> {
+        let size = self.size;
+        if !(size.x > 0.0 && size.y > 0.0 && size.is_finite()) {
+            return Vec::new();
+        }
+        let step = Vec2::new(size.y, size.y * 0.5);
+        let reach = WIDE_REACH_HEIGHTS * size.y;
+        let columns = ((reach + size.x * 0.5) / step.x).ceil() as i32;
+        let rows = ((reach + size.y * 0.5) / step.y).ceil() as i32;
+        // 0, 1, -1, 2, -2, ...: after and under before before and over.
+        let outward =
+            |count: i32| (0..=count).flat_map(|at| if at == 0 { vec![0] } else { vec![at, -at] });
+        let mut spots: Vec<(f32, Rect)> = Vec::new();
+        for centre in std::iter::once(self.anchor).chain(self.label.map(|label| label.center())) {
+            for row in outward(rows) {
+                for column in outward(columns) {
+                    let rect = Rect::from_center_size(
+                        centre + Vec2::new(column as f32 * step.x, row as f32 * step.y),
+                        size,
+                    );
+                    let distance = self.distance(rect);
+                    if distance <= reach {
+                        spots.push((distance, rect));
+                    }
+                }
+            }
+        }
+        spots.sort_by(|left, right| left.0.total_cmp(&right.0));
+        spots.into_iter().map(|(_, rect)| rect).collect()
+    }
+
+    /// The leader from a badge at `rect` to the net, when the badge stands
+    /// past the near ring: from the badge's edge to the point of the net's
+    /// wires or anchor nearest the badge's middle.
+    fn leader(&self, rect: Rect) -> Option<(Pos2, Pos2)> {
+        if self.distance(rect) <= NEAR_RING_WU {
+            return None;
+        }
+        let middle = rect.center();
+        let to = self
+            .wires
+            .iter()
+            .map(|&(from, to)| nearest_on_segment(middle, from, to))
+            .fold(self.anchor, |best, point| {
+                if point.distance_sq(middle) < best.distance_sq(middle) {
+                    point
+                } else {
+                    best
+                }
+            });
+        Some((rect.clamp(to), to))
+    }
+}
+
+/// The point of the segment from `from` to `to` nearest `point`.
+fn nearest_on_segment(point: Pos2, from: Pos2, to: Pos2) -> Pos2 {
+    let along = to - from;
+    let length_sq = along.length_sq();
+    if length_sq <= f32::EPSILON {
+        return from;
+    }
+    let t = ((point - from).dot(along) / length_sq).clamp(0.0, 1.0);
+    from + along * t
+}
+
+/// How far `rect` stands from the segment from `from` to `to`: none where
+/// they meet, else the least of the segment's ends to the box and the
+/// box's corners to the segment.
+fn segment_distance(rect: Rect, from: Pos2, to: Pos2) -> f32 {
+    if segment_meets(from, to, rect) {
+        return 0.0;
+    }
+    [
+        rect.left_top(),
+        rect.right_top(),
+        rect.left_bottom(),
+        rect.right_bottom(),
+    ]
+    .into_iter()
+    .map(|corner| corner.distance(nearest_on_segment(corner, from, to)))
+    .fold(
+        rect.distance_to_pos(from).min(rect.distance_to_pos(to)),
+        f32::min,
+    )
+}
+
+/// Where a badge landed: the index of its input, which of its candidates
+/// (one past the last for a spot found farther out), its rect, and the
+/// leader it draws to its net from its edge, if it stands past the near
+/// ring.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlacedBadge {
     pub index: usize,
     pub candidate: usize,
     pub rect: Rect,
+    pub leader: Option<(Pos2, Pos2)>,
 }
 
 /// Rects bucketed by a uniform grid, so a candidate is tested against what
@@ -269,8 +402,11 @@ fn grid_cell(obstacles: &[Obstacle]) -> f32 {
 /// Place badges greedily: by class, then key, each takes its first
 /// candidate that, grown by `clearance`, meets no obstacle and no badge
 /// already placed, and that does not lie on its own subject's geometry. A
-/// badge of class 1 to 3 with no clear candidate is dropped; a class-0
-/// badge never is: it takes the candidate in `view` that overlaps least, and
+/// tied badge (a net's) with no clear candidate takes the nearest clear
+/// spot within reach, with a leader to its net past the near ring. A badge
+/// still without a spot is dropped only if it is untied (a device's) and
+/// of class 1 to 3: a class-0 badge takes the candidate in `view` that
+/// overlaps least, a tied one its least-overlapping candidate, and either
 /// draws over what it covers.
 pub fn layout_badges(
     badges: &[BadgeLayoutInput],
@@ -337,39 +473,53 @@ fn layout_badges_reading_view(
             .iter()
             .copied()
             .enumerate()
-            .find(|&(_, rect)| clear(rect));
+            .find(|&(_, rect)| clear(rect))
+            .or_else(|| {
+                let farther = badge.candidates.len();
+                let tether = badge.tether.as_ref()?;
+                tether
+                    .wide_spots()
+                    .into_iter()
+                    .find(|&rect| clear(rect))
+                    .map(|rect| (farther, rect))
+            });
         let chosen = chosen.or_else(|| {
-            (badge.class == 0)
-                .then(|| {
-                    read_view = true;
-                    let overlap = |rect: Rect| -> f32 {
-                        let grown = rect.expand(clearance);
-                        let fixed: f32 = obstacles
-                            .iter()
-                            .map(|obstacle| {
-                                if is_own(obstacle.owner) {
-                                    obstacle.shape.covered(rect)
-                                } else {
-                                    obstacle.shape.covered(grown)
-                                }
-                            })
-                            .sum();
-                        let taken: f32 = placed
-                            .iter()
-                            .map(|placed| ObstacleShape::Box(placed.rect).covered(grown))
-                            .sum();
-                        fixed + taken
-                    };
-                    badge
-                        .candidates
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .filter(|(_, rect)| rect.intersects(view))
-                        .min_by(|(_, left), (_, right)| overlap(*left).total_cmp(&overlap(*right)))
-                        .or_else(|| badge.candidates.first().map(|rect| (0, *rect)))
-                })
-                .flatten()
+            let overlap = |rect: Rect| -> f32 {
+                let grown = rect.expand(clearance);
+                let fixed: f32 = obstacles
+                    .iter()
+                    .map(|obstacle| {
+                        if is_own(obstacle.owner) {
+                            obstacle.shape.covered(rect)
+                        } else {
+                            obstacle.shape.covered(grown)
+                        }
+                    })
+                    .sum();
+                let taken: f32 = placed
+                    .iter()
+                    .map(|placed| ObstacleShape::Box(placed.rect).covered(grown))
+                    .sum();
+                fixed + taken
+            };
+            let least = |in_view: bool| {
+                badge
+                    .candidates
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, rect)| !in_view || rect.intersects(view))
+                    .min_by(|(_, left), (_, right)| overlap(*left).total_cmp(&overlap(*right)))
+                    .or_else(|| badge.candidates.first().map(|rect| (0, *rect)))
+            };
+            if badge.class == 0 {
+                read_view = true;
+                least(true)
+            } else if badge.tether.is_some() {
+                least(false)
+            } else {
+                None
+            }
         });
         if let Some((candidate, rect)) = chosen {
             taken.insert(rect, placed.len());
@@ -377,6 +527,7 @@ fn layout_badges_reading_view(
                 index,
                 candidate,
                 rect,
+                leader: badge.tether.as_ref().and_then(|tether| tether.leader(rect)),
             });
         }
     }
@@ -620,6 +771,19 @@ fn candidates(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) ->
                             Pos2::new(bounds.min.x, bounds.min.y - LABEL_GAP_WU - beside.y),
                             beside,
                         ),
+                        // Under the label, flush with its name's first
+                        // letter, clear of the wire it hangs from.
+                        at(
+                            Pos2::new(
+                                if text.upward {
+                                    bounds.min.x
+                                } else {
+                                    text.corner.x
+                                },
+                                bounds.max.y + LABEL_GAP_WU,
+                            ),
+                            beside,
+                        ),
                     ]);
                     named
                 }
@@ -705,6 +869,33 @@ fn candidates(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) ->
             spots
         }
     }
+}
+
+/// The net a net's badge is tied to; none for a device's.
+fn tether(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) -> Option<Tether> {
+    let BadgeSubject::Net {
+        anchor,
+        label,
+        wires,
+    } = subject
+    else {
+        return None;
+    };
+    let label = label.and_then(|id| drawing.labels.get(&id));
+    Some(Tether {
+        anchor: world_pos(*anchor),
+        wires: wires
+            .iter()
+            .filter_map(|id| drawing.wires.get(id))
+            .flat_map(|wire| wire.points.windows(2))
+            .map(|pair| (world_pos(pair[0]), world_pos(pair[1])))
+            .collect(),
+        label: label.map(|label| world_rect(net_labels::world_bounds(label))),
+        size: match (label, size.named) {
+            (Some(_), Some(named)) => named,
+            _ => size.lettered,
+        },
+    })
 }
 
 /// What a badge must not cover on the active sheet, in world units: every
@@ -856,6 +1047,7 @@ pub fn place_badges(
             key: annotation.key.clone(),
             candidates: candidates(&annotation.subject, *size, &drawing),
             own: own(&annotation.subject),
+            tether: tether(&annotation.subject, *size, &drawing),
         })
         .collect();
     let obstacles = obstacles(view, symbols);
@@ -970,6 +1162,17 @@ pub(super) fn draw_operating_point_annotations(
         },
         layout,
     );
+    // A badge standing away from its net draws a thin leader to it first,
+    // so the badge's knockout covers the leader's end.
+    for (from, to) in placed.iter().filter_map(|placed| placed.leader) {
+        painter.line_segment(
+            [
+                world_to_screen(viewport, from),
+                world_to_screen(viewport, to),
+            ],
+            egui::Stroke::new(1.0, palette.info),
+        );
+    }
     for placed in placed.iter() {
         let min = world_to_screen(viewport, placed.rect.min);
         let galley = match &galleys[placed.index] {
@@ -999,6 +1202,7 @@ mod tests {
             key: key.to_owned(),
             candidates: candidates.to_vec(),
             own: Vec::new(),
+            tether: None,
         }
     }
 
@@ -1062,6 +1266,115 @@ mod tests {
         let kept = layout_badges(&[badge(0, "R1", &candidates)], &obstacles, 1.0, VIEW);
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].rect, rect(0.0, 36.0), "the least covered candidate");
+    }
+
+    /// The wire from (0, 0) to (100, 0), as the canvas draws it.
+    const WIRE: Obstacle = Obstacle {
+        owner: Some(ObstacleOwner::Wire(1)),
+        shape: ObstacleShape::Stroke {
+            from: Pos2::ZERO,
+            to: Pos2::new(100.0, 0.0),
+            half_width: WIRE_REACH_WU,
+        },
+    };
+
+    /// A net's badge tied to [`WIRE`], its own, offered `candidates`.
+    fn tied(candidates: &[Rect]) -> BadgeLayoutInput {
+        BadgeLayoutInput {
+            own: vec![ObstacleOwner::Wire(1)],
+            tether: Some(Tether {
+                anchor: Pos2::ZERO,
+                wires: vec![(Pos2::ZERO, Pos2::new(100.0, 0.0))],
+                label: None,
+                size: Vec2::new(20.0, 6.0),
+            }),
+            ..badge(3, "n1", candidates)
+        }
+    }
+
+    /// The badge rect's gap to the wire it is tied to.
+    fn gap_to_wire(rect: Rect) -> f32 {
+        segment_distance(rect, Pos2::ZERO, Pos2::new(100.0, 0.0))
+    }
+
+    /// A net's badge whose offered spots are all taken looks wider and
+    /// stands at the nearest clear spot; one still beside its net draws no
+    /// leader.
+    #[test]
+    fn a_net_badge_with_its_spots_taken_stands_at_the_nearest_clear_one() {
+        let over = rect(0.0, -9.0);
+        let placed = layout_badges(&[tied(&[over])], &[WIRE, obstacle(over)], 1.0, VIEW);
+        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        let badge = placed[0];
+        assert_eq!(badge.candidate, 1, "a spot past its candidates");
+        assert!(!badge.rect.expand(1.0).intersects(over));
+        let gap = gap_to_wire(badge.rect);
+        assert!(
+            gap > 0.0 && gap <= NEAR_RING_WU,
+            "beside its own wire, not on it: {:?}",
+            badge.rect
+        );
+        assert_eq!(badge.leader, None, "beside its net it needs no leader");
+    }
+
+    /// With nothing clear near its net, a net's badge stands at the nearest
+    /// clear spot farther out and draws a leader from its own edge to the
+    /// net's wire.
+    #[test]
+    fn a_net_badge_with_nothing_near_clear_draws_a_leader_to_its_net() {
+        // A part over the whole wire and 12 units either side of it.
+        let crowd = Rect::from_min_max(Pos2::new(-30.0, -12.0), Pos2::new(130.0, 12.0));
+        let placed = layout_badges(
+            &[tied(&[rect(0.0, -9.0)])],
+            &[WIRE, obstacle(crowd)],
+            1.0,
+            VIEW,
+        );
+        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        let badge = placed[0];
+        assert!(!badge.rect.expand(1.0).intersects(crowd));
+        let gap = gap_to_wire(badge.rect);
+        assert!(gap > NEAR_RING_WU, "past the near ring: {:?}", badge.rect);
+        assert!(gap <= 12.0 + 1.0 + 3.0, "as near as it fits: {gap}");
+        let (from, to) = badge
+            .leader
+            .expect("a badge away from its net draws a leader");
+        assert!(
+            to.y == 0.0 && (0.0..=100.0).contains(&to.x),
+            "the leader ends on the net's wire: {to:?}"
+        );
+        assert!(
+            badge.rect.distance_to_pos(from) < 1e-3 && !badge.rect.shrink(1e-3).contains(from),
+            "the leader starts on the badge's edge: {from:?} {:?}",
+            badge.rect
+        );
+    }
+
+    /// A net's badge with no clear spot within reach is still drawn, on its
+    /// least-covered candidate, where a device's is dropped.
+    #[test]
+    fn a_net_badge_with_no_clear_spot_in_reach_is_kept() {
+        let wall = obstacle(Rect::from_min_max(
+            Pos2::new(-500.0, -500.0),
+            Pos2::new(500.0, 500.0),
+        ));
+        let candidates = [rect(0.0, -9.0), rect(0.0, 3.0)];
+        let partly = obstacle(Rect::from_min_size(
+            Pos2::new(0.0, -9.0),
+            Vec2::new(20.0, 6.0),
+        ));
+        let placed = layout_badges(&[tied(&candidates)], &[WIRE, wall, partly], 1.0, VIEW);
+        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        assert_eq!(
+            placed[0].rect,
+            rect(0.0, 3.0),
+            "the least covered candidate"
+        );
+        assert_eq!(placed[0].leader, None);
+        assert!(
+            layout_badges(&[badge(2, "R1", &candidates)], &[wall, partly], 1.0, VIEW).is_empty(),
+            "a device's badge with no room drops"
+        );
     }
 
     /// A badge stands against its own subject (the gap to its own label or
@@ -1148,7 +1461,7 @@ mod tests {
             VIEW,
         );
         type Change = (&'static str, fn(&mut Inputs));
-        let changes: [Change; 9] = [
+        let changes: [Change; 10] = [
             ("class", |inputs| inputs.0[1].class = 2),
             ("key", |inputs| inputs.0[0].key = "OUTP".to_owned()),
             ("candidate", |inputs| {
@@ -1173,6 +1486,9 @@ mod tests {
                 inputs.1.push(obstacle(rect(0.0, 40.0)))
             }),
             ("clearance", |inputs| inputs.2 = 3.0),
+            ("tether", |inputs| {
+                inputs.0[1].tether = tied(&[]).tether;
+            }),
         ];
         for (input, change) in changes {
             let memo = BadgeLayoutMemo::default();
