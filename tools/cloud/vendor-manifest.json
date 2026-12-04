@@ -8,7 +8,7 @@
   ],
   "patch": {
     "path": "tools/cloud/vendor.patch",
-    "sha256": "9df16f0b4933b74091060d0ab59f30c631b4ac52f4d9b85290fb57d6548ad8c5"
+    "sha256": "a882ed7dbde533725257be45e8dcebe1b8d551f0737a47afdc3ea738221e1ae7"
   },
   "upstream_files": {
     "crates/rspice-cloud-client/Cargo.toml": "c8810b17e6b6b73779466491f53e5fe70cc7fab11150b12aa0eb1dfdb14aac04",
@@ -54,11 +54,11 @@
   },
   "files": {
     "crates/rspice-cloud-client/Cargo.toml": "fcb1288b6866b4aa7f74ed5b9498647abcca6736d786677b7932f52db65670c8",
-    "crates/rspice-cloud-client/README.md": "7a877d7b66063e87e49f63220b14eb0af8d7ed211dc9ed50391ae095291a3198",
+    "crates/rspice-cloud-client/README.md": "e517a34d35ebdc12321070ce7519f6fa2b0f13755e0965319d1d91655dd6e278",
     "crates/rspice-cloud-client/src/artifacts.rs": "81644ddbed452cf2dfe7c992b7212a8557f5e1e777432969718e45a8c56e7f60",
     "crates/rspice-cloud-client/src/auth.rs": "3c62b57e9ce880f879655db7d30618a3348f7b7aca0e2109e47e16e38df128ee",
     "crates/rspice-cloud-client/src/circuits.rs": "1daf463d90b52c5ab902daa6c89e7393a5fdd59344d06e80704ee000f616926e",
-    "crates/rspice-cloud-client/src/client.rs": "3bf3a97e8b00c126a2f42264c9ffeecc8ed8cfdc1759ab86ce7bccafb13aa476",
+    "crates/rspice-cloud-client/src/client.rs": "0fe430e58d7b979baade2e66cd39fd673e02ff29f8c76aed677464a91b7df85c",
     "crates/rspice-cloud-client/src/clock.rs": "058222dce28740080e7126f78036013f363e763195e66510ecd6c262d7d1bc6e",
     "crates/rspice-cloud-client/src/collaboration.rs": "c21aa5a69a9a48dc6c6a823c6b2243da021c4997c0623d54b78fb138384a8dd7",
     "crates/rspice-cloud-client/src/config.rs": "db3e4585a29d03b9cc743cea55ab5eff3ec20f4883cd5e0a8393d3b10565dca3",
@@ -67,10 +67,9 @@
     "crates/rspice-cloud-client/src/idempotency.rs": "eb264e9eb62c2aec2e4db8e4202f5949a9164c347123605f81dfd785ee2f4853",
     "crates/rspice-cloud-client/src/identity.rs": "c04c979441e6632acc4d03104a151d0d554b6cd14143b3313990cbd2d9b13aef",
     "crates/rspice-cloud-client/src/invitations.rs": "6231123f5eb0596929571a072e36c8ba0aae710b62f1406f6ec4f2cd5e6494ad",
-    "crates/rspice-cloud-client/src/lib.rs": "a26dc20cf0d736e85cf8917f9486cc588aa561060bcb9a473eec03954e40314f",
+    "crates/rspice-cloud-client/src/lib.rs": "b9d0fdfd84c9ddc275ccaf2a02b3dc9d7358361ea77a3887eac429e980ef2b6b",
     "crates/rspice-cloud-client/src/licensing.rs": "396d941820a1dd040dc1d91753859a04a4c62670c134e0f139eb69e387f869ca",
     "crates/rspice-cloud-client/src/live_sessions.rs": "9bf556d7849316bb6af8b160513875a88b7282eb9b7b404384ac2f1797f5e69d",
-    "crates/rspice-cloud-client/src/model_hub.rs": "3b9a9a0fea8030088f54f37e503882b2e4da475d35af2884d94b1389674b63ca",
     "crates/rspice-cloud-client/src/native_licensing.rs": "f869c56744532ba171b30999c03d48fa74a1b86423df481f449b0bb1fe02502a",
     "crates/rspice-cloud-client/src/native_licensing/testdata/README.md": "125d336782d16056ab07ae24915dcf7bad8c9f8ab97fe99bb5f18ab29121b726",
     "crates/rspice-cloud-client/src/native_licensing/testdata/license-test-private-key.pem": "0a7749828bf46135a1de355307500c7330bc5393578c7cc28fd119191fafba71",
@@ -86,8 +85,8 @@
     "crates/rspice-cloud-client/src/wasm_transport.rs": "1ad312306f054d66433d7e16fbd34c19be8659c410e0b628744e62cc0613f549",
     "crates/rspice-cloud-client/src/workspaces.rs": "9b9964db381f95847055de0773b118562114bc552d8b8714d96c7b067961bfa1",
     "crates/rspice-cloud-contract/Cargo.toml": "4250737f95d824bf86319e22c11b16bb461d2f02f4ad129666c98ed578daea44",
-    "crates/rspice-cloud-contract/README.md": "8099678bcb19cac9ce68d7963e190690701e2f8b80e6d7461bf9569f38302136",
-    "crates/rspice-cloud-contract/src/lib.rs": "b0cfa8efb35d7c6fc43361f41612705532ce5e5d710ecc9cea923404b09782ff",
+    "crates/rspice-cloud-contract/README.md": "cfecc55acbfc7399d038531784b35a64988d20b9b64314d82271db4082bc0040",
+    "crates/rspice-cloud-contract/src/lib.rs": "a6cb47e912b04504da00b1b8212e82d29dd6da493b109268c5eee8e115f822c4",
     "crates/rspice-cloud-domain/Cargo.toml": "0a8f49eb99044e7748f4965db9f43b94152f0f6bc225ed3efd30e1f6b9875a78",
     "crates/rspice-cloud-domain/README.md": "addfa4322ebc2939d63a10932c46e3a066d72e6e88223a18508883e1adbb0181",
     "crates/rspice-cloud-domain/src/execution.rs": "03e63b23e6596801ebf6c911b6f0d32c6d740bba3fba4090a3e0bbc1a78e0de2",

@@ -26,7 +26,6 @@ types group into the resource families the service exposes:
 - **Simulation runs**: queueing one immutable revision and reading its status
 - **Publications**: sealed public pages and their published simulations
 - **Shares**: capability-token links to a circuit revision
-- **Model packs**: release upload and signed catalog download
 
 ## Protocol constants worth knowing
 

@@ -42,11 +42,11 @@ the exact workspace, principal, and role that were asked for.
 
 One module per resource family: `identity`, `governance`, `workspaces`,
 `invitations`, `circuits`, `collaboration`, `live_sessions`, `artifacts`,
-`simulations`, `publications`, `shares`, `model_hub`, `licensing`, plus
+`simulations`, `publications`, `shares`, `licensing`, plus
 `pagination` and `transfer`.
 
 Newtypes stop malformed values before a request is made rather than after:
-`PackId`, `PackVersion`, `PublicationSlug`, `ShareToken`, `InvitationToken`,
+`PublicationSlug`, `ShareToken`, `InvitationToken`,
 `PageRequest`.
 
 ## Native and browser

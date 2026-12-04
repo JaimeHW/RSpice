@@ -1,45 +1,833 @@
---- a/crates/rspice-cloud-domain/src/execution.rs
-+++ b/crates/rspice-cloud-domain/src/execution.rs
-@@ -159,13 +159,17 @@
-         _ => return false,
-     }
+diff --git a/crates/rspice-cloud-client/Cargo.toml b/crates/rspice-cloud-client/Cargo.toml
+index 806e46a..4329d68 100644
+--- a/crates/rspice-cloud-client/Cargo.toml
++++ b/crates/rspice-cloud-client/Cargo.toml
+@@ -27,6 +27,10 @@ url.workspace = true
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ getrandom.workspace = true
+ jsonwebtoken.workspace = true
++# Browser streaming uses our Fetch adapter and the workspace wasm-streams.
++# Enabling reqwest's stream feature there links a second wasm-streams version
++# with the same exported JavaScript symbols.
++reqwest = { workspace = true, features = ["stream"] }
+ tokio.workspace = true
+ tokio-util.workspace = true
  
--    let expected_engine_protocol = match manifest.revision.content_digest_version {
--        LEGACY_REVISION_CONTENT_DIGEST_VERSION if manifest.artifacts.is_empty() => 1,
--        LEGACY_REVISION_CONTENT_DIGEST_VERSION => 2,
--        CURRENT_REVISION_CONTENT_DIGEST_VERSION => 3,
-+    // Engine protocol 4 replaced protocol 3 when the adapter moved every
-+    // analysis family onto the shared typed result document. The request
-+    // envelope did not change, so both pair with revision content digest 2 and
-+    // retained protocol-3 execution evidence stays readable.
-+    let expected_engine_protocols: &[u8] = match manifest.revision.content_digest_version {
-+        LEGACY_REVISION_CONTENT_DIGEST_VERSION if manifest.artifacts.is_empty() => &[1],
-+        LEGACY_REVISION_CONTENT_DIGEST_VERSION => &[2],
-+        CURRENT_REVISION_CONTENT_DIGEST_VERSION => &[3, 4],
-         _ => return false,
-     };
--    if manifest.engine_protocol_version != expected_engine_protocol {
-+    if !expected_engine_protocols.contains(&manifest.engine_protocol_version) {
-         return false;
-     }
- 
-@@ -326,6 +330,16 @@
-             assert!(!is_valid_simulation_execution_manifest(&malformed));
-         }
- 
-+        // The adapter's protocol-4 result contract shares the version-2
-+        // revision digest, so both engine protocols read back; neither an
-+        // older nor a newer one does.
-+        let mut protocol_four = baseline.clone();
-+        protocol_four["engine_protocol_version"] = json!(4);
-+        assert!(is_valid_simulation_execution_manifest(&protocol_four));
-+        let mut protocol_five = baseline.clone();
-+        protocol_five["engine_protocol_version"] = json!(5);
-+        assert!(!is_valid_simulation_execution_manifest(&protocol_five));
+diff --git a/crates/rspice-cloud-client/README.md b/crates/rspice-cloud-client/README.md
+new file mode 100644
+index 0000000..22d2f95
+--- /dev/null
++++ b/crates/rspice-cloud-client/README.md
+@@ -0,0 +1,70 @@
++# rspice-cloud-client
 +
-         let mut duplicate = baseline.clone();
-         duplicate["artifacts"] = json!([
-             baseline["artifacts"][0].clone(),
++The HTTP client for RSpice Cloud, for native Rust applications and browser
++WebAssembly alike. It sits directly on
++[`rspice-cloud-contract`](../rspice-cloud-contract) and re-exports it as
++`contract`, so the types on the wire have one definition.
++
++`#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`.
++
++## What this client refuses to do
++
++The constraints are the design. This crate does **not**:
++
++- **own credentials**: `BearerToken<'a>` validates and *borrows* the token for
++  one request without copying or retaining it; construct it immediately before
++  the call from a platform credential store;
++- **retry mutations**: every mutating method makes exactly one network attempt
++  and returns. Retry scheduling and durable command state belong to the caller,
++  who owns the `IdempotencyKey`;
++- **accept redirects**: a redirected request is a failure, not a hop;
++- **buffer unbounded bodies**: `ClientConfig::max_response_bytes` caps every
++  response, and artifact transfers stream in chunks of at most
++  `MAX_ARTIFACT_SINK_CHUNK_BYTES`.
++
++`ClientConfig` is validated at construction, not at request time.
++`EndpointMode::Production` requires HTTPS everywhere and *distinct* origins for
++the application and for customer-controlled object bytes;
++`SharedProductionOrigin` is a rejected configuration, not a warning. Embedded
++user information in an endpoint URL is rejected outright.
++`EndpointMode::LoopbackDevelopment` relaxes the scheme only on loopback.
++
++## Idempotency
++
++Mutations that can be replayed take a validated `IdempotencyKey`: generate a
++high-entropy value once per logical mutation, persist it with the pending
++command, and reuse it only when retrying *that* command. A successful response
++must carry authenticated replay metadata from an idempotency-capable API, and
++responses are bound back to the request: a returned workspace member must match
++the exact workspace, principal, and role that were asked for.
++
++## Coverage
++
++One module per resource family: `identity`, `governance`, `workspaces`,
++`invitations`, `circuits`, `collaboration`, `live_sessions`, `artifacts`,
++`simulations`, `publications`, `shares`, `licensing`, plus
++`pagination` and `transfer`.
++
++Newtypes stop malformed values before a request is made rather than after:
++`PublicationSlug`, `ShareToken`, `InvitationToken`,
++`PageRequest`.
++
++## Native and browser
++
++Transport is target-split. Native builds use `reqwest` with `tokio`, and add
++`native_licensing`, offline PS256 verification of license leases with pinned
++issuer and audience. WebAssembly builds use `wasm_transport` and `wasm_transfer`
++over `web-sys` and `wasm-streams`. Everything above the transport is shared, so
++the two targets cannot disagree about the protocol.
++
++## Testing
++
++```text
++cargo test -p rspice-cloud-client
++```
++
++The browser transport, transfer, clock, collaboration, governance, and share
++modules also carry `wasm_bindgen_test` cases, run under a wasm test runner
++against the `wasm32-unknown-unknown` target.
++
++Licensed under the [RSpice Personal Use License](../../LICENSE).
+diff --git a/crates/rspice-cloud-client/src/client.rs b/crates/rspice-cloud-client/src/client.rs
+index c95aca9..1feb783 100644
+--- a/crates/rspice-cloud-client/src/client.rs
++++ b/crates/rspice-cloud-client/src/client.rs
+@@ -16,11 +16,10 @@ use rspice_cloud_contract::{
+     CreatedCircuitShare, CreatedLiveSession, CreatedWorkspaceInvitation, CurrentPrincipal,
+     Entitlement, IssueLicenseLeaseRequest, IssuedLicenseLease, JoinLiveSessionRequest,
+     JoinedLiveSession, LicenseJwkSet, LicenseLeaseList, LiveSession, LiveSessionPolicy,
+-    LiveSessionTicketProtocol, ModelCatalogDownload, Page, ProblemDetails, PublicPublication,
+-    Publication, SharedCircuit, SimulationRun, UpdateCircuitRequest,
+-    UpdateLiveSessionParticipantRequest, UpdateLiveSessionPolicyRequest,
+-    UpdateWorkspaceMemberRequest, UpdateWorkspaceRequest, Uuid, Workspace, WorkspaceInvitation,
+-    WorkspaceMember,
++    LiveSessionTicketProtocol, Page, ProblemDetails, PublicPublication, Publication, SharedCircuit,
++    SimulationRun, UpdateCircuitRequest, UpdateLiveSessionParticipantRequest,
++    UpdateLiveSessionPolicyRequest, UpdateWorkspaceMemberRequest, UpdateWorkspaceRequest, Uuid,
++    Workspace, WorkspaceInvitation, WorkspaceMember,
+ };
+ use serde::{Serialize, de::DeserializeOwned};
+ use url::Url;
+@@ -54,7 +53,6 @@ use crate::{
+         LiveSessionTicketFailure, joined_session_is_coherent, valid_join_code, valid_live_session,
+         validate_live_session_ticket,
+     },
+-    model_hub::{PACK_ARCHIVE_KIND, PackId, PackVersion, valid_model_catalog_download},
+     pagination::{valid_page_parts, valid_page_shape},
+     publications::{
+         PublicationSlug, publication_api_path, publication_matches_request,
+@@ -1458,72 +1456,6 @@ impl CloudClient {
+         require_shared_circuit(response, Some(circuit_id), StatusCode::OK)
+     }
+ 
+-    /// Resolves the current signed model-catalog snapshot without authentication.
+-    ///
+-    /// The returned handoff carries no catalog content: it is the exact length
+-    /// and digest of an opaque signed blob plus a short-lived capability to
+-    /// fetch it. A caller downloads those bytes, proves them against
+-    /// `content_sha256`, and decodes them with the pack trust crate against its
+-    /// own compiled-in public key, so this client never becomes a second,
+-    /// weaker authority over what the catalog says.
+-    pub async fn model_catalog(&self) -> Result<CloudResponse<ModelCatalogDownload>, CloudError> {
+-        let url = self.url(["api", API_VERSION, "model-hub", "catalog"])?;
+-        let response: CloudResponse<ModelCatalogDownload> =
+-            self.get_json(url, None, &[StatusCode::OK]).await?;
+-        if !valid_model_catalog_download(
+-            &response.body,
+-            self.config.mode,
+-            &self.config.object_storage_origin,
+-        ) {
+-            return Err(CloudError::Protocol {
+-                failure: ProtocolFailure::InvalidSuccessResponse,
+-                status: Some(StatusCode::OK.as_u16()),
+-                metadata: response.metadata,
+-            });
+-        }
+-        Ok(response)
+-    }
+-
+-    /// Issues a short-lived download for one published pack release archive.
+-    ///
+-    /// A withdrawn release stays resolvable so a project that pinned it keeps
+-    /// opening. The archive's own signature is what admits it; this handoff
+-    /// only proves which bytes to fetch and that they came from this
+-    /// deployment's object storage.
+-    pub async fn model_pack_download(
+-        &self,
+-        pack_id: PackId<'_>,
+-        version: PackVersion<'_>,
+-    ) -> Result<CloudResponse<ArtifactDownload>, CloudError> {
+-        let url = self.url([
+-            "api",
+-            API_VERSION,
+-            "model-hub",
+-            "packs",
+-            pack_id.value(),
+-            "releases",
+-            version.value(),
+-            "download",
+-        ])?;
+-        let response: CloudResponse<ArtifactDownload> =
+-            self.get_json(url, None, &[StatusCode::OK]).await?;
+-        if response.body.kind != PACK_ARCHIVE_KIND {
+-            return Err(CloudError::Protocol {
+-                failure: ProtocolFailure::InvalidSuccessResponse,
+-                status: Some(StatusCode::OK.as_u16()),
+-                metadata: response.metadata,
+-            });
+-        }
+-        let artifact_id = response.body.artifact_id;
+-        require_artifact_download(
+-            response,
+-            artifact_id,
+-            self.config.mode,
+-            &self.config.object_storage_origin,
+-            StatusCode::OK,
+-        )
+-    }
+-
+     /// Lists non-secret bearer-share metadata for one managed circuit.
+     pub async fn list_circuit_shares(
+         &self,
+diff --git a/crates/rspice-cloud-client/src/lib.rs b/crates/rspice-cloud-client/src/lib.rs
+index 4d8addb..1c324f2 100644
+--- a/crates/rspice-cloud-client/src/lib.rs
++++ b/crates/rspice-cloud-client/src/lib.rs
+@@ -21,7 +21,6 @@ mod identity;
+ mod invitations;
+ mod licensing;
+ mod live_sessions;
+-mod model_hub;
+ #[cfg(not(target_arch = "wasm32"))]
+ mod native_licensing;
+ #[cfg(not(target_arch = "wasm32"))]
+@@ -45,7 +44,6 @@ pub use config::{ClientConfig, ConfigurationError, EndpointMode};
+ pub use error::{CloudError, ProtocolFailure, ResponseMetadata, TransportFailure};
+ pub use idempotency::{IdempotencyKey, IdempotencyKeyError};
+ pub use invitations::CreateWorkspaceInvitation;
+-pub use model_hub::{PackId, PackIdError, PackVersion, PackVersionError};
+ #[cfg(not(target_arch = "wasm32"))]
+ pub use native_licensing::{
+     NativeLicenseVerificationError, NativeLicenseVerificationFailure, NativeLicenseVerifier,
+diff --git a/crates/rspice-cloud-client/src/model_hub.rs b/crates/rspice-cloud-client/src/model_hub.rs
+deleted file mode 100644
+index d76d6cf..0000000
+--- a/crates/rspice-cloud-client/src/model_hub.rs
++++ /dev/null
+@@ -1,361 +0,0 @@
+-use std::{error::Error, fmt};
+-
+-use rspice_cloud_contract::{ArtifactKind, ModelCatalogDownload};
+-use url::Url;
+-
+-use crate::{
+-    EndpointMode,
+-    artifacts::{
+-        DOWNLOAD_QUERY_NAMES, DOWNLOAD_SIGNED_HEADERS, MAX_DOWNLOAD_PRESIGN_SECONDS,
+-        MIN_DOWNLOAD_PRESIGN_SECONDS, valid_download_response_policy, valid_sigv4_capability,
+-        valid_storage_capability_url,
+-    },
+-    validation::{decode_lower_hex_sha256, parse_timestamp_text},
+-};
+-
+-/// The pack format's fixed snapshot ceiling, mirrored so an oversized handoff
+-/// is refused before a single byte is fetched.
+-const MAX_CATALOG_SNAPSHOT_BYTES: u64 = 32 * 1024 * 1024;
+-const MAX_PACK_IDENTIFIER_BYTES: usize = 64;
+-
+-/// Validated, borrowed Model Hub pack identifier used in a hub route path.
+-///
+-/// The grammar mirrors the pack format's own `pack.id` rule so a value this
+-/// client will place in a URL is one the signed manifest could have carried.
+-/// It is a request-shaping check, never a trust decision: the archive's
+-/// signature remains the only authority over what a pack actually is.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub struct PackId<'a>(&'a str);
+-
+-impl<'a> PackId<'a> {
+-    /// Validates the exact `rspice-<family>` lowercase kebab-case grammar.
+-    pub fn new(value: &'a str) -> Result<Self, PackIdError> {
+-        valid_pack_id(value)
+-            .then_some(Self(value))
+-            .ok_or(PackIdError)
+-    }
+-
+-    /// Returns the pack identifier text.
+-    pub const fn as_str(self) -> &'a str {
+-        self.0
+-    }
+-
+-    pub(crate) const fn value(self) -> &'a str {
+-        self.0
+-    }
+-}
+-
+-/// A value did not match the exact RSpice pack-identifier grammar.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub struct PackIdError;
+-
+-impl fmt::Display for PackIdError {
+-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+-        formatter.write_str("pack identifier must be rspice-<family> in lowercase kebab case")
+-    }
+-}
+-
+-impl Error for PackIdError {}
+-
+-/// Validated, borrowed Model Hub release version used in a hub route path.
+-///
+-/// The grammar is Semantic Versioning 2.0.0, mirroring the pack format's own
+-/// release rule for the same reason [`PackId`] mirrors its identifier rule.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub struct PackVersion<'a>(&'a str);
+-
+-impl<'a> PackVersion<'a> {
+-    /// Validates the exact Semantic Versioning 2.0.0 grammar.
+-    pub fn new(value: &'a str) -> Result<Self, PackVersionError> {
+-        valid_semantic_version(value)
+-            .then_some(Self(value))
+-            .ok_or(PackVersionError)
+-    }
+-
+-    /// Returns the release version text.
+-    pub const fn as_str(self) -> &'a str {
+-        self.0
+-    }
+-
+-    pub(crate) const fn value(self) -> &'a str {
+-        self.0
+-    }
+-}
+-
+-/// A value did not match the exact Semantic Versioning 2.0.0 grammar.
+-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+-pub struct PackVersionError;
+-
+-impl fmt::Display for PackVersionError {
+-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+-        formatter.write_str("pack version must be a Semantic Versioning 2.0.0 release")
+-    }
+-}
+-
+-impl Error for PackVersionError {}
+-
+-/// Proves a catalog handoff is self-verifying before the snapshot is fetched.
+-///
+-/// The handoff carries no catalog content, so the only facts to check are the
+-/// ones that let the caller reject the wrong bytes without asking the service
+-/// again: a real generation, a bounded exact length, an exact digest, and a
+-/// download capability that points at this deployment's object storage under
+-/// the same inert, short-lived, non-cacheable policy every artifact uses.
+-pub(crate) fn valid_model_catalog_download(
+-    download: &ModelCatalogDownload,
+-    mode: EndpointMode,
+-    object_storage_origin: &Url,
+-) -> bool {
+-    download.generation > 0
+-        && (1..=MAX_CATALOG_SNAPSHOT_BYTES).contains(&download.content_length)
+-        && decode_lower_hex_sha256(&download.content_sha256).is_some()
+-        && parse_timestamp_text(&download.signed_at).is_some()
+-        && valid_storage_capability_url(&download.download_url, mode, object_storage_origin)
+-        && valid_download_response_policy(&download.download_url)
+-        && valid_sigv4_capability(
+-            &download.download_url,
+-            &download.download_expires_at,
+-            MIN_DOWNLOAD_PRESIGN_SECONDS,
+-            MAX_DOWNLOAD_PRESIGN_SECONDS,
+-            DOWNLOAD_SIGNED_HEADERS,
+-            &DOWNLOAD_QUERY_NAMES,
+-        )
+-}
+-
+-/// The classification a Model Hub archive download must report. The hub stores
+-/// every `.rspicepack` as a model library, so a handoff of any other kind is
+-/// the wrong object regardless of how well formed it is.
+-pub(crate) const PACK_ARCHIVE_KIND: ArtifactKind = ArtifactKind::ModelLibrary;
+-
+-fn valid_pack_id(value: &str) -> bool {
+-    let family = value.strip_prefix("rspice-").unwrap_or_default();
+-    !family.is_empty() && valid_kebab(value)
+-}
+-
+-fn valid_kebab(value: &str) -> bool {
+-    !value.is_empty()
+-        && value.len() <= MAX_PACK_IDENTIFIER_BYTES
+-        && value
+-            .bytes()
+-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+-        && !value.starts_with('-')
+-        && !value.ends_with('-')
+-        && !value.contains("--")
+-}
+-
+-fn valid_semantic_version(value: &str) -> bool {
+-    if value.is_empty() || value.len() > MAX_PACK_IDENTIFIER_BYTES || !value.is_ascii() {
+-        return false;
+-    }
+-    let boundary = value
+-        .bytes()
+-        .position(|byte| matches!(byte, b'-' | b'+'))
+-        .unwrap_or(value.len());
+-    let (core, remainder) = value.split_at(boundary);
+-    let mut numbers = core.split('.');
+-    for _ in 0..3 {
+-        let Some(number) = numbers.next() else {
+-            return false;
+-        };
+-        if !valid_numeric_identifier(number) {
+-            return false;
+-        }
+-    }
+-    if numbers.next().is_some() {
+-        return false;
+-    }
+-    let (prerelease, build) = match remainder.strip_prefix('-') {
+-        Some(rest) => match rest.split_once('+') {
+-            Some((prerelease, build)) => (Some(prerelease), Some(build)),
+-            None => (Some(rest), None),
+-        },
+-        None => (None, remainder.strip_prefix('+')),
+-    };
+-    prerelease.is_none_or(|prerelease| {
+-        prerelease.split('.').all(|identifier| {
+-            valid_version_identifier(identifier)
+-                && (!identifier.bytes().all(|byte| byte.is_ascii_digit())
+-                    || valid_numeric_identifier(identifier))
+-        })
+-    }) && build.is_none_or(|build| build.split('.').all(valid_version_identifier))
+-}
+-
+-fn valid_version_identifier(value: &str) -> bool {
+-    !value.is_empty()
+-        && value
+-            .bytes()
+-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+-}
+-
+-fn valid_numeric_identifier(value: &str) -> bool {
+-    !value.is_empty()
+-        && value.bytes().all(|byte| byte.is_ascii_digit())
+-        && (value == "0" || !value.starts_with('0'))
+-}
+-
+-#[cfg(test)]
+-mod tests {
+-    use super::*;
+-
+-    const DOWNLOAD_SECRET: &str =
+-        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+-
+-    fn object_storage_origin() -> Url {
+-        Url::parse("http://127.0.0.1:9000").expect("loopback object storage origin")
+-    }
+-
+-    fn catalog_url() -> String {
+-        format!(
+-            "http://127.0.0.1:9000/model-hub/catalog/7.rspicecat?\
+-             X-Amz-Algorithm=AWS4-HMAC-SHA256&\
+-             X-Amz-Credential=TESTACCESS%2F20260815%2Fus-east-1%2Fs3%2Faws4_request&\
+-             X-Amz-Date=20260815T000000Z&\
+-             X-Amz-Expires=300&\
+-             X-Amz-SignedHeaders=host&\
+-             response-cache-control=private%2C%20no-store&\
+-             response-content-disposition=attachment&\
+-             response-content-type=application%2Foctet-stream&\
+-             X-Amz-Signature={DOWNLOAD_SECRET}"
+-        )
+-    }
+-
+-    fn catalog() -> ModelCatalogDownload {
+-        ModelCatalogDownload {
+-            generation: 7,
+-            content_length: 4_096,
+-            content_sha256: "0a".repeat(32),
+-            signed_at: "2026-08-15T00:00:00Z".to_owned(),
+-            download_url: catalog_url(),
+-            download_expires_at: "2026-08-15T00:05:00Z".to_owned(),
+-        }
+-    }
+-
+-    #[test]
+-    fn pack_identifiers_and_versions_use_the_exact_format_grammar() {
+-        for accepted in ["rspice-opamps", "rspice-bjt-small-signal", "rspice-a1"] {
+-            assert!(PackId::new(accepted).is_ok(), "{accepted:?} is a pack id");
+-        }
+-        for refused in [
+-            "",
+-            "rspice-",
+-            "opamps",
+-            "RSPICE-OPAMPS",
+-            "rspice--opamps",
+-            "rspice-opamps-",
+-            "rspice-op/amps",
+-            "rspice-op amps",
+-            "../secrets",
+-        ] {
+-            assert!(
+-                PackId::new(refused).is_err(),
+-                "{refused:?} is not a pack id"
+-            );
+-        }
+-
+-        for accepted in [
+-            "1.0.0",
+-            "0.1.0",
+-            "1.2.3-rc.1",
+-            "1.2.3+build.5",
+-            "1.2.3-rc.1+b",
+-        ] {
+-            assert!(
+-                PackVersion::new(accepted).is_ok(),
+-                "{accepted:?} is a version"
+-            );
+-        }
+-        for refused in [
+-            "",
+-            "1.0",
+-            "1.0.0.0",
+-            "01.0.0",
+-            "1.0.0-",
+-            "1.0.0-01",
+-            "1.0.0+",
+-            "v1.0.0",
+-            "1.0.0/../secrets",
+-            "latest",
+-        ] {
+-            assert!(
+-                PackVersion::new(refused).is_err(),
+-                "{refused:?} is not a version"
+-            );
+-        }
+-    }
+-
+-    #[test]
+-    fn a_catalog_handoff_must_be_bounded_exact_and_capability_shaped() {
+-        assert!(valid_model_catalog_download(
+-            &catalog(),
+-            EndpointMode::LoopbackDevelopment,
+-            &object_storage_origin(),
+-        ));
+-
+-        let unpublished = ModelCatalogDownload {
+-            generation: 0,
+-            ..catalog()
+-        };
+-        assert!(!valid_model_catalog_download(
+-            &unpublished,
+-            EndpointMode::LoopbackDevelopment,
+-            &object_storage_origin(),
+-        ));
+-
+-        let unbounded = ModelCatalogDownload {
+-            content_length: MAX_CATALOG_SNAPSHOT_BYTES + 1,
+-            ..catalog()
+-        };
+-        assert!(!valid_model_catalog_download(
+-            &unbounded,
+-            EndpointMode::LoopbackDevelopment,
+-            &object_storage_origin(),
+-        ));
+-
+-        let empty = ModelCatalogDownload {
+-            content_length: 0,
+-            ..catalog()
+-        };
+-        assert!(!valid_model_catalog_download(
+-            &empty,
+-            EndpointMode::LoopbackDevelopment,
+-            &object_storage_origin(),
+-        ));
+-
+-        let uppercase_digest = ModelCatalogDownload {
+-            content_sha256: "0A".repeat(32),
+-            ..catalog()
+-        };
+-        assert!(!valid_model_catalog_download(
+-            &uppercase_digest,
+-            EndpointMode::LoopbackDevelopment,
+-            &object_storage_origin(),
+-        ));
+-
+-        let foreign_origin = ModelCatalogDownload {
+-            download_url: catalog_url().replace("127.0.0.1:9000", "objects.invalid"),
+-            ..catalog()
+-        };
+-        assert!(!valid_model_catalog_download(
+-            &foreign_origin,
+-            EndpointMode::LoopbackDevelopment,
+-            &object_storage_origin(),
+-        ));
+-
+-        let cacheable = ModelCatalogDownload {
+-            download_url: catalog_url().replace("private%2C%20no-store", "public"),
+-            ..catalog()
+-        };
+-        assert!(!valid_model_catalog_download(
+-            &cacheable,
+-            EndpointMode::LoopbackDevelopment,
+-            &object_storage_origin(),
+-        ));
+-
+-        let plaintext_in_production = catalog();
+-        assert!(!valid_model_catalog_download(
+-            &plaintext_in_production,
+-            EndpointMode::Production,
+-            &object_storage_origin(),
+-        ));
+-    }
+-}
+diff --git a/crates/rspice-cloud-contract/README.md b/crates/rspice-cloud-contract/README.md
+new file mode 100644
+index 0000000..90ce2b0
+--- /dev/null
++++ b/crates/rspice-cloud-contract/README.md
+@@ -0,0 +1,55 @@
++# rspice-cloud-contract
++
++The RSpice Cloud HTTP contract as Rust types. The API serializes these types and
++every Rust client deserializes these same types, so the wire format has one
++definition rather than two that drift.
++
++It sits directly on `rspice-cloud-domain` and adds no machinery: no HTTP client,
++database, async runtime, platform binding, credential handling, or secret
++storage. `#![forbid(unsafe_code)]`.
++
++## Surface
++
++`API_VERSION` is `v1` and `SERVICE_NAME` is `rspice-cloud-api`. Errors are
++problem details (`ProblemDetails`: `type`, `title`, `status`, `detail`,
++`instance`); list endpoints return a cursor-paginated `Page<T>`. Beyond that the
++types group into the resource families the service exposes:
++
++- **Identity and entitlement**: `CurrentPrincipal`, `Entitlement`,
++  `LicenseJwkSet`, license lease issuance
++- **Workspaces**: membership, roles, invitations, `AuditEvent`
++- **Circuits and revisions**: creation, update, immutable revision records
++- **Collaboration**: Automerge document sessions and live sessions with their
++  policy, participants, and join codes
++- **Artifacts**: checksum-bound direct-to-object-storage upload and download
++  sessions
++- **Simulation runs**: queueing one immutable revision and reading its status
++- **Publications**: sealed public pages and their published simulations
++- **Shares**: capability-token links to a circuit revision
++
++## Protocol constants worth knowing
++
++WebSocket subprotocols are named here so client and relay cannot disagree:
++`COLLABORATION_PROTOCOL` (`rspice.automerge.v1`) and `LIVE_SESSION_PROTOCOL`
++(`rspice.live-session.v2`). Every live-session relay frame is prefixed with a
++`LiveSessionFrameClass` byte; the relay enforces participant capability by that
++class alone and never interprets payload bytes, which is what keeps a viewer
++from sending document edits without the relay parsing Automerge.
++
++Capability tokens are exactly `CAPABILITY_TOKEN_BYTES` (32) of entropy encoded
++as `CAPABILITY_TOKEN_LENGTH` (43) base64url characters;
++`is_canonical_capability_token` rejects any other spelling of the same value.
++
++License verification keys are RSA JWKs bounded by
++`MIN_LICENSE_RSA_MODULUS_BITS` and `MAX_LICENSE_RSA_MODULUS_BITS`, with the
++exponent pinned to `LICENSE_RSA_PUBLIC_EXPONENT`. The `is_valid_license_*`
++predicates are the shared judgment, so client and service accept the same key
++sets.
++
++## Testing
++
++```text
++cargo test -p rspice-cloud-contract
++```
++
++Licensed under the [RSpice Personal Use License](../../LICENSE).
+diff --git a/crates/rspice-cloud-contract/src/lib.rs b/crates/rspice-cloud-contract/src/lib.rs
+index 03fcff9..0a48f99 100644
+--- a/crates/rspice-cloud-contract/src/lib.rs
++++ b/crates/rspice-cloud-contract/src/lib.rs
+@@ -863,114 +863,6 @@ pub struct ArtifactDownload {
+     pub download_expires_at: String,
+ }
+ 
+-/// Lifecycle of one immutable Model Hub pack release.
+-///
+-/// A withdrawn release stays downloadable so a project that pinned it keeps
+-/// resolving; withdrawal only removes it from the next catalog snapshot.
+-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+-#[serde(rename_all = "snake_case")]
+-pub enum ModelPackReleaseState {
+-    /// Created, awaiting its verified archive upload and publication.
+-    Draft,
+-    /// Verified, signed, and listed by the current catalog snapshot.
+-    Published,
+-    /// Delisted from the catalog while remaining resolvable by pinned clients.
+-    Withdrawn,
+-}
+-
+-impl ModelPackReleaseState {
+-    /// Returns the canonical serialized vocabulary value.
+-    #[must_use]
+-    pub const fn as_str(self) -> &'static str {
+-        match self {
+-            Self::Draft => "draft",
+-            Self::Published => "published",
+-            Self::Withdrawn => "withdrawn",
+-        }
+-    }
+-
+-    /// Parses one canonical serialized vocabulary value.
+-    #[must_use]
+-    pub const fn from_wire_name(value: &str) -> Option<Self> {
+-        match value.as_bytes() {
+-            b"draft" => Some(Self::Draft),
+-            b"published" => Some(Self::Published),
+-            b"withdrawn" => Some(Self::Withdrawn),
+-            _ => None,
+-        }
+-    }
+-}
+-
+-/// Creates a draft Model Hub release and its checksum-bound archive upload.
+-///
+-/// `manifest` is the exact signed `manifest.json` the `.rspicepack` carries.
+-/// The service re-derives every other pack fact from it and refuses to publish
+-/// until the uploaded archive proves that same document under its signature.
+-#[derive(Clone, Deserialize, PartialEq, Serialize)]
+-#[serde(deny_unknown_fields)]
+-pub struct CreateModelPackReleaseRequest {
+-    /// Workspace that owns the uploaded archive artifact.
+-    pub workspace_id: Uuid,
+-    /// Canonical `pack.id`, which must equal the manifest's own value.
+-    pub pack_id: String,
+-    /// Semantic version, which must equal the manifest's own value.
+-    pub version: String,
+-    pub manifest: Value,
+-    /// Exact byte length of the `.rspicepack` archive.
+-    pub archive_length: u64,
+-    /// Lowercase hexadecimal SHA-256 of the exact archive bytes.
+-    pub archive_sha256: String,
+-}
+-
+-/// Immutable Model Hub release identity and lifecycle metadata.
+-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+-pub struct ModelPackRelease {
+-    pub id: Uuid,
+-    pub pack_id: String,
+-    pub name: String,
+-    pub category: String,
+-    pub version: String,
+-    pub state: ModelPackReleaseState,
+-    pub archive_length: u64,
+-    pub archive_sha256: String,
+-    /// Artifact carrying the archive bytes, for the workspace artifact plane.
+-    pub artifact_id: Uuid,
+-    pub workspace_id: Uuid,
+-    pub created_at: String,
+-    pub updated_at: String,
+-    pub published_at: Option<String>,
+-    pub withdrawn_at: Option<String>,
+-}
+-
+-/// Draft release plus its short-lived direct archive-upload capability.
+-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+-pub struct ModelPackReleaseUpload {
+-    pub release: ModelPackRelease,
+-    pub upload_url: String,
+-    pub upload_headers: BTreeMap<String, String>,
+-    pub upload_expires_at: String,
+-}
+-
+-/// Short-lived, self-verifying handoff for the current signed catalog.
+-///
+-/// The snapshot itself is an opaque signed blob: a client downloads these
+-/// bytes, checks them against `content_sha256`, and decodes them with the pack
+-/// trust crate against its own compiled-in public key. This contract carries
+-/// no catalog content and therefore never becomes a second, weaker authority.
+-#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+-pub struct ModelCatalogDownload {
+-    /// Monotonic identity of this snapshot. A client that already holds this
+-    /// generation can skip the download entirely.
+-    pub generation: u64,
+-    pub content_length: u64,
+-    /// Lowercase hexadecimal SHA-256 of the exact snapshot bytes.
+-    pub content_sha256: String,
+-    /// Instant the service signed this snapshot.
+-    pub signed_at: String,
+-    pub download_url: String,
+-    pub download_expires_at: String,
+-}
+-
+ /// Invitation metadata returned after retry-safe workspace invitation creation.
+ ///
+ /// `token` is null for preferred client-committed issuance. It is populated
+@@ -1625,67 +1517,6 @@ mod tests {
+         assert_eq!(download.artifact_id, Uuid::from_u128(12));
+         assert_eq!(download.download_expires_at, "2026-07-19T00:05:00Z");
+ 
+-        let release = serde_json::from_value::<ModelPackReleaseUpload>(json!({
+-            "release": {
+-                "id": Uuid::from_u128(20),
+-                "pack_id": "rspice-opamps",
+-                "name": "RSpice Op-Amps",
+-                "category": "ic-analog",
+-                "version": "1.0.0",
+-                "state": "draft",
+-                "archive_length": 48122,
+-                "archive_sha256": "ab".repeat(32),
+-                "artifact_id": Uuid::from_u128(21),
+-                "workspace_id": Uuid::from_u128(9),
+-                "created_at": "2026-08-15T09:30:00Z",
+-                "updated_at": "2026-08-15T09:30:00Z",
+-                "published_at": null,
+-                "withdrawn_at": null,
+-                "future_download_count": 0
+-            },
+-            "upload_url": "https://objects.rspice.test/presigned",
+-            "upload_headers": {"content-type": "application/vnd.rspice.pack"},
+-            "upload_expires_at": "2026-08-15T09:45:00Z",
+-            "future_transport": "s3"
+-        }))
+-        .expect("additive model pack release fields remain compatible");
+-        assert_eq!(release.release.state, ModelPackReleaseState::Draft);
+-        assert_eq!(release.release.pack_id, "rspice-opamps");
+-
+-        assert_eq!(
+-            ModelPackReleaseState::from_wire_name(ModelPackReleaseState::Withdrawn.as_str()),
+-            Some(ModelPackReleaseState::Withdrawn)
+-        );
+-        assert_eq!(ModelPackReleaseState::from_wire_name("future_state"), None);
+-
+-        let catalog = serde_json::from_value::<ModelCatalogDownload>(json!({
+-            "generation": 7,
+-            "content_length": 40960,
+-            "content_sha256": "cd".repeat(32),
+-            "signed_at": "2026-08-15T09:30:00Z",
+-            "download_url": "https://objects.rspice.test/presigned",
+-            "download_expires_at": "2026-08-15T09:35:00Z",
+-            "future_compression": "zlib"
+-        }))
+-        .expect("additive catalog handoff fields remain compatible");
+-        assert_eq!(catalog.generation, 7);
+-
+-        // The hub request contract stays closed: a client that invents a pack
+-        // fact must be refused rather than have it silently ignored, because
+-        // every pack fact is owned by the signed manifest.
+-        assert!(
+-            serde_json::from_value::<CreateModelPackReleaseRequest>(json!({
+-                "workspace_id": Uuid::from_u128(9),
+-                "pack_id": "rspice-opamps",
+-                "version": "1.0.0",
+-                "manifest": {"schema": 1},
+-                "archive_length": 48122,
+-                "archive_sha256": "ab".repeat(32),
+-                "category": "ic-analog"
+-            }))
+-            .is_err()
+-        );
+-
+         assert!(
+             serde_json::from_value::<CircuitShare>(json!({
+                 "id": Uuid::from_u128(11),
+diff --git a/crates/rspice-cloud-domain/README.md b/crates/rspice-cloud-domain/README.md
+new file mode 100644
+index 0000000..84661ea
 --- /dev/null
 +++ b/crates/rspice-cloud-domain/README.md
 @@ -0,0 +1,48 @@
@@ -91,148 +879,47 @@
 +```
 +
 +Licensed under the [RSpice Personal Use License](../../LICENSE).
---- /dev/null
-+++ b/crates/rspice-cloud-contract/README.md
-@@ -0,0 +1,56 @@
-+# rspice-cloud-contract
+diff --git a/crates/rspice-cloud-domain/src/execution.rs b/crates/rspice-cloud-domain/src/execution.rs
+index 95fe9f4..8f469a5 100644
+--- a/crates/rspice-cloud-domain/src/execution.rs
++++ b/crates/rspice-cloud-domain/src/execution.rs
+@@ -159,13 +159,17 @@ fn is_valid_manifest(manifest: &SimulationExecutionManifest) -> bool {
+         _ => return false,
+     }
+ 
+-    let expected_engine_protocol = match manifest.revision.content_digest_version {
+-        LEGACY_REVISION_CONTENT_DIGEST_VERSION if manifest.artifacts.is_empty() => 1,
+-        LEGACY_REVISION_CONTENT_DIGEST_VERSION => 2,
+-        CURRENT_REVISION_CONTENT_DIGEST_VERSION => 3,
++    // Engine protocol 4 replaced protocol 3 when the adapter moved every
++    // analysis family onto the shared typed result document. The request
++    // envelope did not change, so both pair with revision content digest 2 and
++    // retained protocol-3 execution evidence stays readable.
++    let expected_engine_protocols: &[u8] = match manifest.revision.content_digest_version {
++        LEGACY_REVISION_CONTENT_DIGEST_VERSION if manifest.artifacts.is_empty() => &[1],
++        LEGACY_REVISION_CONTENT_DIGEST_VERSION => &[2],
++        CURRENT_REVISION_CONTENT_DIGEST_VERSION => &[3, 4],
+         _ => return false,
+     };
+-    if manifest.engine_protocol_version != expected_engine_protocol {
++    if !expected_engine_protocols.contains(&manifest.engine_protocol_version) {
+         return false;
+     }
+ 
+@@ -326,6 +330,16 @@ mod tests {
+             assert!(!is_valid_simulation_execution_manifest(&malformed));
+         }
+ 
++        // The adapter's protocol-4 result contract shares the version-2
++        // revision digest, so both engine protocols read back; neither an
++        // older nor a newer one does.
++        let mut protocol_four = baseline.clone();
++        protocol_four["engine_protocol_version"] = json!(4);
++        assert!(is_valid_simulation_execution_manifest(&protocol_four));
++        let mut protocol_five = baseline.clone();
++        protocol_five["engine_protocol_version"] = json!(5);
++        assert!(!is_valid_simulation_execution_manifest(&protocol_five));
 +
-+The RSpice Cloud HTTP contract as Rust types. The API serializes these types and
-+every Rust client deserializes these same types, so the wire format has one
-+definition rather than two that drift.
-+
-+It sits directly on `rspice-cloud-domain` and adds no machinery: no HTTP client,
-+database, async runtime, platform binding, credential handling, or secret
-+storage. `#![forbid(unsafe_code)]`.
-+
-+## Surface
-+
-+`API_VERSION` is `v1` and `SERVICE_NAME` is `rspice-cloud-api`. Errors are
-+problem details (`ProblemDetails`: `type`, `title`, `status`, `detail`,
-+`instance`); list endpoints return a cursor-paginated `Page<T>`. Beyond that the
-+types group into the resource families the service exposes:
-+
-+- **Identity and entitlement**: `CurrentPrincipal`, `Entitlement`,
-+  `LicenseJwkSet`, license lease issuance
-+- **Workspaces**: membership, roles, invitations, `AuditEvent`
-+- **Circuits and revisions**: creation, update, immutable revision records
-+- **Collaboration**: Automerge document sessions and live sessions with their
-+  policy, participants, and join codes
-+- **Artifacts**: checksum-bound direct-to-object-storage upload and download
-+  sessions
-+- **Simulation runs**: queueing one immutable revision and reading its status
-+- **Publications**: sealed public pages and their published simulations
-+- **Shares**: capability-token links to a circuit revision
-+- **Model packs**: release upload and signed catalog download
-+
-+## Protocol constants worth knowing
-+
-+WebSocket subprotocols are named here so client and relay cannot disagree:
-+`COLLABORATION_PROTOCOL` (`rspice.automerge.v1`) and `LIVE_SESSION_PROTOCOL`
-+(`rspice.live-session.v2`). Every live-session relay frame is prefixed with a
-+`LiveSessionFrameClass` byte; the relay enforces participant capability by that
-+class alone and never interprets payload bytes, which is what keeps a viewer
-+from sending document edits without the relay parsing Automerge.
-+
-+Capability tokens are exactly `CAPABILITY_TOKEN_BYTES` (32) of entropy encoded
-+as `CAPABILITY_TOKEN_LENGTH` (43) base64url characters;
-+`is_canonical_capability_token` rejects any other spelling of the same value.
-+
-+License verification keys are RSA JWKs bounded by
-+`MIN_LICENSE_RSA_MODULUS_BITS` and `MAX_LICENSE_RSA_MODULUS_BITS`, with the
-+exponent pinned to `LICENSE_RSA_PUBLIC_EXPONENT`. The `is_valid_license_*`
-+predicates are the shared judgment, so client and service accept the same key
-+sets.
-+
-+## Testing
-+
-+```text
-+cargo test -p rspice-cloud-contract
-+```
-+
-+Licensed under the [RSpice Personal Use License](../../LICENSE).
---- /dev/null
-+++ b/crates/rspice-cloud-client/README.md
-@@ -0,0 +1,70 @@
-+# rspice-cloud-client
-+
-+The HTTP client for RSpice Cloud, for native Rust applications and browser
-+WebAssembly alike. It sits directly on
-+[`rspice-cloud-contract`](../rspice-cloud-contract) and re-exports it as
-+`contract`, so the types on the wire have one definition.
-+
-+`#![forbid(unsafe_code)]`, `#![deny(missing_docs)]`.
-+
-+## What this client refuses to do
-+
-+The constraints are the design. This crate does **not**:
-+
-+- **own credentials**: `BearerToken<'a>` validates and *borrows* the token for
-+  one request without copying or retaining it; construct it immediately before
-+  the call from a platform credential store;
-+- **retry mutations**: every mutating method makes exactly one network attempt
-+  and returns. Retry scheduling and durable command state belong to the caller,
-+  who owns the `IdempotencyKey`;
-+- **accept redirects**: a redirected request is a failure, not a hop;
-+- **buffer unbounded bodies**: `ClientConfig::max_response_bytes` caps every
-+  response, and artifact transfers stream in chunks of at most
-+  `MAX_ARTIFACT_SINK_CHUNK_BYTES`.
-+
-+`ClientConfig` is validated at construction, not at request time.
-+`EndpointMode::Production` requires HTTPS everywhere and *distinct* origins for
-+the application and for customer-controlled object bytes;
-+`SharedProductionOrigin` is a rejected configuration, not a warning. Embedded
-+user information in an endpoint URL is rejected outright.
-+`EndpointMode::LoopbackDevelopment` relaxes the scheme only on loopback.
-+
-+## Idempotency
-+
-+Mutations that can be replayed take a validated `IdempotencyKey`: generate a
-+high-entropy value once per logical mutation, persist it with the pending
-+command, and reuse it only when retrying *that* command. A successful response
-+must carry authenticated replay metadata from an idempotency-capable API, and
-+responses are bound back to the request: a returned workspace member must match
-+the exact workspace, principal, and role that were asked for.
-+
-+## Coverage
-+
-+One module per resource family: `identity`, `governance`, `workspaces`,
-+`invitations`, `circuits`, `collaboration`, `live_sessions`, `artifacts`,
-+`simulations`, `publications`, `shares`, `model_hub`, `licensing`, plus
-+`pagination` and `transfer`.
-+
-+Newtypes stop malformed values before a request is made rather than after:
-+`PackId`, `PackVersion`, `PublicationSlug`, `ShareToken`, `InvitationToken`,
-+`PageRequest`.
-+
-+## Native and browser
-+
-+Transport is target-split. Native builds use `reqwest` with `tokio`, and add
-+`native_licensing`, offline PS256 verification of license leases with pinned
-+issuer and audience. WebAssembly builds use `wasm_transport` and `wasm_transfer`
-+over `web-sys` and `wasm-streams`. Everything above the transport is shared, so
-+the two targets cannot disagree about the protocol.
-+
-+## Testing
-+
-+```text
-+cargo test -p rspice-cloud-client
-+```
-+
-+The browser transport, transfer, clock, collaboration, governance, and share
-+modules also carry `wasm_bindgen_test` cases, run under a wasm test runner
-+against the `wasm32-unknown-unknown` target.
-+
-+Licensed under the [RSpice Personal Use License](../../LICENSE).
---- a/crates/rspice-cloud-client/Cargo.toml
-+++ b/crates/rspice-cloud-client/Cargo.toml
-@@ -27,6 +27,10 @@ url.workspace = true
- [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
- getrandom.workspace = true
- jsonwebtoken.workspace = true
-+# Browser streaming uses our Fetch adapter and the workspace wasm-streams.
-+# Enabling reqwest's stream feature there links a second wasm-streams version
-+# with the same exported JavaScript symbols.
-+reqwest = { workspace = true, features = ["stream"] }
- tokio.workspace = true
- tokio-util.workspace = true
-
+         let mut duplicate = baseline.clone();
+         duplicate["artifacts"] = json!([
+             baseline["artifacts"][0].clone(),
