@@ -490,8 +490,80 @@ pub fn drag_selection_with_rubber_band_resolved(
             travelled,
             &mut terminal_points_for,
         );
+        keep_dragged_ends_on_runs(state.document, baseline, selection, travelled);
     }
     state.impact
+}
+
+/// [`keep_end_on_run`] for a drag: each selected wire whose end teed into a
+/// run when the drag began is laid again from `baseline` for the whole
+/// distance travelled, with its pin connections numbered as there, and then
+/// kept on the run, so no frame leaves the last frame's run-on behind.
+fn keep_dragged_ends_on_runs(
+    document: &mut SchematicDocument,
+    baseline: DragBaseline<'_>,
+    selection: MovementSelection<'_>,
+    travelled: Point,
+) {
+    if selection.wires.is_empty() {
+        return;
+    }
+    let live = document
+        .wires
+        .iter()
+        .map(|wire| wire.id)
+        .collect::<HashSet<_>>();
+    let tees = run_tees(
+        baseline.wires.iter().filter(|wire| live.contains(&wire.id)),
+        |id| selection.wires.contains(&id),
+    );
+    if tees.is_empty() {
+        return;
+    }
+    let teed = tees.iter().map(|tee| tee.wire).collect::<HashSet<_>>();
+    for wire in document
+        .wires
+        .iter_mut()
+        .filter(|wire| teed.contains(&wire.id))
+    {
+        if let Some(before) = baseline.wires.iter().find(|before| before.id == wire.id) {
+            wire.points = before
+                .points
+                .iter()
+                .map(|point| offset_point(*point, travelled))
+                .collect();
+        }
+    }
+    let mut numbered = std::collections::HashMap::<_, VecDeque<usize>>::new();
+    for before in baseline
+        .connections
+        .iter()
+        .filter(|connection| teed.contains(&connection.wire_id))
+    {
+        numbered
+            .entry((
+                before.wire_id,
+                before.component_id,
+                before.terminal_name.as_str(),
+            ))
+            .or_default()
+            .push_back(before.point_index);
+    }
+    for connection in &mut document.connections {
+        if let Some(before) = numbered
+            .get_mut(&(
+                connection.wire_id,
+                connection.component_id,
+                connection.terminal_name.as_str(),
+            ))
+            .and_then(VecDeque::pop_front)
+        {
+            connection.point_index = before;
+        }
+    }
+    for tee in &tees {
+        keep_end_on_run(document, tee);
+    }
 }
 
 /// How far the selection has come since `baseline`, read off the first
@@ -1325,6 +1397,9 @@ impl MovementState<'_, '_> {
             ));
             preflight_connected_translation(self, delta, &carried_points)?;
             let electrical_selection = has_live_electrical_selection(self.document, self.selection);
+            let tees = run_tees(&self.document.wires, |id| {
+                self.selection.wires.contains(&id)
+            });
             let mut candidate_document = self.document.clone();
             let mut candidate = MovementState {
                 document: &mut candidate_document,
@@ -1338,6 +1413,9 @@ impl MovementState<'_, '_> {
                     .unwrap_or_default()
             });
             orthogonalize_connected_rubber_bands(self, &mut candidate)?;
+            for tee in &tees {
+                keep_end_on_run(candidate.document, tee);
+            }
             commit_movement_candidate(self, candidate_document, electrical_selection);
             return Ok(true);
         }
@@ -1707,6 +1785,143 @@ fn preflight_rigid_translation(
         checked_offset(point, delta)?;
     }
     Ok(())
+}
+
+/// A selected wire's end that sits on the run of a wire the selection
+/// leaves out, between that wire's vertices: a T with no vertex on the run,
+/// as a wire drawn before the T or dragged onto the run leaves it.
+struct RunTee {
+    /// The selected wire.
+    wire: u64,
+    /// Whether the wire's first point, rather than its last, sits there.
+    first: bool,
+    /// Where the end meets the run.
+    at: Point,
+    /// The wire whose run the end meets.
+    run: u64,
+    /// The vertices of that run either side of the T.
+    span: (Point, Point),
+}
+
+/// Every end of a wire `selected` holds that tees into the run of a wire it
+/// leaves out ([`RunTee`]). An end on a vertex of a wire left out is not one:
+/// that wire follows the end as it follows a pin.
+fn run_tees<'w>(
+    wires: impl IntoIterator<Item = &'w Wire> + Clone,
+    selected: impl Fn(u64) -> bool,
+) -> Vec<RunTee> {
+    let mut ends = wires
+        .clone()
+        .into_iter()
+        .filter(|wire| selected(wire.id))
+        .filter_map(|wire| Some((wire.id, *wire.points.first()?, *wire.points.last()?)))
+        .flat_map(|(id, first, last)| [(id, true, first), (id, false, last)])
+        .collect::<Vec<_>>();
+    if ends.is_empty() {
+        return Vec::new();
+    }
+    let left_out = || wires.clone().into_iter().filter(|wire| !selected(wire.id));
+    let vertices = left_out()
+        .flat_map(|wire| wire.points.iter().copied())
+        .collect::<HashSet<_>>();
+    ends.retain(|(_, _, at)| !vertices.contains(at));
+    let mut tees = Vec::new();
+    for wire in left_out() {
+        for leg in wire.points.windows(2) {
+            let segment = WireSegment::new(leg[0], leg[1]);
+            ends.retain(|&(id, first, at)| {
+                if !segment.contains_point(at) {
+                    return true;
+                }
+                tees.push(RunTee {
+                    wire: id,
+                    first,
+                    at,
+                    run: wire.id,
+                    span: (leg[0], leg[1]),
+                });
+                false
+            });
+            if ends.is_empty() {
+                return tees;
+            }
+        }
+    }
+    tees
+}
+
+/// Lay the selected wire of `tee` back to the run its end met, when the move
+/// took that end off the run: the wire runs on from its moved end to the
+/// point on the run, square, leaving the run's side first, so the run keeps
+/// its T and stays straight. A wire moved along the run's line past its end
+/// runs on from that end of the run instead, and one moved back across the
+/// run ends on it. The wire's pin connections follow its new numbering.
+fn keep_end_on_run(document: &mut SchematicDocument, tee: &RunTee) {
+    let Some(index) = document.wires.iter().position(|wire| wire.id == tee.wire) else {
+        return;
+    };
+    let Some(run) = document.wires.iter().find(|wire| wire.id == tee.run) else {
+        return;
+    };
+    let moved = &document.wires[index].points;
+    let end = if tee.first {
+        moved.first()
+    } else {
+        moved.last()
+    };
+    let Some(&end) = end else {
+        return;
+    };
+    if polyline_contains_point(&run.points, end) {
+        return;
+    }
+    let (from, to) = tee.span;
+    let corner = if from.y == to.y {
+        Point::new(tee.at.x, end.y)
+    } else {
+        Point::new(end.x, tee.at.y)
+    };
+    let mut bridge = if corner == tee.at {
+        let reach = |point: Point| {
+            (i64::from(point.x) - i64::from(end.x)).abs()
+                + (i64::from(point.y) - i64::from(end.y)).abs()
+        };
+        vec![if reach(from) <= reach(to) { from } else { to }]
+    } else if corner == end {
+        vec![tee.at]
+    } else {
+        vec![tee.at, corner]
+    };
+    let (mut route, prepended) = if tee.first {
+        let prepended = bridge.len();
+        bridge.extend_from_slice(moved);
+        (bridge, prepended)
+    } else {
+        bridge.reverse();
+        let mut route = moved.clone();
+        route.extend(bridge);
+        (route, 0)
+    };
+    let mut point_indices = (0..moved.len())
+        .map(|vertex| vertex + prepended)
+        .collect::<Vec<_>>();
+    wire_edit::retract_fold_backs(
+        document,
+        tee.wire,
+        &mut route,
+        &mut point_indices,
+        wire_edit::FoldStretch::CarriedOrBare,
+    );
+    document.wires[index].points = route;
+    for connection in document
+        .connections
+        .iter_mut()
+        .filter(|connection| connection.wire_id == tee.wire)
+    {
+        if let Some(&moved_to) = point_indices.get(connection.point_index) {
+            connection.point_index = moved_to;
+        }
+    }
 }
 
 /// The points where a wire `selection` leaves out hangs on a wire it

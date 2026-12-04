@@ -680,3 +680,85 @@ fn doubled_stretch<'a>(wires: impl IntoIterator<Item = &'a [Point]>) -> bool {
     }
     false
 }
+
+/// R1's wire drops into the middle of the run from R2 to R3 and ends there,
+/// a T with no vertex on the run, as a wire drawn before the T or dragged
+/// onto it leaves it. A Connected Move or a drag of R1 with its wire took
+/// the wire's end off the run: R1 was cut off and the netlist split. The
+/// wire's end stays on the run, the run stays straight, the wire keeps
+/// square corners and lies on no other, moved across the run as well, and
+/// one undo puts it all back.
+#[test]
+fn a_moved_wire_keeps_the_run_its_end_tees_into() {
+    let mut wrong = Vec::new();
+    for edit in ["move", "drag"] {
+        for travel in [p(0, -40), p(40, -40), p(40, 0), p(0, 40)] {
+            let mut bench = Bench::new(&[
+                ("R1", ComponentType::Resistor, p(200, 60), Rotation::R90),
+                ("R2", ComponentType::Resistor, p(80, 200), Rotation::R0),
+                ("R3", ComponentType::Resistor, p(320, 200), Rotation::R0),
+            ]);
+            bench.draw_wire(&[p(100, 200), p(300, 200)]);
+            bench.draw_wire(&[p(200, 80), p(200, 200)]);
+            // The run goes on through the T without a vertex there.
+            let state = bench.state_mut();
+            let document = state.model.schematic.document_mut_for_test();
+            document
+                .wires
+                .retain(|wire| wire.points != [p(200, 200), p(300, 200)]);
+            for wire in &mut document.wires {
+                if wire.points == [p(100, 200), p(200, 200)] {
+                    wire.points = vec![p(100, 200), p(300, 200)];
+                }
+            }
+            state.model.schematic.recalculate_runtime_state();
+            state.model.schematic.clear_undo_history();
+            state.sync_active_schematic_to_workspace();
+            let drop = wire_with_end(&bench, p(200, 80));
+            let run = wire_with_end(&bench, p(100, 200));
+            let document = bench.state().model.schematic.document();
+            let r1 = document
+                .components
+                .iter()
+                .find(|part| part.name == "R1")
+                .map(|part| part.id)
+                .expect("R1");
+            let drawn = document.wires.clone();
+            let joined = bench.nets();
+            assert_eq!(drawn.len(), 2, "{}", bench.describe());
+            assert!(
+                joined.iter().any(|net| net.len() == 3),
+                "R1, R2 and R3 share the run\n{}",
+                bench.describe()
+            );
+            bench.select(|selection| {
+                selection.select_component(r1);
+                selection.select_wire(drop);
+            });
+            match edit {
+                "move" => bench.move_selection(travel, MoveSelectionMode::Connected),
+                _ => bench.drag_part(r1, &[p(travel.x / 2, travel.y / 2), travel]),
+            }
+            let case = format!("a {edit} by {travel:?}");
+            let document = bench.state().model.schematic.document();
+            if bench.nets() != joined {
+                wrong.push(format!("{case} split the net:\n{}", bench.describe()));
+            }
+            if let Some(slanted) = document.wires.iter().find(|wire| !wire.is_orthogonal()) {
+                wrong.push(format!("{case} slanted {:?}", slanted.points));
+            }
+            let run_now = document.wires.iter().find(|wire| wire.id == run);
+            if run_now.map(|wire| wire.points.as_slice()) != Some(&[p(100, 200), p(300, 200)][..]) {
+                wrong.push(format!("{case} bent the run:\n{}", bench.describe()));
+            }
+            if doubled_stretch(document.wires.iter().map(|wire| wire.points.as_slice())) {
+                wrong.push(format!("{case} doubled a wire:\n{}", bench.describe()));
+            }
+            bench.undo();
+            if bench.state().model.schematic.document().wires != drawn {
+                wrong.push(format!("one undo of {case} left:\n{}", bench.describe()));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
