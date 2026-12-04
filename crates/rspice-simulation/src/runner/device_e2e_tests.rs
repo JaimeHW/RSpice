@@ -166,16 +166,15 @@ fn mesfet_bench_solves_op() {
     solve_op(&bench.netlist());
 }
 
-/// A foundation card bound deliberately must solve as readily as one fallen
-/// back to. Only the diode, bipolar, MOSFET and JFET bind sites resolve a
-/// card-less foundation name from the embedded library, so a MESFET or VDMOS
-/// bound by name in the Models workspace reaches the engine as an unknown
-/// model unless the deck carries the card text with it.
+/// A generic name bound deliberately solves as readily as a bare placement:
+/// the deck carries no card for it, so the engine must resolve the name to
+/// the standard defaults at the MESFET and VDMOS bind sites as it does at the
+/// diode, bipolar, MOSFET and JFET ones.
 #[test]
-fn explicitly_bound_foundation_cards_solve_for_families_with_no_bind_fallback() {
+fn explicitly_bound_generic_names_solve_with_no_card_in_the_deck() {
     for (kind, model, extra_terminals) in [
-        (ComponentType::Nmesfet, "RSPICE_NMESFET", 0),
-        (ComponentType::NVdmos, "RSPICE_NVDMOS", 1),
+        (ComponentType::Nmesfet, "NMF", 0),
+        (ComponentType::NVdmos, "NVDMOS", 1),
     ] {
         let mut bench = Bench::new();
         let vd = bench.place(ComponentType::VoltageSource, 0, 0, "VD", "5", "");
@@ -191,8 +190,14 @@ fn explicitly_bound_foundation_cards_solve_for_families_with_no_bind_fallback() 
         bench.ground((vg, 1));
         let netlist = bench.netlist();
         assert!(
-            netlist.contains(model),
+            netlist
+                .lines()
+                .any(|line| line.split_whitespace().any(|token| token == model)),
             "{model} should reach the deck:\n{netlist}"
+        );
+        assert!(
+            !netlist.to_ascii_uppercase().contains(".MODEL"),
+            "the deck should carry no card:\n{netlist}"
         );
         solve_op(&netlist);
     }
@@ -244,12 +249,14 @@ fn substrate_bjt_bench_solves_op() {
     solve_op(&bench.netlist());
 }
 
+/// A self-heating transistor runs only on a card that gives it a thermal
+/// resistance, so the bench binds one.
 #[test]
 fn thermal_vbic_bjt_bench_solves_op() {
     let mut bench = Bench::new();
     let vc = bench.place(ComponentType::VoltageSource, 0, 0, "VC", "3", "");
     let vb = bench.place(ComponentType::VoltageSource, 0, 200, "VB", "0.7", "");
-    let q = bench.place(ComponentType::NpnBjt5, 200, 0, "Q1", "", "");
+    let q = bench.place(ComponentType::NpnBjt5, 200, 0, "Q1", "QTHERMAL", "");
     bench.connect((vc, 0), (q, 0)); // collector
     bench.connect((vb, 0), (q, 1)); // base
     bench.ground((q, 2)); // emitter
@@ -257,7 +264,11 @@ fn thermal_vbic_bjt_bench_solves_op() {
     bench.ground((q, 4)); // thermal node at ambient
     bench.ground((vc, 1));
     bench.ground((vb, 1));
-    solve_op(&bench.netlist());
+    let netlist = bench
+        .netlist()
+        .replace("\n.end", "\n.model QTHERMAL NPN (LEVEL=4 RTH=300)\n.end");
+    assert!(netlist.contains("QTHERMAL NPN"), "{netlist}");
+    solve_op(&netlist);
 }
 
 #[test]

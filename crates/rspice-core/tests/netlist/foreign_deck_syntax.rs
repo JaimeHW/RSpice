@@ -1918,7 +1918,10 @@ fn a_parameter_value_may_follow_its_name_without_an_equals_sign() {
 }
 
 // QSPICE 2026: "Didn't find a model for "D" -- defaults assumed", and the
-// same for "X"; both diodes sit at 0.684811103 V. LTspice refuses both.
+// same for "X"; both diodes sit at 0.684811103 V. LTspice refuses both. `D`
+// is the generic diode name, which every dialect runs on the standard
+// defaults when the deck defines no card of that name; the ngspice dialect
+// refuses only `X`, which names neither a card nor a type.
 #[test]
 fn a_diode_whose_model_is_missing_takes_the_default_parameters() {
     let netlist = parse(
@@ -1943,7 +1946,7 @@ fn a_diode_whose_model_is_missing_takes_the_default_parameters() {
         .run_dc_op(&netlist)
         .expect_err("ngspice refuses a diode without its model");
     assert!(
-        error.to_string().contains("references unknown model 'D'"),
+        error.to_string().contains("references unknown model 'X'"),
         "{error}"
     );
 }

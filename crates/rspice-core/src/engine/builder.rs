@@ -6194,7 +6194,7 @@ fn add_connect_rule_converter(
 /// A BJT built in a frame of its own and handed back boxed.
 ///
 /// `elaborate_circuit`'s frame stays on the stack under all the work an
-/// elaboration does, the flattener's first parse of the foundation library
+/// elaboration does, the flattener's first parse of the functional library
 /// and a B-source's expression included, and an unoptimized build gives every
 /// by-value temporary in it a slot of its own. A `Bjt` is about 15 KiB, and
 /// building one by value there took eight such slots, a third of the frame.
@@ -8238,7 +8238,7 @@ impl Engine {
                         selected_diode_model,
                         selected_diode_model
                             .is_none()
-                            .then(|| foundation_model_card(model))
+                            .then(|| generic_model_card(model).filter(|card| is_diode_card(card)))
                             .flatten(),
                     );
                     #[cfg(feature = "veriloga-builtins-base")]
@@ -8342,10 +8342,9 @@ impl Engine {
                         sidewall_cj0_given = setup.sidewall_cj0_given;
                         diode = setup.instance(element.name.clone(), anode, cathode);
                         model_params = &setup.params;
-                    } else if let Some(card) = foundation_model_card(model).filter(|card| {
-                        card.model_type.eq_ignore_ascii_case("D")
-                            || card.model_type.eq_ignore_ascii_case("DIODE")
-                    }) {
+                    } else if let Some(card) =
+                        generic_model_card(model).filter(|card| is_diode_card(card))
+                    {
                         let params_map = &card.params;
                         rs_given = params_map.contains_key("RS");
                         cj0_given = ["CJO", "CJ0", "CJ"]
@@ -8362,15 +8361,7 @@ impl Engine {
                         .with_model_params(params_map);
                         owned_model_params = params_map.clone();
                         model_params = &owned_model_params;
-                        // Once per run, not once per elaboration of it.
-                        let line = format!(
-                            "{} uses the built-in diode model '{}': the deck defines no .MODEL \
-                             of that name",
-                            element.name, model
-                        );
-                        if crate::log_scope::first_saying(&line) {
-                            log::warn!("{line}");
-                        }
+                        note_generic_model(model);
                     } else if self.config.spice_dialect == SpiceDialect::BestAvailable {
                         // QSPICE gives a diode whose model it cannot find the
                         // default parameters and warns; LTspice, ngspice and
@@ -8630,10 +8621,10 @@ impl Engine {
                         .unwrap_or(0);
                     // Resolve polarity from model card when available.
                     let model_def = find_model_def(netlist, model);
-                    let foundation_model = model_def
+                    let generic_model = model_def
                         .is_none()
                         .then(|| {
-                            foundation_model_card(model).filter(|card| {
+                            generic_model_card(model).filter(|card| {
                                 card.model_type.eq_ignore_ascii_case("NPN")
                                     || card.model_type.eq_ignore_ascii_case("PNP")
                             })
@@ -8644,7 +8635,7 @@ impl Engine {
                         &element.name,
                         model,
                         model_def,
-                        foundation_model,
+                        generic_model,
                     );
                     #[cfg(feature = "veriloga-builtins-base")]
                     if try_route_generated_bjt_model(
@@ -8713,9 +8704,9 @@ impl Engine {
                                 element.name, model, device_model.model_type
                             ))
                         })?
-                    } else if let Some(card) = foundation_model {
+                    } else if let Some(card) = generic_model {
                         resolve_bjt_type_from_model(&card.model_type)
-                            .expect("foundation BJT type was filtered above")
+                            .expect("generic BJT type was filtered above")
                     } else {
                         *bjt_type
                     };
@@ -8787,7 +8778,7 @@ impl Engine {
                             );
                         }
                         bjt = rebuilt(bjt, |bjt| bjt.with_params(&params_map));
-                    } else if let Some(card) = foundation_model {
+                    } else if let Some(card) = generic_model {
                         let mut effective_params = card.params.clone();
                         let effective_tnom = effective_native_bjt_tnom_celsius(
                             &element.name,
@@ -8799,18 +8790,10 @@ impl Engine {
                         effective_params
                             .entry("TNOM".to_string())
                             .or_insert(effective_tnom);
-                        // Fallback to embedded transistor library models when no
-                        // explicit .MODEL card is present in the parsed netlist.
+                        // The generic card's standard defaults, when no .MODEL
+                        // card of its name is present in the parsed netlist.
                         bjt = rebuilt(bjt, |bjt| bjt.with_params(&effective_params));
-                        // Once per run, not once per elaboration of it.
-                        let line = format!(
-                            "{} uses the built-in transistor model '{}': the deck defines no \
-                             .MODEL of that name",
-                            element.name, model
-                        );
-                        if crate::log_scope::first_saying(&line) {
-                            log::warn!("{line}");
-                        }
+                        note_generic_model(model);
                     } else {
                         return Err(SimulationError::Circuit(format!(
                             "BJT '{}' references unknown model '{}'",
@@ -8998,10 +8981,10 @@ impl Engine {
                     // as an ordinary bulk card, so both type families are
                     // offered here; the polarity comes from the card either
                     // way, and no bare `VDMOS` type name is invented.
-                    let foundation_model = model_def
+                    let generic_model = model_def
                         .is_none()
                         .then(|| {
-                            foundation_model_card(model).filter(|card| {
+                            generic_model_card(model).filter(|card| {
                                 resolve_mos_type_from_model(&card.model_type).is_some()
                                     || is_vdmos_model_type(&card.model_type)
                             })
@@ -9012,7 +8995,7 @@ impl Engine {
                         &element.name,
                         model,
                         model_def,
-                        foundation_model,
+                        generic_model,
                     );
                     #[cfg(feature = "veriloga-builtins-base")]
                     if try_route_generated_mos_model(
@@ -9049,7 +9032,7 @@ impl Engine {
 
                     let params_map = model_def
                         .map(|device_model| model_params_upper_map(&device_model.params))
-                        .or_else(|| foundation_model.map(|card| card.params.clone()));
+                        .or_else(|| generic_model.map(|card| card.params.clone()));
                     let resolved_mos_type = if let Some(device_model) = model_def {
                         resolve_mos_type_from_model(&device_model.model_type)
                             .or_else(|| {
@@ -9063,16 +9046,12 @@ impl Engine {
                                     element.name, model, device_model.model_type
                                 ))
                             })?
-                    } else if let Some(card) = foundation_model {
+                    } else if let Some(card) = generic_model {
                         resolve_mos_type_from_model(&card.model_type)
                             .or_else(|| {
                                 resolve_vdmos_type_from_model(&card.model_type, &card.params)
                             })
-                            .expect("foundation MOSFET type was filtered above")
-                    } else if model.eq_ignore_ascii_case("NMOS") {
-                        crate::netlist::MosType::Nmos
-                    } else if model.eq_ignore_ascii_case("PMOS") {
-                        crate::netlist::MosType::Pmos
+                            .expect("generic MOSFET type was filtered above")
                     } else {
                         return Err(SimulationError::Circuit(format!(
                             "MOSFET '{}' references unknown model '{}'",
@@ -9088,11 +9067,11 @@ impl Engine {
                             &device_model.expr_params,
                             &device_model.string_params,
                         )?,
-                        // A foundation card is handed out already reduced to
+                        // A generic card is handed out already reduced to
                         // finite numeric parameters, so it defers nothing and
                         // its LEVEL is read under the same rule as a deck
-                        // card's. Defaulting it here instead is what made a
-                        // card-less SOI card bind as a LEVEL=1 bulk device.
+                        // card's. Defaulting it here instead would bind the
+                        // generic SOI card as a LEVEL=1 bulk device.
                         (Some(params), None) => checked_integer_model_level(
                             "MOSFET",
                             &element.name,
@@ -9130,8 +9109,7 @@ impl Engine {
                     };
                     let is_vdmos_compatible = level == 18
                         || model_def.is_some_and(|def| is_vdmos_model_type(&def.model_type))
-                        || foundation_model
-                            .is_some_and(|card| is_vdmos_model_type(&card.model_type));
+                        || generic_model.is_some_and(|card| is_vdmos_model_type(&card.model_type));
 
                     if *compact_syntax
                         && !is_vdmos_compatible
@@ -9814,10 +9792,10 @@ impl Engine {
 
                     // Resolve NJF/PJF from model card when available.
                     let model_def = find_model_def(netlist, model);
-                    let foundation_model = model_def
+                    let generic_model = model_def
                         .is_none()
                         .then(|| {
-                            foundation_model_card(model).filter(|card| {
+                            generic_model_card(model).filter(|card| {
                                 card.model_type.eq_ignore_ascii_case("NJF")
                                     || card.model_type.eq_ignore_ascii_case("PJF")
                             })
@@ -9828,7 +9806,7 @@ impl Engine {
                         &element.name,
                         model,
                         model_def,
-                        foundation_model,
+                        generic_model,
                     );
                     let model_order = netlist
                         .models
@@ -9842,13 +9820,9 @@ impl Engine {
                                 element.name, model, device_model.model_type
                             ))
                         })?
-                    } else if let Some(card) = foundation_model {
+                    } else if let Some(card) = generic_model {
                         resolve_jfet_type_from_model(&card.model_type)
-                            .expect("foundation JFET type was filtered above")
-                    } else if model.eq_ignore_ascii_case("NJF") {
-                        crate::netlist::JfetType::Njf
-                    } else if model.eq_ignore_ascii_case("PJF") {
-                        crate::netlist::JfetType::Pjf
+                            .expect("generic JFET type was filtered above")
                     } else {
                         return Err(SimulationError::Circuit(format!(
                             "JFET '{}' references unknown model '{}'",
@@ -9907,7 +9881,7 @@ impl Engine {
                         }
                         jfet.params.tnom = netlist.options.tnom.unwrap_or(27.0) + 273.15;
                         jfet = jfet.with_model_params(&params_map);
-                    } else if let Some(card) = foundation_model {
+                    } else if let Some(card) = generic_model {
                         jfet.params.tnom = netlist.options.tnom.unwrap_or(27.0) + 273.15;
                         jfet = jfet.with_model_params(&card.params);
                     }
@@ -10128,10 +10102,10 @@ impl Engine {
                     let drain = circuit.get_or_create_node(&element.nodes[0]);
                     let gate = circuit.get_or_create_node(&element.nodes[1]);
                     let source = circuit.get_or_create_node(&element.nodes[2]);
-                    let foundation_model = model_def
+                    let generic_model = model_def
                         .is_none()
                         .then(|| {
-                            foundation_model_card(model).filter(|card| {
+                            generic_model_card(model).filter(|card| {
                                 resolve_mesfet_type_from_model(&card.model_type).is_some()
                             })
                         })
@@ -10141,7 +10115,7 @@ impl Engine {
                         &element.name,
                         model,
                         model_def,
-                        foundation_model,
+                        generic_model,
                     );
                     let model_order = netlist
                         .models
@@ -10158,7 +10132,7 @@ impl Engine {
 
                     let params_map = model_def
                         .map(|device_model| model_params_upper_map(&device_model.params))
-                        .or_else(|| foundation_model.map(|card| card.params.clone()));
+                        .or_else(|| generic_model.map(|card| card.params.clone()));
                     let mesfet_level = match (params_map.as_ref(), model_def) {
                         (Some(params), Some(device_model)) => checked_integer_model_level(
                             "MESFET",
@@ -10168,11 +10142,11 @@ impl Engine {
                             &device_model.expr_params,
                             &device_model.string_params,
                         )?,
-                        // A foundation card is handed out already reduced to
+                        // A generic card is handed out already reduced to
                         // finite numeric parameters, so it defers nothing and
                         // its LEVEL is read under the same rule as a deck
                         // card's. Reading it here rather than defaulting is
-                        // what keeps an embedded card from binding to a
+                        // what keeps a generic card from binding to a
                         // different device than the same text spelled out.
                         (Some(params), None) => checked_integer_model_level(
                             "MESFET",
@@ -10203,7 +10177,7 @@ impl Engine {
                         mesfet_level.is_some_and(|level| matches!(level, 5 | 6));
                     let card_model_type = model_def
                         .map(|device_model| device_model.model_type.as_str())
-                        .or_else(|| foundation_model.map(|card| card.model_type.as_str()));
+                        .or_else(|| generic_model.map(|card| card.model_type.as_str()));
                     let use_hfet_defaults = card_model_type
                         .map(|model_type| {
                             model_type.eq_ignore_ascii_case("NHFET")
@@ -10221,13 +10195,9 @@ impl Engine {
                                 element.name, model, device_model.model_type
                             ))
                         })?
-                    } else if let Some(card) = foundation_model {
+                    } else if let Some(card) = generic_model {
                         resolve_mesfet_type_from_model(&card.model_type)
-                            .expect("foundation MESFET type was filtered above")
-                    } else if model.eq_ignore_ascii_case("NMF") {
-                        crate::netlist::MesfetType::Nmf
-                    } else if model.eq_ignore_ascii_case("PMF") {
-                        crate::netlist::MesfetType::Pmf
+                            .expect("generic MESFET type was filtered above")
                     } else if model.eq_ignore_ascii_case("NHFET") {
                         crate::netlist::MesfetType::Nmf
                     } else if model.eq_ignore_ascii_case("PHFET") {

@@ -223,8 +223,8 @@ use thiserror::Error;
 use crate::Value;
 use crate::abort_signal::{AbortSignal, NoAbort};
 
-/// The subcircuit the embedded RSpice foundation and functional libraries
-/// define under `name` (upper case).
+/// The subcircuit the embedded RSpice functional library defines under
+/// `name` (upper case).
 ///
 /// `builtin_lib` owns the source text and nothing else: parsing it is this
 /// layer's work, so the leaf that carries the bytes never has to reach up
@@ -245,10 +245,8 @@ pub(crate) fn builtin_subcircuit(name: &str) -> Option<&'static SubcircuitDef> {
         .copied()
 }
 
-/// The model cards the embedded libraries' subcircuits hold, each named by
+/// The model cards the embedded library's subcircuits hold, each named by
 /// its subcircuit's scope as a deck-local `.model` inside a `.subckt` is.
-/// The libraries' top-level cards resolve through the engine's foundation
-/// fallback instead.
 pub(crate) fn builtin_models() -> &'static [ModelDef] {
     &builtin_libraries().1
 }
@@ -259,10 +257,7 @@ fn builtin_libraries() -> &'static BuiltinLibraries {
     static LIBRARIES: std::sync::OnceLock<BuiltinLibraries> = std::sync::OnceLock::new();
     LIBRARIES.get_or_init(|| {
         let mut libraries = BuiltinLibraries::default();
-        for (library, source) in [
-            ("foundation", crate::builtin_lib::FOUNDATION_LIB),
-            ("functional", crate::builtin_lib::FUNCTIONAL_LIB),
-        ] {
+        for (library, source) in [("functional", crate::builtin_lib::FUNCTIONAL_LIB)] {
             match parse_netlist(source) {
                 Ok(netlist) => {
                     libraries.0.extend(netlist.subcircuits);

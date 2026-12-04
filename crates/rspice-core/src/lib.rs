@@ -72,9 +72,6 @@
 //! checked by review rather than by `cargo test`.
 
 pub mod analysis;
-/// Starter model cards embedded in the binary; a leaf with no dependencies so
-/// that library, netlist and engine can all share one copy.
-pub(crate) use rspice_core_base::builtin_lib;
 /// The typed refusal of a well-formed construct this build does not execute.
 /// Below configuration and XSPICE, which raise one; published through
 /// `analysis::error` and the crate root.

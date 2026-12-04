@@ -1501,39 +1501,36 @@ mod tests {
         generate_netlist(&state).netlist
     }
 
-    /// The authored text of a foundation card, read from the library rather
-    /// than restated here: a test that spells out `BF=100` is a third place
-    /// the value lives and the first place it goes stale.
-    fn foundation_card(name: &str) -> &'static str {
-        rspice_core::library::foundation_card_source(name).expect("foundation card is embedded")
+    /// The `.MODEL` lines a deck states.
+    fn model_cards(netlist: &str) -> Vec<&str> {
+        netlist
+            .lines()
+            .filter(|l| l.trim_start().to_ascii_uppercase().starts_with(".MODEL "))
+            .collect()
     }
 
-    /// A bare diode placement must produce an executable deck: the foundation
-    /// junction card, referenced from the instance line and carried verbatim so
-    /// the deck stands on its own.
+    /// A bare diode placement names the generic junction card and writes no
+    /// card beside it: the engine runs the standard SPICE defaults wherever
+    /// the deck defines no model of that name, so a card of the user's own
+    /// under that name always wins.
     #[test]
-    fn bare_diode_gets_the_foundation_junction_model_card() {
+    fn bare_diode_names_the_generic_junction_card() {
         let netlist = netlist_for(vec![
             Component::new(1, ComponentType::Diode, Point::origin()).with_name_value("D1", ""),
         ]);
         assert!(
             netlist
                 .lines()
-                .any(|l| l.starts_with("D1 ") && l.ends_with(" RSPICE_DIODE")),
-            "diode line should reference the foundation card:\n{netlist}"
+                .any(|l| l.starts_with("D1 ") && l.ends_with(" D")),
+            "diode line should name the generic card:\n{netlist}"
         );
-        assert!(
-            netlist.contains(foundation_card("RSPICE_DIODE")),
-            "{netlist}"
-        );
+        assert!(model_cards(&netlist).is_empty(), "{netlist}");
     }
 
-    /// The card written for an unbound device is the library's own text, and
-    /// one card serves every placement of the family. Minting a card per
-    /// instance is what let a schematic's bare transistor mean something the
-    /// model library had never heard of.
+    /// Every bare placement of a family names the one generic card of that
+    /// family.
     #[test]
-    fn unbound_devices_of_one_family_share_the_foundation_card() {
+    fn unbound_devices_of_one_family_share_the_generic_card() {
         let netlist = netlist_for(vec![
             Component::new(1, ComponentType::NpnBjt, Point::origin()).with_name_value("Q1", ""),
             Component::new(2, ComponentType::NpnBjt, Point::new(200, 0)).with_name_value("Q2", ""),
@@ -1543,26 +1540,43 @@ mod tests {
             assert!(
                 netlist
                     .lines()
-                    .any(|l| l.starts_with(&format!("{instance} ")) && l.ends_with(" RSPICE_NPN")),
+                    .any(|l| l.starts_with(&format!("{instance} ")) && l.ends_with(" NPN")),
                 "{netlist}"
             );
         }
         assert!(
             netlist
                 .lines()
-                .any(|l| l.starts_with("Q3 ") && l.ends_with(" RSPICE_PNP")),
+                .any(|l| l.starts_with("Q3 ") && l.ends_with(" PNP")),
             "{netlist}"
         );
-        assert_eq!(
-            netlist
-                .lines()
-                .filter(|l| l.trim_start().to_ascii_uppercase().starts_with(".MODEL "))
-                .count(),
-            2,
-            "two families placed, two cards expected:\n{netlist}"
+        assert!(model_cards(&netlist).is_empty(), "{netlist}");
+    }
+
+    /// A zener, Schottky diode or LED with no model has no generic card: the
+    /// standard junction would misdescribe it. The deck refuses to carry it,
+    /// and says why, rather than run a plain diode in its place.
+    #[test]
+    fn a_zener_with_no_model_is_refused_rather_than_run_as_a_plain_diode() {
+        let mut zener =
+            Component::new(1, ComponentType::Diode, Point::origin()).with_name_value("D2", "");
+        zener.symbol_variant = Some("zener".to_owned());
+        let mut state = Schematic::default();
+        state.document_mut_for_test().components = vec![zener];
+        let generated = generate_netlist(&state);
+        assert!(
+            !generated.netlist.lines().any(|l| l.starts_with("D2 ")),
+            "{}",
+            generated.netlist
         );
-        assert!(netlist.contains(foundation_card("RSPICE_NPN")), "{netlist}");
-        assert!(netlist.contains(foundation_card("RSPICE_PNP")), "{netlist}");
+        assert!(
+            generated
+                .errors
+                .iter()
+                .any(|error| error.starts_with("D2 has no model") && error.contains("zener")),
+            "{:?}",
+            generated.errors
+        );
     }
 
     /// An explicit diode model binding is trusted verbatim with no card.
@@ -1581,7 +1595,7 @@ mod tests {
     }
 
     /// MOSFET model overrides must reach the deck instead of being replaced
-    /// by a foundation card — the model-driven path for advanced compact
+    /// by the generic card — the model-driven path for advanced compact
     /// models depends on this.
     #[test]
     fn mosfet_explicit_model_override_is_honored() {
@@ -1596,7 +1610,7 @@ mod tests {
         assert!(line.contains(" psp_nch"), "{netlist}");
         assert!(line.contains("w=1u"), "{netlist}");
         assert!(!line.contains("model="), "{netlist}");
-        assert!(!netlist.contains("RSPICE_NMOS"), "{netlist}");
+        assert!(model_cards(&netlist).is_empty(), "{netlist}");
     }
 
     /// JFET model overrides are honored the same way.
@@ -1612,13 +1626,13 @@ mod tests {
                 .any(|l| l.starts_with("J1 ") && l.ends_with(" J2N5484")),
             "{netlist}"
         );
-        assert!(!netlist.contains("RSPICE_NJFET"), "{netlist}");
+        assert!(model_cards(&netlist).is_empty(), "{netlist}");
     }
 
-    /// VDMOS placements emit a real power-MOSFET model card (they used to
-    /// fall through the catch-all with no card at all).
+    /// VDMOS placements name the generic vertical power card of their
+    /// polarity.
     #[test]
-    fn vdmos_emits_instance_and_model_card() {
+    fn vdmos_names_the_generic_card_of_its_polarity() {
         let netlist = netlist_for(vec![
             Component::new(1, ComponentType::NVdmos, Point::origin()).with_name_value("M1", ""),
             Component::new(2, ComponentType::PVdmos, Point::new(200, 0)).with_name_value("M2", ""),
@@ -1626,15 +1640,13 @@ mod tests {
         assert!(
             netlist
                 .lines()
-                .any(|l| l.starts_with("M1 ") && l.ends_with(" RSPICE_NVDMOS")),
+                .any(|l| l.starts_with("M1 ") && l.ends_with(" NVDMOS")),
             "{netlist}"
         );
         assert!(
-            netlist.contains(foundation_card("RSPICE_NVDMOS")),
-            "{netlist}"
-        );
-        assert!(
-            netlist.contains(foundation_card("RSPICE_PVDMOS")),
+            netlist
+                .lines()
+                .any(|l| l.starts_with("M2 ") && l.ends_with(" PVDMOS")),
             "{netlist}"
         );
     }
@@ -2064,9 +2076,9 @@ mod tests {
         assert!(netlist.contains(".MODEL a2_model d_srlatch"), "{netlist}");
     }
 
-    /// MESFETs emit the Z element with a generated NMF/PMF card.
+    /// MESFETs emit the Z element naming the generic NMF/PMF card.
     #[test]
-    fn mesfet_emits_z_element_and_model_card() {
+    fn mesfet_emits_z_element_naming_the_generic_card() {
         let netlist = netlist_for(vec![
             Component::new(1, ComponentType::Nmesfet, Point::origin()).with_name_value("Z1", ""),
             Component::new(2, ComponentType::Pmesfet, Point::new(200, 0)).with_name_value("Z2", ""),
@@ -2076,13 +2088,11 @@ mod tests {
             .find(|l| l.starts_with("Z1 "))
             .expect("mesfet line");
         assert_eq!(line.split_whitespace().count(), 5, "{netlist}");
-        assert!(line.ends_with(" RSPICE_NMESFET"), "{netlist}");
+        assert!(line.ends_with(" NMF"), "{netlist}");
         assert!(
-            netlist.contains(foundation_card("RSPICE_NMESFET")),
-            "{netlist}"
-        );
-        assert!(
-            netlist.contains(foundation_card("RSPICE_PMESFET")),
+            netlist
+                .lines()
+                .any(|l| l.starts_with("Z2 ") && l.ends_with(" PMF")),
             "{netlist}"
         );
     }
@@ -2316,40 +2326,58 @@ mod tests {
         );
     }
 
-    /// Substrate and thermal BJTs emit 4/5 nodes; the thermal variant
-    /// binds a native VBIC card so the dT terminal is solved.
+    /// Substrate and thermal BJTs emit 4/5 nodes. A substrate BJT names the
+    /// generic card of its polarity; a thermal one carries the card it was
+    /// bound to, since no generic card solves its dT terminal.
     #[test]
     fn substrate_and_thermal_bjts_emit_extra_nodes() {
         let netlist = netlist_for(vec![
             Component::new(1, ComponentType::NpnBjt4, Point::origin()).with_name_value("Q1", ""),
-            Component::new(2, ComponentType::PnpBjt5, Point::new(200, 0)).with_name_value("Q2", ""),
+            Component::new(2, ComponentType::PnpBjt5, Point::new(200, 0))
+                .with_name_value("Q2", "QV"),
         ]);
         let q1 = netlist
             .lines()
             .find(|l| l.starts_with("Q1 "))
             .expect("4T bjt line");
         assert_eq!(q1.split_whitespace().count(), 6, "{netlist}");
-        assert!(q1.ends_with(" RSPICE_NPN"), "{netlist}");
-        assert!(netlist.contains(foundation_card("RSPICE_NPN")), "{netlist}");
+        assert!(q1.ends_with(" NPN"), "{netlist}");
         let q2 = netlist
             .lines()
             .find(|l| l.starts_with("Q2 "))
             .expect("5T bjt line");
         assert_eq!(q2.split_whitespace().count(), 7, "{netlist}");
-        // The thermal placement gets the VBIC card, not the Gummel-Poon one:
-        // only the LEVEL=4 family solves the dT terminal it carries.
-        assert!(q2.ends_with(" RSPICE_PNP_THERMAL"), "{netlist}");
+        assert!(q2.ends_with(" QV"), "{netlist}");
+    }
+
+    /// A thermal BJT with no model is refused: VBIC's defaults carry no
+    /// thermal resistance, so its dT terminal would join nothing.
+    #[test]
+    fn a_thermal_bjt_with_no_model_is_refused() {
+        let mut state = Schematic::default();
+        state.document_mut_for_test().components = vec![
+            Component::new(1, ComponentType::NpnBjt5, Point::origin()).with_name_value("Q5", ""),
+        ];
+        let generated = generate_netlist(&state);
         assert!(
-            netlist.contains(foundation_card("RSPICE_PNP_THERMAL")),
-            "{netlist}"
+            !generated.netlist.lines().any(|l| l.starts_with("Q5 ")),
+            "{}",
+            generated.netlist
+        );
+        assert!(
+            generated
+                .errors
+                .iter()
+                .any(|error| error.starts_with("Q5 has no model")),
+            "{:?}",
+            generated.errors
         );
     }
 
-    /// SOI MOSFETs emit five nodes with a partially-depleted BSIMSOI card,
-    /// and W/L always reach the instance line (the BSIMSOI internal
-    /// geometry defaults do not converge on a bare card).
+    /// SOI MOSFETs emit five nodes naming the generic BSIMSOI card, and W/L
+    /// always reach the instance line.
     #[test]
-    fn soi_mosfet_emits_five_nodes_and_bsimsoi_card() {
+    fn soi_mosfet_emits_five_nodes_and_the_generic_bsimsoi_card() {
         let netlist = netlist_for(vec![
             Component::new(1, ComponentType::NmosSoi, Point::origin()).with_name_value("M1", ""),
         ]);
@@ -2359,13 +2387,10 @@ mod tests {
             .expect("soi line");
         // name + 5 nodes + model + w= + l=
         assert_eq!(line.split_whitespace().count(), 9, "{netlist}");
-        assert!(line.contains(" RSPICE_NMOS_SOI "), "{netlist}");
+        assert!(line.contains(" NMOS_SOI "), "{netlist}");
         assert!(line.contains("w=1u"), "{netlist}");
         assert!(line.contains("l=180n"), "{netlist}");
-        assert!(
-            netlist.contains(foundation_card("RSPICE_NMOS_SOI")),
-            "{netlist}"
-        );
+        assert!(model_cards(&netlist).is_empty(), "{netlist}");
     }
 
     /// A placed K coupling references its windings by name.

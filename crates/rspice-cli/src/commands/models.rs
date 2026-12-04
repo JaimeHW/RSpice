@@ -32,11 +32,11 @@ pub fn models(args: ModelsArgs, quiet: bool) -> Result<(), CliError> {
     };
 
     let Some(index) = index else {
-        // Not fatal to the product: the foundation library is compiled in, so
-        // RSpice simulates fine without the packs. Only this command needs them.
+        // Not fatal to the product: RSpice simulates fine without the model
+        // tree, since a device with no chosen model runs the standard SPICE
+        // defaults. Only this command needs it.
         return Err(invalid(
-            "no SPICE model tree found; the foundation library is compiled in, but \
-             its browse index normally ships beside the binary",
+            "no SPICE model tree found; its browse index normally ships beside the binary",
             Some(&format!(
                 "set {MODELS_DIR_ENV}, or pass --models-dir pointing at a \
                  models/spice directory"

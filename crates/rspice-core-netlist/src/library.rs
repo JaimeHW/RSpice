@@ -6,7 +6,6 @@
 //! Also supports loading external .lib files from foundry PDKs with corner selection.
 
 mod encrypted;
-mod foundation_defaults;
 mod importable;
 pub mod lib_parser;
 mod manager;
@@ -14,10 +13,8 @@ mod model_defaults;
 mod parser;
 mod spice_packs;
 
+pub use crate::builtin_lib::GenericDeviceFamily;
 pub use encrypted::{EncryptedDefinition, EncryptionScheme};
-pub use foundation_defaults::{
-    FoundationDeviceFamily, foundation_card_source, foundation_library_source,
-};
 pub use importable::importable_source_text;
 pub use lib_parser::{
     LibParseResult, LibParser, LibSection, LibSectionSummary, ParseError, ParsedModel,

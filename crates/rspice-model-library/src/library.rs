@@ -448,10 +448,9 @@ impl ModelLibrary {
     /// bind: every path that loads, imports, or authors a sectioned source
     /// builds the corner catalog from that source's own section names, and
     /// the Corners page authors the rest. Seeding tt/ff/ss/fs/sf here instead
-    /// gave every library five corners bound to nothing — including the
-    /// compiled-in foundation catalog, which has no source file and so can
-    /// never resolve one — and the Corners page correctly reported all five
-    /// as unresolved on a project that had done nothing wrong.
+    /// gave every library five corners bound to nothing, and the Corners page
+    /// correctly reported all five as unresolved on a project that had done
+    /// nothing wrong.
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -593,14 +592,14 @@ mod tests {
     fn the_sealed_comments_name_the_model_sources_the_engine_was_given() {
         let deck = format!(
             "run deck\n{SEALED_MODEL_SOURCE_MARKER}retained into this project · opamps\n.model X D\n\
-             * an ordinary comment\n  {SEALED_MODEL_SOURCE_MARKER}built into RSpice · foundation \n\
+             * an ordinary comment\n  {SEALED_MODEL_SOURCE_MARKER}built into RSpice · functional \n\
              .end\n"
         );
         assert_eq!(
             sealed_model_sources(&deck),
             vec![
                 "retained into this project · opamps".to_owned(),
-                "built into RSpice · foundation".to_owned(),
+                "built into RSpice · functional".to_owned(),
             ]
         );
         assert!(

@@ -4,13 +4,12 @@
 //! Host discovery, presentation selection, and execution services are separate.
 
 use crate::{
-    DeviceModel, ModelLevel, ModelLibrary, ModelSourceAuthority, ModelType, ProjectModelDefinition,
-    ProjectModelRevisionDefinition,
+    ModelLibrary, ModelSourceAuthority, ProjectModelDefinition, ProjectModelRevisionDefinition,
 };
 use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 mod bindings;
 mod external_import;
@@ -166,57 +165,6 @@ impl ModelCatalog {
         });
         identities.dedup();
         Ok(identities)
-    }
-
-    pub fn load_builtin_models(&mut self) {
-        let parsed = rspice_core_netlist::library::LibParser::new(".")
-            .parse_string(rspice_core_netlist::library::foundation_library_source());
-        let library = self
-            .libraries
-            .entry("RSpice Foundation".to_owned())
-            .or_insert_with(|| ModelLibrary::new("RSpice Foundation"));
-
-        for model in &parsed.top_level_models {
-            let device_model = DeviceModel {
-                name: model.name.clone(),
-                // Built-in cards are compiled in at file scope; no `.lib`
-                // section owns them.
-                section: None,
-                model_type: ModelType::from_name(&model.spice_type),
-                spice_type: Some(model.spice_type.clone()),
-                level: ModelLevel::from_spice_card(model.level, &model.spice_type),
-                spice_level: model.level,
-                model_version: model.version,
-                description: model.description.clone().unwrap_or_default(),
-                l_min: model.lmin,
-                l_max: model.lmax,
-                w_min: model.wmin,
-                w_max: model.wmax,
-                vdd: None,
-                vth0: None,
-                // Compiled in: there is no file on disk to reveal, so there is
-                // no line in one either.
-                file_path: None,
-                parameters: model.parameters.clone(),
-                string_parameters: model.string_params.clone(),
-                source_line: None,
-            };
-            library.add_model(device_model);
-        }
-        for subcircuit in &parsed.top_level_subcircuits {
-            library.subcircuits.insert(
-                subcircuit.name.clone(),
-                crate::ModelSubcircuitInterface {
-                    name: subcircuit.name.clone(),
-                    ports: subcircuit.pins.clone(),
-                    parameter_defaults: BTreeMap::new(),
-                    description: subcircuit.description.clone(),
-                    file_path: None,
-                    source_line: None,
-                    section: None,
-                },
-            );
-        }
     }
 
     pub fn replace_library_snapshot(&mut self, libraries: Vec<ModelLibrary>) -> Result<(), String> {

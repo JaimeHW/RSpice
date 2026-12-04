@@ -1,93 +1,43 @@
-//! Smoke coverage for the small RSpice-authored foundation library.
+//! The generic default cards a device with no chosen model runs, and the
+//! functional parts compiled into the binary.
 
 use rspice_core::engine::{Engine, SimulationConfig};
-use rspice_core::library::{
-    FoundationDeviceFamily, LibParser, foundation_card_source, foundation_library_source,
-};
-use rspice_core::netlist::{ModelDef, Netlist, unresolved_device_model_references};
+use rspice_core::library::GenericDeviceFamily;
+use rspice_core::netlist::{Netlist, unresolved_device_model_references};
 
-/// The `LEVEL=` a card declares, if any. Two foundation families share a SPICE
-/// type token with a simpler family and are told apart only by level:
-/// `NPN`/`PNP` LEVEL=4 is VBIC, `NMOS`/`PMOS` LEVEL=57 is BSIMSOI.
-fn declared_level(model: &ModelDef) -> Option<i32> {
-    model
-        .params
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("LEVEL"))
-        .map(|(_, value)| value.round() as i32)
-}
-
-/// A deck that biases one foundation card into conduction.
+/// The bias network and instance line that turn one family's device on,
+/// naming `model` and carrying no `.MODEL` line of its own.
 ///
-/// Every card gets one: an `.op` that merely converges proves nothing about a
-/// generic starter model, because a device biased into cut-off converges
-/// trivially — which is how a p-channel JFET card whose VTO had the wrong sign
-/// passed this file for as long as it only asked whether the deck solved.
-///
-/// The card is written into the deck rather than left to the engine's embedded
-/// fallback, because that is the shape a generated deck has. The fallback is
-/// the other shape, and `every_fallback_card_binds_and_conducts_without_a_
-/// model_line` holds it to the current this probe measures.
-fn probe_deck(model: &ModelDef) -> Option<String> {
-    let name = &model.name;
-    let card = foundation_card_source(name).expect("every library card has verbatim source");
-    let head = format!("* foundation probe {name}\n{card}\n");
-    Some(format!("{head}{}.op\n.end\n", probe_bias(model)?))
-}
-
-/// The bias network and instance line that turn one card on, with no `.MODEL`
-/// line of its own. Shared by the written-out probe above and the embedded
-/// fallback probe, so the two differ in exactly one thing: whether the deck
-/// carries the card.
-fn probe_bias(model: &ModelDef) -> Option<String> {
-    let name = &model.name;
-    let level = declared_level(model);
-    let body = match model.model_type.to_ascii_uppercase().as_str() {
-        // A source behind a resistor forward-biases every diode card, the
-        // LEDs too, whose knee sits near 2-3 V.
-        "D" => format!("V1 a 0 5\nR1 a k 1k\nD1 k 0 {name}\n"),
-        // VBIC's thermal node is optional on a three-terminal placement, so
-        // one collector/base bias exercises both bipolar levels.
-        "NPN" => format!("V1 c 0 5\nV2 b 0 0.65\nQ1 c b 0 {name}\n"),
-        "PNP" => format!("V1 c 0 -5\nV2 b 0 -0.65\nQ1 c b 0 {name}\n"),
-        "NJF" => format!("V1 d 0 5\nV2 g 0 -0.5\nJ1 d g 0 {name}\n"),
-        "PJF" => format!("V1 d 0 -5\nV2 g 0 0.5\nJ1 d g 0 {name}\n"),
-        "NMF" => format!("V1 d 0 5\nV2 g 0 -0.5\nZ1 d g 0 {name}\n"),
-        "PMF" => format!("V1 d 0 -5\nV2 g 0 0.5\nZ1 d g 0 {name}\n"),
-        // The SOI cards take the five-terminal placement the schematic
-        // generator emits, with the geometry BSIMSOI needs to converge.
-        "NMOS" if level == Some(57) => {
-            format!("V1 d 0 3\nV2 g 0 3\nM1 d g 0 0 0 {name} W=1u L=180n\n")
+/// An `.op` that merely converges proves nothing, because a device biased
+/// into cut-off converges trivially, so every family is biased hard on. The
+/// p-channel MESFET's gate sits well below its source: the engine's own
+/// MESFET default places its pinch-off at +2 V in the channel's frame.
+fn probe_bias(family: GenericDeviceFamily, model: &str) -> String {
+    match family {
+        GenericDeviceFamily::Diode => format!("V1 a 0 5\nR1 a k 1k\nD1 k 0 {model}\n"),
+        GenericDeviceFamily::NpnBjt => format!("V1 c 0 5\nV2 b 0 0.65\nQ1 c b 0 {model}\n"),
+        GenericDeviceFamily::PnpBjt => format!("V1 c 0 -5\nV2 b 0 -0.65\nQ1 c b 0 {model}\n"),
+        GenericDeviceFamily::Njfet => format!("V1 d 0 5\nV2 g 0 -0.5\nJ1 d g 0 {model}\n"),
+        GenericDeviceFamily::Pjfet => format!("V1 d 0 -5\nV2 g 0 0.5\nJ1 d g 0 {model}\n"),
+        GenericDeviceFamily::Nmesfet => format!("V1 d 0 5\nV2 g 0 -0.5\nZ1 d g 0 {model}\n"),
+        GenericDeviceFamily::Pmesfet => format!("V1 d 0 -5\nV2 g 0 -3\nZ1 d g 0 {model}\n"),
+        GenericDeviceFamily::Nmos => format!("V1 d 0 5\nV2 g 0 3\nM1 d g 0 0 {model}\n"),
+        GenericDeviceFamily::Pmos => format!("V1 d 0 -5\nV2 g 0 -3\nM1 d g 0 0 {model}\n"),
+        GenericDeviceFamily::NVdmos => format!("V1 d 0 10\nV2 g 0 6\nM1 d g 0 0 {model}\n"),
+        GenericDeviceFamily::PVdmos => format!("V1 d 0 -10\nV2 g 0 -6\nM1 d g 0 0 {model}\n"),
+        // The five-terminal placement the schematic generator emits, its
+        // body contact tied to the source.
+        GenericDeviceFamily::NmosSoi => format!("V1 d 0 3\nV2 g 0 3\nM1 d g 0 0 0 {model}\n"),
+        GenericDeviceFamily::PmosSoi => {
+            format!("V1 d 0 -3\nV2 g 0 -3\nM1 d g 0 0 0 {model}\n")
         }
-        "PMOS" if level == Some(57) => {
-            format!("V1 d 0 -3\nV2 g 0 -3\nM1 d g 0 0 0 {name} W=1u L=180n\n")
-        }
-        "NMOS" => format!("V1 d 0 5\nV2 g 0 3\nM1 d g 0 0 {name}\n"),
-        "PMOS" => format!("V1 d 0 -5\nV2 g 0 -3\nM1 d g 0 0 {name}\n"),
-        "NVDMOS" => format!("V1 d 0 10\nV2 g 0 6\nM1 d g 0 0 {name}\n"),
-        "PVDMOS" => format!("V1 d 0 -10\nV2 g 0 -6\nM1 d g 0 0 {name}\n"),
-        _ => return None,
-    };
-    Some(body)
-}
-
-/// The same bias, with the card left to the engine's embedded fallback.
-fn fallback_probe_deck(model: &ModelDef) -> Option<String> {
-    Some(format!(
-        "* foundation fallback probe {}\n{}.op\n.end\n",
-        model.name,
-        probe_bias(model)?
-    ))
+    }
 }
 
 /// Current below which the probed device is not conducting in any useful
 /// sense: an off device leaks at saturation-current scale, several decades
-/// under this, while every card here is biased hard on.
+/// under this, while every probe here is biased hard on.
 const CONDUCTION_FLOOR_AMPS: f64 = 1.0e-9;
-
-/// Foundation cards the component shelf places by name that are no device
-/// family's fallback: the Zener, the Schottky and the four LEDs.
-const CATALOG_CARDS: usize = 6;
 
 /// Solve one probe deck and report the magnitude of the current it draws.
 fn probed_current(deck: &str) -> Result<f64, String> {
@@ -101,101 +51,33 @@ fn probed_current(deck: &str) -> Result<f64, String> {
         .unwrap_or(0.0))
 }
 
-#[test]
-fn every_foundation_model_card_solves_and_conducts() {
-    let content = foundation_library_source();
-    let library = Netlist::parse(content).expect("foundation library parses");
-    let mut probed = 0usize;
-    let mut failures = Vec::new();
-
-    for model in &library.models {
-        let Some(deck) = probe_deck(model) else {
-            failures.push(format!(
-                "{} ({}) has no bias probe; every foundation card must be exercised",
-                model.name, model.model_type
-            ));
-            continue;
-        };
-        probed += 1;
-        match probed_current(&deck) {
-            Ok(current) if current > CONDUCTION_FLOOR_AMPS => {}
-            Ok(current) => failures.push(format!(
-                "{} solves but does not conduct: |I(V1)| = {current:e} A",
-                model.name
-            )),
-            Err(error) => failures.push(format!("{} {error}", model.name)),
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "{} of {probed} foundation cards failed:\n  {}",
-        failures.len(),
-        failures.join("\n  ")
-    );
-    // The fifteen unbound-device family defaults plus the catalog cards,
-    // which are no family's fallback.
-    assert_eq!(
-        probed,
-        FoundationDeviceFamily::ALL.len() + CATALOG_CARDS,
-        "expected one probe per foundation model card"
-    );
-}
-
-/// The card an unbound placement of a family falls back to must be one of the
-/// cards the probe above biases into conduction. Without this the family table
-/// could name a card that parses, sits in the catalog and never conducts —
-/// which is exactly how the p-channel JFET card shipped broken.
-#[test]
-fn every_family_default_is_a_conducting_library_card() {
-    let content = foundation_library_source();
-    let library = Netlist::parse(content).expect("foundation library parses");
-
-    for family in FoundationDeviceFamily::ALL {
-        let name = family.default_model_name();
-        let model = library
-            .models
-            .iter()
-            .find(|model| model.name.eq_ignore_ascii_case(name))
-            .unwrap_or_else(|| panic!("{family:?} names absent foundation card '{name}'"));
-        let deck = probe_deck(model)
-            .unwrap_or_else(|| panic!("{family:?} card '{name}' has no bias probe"));
-        let current = probed_current(&deck)
-            .unwrap_or_else(|error| panic!("{family:?} default '{name}' {error}"));
-        assert!(
-            current > CONDUCTION_FLOOR_AMPS,
-            "{family:?} default '{name}' does not conduct: |I(V1)| = {current:e} A"
-        );
-    }
-}
-
-/// A deck that names a foundation card and carries no `.MODEL` line must bind
-/// to the embedded card and conduct — and must draw exactly the current the
-/// same deck draws with the card written out. Equality is the real assertion:
-/// a fallback that resolves the name but applies different parameters, a
-/// different polarity or a different device is worse than one that refuses.
+/// A deck that names a generic card and carries no `.MODEL` line binds the
+/// empty card and conducts, drawing exactly the current the same deck draws
+/// with the card written out. Equality is the real assertion: a fallback that
+/// resolves the name but applies different parameters, a different polarity
+/// or a different device is worse than one that refuses.
 ///
 /// The checker is asked the same question in the same loop, because a verdict
 /// that disagrees with the engine is the defect this pairing exists to catch.
 #[test]
-fn every_fallback_card_binds_and_conducts_without_a_model_line() {
-    let content = foundation_library_source();
-    let library = Netlist::parse(content).expect("foundation library parses");
-    let mut probed = 0usize;
+fn every_generic_card_binds_without_a_model_line_and_conducts() {
     let mut failures = Vec::new();
 
-    for model in &library.models {
-        let carded = probe_deck(model).expect("every foundation card has a bias probe");
-        let cardless = fallback_probe_deck(model).expect("every bias probe has a card-less form");
-        probed += 1;
+    for &family in GenericDeviceFamily::ALL {
+        let name = family.model_name();
+        let bias = probe_bias(family, name);
+        let cardless = format!("* generic probe {name}\n{bias}.op\n.end\n");
+        let carded = format!(
+            "* generic probe {name}\n{}\n{bias}.op\n.end\n",
+            family.card_source()
+        );
 
         let parsed = Netlist::parse(&cardless).expect("card-less probe parses");
         let unresolved =
             unresolved_device_model_references(&parsed).expect("card-less probe flattens");
         if !unresolved.is_empty() {
             failures.push(format!(
-                "{}: checker reports the card-less reference unresolved: {unresolved:?}",
-                model.name
+                "{name}: checker reports the card-less reference unresolved: {unresolved:?}"
             ));
             continue;
         }
@@ -203,79 +85,67 @@ fn every_fallback_card_binds_and_conducts_without_a_model_line() {
         let written = match probed_current(&carded) {
             Ok(written) => written,
             Err(error) => {
-                failures.push(format!("{} with the card written out {error}", model.name));
+                failures.push(format!("{name} with the card written out {error}"));
                 continue;
             }
         };
-        let embedded = match probed_current(&cardless) {
-            Ok(embedded) => embedded,
+        let generic = match probed_current(&cardless) {
+            Ok(generic) => generic,
             Err(error) => {
-                failures.push(format!(
-                    "{} through the embedded fallback {error}",
-                    model.name
-                ));
+                failures.push(format!("{name} with no card {error}"));
                 continue;
             }
         };
-        if embedded <= CONDUCTION_FLOOR_AMPS {
+        if generic <= CONDUCTION_FLOOR_AMPS {
             failures.push(format!(
-                "{} does not conduct through the embedded fallback: |I(V1)| = {embedded:e} A",
-                model.name
+                "{name} does not conduct with no card: |I(V1)| = {generic:e} A"
             ));
-        } else if written != embedded {
+        } else if written != generic {
             failures.push(format!(
-                "{}: embedded fallback draws {embedded:e} A but the written-out card draws {written:e} A",
-                model.name
+                "{name}: with no card it draws {generic:e} A but the written-out card draws \
+                 {written:e} A"
             ));
         }
     }
 
     assert!(
         failures.is_empty(),
-        "{} of {probed} card-less foundation probes failed:\n  {}",
+        "{} of {} generic probes failed:\n  {}",
         failures.len(),
+        GenericDeviceFamily::ALL.len(),
         failures.join("\n  ")
     );
-    assert_eq!(
-        probed,
-        FoundationDeviceFamily::ALL.len() + CATALOG_CARDS,
-        "expected one card-less probe per foundation card"
-    );
 }
 
+/// A deck's own card of a generic name is what the name means there, as in
+/// LTspice: the generic card stands in only where the deck defines none.
 #[test]
-fn foundation_library_is_small_and_indexed() {
-    let content = foundation_library_source();
-    Netlist::parse(content).expect("foundation library parses");
-    let indexed = LibParser::new(".").parse_string(content);
-    assert!(indexed.is_ok(), "{:?}", indexed.errors);
-    assert_eq!(
-        indexed.top_level_models.len(),
-        FoundationDeviceFamily::ALL.len() + CATALOG_CARDS
-    );
-    assert!(indexed.top_level_subcircuits.is_empty());
+fn a_deck_card_of_a_generic_name_wins() {
+    let bias = probe_bias(GenericDeviceFamily::Diode, "D");
+    let generic = probed_current(&format!("* generic diode\n{bias}.op\n.end\n"))
+        .expect("the generic diode solves");
+    let own = probed_current(&format!(
+        "* own diode\n.model D D (IS=1e-9 RS=200)\n{bias}.op\n.end\n"
+    ))
+    .expect("the deck's own diode solves");
     assert!(
-        content.len() < 4608,
-        "foundation library unexpectedly grew to {} bytes",
-        content.len()
+        (own - generic).abs() > 1.0e-6,
+        "the deck's own card must change the current: {own:e} A against {generic:e} A"
     );
 }
 
+/// The names of the retired built-in parts are ordinary unknown names now.
 #[test]
-fn foundation_mosfet_conducts() {
-    let netlist = Netlist::parse(
-        "* foundation mosfet\nV1 d 0 5\nV2 g 0 3\nM1 d g 0 0 RSPICE_NMOS\n.op\n.end\n",
-    )
-    .expect("deck parses");
-    let result = Engine::new(SimulationConfig::default())
+fn retired_built_in_part_names_are_unknown() {
+    let netlist =
+        Netlist::parse("* retired name\nV1 a 0 5\nR1 a k 1k\nQ1 k k 0 RSPICE_NPN\n.op\n.end\n")
+            .expect("deck parses");
+    let error = Engine::new(SimulationConfig::default())
         .run_dc_op(&netlist)
-        .expect("operating point converges");
-    let drain_current = -result
-        .branch_current_named("v1")
-        .expect("v1 branch current present");
+        .expect_err("a retired part name names nothing");
     assert!(
-        drain_current > 0.0,
-        "expected conduction, got {drain_current:e} A"
+        error.to_string().contains("unknown model 'RSPICE_NPN'"),
+        "{error}"
     );
 }
 

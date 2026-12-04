@@ -91,7 +91,7 @@ fn mos_card_takes_scale(netlist: &Netlist, model: &str, dialect: SpiceDialect) -
             card.expr_params.as_slice(),
             card.string_params.as_slice(),
         ),
-        None => match foundation_model_card(model) {
+        None => match generic_model_card(model) {
             Some(card) => (
                 card.model_type.as_str(),
                 card.params.clone(),

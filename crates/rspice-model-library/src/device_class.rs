@@ -28,8 +28,8 @@ use crate::{DeviceModel, ModelType};
 /// One class per family rather than per spelling: every VDMOS token answers
 /// `mosfet-vdmos`, because a class the client offers no chip for is a class
 /// that hides its parts. `NVDMOS` and `PVDMOS` used to stand for themselves,
-/// which is exactly how the two foundation power MOSFETs ended up under
-/// classes no facet filtered on.
+/// which is exactly how polarity-typed power MOSFETs ended up under classes
+/// no facet filtered on.
 pub const DEVICE_CLASS: &[(&str, &str)] = &[
     ("d", "diode"),
     ("npn", "bjt-npn"),
@@ -209,8 +209,8 @@ mod tests {
             card_device(&card(Some("psp103"), ModelType::Other)),
             "psp103"
         );
-        // Every VDMOS spelling is one class, so a foundation power MOSFET is
-        // found under the same chip an ngspice one is.
+        // Every VDMOS spelling is one class, so a polarity-typed power MOSFET
+        // is found under the same chip an ngspice one is.
         for token in ["VDMOS", "NVDMOS", "PVDMOS", "VDMOSN", "VDMOSP"] {
             assert_eq!(
                 card_device(&card(Some(token), ModelType::Other)),

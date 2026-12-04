@@ -14,10 +14,9 @@
 //! The per-family fallbacks live in [`FamilyRule`].
 
 use std::collections::HashSet;
-use std::sync::OnceLock;
 
 use super::{ElementKind, FlattenedNetlist, ModelDef, Netlist, flatten_netlist_with_models};
-use crate::builtin_lib::FOUNDATION_LIB;
+use crate::builtin_lib::GenericDeviceFamily;
 
 /// One instantiated device whose model name the builder would reject.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,11 +37,11 @@ pub struct UnresolvedDeviceModelReference {
 /// | --- | --- | --- |
 /// | Resistor, Capacitor, Inductor | required | none |
 /// | Jiles-Atherton inductor | required | none |
-/// | Diode | required | embedded `D`/`DIODE` library cards |
-/// | BJT | required | embedded `NPN`/`PNP` library cards |
-/// | MOSFET | required, or a `<name>.<bin>` bin family | foundation cards, including the VDMOS ones, or bare `NMOS`/`PMOS` |
-/// | JFET | required | foundation cards or bare `NJF`/`PJF` |
-/// | MESFET | required | foundation cards or bare `NMF`/`PMF`/`NHFET`/`PHFET` |
+/// | Diode | required | the generic `D` card |
+/// | BJT | required | the generic `NPN`/`PNP` cards |
+/// | MOSFET | required, or a `<name>.<bin>` bin family | the generic `NMOS`/`PMOS`/`NVDMOS`/`PVDMOS`/`NMOS_SOI`/`PMOS_SOI` cards |
+/// | JFET | required | the generic `NJF`/`PJF` cards |
+/// | MESFET | required | the generic `NMF`/`PMF` cards, or bare `NHFET`/`PHFET` |
 /// | Xyce memristor | required | none |
 /// | Switches (`S`/`W`/generic) | required | none |
 /// | Transmission line | required only when the card carries no `Z0` | none |
@@ -99,33 +98,56 @@ pub fn unresolved_flattened_device_model_references(
     unresolved
 }
 
-/// Type names a MOSFET accepts in place of a card.
-const BARE_MOS_TYPES: &[&str] = &["NMOS", "PMOS"];
-
-/// Type names a JFET accepts in place of a card.
-const BARE_JFET_TYPES: &[&str] = &["NJF", "PJF"];
-
-/// Type names a MESFET accepts in place of a card.
-const BARE_MESFET_TYPES: &[&str] = &["NMF", "PMF", "NHFET", "PHFET"];
-
 /// What the builder consults when no `.MODEL` card carries the name.
 #[derive(Clone, Copy)]
 enum ModelFallback {
     /// A card is the only resolution.
     CardOnly,
-    /// Embedded RSpice foundation diode cards.
-    DiodeLibrary,
-    /// Embedded RSpice foundation bipolar cards.
-    BjtLibrary,
-    /// Embedded RSpice foundation MOSFET cards plus bare type names.
-    MosLibrary,
-    /// Embedded RSpice foundation JFET cards plus bare type names.
-    JfetLibrary,
-    /// Embedded RSpice foundation MESFET cards plus bare type names.
-    MesfetLibrary,
+    /// The generic cards of these families, whose names run the standard
+    /// SPICE defaults, and further type names the builder accepts with no
+    /// card.
+    Generic {
+        families: &'static [GenericDeviceFamily],
+        bare: &'static [&'static str],
+    },
     /// XSPICE code models compiled into this build.
     CodeModel,
 }
+
+const DIODE_FALLBACK: ModelFallback = ModelFallback::Generic {
+    families: &[GenericDeviceFamily::Diode],
+    bare: &[],
+};
+
+const BJT_FALLBACK: ModelFallback = ModelFallback::Generic {
+    families: &[GenericDeviceFamily::NpnBjt, GenericDeviceFamily::PnpBjt],
+    bare: &[],
+};
+
+/// A vertical power card is reached by the same `M` element as an ordinary
+/// bulk card, so both share one fallback; no bare `VDMOS` type is accepted,
+/// because it would say nothing about polarity.
+const MOS_FALLBACK: ModelFallback = ModelFallback::Generic {
+    families: &[
+        GenericDeviceFamily::Nmos,
+        GenericDeviceFamily::Pmos,
+        GenericDeviceFamily::NVdmos,
+        GenericDeviceFamily::PVdmos,
+        GenericDeviceFamily::NmosSoi,
+        GenericDeviceFamily::PmosSoi,
+    ],
+    bare: &[],
+};
+
+const JFET_FALLBACK: ModelFallback = ModelFallback::Generic {
+    families: &[GenericDeviceFamily::Njfet, GenericDeviceFamily::Pjfet],
+    bare: &[],
+};
+
+const MESFET_FALLBACK: ModelFallback = ModelFallback::Generic {
+    families: &[GenericDeviceFamily::Nmesfet, GenericDeviceFamily::Pmesfet],
+    bare: &["NHFET", "PHFET"],
+};
 
 /// How one element family resolves a model name at bind time.
 #[derive(Clone, Copy)]
@@ -171,30 +193,26 @@ fn model_reference(kind: &ElementKind) -> Option<(FamilyRule, &str)> {
         ElementKind::JilesAthertonInductor { model, .. } => {
             Some((card_only("Jiles-Atherton inductor"), model))
         }
-        ElementKind::Diode { model, .. } => Some((
-            with_fallback("Diode", ModelFallback::DiodeLibrary),
-            model.as_str(),
-        )),
-        ElementKind::Bjt { model, .. } => Some((
-            with_fallback("BJT", ModelFallback::BjtLibrary),
-            model.as_str(),
-        )),
+        ElementKind::Diode { model, .. } => {
+            Some((with_fallback("Diode", DIODE_FALLBACK), model.as_str()))
+        }
+        ElementKind::Bjt { model, .. } => {
+            Some((with_fallback("BJT", BJT_FALLBACK), model.as_str()))
+        }
         ElementKind::Mosfet { model, .. } => Some((
             FamilyRule {
                 kind: "MOSFET",
-                fallback: ModelFallback::MosLibrary,
+                fallback: MOS_FALLBACK,
                 bin_family: true,
             },
             model.as_str(),
         )),
-        ElementKind::Jfet { model, .. } => Some((
-            with_fallback("JFET", ModelFallback::JfetLibrary),
-            model.as_str(),
-        )),
-        ElementKind::Mesfet { model, .. } => Some((
-            with_fallback("MESFET", ModelFallback::MesfetLibrary),
-            model.as_str(),
-        )),
+        ElementKind::Jfet { model, .. } => {
+            Some((with_fallback("JFET", JFET_FALLBACK), model.as_str()))
+        }
+        ElementKind::Mesfet { model, .. } => {
+            Some((with_fallback("MESFET", MESFET_FALLBACK), model.as_str()))
+        }
         ElementKind::XyceMemristor { model, .. } => Some((card_only("Xyce memristor"), model)),
         ElementKind::VSwitch { model, .. } => Some((card_only("Voltage-controlled switch"), model)),
         ElementKind::ISwitch { model, .. } => Some((card_only("Current-controlled switch"), model)),
@@ -252,18 +270,9 @@ impl DeclaredModels {
         }
         match rule.fallback {
             ModelFallback::CardOnly => false,
-            ModelFallback::DiodeLibrary => builtin_diode_model_names().contains(&name),
-            ModelFallback::BjtLibrary => builtin_bjt_model_names().contains(&name),
-            ModelFallback::MosLibrary => {
-                BARE_MOS_TYPES.contains(&name.as_str()) || builtin_mos_model_names().contains(&name)
-            }
-            ModelFallback::JfetLibrary => {
-                BARE_JFET_TYPES.contains(&name.as_str())
-                    || builtin_jfet_model_names().contains(&name)
-            }
-            ModelFallback::MesfetLibrary => {
-                BARE_MESFET_TYPES.contains(&name.as_str())
-                    || builtin_mesfet_model_names().contains(&name)
+            ModelFallback::Generic { families, bare } => {
+                GenericDeviceFamily::named(&name).is_some_and(|family| families.contains(&family))
+                    || bare.contains(&name.as_str())
             }
             ModelFallback::CodeModel => crate::codemodels::is_builtin_model_name(model),
         }
@@ -282,64 +291,6 @@ fn collect_bin_families(card_name: &str, families: &mut HashSet<String>) {
         }
         cut = end + 1;
     }
-}
-
-fn builtin_diode_model_names() -> &'static HashSet<String> {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| library_model_names(FOUNDATION_LIB, &["D", "DIODE"], "diode"))
-}
-
-fn builtin_bjt_model_names() -> &'static HashSet<String> {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| library_model_names(FOUNDATION_LIB, &["NPN", "PNP"], "transistor"))
-}
-
-/// Card types an `M` instance binds, mirroring `resolve_mos_type_from_model`
-/// and `is_vdmos_model_type` in the builder: a vertical power card is reached
-/// by the same `M` element as an ordinary bulk card, so the two type families
-/// share one fallback set.
-const MOS_CARD_TYPES: &[&str] = &[
-    "NMOS", "PMOS", "VDMOS", "NVDMOS", "PVDMOS", "VDMOSN", "VDMOSP",
-];
-
-/// Card types a `Z` instance binds, mirroring `resolve_mesfet_type_from_model`.
-const MESFET_CARD_TYPES: &[&str] = &["NMF", "PMF", "NHFET", "PHFET", "NIGBT", "PIGBT"];
-
-fn builtin_mos_model_names() -> &'static HashSet<String> {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| library_model_names(FOUNDATION_LIB, MOS_CARD_TYPES, "MOSFET"))
-}
-
-fn builtin_jfet_model_names() -> &'static HashSet<String> {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| library_model_names(FOUNDATION_LIB, &["NJF", "PJF"], "JFET"))
-}
-
-fn builtin_mesfet_model_names() -> &'static HashSet<String> {
-    static NAMES: OnceLock<HashSet<String>> = OnceLock::new();
-    NAMES.get_or_init(|| library_model_names(FOUNDATION_LIB, MESFET_CARD_TYPES, "MESFET"))
-}
-
-/// Card names of the given types in an embedded library.
-///
-/// Parsed and filtered by card type rather than text-scanned, because that is
-/// how the builder keys the embedded parameter maps. A card the builder would
-/// not key on must not read as resolvable here.
-fn library_model_names(library: &str, model_types: &[&str], description: &str) -> HashSet<String> {
-    let Ok(netlist) = super::parse_netlist(library) else {
-        log::warn!("Failed to parse embedded {description} library for fallback model names");
-        return HashSet::new();
-    };
-    netlist
-        .models
-        .iter()
-        .filter(|model| {
-            model_types
-                .iter()
-                .any(|model_type| model.model_type.eq_ignore_ascii_case(model_type))
-        })
-        .map(|model| model.name.to_ascii_uppercase())
-        .collect()
 }
 
 #[cfg(test)]
@@ -393,80 +344,68 @@ mod tests {
         );
     }
 
+    /// Every generic type name resolves with no card, for its own family:
+    /// the builder runs it on the standard SPICE defaults.
     #[test]
-    fn bare_type_names_follow_the_builder() {
-        // A MOSFET, JFET or MESFET resolves its own type name with no card.
-        // A diode or BJT has no such fallback: the builder consults only the
-        // embedded library, which carries part names.
-        let accepted = "model resolution\n\
-            M1 d g s b NMOS W=1u L=1u\n\
-            J1 jd jg js NJF\n\
-            Z1 zd zg zs NMF\n\
-            .end\n";
-        assert_eq!(unresolved(accepted), Vec::new());
-
-        let rejected = "model resolution\n\
+    fn generic_type_names_resolve_without_a_card() {
+        let deck = "model resolution\n\
             D1 a 0 d\n\
             Q1 c b e npn\n\
-            .end\n";
-        let flagged = flagged_models(rejected);
-        assert_eq!(flagged.len(), 2, "{flagged:?}");
-        assert!(flagged[0].eq_ignore_ascii_case("d"), "{flagged:?}");
-        assert!(flagged[1].eq_ignore_ascii_case("npn"), "{flagged:?}");
-    }
-
-    #[test]
-    fn embedded_library_cards_resolve_for_their_own_family() {
-        let deck = "model resolution\n\
-            D1 a 0 RSPICE_DIODE\n\
-            Q1 c b e RSPICE_NPN\n\
-            M1 d g s b RSPICE_NMOS W=1u L=1u\n\
-            J1 jd jg js RSPICE_NJFET\n\
-            Z1 zd zg zs RSPICE_NMESFET\n\
+            Q2 c b e PNP\n\
+            M1 d g s b NMOS W=1u L=1u\n\
+            M2 d g s b PMOS W=1u L=1u\n\
+            M3 d g s b NVDMOS\n\
+            M4 d g s PVDMOS\n\
+            M5 d g s e p NMOS_SOI\n\
+            J1 jd jg js NJF\n\
+            J2 jd jg js PJF\n\
+            Z1 zd zg zs NMF\n\
+            Z2 zd zg zs PMF\n\
+            Z3 zd zg zs NHFET\n\
             .end\n";
         assert_eq!(unresolved(deck), Vec::new());
+    }
 
-        // Foundation cards are per-family fallbacks, not one untyped pool.
+    /// The generic names are per-family fallbacks, not one untyped pool: a
+    /// diode naming `NPN` names nothing a diode can bind.
+    #[test]
+    fn generic_names_resolve_only_for_their_own_family() {
         let crossed = "model resolution\n\
-            D2 a 0 RSPICE_NPN\n\
-            Q2 c b e RSPICE_DIODE\n\
-            M2 d g s b RSPICE_NJFET W=1u L=1u\n\
-            J2 jd jg js RSPICE_NMOS\n\
-            Z2 zd zg zs RSPICE_NJFET\n\
+            D2 a 0 NPN\n\
+            Q2 c b e D\n\
+            M2 d g s b NJF W=1u L=1u\n\
+            J2 jd jg js NMOS\n\
+            Z2 zd zg zs NJF\n\
             .end\n";
         let flagged = flagged_models(crossed);
         assert_eq!(flagged.len(), 5, "{flagged:?}");
     }
 
-    /// Both polarities of the MESFET and vertical-power-MOSFET cards resolve
-    /// with no `.MODEL` line, exactly as the JFET cards already do. The `M`
-    /// element reaches the VDMOS cards because a vertical power device is an
-    /// `M` instance in every dialect RSpice reads; there is no `Z`-style
-    /// element of its own.
+    /// A name that is no generic type is still refused: the fallback must not
+    /// turn every unknown name into a silent generic device. A bare `VDMOS`
+    /// says nothing about polarity, and the retired built-in part names are
+    /// ordinary unknown names.
     #[test]
-    fn mesfet_and_vdmos_foundation_cards_resolve_without_a_card() {
-        let deck = "model resolution\n\
-            Z1 zd zg zs RSPICE_NMESFET\n\
-            Z2 zd zg zs RSPICE_PMESFET\n\
-            M1 d g s b RSPICE_NVDMOS\n\
-            M2 d g s b RSPICE_PVDMOS\n\
-            M3 d g s RSPICE_NVDMOS\n\
-            .end\n";
-        assert_eq!(unresolved(deck), Vec::new());
-    }
-
-    /// A bare `M` or `Z` instance that names no foundation card and no bare
-    /// type is still refused: widening the fallback must not turn every
-    /// unknown name into a silent generic device.
-    #[test]
-    fn unknown_names_stay_refused_for_the_widened_families() {
+    fn unknown_names_stay_refused() {
         let deck = "model resolution\n\
             Z1 zd zg zs missing_z\n\
             M1 d g s b missing_m\n\
             M2 d g s b VDMOS\n\
+            D1 a 0 RSPICE_ZENER\n\
+            Q1 c b e RSPICE_NPN\n\
             .end\n";
         let flagged = flagged_models(deck);
-        assert_eq!(flagged.len(), 3, "{flagged:?}");
+        assert_eq!(flagged.len(), 5, "{flagged:?}");
+    }
+
+    /// A deck's own card of a generic name is what the name means there.
+    #[test]
+    fn a_deck_card_of_a_generic_name_resolves_as_any_card_does() {
+        let deck = "model resolution\n\
+            Q1 c b e NPN\n\
+            .model NPN NPN (BF=200)\n\
+            .end\n";
+        assert_eq!(unresolved(deck), Vec::new());
     }
 
     #[test]
@@ -499,7 +438,7 @@ mod tests {
     fn model_names_match_case_insensitively() {
         let deck = "model resolution\n\
             D1 a 0 DMOD\n\
-            Q1 c b e rspice_npn\n\
+            Q1 c b e npn\n\
             M1 d g s b nmos W=1u L=1u\n\
             .model dmod d\n\
             .end\n";

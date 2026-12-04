@@ -49,7 +49,7 @@ pub(super) fn record(
     device: &str,
     requested_model: &str,
     selected: Option<&crate::netlist::ModelDef>,
-    foundation: Option<&FoundationModelCard>,
+    generic: Option<&GenericModelCard>,
 ) {
     let mut parameters = BTreeMap::new();
     let (model_name, model_type) = if let Some(model) = selected {
@@ -84,7 +84,7 @@ pub(super) fn record(
             unresolved(name, "non-scalar value".into());
         }
         (model.name.as_str(), model.model_type.as_str())
-    } else if let Some(card) = foundation {
+    } else if let Some(card) = generic {
         for (name, value) in &card.params {
             if retained(name) {
                 parameters.insert(name.clone(), ModelSafetyValue::Numeric(*value));

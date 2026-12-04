@@ -130,8 +130,8 @@ impl<'a> NetlistGenerator<'a> {
                 Some(self.passive_line(component, &node_names, &instance_name))
             }
 
-            // Diode: D name A K model [params], falling back to the
-            // foundation junction card when the user has not bound one.
+            // Diode: D name A K model [params], naming the generic junction
+            // card when the user has not bound one.
             ComponentType::Diode => {
                 let nodes = self.format_nodes(&node_names, 2);
                 let (explicit_model, params_without_model) =
@@ -215,7 +215,7 @@ impl<'a> NetlistGenerator<'a> {
             }
 
             // Three-terminal BJT: Q name C B E model [params]
-            // Spectre format: Q1 coll base emit RSPICE_NPN area=1 m=1
+            // Spectre format: Q1 coll base emit NPN area=1 m=1
             ComponentType::NpnBjt | ComponentType::PnpBjt => {
                 let nodes = self.format_nodes(&node_names, 3);
                 let (explicit_model, params_without_model) =
@@ -226,7 +226,7 @@ impl<'a> NetlistGenerator<'a> {
             }
 
             // Four-terminal MOSFET: M name D G S B model [params]
-            // Spectre format: M1 drain gate source bulk RSPICE_NMOS w=1u l=180n as=1p ad=1p
+            // Spectre format: M1 drain gate source bulk NMOS w=1u l=180n as=1p ad=1p
             ComponentType::Nmos | ComponentType::Pmos => {
                 let nodes = self.format_nodes(&node_names, 4);
                 let (explicit_model, params_without_model) =
@@ -249,7 +249,7 @@ impl<'a> NetlistGenerator<'a> {
             }
 
             // Three-terminal JFET: J name D G S model [params]
-            // Spectre format: J1 drain gate source RSPICE_NJFET area=1 m=1
+            // Spectre format: J1 drain gate source NJF area=1 m=1
             ComponentType::Njfet | ComponentType::Pjfet => {
                 let nodes = self.format_nodes(&node_names, 3);
                 let (explicit_model, params_without_model) =
@@ -272,8 +272,8 @@ impl<'a> NetlistGenerator<'a> {
             }
 
             // Four/five-terminal BJT: Q name C B E S [dT] model [params].
-            // The thermal variant defaults to a native VBIC card, the only
-            // built-in family that solves the dT node.
+            // The thermal variant has no generic card: only a VBIC card with
+            // a thermal resistance solves its dT node, so it must be bound.
             ComponentType::NpnBjt4 | ComponentType::PnpBjt4 => {
                 let nodes = self.format_nodes(&node_names, 4);
                 let (explicit_model, params_without_model) =
@@ -292,9 +292,9 @@ impl<'a> NetlistGenerator<'a> {
             }
 
             // Five-terminal SOI MOSFET: M name D G S E P model [params],
-            // bound to a partially-depleted BSIMSOI card with a resistive
-            // body tie by default. W/L always reach the deck — the BSIMSOI
-            // internal geometry defaults do not converge on a bare card.
+            // naming the generic partially depleted BSIMSOI card by default.
+            // W/L always reach the deck — the BSIMSOI internal geometry
+            // defaults do not converge on a bare card.
             ComponentType::NmosSoi | ComponentType::PmosSoi => {
                 let nodes = self.format_nodes(&node_names, 5);
                 let (explicit_model, params_without_model) =

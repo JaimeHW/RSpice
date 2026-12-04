@@ -74,15 +74,15 @@ impl Workspace {
     }
 }
 
-/// The built-in models.
+/// The model catalog before any library is loaded. RSpice ships no model
+/// library of its own: a device with no chosen model runs the standard SPICE
+/// defaults, which are no catalog entry.
 pub fn default_model_library_manager() -> ModelLibraryManager {
-    let mut manager = ModelLibraryManager::new();
-    manager.load_builtin_models();
-    manager
+    ModelLibraryManager::new()
 }
 
-/// The model catalog a PDK configuration describes: the built-in models,
-/// then the configuration's model sources, with the count of
+/// The model catalog a PDK configuration describes: the configuration's
+/// model sources, with the count of
 /// models those sources loaded. On success the configuration records the
 /// sources the catalog now manages; on failure it is unchanged. Nothing is
 /// persisted: keeping the recorded sources is the caller's decision.

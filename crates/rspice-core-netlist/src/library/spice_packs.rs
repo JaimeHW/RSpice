@@ -1,8 +1,8 @@
 //! Discovery and lookup across the shipped SPICE model packs.
 //!
-//! The RSpice-authored foundation library is compiled into the binary. Native
-//! release archives also carry its source and small browse indexes. Browser
-//! builds use the embedded library and carry no separate pack catalog.
+//! Native release archives carry the shipped indexes and the source of every
+//! pack `models/spice/SHIPPING.toml` allows, which today is none. Browser
+//! builds carry no pack catalog.
 //!
 //! An external model tree (for example a development corpus or an installed
 //! pack root) is never discovered by the product unless a caller opens it
@@ -79,11 +79,11 @@ impl LicenseTier {
 /// One model pack discovered under the model root.
 #[derive(Debug, Clone)]
 pub struct SpicePack {
-    /// Stable identifier, such as `rspice-foundation`.
+    /// Stable identifier, such as `rspice-functional`.
     pub id: String,
     /// Human-readable title.
     pub name: String,
-    /// Source grouping, such as `builtin` for the embedded foundation pack.
+    /// Source grouping, such as `builtin` for the embedded functional pack.
     pub category: String,
     /// Pack directory relative to the model root.
     pub path: PathBuf,
@@ -214,8 +214,8 @@ impl SpiceLibraryIndex {
     /// 3. `models/spice` in an ancestor of the executable, which covers running
     ///    straight out of `target/debug` during development.
     ///
-    /// A missing automatically discovered tree is not an error: the foundation
-    /// library is compiled in, so RSpice runs without the native source copy.
+    /// A missing automatically discovered tree is not an error: RSpice runs
+    /// without one, on the models a project brings.
     pub fn discover() -> io::Result<Option<Self>> {
         #[cfg(target_arch = "wasm32")]
         {
@@ -318,8 +318,8 @@ impl SpiceLibraryIndex {
 
     /// Whether indexed definition source files are locally available.
     ///
-    /// Browser builds have no filesystem pack catalog. Their foundation models
-    /// come from the embedded library and user sources are project imports.
+    /// Browser builds have no filesystem pack catalog. Their user sources are
+    /// project imports.
     pub fn source_files_available(&self) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
@@ -751,7 +751,7 @@ mod tests {
     //=========================================================================
     // Synthetic corpus
     //
-    // The repository ships the foundation pack alone, so multi-pack lookup,
+    // The repository ships no pack, so multi-pack lookup,
     // paging, per-file restriction and macromodel scope are exercised against
     // a corpus built here. The `.lib` files and the index rows that address
     // them are generated together, so a row's source path and line number
@@ -1270,22 +1270,16 @@ mod tests {
         corpus.discard();
     }
 
+    /// The shipping allowlist names no pack, so the shipped index opens and
+    /// holds nothing: no model ships in a release archive.
     #[test]
-    fn shipped_index_contains_only_the_foundation_pack() {
+    fn shipped_index_holds_no_pack() {
         let index =
             SpiceLibraryIndex::open_shipped(repo_models_root()).expect("shipped index opens");
-        assert_eq!(index.packs().len(), 1);
-        let pack = &index.packs()[0];
-        assert_eq!(pack.id, "rspice-foundation");
-        assert_eq!(pack.tier, LicenseTier::Own);
-        assert!(pack.redistributable);
-        // Fifteen device-family defaults, the Zener, the Schottky and four
-        // LEDs, and no subcircuit.
-        assert_eq!(index.model_count(), 21);
-        assert_eq!(index.part_count(), 21);
-        assert_eq!(index.find_part("RSPICE_LED_RED").expect("lookup").len(), 1);
+        assert!(index.packs().is_empty());
+        assert_eq!(index.model_count(), 0);
+        assert_eq!(index.part_count(), 0);
         assert!(index.find_part("1N4148").expect("lookup").is_empty());
-        assert_eq!(index.find_part("RSPICE_DIODE").expect("lookup").len(), 1);
     }
 
     #[test]
@@ -1296,10 +1290,10 @@ mod tests {
             .expect_err("an invalid explicit root must fail");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
 
-        let discovered = SpiceLibraryIndex::discover_native(None, vec![valid])
+        let discovered = SpiceLibraryIndex::discover_native(None, vec![valid.clone()])
             .expect("automatic discovery succeeds")
-            .expect("foundation index found");
-        assert_eq!(discovered.packs()[0].id, "rspice-foundation");
+            .expect("repository index found");
+        assert_eq!(discovered.root(), valid.as_path());
     }
 
     #[test]

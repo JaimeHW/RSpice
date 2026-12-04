@@ -644,26 +644,6 @@ impl ModelLibraryManager {
             Err(errors)
         }
     }
-
-    /// Populate the UI catalog from the embedded RSpice foundation library.
-    ///
-    /// The cards are read through the `.lib` parser rather than the core
-    /// library index, because the index reduces every card to one of nine
-    /// coarse types and a foundation card's *declared* type is what the rest
-    /// of the catalog reasons with: `models_have_compatible_device_family`
-    /// tells an n-channel MESFET from a p-channel one by the `NMF`/`PMF`
-    /// token, and a partially-depleted SOI card from a plain MOSFET by its
-    /// `LEVEL=57`. Reduced to `OTHER` and `Unknown`, an SOI card would be
-    /// offered to bulk MOSFETs and withheld from the SOI symbol it exists for.
-    ///
-    /// The declared token is also what decides the card's [`ModelType`], for
-    /// the same reason and through the same vocabulary the whole catalog
-    /// reads. Classifying through the core index instead lost every family the
-    /// index has no type for — VDMOS and MESFET both — and, having a `Njfet`
-    /// it could not spell, discarded JFETs as well.
-    pub fn load_builtin_models(&mut self) {
-        self.catalog.load_builtin_models()
-    }
 }
 
 /// Whether the file at `path` declares a SPICE definition: a `.model`,
@@ -683,7 +663,5 @@ fn declares_spice_definition(path: &Path) -> bool {
         })
 }
 
-#[cfg(test)]
-mod builtin_catalog_tests;
 #[cfg(test)]
 mod tests;

@@ -5,11 +5,13 @@
 mod card_names;
 mod no_connect;
 mod simulation_exclusion;
+mod unchosen_model;
 mod written_name;
 pub use card_names::{
     CardRole, CouplingCard, CouplingCards, CouplingRefusal, CouplingSource, SourceParasitic,
     SourceParasitics, TransformerCards, WrittenCard, coupling_cards, written_cards,
 };
+pub use unchosen_model::{ModelRequirement, UnchosenModel};
 pub use written_name::{BehavioralLowering, component_for_engine_device};
 
 use super::component_type::ComponentType;

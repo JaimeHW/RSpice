@@ -47,7 +47,7 @@ netlist text
 | `execution/` | Target-neutral deck planning (`DeckPlan`, run axes and coordinates), the typed result document every frontend publishes, signal schemas and projections, event and bus export, the resumable control-flow machine, and bounded, cancellable output sinks |
 | `expr/` | Bytecode expression engine for behavioral sources: parser, AST, compiler and VM, with symbolic derivatives and time-enclosure bounds |
 | `io/` | Waveform files: SPICE RAW read and write (whole-result and streaming), VCD read and write, HDF5 publication, Xyce `.prn` output, and JSON decoding that refuses numeric information loss |
-| `library/` | `.lib` parsing with corner selection, the registry of libraries compiled into the binary, foundation-card fallbacks for unbound devices, and discovery of shipped SPICE and Verilog-A model packs |
+| `library/` | `.lib` parsing with corner selection, the registry of libraries compiled into the binary, the generic default cards a device with no chosen model runs, and discovery of shipped SPICE and Verilog-A model packs |
 | `xspice/` | XSPICE code models: `CodeModel`, `CodeModelRegistry`, instance and context types, the discrete-event scheduler, bundled analog, digital and bridge models, and the native IEEE 1364-2005 digital Verilog host (`verilog`) |
 | `numerics/` | Integration methods and companion coefficients, Krylov and eigenspectrum kernels, exact rank arithmetic for constraint elimination, and RustFFT resource qualification |
 | `config`, `resource` | `SimulationConfig`, `ConvergenceConfig` and their selectors; `ResourceLimits` and the limit errors that govern untrusted and batch workloads |

@@ -7,41 +7,27 @@
 //! a transmission line, a coupled line, a memristor or a magnetic core carries
 //! its own parameters on its own card: the sheet offers RON, ROFF, VT, the
 //! RLGC entries, and a per-instance card is the only place those can go. A
-//! semiconductor the user never bound a model to carries nothing — the card is
-//! entirely a statement about what the device *is*, and that statement belongs
-//! to `rspice_core::library`, not here. Those families resolve onto a shared
-//! foundation card, so an unbound placement means the same thing in the
-//! generated deck, in the flattener and at bind time.
+//! semiconductor the user never bound a model to carries nothing: it names its
+//! family's generic card, which the engine resolves to the standard SPICE
+//! defaults wherever the deck defines no model of that name
+//! (`rspice_core::library::GenericDeviceFamily`). Which family that is, and
+//! whether there is one, is the component's own answer
+//! (`Component::unchosen_model`), so a bare placement means the same thing in
+//! the editor, in the deck and at bind time.
 
-use rspice_core::library::{FoundationDeviceFamily, foundation_card_source};
+use rspice_design::schematic::component::{ModelRequirement, UnchosenModel};
 
 use super::*;
 
-/// The foundation family a bare placement of this symbol belongs to.
-///
-/// The symbol says what was drawn; the core library decides what that means
-/// when nobody bound a model. Polarity is read from the symbol because it is
-/// part of what was drawn, and nothing else about the card is decided here —
-/// no parameter value appears in this file.
-fn foundation_family(kind: ComponentType) -> Option<FoundationDeviceFamily> {
-    Some(match kind {
-        ComponentType::Diode => FoundationDeviceFamily::Diode,
-        ComponentType::NpnBjt | ComponentType::NpnBjt4 => FoundationDeviceFamily::NpnBjt,
-        ComponentType::PnpBjt | ComponentType::PnpBjt4 => FoundationDeviceFamily::PnpBjt,
-        ComponentType::NpnBjt5 => FoundationDeviceFamily::NpnBjtThermal,
-        ComponentType::PnpBjt5 => FoundationDeviceFamily::PnpBjtThermal,
-        ComponentType::Nmos => FoundationDeviceFamily::Nmos,
-        ComponentType::Pmos => FoundationDeviceFamily::Pmos,
-        ComponentType::NmosSoi => FoundationDeviceFamily::NmosSoi,
-        ComponentType::PmosSoi => FoundationDeviceFamily::PmosSoi,
-        ComponentType::NVdmos => FoundationDeviceFamily::NVdmos,
-        ComponentType::PVdmos => FoundationDeviceFamily::PVdmos,
-        ComponentType::Njfet => FoundationDeviceFamily::Njfet,
-        ComponentType::Pjfet => FoundationDeviceFamily::Pjfet,
-        ComponentType::Nmesfet => FoundationDeviceFamily::Nmesfet,
-        ComponentType::Pmesfet => FoundationDeviceFamily::Pmesfet,
-        _ => return None,
-    })
+/// Why the deck cannot carry `name`, a placement with no model that the
+/// standard defaults would misdescribe.
+fn no_model_error(name: &str, requirement: ModelRequirement) -> String {
+    format!(
+        "{name} has no model, so the deck cannot carry it: it is {}, and {}. Choose a model \
+         for it in the inspector.",
+        requirement.device(),
+        requirement.reason()
+    )
 }
 
 /// A ` NAME=value` fragment for a switch model parameter the user left blank,
@@ -67,52 +53,31 @@ impl<'a> NetlistGenerator<'a> {
     /// The model an instance card names, for a semiconductor whose card is a
     /// statement about what it is rather than a carrier for its own values.
     ///
-    /// An explicit binding is trusted verbatim: no generic card is written
-    /// beside it, because one could silently override the library model the
-    /// user chose. Otherwise the placement resolves onto its family's
-    /// foundation card. Either way the card's authored text is written into
-    /// the deck if it names a foundation card, so the deck stays
-    /// self-contained — the same bytes the engine's embedded fallback would
-    /// have applied, keyed by card name so a hundred bare transistors of one
-    /// family share one card rather than minting a hundred.
+    /// An explicit binding is trusted verbatim. Otherwise the placement names
+    /// its family's generic card, and no card is written beside it: the engine
+    /// supplies the empty card only where the deck defines no model of that
+    /// name, so a card of the user's own under that name always wins.
     ///
-    /// `None` when the symbol has no foundation family, which leaves the
-    /// caller to emit no instance line rather than one naming a model that
-    /// does not exist.
+    /// `None`, with the reason recorded as a generation error, when the
+    /// placement must be given a model first, which leaves the caller to emit
+    /// no instance line rather than one that would run the wrong device.
     pub(super) fn get_default_device_model(
         &mut self,
         component: &Component,
         explicit_model: Option<&str>,
     ) -> Option<String> {
         if let Some(model_name) = explicit_model.map(str::trim).filter(|s| !s.is_empty()) {
-            self.carry_foundation_card(model_name);
             return Some(model_name.to_string());
         }
 
-        let card = foundation_family(component.kind)?.default_model_name();
-        self.carry_foundation_card(card);
-        Some(card.to_owned())
-    }
-
-    /// Write a foundation card's authored text into the deck, once, if that is
-    /// what this name is.
-    ///
-    /// Every foundation card the deck names needs this, not only the ones a
-    /// bare placement fell back to. Only the diode, bipolar, MOSFET and JFET
-    /// bind sites resolve a card-less foundation name from the embedded
-    /// library; a MESFET or VDMOS placement the user deliberately bound to
-    /// RSPICE_NMESFET or RSPICE_NVDMOS in the Models workspace would reach the
-    /// engine as an unknown model. Carrying the text makes every foundation
-    /// binding behave the same way and stand on its own.
-    fn carry_foundation_card(&mut self, name: &str) {
-        let Some(source) = foundation_card_source(name) else {
-            return;
-        };
-        // Keyed case-insensitively: the deck may spell the name however the
-        // user typed it, but two spellings must not become two cards.
-        self.models
-            .entry(name.to_ascii_uppercase())
-            .or_insert_with(|| source.to_owned());
+        match component.unchosen_model()? {
+            UnchosenModel::StandardDefaults(family) => Some(family.model_name().to_owned()),
+            UnchosenModel::MustBeChosen(requirement) => {
+                self.errors
+                    .push(no_model_error(&component.name, requirement));
+                None
+            }
+        }
     }
 
     /// Get a current-controlled switch model (CSW) and add to models.

@@ -159,8 +159,8 @@ impl ModelType {
     /// type-token classifier cannot see, so naming a polarity here would file
     /// every p-channel power MOSFET under N. The engine reads the flag where
     /// it can see it (`resolve_vdmos_type_from_model`), and the polarity-typed
-    /// spellings this build's own foundation cards use — `NVDMOS`, `PVDMOS`,
-    /// and Xyce's `VDMOSN`/`VDMOSP` — do classify.
+    /// spellings — the generic `NVDMOS` and `PVDMOS` cards, and Xyce's
+    /// `VDMOSN`/`VDMOSP` — do classify.
     pub fn from_name(s: &str) -> Self {
         match s.trim().to_lowercase().as_str() {
             "nmos" | "nch" | "n" => ModelType::Nmos,
@@ -402,9 +402,9 @@ mod tests {
     }
 
     /// A card that omits its level states its family's engine default, and a
-    /// family with no level states none. The foundation diode, bipolar, JFET
-    /// and MESFET cards name no level and read "Unknown" beside the MOS card
-    /// that wrote `LEVEL=1`.
+    /// family with no level states none. A diode, bipolar, JFET or MESFET
+    /// card that names no level reads "Unknown" beside a MOS card that wrote
+    /// `LEVEL=1`.
     #[test]
     fn a_card_without_a_level_states_its_familys_engine_default() {
         let card = |model_type: ModelType, token: &str, level: Option<u32>| {

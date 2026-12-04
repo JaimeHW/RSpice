@@ -1147,20 +1147,27 @@ mod tests {
     }
 
     #[test]
-    fn model_checks_use_the_engines_foundation_resolver() {
-        let foundation = Netlist::parse(
-            "foundation models\n\
-             D1 d 0 RSPICE_DIODE\n\
-             Q1 c b 0 RSPICE_NPN\n\
-             M1 md mg 0 0 RSPICE_NMOS\n\
-             J1 jd jg 0 RSPICE_NJFET\n\
+    fn model_checks_use_the_engines_generic_resolver() {
+        let generic = Netlist::parse(
+            "generic models\n\
+             D1 d 0 D\n\
+             Q1 c b 0 NPN\n\
+             M1 md mg 0 0 NMOS\n\
+             J1 jd jg 0 NJF\n\
              .END\n",
         )
-        .expect("foundation deck parses");
+        .expect("generic deck parses");
         let mut result = ValidationResult::default();
-        check_model_references(&foundation, &mut result);
+        check_model_references(&generic, &mut result);
         assert!(result.errors.is_empty());
         assert!(result.warnings.is_empty());
+
+        let retired = Netlist::parse("retired name\nQ1 c b 0 RSPICE_NPN\n.END\n")
+            .expect("retired-name deck parses");
+        check_model_references(&retired, &mut result);
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].message.contains("RSPICE_NPN"));
+        result.warnings.clear();
 
         let legacy =
             Netlist::parse("legacy name\nD1 d 0 1N4148\n.END\n").expect("legacy-name deck parses");

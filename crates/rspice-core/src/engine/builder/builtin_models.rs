@@ -1,38 +1,61 @@
 use super::*;
 
-// The foundation file supplies the embedded primitive fallback cards.
-use crate::builtin_lib::FOUNDATION_LIB;
+use crate::library::GenericDeviceFamily;
 
-pub(in crate::engine::builder) struct FoundationModelCard {
+/// The empty card a generic type name stands for when the deck defines no
+/// `.MODEL` of that name: its type, the level that selects its law where the
+/// type alone does not, and no parameter, so the device's own standard SPICE
+/// defaults apply. See [`GenericDeviceFamily`].
+pub(in crate::engine::builder) struct GenericModelCard {
     pub model_type: String,
     pub params: HashMap<String, f64>,
 }
 
-/// One lazily parsed RSpice foundation card, keyed case-insensitively.
-pub(in crate::engine::builder) fn foundation_model_card(
+/// The generic card `name` stands for, keyed case-insensitively.
+pub(in crate::engine::builder) fn generic_model_card(
     name: &str,
-) -> Option<&'static FoundationModelCard> {
-    static MODELS: OnceLock<HashMap<String, FoundationModelCard>> = OnceLock::new();
-    MODELS
+) -> Option<&'static GenericModelCard> {
+    static CARDS: OnceLock<HashMap<String, GenericModelCard>> = OnceLock::new();
+    CARDS
         .get_or_init(|| {
-            let mut map = HashMap::new();
-            let Ok(netlist) = crate::netlist::parse_netlist(FOUNDATION_LIB) else {
-                log::warn!("Failed to parse the embedded RSpice foundation library");
-                return map;
-            };
-
-            for model in netlist.models {
-                map.insert(
-                    model.name.to_ascii_uppercase(),
-                    FoundationModelCard {
-                        model_type: model.model_type,
-                        params: model_params_upper_map(&model.params),
-                    },
-                );
-            }
-            map
+            GenericDeviceFamily::ALL
+                .iter()
+                .map(|family| {
+                    let params = family
+                        .level()
+                        .map(|level| ("LEVEL".to_owned(), f64::from(level)))
+                        .into_iter()
+                        .collect();
+                    (
+                        family.model_name().to_ascii_uppercase(),
+                        GenericModelCard {
+                            model_type: family.model_type().to_owned(),
+                            params,
+                        },
+                    )
+                })
+                .collect()
         })
         .get(&name.to_ascii_uppercase())
+}
+
+/// Whether a generic card is the diode's.
+pub(in crate::engine::builder) fn is_diode_card(card: &GenericModelCard) -> bool {
+    card.model_type.eq_ignore_ascii_case("D") || card.model_type.eq_ignore_ascii_case("DIODE")
+}
+
+/// Say, once per run and once per name rather than once per device, that a
+/// generic name ran on the standard SPICE defaults because the deck defines
+/// no `.MODEL` of that name. Informational: it is how a bare placement is
+/// meant to run, as LTspice's default devices do.
+pub(in crate::engine::builder) fn note_generic_model(model: &str) {
+    let line = format!(
+        "The deck defines no .MODEL {model}, so the devices that name it use the standard SPICE \
+         defaults"
+    );
+    if crate::log_scope::first_saying(&line) {
+        log::info!("{line}");
+    }
 }
 
 pub(in crate::engine::builder) fn model_params_upper_map(
