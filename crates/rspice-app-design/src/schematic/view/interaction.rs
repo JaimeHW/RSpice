@@ -246,21 +246,13 @@ pub fn handle_tool_interactions(
                     query.position,
                 );
             }
-            ToolPointerAction::Probe(position) => {
-                let modifiers = click_modifiers(ui);
-                if modifiers.alt {
-                    probe_power(state, position, symbol_context);
-                } else {
-                    // The second click of a double-click shows the signal
-                    // its first click added alone.
-                    let plot = if response.double_clicked_by(egui::PointerButton::Primary) {
-                        ProbePlot::Replace
-                    } else {
-                        ProbePlot::for_click(modifiers)
-                    };
-                    handle_probe_click(state, position, symbol_context, plot);
-                }
-            }
+            ToolPointerAction::Probe(position) => probe_click(
+                state,
+                position,
+                symbol_context,
+                click_modifiers(ui),
+                response.double_clicked_by(egui::PointerButton::Primary),
+            ),
             ToolPointerAction::NoConnect { position, radius } => {
                 super::no_connect::handle_no_connect_click(state, position, radius, symbol_context);
             }
@@ -2299,6 +2291,29 @@ pub(super) fn handle_probe_click(
 ) {
     let subject = probe_subject_at(state, grid_pos, symbol_context);
     probe_subject(state, grid_pos, subject, symbol_context, plot);
+}
+
+/// A Probe-tool click at `at` with `modifiers` held: Alt plots the power a
+/// part absorbs; the second click of a double-click (`double`) shows the
+/// signal its first click added alone; any other click adds the signal,
+/// on a strip of its own with Command.
+pub(super) fn probe_click(
+    state: &mut CanvasParts<'_>,
+    at: Point,
+    symbol_context: &SchematicSymbolContext,
+    modifiers: egui::Modifiers,
+    double: bool,
+) {
+    if modifiers.alt {
+        probe_power(state, at, symbol_context);
+        return;
+    }
+    let plot = if double {
+        ProbePlot::Replace
+    } else {
+        ProbePlot::for_click(modifiers)
+    };
+    handle_probe_click(state, at, symbol_context, plot);
 }
 
 /// Where a Probe-tool press or release at `screen` lands, as a click there

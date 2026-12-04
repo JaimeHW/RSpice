@@ -845,6 +845,35 @@ fn a_probe_click_adds_and_a_double_click_shows_alone() {
     );
 }
 
+/// A Probe-tool press held well past the click time and let go where it was
+/// made is a click: it probes the net under it, where it once read as a drag
+/// from the net to itself and probed nothing.
+#[test]
+fn a_held_probe_press_let_go_in_place_probes_its_net() {
+    use rspice_app_design::schematic::view::ProbePlot;
+    let mut fixture = Fixture::new(true);
+    let at = probe_out_of_a_run(&mut fixture);
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    fixture.frame(vec![egui::Event::PointerMoved(at), button(true)], true);
+    // Held for 1.2 s, past egui's longest click.
+    for _ in 0..60 {
+        fixture.frame(vec![], true);
+    }
+    fixture.frame(vec![button(false)], true);
+
+    assert_eq!(
+        probe_plot(&fixture),
+        Some(ProbePlot::Show),
+        "the held press adds V(OUT) to the plot: {:?}",
+        fixture.app.state.prompt_text()
+    );
+}
+
 /// Press on the canvas at `press`, drag through `steps` (offsets from the
 /// press, one frame each) and release at the last.
 fn drag_from(fixture: &mut Fixture, press: egui::Pos2, steps: &[egui::Vec2]) {

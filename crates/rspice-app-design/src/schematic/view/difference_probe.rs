@@ -1,12 +1,13 @@
 //! The two-net probe: with the Probe tool armed, a drag from one net to
 //! another plots the voltage between them, `V(a) - V(b)`, as a differential
 //! probe reads it. The press lands on the + net and the release on the -
-//! net; a click without a drag probes one net, as it always has.
+//! net; a click without a drag probes one net, as it always has, and so does
+//! a press let go where it was made, however long it was held.
 
 use egui::{Align2, Id, Painter, PointerButton, Pos2, Response, Stroke, Ui, vec2};
 
 use super::SchematicSymbolContext;
-use super::interaction::{probe_difference, probe_point};
+use super::interaction::{probe_click, probe_difference, probe_point};
 use super::parts::CanvasParts;
 use super::viewport::Viewport;
 use crate::state::Point;
@@ -52,8 +53,18 @@ pub(super) fn follow_drag(
     if response.drag_stopped_by(PointerButton::Primary) {
         ctx.data_mut(|data| data.remove::<Started>(started_id()));
         let end = ctx.input(|input| input.pointer.latest_pos());
-        if let Some(to) = end.and_then(|end| probe_point(state, viewport, symbol_context, end)) {
-            probe_difference(state, from, to, symbol_context);
+        // A press held past the click time is a drag to egui even where the
+        // pointer never moved: let go where it was made, it is the click it
+        // was, as KiCad and Virtuoso read a press and release on one spot.
+        match end.and_then(|end| probe_point(state, viewport, symbol_context, end)) {
+            Some(to) if to == from => {
+                let modifiers = ctx.input(|input| input.modifiers);
+                probe_click(state, to, symbol_context, modifiers, false);
+            }
+            Some(to) => {
+                probe_difference(state, from, to, symbol_context);
+            }
+            None => {}
         }
         return true;
     }
