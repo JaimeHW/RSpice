@@ -255,3 +255,54 @@ fn a_project_with_a_design_runs_its_plan() {
         "the plan's run is asked for"
     );
 }
+
+/// Create schematic makes a schematic to draw on and leaves what Run runs
+/// alone: the deck runs as written, drawn on or not, until a drawn
+/// schematic is the project's top cell; then its plan runs.
+#[test]
+fn a_schematic_made_beside_the_deck_runs_once_it_is_drawn_and_the_top_cell() {
+    let mut replay = Replay::of(netlist_first_app());
+    replay.app.state.workbench.activate(Workspace::Design);
+    replay.click("Create schematic\u{2026}", Role::Button);
+    replay.app.state.project.new_cell_name = "amp".to_owned();
+    replay.click("Create", Role::Button);
+
+    let app = &mut replay.app;
+    let created = app.state.model.workspace.content.active_view.clone();
+    assert_eq!(created.cell, "amp", "Design shows the new schematic");
+    assert!(
+        !app.state.is_netlist_first_without_schematic(),
+        "Design draws the new schematic, not the deck's landing"
+    );
+    for drawn in [false, true] {
+        if drawn {
+            app.state.model.schematic.add_component(
+                rspice_app_state::state::ComponentType::Resistor,
+                rspice_app_state::state::Point::new(0, 0),
+            );
+        }
+        let (label, _) = run_control(app).expect("Design draws the run control");
+        assert!(
+            label.starts_with("Run deck front_end.sp"),
+            "drawn {drawn}: Run names the deck: {label}"
+        );
+        app.execute_command_key(ids::RUN_SIMULATION);
+        assert!(deck_run_started(app), "drawn {drawn}: Run runs the deck");
+        assert!(!plan_run_asked(app), "drawn {drawn}: no plan is checked");
+        app.state.model.simulation.execution.trigger_simulation = false;
+    }
+
+    app.state
+        .model
+        .set_project_top(&created.library, &created.cell)
+        .expect("the drawn schematic can be the top cell");
+
+    let (label, _) = run_control(app).expect("Design draws the run control");
+    assert!(
+        label.starts_with("Run the test"),
+        "Run names the test: {label}"
+    );
+    app.execute_command_key(ids::RUN_SIMULATION);
+    assert!(!deck_run_started(app), "the deck does not run");
+    assert!(plan_run_asked(app), "the plan's run is asked for");
+}

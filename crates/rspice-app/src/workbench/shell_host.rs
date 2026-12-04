@@ -217,7 +217,7 @@ impl Host for RSpiceApp {
                     }
                     // A deck runs as written: its own setup cards stand in for
                     // the plan editor, drawn by the source feature.
-                    Workspace::Simulate if app.state.is_netlist_first_without_schematic() => {
+                    Workspace::Simulate if app.state.runs_its_deck() => {
                         features::show_surface::<SourceFeature>(app, ui);
                     }
                     // The surface's carried-over transactions land before
@@ -276,7 +276,7 @@ impl Host for RSpiceApp {
                     }
                     // A deck project's Design and Simulate pages, a Verilog-A
                     // module's: the source feature's navigator.
-                    Workspace::Simulate if app.state.is_netlist_first_without_schematic() => {
+                    Workspace::Simulate if app.state.runs_its_deck() => {
                         features::show_navigator::<SourceFeature>(app, ui);
                         app.after_contribution();
                     }
@@ -388,7 +388,7 @@ impl Host for RSpiceApp {
                         }
                     }
                     // A deck project's Simulate page inspects its deck.
-                    Workspace::Simulate if app.state.is_netlist_first_without_schematic() => {
+                    Workspace::Simulate if app.state.runs_its_deck() => {
                         features::show_inspector::<SourceFeature>(app, ui);
                     }
                     Workspace::Simulate => {
@@ -495,7 +495,7 @@ impl Host for RSpiceApp {
                         }
                         // A deck runs as written: no plan to validate, preflight
                         // or set options for, only the deck to open.
-                        Workspace::Simulate if app.state.is_netlist_first_without_schematic() => {
+                        Workspace::Simulate if app.state.runs_its_deck() => {
                             features::show_toolbar::<SourceFeature>(
                                 app,
                                 ui,
@@ -691,9 +691,7 @@ impl Host for RSpiceApp {
             }
             Workspace::Netlist => messages.text(MessageId::NetlistInspectorTitle),
             // A deck project's Design and Simulate pages inspect its deck.
-            Workspace::Design | Workspace::Simulate
-                if app.state.is_netlist_first_without_schematic() =>
-            {
+            Workspace::Design | Workspace::Simulate if app.state.deck_stands_in(workspace) => {
                 messages.text(MessageId::NetlistInspectorTitle)
             }
             // A result sheet's context panel is named by the sheet it is
@@ -759,17 +757,14 @@ impl Host for RSpiceApp {
                 .to_owned(),
             // A deck project has no cell view in Design or plan in Simulate
             // to name.
-            Workspace::Design | Workspace::Simulate
-                if app.state.is_netlist_first_without_schematic() =>
-            {
-                app.state
-                    .model
-                    .workspace
-                    .content
-                    .project
-                    .display_name()
-                    .to_owned()
-            }
+            Workspace::Design | Workspace::Simulate if app.state.deck_stands_in(workspace) => app
+                .state
+                .model
+                .workspace
+                .content
+                .project
+                .display_name()
+                .to_owned(),
             Workspace::Design => design_title_cell(&app.state.model),
             // The test in front, as the run chip and the page bar name it.
             Workspace::Simulate => app

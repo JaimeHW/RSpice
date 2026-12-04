@@ -186,6 +186,27 @@ impl AppState {
         self.model.is_netlist_first_without_schematic()
     }
 
+    /// Whether Run runs the project's deck as written, not a plan: see
+    /// [`Model::runs_its_deck`](rspice_app_state::workbench::app_state::model::Model::runs_its_deck).
+    pub(crate) fn runs_its_deck(&self) -> bool {
+        self.model.runs_its_deck()
+    }
+
+    /// Whether the deck stands in for `workspace`'s own page: Design while
+    /// no schematic is drawn, Simulate while Run runs the deck.
+    pub(crate) fn deck_stands_in(
+        &self,
+        workspace: rspice_app_state::workbench::workspace::Workspace,
+    ) -> bool {
+        use rspice_app_state::workbench::workspace::Workspace;
+
+        match workspace {
+            Workspace::Design => self.is_netlist_first_without_schematic(),
+            Workspace::Simulate => self.runs_its_deck(),
+            _ => false,
+        }
+    }
+
     /// [`request_run_set`](rspice_app_runs::workbench::slots::runs::request_run_set)
     /// for the session's model.
     pub fn request_run_set_simulation(&mut self) {

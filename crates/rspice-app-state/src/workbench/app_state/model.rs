@@ -444,6 +444,20 @@ impl Model {
                 .values()
                 .all(|schematic| !schematic_has_authored_content(schematic))
     }
+
+    /// Whether Run runs the project's deck as written: the project holds
+    /// decks and the schematic its simulation starts from draws nothing.
+    ///
+    /// A schematic created beside the deck is one to draw on, not what runs:
+    /// the deck runs until a drawn schematic is the top cell, which is
+    /// chosen, never guessed.
+    pub fn runs_its_deck(&self) -> bool {
+        !self.workspace.content.decks.is_empty()
+            && self
+                .workspace
+                .simulation_root_schematic(&self.workspace.content.active_view, &self.schematic)
+                .is_none_or(|root| !schematic_has_authored_content(&root))
+    }
 }
 
 fn schematic_has_authored_content(

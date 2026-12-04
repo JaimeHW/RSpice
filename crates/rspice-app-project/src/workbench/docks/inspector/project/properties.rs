@@ -81,8 +81,12 @@ pub(super) fn project_properties(
         row.on_hover_text(unsaved.join("\n"));
     }
 
-    if model.is_netlist_first_without_schematic() {
+    // A schematic made beside the deck that runs leaves the deck named
+    // above the top cell that would take its place.
+    if model.runs_its_deck() {
         deck(ui, inspector);
+    }
+    if model.is_netlist_first_without_schematic() {
         technology(ui, inspector);
         return (!edit.is_empty()).then_some(ProjectInspectorAction::Properties(edit));
     }

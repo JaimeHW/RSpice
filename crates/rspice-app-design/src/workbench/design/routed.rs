@@ -188,7 +188,8 @@ pub(super) fn symbol_editor(workspace: Workspace, model: &Model) -> bool {
 }
 
 /// Whether a schematic or testbench is in front in the Design workspace,
-/// which a project that runs its deck does not have.
+/// which a project opened from a deck that has no schematic drawn does not
+/// have.
 fn schematic_editor(workspace: Workspace, model: &Model) -> bool {
     workspace == Workspace::Design
         && matches!(

@@ -169,7 +169,7 @@ impl OverviewSnapshot {
     /// Read the Overview from `cx`, deriving on `ctx` only what changed.
     pub fn capture(ctx: &egui::Context, cx: &Cx<'_, ProjectFeature>) -> Self {
         let model = &*cx.model;
-        let netlist_first = model.is_netlist_first_without_schematic();
+        let netlist_first = model.runs_its_deck();
         let deck = (netlist_first || !model.workspace.content.decks.is_empty())
             .then(|| deck_summary(ctx, model, cx.peers.code()))
             .flatten();

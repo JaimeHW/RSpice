@@ -195,11 +195,15 @@ pub(super) fn show_inspector(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui) 
     }
 }
 
-/// Whether the docks are the Design or Simulate page's of a project whose
-/// simulation is its deck and which has no schematic.
+/// Whether the docks are the Design page's of a project whose simulation is
+/// its deck and which has no schematic, or the Simulate page's of a project
+/// that runs its deck.
 fn deck_page(cx: &Cx<'_, SourceFeature>) -> bool {
-    matches!(cx.wb.workspace, Workspace::Design | Workspace::Simulate)
-        && cx.model.is_netlist_first_without_schematic()
+    match cx.wb.workspace {
+        Workspace::Design => cx.model.is_netlist_first_without_schematic(),
+        Workspace::Simulate => cx.model.runs_its_deck(),
+        _ => false,
+    }
 }
 
 /// The project's deck's facts, counted from its root file: `None` until

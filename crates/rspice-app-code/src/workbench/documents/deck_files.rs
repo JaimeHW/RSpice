@@ -2616,10 +2616,10 @@ pub fn show_project_deck(
 }
 
 /// The deck Run runs away from the Netlist workspace, while the project's
-/// simulation is its deck (a project opened from a deck, with no design):
-/// the deck [`show_project_deck`] brings to the front, which Run opens
-/// first when it is not open yet. `None` for a project with a design, whose
-/// Run runs the plan.
+/// simulation is its deck (a project with decks whose top cell draws
+/// nothing): the deck [`show_project_deck`] brings to the front, which Run
+/// opens first when it is not open yet. `None` for a project whose top cell
+/// is drawn, whose Run runs the plan.
 #[must_use]
 pub fn project_run_deck(
     model: &Model,
@@ -2627,7 +2627,7 @@ pub fn project_run_deck(
 ) -> Option<crate::workbench::framework::feature::ProjectRunDeck> {
     use crate::workbench::framework::feature::ProjectRunDeck;
 
-    if !model.is_netlist_first_without_schematic() {
+    if !model.runs_its_deck() {
         return None;
     }
     if let Some(deck) = &netlist.open_deck {

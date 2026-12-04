@@ -106,7 +106,7 @@ impl CommandSet for SimulateCommand {
     /// opens or edits one says so instead.
     fn availability(self, reads: &Reads<'_, SimulateFeature>) -> CommandAvailability {
         let simulation = &reads.model.simulation;
-        let runs_its_deck = reads.model.is_netlist_first_without_schematic();
+        let runs_its_deck = reads.model.runs_its_deck();
         let (enabled, reason) = match self {
             Self::AddAnalysis
             | Self::RunEnabledTests

@@ -170,8 +170,8 @@ fn reveal_sheet_properties(cx: &mut Cx<'_, SheetsFeature>) {
 }
 
 /// Whether the design workspace shows a schematic or testbench editor: where
-/// the sheets of a drawing are paged and authored. A project that runs its
-/// deck shows none.
+/// the sheets of a drawing are paged and authored. A project opened from a
+/// deck that has no schematic drawn shows none.
 pub(crate) fn schematic_editor_open(workbench: &WorkbenchSession, model: &Model) -> bool {
     workbench.workspace == Workspace::Design
         && matches!(

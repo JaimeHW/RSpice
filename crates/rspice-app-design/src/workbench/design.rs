@@ -1360,8 +1360,8 @@ fn symbol_tool(command: DesignCommand) -> SymbolTool {
 }
 
 /// Whether a schematic or testbench is in front in the Design workspace. A
-/// project that runs its deck has none: the page says so, and the drawing it
-/// keeps underneath is not one to edit.
+/// project opened from a deck that has no schematic drawn has none: the page
+/// says so, and the drawing it keeps underneath is not one to edit.
 fn schematic_editor(reads: &Reads<'_, DesignFeature>) -> bool {
     reads.wb.workspace == Workspace::Design
         && matches!(

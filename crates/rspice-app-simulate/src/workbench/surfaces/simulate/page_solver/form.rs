@@ -787,7 +787,7 @@ fn homotopy_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 }
 
 fn chosen_row(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, choice: Choice) {
-    let netlist_test = cx.model.is_netlist_first_without_schematic();
+    let netlist_test = cx.model.runs_its_deck();
     let offered = choice.offered(netlist_test);
     let shown = choice.shown(&cx.model.sim_setup.options, netlist_test);
     let output = property_row_control(ui, choice.label(), |ui| {

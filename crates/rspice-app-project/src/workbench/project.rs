@@ -363,7 +363,7 @@ fn show_inspector(cx: &mut Cx<'_, ProjectFeature>, ui: &mut egui::Ui) {
             lifecycle: lifecycle_view(model, cx.platform, cx.wb, &cx.peers),
             focus_name,
             deck: model
-                .is_netlist_first_without_schematic()
+                .runs_its_deck()
                 .then(|| {
                     crate::workbench::surfaces::project::overview::deck_summary(
                         ui.ctx(),
