@@ -629,15 +629,15 @@ fn history_parts<'a>(cx: &'a mut Cx<'_, DesignFeature>) -> HistoryStepParts<'a> 
 /// What Cancel lets go of, innermost first.
 #[derive(Debug, Clone, Copy)]
 enum CancelStep {
+    /// A pick another workspace armed on the schematic: the reader goes back
+    /// to the field that asked, with nothing picked.
+    SchematicPick,
     /// Nothing on the in-place symbol's canvas to cancel: Escape leaves the
     /// in-place edit, as Return does.
     LeaveSymbolInPlace,
     /// The shape being drawn in the symbol editor, keeping its tool armed;
     /// with nothing part drawn, the tool itself.
     SymbolDraft,
-    /// A pick another workspace armed on the schematic: the reader goes back
-    /// to the field that asked, with nothing picked.
-    SchematicPick,
     InlineEdit,
     /// A pointer edit on the schematic: the innermost active interaction.
     SchematicDrag,
@@ -656,14 +656,17 @@ enum CancelStep {
 /// The step Cancel takes here, or `None` when the design workspace holds
 /// nothing for it to let go of.
 fn cancel_step(state: &DesignState, model: &Model, wb: &WorkbenchSession) -> Option<CancelStep> {
-    Some(if symbol_editor(wb.workspace, model) {
+    // An armed pick is given up before anything the view in front holds,
+    // whatever that view is.
+    let picking = wb.workspace == Workspace::Design && wb.schematic_pick.armed().is_some();
+    Some(if picking {
+        CancelStep::SchematicPick
+    } else if symbol_editor(wb.workspace, model) {
         if symbol_in_place_canvas_idle(&state.symbol, model) {
             CancelStep::LeaveSymbolInPlace
         } else {
             CancelStep::SymbolDraft
         }
-    } else if wb.workspace == Workspace::Design && wb.schematic_pick.armed().is_some() {
-        CancelStep::SchematicPick
     } else if wb.workspace == Workspace::Design && wb.inline_edit.is_open() {
         CancelStep::InlineEdit
     } else if state.interaction.drag.owner.is_some() {

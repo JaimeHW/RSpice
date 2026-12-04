@@ -1318,3 +1318,101 @@ fn done_on_the_pick_bar_ends_the_pick_back_on_outputs() {
         });
     assert!(picked, "the picked pin's voltage is an output");
 }
+
+/// With a symbol in front of Design, Outputs > Pick on schematic brings the
+/// schematic the plan simulates forward to take the clicks, and Escape gives
+/// the pick up back on Outputs. Armed over the symbol itself, the pick is
+/// still what Escape gives up, before anything the symbol editor holds.
+#[test]
+fn a_pick_armed_over_a_symbol_takes_its_clicks_on_the_simulated_schematic() {
+    use rspice_app_state::workbench::workspace::Workspace;
+    use rspice_app_workbench::workbench::state::schematic_pick::{PickKind, PickRequest};
+
+    let mut engineer = Engineer::new_project("picked-past-a-symbol");
+    let e = &mut engineer;
+    divider(e);
+    let r2 = e
+        .replay
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|part| part.spice_instance_name().eq_ignore_ascii_case("r2"))
+        .cloned()
+        .expect("R2 is drawn");
+    let out = e.pins_of(&r2)[0].1;
+    e.schematic_cell("blk");
+    e.pins("a", "Input", &[(100, 400)]);
+    e.symbol_from_schematic("blk");
+    let in_front = |e: &Engineer| {
+        let view = &e.replay.app.state.model.workspace.content.active_view;
+        format!("{}/{}", view.cell, view.view)
+    };
+    assert_eq!(
+        in_front(e),
+        "blk/symbol",
+        "the symbol is in front of Design"
+    );
+    let workspace = |e: &Engineer| e.replay.app.state.workbench.workspace;
+
+    e.setup_page("Outputs");
+    e.press("Pick on schematic", Role::Button);
+    assert_eq!(workspace(e), Workspace::Design);
+    assert_eq!(
+        in_front(e),
+        "top/schematic",
+        "the schematic the plan simulates takes the clicks"
+    );
+    e.step(Vec::new());
+    e.tap(out);
+    e.escape();
+    assert_eq!(
+        workspace(e),
+        Workspace::Simulate,
+        "Escape goes back to Outputs"
+    );
+    let model = &e.replay.app.state.model;
+    let plan = model.sim_setup.analysis_plan.as_ref().expect("a plan").id();
+    let added: Vec<String> = model
+        .workspace
+        .content
+        .plan_data(plan)
+        .map(|data| {
+            data.saved_outputs
+                .iter()
+                .map(|output| output.source_expression.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        added.iter().any(|expression| expression == "V(out)"),
+        "the click on the schematic picked R2's net: {added:?}"
+    );
+
+    e.press("Schematic", Role::Button);
+    e.press("blk \u{b7} symbol", Role::Tab);
+    assert_eq!(in_front(e), "blk/symbol");
+    e.replay
+        .app
+        .state
+        .workbench
+        .schematic_pick
+        .arm(PickRequest {
+            kind: PickKind::Net,
+            owner: "test".to_owned(),
+            field: 0,
+            label: "Output".to_owned(),
+            repeat: false,
+            return_to: Workspace::Simulate,
+        });
+    e.escape();
+    let app = &e.replay.app.state;
+    assert!(
+        app.workbench.schematic_pick.armed().is_none(),
+        "Escape gives the pick up first"
+    );
+    assert_eq!(app.workbench.workspace, Workspace::Simulate);
+}

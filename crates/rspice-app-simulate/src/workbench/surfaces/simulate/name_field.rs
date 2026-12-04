@@ -16,9 +16,12 @@ use egui::{
     Align, Id, Layout, Response, Sense, Stroke, TextEdit, Ui, WidgetInfo, WidgetType, vec2,
 };
 
+use crate::state::ViewType;
 use crate::ui::icons::Icon;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::app_state::Model;
+use crate::workbench::framework::requests::OpenInDesign;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use rspice_app_workbench::workbench::state::schematic_pick::{PickAnswer, PickKind, PickRequest};
 use rspice_ui_kit::widgets::control_height;
@@ -34,9 +37,19 @@ const LIST_MIN_ROWS: f32 = 4.0;
 /// click names what is under it for `request.owner`'s field, and Escape
 /// gives the pick up. The bar over the drawing says what to click, so the
 /// status line says nothing of its own. The names come back through
-/// [`take_picked_names`].
-pub(crate) fn pick_on_schematic(wb: &mut WorkbenchSession, request: PickRequest) {
+/// [`take_picked_names`]. With a symbol or a source in front of Design,
+/// the schematic the plan simulates comes in front instead, as Virtuoso's
+/// Select on Schematic raises the design's schematic.
+pub(crate) fn pick_on_schematic(model: &Model, wb: &mut WorkbenchSession, request: PickRequest) {
     wb.schematic_pick.arm(request);
+    let drawing =
+        |view: Option<ViewType>| matches!(view, Some(ViewType::Schematic | ViewType::Testbench));
+    let root = model.plan_root_reference();
+    if !drawing(model.cell_view_type(&model.workspace.content.active_view))
+        && drawing(model.cell_view_type(&root))
+    {
+        wb.outbox.push(OpenInDesign(root));
+    }
     wb.activate(Workspace::Design);
 }
 

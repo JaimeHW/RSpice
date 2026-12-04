@@ -1122,6 +1122,7 @@ fn row_menu(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>, kind: StartupKind) {
         Some(Choice::Pick) => {
             let place = if adding { Place::New } else { Place::Row(row) };
             name_field::pick_on_schematic(
+                cx.model,
                 cx.wb,
                 PickRequest {
                     kind: PickKind::Net,

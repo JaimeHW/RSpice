@@ -481,6 +481,7 @@ pub(super) fn analysis_editor(
     }
     if let Some(ask) = name_field::end_form(ui) {
         name_field::pick_on_schematic(
+            cx.model,
             cx.wb,
             PickRequest {
                 kind: ask.kind,
@@ -1159,6 +1160,7 @@ pub(crate) fn inline_form(
     let open_field = drafts::end_form(ui);
     if let Some(ask) = name_field::end_form(ui) {
         name_field::pick_on_schematic(
+            cx.model,
             cx.wb,
             PickRequest {
                 kind: ask.kind,

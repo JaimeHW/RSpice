@@ -307,6 +307,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     if pressed.pick && plan.is_some() {
         name_field::pick_on_schematic(
+            cx.model,
             cx.wb,
             PickRequest {
                 kind: PickKind::Signal,
