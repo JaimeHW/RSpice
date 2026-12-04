@@ -408,14 +408,8 @@ pub fn viewer_tab(ui: &mut Ui, viewer: ResultViewer, active: bool) -> bool {
         text_color,
     );
     if active {
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0),
-                egui::pos2(rect.right() - 8.0, rect.bottom()),
-            ),
-            0.0,
-            c.accent,
-        );
+        // Edge to edge of the tab, as its hover fill is.
+        painter.rect_filled(rect.with_min_y(rect.bottom() - 2.0), 0.0, c.accent);
     }
 
     theme::paint_focus_ring(ui, &response, rect);

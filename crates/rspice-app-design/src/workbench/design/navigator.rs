@@ -54,7 +54,6 @@ pub mod symbol;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 
-const PANEL_TABS_PADDING_X: f32 = 8.0;
 /// Clearance between the location line and the sheet scope beneath it, so the
 /// two read as one header block rather than two stacked rows.
 const SCOPE_CONTROL_GAP: f32 = 6.0;
@@ -283,14 +282,6 @@ pub const DESIGN_NAVIGATOR_SECTION_ORDER: [DesignNavigatorSection; 7] = [
     DesignNavigatorSection::NamedSignals,
 ];
 
-fn panel_tabs_content_rect(rect: egui::Rect) -> egui::Rect {
-    let padding = PANEL_TABS_PADDING_X.min(rect.width() * 0.5);
-    egui::Rect::from_min_max(
-        egui::pos2(rect.left() + padding, rect.top()),
-        egui::pos2(rect.right() - padding, rect.bottom()),
-    )
-}
-
 pub(in crate::workbench) fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     tabs(ui, cx.state);
     if cx.state.component_shelf_shown() {
@@ -323,24 +314,15 @@ fn tabs(ui: &mut Ui, design: &mut DesignState) {
         ui.id().with(("design-panel-tab", 0)),
         ui.id().with(("design-panel-tab", 1)),
     ];
-    let content_rect = panel_tabs_content_rect(rect);
-    let font = theme::sans(tokens::FS_1, FontWeight::Medium);
-    let desired_widths = entries.map(|(_, label)| {
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), font.clone(), t.color.text)
-            .size()
-            .x
-            + 10.0
-    });
-    let tab_widths = flexible_tab_widths(content_rect.width(), desired_widths);
-    let mut tab_left = content_rect.left();
+    // The two pages share the panel's width equally, edge to edge, so the
+    // open page's underline meets the panel's edge on its side.
+    let tab_width = rect.width() / entries.len() as f32;
     for (index, (shelf, label)) in entries.iter().copied().enumerate() {
-        let tab_width = tab_widths[index];
+        let tab_left = rect.left() + tab_width * index as f32;
         let tab_rect = egui::Rect::from_min_max(
-            egui::pos2(tab_left, content_rect.top()),
-            egui::pos2(tab_left + tab_width, content_rect.bottom()),
+            egui::pos2(tab_left, rect.top()),
+            egui::pos2(tab_left + tab_width, rect.bottom()),
         );
-        tab_left += tab_width;
         let response = ui.interact(tab_rect, tab_ids[index], egui::Sense::click());
         let selected = design.component_shelf_shown() == shelf;
         response.widget_info(|| {
@@ -372,10 +354,7 @@ fn tabs(ui: &mut Ui, design: &mut DesignState) {
         );
         if selected {
             ui.painter().rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(tab_rect.left() + 6.0, tab_rect.bottom() - 2.0),
-                    egui::pos2(tab_rect.right() - 6.0, tab_rect.bottom()),
-                ),
+                tab_rect.with_min_y(tab_rect.bottom() - 2.0),
                 0.0,
                 t.color.accent,
             );
@@ -408,23 +387,6 @@ fn tabs(ui: &mut Ui, design: &mut DesignState) {
             None => {}
         }
     }
-}
-
-fn flexible_tab_widths<const N: usize>(available: f32, desired: [f32; N]) -> [f32; N] {
-    if N == 0 {
-        return desired;
-    }
-    let desired_total = desired.iter().sum::<f32>();
-    if desired_total <= available {
-        let extra = (available - desired_total) / N as f32;
-        return desired.map(|width| width + extra);
-    }
-    let scale = if desired_total > 0.0 {
-        available.max(0.0) / desired_total
-    } else {
-        0.0
-    };
-    desired.map(|width| width * scale)
 }
 
 pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {

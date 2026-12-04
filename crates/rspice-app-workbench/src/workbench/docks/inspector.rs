@@ -262,9 +262,9 @@ pub fn header(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
 }
 
 /// Design's dock header: its two pages as strip tabs, the selection's
-/// inspector and the active test's setup. The strip spans the document bar's
-/// rows beside it, so both strips' tabs reach the same top and their two
-/// rules are one line.
+/// inspector and the active test's setup, sharing the dock's width edge to
+/// edge. The strip spans the document bar's rows beside it, so both strips'
+/// tabs reach the same top and their two rules are one line.
 fn design_pages(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
     let pages = [DesignDockPage::Inspector, DesignDockPage::Setup];
     let tabs = [StripTab::new("Inspector"), StripTab::new("Setup")];
@@ -274,6 +274,7 @@ fn design_pages(ui: &mut Ui, app: &mut impl WorkbenchHost, height: f32) {
         .unwrap_or(0);
     let asked = DockStrip::new("workbench.design-dock", "Design dock pages", &tabs)
         .height(height)
+        .fill(true)
         .current(current, true)
         .show(ui)
         .tab;

@@ -155,6 +155,7 @@ pub struct DockStrip<'a> {
     actions: &'a [DockAction<'a>],
     height: Option<f32>,
     reveal: bool,
+    fill: bool,
 }
 
 impl<'a> DockStrip<'a> {
@@ -175,7 +176,17 @@ impl<'a> DockStrip<'a> {
             actions: &[],
             height: None,
             reveal: false,
+            fill: false,
         }
+    }
+
+    /// The tabs share the strip's width equally, edge to edge, each with its
+    /// words centred: a panel's pages, so the open page's underline meets the
+    /// panel's edge on its side.
+    #[must_use]
+    pub const fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
+        self
     }
 
     /// Bring the current tab into view this frame, in a strip that scrolls
@@ -297,10 +308,18 @@ impl<'a> DockStrip<'a> {
                     .layout_no_wrap(tab.label.to_owned(), font.clone(), t.color.text_dim);
             let digits = tab.count.to_string();
             let pill_w = pill_width(tab.count);
-            let width = self.tab_width(ui, tab);
+            let natural = self.tab_width(ui, tab);
+            let width = if self.fill {
+                room.width() / self.tabs.len() as f32
+            } else {
+                natural
+            };
             let words_width = galley.size().x;
             let rect = Rect::from_min_size(pos2(left, room.top()), vec2(width, room.height()));
             left += width;
+            // Where the words start: after the tab's pad, or centred with
+            // their pill or mark in a tab wider than they need.
+            let words_left = rect.center().x - (natural - 2.0 * TAB_PAD) * 0.5;
             let current = index == self.current;
             let selected = current && self.open;
             // One keyboard stop for the strip: the current tab.
@@ -349,16 +368,16 @@ impl<'a> DockStrip<'a> {
                 t.color.text_dim
             };
             painter.galley(
-                pos2(
-                    rect.left() + TAB_PAD,
-                    rect.center().y - galley.size().y * 0.5,
-                ),
+                pos2(words_left, rect.center().y - galley.size().y * 0.5),
                 galley,
                 ink,
             );
             if tab.count > 0 {
                 let pill = Rect::from_center_size(
-                    pos2(rect.right() - TAB_PAD - pill_w * 0.5, rect.center().y),
+                    pos2(
+                        words_left + natural - 2.0 * TAB_PAD - pill_w * 0.5,
+                        rect.center().y,
+                    ),
                     vec2(pill_w, PILL_H),
                 );
                 painter.rect_filled(pill, PILL_H * 0.5, t.color.bg_active);
@@ -374,7 +393,7 @@ impl<'a> DockStrip<'a> {
                 // A live state, not a warning: the secondary text tone.
                 painter.circle_filled(
                     pos2(
-                        rect.left() + TAB_PAD + words_width + UNSAVED_GAP + UNSAVED_DOT * 0.5,
+                        words_left + words_width + UNSAVED_GAP + UNSAVED_DOT * 0.5,
                         rect.center().y,
                     ),
                     UNSAVED_DOT * 0.5,
