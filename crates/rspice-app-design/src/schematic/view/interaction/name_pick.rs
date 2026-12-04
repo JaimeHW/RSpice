@@ -60,7 +60,7 @@ fn nothing_there(kind: PickKind) -> String {
 
 /// What a pick of `kind` at `at` names, in the active occurrence's address,
 /// or what to click instead.
-fn picked_name(
+pub(super) fn picked_name(
     state: &CanvasParts<'_>,
     at: Point,
     kind: PickKind,
@@ -68,6 +68,10 @@ fn picked_name(
 ) -> Result<String, String> {
     let subject =
         super::probe_subject_at(state, at, symbol_context).ok_or_else(|| nothing_there(kind))?;
+    // A cell open on its own names nothing the run of the plan holds.
+    if let Some(reason) = super::outside_the_simulated_design(state.model) {
+        return Err(format!("Nothing picked: {reason}."));
+    }
     let occurrence = state.model.workspace.content.occurrence_path();
     let address = |leaf: &str| {
         if occurrence.is_root() {

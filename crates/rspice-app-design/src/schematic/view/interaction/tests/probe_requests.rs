@@ -580,3 +580,115 @@ fn the_net_inspector_plot_before_a_run_is_saved_by_the_next_run() {
     assert_eq!(saved_outputs(&state)[0].origin, SavedOutputOrigin::Plan);
     assert!(next_run_saves_out(&state));
 }
+
+/// A cell open on its own is neither the root the plan simulates nor a
+/// block descended from it, so its OUT is not the run's OUT: a probe click,
+/// the net's Plot V and a pick there name the root and how to reach the
+/// cell from it, and plot, save and pick nothing. Descended into from the
+/// root, the same wire is the run's `x1.out`.
+#[test]
+fn a_cell_open_on_its_own_is_not_probed_as_the_simulated_root() {
+    use crate::state::{CellViewRef, InstancePath, SchematicState};
+    use crate::workbench::design::navigator::hierarchy_tree::open_occurrence;
+    use crate::workbench::design::navigator::tests::{add_master, placed};
+    use rspice_app_workbench::workbench::state::schematic_pick::PickKind;
+
+    // The root draws OUT and places X1 of work/amp, which draws its own OUT;
+    // the last run holds the root's.
+    let click = Point::new(40, 20);
+    let mut state = wire_menu_host(click);
+    hold_out_in_the_last_run(&mut state);
+    let root = state.model.workspace.content.active_view.clone();
+    state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .push(placed(101, "X1", "work", "amp"));
+    state.sync_active_schematic_to_workspace();
+    let mut amp = SchematicState::default();
+    let drawing = amp.document_mut_for_test();
+    drawing
+        .wires
+        .push(Wire::new(91, vec![Point::new(0, 20), Point::new(80, 20)]));
+    drawing
+        .net_labels
+        .push(NetLabel::new(92, Point::new(70, 20), "OUT"));
+    add_master(&mut state.model, "work", "amp", amp);
+    state.open_workspace_view(CellViewRef::new("work", "amp", "schematic"));
+    let symbol_context = schematic_symbol_context(&state);
+    let refusal = format!(
+        "the plan simulates {0}, and amp is open on its own: open {0} and descend into amp.",
+        root.cell
+    );
+
+    handle_probe_click(
+        &mut canvas_parts(&mut state),
+        click,
+        &symbol_context,
+        ProbePlot::Show,
+    );
+    assert_eq!(
+        plot_request(&state),
+        None,
+        "the root's V(OUT) is not plotted"
+    );
+    assert!(saved_outputs(&state).is_empty(), "nothing is saved");
+    assert!(state.model.schematic.document().probes.is_empty());
+    assert_eq!(
+        state.prompt_text(),
+        Some(format!("Nothing probed: {refusal}").as_str())
+    );
+
+    toggle_probe_with_feedback(&mut canvas_parts(&mut state), "OUT", "V(OUT)");
+    assert_eq!(plot_request(&state), None);
+    assert!(saved_outputs(&state).is_empty());
+    assert_eq!(
+        state.prompt_text(),
+        Some(format!("V(OUT) not plotted: {refusal}").as_str())
+    );
+
+    assert_eq!(
+        name_pick::picked_name(
+            &canvas_parts(&mut state),
+            click,
+            PickKind::Signal,
+            &symbol_context
+        ),
+        Err(format!("Nothing picked: {refusal}"))
+    );
+
+    // Descended into from the root, the wire is X1's OUT.
+    state.open_workspace_view(root);
+    open_occurrence(
+        &mut state.design,
+        &mut state.model,
+        &mut state.workbench,
+        &state.runs,
+        &InstancePath::parse("/X1").expect("a drawn occurrence"),
+    );
+    assert_eq!(
+        name_pick::picked_name(
+            &canvas_parts(&mut state),
+            click,
+            PickKind::Signal,
+            &symbol_context
+        ),
+        Ok("V(x1.out)".to_owned())
+    );
+    handle_probe_click(
+        &mut canvas_parts(&mut state),
+        click,
+        &symbol_context,
+        ProbePlot::Show,
+    );
+    assert_eq!(
+        saved_outputs(&state)
+            .iter()
+            .map(|output| normalized_probe_expression(&output.source_expression))
+            .collect::<Vec<_>>(),
+        ["v(x1.out)"],
+        "the next run saves X1's OUT: {:?}",
+        state.prompt_text()
+    );
+}

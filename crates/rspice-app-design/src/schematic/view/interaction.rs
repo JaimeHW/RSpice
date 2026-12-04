@@ -1643,6 +1643,9 @@ fn probe_spelling_for(
     }) else {
         return Ok(OccurrenceProbeSpelling::verbatim(display));
     };
+    if let Some(reason) = outside_the_simulated_design(model) {
+        return Err(reason);
+    }
     let occurrence = model.workspace.content.occurrence_path();
     OccurrenceProbeSpelling::for_leaf(&occurrence, quantity, name)
         .ok_or_else(|| unspellable_occurrence(&occurrence))
@@ -1663,6 +1666,12 @@ fn commit_element_current(
     request: ProbeRequest,
     plot: ProbePlot,
 ) -> (OccurrenceProbeSpelling, ProbeSignalOutcome) {
+    if let Some(reason) = outside_the_simulated_design(state.model) {
+        return (
+            OccurrenceProbeSpelling::verbatim(format!("I({drawn})")),
+            ProbeSignalOutcome::Rejected { reason },
+        );
+    }
     let occurrence = state.model.workspace.content.occurrence_path();
     match OccurrenceProbeSpelling::for_element(&occurrence, 'I', drawn, engine) {
         Some(spelling) => {
@@ -1713,6 +1722,10 @@ pub(crate) fn toggle_probe_with_feedback(
     name: &str,
     display: &str,
 ) -> bool {
+    if let Some(reason) = outside_the_simulated_design(state.model) {
+        state.prompt(format!("{display} not plotted: {reason}."));
+        return false;
+    }
     let (spelling, outcome) =
         commit_probe_request(state, name, display, request_net_plot, ProbePlot::Toggle);
     let configuration_changed = matches!(&outcome, ProbeSignalOutcome::SavedOutputCreated { .. });
@@ -1889,6 +1902,40 @@ fn probe_edit_identity_is_current(state: &CanvasParts<'_>) -> Result<(), String>
         return Err("the active schematic is read-only".to_owned());
     }
     Ok(())
+}
+
+/// Whether the drawing in front is the root the plan simulates or an
+/// occurrence descended from it: whether a net of it is a net of the run.
+fn in_the_simulated_design(model: &Model) -> bool {
+    let content = &model.workspace.content;
+    content
+        .active_occurrence()
+        .map_or(&content.active_view, |occurrence| &occurrence.root)
+        .key()
+        .eq_ignore_ascii_case(&model.plan_root_reference().key())
+}
+
+/// Why the drawing in front has no signal of the run: it is a cell open on
+/// its own, outside the design the plan simulates, so its `out` is not the
+/// run's `out`. Virtuoso's direct plot works only on the test's design and
+/// the levels descended from it. `None` when its nets are the run's.
+fn outside_the_simulated_design(model: &Model) -> Option<String> {
+    if in_the_simulated_design(model) {
+        return None;
+    }
+    let root = model.plan_root_reference().cell;
+    let cell = &model.workspace.content.active_view;
+    let used = model
+        .design_projection_through_gesture()
+        .is_ok_and(|projection| !projection.occurrences_of(cell).is_empty());
+    let cell = &cell.cell;
+    Some(if used {
+        format!(
+            "the plan simulates {root}, and {cell} is open on its own: open {root} and descend into {cell}"
+        )
+    } else {
+        format!("the plan simulates {root}, which does not use {cell}")
+    })
 }
 
 fn current_probe_output_binding(
@@ -2334,14 +2381,17 @@ pub(super) fn paint_probe_tag(
         return;
     }
     let tag = held.unwrap_or_else(|| {
-        let signal = probe_signal_at(state, at, symbol_context).map(|signal| match signal {
-            ComponentProbe::Voltage(net) => {
-                let display = format!("V({net})");
-                probe_spelling_for(state.model, &net, &display)
-                    .map_or(display, |spelling| spelling.display().to_owned())
-            }
-            ComponentProbe::Current { drawn, .. } => format!("I({drawn})"),
-        });
+        // A click outside the design the plan simulates probes nothing.
+        let signal = probe_signal_at(state, at, symbol_context)
+            .filter(|_| in_the_simulated_design(state.model))
+            .map(|signal| match signal {
+                ComponentProbe::Voltage(net) => {
+                    let display = format!("V({net})");
+                    probe_spelling_for(state.model, &net, &display)
+                        .map_or(display, |spelling| spelling.display().to_owned())
+                }
+                ComponentProbe::Current { drawn, .. } => format!("I({drawn})"),
+            });
         let tag = ProbeTag {
             at,
             topology,
@@ -2399,6 +2449,9 @@ fn power_probe_at(
     let Some(ProbeSubject::Part(part)) = probe_subject_at(state, place, symbol_context) else {
         return None;
     };
+    if let Some(reason) = outside_the_simulated_design(state.model) {
+        return Some(Err(format!("Nothing probed: {reason}.")));
+    }
     let component = state
         .model
         .schematic
@@ -2533,7 +2586,7 @@ pub(super) fn probe_difference(
     let (plus, minus) = match (spelled(state, &plus_net), spelled(state, &minus_net)) {
         (Ok(plus), Ok(minus)) => (plus, minus),
         (Err(reason), _) | (_, Err(reason)) => {
-            state.prompt(format!("Nothing probed: {reason}"));
+            state.prompt(format!("Nothing probed: {reason}."));
             return None;
         }
     };
@@ -2746,6 +2799,10 @@ fn probe_subject(
     symbol_context: &SchematicSymbolContext,
     plot: ProbePlot,
 ) {
+    if let Some(reason) = outside_the_simulated_design(state.model) {
+        state.prompt(format!("Nothing probed: {reason}."));
+        return;
+    }
     // A read-only view writes neither its drawing nor the plan: a probe there
     // plots what the last run holds and keeps no marker.
     let read_only = state.schematic_edit_read_only();
