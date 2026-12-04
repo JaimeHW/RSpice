@@ -570,8 +570,8 @@ where
     let mut config = op.to_config()?;
     // The report names each device as the engine does: the element the
     // engine knows, scoped by the occurrence it was selected in. A selected
-    // symbol that writes no card names no device, and neither does one whose
-    // occurrence the engine cannot be asked about.
+    // symbol that writes no card names no device, nor does a part left out of
+    // simulation or one whose occurrence the engine cannot be asked about.
     let occurrence = state.selection_occurrence.map_or_else(
         rspice_vocabulary::hierarchy_path::InstancePath::root,
         rspice_design::occurrence::DocumentOccurrence::instance_path,
@@ -583,6 +583,7 @@ where
         .filter(|component| {
             state.selected_components.contains(&component.id)
                 && !component.kind.spice_prefix().is_empty()
+                && !component.is_excluded_from_simulation()
         })
         .filter_map(|component| {
             let element = component.engine_element_name();
