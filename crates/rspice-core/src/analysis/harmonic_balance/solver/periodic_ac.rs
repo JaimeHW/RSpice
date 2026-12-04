@@ -976,8 +976,101 @@ impl PeriodicConversionOperator<'_> {
         transpose
     }
 
-    fn try_harmonic_block(&self, k_idx: usize, transpose: bool) -> Result<Vec<Complex64>, HbError> {
+    /// Every stamp of sideband `k_idx`'s diagonal block, as `(row, column,
+    /// value)` over the MNA unknowns, in the order the dense block sums
+    /// them: the linear elements at `offset + k*f0` and the time average
+    /// (harmonic zero) of every pumped conductance and capacitance. This
+    /// block is the per-sideband preconditioner of Feldmann, Melville and
+    /// Long (CICC 1996), whichever storage factors it.
+    fn try_visit_harmonic_block(
+        &self,
+        k_idx: usize,
+        mut visitor: impl FnMut(usize, usize, Complex64),
+    ) -> Result<(), HbError> {
         let node_count = self.num_nodes;
+        let n = self.num_unknowns().ok_or_else(|| {
+            HbError::InvalidCircuit(
+                "periodic preconditioner node and branch count overflows usize".to_string(),
+            )
+        })?;
+        let omega_k = self.omega(k_idx);
+        let jw = Complex64::new(0.0, omega_k);
+        for &(i, j, g) in self.g_matrix {
+            if i < node_count && j < node_count {
+                visitor(i, j, Complex64::new(g, 0.0));
+            }
+        }
+        for &(i, j, c) in self.c_matrix {
+            if i < node_count && j < node_count {
+                visitor(i, j, jw * c);
+            }
+        }
+        for &(i, j, l) in self.l_matrix {
+            if i < node_count && j < node_count {
+                let admittance = if omega_k == 0.0 {
+                    Complex64::new(inductor_dc_short_admittance(l), 0.0)
+                } else {
+                    Complex64::new(0.0, -1.0 / (omega_k * l))
+                };
+                visitor(i, j, admittance);
+            }
+        }
+        for &(i, j, ref spectrum) in self.g_spectra {
+            if let Some(&coefficient) = spectrum.first() {
+                visitor(i, j, coefficient);
+            }
+        }
+        for &(i, j, ref spectrum) in self.c_spectra {
+            if let Some(&coefficient) = spectrum.first() {
+                visitor(i, j, jw * coefficient);
+            }
+        }
+        let one = Complex64::new(1.0, 0.0);
+        for (branch_index, branch) in self.mna_branches.iter().enumerate() {
+            let row = node_count + branch_index;
+            let (_, node_pos, node_neg) = branch.ordinal_and_terminals();
+            let reciprocal = !matches!(
+                branch,
+                ExactMnaBranch::ConstitutivePort { .. } | ExactMnaBranch::AuxiliaryState { .. }
+            );
+            if node_pos > 0 {
+                visitor(node_pos - 1, row, one);
+                if reciprocal {
+                    visitor(row, node_pos - 1, one);
+                }
+            }
+            if node_neg > 0 {
+                visitor(node_neg - 1, row, -one);
+                if reciprocal {
+                    visitor(row, node_neg - 1, -one);
+                }
+            }
+            if let ExactMnaBranch::Inductor { inductance, .. } = branch {
+                visitor(row, row, -(jw * *inductance));
+            }
+            if let ExactMnaBranch::Resistor {
+                small_signal_resistance,
+                ..
+            } = branch
+            {
+                visitor(row, row, -Complex64::new(*small_signal_resistance, 0.0));
+            }
+        }
+        for &(row, column, value) in self.mna_static_entries {
+            visitor(row, column, Complex64::new(value, 0.0));
+        }
+        for &(row, column, inductance) in self.mna_inductance_entries {
+            visitor(row, column, -(jw * inductance));
+        }
+        for network in self.periodic_networks {
+            network.try_visit_direct_entries(jw.im, n, |row, column, value| {
+                visitor(row, column, value);
+            })?;
+        }
+        Ok(())
+    }
+
+    fn try_harmonic_block(&self, k_idx: usize, transpose: bool) -> Result<Vec<Complex64>, HbError> {
         let n = self.num_unknowns().ok_or_else(|| {
             HbError::InvalidCircuit(
                 "periodic preconditioner node and branch count overflows usize".to_string(),
@@ -995,91 +1088,13 @@ impl PeriodicConversionOperator<'_> {
             ))
         })?;
         block.resize(block_entries, Complex64::new(0.0, 0.0));
-        let omega_k = self.omega(k_idx);
-        let jw = Complex64::new(0.0, omega_k);
-        for &(i, j, g) in self.g_matrix {
-            if i < node_count && j < node_count {
-                block[i * n + j] += g;
-            }
-        }
-        for &(i, j, c) in self.c_matrix {
-            if i < node_count && j < node_count {
-                block[i * n + j] += jw * c;
-            }
-        }
-        for &(i, j, l) in self.l_matrix {
-            if i < node_count && j < node_count {
-                block[i * n + j] += if omega_k == 0.0 {
-                    Complex64::new(inductor_dc_short_admittance(l), 0.0)
-                } else {
-                    Complex64::new(0.0, -1.0 / (omega_k * l))
-                };
-            }
-        }
-        for &(i, j, ref spectrum) in self.g_spectra {
-            if let Some(&coefficient) = spectrum.first() {
-                block[i * n + j] += coefficient;
-            }
-        }
-        for &(i, j, ref spectrum) in self.c_spectra {
-            if let Some(&coefficient) = spectrum.first() {
-                block[i * n + j] += jw * coefficient;
-            }
-        }
-        for (branch_index, branch) in self.mna_branches.iter().enumerate() {
-            let row = node_count + branch_index;
-            let (_, node_pos, node_neg) = branch.ordinal_and_terminals();
-            if node_pos > 0 {
-                let node = node_pos - 1;
-                block[node * n + row] += Complex64::new(1.0, 0.0);
-                if !matches!(
-                    branch,
-                    ExactMnaBranch::ConstitutivePort { .. } | ExactMnaBranch::AuxiliaryState { .. }
-                ) {
-                    block[row * n + node] += Complex64::new(1.0, 0.0);
-                }
-            }
-            if node_neg > 0 {
-                let node = node_neg - 1;
-                block[node * n + row] -= Complex64::new(1.0, 0.0);
-                if !matches!(
-                    branch,
-                    ExactMnaBranch::ConstitutivePort { .. } | ExactMnaBranch::AuxiliaryState { .. }
-                ) {
-                    block[row * n + node] -= Complex64::new(1.0, 0.0);
-                }
-            }
-            if let ExactMnaBranch::Inductor { inductance, .. } = branch {
-                block[row * n + row] -= jw * *inductance;
-            }
-            if let ExactMnaBranch::Resistor {
-                small_signal_resistance,
-                ..
-            } = branch
-            {
-                block[row * n + row] -= *small_signal_resistance;
-            }
-        }
-        for &(row, column, value) in self.mna_static_entries {
-            block[row * n + column] += value;
-        }
-        for &(row, column, inductance) in self.mna_inductance_entries {
-            block[row * n + column] -= jw * inductance;
-        }
-        for network in self.periodic_networks {
-            network.try_visit_direct_entries(jw.im, n, |row, column, value| {
+        self.try_visit_harmonic_block(k_idx, |row, column, value| {
+            if transpose {
+                block[column * n + row] += value;
+            } else {
                 block[row * n + column] += value;
-            })?;
-        }
-        if transpose {
-            for i in 0..n {
-                for j in (i + 1)..n {
-                    let a = i * n + j;
-                    let b = j * n + i;
-                    block.swap(a, b);
-                }
             }
-        }
+        })?;
         Ok(block)
     }
 }
@@ -1136,6 +1151,181 @@ impl super::krylov::KrylovPreconditioner for PeriodicBlockPreconditioner {
             self.factors[k_idx].solve_in_place(&mut block);
             for node in 0..self.num_nodes {
                 output[node * self.num_sidebands + k_idx] = block[node];
+            }
+        }
+        output
+    }
+}
+
+/// One sideband's block factored sparse as its real equivalent
+/// `[Re -Im; Im Re]`, each unknown's real and imaginary parts adjacent, with
+/// the scratch its solves reuse.
+struct SparseSidebandBlock {
+    factors: rspice_matrix::KluSolver,
+    rhs: Vec<Value>,
+    solution: Vec<Value>,
+}
+
+/// The per-sideband block preconditioner with each block factored sparse.
+///
+/// A dense block holds `n^2` entries per sideband, which confines the dense
+/// form to small circuits; a sparse factor holds only the block's fill, so
+/// the same time-averaged preconditioner serves a system of any size.
+/// Point-Jacobi in its place left GMRES stalled at a few percent on a
+/// hard-switching mixer: a voltage-source row has no diagonal to scale by,
+/// and the pumped couplings outweigh each diagonal entry.
+struct PeriodicSparseBlockPreconditioner {
+    num_unknowns: usize,
+    num_sidebands: usize,
+    blocks: Vec<std::cell::RefCell<SparseSidebandBlock>>,
+}
+
+impl PeriodicSparseBlockPreconditioner {
+    fn try_build(
+        operator: &PeriodicConversionOperator<'_>,
+        transpose: bool,
+    ) -> Result<Self, HbError> {
+        let num_unknowns = operator.num_unknowns().ok_or_else(|| {
+            HbError::InvalidCircuit(
+                "periodic preconditioner node and branch count overflows usize".to_string(),
+            )
+        })?;
+        let real_size = num_unknowns.checked_mul(2).ok_or_else(|| {
+            HbError::InvalidCircuit(
+                "periodic preconditioner real-equivalent dimension overflows usize".to_string(),
+            )
+        })?;
+        let allocation = |error: std::collections::TryReserveError| {
+            HbError::InvalidCircuit(format!(
+                "periodic sparse block-preconditioner allocation failed: {error}"
+            ))
+        };
+        let mut blocks = Vec::new();
+        blocks
+            .try_reserve_exact(operator.num_sidebands)
+            .map_err(allocation)?;
+        let mut stamps: Vec<(usize, usize, Complex64)> = Vec::new();
+        let mut cells: Vec<(usize, usize, Complex64)> = Vec::new();
+        for k_idx in 0..operator.num_sidebands {
+            stamps.clear();
+            let mut failure = None;
+            operator.try_visit_harmonic_block(k_idx, |row, column, value| {
+                let (row, column) = if transpose {
+                    (column, row)
+                } else {
+                    (row, column)
+                };
+                if failure.is_none()
+                    && let Err(error) = stamps.try_reserve(1)
+                {
+                    failure = Some(error);
+                }
+                if failure.is_none() {
+                    stamps.push((row, column, value));
+                }
+            })?;
+            if let Some(error) = failure {
+                return Err(allocation(error));
+            }
+            // Column-major for the factorization; a stable sort keeps each
+            // coordinate's stamps in the order they streamed, so each sum
+            // rounds as the dense block's does.
+            stamps.sort_by_key(|&(row, column, _)| (column, row));
+            cells.clear();
+            cells.try_reserve(stamps.len()).map_err(allocation)?;
+            for &(row, column, value) in &stamps {
+                match cells.last_mut() {
+                    Some(cell) if cell.0 == row && cell.1 == column => cell.2 += value,
+                    _ => cells.push((row, column, Complex64::new(0.0, 0.0) + value)),
+                }
+            }
+            let mut column_starts = Vec::new();
+            column_starts
+                .try_reserve_exact(real_size + 1)
+                .map_err(allocation)?;
+            column_starts.push(0);
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(4 * cells.len())
+                .map_err(allocation)?;
+            let mut values = Vec::new();
+            values
+                .try_reserve_exact(4 * cells.len())
+                .map_err(allocation)?;
+            let mut next = 0;
+            for column in 0..num_unknowns {
+                let end = next
+                    + cells[next..]
+                        .iter()
+                        .take_while(|cell| cell.1 == column)
+                        .count();
+                for &(row, _, value) in &cells[next..end] {
+                    rows.extend([2 * row, 2 * row + 1]);
+                    values.extend([value.re, value.im]);
+                }
+                column_starts.push(rows.len());
+                for &(row, _, value) in &cells[next..end] {
+                    rows.extend([2 * row, 2 * row + 1]);
+                    values.extend([-value.im, value.re]);
+                }
+                column_starts.push(rows.len());
+                next = end;
+            }
+            if next != cells.len() {
+                return Err(HbError::InvalidCircuit(format!(
+                    "periodic preconditioner block {k_idx} has an entry outside its {num_unknowns} unknowns"
+                )));
+            }
+            let mut factors = rspice_matrix::KluSolver::new();
+            factors
+                .analyze(real_size, &column_starts, &rows)
+                .and_then(|()| factors.factor(&values))
+                .map_err(|error| {
+                    HbError::LinearSolveFailed(format!(
+                        "periodic sideband block {k_idx} has no sparse factorization: {error}"
+                    ))
+                })?;
+            let mut rhs = Vec::new();
+            rhs.try_reserve_exact(real_size).map_err(allocation)?;
+            rhs.resize(real_size, 0.0);
+            let mut solution = Vec::new();
+            solution.try_reserve_exact(real_size).map_err(allocation)?;
+            blocks.push(std::cell::RefCell::new(SparseSidebandBlock {
+                factors,
+                rhs,
+                solution,
+            }));
+        }
+        Ok(Self {
+            num_unknowns,
+            num_sidebands: operator.num_sidebands,
+            blocks,
+        })
+    }
+}
+
+impl super::krylov::KrylovPreconditioner for PeriodicSparseBlockPreconditioner {
+    fn apply(&self, residual: &[Complex64]) -> Vec<Complex64> {
+        let (n, s) = (self.num_unknowns, self.num_sidebands);
+        let mut output = residual.to_vec();
+        for (k_idx, block) in self.blocks.iter().enumerate() {
+            let mut block = block.borrow_mut();
+            let SparseSidebandBlock {
+                factors,
+                rhs,
+                solution,
+            } = &mut *block;
+            for unknown in 0..n {
+                let value = residual[unknown * s + k_idx];
+                rhs[2 * unknown] = value.re;
+                rhs[2 * unknown + 1] = value.im;
+            }
+            // A solve that overflows leaves its sideband unscaled: the
+            // preconditioner only steers GMRES, and the certificate decides.
+            if factors.solve(rhs, solution).is_ok() {
+                for unknown in 0..n {
+                    output[unknown * s + k_idx] =
+                        Complex64::new(solution[2 * unknown], solution[2 * unknown + 1]);
+                }
             }
         }
         output
@@ -1237,10 +1427,15 @@ impl super::krylov::KrylovPreconditioner for PeriodicDiagonalPreconditioner {
 
 enum PeriodicPreconditioner {
     Block(PeriodicBlockPreconditioner),
+    SparseBlock(PeriodicSparseBlockPreconditioner),
     Diagonal(PeriodicDiagonalPreconditioner),
 }
 
 impl PeriodicPreconditioner {
+    /// Each sideband's block of the time-averaged operator, factored dense
+    /// while the blocks' entries stay under the dense limit and sparse past
+    /// it. Point-Jacobi remains only for blocks no sparse factorization
+    /// accepts.
     fn build(operator: &PeriodicConversionOperator<'_>, transpose: bool) -> Result<Self, HbError> {
         let block_entries = operator
             .num_unknowns()
@@ -1256,7 +1451,16 @@ impl PeriodicPreconditioner {
         if block_entries.is_some_and(|entries| entries < dense_entry_limit) {
             return PeriodicBlockPreconditioner::try_build(operator, transpose).map(Self::Block);
         }
-        PeriodicDiagonalPreconditioner::try_build(operator).map(Self::Diagonal)
+        match PeriodicSparseBlockPreconditioner::try_build(operator, transpose) {
+            Ok(preconditioner) => Ok(Self::SparseBlock(preconditioner)),
+            Err(error) => {
+                log::debug!(
+                    "periodic sideband blocks were not factored sparse ({error}); \
+                     preconditioning by the operator's diagonal instead"
+                );
+                PeriodicDiagonalPreconditioner::try_build(operator).map(Self::Diagonal)
+            }
+        }
     }
 }
 
@@ -1264,6 +1468,7 @@ impl super::krylov::KrylovPreconditioner for PeriodicPreconditioner {
     fn apply(&self, residual: &[Complex64]) -> Vec<Complex64> {
         match self {
             Self::Block(preconditioner) => preconditioner.apply(residual),
+            Self::SparseBlock(preconditioner) => preconditioner.apply(residual),
             Self::Diagonal(preconditioner) => preconditioner.apply(residual),
         }
     }
@@ -4158,7 +4363,7 @@ mod matrix_free_tests {
     }
 
     #[test]
-    fn periodic_preconditioner_uses_linear_storage_at_dense_entry_boundary() {
+    fn periodic_preconditioner_factors_sideband_blocks_sparse_at_dense_entry_boundary() {
         let dimension = super::super::krylov::KRYLOV_AUTO_THRESHOLD;
         let g = (0..dimension)
             .map(|index| (index, index, 2.0))
@@ -4182,13 +4387,234 @@ mod matrix_free_tests {
 
         let preconditioner = PeriodicPreconditioner::build(&operator, true)
             .expect("threshold-size production preconditioner builds");
+        let PeriodicPreconditioner::SparseBlock(sparse) = &preconditioner else {
+            panic!("dense block entries equal to the strict limit must be factored sparse");
+        };
+        let (lower, upper) = sparse.blocks[0].borrow().factors.factor_nnz();
         assert!(
-            matches!(&preconditioner, PeriodicPreconditioner::Diagonal(_)),
-            "dense block entries equal to the strict limit must use O(system-size) storage"
+            lower + upper <= 8 * dimension,
+            "a diagonal block's factors stay linear in the system: {lower} + {upper} entries"
         );
         let residual = vec![Complex64::new(4.0, -2.0); dimension];
         let scaled = super::super::krylov::KrylovPreconditioner::apply(&preconditioner, &residual);
-        assert_eq!(scaled, vec![Complex64::new(2.0, -1.0); dimension]);
+        for value in scaled {
+            assert_close(value, Complex64::new(2.0, -1.0));
+        }
+    }
+
+    #[test]
+    fn sparse_sideband_blocks_precondition_as_the_dense_blocks_do() {
+        let g = vec![
+            (0, 0, 3.0e-3),
+            (0, 1, -1.0e-3),
+            (1, 0, -2.0e-3),
+            (1, 1, 4.0e-3),
+            (2, 2, 1.0e-3),
+        ];
+        let c = vec![(0, 0, 2.0e-12), (1, 1, 3.0e-12), (2, 2, 1.0e-12)];
+        let spectra = vec![
+            (
+                1,
+                2,
+                vec![
+                    Complex64::new(5.0e-3, 0.0),
+                    Complex64::new(1.0e-3, -2.0e-3),
+                    Complex64::new(4.0e-4, 1.0e-4),
+                ],
+            ),
+            (
+                2,
+                1,
+                vec![Complex64::new(-1.0e-3, 0.0), Complex64::new(2.0e-4, 0.0)],
+            ),
+        ];
+        let branches = [
+            ExactMnaBranch::VoltageSource {
+                branch_ordinal: 1,
+                node_pos: 1,
+                node_neg: 0,
+                source_index: 0,
+                source: None,
+            },
+            ExactMnaBranch::Inductor {
+                branch_ordinal: 2,
+                node_pos: 2,
+                node_neg: 3,
+                inductance: 1.0e-6,
+            },
+        ];
+        let operator = PeriodicConversionOperator {
+            num_nodes: 3,
+            num_sidebands: 5,
+            sideband_min: -2,
+            offset_hz: 3.0e5,
+            fundamental_hz: 1.0e6,
+            g_matrix: &g,
+            c_matrix: &c,
+            l_matrix: &[],
+            mna_branches: &branches,
+            mna_static_entries: &[],
+            mna_inductance_entries: &[],
+            periodic_networks: &[],
+            g_spectra: &spectra,
+            c_spectra: &[],
+        };
+        operator
+            .validate("sparse block test")
+            .expect("the test operator is well formed");
+        let residual = (0..25)
+            .map(|index| Complex64::new(1.0 + 0.1 * index as Value, 0.5 - 0.03 * index as Value))
+            .collect::<Vec<_>>();
+        for transpose in [false, true] {
+            let dense = PeriodicBlockPreconditioner::try_build(&operator, transpose)
+                .expect("dense sideband blocks factor");
+            let sparse = PeriodicSparseBlockPreconditioner::try_build(&operator, transpose)
+                .expect("sparse sideband blocks factor");
+            let expected = super::super::krylov::KrylovPreconditioner::apply(&dense, &residual);
+            let actual = super::super::krylov::KrylovPreconditioner::apply(&sparse, &residual);
+            let scale = expected
+                .iter()
+                .map(|value| value.norm())
+                .fold(0.0, Value::max);
+            for (actual, expected) in actual.into_iter().zip(expected) {
+                assert!(
+                    (actual - expected).norm() <= 1.0e-10 * scale,
+                    "transpose={transpose}: sparse {actual} against dense {expected}"
+                );
+            }
+        }
+    }
+
+    /// GMRES on the time-averaged sideband blocks of a hard-switching mixer
+    /// past the dense block limit: nine cells, each an ideal grounded source
+    /// behind 100 ohms driving a 1 mS, 1 pF load through a switch that
+    /// conducts 5 mS for half the period and nothing for the other half,
+    /// alternate cells in antiphase and the outputs chained by 0.1 mS; 36
+    /// MNA unknowns on 51 sidebands, every switch harmonic kept.
+    #[test]
+    fn a_hard_switching_mixer_past_the_dense_block_limit_converges_on_its_sideband_blocks() {
+        const CELLS: usize = 9;
+        const HALF_WINDOW: i32 = 25;
+        let sidebands = 2 * HALF_WINDOW as usize + 1;
+        let (g_switch, g_source, g_load, g_chain, c_load) =
+            (5.0e-3, 1.0e-2, 1.0e-3, 1.0e-4, 1.0e-12);
+        let nodes = 3 * CELLS;
+        let mut g = Vec::new();
+        let mut c = Vec::new();
+        let mut spectra = Vec::new();
+        let mut branches = Vec::new();
+        let conductance = |g: &mut Vec<(usize, usize, Value)>, a: usize, b: usize, value: Value| {
+            g.extend([(a, a, value), (b, b, value), (a, b, -value), (b, a, -value)]);
+        };
+        for cell in 0..CELLS {
+            let (source, input, output) = (3 * cell, 3 * cell + 1, 3 * cell + 2);
+            conductance(&mut g, source, input, g_source);
+            g.push((output, output, g_load));
+            c.push((output, output, c_load));
+            if cell + 1 < CELLS {
+                conductance(&mut g, output, 3 * (cell + 1) + 2, g_chain);
+            }
+            branches.push(ExactMnaBranch::VoltageSource {
+                branch_ordinal: cell + 1,
+                node_pos: source + 1,
+                node_neg: 0,
+                source_index: cell,
+                source: None,
+            });
+            // A 50% square wave's Fourier series; antiphase flips odd terms.
+            let antiphase = if cell % 2 == 1 { -1.0 } else { 1.0 };
+            let square = (0..sidebands)
+                .map(|harmonic| {
+                    let value = if harmonic == 0 {
+                        0.5 * g_switch
+                    } else {
+                        match harmonic % 4 {
+                            1 => g_switch / (PI * harmonic as Value),
+                            3 => -g_switch / (PI * harmonic as Value),
+                            _ => 0.0,
+                        }
+                    };
+                    let sign = if harmonic % 2 == 1 { antiphase } else { 1.0 };
+                    Complex64::new(sign * value, 0.0)
+                })
+                .collect::<Vec<_>>();
+            let negated = square.iter().map(|value| -value).collect::<Vec<_>>();
+            spectra.push((input, input, square.clone()));
+            spectra.push((output, output, square));
+            spectra.push((input, output, negated.clone()));
+            spectra.push((output, input, negated));
+        }
+        let operator = PeriodicConversionOperator {
+            num_nodes: nodes,
+            num_sidebands: sidebands,
+            sideband_min: -HALF_WINDOW,
+            offset_hz: 1.0e5,
+            fundamental_hz: 1.0e7,
+            g_matrix: &g,
+            c_matrix: &c,
+            l_matrix: &[],
+            mna_branches: &branches,
+            mna_static_entries: &[],
+            mna_inductance_entries: &[],
+            periodic_networks: &[],
+            g_spectra: &spectra,
+            c_spectra: &[],
+        };
+        operator
+            .validate("switching mixer test")
+            .expect("the mixer operator is well formed");
+        let size = (nodes + CELLS) * sidebands;
+        let mut rhs = vec![Complex64::ZERO; size];
+        rhs[sidebands + HALF_WINDOW as usize] = Complex64::new(1.0e-3, 0.0);
+
+        let preconditioner = PeriodicPreconditioner::build(&operator, false)
+            .expect("the mixer's sideband blocks factor");
+        assert!(
+            matches!(&preconditioner, PeriodicPreconditioner::SparseBlock(_)),
+            "36 unknowns on 51 sidebands are past the dense block limit"
+        );
+        let outcome = super::super::krylov::gmres(
+            &|input| operator.apply(input),
+            &preconditioner,
+            &rhs,
+            30,
+            6,
+        );
+        assert!(
+            outcome.converged && outcome.iterations <= 40,
+            "GMRES on the sideband blocks took {} iterations to a relative residual of {:.3e}",
+            outcome.iterations,
+            outcome.relative_residual
+        );
+        let outcome = refine_krylov_candidate(
+            &|input| operator.apply(input),
+            &|visitor| operator.visit_entries(|row, column, value| visitor(column, row, value)),
+            &preconditioner,
+            &rhs,
+            None,
+            outcome,
+            30,
+            &crate::abort_signal::NoAbort,
+        )
+        .expect("the candidate refines");
+        assert!(outcome.converged, "the candidate is certified");
+
+        let mut direct = HbSolver::assemble_complex_entry_system(size, false, |visitor| {
+            operator.visit_entries(visitor)
+        })
+        .expect("the mixer assembles sparse");
+        let expected = HbSolver::solve_complex_entry_system(&mut direct, &rhs)
+            .expect("the mixer solves directly");
+        let scale = expected
+            .iter()
+            .map(|value| value.norm())
+            .fold(0.0, Value::max);
+        for (actual, expected) in outcome.solution.iter().zip(&expected) {
+            assert!(
+                (actual - expected).norm() <= 1.0e-9 * scale,
+                "GMRES {actual} against the direct solve's {expected}"
+            );
+        }
     }
 
     #[test]
