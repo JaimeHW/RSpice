@@ -45,6 +45,9 @@ pub(super) struct ForeignPlan {
     pub(super) added_lines: Vec<ForeignCard>,
     /// Cards that stay on the sheet, and why.
     pub(super) kept: Vec<(ForeignCard, String)>,
+    /// Words left out of cards that otherwise came across, each sentence
+    /// naming the card and the words.
+    pub(super) dropped: Vec<String>,
     pub(super) notices: Vec<String>,
 }
 
@@ -86,7 +89,7 @@ pub(super) fn plan_from_cards(
             ForeignCardRole::Analysis => match analysis_draft(&card, tool) {
                 Ok((draft, ignored)) => {
                     if !ignored.is_empty() {
-                        plan.notices.push(format!(
+                        plan.dropped.push(format!(
                             "`{}`: `{}` has no RSpice equivalent and was not applied.",
                             card.text,
                             ignored.join(" ")

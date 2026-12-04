@@ -102,7 +102,7 @@ fn analysis_cards_become_the_drafts_of_their_analyses() {
     assert!(matches!(drafts[5], AnalysisDraft::OperatingPoint(_)));
     assert_eq!(drafts.len(), 6);
     assert_eq!(plan.kept.len(), 1, "the list sweep stays on the sheet");
-    assert!(plan.notices[0].contains("`startup`"), "{:?}", plan.notices);
+    assert!(plan.dropped[0].contains("`startup`"), "{:?}", plan.dropped);
 
     let setup = crate::workbench::app_state::AppState::default()
         .model
@@ -1072,6 +1072,57 @@ fn an_imported_initial_condition_starts_the_transient_where_it_says() {
     assert!(
         (end - 1e-3).abs() < 1e-9 && (at_end - charged).abs() < 5e-3,
         "{at_end} V at {end} s, against {charged} V"
+    );
+}
+
+/// A card nothing will run and words left out of a card that came across
+/// are counted among what did not come across, and Problems lists each, as
+/// it lists a part with no symbol.
+#[test]
+fn a_card_left_as_text_and_words_left_out_are_counted_as_not_come_across() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+    use rspice_app_workbench::workbench::state::workbench_session::ConsolePage;
+
+    let folder = drawing_folder();
+    let path = folder.join("fourier.asc");
+    std::fs::write(
+        &path,
+        "Version 4\nSHEET 1 880 680\n\
+         SYMBOL res 32 64 R0\nSYMATTR InstName R1\nSYMATTR Value 1k\n\
+         TEXT 32 240 Left 2 !.tran 1m startup\n\
+         TEXT 32 280 Left 2 !.four 1k V(out)\n",
+    )
+    .expect("schematic");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+
+    let said = import_foreign_schematic_file(&mut app, &path, ForeignTool::Ltspice, &mut replace)
+        .expect("the drawing imports");
+    std::fs::remove_dir_all(&folder).ok();
+    let drawing = app.state.model.workspace.content.active_view.clone();
+    assert_eq!(
+        said,
+        format!(
+            "Imported LTspice schematic fourier.asc as {}: 1 part; its 1 analysis is the active plan `fourier`. 2 items did not come across; Problems lists them.",
+            drawing.display_path()
+        )
+    );
+    assert_eq!(app.state.workbench.console_page, ConsolePage::Problems);
+    let listed = listing(&app.state);
+    let rows = (0..listed.len())
+        .filter_map(|index| listed.row(index))
+        .map(|row| row.message)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("`.tran 1m startup`: `startup`")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("`.four 1k V(out)` stays on the sheet as text")),
+        "{rows:?}"
     );
 }
 

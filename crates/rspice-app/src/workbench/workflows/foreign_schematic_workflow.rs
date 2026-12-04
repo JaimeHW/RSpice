@@ -191,6 +191,13 @@ pub(crate) fn import_foreign_schematic_file(
             .drain(..)
             .map(|notice| (ForeignNoticeSeverity::Notice, notice)),
     );
+    // Words left out of a card did not come across, as a card nothing runs
+    // did not: both are counted and listed in Problems.
+    notices.extend(
+        plan.dropped
+            .drain(..)
+            .map(|dropped| (ForeignNoticeSeverity::Refusal, dropped)),
+    );
 
     let mut includes = resolve_includes(&access, &mut plan, &mut notices);
     bind_model_files(&mut tree, &library, &mut includes);
@@ -620,14 +627,14 @@ fn draw_directive_notes(
 }
 
 /// Says which cards found no project place: the sheet shows them as text,
-/// but nothing runs them.
+/// but nothing runs them, so each is one of what did not come across.
 fn note_cards_with_no_place(
     plan: &ForeignPlan,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) {
     for (card, reason) in &plan.kept {
         notices.push((
-            ForeignNoticeSeverity::Notice,
+            ForeignNoticeSeverity::Refusal,
             format!(
                 "`{}` stays on the sheet as text: {reason}.",
                 card.text.lines().next().unwrap_or_default()
