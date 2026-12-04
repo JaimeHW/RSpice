@@ -71,6 +71,9 @@ pub struct SceneOverlays<'a> {
     /// Where the host holds the badges' last layout across frames; `None`
     /// places them afresh every frame.
     pub operating_point_layout: Option<&'a BadgeLayoutMemo>,
+    /// Whether the drawing changed since the run the badges were read from,
+    /// so they are drawn dimmed until the next run replaces them.
+    pub operating_point_stale: bool,
     pub probe_status: &'a dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
     pub selected_trace_expression: &'a dyn Fn() -> Option<&'a str>,
     /// The colour each wire takes from its net's trace while the plot shows
@@ -405,8 +408,7 @@ pub fn draw_content(
         viewport,
         &view.design,
         symbol_context,
-        &overlays.operating_point,
-        overlays.operating_point_layout,
+        &overlays,
     );
 
     // Presentation geometry is a background documentation layer. It remains
@@ -738,6 +740,7 @@ mod band_tests {
                 net_class_colors: HashMap::new(),
                 operating_point: Vec::new(),
                 operating_point_layout: None,
+                operating_point_stale: false,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
                 selected_trace_expression: &|| None,
                 wire_traces: HashMap::new(),
@@ -871,6 +874,7 @@ mod hover_tests {
                 net_class_colors: HashMap::new(),
                 operating_point: Vec::new(),
                 operating_point_layout: None,
+                operating_point_stale: false,
                 probe_status: &|_| ProbeVisualStatus::Materialized,
                 selected_trace_expression: &|| None,
                 wire_traces: HashMap::new(),

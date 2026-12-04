@@ -214,6 +214,7 @@ fn draw_parent(
             net_class_colors: HashMap::new(),
             operating_point: Vec::new(),
             operating_point_layout: None,
+            operating_point_stale: false,
             probe_status: &unannotated_probe,
             selected_trace_expression: &|| None,
             wire_traces: HashMap::new(),

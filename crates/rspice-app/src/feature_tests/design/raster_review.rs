@@ -363,6 +363,103 @@ fn an_operating_point_badge_reads_four_digits_and_a_prefixed_unit() {
     assert_eq!(badges, expected);
 }
 
+/// After an edit the run's values stay on the drawing, dimmed, on every net
+/// the drawing still has, and on the selected part; a net the edit took away
+/// loses its badge. The next run's values are drawn at full strength again.
+#[test]
+fn badges_after_an_edit_stay_dimmed_on_the_nets_the_drawing_still_has() {
+    let mut state = hierarchy_sheet();
+    let painted = |state: &mut AppState| {
+        let render = render(
+            state,
+            rspice_app_workbench::ui::Theme::default(),
+            at_zoom(1.0, HIERARCHY_CENTRE),
+            1.0,
+        );
+        let info = render.tokens.color.info;
+        let texts = painted_text(&render.shapes)
+            .into_iter()
+            .map(|text| (text.text, text.colour))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (texts, info)
+    };
+    let kept = [
+        "1.213 V",
+        "1.8 V",
+        "600 mV",
+        "I(X2) = 21.4 \u{00b5}A",
+        "IN 900 mV",
+        "OUT 912.4 mV",
+    ];
+    let (before, info) = painted(&mut state);
+    assert_eq!(before.get("651.2 mV"), Some(&info), "{before:?}");
+
+    // Delete the label that names NBIAS: the net is left unnamed, so no net
+    // of that name is drawn any more.
+    let label = state
+        .model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .find(|label| label.name == "NBIAS")
+        .expect("the NBIAS label")
+        .id;
+    let selected = state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "X2")
+        .expect("X2")
+        .id;
+    let editor = &mut state.model.schematic.session.editor;
+    editor.selection.select_only_net_label(label);
+    assert!(state.model.schematic.delete_selection());
+    state.sync_active_schematic_to_workspace();
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_component(selected);
+
+    let (after, info) = painted(&mut state);
+    let brightness =
+        |colour: &Color32| u32::from(colour.r()) + u32::from(colour.g()) + u32::from(colour.b());
+    for text in kept {
+        let colour = after
+            .get(text)
+            .unwrap_or_else(|| panic!("{text} is still drawn: {after:?}"));
+        assert!(
+            brightness(colour) < brightness(&info),
+            "{text} is dimmed: {colour:?} against {info:?}"
+        );
+    }
+    assert!(
+        after.keys().all(|text| !text.contains("651.2")),
+        "the net the edit took away has no badge: {after:?}"
+    );
+
+    // The next run reads the drawing as it stands now.
+    let nets = state
+        .model
+        .simulation
+        .source
+        .cross_probe
+        .on_sheet(None)
+        .net_to_points
+        .clone();
+    rspice_app_design::schematic::view::frame_cost::install_projected_run_geometry(
+        &mut state.model,
+        nets,
+    );
+    let (rerun, info) = painted(&mut state);
+    assert_eq!(rerun.get("OUT 912.4 mV"), Some(&info), "{rerun:?}");
+}
+
 /// Where the functional sheet's first four rows are measured from: their
 /// middle. The canvas holds four rows; each further four sit 560 lower.
 const FUNCTIONAL_CENTRE: Point = Point::new(340, 300);

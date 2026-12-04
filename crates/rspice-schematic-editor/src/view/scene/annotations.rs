@@ -67,6 +67,8 @@ const MAX_LINES: usize = 4;
 /// The knockout stands this far outside the text, in points.
 const KNOCKOUT_OUTSET: Vec2 = Vec2::new(1.5, 0.5);
 const KNOCKOUT_ALPHA: f32 = 0.80;
+/// How far a badge the drawing has moved on from fades toward the canvas.
+const STALE_FADE: f32 = 0.5;
 /// A candidate is rejected when it comes this close to anything, in points.
 const CLEARANCE_PT: f32 = 2.0;
 /// Gaps between a badge and its subject, in world units.
@@ -1064,11 +1066,12 @@ pub(super) fn draw_operating_point_annotations(
     viewport: &Viewport,
     view: &DesignView<'_>,
     symbols: &SchematicSymbolContext,
-    annotations: &[OperatingPointCanvasAnnotation],
-    layout: Option<&BadgeLayoutMemo>,
+    overlays: &super::SceneOverlays<'_>,
 ) {
     use rspice_ui_kit::theme::{self, FontWeight};
 
+    let annotations = overlays.operating_point.as_slice();
+    let layout = overlays.operating_point_layout;
     if annotations.is_empty() {
         return;
     }
@@ -1080,6 +1083,13 @@ pub(super) fn draw_operating_point_annotations(
     };
     let size_pt = size_pt.min(BADGE_CEILING_PT);
     let palette = rspice_ui_kit::tokens::Tokens::get(painter.ctx()).color;
+    // Values the drawing has moved on from read half as bright, text and
+    // leaders alike, until the next run replaces them.
+    let ink = if overlays.operating_point_stale {
+        theme::mix(palette.info, palette.canvas_bg, STALE_FADE)
+    } else {
+        palette.info
+    };
     let named_by_label = annotations
         .iter()
         .any(|annotation| matches!(annotation.subject, BadgeSubject::Net { label: Some(_), .. }));
@@ -1121,7 +1131,7 @@ pub(super) fn draw_operating_point_annotations(
                         fonts,
                         text,
                         theme::mono(size_pt, weight),
-                        palette.info,
+                        ink,
                     )
                 })
             };
@@ -1170,7 +1180,7 @@ pub(super) fn draw_operating_point_annotations(
                 world_to_screen(viewport, from),
                 world_to_screen(viewport, to),
             ],
-            egui::Stroke::new(1.0, palette.info),
+            egui::Stroke::new(1.0, ink),
         );
     }
     for placed in placed.iter() {
@@ -1188,7 +1198,7 @@ pub(super) fn draw_operating_point_annotations(
             0.0,
             palette.canvas_bg.gamma_multiply(KNOCKOUT_ALPHA),
         );
-        painter.galley(min + KNOCKOUT_OUTSET, galley.clone(), palette.info);
+        painter.galley(min + KNOCKOUT_OUTSET, galley.clone(), ink);
     }
 }
 

@@ -398,6 +398,19 @@ impl CrossProbeMapping {
         net_in(sheets.get(&sheet).unwrap_or(&NO_GEOMETRY), point)
     }
 
+    /// The revision of `reference`'s drawing the run read this map off: the
+    /// root's, or a master's the run emitted; `None` when the run captured
+    /// nothing for it. Beside the drawing's own revision it says whether the
+    /// drawing changed since the run.
+    pub fn captured_topology_of(&self, reference: &CellViewRef) -> Option<u64> {
+        if self.is_captured_from(reference) {
+            return self.source_topology_version;
+        }
+        self.masters
+            .get(&reference.key().to_ascii_lowercase())
+            .map(|master| master.topology_version)
+    }
+
     /// Whether this map's geometry was captured from `reference`.
     pub fn is_captured_from(&self, reference: &CellViewRef) -> bool {
         self.source_reference

@@ -210,6 +210,7 @@ pub(super) fn draw_scene(
                     .operating_point_badges
                     .layout(),
             ),
+            operating_point_stale: operating_point_is_stale(state),
             probe_status: &probe_status,
             selected_trace_expression: &selected_trace_expression,
             wire_traces,
@@ -814,12 +815,7 @@ fn annotated_operating_point<'a>(
         annotations,
         SchematicAnnotationVisibility::OperatingPoint
             | SchematicAnnotationVisibility::TransientVoltages
-    ) || !state.model.simulation.source.cross_probe.is_populated()
-        || !state.model.simulation.source.cross_probe.is_current_at(
-            &state.model.workspace.content.active_view,
-            &state.model.workspace.content.occurrence_path(),
-            state.model.schematic.topology_version(),
-        )
+    ) || !run_map_answers_for_tab(state)
     {
         return None;
     }
@@ -879,6 +875,37 @@ fn annotated_operating_point<'a>(
         retained,
         analysis.device_op.as_ref(),
     ))
+}
+
+/// Whether the run's net map answers for the tab in front as its drawing
+/// stood when the run read it: the same cell view, edited at an occurrence
+/// the map reads. An edit since then leaves the map answering, its badges
+/// dimmed ([`operating_point_is_stale`]).
+fn run_map_answers_for_tab(state: &CanvasFacts<'_>) -> bool {
+    let map = &state.model.simulation.source.cross_probe;
+    let view = &state.model.workspace.content.active_view;
+    map.is_populated()
+        && map.captured_topology_of(view).is_some_and(|captured| {
+            map.is_current_at(
+                view,
+                &state.model.workspace.content.occurrence_path(),
+                captured,
+            )
+        })
+}
+
+/// Whether the drawing in front changed since the run whose operating point
+/// the canvas shows. Its badges then stay, dimmed, on the nets the drawing
+/// still has, until the next run replaces them, as Virtuoso and ADS keep
+/// their annotations until the design is simulated again.
+pub(super) fn operating_point_is_stale(state: &CanvasFacts<'_>) -> bool {
+    state
+        .model
+        .simulation
+        .source
+        .cross_probe
+        .captured_topology_of(&state.model.workspace.content.active_view)
+        .is_some_and(|captured| captured != state.model.schematic.topology_version())
 }
 
 /// The selected run's transient: the selected analysis when it is one, else
@@ -1096,6 +1123,10 @@ fn voltage_badges(
     // own spelling of it.
     let notations = bus_notations(&state.model.workspace, &state.model.schematic);
     let in_block = !state.model.workspace.content.occurrence_path().is_root();
+    // After an edit the run's points need not lie on the drawing any more: a
+    // badge then stands on the net of its name as drawn now, provided that
+    // net still holds a point the run read it at, else it goes.
+    let drawn = operating_point_is_stale(state).then(|| drawn_nets(state, &visible));
     let mut badges = Vec::new();
     for voltage in &dc_op.node_voltages {
         if !voltage.value.is_finite() {
@@ -1108,15 +1139,51 @@ fn voltage_badges(
         let Some((leaf, points)) = points_by_engine.get(&key) else {
             continue;
         };
-        let Some(anchor) = points
-            .iter()
-            .copied()
-            .filter(|point| {
-                anchors.contains(point) || state.design_view().active_wire_at(*point).is_some()
-            })
-            .min_by_key(|point| (point.y, point.x))
-        else {
-            continue;
+        let (anchor, wires) = match &drawn {
+            None => {
+                let Some(anchor) = points
+                    .iter()
+                    .copied()
+                    .filter(|point| {
+                        anchors.contains(point)
+                            || state.design_view().active_wire_at(*point).is_some()
+                    })
+                    .min_by_key(|point| (point.y, point.x))
+                else {
+                    continue;
+                };
+                let mut wires: Vec<u64> = points
+                    .iter()
+                    .filter_map(|point| wires_from.get(point))
+                    .flatten()
+                    .copied()
+                    .collect();
+                wires.sort_unstable();
+                wires.dedup();
+                (anchor, wires)
+            }
+            Some(drawn) => {
+                let Some(net) = drawn.get(&leaf.to_ascii_lowercase()) else {
+                    continue;
+                };
+                let holds = points.iter().any(|point| {
+                    net.points.contains(point)
+                        || state
+                            .design_view()
+                            .active_wire_at(*point)
+                            .is_some_and(|wire| net.wires.binary_search(&wire).is_ok())
+                });
+                let Some(anchor) = net
+                    .points
+                    .iter()
+                    .copied()
+                    .min_by_key(|point| (point.y, point.x))
+                    .filter(|_| holds)
+                else {
+                    continue;
+                };
+                (anchor, net.wires.clone())
+            }
         };
         // A named net's value sits right after its own label, so it reads
         // `OUT 912.4 mV`; an unnamed net's badge carries its name. Inside a
@@ -1131,14 +1198,6 @@ fn voltage_badges(
         };
         let value = badge_quantity(voltage.value, &voltage.unit);
         let highlighted = editor_net_is_highlighted(state, net_name);
-        let mut wires: Vec<u64> = points
-            .iter()
-            .filter_map(|point| wires_from.get(point))
-            .flatten()
-            .copied()
-            .collect();
-        wires.sort_unstable();
-        wires.dedup();
         badges.push(OperatingPointCanvasAnnotation {
             subject: BadgeSubject::Net {
                 anchor,
@@ -1162,6 +1221,64 @@ fn voltage_badges(
         });
     }
     badges
+}
+
+/// One net as the drawing in front draws it now, on the active sheet.
+struct DrawnNet {
+    /// Its wires' points and its terminals.
+    points: std::collections::HashSet<Point>,
+    /// Its wires, sorted.
+    wires: Vec<u64>,
+}
+
+/// Every net the drawing in front has now, by its folded name, as the design
+/// resolves it: where a badge read before an edit may still stand.
+fn drawn_nets(
+    state: &CanvasFacts<'_>,
+    visible: &impl Fn(u64) -> bool,
+) -> HashMap<String, DrawnNet> {
+    let document = state.model.schematic.document();
+    let wires: HashMap<u64, &[Point]> = document
+        .wires
+        .iter()
+        .filter(|wire| visible(wire.id))
+        .map(|wire| (wire.id, wire.points.as_slice()))
+        .collect();
+    let components: HashMap<u64, &crate::state::Component> = document
+        .components
+        .iter()
+        .filter(|component| visible(component.id))
+        .map(|component| (component.id, component))
+        .collect();
+    super::interaction::live_design_nets(state.model)
+        .iter()
+        .map(|net| {
+            let mut own: Vec<u64> = net
+                .wire_ids
+                .iter()
+                .copied()
+                .filter(|id| wires.contains_key(id))
+                .collect();
+            own.sort_unstable();
+            let terminals = net.terminals.iter().filter_map(|terminal| {
+                components
+                    .get(&terminal.component_id)?
+                    .terminal_positions()
+                    .into_iter()
+                    .find(|(pin, _)| *pin == terminal.pin)
+                    .map(|(_, at)| at)
+            });
+            let points = own
+                .iter()
+                .flat_map(|id| wires[id].iter().copied())
+                .chain(terminals)
+                .collect();
+            (
+                net.name.to_ascii_lowercase(),
+                DrawnNet { points, wires: own },
+            )
+        })
+        .collect()
 }
 
 /// Read the voltage badges afresh only when something they are read from
@@ -2170,13 +2287,23 @@ pub mod tests {
     }
 
     #[test]
-    fn topology_edit_invalidates_retained_operating_point_positions() {
+    fn a_topology_edit_keeps_badges_dimmed_only_where_the_drawing_still_has_them() {
         let mut state = state_with_operating_point();
-        assert!(!operating_point_annotations(&canvas_facts(&state)).is_empty());
+        assert_eq!(operating_point_annotations(&canvas_facts(&state)).len(), 2);
+        assert!(!operating_point_is_stale(&canvas_facts(&state)));
 
         state.model.schematic.bump_topology_version();
 
-        assert!(operating_point_annotations(&canvas_facts(&state)).is_empty());
+        // The drawing no longer has a net OUT (only a junction marked it),
+        // so its badge goes; the selected source is still drawn, so its
+        // current stays, and every badge left reads as out of date.
+        let annotations = operating_point_annotations(&canvas_facts(&state));
+        assert_eq!(annotations.len(), 1, "{annotations:?}");
+        assert_eq!(
+            annotations[0].subject,
+            BadgeSubject::Device { component: 1 }
+        );
+        assert!(operating_point_is_stale(&canvas_facts(&state)));
     }
 
     #[test]
