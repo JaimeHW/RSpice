@@ -2501,13 +2501,14 @@ fn probe_power(state: &mut CanvasParts<'_>, place: Point, symbol_context: &Schem
 /// run; the difference stays on the shown run's view, or with no run shown
 /// waits for the plan's next run, and plots once a run holds both nets.
 /// Ground at the minus end is a probe of the other net, with its marker;
-/// ground at the plus end reads the other net negated.
+/// ground at the plus end reads the other net negated. Returns the markers
+/// kept with their signs, or `None` when nothing was probed.
 pub(super) fn probe_difference(
     state: &mut CanvasParts<'_>,
     plus_at: Point,
     minus_at: Point,
     symbol_context: &SchematicSymbolContext,
-) {
+) -> Option<Vec<u64>> {
     use crate::state::DifferenceEnd;
 
     let net_at =
@@ -2518,13 +2519,13 @@ pub(super) fn probe_difference(
     let (Some(plus_net), Some(minus_net)) = (net_at(state, plus_at), net_at(state, minus_at))
     else {
         state.prompt("Nothing probed: a two-net probe goes from one wire to another.");
-        return;
+        return None;
     };
     if plus_net.eq_ignore_ascii_case(&minus_net) {
         state.prompt(format!(
             "Both ends are on {plus_net}: end the drag on another net to probe the voltage between them."
         ));
-        return;
+        return None;
     }
     let spelled = |state: &CanvasParts<'_>, net: &str| {
         probe_spelling_for(state.model, net, &format!("V({net})"))
@@ -2533,7 +2534,7 @@ pub(super) fn probe_difference(
         (Ok(plus), Ok(minus)) => (plus, minus),
         (Err(reason), _) | (_, Err(reason)) => {
             state.prompt(format!("Nothing probed: {reason}"));
-            return;
+            return None;
         }
     };
     let read_only = state.schematic_edit_read_only();
@@ -2544,7 +2545,7 @@ pub(super) fn probe_difference(
     if ground(&minus) {
         let outcome = probe_request(read_only)(state, &plus, ProbePlot::Show);
         finish_probe(state, plus_at, &plus, outcome, read_only);
-        return;
+        return Some(Vec::new());
     }
     let ends = [
         (plus_at, &plus, DifferenceEnd::Plus),
@@ -2585,16 +2586,19 @@ pub(super) fn probe_difference(
                 expression,
                 saved: Vec::new(),
             }),
-            None => state.prompt(format!(
-                "{expression} is not plotted: the last run does not hold {}.",
-                missing
-                    .iter()
-                    .map(|spelling| spelling.display())
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            )),
+            None => {
+                state.prompt(format!(
+                    "{expression} is not plotted: the last run does not hold {}.",
+                    missing
+                        .iter()
+                        .map(|spelling| spelling.display())
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                ));
+                return None;
+            }
         }
-        return;
+        return Some(Vec::new());
     }
     let on = match shown {
         Some(analysis) => DifferencePlot::Analysis(analysis),
@@ -2602,7 +2606,7 @@ pub(super) fn probe_difference(
             Ok(plan) => DifferencePlot::NextRunOf(plan.id()),
             Err(reason) => {
                 state.prompt(format!("{expression} is not plotted: {reason}"));
-                return;
+                return None;
             }
         },
     };
@@ -2613,7 +2617,7 @@ pub(super) fn probe_difference(
             expression,
             saved: Vec::new(),
         });
-        return;
+        return Some(Vec::new());
     }
     // A net the run lacks is saved for the next run, and its end keeps a
     // marker that owns the output, as a single net's flag does, so the net
@@ -2624,7 +2628,7 @@ pub(super) fn probe_difference(
             Ok(_) => saved.push(spelling.display().to_owned()),
             Err(reason) => {
                 state.prompt(format!("{expression} is not plotted: {reason}"));
-                return;
+                return None;
             }
         }
     }
@@ -2653,8 +2657,8 @@ pub(super) fn probe_difference(
     state.model.schematic.end_operation();
     let selection = &mut state.model.schematic.session.editor.selection;
     selection.clear();
-    for id in kept {
-        selection.select_probe(id);
+    for id in &kept {
+        selection.select_probe(*id);
     }
     state.sync_active_schematic_to_workspace();
     state.workbench.outbox.push(PlotProbedDifference {
@@ -2662,6 +2666,7 @@ pub(super) fn probe_difference(
         expression,
         saved,
     });
+    Some(kept)
 }
 
 /// The shown run's analysis, as the results workspace keys it.
@@ -2822,9 +2827,11 @@ fn commit_signal(
 /// The drawing pastes no probe: a copy keeping the original's expression
 /// would measure the original's signal. Each marker is probed again where it
 /// lands instead, as a Probe-tool click there would, and keeps no marker
-/// where no signal is under it.
+/// where no signal is under it. The two ends of a two-net probe, copied
+/// together, are probed again as one, as a two-net drag between them would.
 pub(super) struct PastedProbes {
-    places: Vec<Point>,
+    /// Where each marker lands, and the end of a two-net probe it is.
+    places: Vec<(Point, Option<crate::state::DifferenceEnd>)>,
     /// The copy holds nothing but these markers.
     alone: bool,
     /// "Pasted" or "Duplicated", for the line the placement answers with.
@@ -2856,10 +2863,11 @@ impl PastedProbes {
                 .probes
                 .iter()
                 .map(|probe| {
-                    Point::new(
+                    let place = Point::new(
                         probe.position.x.saturating_add(offset.x),
                         probe.position.y.saturating_add(offset.y),
-                    )
+                    );
+                    (place, probe.difference_end)
                 })
                 .collect(),
             alone: copy.objects.count() == copy.objects.probes.len(),
@@ -2872,8 +2880,11 @@ impl PastedProbes {
 
     /// Probe each place once the rest of the copy has landed (`placed`),
     /// within the paste's own undo step. The markers kept join the paste's
-    /// selection, and the status line adds how many found no signal.
-    /// Returns whether any marker was kept.
+    /// selection, and the status line adds how many found no signal and how
+    /// many ends of a two-net probe came without their other end; each of
+    /// those probes its own net. The two markers one two-net probe lays down
+    /// stand one after the other, plus first. Returns whether any marker was
+    /// kept.
     pub(super) fn land(self, state: &mut CanvasParts<'_>, placed: bool) -> bool {
         // A paste that failed lands none of its probes either.
         if !placed && !self.alone {
@@ -2887,12 +2898,28 @@ impl PastedProbes {
         let mut selection = state.model.schematic.session.editor.selection.clone();
         let focus = state.design.interaction.schematic_keyboard_focus;
         let symbol_context = state.model.schematic_symbol_context();
-        let kept: Vec<u64> = self
-            .places
-            .iter()
-            .filter_map(|place| probe_pasted_place(state, *place, &symbol_context))
-            .collect();
-        let missed = self.places.len() - kept.len();
+        let mut kept = Vec::new();
+        let (mut landed, mut lone_ends) = (0, 0);
+        let mut places = self.places.iter().peekable();
+        while let Some(&(place, end)) = places.next() {
+            use crate::state::DifferenceEnd;
+            if end == Some(DifferenceEnd::Plus)
+                && let Some(&(minus, _)) =
+                    places.next_if(|(_, next)| *next == Some(DifferenceEnd::Minus))
+            {
+                if let Some(markers) = probe_difference(state, place, minus, &symbol_context) {
+                    kept.extend(markers);
+                    landed += 2;
+                }
+                continue;
+            }
+            if let Some(id) = probe_pasted_place(state, place, &symbol_context) {
+                kept.push(id);
+                landed += 1;
+                lone_ends += usize::from(end.is_some());
+            }
+        }
+        let missed = self.places.len() - landed;
 
         if self.alone {
             selection.clear();
@@ -2907,7 +2934,7 @@ impl PastedProbes {
             1 => "1 probe landed on no signal and was left out.".to_owned(),
             count => format!("{count} probes landed on no signal and were left out."),
         };
-        let line = match (self.alone, kept.len(), missed) {
+        let mut line = match (self.alone, landed, missed) {
             (true, 0, _) => format!(
                 "Nothing was {}: a probe goes on a wire, a pin or a part.",
                 self.verb.to_lowercase()
@@ -2922,6 +2949,19 @@ impl PastedProbes {
                 None => left_out(missed),
             },
         };
+        let without_other_end = match lone_ends {
+            0 => None,
+            1 => Some("The other end of the two-net probe was not copied.".to_owned()),
+            count => Some(format!(
+                "The other ends of {count} two-net probes were not copied."
+            )),
+        };
+        if let Some(note) = without_other_end {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&note);
+        }
         if !line.is_empty() {
             state.prompt(line);
         }

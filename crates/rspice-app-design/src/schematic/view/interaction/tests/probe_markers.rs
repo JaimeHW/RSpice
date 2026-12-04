@@ -3,6 +3,7 @@
 //! authority that refuses one without mutating the document.
 
 use super::*;
+use crate::state::DifferenceEnd;
 use crate::workbench::design::test_host::{DesignTestHost, canvas_parts};
 
 /// A probe-tool click on the bare sheet probes nothing: it leaves no marker
@@ -395,5 +396,140 @@ fn a_probe_pasted_on_no_signal_is_left_out() {
     assert_eq!(
         state.prompt_text(),
         Some("Nothing was pasted: a probe goes on a wire, a pin or a part.")
+    );
+}
+
+/// Wires `OUT`, `IN`, `A` and `B`, 100 apart from the top, and a two-net
+/// probe from `OUT` to `IN` saved for the next run: its plus and its minus
+/// marker, in that order.
+fn two_net_probe_host() -> (DesignTestHost, [SchematicProbe; 2]) {
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.wires.clear();
+    document.net_labels.clear();
+    for (index, name) in ["OUT", "IN", "A", "B"].into_iter().enumerate() {
+        let y = 20 + 100 * index as i32;
+        let id = 90 + 2 * index as u64;
+        document
+            .wires
+            .push(Wire::new(id, vec![Point::new(0, y), Point::new(80, y)]));
+        document
+            .net_labels
+            .push(NetLabel::new(id + 1, Point::new(70, y), name));
+    }
+    state.sync_active_schematic_to_workspace();
+    state.model.schematic.init_undo_history();
+    let symbol_context = schematic_symbol_context(&state);
+    let markers = probe_difference(
+        &mut canvas_parts(&mut state),
+        Point::new(40, 20),
+        Point::new(40, 120),
+        &symbol_context,
+    )
+    .expect("the two-net probe");
+    let document = state.model.schematic.document();
+    let marker = |id: u64| {
+        document
+            .probes
+            .iter()
+            .find(|probe| probe.id == id)
+            .cloned()
+            .expect("the marker")
+    };
+    let [plus, minus] = [markers[0], markers[1]].map(marker);
+    assert_eq!(
+        [plus.difference_end, minus.difference_end],
+        [Some(DifferenceEnd::Plus), Some(DifferenceEnd::Minus)]
+    );
+    state.model.schematic.clear_undo_history();
+    (state, [plus, minus])
+}
+
+/// The probes on the drawing that are not among `old`: where each stands,
+/// what it reads and which end of a two-net probe it is.
+fn new_probes(
+    state: &DesignTestHost,
+    old: &[SchematicProbe],
+) -> Vec<(Point, String, Option<DifferenceEnd>)> {
+    state
+        .model
+        .schematic
+        .document()
+        .probes
+        .iter()
+        .filter(|probe| old.iter().all(|old| old.id != probe.id))
+        .map(|probe| {
+            (
+                probe.position,
+                probe.reference.clone(),
+                probe.difference_end,
+            )
+        })
+        .collect()
+}
+
+/// Both markers of a two-net probe, pasted onto `A` and `B`, land as a
+/// two-net probe from `A` to `B`, signed, selected and in the paste's one
+/// undo step, rather than as two probes each plotting its own net.
+#[test]
+fn a_pasted_two_net_probe_reads_between_the_nets_it_lands_on() {
+    let (mut state, markers) = two_net_probe_host();
+    let selection = &mut state.model.schematic.session.editor.selection;
+    selection.clear();
+    for marker in &markers {
+        selection.select_probe(marker.id);
+    }
+
+    assert!(paste_selection_moved_by(&mut state, Point::new(0, 200)));
+
+    assert_eq!(
+        new_probes(&state, &markers),
+        vec![
+            (
+                Point::new(40, 220),
+                "V(A)".to_owned(),
+                Some(DifferenceEnd::Plus)
+            ),
+            (
+                Point::new(40, 320),
+                "V(B)".to_owned(),
+                Some(DifferenceEnd::Minus)
+            ),
+        ]
+    );
+    assert_eq!(state.prompt_text(), Some("Pasted 2 probes."));
+    assert_eq!(
+        state.model.schematic.session.editor.selection.probes.len(),
+        2,
+        "the pasted ends are selected"
+    );
+    assert!(state.model.schematic.undo());
+    assert_eq!(state.model.schematic.document().probes, markers.to_vec());
+    assert!(!state.model.schematic.can_undo(), "one undo step");
+}
+
+/// One end of a two-net probe pasted alone probes its own net, unsigned, and
+/// the status line says the other end was not copied.
+#[test]
+fn a_pasted_end_of_a_two_net_probe_says_its_other_end_was_not_copied() {
+    let (mut state, markers) = two_net_probe_host();
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_probe(markers[0].id);
+
+    assert!(paste_selection_moved_by(&mut state, Point::new(0, 200)));
+
+    assert_eq!(
+        new_probes(&state, &markers),
+        vec![(Point::new(40, 220), "V(A)".to_owned(), None)]
+    );
+    assert_eq!(
+        state.prompt_text(),
+        Some("Pasted 1 probe. The other end of the two-net probe was not copied.")
     );
 }
