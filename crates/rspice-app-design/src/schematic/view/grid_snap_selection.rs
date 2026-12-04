@@ -3,7 +3,8 @@
 //!
 //! A part moves to the nearest grid point with its wires re-routed square,
 //! as Move's Shove mode routes them; a net label, a note, a probe or a free
-//! wire moves by its own anchor. Each object moves by its own small step, the whole
+//! wire moves by its own anchor, unless a pin or wire it sits on moved and
+//! took it along. Each object moves by its own small step, the whole
 //! command is one undo step, and the cell view's other sheets are out of
 //! reach while the wiring is carried and tidied.
 
@@ -12,14 +13,16 @@ use super::{Model, SchematicSymbolContext, WorkbenchSession, sync_active_schemat
 use crate::state::{MoveSelectionMode, Point, Selection};
 use crate::workbench::app::on_grid;
 
-/// One object and the step that lands its anchor on the grid.
+/// One object and the step that lands its anchor on the grid. A label or
+/// a probe also keeps where it stood, so that one a part or a wire carried
+/// on the way is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Snap {
     Component(u64, Point),
-    NetLabel(u64, Point),
+    NetLabel { id: u64, at: Point, delta: Point },
     Wire(u64, Point),
     DesignNote(u64, Point),
-    Probe(u64, Point),
+    Probe { id: u64, at: Point, delta: Point },
 }
 
 /// Snap Selection to Grid as a command runs it, and say what it did: one
@@ -83,9 +86,18 @@ pub(crate) fn snap_selection_to_grid(
                         only.select_component(id);
                         carry(schematic, only, delta)?;
                     }
-                    Snap::NetLabel(id, delta) => {
-                        only.select_net_label(id);
-                        carry(schematic, only, delta)?;
+                    // A label or probe on a pin or wire that moved went with
+                    // it; its own step would take it off again.
+                    Snap::NetLabel { id, at, delta } => {
+                        let stays = schematic
+                            .document()
+                            .net_labels
+                            .iter()
+                            .any(|label| label.id == id && label.pos == at);
+                        if stays {
+                            only.select_net_label(id);
+                            carry(schematic, only, delta)?;
+                        }
                     }
                     Snap::Wire(id, delta) => {
                         only.select_wire(id);
@@ -94,7 +106,16 @@ pub(crate) fn snap_selection_to_grid(
                     Snap::DesignNote(id, delta) => {
                         schematic.translate_layout_design_note(id, delta)
                     }
-                    Snap::Probe(id, delta) => schematic.translate_layout_probe(id, delta),
+                    Snap::Probe { id, at, delta } => {
+                        let stays = schematic
+                            .document()
+                            .probes
+                            .iter()
+                            .any(|probe| probe.id == id && probe.position == at);
+                        if stays {
+                            schematic.translate_layout_probe(id, delta);
+                        }
+                    }
                 }
             }
             let automatic_junctions = schematic.session.editor.automatic_junctions;
@@ -121,7 +142,8 @@ pub(crate) fn snap_selection_to_grid(
 }
 
 /// The step each selected object's anchor needs, parts first so the wires
-/// they carry are settled before a free wire is looked at.
+/// they carry are settled before a free wire is looked at, and labels and
+/// probes after both, so one a part or wire carried is not moved twice.
 fn snaps(model: &Model, symbols: &SchematicSymbolContext) -> Vec<Snap> {
     let document = model.schematic.document();
     let grid = document.grid_size;
@@ -161,7 +183,13 @@ fn snaps(model: &Model, symbols: &SchematicSymbolContext) -> Vec<Snap> {
             .net_labels
             .iter()
             .filter(|label| selection.has_net_label(label.id))
-            .filter_map(|label| step(label.pos).map(|delta| Snap::NetLabel(label.id, delta))),
+            .filter_map(|label| {
+                step(label.pos).map(|delta| Snap::NetLabel {
+                    id: label.id,
+                    at: label.pos,
+                    delta,
+                })
+            }),
     );
     snaps.extend(
         document
@@ -175,7 +203,13 @@ fn snaps(model: &Model, symbols: &SchematicSymbolContext) -> Vec<Snap> {
             .probes
             .iter()
             .filter(|probe| selection.has_probe(probe.id))
-            .filter_map(|probe| step(probe.position).map(|delta| Snap::Probe(probe.id, delta))),
+            .filter_map(|probe| {
+                step(probe.position).map(|delta| Snap::Probe {
+                    id: probe.id,
+                    at: probe.position,
+                    delta,
+                })
+            }),
     );
     snaps
 }

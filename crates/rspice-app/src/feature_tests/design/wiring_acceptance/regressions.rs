@@ -762,3 +762,85 @@ fn a_moved_wire_keeps_the_run_its_end_tees_into() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The net `part.pin` is on in the deck, by name.
+fn net_name_of(bench: &Bench, part: &str, pin: &str) -> Option<String> {
+    let document = bench.projected();
+    let extracted = rspice_design::connectivity::extract(&document, |_| None, |_| None);
+    let id = document.components.iter().find(|c| c.name == part)?.id;
+    extracted
+        .terminals
+        .iter()
+        .find(|terminal| terminal.component_id == id && terminal.pin == pin)
+        .map(|terminal| terminal.net_name.clone())
+}
+
+/// R1 stands off the grid, as a drawing made on another grid leaves it,
+/// with the label IN on its left pin and a probe on its right pin. Snap
+/// Selection to Grid with the part, the label and the probe selected moved
+/// the label and the probe with the part and then once more by their own
+/// steps: both left the pins and the pin's net lost its name. They land on
+/// the pins, and one undo puts all three back.
+#[test]
+fn snapping_a_part_to_the_grid_keeps_its_label_and_probe_on_its_pins() {
+    let mut wrong = Vec::new();
+    for with_probe in [false, true] {
+        let mut bench = Bench::new(&[("R1", ComponentType::Resistor, p(103, 47), Rotation::R0)]);
+        let label = bench.place_label(p(83, 47), "IN");
+        let probe = bench.place_probe(p(123, 47));
+        let document = bench.state().model.schematic.document();
+        let r1 = document.components[0].id;
+        let grid = document.grid_size;
+        let drawn = document.clone();
+        bench.select(|selection| {
+            selection.select_component(r1);
+            selection.select_net_label(label);
+            if with_probe {
+                selection.select_probe(probe);
+            }
+        });
+        bench.command("snap-selection-to-grid");
+        let case = if with_probe {
+            "the part, its label and its probe"
+        } else {
+            "the part and its label"
+        };
+        let document = bench.state().model.schematic.document();
+        let at = document.components[0].pos;
+        if at.x % grid != 0 || at.y % grid != 0 {
+            wrong.push(format!("snapping {case} left R1 off the grid at {at:?}"));
+        }
+        let label_at = document.net_labels.iter().find(|l| l.id == label);
+        if label_at.map(|label| label.pos) != Some(at + p(-20, 0)) {
+            wrong.push(format!(
+                "snapping {case} took the label off R1's pin:\n{}",
+                bench.describe()
+            ));
+        }
+        let probe_at = document.probes.iter().find(|probe_| probe_.id == probe);
+        if probe_at.map(|probe| probe.position) != Some(at + p(20, 0)) {
+            wrong.push(format!(
+                "snapping {case} took the probe off R1's pin: {:?}",
+                probe_at.map(|probe| probe.position)
+            ));
+        }
+        if net_name_of(&bench, "R1", "+").as_deref() != Some("IN") {
+            wrong.push(format!(
+                "snapping {case} renamed R1's left net {:?}",
+                net_name_of(&bench, "R1", "+")
+            ));
+        }
+        bench.undo();
+        let document = bench.state().model.schematic.document();
+        if document.components != drawn.components
+            || document.net_labels != drawn.net_labels
+            || document.probes != drawn.probes
+        {
+            wrong.push(format!(
+                "one undo of snapping {case} left:\n{}",
+                bench.describe()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
