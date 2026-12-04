@@ -3,6 +3,12 @@
 //! Ports are resolved from the elaborated producer circuit. The engine solves
 //! all port/sideband inputs together and returns the scattering matrix at the
 //! authored wave references, independently of the realized terminations.
+//!
+//! A request that names ports picks which of the circuit's ports are
+//! reported, and in what order, as `.PSP PORTS=` does. Naming a port never
+//! adds one: every port the circuit declares stays terminated in its own
+//! reference resistance whether it is reported or not, so the reported
+//! coefficients are those of the whole network.
 
 mod noise;
 pub(crate) use noise::PspNoiseData;
@@ -25,7 +31,9 @@ pub struct PspRunConfig {
     pub stop_freq: Value,
     pub points_per_unit: usize,
     pub sweep: FrequencySweep,
-    /// Optional port-plane assertions. An empty list discovers producer ports.
+    /// The producer ports reported, in report order, each named by its plane
+    /// and checked against the port the circuit declares there. Empty reports
+    /// every producer port in number order.
     pub ports: Vec<SParameterPort>,
     pub max_sideband: usize,
     pub mixed_mode: bool,
@@ -227,12 +235,28 @@ fn run_periodic_sparameter_on_materialized(
         ),
     }
     .map_err(|error| ServiceRunError::from_core(analysis, error))?;
-    let ports = prepared.ports();
-    validate_declared_ports(config, ports, analysis, producer)?;
+    let declared = prepared.ports();
+    let reported = reported_ports(config, declared, analysis, producer)?;
+    let ports = reported
+        .iter()
+        .map(|index| declared[*index].clone())
+        .collect::<Vec<_>>();
     if config.mixed_mode {
-        validate_mixed_mode_port_pairs(ports, analysis)?;
+        validate_mixed_mode_port_pairs(&ports, analysis)?;
     }
     if let Some(reference) = &config.noise_reference {
+        // A port left out of the report still terminates the network, and
+        // its termination's noise reaches the output through channels the
+        // reported matrix no longer holds.
+        if ports.len() != declared.len() {
+            return Err(ServiceRunError::Failure(format!(
+                "{analysis} reads noise parameters only with every port reported, and this \
+                 setup reports {} of the {} ports the {producer} producer deck declares; list \
+                 every port, or none",
+                ports.len(),
+                declared.len()
+            )));
+        }
         reference
             .validate(Some(ports.len()), -max_sideband, max_sideband)
             .map_err(ServiceRunError::Failure)?;
@@ -277,6 +301,7 @@ fn run_periodic_sparameter_on_materialized(
     let result = prepared
         .run_with_abort(abort)
         .map_err(|error| ServiceRunError::from_core(analysis, error))?;
+    let result = keep_reported_ports(result, &reported, abort)?;
     let noise = noise::collect_noise(&result, config, engine.config().spice_dialect, abort)?;
     let frequencies = result.data.iter().map(|matrix| matrix.frequency).collect();
     let mut paths = Vec::with_capacity(path_count);
@@ -481,41 +506,46 @@ fn convert_paths_to_mixed_mode(
     Ok(mixed)
 }
 
-fn validate_declared_ports(
+/// The index among `declared` of each port the request reports, in report
+/// order: every declared port in number order when the request names none.
+///
+/// A named port is found by its plane, never added: a plane where the
+/// producer deck declares no port is refused, as is a port named twice or
+/// at a reference resistance other than the one the deck gives it.
+fn reported_ports(
     config: &PspRunConfig,
     declared: &[s_param::SParameterPort],
     analysis: &str,
     producer: &str,
-) -> ServiceRunResult<()> {
+) -> ServiceRunResult<Vec<usize>> {
     if config.ports.is_empty() {
-        return Ok(());
+        return Ok((0..declared.len()).collect());
     }
-    if config.ports.len() != declared.len() {
-        return Err(ServiceRunError::Failure(format!(
-            "{analysis} setup declares {} port(s), but the {producer} producer deck contains {} RF Port component(s)",
-            config.ports.len(),
-            declared.len()
-        )));
-    }
-    for (index, (configured, actual)) in config.ports.iter().zip(declared).enumerate() {
-        if !configured
-            .node_pos
-            .trim()
-            .eq_ignore_ascii_case(&actual.node_pos)
-            || !configured
-                .node_neg
-                .trim()
-                .eq_ignore_ascii_case(&actual.node_neg)
-        {
+    let mut reported = Vec::with_capacity(config.ports.len());
+    for (index, configured) in config.ports.iter().enumerate() {
+        let (node_pos, node_neg) = (configured.node_pos.trim(), configured.node_neg.trim());
+        let Some(found) = declared.iter().position(|actual| {
+            node_pos.eq_ignore_ascii_case(&actual.node_pos)
+                && node_neg.eq_ignore_ascii_case(&actual.node_neg)
+        }) else {
             return Err(ServiceRunError::Failure(format!(
-                "{analysis} port {} setup ({}, {}) does not match producer-deck port ({}, {})",
+                "{analysis} port {} is at ({node_pos}, {node_neg}), where the {producer} \
+                 producer deck declares no RF port; its RF ports are at {}",
                 index + 1,
-                configured.node_pos.trim(),
-                configured.node_neg.trim(),
-                actual.node_pos,
-                actual.node_neg
+                declared
+                    .iter()
+                    .map(|actual| format!("({}, {})", actual.node_pos, actual.node_neg))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
+        if reported.contains(&found) {
+            return Err(ServiceRunError::Failure(format!(
+                "{analysis} lists the RF port at ({node_pos}, {node_neg}) twice; list each port \
+                 once"
             )));
         }
+        let actual = &declared[found];
         if configured
             .z0
             .is_some_and(|z0| z0.to_bits() != actual.z0.to_bits())
@@ -526,8 +556,60 @@ fn validate_declared_ports(
                 actual.z0
             )));
         }
+        reported.push(found);
     }
-    Ok(())
+    Ok(reported)
+}
+
+/// `result` with only the ports at `reported`, in that order: the scattering
+/// coefficients and noise-wave correlations between their channels. Every
+/// port was terminated while the network was solved, so the kept
+/// coefficients are those of the whole network.
+fn keep_reported_ports(
+    mut result: rspice_core::engine::PspAnalysisResult,
+    reported: &[usize],
+    abort: &dyn AbortSignal,
+) -> ServiceRunResult<rspice_core::engine::PspAnalysisResult> {
+    if reported.iter().copied().eq(0..result.ports.len()) {
+        return Ok(result);
+    }
+    let sidebands = usize::try_from(result.sideband_max - result.sideband_min + 1)
+        .map_err(|_| ServiceRunError::Failure("periodic sideband window is empty".into()))?;
+    let channels = reported
+        .iter()
+        .flat_map(|port| (0..sidebands).map(move |band| port * sidebands + band))
+        .collect::<Vec<_>>();
+    for (index, matrix) in result.data.iter_mut().enumerate() {
+        poll_periodically(abort, index)?;
+        let mut kept = s_param::SMatrix::new(matrix.frequency, channels.len());
+        for (row, from_row) in channels.iter().enumerate() {
+            for (column, from_column) in channels.iter().enumerate() {
+                kept.set(
+                    row + 1,
+                    column + 1,
+                    matrix.get(from_row + 1, from_column + 1),
+                );
+            }
+        }
+        *matrix = kept;
+    }
+    for (index, point) in result.noise.iter_mut().flatten().enumerate() {
+        poll_periodically(abort, index)?;
+        point.wave_correlation = channels
+            .iter()
+            .map(|from_row| {
+                channels
+                    .iter()
+                    .map(|from_column| point.wave_correlation[*from_row][*from_column])
+                    .collect()
+            })
+            .collect();
+    }
+    result.ports = reported
+        .iter()
+        .map(|index| result.ports[*index].clone())
+        .collect();
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -649,17 +731,59 @@ mod tests {
                 realization: PortRealization::Thevenin,
             },
         ];
-        validate_declared_ports(&config(), &declared, "PSP", "PSS").expect("matching ports bind");
+        assert_eq!(
+            reported_ports(&config(), &declared, "PSP", "PSS").expect("matching ports bind"),
+            [0, 1]
+        );
         validate_mixed_mode_port_pairs(&declared, "PSP")
             .expect("equal-impedance adjacent ports form a mixed-mode pair");
+
+        // Named ports pick the ports reported, in their order.
+        let mut picked = config();
+        picked.ports.swap(0, 1);
+        assert_eq!(
+            reported_ports(&picked, &declared, "PSP", "PSS").unwrap(),
+            [1, 0]
+        );
+        picked.ports.truncate(1);
+        assert_eq!(
+            reported_ports(&picked, &declared, "PSP", "PSS").unwrap(),
+            [1]
+        );
+        let none = PspRunConfig {
+            ports: Vec::new(),
+            ..config()
+        };
+        assert_eq!(
+            reported_ports(&none, &declared, "PSP", "PSS").unwrap(),
+            [0, 1]
+        );
 
         let mut mismatch = config();
         mismatch.ports[1].z0 = Some(75.0);
         assert!(
-            validate_declared_ports(&mismatch, &declared, "PSP", "PSS")
+            reported_ports(&mismatch, &declared, "PSP", "PSS")
                 .unwrap_err()
                 .to_string()
                 .contains("does not exactly match")
+        );
+        // A plane with no port is refused, never given one.
+        let mut stray = config();
+        stray.ports[1].node_pos = "P3".to_owned();
+        assert_eq!(
+            reported_ports(&stray, &declared, "PSP", "PSS")
+                .unwrap_err()
+                .to_string(),
+            "PSP port 2 is at (P3, 0), where the PSS producer deck declares no RF port; its RF \
+             ports are at (P1, 0), (P2, 0)"
+        );
+        let mut twice = config();
+        twice.ports[1] = twice.ports[0].clone();
+        assert_eq!(
+            reported_ports(&twice, &declared, "PSP", "PSS")
+                .unwrap_err()
+                .to_string(),
+            "PSP lists the RF port at (P1, 0) twice; list each port once"
         );
 
         let mut unequal_pair = declared.clone();
@@ -890,6 +1014,81 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Naming ports picks the ports reported and never terminates one again.
+    ///
+    /// 50 ohm from port 1 to port 2, 100 ohm from port 2 to ground. Port 1
+    /// sees 50 + 100 || 50 = 83.3 ohm, so S11 = 1/4; port 2 sees
+    /// 100 || (50 + 50) = 50 ohm, so S22 = 0; and S21 = S12 = 1/2. Reported
+    /// alone, port 2 still reads 0: were port 1 left unterminated it would
+    /// see 100 ohm and read 1/3; were port 2 terminated twice it would see
+    /// 25 ohm, and were port 1 terminated twice 42.9 ohm, either below 0.
+    #[test]
+    fn named_ports_pick_the_report_and_never_terminate_a_port_twice() {
+        let deck = "* an unmatched two-port\n\
+                    P1 p1 0 PORT=1 Z0=50\n\
+                    R1 p1 p2 50\n\
+                    R2 p2 0 100\n\
+                    C1 p1 0 1e-18\n\
+                    P2 p2 0 PORT=2 Z0=50\n\
+                    .end\n";
+        let port = |node: &str| SParameterPort {
+            node_pos: node.to_owned(),
+            node_neg: "0".to_owned(),
+            z0: Some(50.0),
+        };
+        let run = |ports: Vec<SParameterPort>| {
+            let mut request = config();
+            request.start_freq = 1e4;
+            request.stop_freq = 1e4;
+            request.points_per_unit = 1;
+            request.sweep = FrequencySweep::Linear;
+            request.ports = ports;
+            hbsp_fixture_request(deck, &request).expect("HBSP completes")
+        };
+        let coefficient = |data: &PspData, out: usize, input: usize| {
+            data.paths
+                .iter()
+                .find(|path| {
+                    path.output_port == out
+                        && path.input_port == input
+                        && path.output_sideband == 0
+                        && path.input_sideband == 0
+                })
+                .expect("direct path")
+                .values[0]
+        };
+        let discovered = run(Vec::new());
+        let named = run(vec![port("p1"), port("p2")]);
+        for (out, input, expected) in [(1, 1, 0.25), (2, 1, 0.5), (1, 2, 0.5), (2, 2, 0.0)] {
+            let value = coefficient(&discovered, out, input);
+            assert!(
+                (value - Complex64::new(expected, 0.0)).norm() < 1e-8,
+                "S{out}{input} = {value}, expected {expected}"
+            );
+            // Naming every port reads the very network the circuit declares.
+            assert_eq!(coefficient(&named, out, input), value, "S{out}{input}");
+        }
+        let reversed = run(vec![port("p2"), port("p1")]);
+        assert_eq!(reversed.reference_impedances_ohm, Some(vec![50.0, 50.0]));
+        for (out, input, from_out, from_input) in [(1, 1, 2, 2), (2, 2, 1, 1), (2, 1, 1, 2)] {
+            assert_eq!(
+                coefficient(&reversed, out, input),
+                coefficient(&discovered, from_out, from_input),
+                "reported S{out}{input}"
+            );
+        }
+        let alone = run(vec![port("p2")]);
+        assert_eq!(alone.reference_impedances_ohm, Some(vec![50.0]));
+        assert!(
+            alone
+                .paths
+                .iter()
+                .all(|path| path.output_port == 1 && path.input_port == 1)
+        );
+        assert_eq!(coefficient(&alone, 1, 1), coefficient(&discovered, 2, 2));
+        assert!(coefficient(&alone, 1, 1).norm() < 1e-8);
     }
 
     #[test]
