@@ -604,3 +604,25 @@ fn undo_in_an_inspector_field_stops_at_the_value_the_design_holds() {
         "leaving it changes nothing"
     );
 }
+
+/// Undo of a value entered in the inspector leaves its part selected, so
+/// the inspector shows the value taken back; Redo does the same.
+#[test]
+fn undo_of_an_inspector_value_keeps_its_part_in_the_inspector() {
+    let mut replay = design();
+    let resistor = select_the_resistor(&mut replay);
+    let drawn = value_of(&replay.app, resistor);
+    type_into(&mut replay, "Resistance, Ω", "2k");
+    replay.key(Key::Enter, Modifiers::NONE);
+
+    replay.key(Key::Z, PRIMARY);
+
+    let (field, _) = field_and_focus(&mut replay, "Resistance, Ω");
+    assert_eq!(
+        field.value, drawn,
+        "the inspector shows the value taken back"
+    );
+    replay.key(Key::Z, PRIMARY | Modifiers::SHIFT);
+    let (field, _) = field_and_focus(&mut replay, "Resistance, Ω");
+    assert_eq!(field.value, "2k", "and the value Redo brings again");
+}

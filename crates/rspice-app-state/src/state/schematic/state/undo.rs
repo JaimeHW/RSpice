@@ -194,9 +194,9 @@ impl SchematicState {
             return false;
         };
         self.session.is_dirty = true;
-        self.session.editor.selection.clear();
         self.session.editor.snap_engine.grid_size = self.design.document().grid_size;
         self.remove_stale_runtime_references(&repaired);
+        self.keep_standing_parts_selected();
         true
     }
 
@@ -208,10 +208,39 @@ impl SchematicState {
             return false;
         };
         self.session.is_dirty = true;
-        self.session.editor.selection.clear();
         self.session.editor.snap_engine.grid_size = self.design.document().grid_size;
         self.remove_stale_runtime_references(&repaired);
+        self.keep_standing_parts_selected();
         true
+    }
+
+    /// Keep the parts selected that the step of Undo or Redo leaves
+    /// standing, and nothing else: a value taken back stays in view in the
+    /// inspector with its part, and a command that acts on the selection
+    /// acts on what it acted on before.
+    fn keep_standing_parts_selected(&mut self) {
+        let selected = &self.session.editor.selection.components;
+        let standing = if selected.is_empty() {
+            Vec::new()
+        } else {
+            let parts = self
+                .design
+                .document()
+                .components
+                .iter()
+                .map(|part| part.id)
+                .collect::<std::collections::HashSet<_>>();
+            selected
+                .iter()
+                .copied()
+                .filter(|id| parts.contains(id))
+                .collect()
+        };
+        let selection = &mut self.session.editor.selection;
+        selection.clear();
+        for id in standing {
+            selection.select_component(id);
+        }
     }
 
     /// Check if undo is available
