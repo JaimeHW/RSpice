@@ -119,6 +119,88 @@ fn a_new_row_with_no_name_is_named_by_its_expression() {
     assert_eq!(outputs(&harness)[0].name, "V(out)");
 }
 
+/// Let go of the open cell with `text` typed in it, as a click elsewhere
+/// does: the page takes the cell, then applies it. Returns the column it
+/// was.
+fn leave(harness: &mut FeatureHarness<SimulateFeature>, text: &str) -> Col {
+    let mut cell = harness.state.outputs.open.take().expect("a cell is open");
+    cell.text = text.to_owned();
+    let col = cell.col;
+    let _ = edit::leave_cell(&mut harness.cx(), cell, false);
+    col
+}
+
+#[test]
+fn an_empty_new_row_goes_when_a_click_lands_elsewhere() {
+    let mut harness = SimulateTestHost::harness();
+    begin_add(&mut harness.cx());
+    assert_eq!(leave(&mut harness, ""), Col::Name);
+    assert!(harness.state.outputs.adding.is_none(), "the empty row went");
+    assert!(
+        harness.state.outputs.open.is_none(),
+        "and no cell opened after it"
+    );
+    assert!(outputs(&harness).is_empty());
+}
+
+#[test]
+fn enter_on_an_empty_name_still_opens_the_expression() {
+    let mut harness = SimulateTestHost::harness();
+    begin_add(&mut harness.cx());
+    type_into(&mut harness, Row::New, Col::Name, "").unwrap();
+    let open = harness
+        .state
+        .outputs
+        .open
+        .clone()
+        .expect("the expression opens next");
+    assert_eq!((open.row, open.col), (Row::New, Col::Expression));
+    assert!(harness.state.outputs.adding.is_some(), "the row stays");
+}
+
+#[test]
+fn a_new_row_left_with_a_name_keeps_it_and_opens_nothing_after_it() {
+    let mut harness = SimulateTestHost::harness();
+    begin_add(&mut harness.cx());
+    assert_eq!(leave(&mut harness, "gain"), Col::Name);
+    let adding = harness.state.outputs.adding.clone().expect("the row stays");
+    assert_eq!(adding.name, "gain");
+    assert!(
+        harness.state.outputs.open.is_none(),
+        "a click elsewhere opens no next cell"
+    );
+
+    // Its empty expression let go keeps the name typed.
+    begin_add(&mut harness.cx());
+    assert_eq!(
+        leave(&mut harness, ""),
+        Col::Expression,
+        "Add output went on to it"
+    );
+    assert_eq!(
+        harness
+            .state
+            .outputs
+            .adding
+            .as_ref()
+            .map(|adding| adding.name.as_str()),
+        Some("gain")
+    );
+    assert!(outputs(&harness).is_empty(), "a name alone is no output");
+}
+
+#[test]
+fn an_empty_new_row_stays_while_the_click_opens_its_other_cell() {
+    let mut harness = SimulateTestHost::harness();
+    begin_add(&mut harness.cx());
+    let cell = harness.state.outputs.open.take().expect("the name opens");
+    edit::leave_cell(&mut harness.cx(), cell, true).unwrap();
+    assert!(
+        harness.state.outputs.adding.is_some(),
+        "a click on the row's own expression keeps the row"
+    );
+}
+
 #[test]
 fn name_and_expression_are_edited_in_place_and_an_unreadable_expression_is_refused() {
     let mut harness = SimulateTestHost::harness();

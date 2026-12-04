@@ -1250,6 +1250,83 @@ fn signals_picked_on_the_schematic_are_outputs_one_undo_step_each() {
     );
 }
 
+/// How many rows the Outputs table says it holds, the row Add output
+/// appended among them.
+fn outputs_table_rows(controls: &[crate::feature_tests::replay::Control]) -> Option<usize> {
+    controls
+        .iter()
+        .filter(|control| control.role == Role::Grid)
+        .find_map(|control| {
+            control
+                .label
+                .strip_prefix("Table, ")?
+                .split(' ')
+                .next()?
+                .parse()
+                .ok()
+        })
+}
+
+/// Pick on schematic pressed while the row Add output appended is open with
+/// nothing typed: the press takes the empty row away, so once the pick ends
+/// with Escape the table holds the stored outputs and the picked one alone,
+/// with no blank row and no cell open. The press used to close the empty
+/// name as Enter does, which opened the row's expression for typing; the
+/// schematic then took the screen, and the row came back blank, its
+/// expression open with nothing holding the keyboard.
+#[test]
+fn a_pick_leaves_no_blank_row_behind() {
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut engineer = Engineer::new_project("picked-blank");
+    let e = &mut engineer;
+    divider(e);
+    let r2 = e
+        .replay
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|part| part.spice_instance_name().eq_ignore_ascii_case("r2"))
+        .cloned()
+        .expect("R2 is drawn");
+    let out = e.pins_of(&r2)[0].1;
+    e.setup_page("Outputs");
+    let stored = outputs_table_rows(e.step(Vec::new())).expect("the outputs table");
+
+    e.press("Add output", Role::Button);
+    let opened = e.step(Vec::new());
+    assert_eq!(
+        outputs_table_rows(opened),
+        Some(stored + 1),
+        "precondition: Add output appends a row"
+    );
+    e.press("Pick on schematic", Role::Button);
+    assert_eq!(e.replay.app.state.workbench.workspace, Workspace::Design);
+    e.step(Vec::new());
+    e.tap(out);
+    e.escape();
+    assert_eq!(e.replay.app.state.workbench.workspace, Workspace::Simulate);
+    e.step(Vec::new());
+    let back = e.step(Vec::new()).to_vec();
+
+    assert_eq!(
+        outputs_table_rows(&back),
+        Some(stored + 1),
+        "the stored outputs and the picked one, and no blank row"
+    );
+    let open = back
+        .iter()
+        .filter(|control| control.role == Role::TextInput)
+        .filter(|control| control.label == "Name" || control.label == "Expression")
+        .map(|control| control.label.clone())
+        .collect::<Vec<_>>();
+    assert!(open.is_empty(), "no cell is left open: {open:?}");
+}
+
 /// While Outputs picks on the schematic, a bar over the drawing says what to
 /// click and how many it has picked, and its Done ends the pick back on
 /// Outputs, as Escape does, with what was picked added.

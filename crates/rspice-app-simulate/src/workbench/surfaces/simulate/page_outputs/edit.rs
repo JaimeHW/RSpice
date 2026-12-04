@@ -23,7 +23,7 @@ use crate::workbench::surfaces::verify::specification_edit::{
 use crate::workbench::surfaces::verify::specifications::{measurement_name_for, new_definition};
 
 use super::super::workflows::{commit_plan_change, unique_copy_name};
-use super::{Col, NewRow, OpenCell, RefusedCell, Row};
+use super::{Col, NewRow, OpenCell, OutputsPage, RefusedCell, Row};
 
 /// One choice in the Save panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -407,11 +407,48 @@ pub(super) fn let_new_row_go(cx: &mut Cx<'_, SimulateFeature>) {
     page.view.revision += 1;
 }
 
-/// Apply what was typed into `cell`. A refusal keeps the words behind the
+/// Apply what was typed into `cell`, closed by Enter or Tab: the new row's
+/// name carries on to its expression. A refusal keeps the words behind the
 /// failure mark, with the reason, and is returned.
 pub(super) fn close_cell(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell) -> Result<(), String> {
+    close(cx, cell, true)
+}
+
+/// Apply what was typed into `cell`, which let go of the keyboard to a click
+/// elsewhere, and open nothing after it. The new row with nothing typed in
+/// either cell goes, unless the click opened its other cell (`onto_new_row`).
+pub(super) fn leave_cell(
+    cx: &mut Cx<'_, SimulateFeature>,
+    cell: OpenCell,
+    onto_new_row: bool,
+) -> Result<(), String> {
+    if cell.row == Row::New && !onto_new_row && new_row_is_blank(&cx.state.outputs, &cell) {
+        let_new_row_go(cx);
+        return Ok(());
+    }
+    close(cx, cell, false)
+}
+
+/// Whether nothing is typed in the new row, whose cell `cell` is open: not
+/// in that cell, not in the other, and not in an entry the test refused.
+fn new_row_is_blank(page: &OutputsPage, cell: &OpenCell) -> bool {
+    let adding = page.adding.clone().unwrap_or_default();
+    let other = match cell.col {
+        Col::Name => adding.expression,
+        _ => adding.name,
+    };
+    let refused = page
+        .refused
+        .as_ref()
+        .is_some_and(|refused| refused.row == Row::New && refused.col != cell.col);
+    cell.text.trim().is_empty() && other.trim().is_empty() && !refused
+}
+
+/// Apply what was typed into `cell`; the new row's name opens its expression
+/// after it when `onward`.
+fn close(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell, onward: bool) -> Result<(), String> {
     let outcome = match cell.row {
-        Row::New => apply_new(cx, &cell),
+        Row::New => apply_new(cx, &cell, onward),
         Row::Stored(id) => apply_cell(cx, id, &cell),
     };
     let page = &mut cx.state.outputs;
@@ -440,7 +477,12 @@ pub(super) fn close_cell(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell) -> Re
 
 /// The new row's name, then its expression: the row is an output once its
 /// expression is typed, named by its expression where no name was given.
-fn apply_new(cx: &mut Cx<'_, SimulateFeature>, cell: &OpenCell) -> Result<(), String> {
+/// The name opens the expression after it when `onward`.
+fn apply_new(
+    cx: &mut Cx<'_, SimulateFeature>,
+    cell: &OpenCell,
+    onward: bool,
+) -> Result<(), String> {
     let text = cell.text.trim().to_owned();
     let Some(plan_id) = plan_id(cx.model) else {
         return Err("Add an analysis first: outputs belong to its test.".to_owned());
@@ -457,12 +499,14 @@ fn apply_new(cx: &mut Cx<'_, SimulateFeature>, cell: &OpenCell) -> Result<(), St
             }
             adding.name = text;
             if adding.expression.is_empty() {
-                cx.state.outputs.open = Some(OpenCell {
-                    row: Row::New,
-                    col: Col::Expression,
-                    text: String::new(),
-                    focus: true,
-                });
+                if onward {
+                    cx.state.outputs.open = Some(OpenCell {
+                        row: Row::New,
+                        col: Col::Expression,
+                        text: String::new(),
+                        focus: true,
+                    });
+                }
                 return Ok(());
             }
         }

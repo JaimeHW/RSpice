@@ -504,7 +504,10 @@ fn forget_what_is_gone(cx: &mut Cx<'_, SimulateFeature>) {
 /// What the reader did in the table, applied once it has been drawn.
 enum Act {
     Select(Option<String>),
+    /// Enter or Tab closed the cell.
     Commit(OpenCell),
+    /// The cell let go of the keyboard to a click elsewhere.
+    Leave(OpenCell),
     Cancel(OpenCell),
     Open(Row, Col),
     Tick(Col, Vec<SavedOutputId>, bool),
@@ -591,10 +594,16 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
         ));
     }
     match response.edited {
-        Some(EditOutcome::Commit | EditOutcome::Left) => acts.extend(open.take().map(Act::Commit)),
+        Some(EditOutcome::Commit) => acts.extend(open.take().map(Act::Commit)),
+        Some(EditOutcome::Left) => acts.extend(open.take().map(Act::Leave)),
         Some(EditOutcome::Cancel) => acts.extend(open.take().map(Act::Cancel)),
         None => {}
     }
+    // The click that took the keyboard from a cell of the new row may have
+    // opened its other cell, which keeps the row.
+    let onto_new_row = response
+        .edit
+        .is_some_and(|(index, _)| rows(index) == Some(Row::New));
     if let Some((index, column)) = response.edit
         && let (Some(row), Some(col)) = (rows(index), Col::at(column))
     {
@@ -657,6 +666,11 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, plan_id: SimulationPlanI
                 // A refused cell stays shut: Tab does not carry the reader on
                 // past it.
                 if edit::close_cell(cx, cell).is_err() {
+                    break;
+                }
+            }
+            Act::Leave(cell) => {
+                if edit::leave_cell(cx, cell, onto_new_row).is_err() {
                     break;
                 }
             }
