@@ -481,6 +481,91 @@ fn bulk_edit_offers_only_sections_every_ticked_library_has() {
     assert_eq!(sections, vec![Some("tt"), Some("tt")]);
 }
 
+/// A ticked part in a block below offers the sections of its own library,
+/// read from the block's document. Part ids are per document, so the list
+/// read the cell in front's part of the same id instead, and a section the
+/// block's library lacks was written into the block's part.
+#[test]
+fn a_ticked_part_in_a_block_below_offers_its_own_librarys_sections() {
+    let mut state = DesignTestHost::default();
+    let top = state.model.workspace.content.active_schematic_reference();
+    for (name, sections) in [("analog", ["tt", "ff"]), ("digital", ["TT", "ss"])] {
+        let mut library = crate::state::model_library::ModelLibrary::new(name);
+        for (index, section) in sections.into_iter().enumerate() {
+            library.corners.insert(
+                section.to_owned(),
+                rspice_model_library::ProcessCorner::from_composite_section(
+                    section,
+                    std::path::PathBuf::from(format!("{name}.lib")),
+                    index == 0,
+                ),
+            );
+        }
+        state.model.model_library_manager.add_library(library);
+    }
+    let amp = crate::state::CellViewRef::new(&top.library, "amp", "schematic");
+    let mut below = component(1, "X10", None);
+    below.library_cell.as_mut().expect("bound").library = "digital".to_owned();
+    let mut buffer = SchematicState::default();
+    buffer.document_mut_for_test().components = vec![below];
+    buffer.init_undo_history();
+    state
+        .model
+        .workspace
+        .insert_schematic_editor(amp.key(), buffer);
+    let mut block = Component::new(2, ComponentType::CellInstance, Point::new(2, 0));
+    block.name = "X2".to_owned();
+    block.library_cell = Some(LibraryCellInstance::new(&top.library, "amp", "schematic"));
+    state.model.schematic.document_mut_for_test().components =
+        vec![component(1, "X1", None), block];
+    state.model.schematic.init_undo_history();
+
+    open_selection_bulk_edit_dialog(
+        &mut state.design.selection_bulk_edit,
+        &state.design.schematic_bulk_edit_filters,
+        &state.model,
+    );
+    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
+    act(&mut state, SelectionBulkBodyAction::PropertyChanged);
+    let rows = build_rows(
+        &state.model,
+        &state.design.selection_bulk_edit.filter,
+        SelectionBulkProperty::ModelSection,
+    );
+    state.design.selection_bulk_edit.selected = rows
+        .iter()
+        .filter(|row| matches!(row.object.as_str(), "X1" | "X10"))
+        .map(|row| row.key.clone())
+        .collect();
+    assert_eq!(state.design.selection_bulk_edit.selected.len(), 2);
+    act(&mut state, SelectionBulkBodyAction::TicksChanged);
+    assert_eq!(
+        state.design.selection_bulk_edit.bound_sections,
+        ["tt"],
+        "X10's library is the block's own, not X1's"
+    );
+
+    state.design.selection_bulk_edit.new_value = "ff".to_owned();
+    assert!(
+        commit_selection_bulk_edit(
+            &mut state.design.selection_bulk_edit,
+            &mut state.model,
+            &mut state.workbench,
+        )
+        .is_err(),
+        "ff is never written into the block's part, whose library lacks it"
+    );
+    assert_eq!(
+        state.model.workspace.content.schematic_buffers[&amp.key()]
+            .document()
+            .components[0]
+            .library_cell
+            .as_ref()
+            .and_then(|binding| binding.model_section.as_deref()),
+        None
+    );
+}
+
 #[test]
 fn invalid_target_preflight_never_partially_mutates() {
     let mut schematic = SchematicState::default();

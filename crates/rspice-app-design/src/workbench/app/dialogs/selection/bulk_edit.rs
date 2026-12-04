@@ -1408,17 +1408,22 @@ fn bound_library_sections(
     };
     let mut instances = instance_rows()
         .filter(|row| row.editable() && selected.contains(&row.key))
-        .map(|row| row.key.object_id)
-        .collect::<BTreeSet<_>>();
+        .collect::<Vec<_>>();
     if instances.is_empty() {
-        instances = instance_rows().map(|row| row.key.object_id).collect();
+        instances = instance_rows().collect();
     }
-    let libraries = model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .filter(|component| instances.contains(&component.id))
+    // A row of a block below is read from that block's document: part ids
+    // are per document, so the cell in front may hold an unrelated part
+    // under the same id.
+    let active = model.workspace.content.active_schematic_reference().key();
+    let libraries = instances
+        .into_iter()
+        .filter_map(|row| {
+            row_document(model, &active, &row.key.view_key)?
+                .components
+                .iter()
+                .find(|component| component.id == row.key.object_id)
+        })
         .filter_map(|component| component.library_cell.as_ref())
         .map(|binding| binding.library.as_str())
         .collect::<BTreeSet<_>>();
