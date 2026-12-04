@@ -524,9 +524,9 @@ fn symbol_actions(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, projection: &Sym
             ));
             None
         }
-        Some(SymbolAction::EditForm) => Some(OpenSymbolAuthoring::ParameterForm(Some(
+        Some(SymbolAction::EditForm) => Some(OpenSymbolAuthoring::ParameterForm(
             projection.reference.clone(),
-        ))),
+        )),
         Some(SymbolAction::Create) => Some(OpenSymbolAuthoring::ModelBound),
         Some(SymbolAction::Import) => Some(OpenSymbolAuthoring::Import(Some(
             projection.reference.clone(),

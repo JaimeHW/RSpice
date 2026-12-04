@@ -40,11 +40,11 @@ fn explicit_form_action_targets_the_selected_symbol() {
     app.state
         .workbench
         .outbox
-        .push(OpenSymbolAuthoring::ParameterForm(Some(CellViewRef::new(
+        .push(OpenSymbolAuthoring::ParameterForm(CellViewRef::new(
             "authoring",
             "amp",
             "symbol",
-        ))));
+        )));
     app.after_contribution();
     assert_eq!(
         app.state

@@ -1682,15 +1682,7 @@ impl DesignFeature {
                     cx.peers.models().selected_model(),
                 );
             }
-            OpenSymbolAuthoring::ParameterForm(None) => {
-                symbol_definition::open_symbol_parameter_form_dialog(
-                    &mut design.symbol_parameter_form,
-                    cx.model,
-                    cx.wb,
-                    cx.platform,
-                );
-            }
-            OpenSymbolAuthoring::ParameterForm(Some(target)) => {
+            OpenSymbolAuthoring::ParameterForm(target) => {
                 symbol_definition::open_symbol_parameter_form_dialog_for(
                     &mut design.symbol_parameter_form,
                     cx.model,
