@@ -1,8 +1,10 @@
 //! `.PSP` and `.HBSP LIN|DEC|OCT np start stop`, then `[PORTS=(n,...)]
-//! [MAXSIDEBAND=k] [RELTOL=r] [ABSTOL=a]` and the `FROM=` naming the steady
-//! state each card reads.
+//! [MAXSIDEBAND=k] [RELTOL=r] [ABSTOL=a]`, the port-noise keywords
+//! `[DONOISE=YES] [NOISEIN=n NOISEOUT=n] [NOISEINSIDEBAND=k]
+//! [NOISEOUTSIDEBAND=k] [IMAGESIDEBAND=k] [TREF=K] [TUNUSED=K|PORTS]`, and
+//! the `FROM=` naming the steady state each card reads.
 use super::analysis_card_scan::{
-    at_card_end, bind_once, card_choice, card_count, card_error, card_list, card_number,
+    at_card_end, bind_once, card_bool, card_choice, card_count, card_error, card_list, card_number,
     card_signed, take_keyword,
 };
 use super::*;
@@ -24,6 +26,19 @@ pub(super) fn parse(
     let mut reltol = None;
     let mut abstol = None;
     let mut from: Option<String> = None;
+    let mut donoise = None;
+    let mut noise_input_port = None;
+    let mut noise_output_port = None;
+    let mut noise_input_sideband = None;
+    let mut noise_output_sideband = None;
+    let mut image_sideband = None;
+    let mut reference_temperature = None;
+    let mut unused_temperature = None;
+    let mut unused_at_ports = None;
+    let syntax = |message: &str| ParseError::Syntax {
+        line,
+        message: format!("{card_kind}: {message}"),
+    };
     loop {
         skip_commas(stream);
         if at_card_end(stream) {
@@ -104,6 +119,94 @@ pub(super) fn parse(
                 line,
                 "FROM",
             )?,
+            "DONOISE" => bind_once(
+                &mut donoise,
+                card_bool(stream, line, card_kind, "DONOISE")?,
+                card_kind,
+                line,
+                "DONOISE",
+            )?,
+            "NOISEIN" => bind_once(
+                &mut noise_input_port,
+                card_count(stream, line, params, card_kind, "NOISEIN", 1)?,
+                card_kind,
+                line,
+                "NOISEIN",
+            )?,
+            "NOISEOUT" => bind_once(
+                &mut noise_output_port,
+                card_count(stream, line, params, card_kind, "NOISEOUT", 1)?,
+                card_kind,
+                line,
+                "NOISEOUT",
+            )?,
+            "NOISEINSIDEBAND" => bind_once(
+                &mut noise_input_sideband,
+                card_signed(stream, line, params, card_kind, "NOISEINSIDEBAND", i32::MIN)?,
+                card_kind,
+                line,
+                "NOISEINSIDEBAND",
+            )?,
+            "NOISEOUTSIDEBAND" => bind_once(
+                &mut noise_output_sideband,
+                card_signed(
+                    stream,
+                    line,
+                    params,
+                    card_kind,
+                    "NOISEOUTSIDEBAND",
+                    i32::MIN,
+                )?,
+                card_kind,
+                line,
+                "NOISEOUTSIDEBAND",
+            )?,
+            "IMAGESIDEBAND" => bind_once(
+                &mut image_sideband,
+                card_signed(stream, line, params, card_kind, "IMAGESIDEBAND", i32::MIN)?,
+                card_kind,
+                line,
+                "IMAGESIDEBAND",
+            )?,
+            "TREF" => bind_once(
+                &mut reference_temperature,
+                card_number(
+                    stream,
+                    line,
+                    params,
+                    card_kind,
+                    "TREF",
+                    "a positive temperature in kelvin",
+                    |value| value > 0.0,
+                )?,
+                card_kind,
+                line,
+                "TREF",
+            )?,
+            // Each other channel's termination at its own port's noise
+            // temperature, the load silent.
+            "TUNUSED"
+                if matches!(&stream.peek().kind,
+                    TokenKind::Ident(word) if word.eq_ignore_ascii_case("PORTS")) =>
+            {
+                stream.advance();
+                bind_once(&mut unused_at_ports, true, card_kind, line, "TUNUSED")?
+            }
+            "TUNUSED" => bind_once(
+                &mut unused_temperature,
+                card_number(
+                    stream,
+                    line,
+                    params,
+                    card_kind,
+                    "TUNUSED",
+                    "a temperature in kelvin, zero or above",
+                    |value| value >= 0.0,
+                )?,
+                card_kind,
+                line,
+                "TUNUSED",
+            )?,
             _ => {
                 return Err(card_error(
                     card_kind,
@@ -113,6 +216,25 @@ pub(super) fn parse(
             }
         }
     }
+    if unused_temperature.is_some() && unused_at_ports.is_some() {
+        return Err(syntax(
+            "TUNUSED= is given twice, as a temperature and as PORTS; give one",
+        ));
+    }
+    let parameters = noise_input_sideband.is_some()
+        || noise_output_sideband.is_some()
+        || image_sideband.is_some()
+        || reference_temperature.is_some()
+        || unused_temperature.is_some()
+        || unused_at_ports.is_some();
+    if (parameters || noise_input_port.is_some() || noise_output_port.is_some())
+        && (noise_input_port.is_none() || noise_output_port.is_none())
+    {
+        return Err(syntax(
+            "noise parameters are read between the channels NOISEIN= and NOISEOUT= name; give \
+             both",
+        ));
+    }
     Ok(AnalysisCommand::Psp(Box::new(PspCard {
         carrier,
         sweep,
@@ -120,6 +242,15 @@ pub(super) fn parse(
         max_sideband: max_sideband.unwrap_or(PspCard::DEFAULT_MAX_SIDEBAND),
         reltol: reltol.unwrap_or(PspCard::DEFAULT_RELTOL),
         abstol: abstol.unwrap_or(PspCard::DEFAULT_ABSTOL),
+        donoise,
+        noise_input_port,
+        noise_output_port,
+        noise_input_sideband,
+        noise_output_sideband,
+        image_sideband,
+        reference_temperature,
+        unused_temperature,
+        unused_at_ports,
     })))
 }
 

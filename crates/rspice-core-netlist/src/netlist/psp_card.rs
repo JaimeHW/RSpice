@@ -35,6 +35,11 @@ impl PspCarrier {
 /// [RELTOL=r] [ABSTOL=a] [FROM=PSS|HB]`: the scattering matrix between every
 /// sideband of every reported port, each port terminated in its reference
 /// impedance at every sideband.
+///
+/// The port-noise keywords are `.QPSP`'s, with a sideband where `.QPSP`
+/// names a sideband vector: `[DONOISE=YES] [NOISEIN=n NOISEOUT=n]
+/// [NOISEINSIDEBAND=k] [NOISEOUTSIDEBAND=k] [IMAGESIDEBAND=k] [TREF=K]
+/// [TUNUSED=K|PORTS]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PspCard {
     pub carrier: PspCarrier,
@@ -48,6 +53,29 @@ pub struct PspCard {
     pub max_sideband: u32,
     pub reltol: Value,
     pub abstol: Value,
+    /// `DONOISE=YES`: the intrinsic noise-wave correlations of the reported
+    /// channels.
+    pub donoise: Option<bool>,
+    /// `NOISEIN=n`: the report position the noise parameters' input is at.
+    pub noise_input_port: Option<usize>,
+    /// `NOISEOUT=n`: the noise parameters' output, counted as `NOISEIN=` is.
+    pub noise_output_port: Option<usize>,
+    /// `NOISEINSIDEBAND=k`: the input's sideband; absent is sideband zero.
+    pub noise_input_sideband: Option<i32>,
+    /// `NOISEOUTSIDEBAND=k`: the output's sideband; absent is sideband zero.
+    pub noise_output_sideband: Option<i32>,
+    /// `IMAGESIDEBAND=k`: a second desired input sideband at the input port,
+    /// for the double-sideband noise figure.
+    pub image_sideband: Option<i32>,
+    /// `TREF=`: the source temperature the noise figure refers to, in kelvin.
+    pub reference_temperature: Option<Value>,
+    /// `TUNUSED=`: the temperature of every other channel's termination, in
+    /// kelvin.
+    pub unused_temperature: Option<Value>,
+    /// `TUNUSED=PORTS`: every other channel's termination at its own port's
+    /// noise temperature, and the output port, the load, silent on every
+    /// sideband.
+    pub unused_at_ports: Option<bool>,
 }
 
 impl PspCard {
@@ -82,12 +110,45 @@ impl PspCard {
             ));
         }
         card.push_str(&format!(
-            " MAXSIDEBAND={} RELTOL={} ABSTOL={} FROM={}",
-            self.max_sideband,
-            self.reltol,
-            self.abstol,
-            self.carrier.selector()
+            " MAXSIDEBAND={} RELTOL={} ABSTOL={}",
+            self.max_sideband, self.reltol, self.abstol
         ));
+        if let Some(donoise) = self.donoise {
+            card.push_str(if donoise {
+                " DONOISE=YES"
+            } else {
+                " DONOISE=NO"
+            });
+        }
+        for (key, value) in [
+            ("NOISEIN", self.noise_input_port),
+            ("NOISEOUT", self.noise_output_port),
+        ] {
+            if let Some(value) = value {
+                card.push_str(&format!(" {key}={value}"));
+            }
+        }
+        for (key, value) in [
+            ("NOISEINSIDEBAND", self.noise_input_sideband),
+            ("NOISEOUTSIDEBAND", self.noise_output_sideband),
+            ("IMAGESIDEBAND", self.image_sideband),
+        ] {
+            if let Some(value) = value {
+                card.push_str(&format!(" {key}={value}"));
+            }
+        }
+        for (key, value) in [
+            ("TREF", self.reference_temperature),
+            ("TUNUSED", self.unused_temperature),
+        ] {
+            if let Some(value) = value {
+                card.push_str(&format!(" {key}={value}"));
+            }
+        }
+        if self.unused_at_ports == Some(true) {
+            card.push_str(" TUNUSED=PORTS");
+        }
+        card.push_str(&format!(" FROM={}", self.carrier.selector()));
         card
     }
 }
