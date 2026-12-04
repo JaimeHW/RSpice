@@ -1,0 +1,466 @@
+use std::path::Path;
+
+use super::super::adapt_spectre_model_library;
+use crate::netlist::lexer::parse_spice_value_complete;
+
+/// The deck's statements as the adapter lowers them, one line for each.
+fn lowered(deck: &str) -> Vec<String> {
+    adapt_spectre_model_library(
+        Path::new("ports.scs"),
+        &format!("simulator lang=spectre\n{deck}\n"),
+    )
+    .unwrap_or_else(|error| panic!("{deck}: {error}"))
+    .lines()
+    .skip(1)
+    .map(|line| line.trim().to_owned())
+    .collect()
+}
+
+fn refusal(deck: &str) -> String {
+    adapt_spectre_model_library(
+        Path::new("ports.scs"),
+        &format!("simulator lang=spectre\n{deck}\n"),
+    )
+    .err()
+    .unwrap_or_else(|| panic!("{deck} must be refused"))
+    .to_string()
+}
+
+/// Assert that each statement of `deck` lowers to the card beside it.
+fn assert_cards(deck: &[(&str, &str)]) {
+    let statements = deck
+        .iter()
+        .map(|(statement, _)| *statement)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let lines = lowered(&statements);
+    for ((statement, card), line) in deck.iter().zip(&lines) {
+        if !card.is_empty() {
+            assert_eq!(line, card, "{statement}");
+        }
+    }
+}
+
+/// An `sp` that reads every port by its `num=`, so the ports carry numbers.
+const SP: &str = "sp1 sp start=1e6 stop=1e9 dec=10";
+
+#[test]
+fn a_port_is_a_source_of_twice_its_levels_behind_its_reference_resistance() {
+    // Unsaid, a port is 50 Ohm and silent.
+    assert_cards(&[
+        ("P1 (in 0) port num=1", "PP1 in 0 PORT=1 Z0=50 DC 0"),
+        ("R1 (in 0) resistor r=50", ""),
+        (SP, ".SP DEC 10 1e6 1e9"),
+    ]);
+    // Each level is what the port puts across a matched load.
+    assert_cards(&[
+        (
+            "P1 (in 0) port r=75 ro=75 num=1 dc=0.5 mag=1 phase=30",
+            "PP1 in 0 PORT=1 Z0=75 DC 1 AC 2 30",
+        ),
+        (SP, ".SP DEC 10 1e6 1e9"),
+    ]);
+    assert_cards(&[
+        (
+            "P1 (in 0) port num=1 type=sine sinedc=0.1 ampl=0.25 freq=1e9 delay=1n damp=0 \
+             sinephase=90",
+            "PP1 in 0 PORT=1 Z0=50 SIN(0.2 0.5 1e9 1n 0 90)",
+        ),
+        (SP, ""),
+    ]);
+    assert_cards(&[
+        (
+            "P1 (in 0) port num=1 type=pulse val0=0 val1=1 rise=1n fall=1n width=5n period=10n",
+            "PP1 in 0 PORT=1 Z0=50 PULSE(0 2 0 1n 1n 5n 10n)",
+        ),
+        (SP, ""),
+    ]);
+    // A level given as a parameter is doubled as an expression.
+    assert_cards(&[
+        ("parameters lev=0.3", ""),
+        (
+            "P1 (in 0) port num=1 dc=lev",
+            "PP1 in 0 PORT=1 Z0=50 DC {2*(lev)}",
+        ),
+        (SP, ""),
+    ]);
+    // Without an S-parameter analysis the number means nothing.
+    assert_cards(&[
+        ("P1 (in 0) port num=3 dc=1", "PP1 in 0 Z0=50 DC 2"),
+        ("tran1 tran stop=1u", ""),
+    ]);
+    // The settings that only shape its noise change nothing without a noise
+    // analysis, and ro= equal to r= is the one resistance.
+    assert_cards(&[
+        (
+            "P1 (in 0) port num=1 r=50 ro=50 isnoisy=yes noisetemp=290 x=0 m=1",
+            "PP1 in 0 PORT=1 Z0=50 DC 0",
+        ),
+        (SP, ""),
+    ]);
+}
+
+#[test]
+fn a_port_drives_the_power_its_dbm_names_into_a_matched_load() {
+    for (r, dbm) in [(50.0, 0.0), (50.0, -10.0), (75.0, 7.0)] {
+        let lines = lowered(&format!(
+            "P1 (in 0) port num=1 r={r} ro={r} type=sine dbm={dbm} freq=1e9\n{SP}"
+        ));
+        let amplitude = lines[0]
+            .split_once("SIN(")
+            .and_then(|(_, waveform)| waveform.split_whitespace().nth(1))
+            .unwrap_or_else(|| panic!("{}", lines[0]));
+        let amplitude = parse_spice_value_complete(amplitude).expect("a number");
+        // A matched load takes v²/(2r) from the level v across it, and the
+        // source behind the resistance is twice that level.
+        let level = (2.0 * r * 1e-3 * 10f64.powf(dbm / 10.0)).sqrt();
+        let relative = (amplitude - 2.0 * level).abs() / (2.0 * level);
+        assert!(relative < 1e-12, "r={r} dbm={dbm}: {}", lines[0]);
+    }
+}
+
+#[test]
+fn a_port_carries_its_periodic_drive_doubled() {
+    assert_cards(&[
+        ("P1 (in 0) port num=1 pacmag=0.5", "PP1 in 0 Z0=50 DC 0"),
+        ("R1 (in 0) resistor r=50", ""),
+        ("pss1 pss fund=1e9", ".PSS FUND=1e9"),
+        (
+            "pac1 pac start=1e3 stop=1e6 dec=5",
+            ".PAC DEC 5 1e3 1e6 INPUT=PP1 PACMAG=1 MAXSIDEBAND=7 FROM=PSS",
+        ),
+    ]);
+}
+
+#[test]
+fn an_sp_numbers_the_ports_by_its_list_or_else_by_num() {
+    // The list's order is the ports' numbering.
+    assert_cards(&[
+        ("P1 (in 0) port num=1", "PP1 in 0 PORT=2 Z0=50 DC 0"),
+        ("P2 (out 0) port num=2", "PP2 out 0 PORT=1 Z0=50 DC 0"),
+        ("R1 (in out) resistor r=100", ""),
+        (
+            "sp1 sp start=1e6 stop=1e9 dec=10 ports=[P2 P1]",
+            ".SP DEC 10 1e6 1e9",
+        ),
+        (
+            "sp2 sp start=1e3 stop=1e6 lin=10 ports=[P2 P1]",
+            ".SP LIN 10 1e3 1e6",
+        ),
+    ]);
+    // Without a list, by num=.
+    assert_cards(&[
+        ("P1 (in 0) port num=2", "PP1 in 0 PORT=2 Z0=50 DC 0"),
+        ("P2 (out 0) port num=1", "PP2 out 0 PORT=1 Z0=50 DC 0"),
+        ("R1 (in out) resistor r=100", ""),
+        (
+            "sp1 sp start=1e6 stop=1e9 dec=10 donoise=no mode=ss paramtype=s datafmt=touchstone",
+            ".SP DEC 10 1e6 1e9",
+        ),
+    ]);
+}
+
+#[test]
+fn an_iprobe_is_a_zero_volt_source_a_loop_gain_breaks_at() {
+    assert_cards(&[
+        ("IPRB0 (a b) iprobe", "VIPRB0 a b 0"),
+        ("R1 (a 0) resistor r=1k", ""),
+        ("R2 (b 0) resistor r=1k", ""),
+        (
+            "stb1 stb start=1 stop=1e9 dec=10 probe=IPRB0 localgnd=0",
+            ".STB DEC 10 1 1e9 PROBE=VIPRB0",
+        ),
+    ]);
+    // A voltage source in the loop breaks it as well.
+    assert_cards(&[
+        ("V1 (a b) vsource dc=0", ""),
+        ("R1 (a 0) resistor r=1k", ""),
+        ("R2 (b 0) resistor r=1k", ""),
+        (
+            "stb1 stb start=1 stop=1e9 dec=10 probe=V1",
+            ".STB DEC 10 1 1e9 PROBE=VV1",
+        ),
+    ]);
+    // Around a one-tone hb, the loop gain of its steady state.
+    assert_cards(&[
+        (
+            "VRF (in 0) vsource type=sine ampl=0.1 freq=1e9 fundname=\"frf\"",
+            "",
+        ),
+        ("IPRB0 (in a) iprobe", "VIPRB0 in a 0"),
+        ("R1 (a 0) resistor r=1k", ""),
+        (
+            "hb1 hb funds=[\"frf\"] maxharms=[5]",
+            ".HB 1e9 HARMS=5 SOURCE1=VVRF",
+        ),
+        (
+            "hs1 hbstb start=1 stop=1e6 dec=5 probe=IPRB0",
+            ".STB DEC 5 1 1e6 PROBE=VIPRB0 FROM=HB",
+        ),
+    ]);
+}
+
+#[test]
+fn a_qpsp_reads_its_ports_in_its_order_at_the_swept_frequency() {
+    let circuit = "VRF (in 0) vsource type=sine ampl=0.1 freq=1e9 fundname=\"frf\"\n\
+                   VLO (lo 0) vsource type=sine ampl=1 freq=1.1e9 fundname=\"flo\"\n\
+                   P1 (in 0) port num=1\n\
+                   P2 (out 0) port num=2\n\
+                   R1 (in out) resistor r=100\n\
+                   R2 (lo out) resistor r=1k\n\
+                   qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]";
+    let lines = lowered(&format!(
+        "{circuit}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no"
+    ));
+    assert_eq!(lines[2], "PP1 in 0 PORT=1 Z0=50 DC 0");
+    assert_eq!(lines[6], ".QPSS 1e9 1.1e9 HARMS=(3,2)");
+    assert_eq!(lines[7], ".QPSP DEC 5 1e6 1e8 FROM=QPSS");
+    let lines = lowered(&format!(
+        "{circuit}\nqs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P2 P1] \
+         portharmsvec=[0 0 0 0] freqaxis=out sweeptype=absolute clockmaxharm=3"
+    ));
+    assert_eq!(lines[7], ".QPSP DEC 5 1e6 1e8 PORTS=(2,1) FROM=QPSS");
+
+    for (statement, expected) in [
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5",
+            "reads port noise, as Spectre's qpsp does unless it gives donoise=no; RSpice reads \
+             the S-parameters of a Spectre qpsp alone, so add donoise=no",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=yes",
+            "reads port noise with donoise=yes; RSpice reads the S-parameters of a Spectre qpsp \
+             alone, so give donoise=no",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no noisedata=twoport",
+            "writes port noise with noisedata=twoport",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no mode=mm",
+            "gives mode=mm, the mixed-mode S-parameters; RSpice reads single-ended S-parameters \
+             from a Spectre qpsp",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no ports=[P1 P2] portharmsvec=[1 0 0 0]",
+            "reads its ports at the sidebands portharmsvec=[1 0 0 0] names; RSpice's .QPSP reads \
+             every port at the swept frequency, sideband zero",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no harmsvec=[1 0]",
+            "adds the sidebands harmsvec=[1 0] to its ports",
+        ),
+        (
+            "qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no file=\"s.s2p\"",
+            "writes its S-parameters to file=\"s.s2p\"; RSpice keeps them with the run's results",
+        ),
+    ] {
+        let message = refusal(&format!("{circuit}\n{statement}"));
+        assert!(message.contains(expected), "{statement}: {message}");
+    }
+    let message = refusal(
+        "P1 (in 0) port num=1\nR1 (in 0) resistor r=50\n\
+         qs1 qpsp start=1e6 stop=1e8 dec=5 donoise=no",
+    );
+    assert!(
+        message.contains("Spectre qpsp analysis 'qs1' follows no qpss analysis in this file"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_port_rspice_cannot_read_as_spectre_means_it_is_refused_by_name() {
+    for (deck, expected) in [
+        (
+            "P1 (in out 0) port num=1",
+            "Spectre port 'P1' names 3 nodes; RSpice's port has two terminals",
+        ),
+        (
+            "subckt cell (a)\nP1 (a 0) port num=1\nends cell\nX1 (in) cell\nR1 (in 0) resistor r=1",
+            "Spectre port 'P1' is declared inside subcircuit 'cell'; RSpice reads a Spectre port \
+             at the top of the deck",
+        ),
+        (
+            "P1 (in 0) port\nR1 (in 0) resistor r=1k\nn1 (in 0) noise start=1 stop=1e6 dec=5",
+            "Spectre port 'P1' makes its noise at 290 K unless noisetemp= or isnoisy= says \
+             otherwise, and RSpice's port makes the noise of its resistance at the circuit's \
+             temperature, so Spectre noise analysis 'n1' would read it otherwise than Spectre",
+        ),
+        (
+            "P1 (in 0) port r=75",
+            "Spectre port 'P1' gives r=75 and no ro=; Spectre's documentation gives ro=",
+        ),
+        (
+            "P1 (in 0) port r=75 ro=50",
+            "gives r=75 and ro=50; Spectre refers the S-parameters to r= and terminates its \
+             transient, shooting and AC analyses in ro=",
+        ),
+        (
+            "P1 (in 0) port x=10",
+            "gives x=10, a reactance in its reference impedance; RSpice's port refers to a \
+             resistance, so remove x=",
+        ),
+        (
+            "P1 (in 0) port rvec=[1 50 2 75]",
+            "sets its impedance harmonic by harmonic with rvec=",
+        ),
+        (
+            "P1 (in 0) port m=2",
+            "gives m=2; RSpice's port has no multiplicity",
+        ),
+        (
+            "P1 (in 0) port pacdbm=-10",
+            "gives its periodic AC drive as pacdbm=; RSpice reads that drive as a voltage, so \
+             give it as pacmag=",
+        ),
+        (
+            "P1 (in 0) port type=sine ampl=1 dbm=0 freq=1e9",
+            "gives both ampl= and dbm=, which state one amplitude; give one",
+        ),
+        ("P1 (in 0) port phase=30", "declares phase= without mag="),
+        (
+            "P1 (in 0) port fundname=\"frf\" type=sine ampl=1 freq=1e9 tc1=1",
+            "Spectre port statement 'P1' has unsupported parameters: tc1",
+        ),
+        (
+            "IPRB0 (a b c) iprobe",
+            "Spectre iprobe 'IPRB0' names 3 nodes; a current probe sits between two",
+        ),
+        (
+            "IPRB0 (a b) iprobe m=2",
+            "Spectre iprobe 'IPRB0' gives m=; a current probe takes no parameters",
+        ),
+    ] {
+        let message = refusal(deck);
+        assert!(message.contains(expected), "{deck}: {message}");
+    }
+}
+
+#[test]
+fn an_sp_or_stb_rspice_cannot_read_as_spectre_means_it_is_refused_by_name() {
+    let two_port = "P1 (in 0) port num=1\nP2 (out 0) port num=2\nR1 (in out) resistor r=100\n";
+    for (deck, expected) in [
+        (
+            "R1 (in 0) resistor r=50\nsp1 sp start=1e6 stop=1e9 dec=10".to_owned(),
+            "Spectre sp analysis 'sp1' reads the ports of the circuit, and this file declares \
+             none at its top; add a port component at each port",
+        ),
+        (
+            "P1 (in 0) port\nP2 (out 0) port num=2\nR1 (in out) resistor r=100\n\
+             sp1 sp start=1e6 stop=1e9 dec=10"
+                .to_owned(),
+            "lists no ports=, so it reads every port by its num=, and port 'P1' gives no num=; \
+             give each port its number, or list the ports in ports=",
+        ),
+        (
+            "P1 (in 0) port num=1\nP2 (out 0) port num=3\nR1 (in out) resistor r=100\n\
+             sp1 sp start=1e6 stop=1e9 dec=10"
+                .to_owned(),
+            "reads every port by its num=, and they are num=1, num=3; RSpice numbers ports from \
+             1 with none missed or repeated, so renumber them",
+        ),
+        (
+            format!(
+                "{two_port}sp1 sp start=1e6 stop=1e9 dec=10 ports=[P1 P2]\n\
+                 sp2 sp start=1e6 stop=1e9 dec=10 ports=[P2 P1]"
+            ),
+            "Spectre sp analysis 'sp2' numbers the ports otherwise than Spectre sp analysis \
+             'sp1'; RSpice numbers a deck's ports once, on its port elements, so give every sp \
+             the same ports= list",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 ports=[P1 P3]"),
+            "lists 'P3' in ports=, which is not a port declared at the top of this file",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 ports=[P1 P1]"),
+            "lists port 'P1' twice in ports=; list each port once",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 donoise=yes"),
+            "asks for port noise with donoise=yes; Spectre refers it to 290 K",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 mode=mm"),
+            "gives mode=mm, the mixed-mode S-parameters",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 paramtype=y"),
+            "gives paramtype=y; RSpice reads S-parameters from a Spectre sp",
+        ),
+        (
+            format!("{two_port}sp1 sp start=1e6 stop=1e9 dec=10 file=\"out.s2p\""),
+            "writes its S-parameters to file=\"out.s2p\"",
+        ),
+        (
+            "R1 (a 0) resistor r=1\nstb1 stb start=1 stop=1e6 dec=5".to_owned(),
+            "Spectre stb analysis 'stb1' names no probe=; it breaks its loop at a probe",
+        ),
+        (
+            "R1 (a 0) resistor r=1\nstb1 stb start=1 stop=1e6 dec=5 probe=R1".to_owned(),
+            "names probe=R1, which is not an iprobe or a vsource declared in this file",
+        ),
+        (
+            "R1 (a 0) resistor r=1\nstb1 stb start=1 stop=1e6 dec=5 probe=R1:1".to_owned(),
+            "breaks its loop at the terminal probe=R1:1",
+        ),
+        (
+            "IPRB0 (a b) iprobe\nstb1 stb start=1 stop=1e6 dec=5 diffprobe=D1".to_owned(),
+            "breaks its loop at the differential probe diffprobe=D1",
+        ),
+        (
+            "IPRB0 (a b) iprobe\nstb1 stb start=1 stop=1e6 dec=5 probe=IPRB0 localgnd=vss"
+                .to_owned(),
+            "refers its probe to the local ground localgnd=vss",
+        ),
+        (
+            "IPRB0 (a b) iprobe\nhs1 hbstb start=1 stop=1e6 dec=5 probe=IPRB0".to_owned(),
+            "Spectre hbstb analysis 'hs1' follows no hb analysis in this file",
+        ),
+        (
+            "VA (a 0) vsource type=sine ampl=1 freq=1e9 fundname=\"fa\"\n\
+             VB (b 0) vsource type=sine ampl=1 freq=1.1e9 fundname=\"fb\"\n\
+             IPRB0 (a b) iprobe\nhb1 hb funds=[\"fa\" \"fb\"]\n\
+             hs1 hbstb start=1 stop=1e6 dec=5 probe=IPRB0"
+                .to_owned(),
+            "follows an hb of 2 tones; RSpice reads a loop gain around the steady state of a \
+             one-tone hb",
+        ),
+    ] {
+        let message = refusal(&deck);
+        assert!(message.contains(expected), "{deck}: {message}");
+    }
+}
+
+#[test]
+fn a_periodic_analysis_rspice_has_no_card_for_names_what_to_write_instead() {
+    for (statement, expected) in [
+        (
+            "ps1 pstb start=1 stop=1e6 dec=5 probe=IPRB0",
+            "solve the steady state with hb and read the loop gain with hbstb",
+        ),
+        (
+            "psp1 psp start=1e6 stop=1e9 dec=5",
+            "Spectre's psp analysis has no RSpice card to read it onto; remove it from the deck \
+             and add Periodic S-parameters on the Simulate page",
+        ),
+        (
+            "hsp1 hbsp start=1e6 stop=1e9 dec=5",
+            "add Large-signal S-parameters on the Simulate page",
+        ),
+        (
+            "env1 envlp clockname=\"frf\" stop=1u",
+            "state the envelope in SPICE as .HB and .ENVELOPE FREEZE= naming the slow sources",
+        ),
+        (
+            "pd1 pdisto funds=[\"frf\" \"flo\"]",
+            "solve the tones together with a several-tone hb and read the intermodulation \
+             products from its spectrum",
+        ),
+    ] {
+        let message = refusal(&format!(
+            "IPRB0 (a 0) iprobe\nR1 (a 0) resistor r=1\n{statement}"
+        ));
+        assert!(message.contains(expected), "{statement}: {message}");
+    }
+}

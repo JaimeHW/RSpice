@@ -413,7 +413,12 @@ impl PeriodicSymbols {
         line: usize,
     ) -> Result<HarmonicBalanceRecord, SpectreModelAdapterError> {
         let analysis = describe(instance);
-        let Some(qpss) = self.quasi_periodic.iter().rev().find(|qpss| qpss.line < line) else {
+        let Some(qpss) = self
+            .quasi_periodic
+            .iter()
+            .rev()
+            .find(|qpss| qpss.line < line)
+        else {
             return Err(error(
                 line,
                 format!(
@@ -1226,8 +1231,7 @@ fn lower_quasi_periodic_noise(
             tuple_text(&input)
         ));
     }
-    if let Some((minimum, maximum)) = sideband_window(&output, &lattice.first, &lattice.harmonics)
-    {
+    if let Some((minimum, maximum)) = sideband_window(&output, &lattice.first, &lattice.harmonics) {
         card.push_str(&format!(
             " MINLATTICE={} MAXLATTICE={}",
             tuple_text(&minimum),

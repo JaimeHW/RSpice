@@ -474,6 +474,235 @@ fn a_several_tone_hb_solves_each_tone_apart_and_reads_sidebands_as_tone_vectors(
 }
 
 #[test]
+fn a_qpss_keeps_the_large_tone_out_to_the_clock_harmonics_its_analyses_read() {
+    for (statements, cards) in [
+        // Each tone keeps its maxharms=, 1 when unsaid.
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)",
+        ),
+        (
+            "qp1 qpss funds=[\"flo\" \"frf\"]",
+            ".QPSS 1.1Meg 1Meg HARMS=(1,1)",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2] harmonicbalance=no tstab=0",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)",
+        ),
+        // A qpac reads the large tone's sidebands within clockmaxharm=, 7
+        // when unsaid, so the steady state keeps that tone out to 7.
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=1k stop=100k dec=5",
+            ".QPSS 1Meg 1.1Meg HARMS=(7,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MAG=1 FROM=QPSS",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=1k stop=100k dec=5 clockmaxharm=2 freqaxis=absout",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-2,-2) \
+             MAXLATTICE=(2,2) MAG=1 FROM=QPSS",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[10 2]\n\
+             qa1 qpac start=1k stop=100k dec=5",
+            ".QPSS 1Meg 1.1Meg HARMS=(10,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-7,-2) \
+             MAXLATTICE=(7,2) MAG=1 FROM=QPSS",
+        ),
+        // A relative sweep drives at its offset from a harmonic vector.
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=1k stop=100k dec=5 sweeptype=relative relharmvec=[0 1] \
+             clockmaxharm=1",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,1) MINLATTICE=(-1,-1) \
+             MAXLATTICE=(1,3) MAG=1 FROM=QPSS",
+        ),
+        // Noise folds in from the same sidebands.
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qn1 (out 0) qpnoise start=1k stop=100k dec=5 clockmaxharm=3 noiseout=usb",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) FROM=QPSS",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qn1 (out 0) qpnoise start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1 0] \
+             clockmaxharm=1 iprobe=VRF refsideband=[-1 1] refsidebandoption=individual",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(1,0) AXIS=OFFSET SOURCE=VVRF \
+             INLATTICE=(0,1) MINLATTICE=(0,-2) MAXLATTICE=(2,2) FROM=QPSS",
+        ),
+        // Every source's transfer, from each input sideband.
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qx1 (out 0) qpxf start=1k stop=100k dec=5",
+            ".QPSS 1Meg 1.1Meg HARMS=(7,2)\n\
+             .QPXF DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) SOURCES=ALL INLATTICES=ALL \
+             FROM=QPSS",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qx1 qpxf start=1k stop=100k dec=5 probe=VLO clockmaxharm=1 freqaxis=out \
+             stimuli=sources",
+            ".QPSS 1Meg 1.1Meg HARMS=(3,2)\n\
+             .QPXF DEC 5 1k 100k OUT=I(VVLO) OUTLATTICE=(0,0) SOURCES=ALL MAXORDERS=(1,2) \
+             FROM=QPSS",
+        ),
+        // The steady state keeps the widest bound of the analyses after it,
+        // and a later qpss starts afresh.
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=1k stop=100k dec=5 clockmaxharm=4\n\
+             qn1 (out 0) qpnoise start=1k stop=100k dec=5 clockmaxharm=5",
+            ".QPSS 1Meg 1.1Meg HARMS=(5,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-4,-2) \
+             MAXLATTICE=(4,2) MAG=1 FROM=QPSS\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) FROM=QPSS",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=1k stop=100k dec=5 clockmaxharm=5\n\
+             qp2 qpss funds=[\"frf\" \"flo\"] maxharms=[2 1]\n\
+             qn1 (out 0) qpnoise start=1k stop=100k dec=5 clockmaxharm=1",
+            ".QPSS 1Meg 1.1Meg HARMS=(5,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MAG=1 FROM=QPSS\n\
+             .QPSS 1Meg 1.1Meg HARMS=(2,1)\n\
+             .QPNOISE DEC 5 1k 100k OUT=V(out) OUTLATTICE=(0,0) MINLATTICE=(-1,-1) \
+             MAXLATTICE=(1,1) FROM=QPSS",
+        ),
+        // A bound given as a parameter is carried as one.
+        (
+            "parameters ch=9\n\
+             qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n\
+             qa1 qpac start=1k stop=100k dec=5 clockmaxharm=ch",
+            ".QPSS 1Meg 1.1Meg HARMS=(9,2)\n\
+             .QPAC DEC 5 1k 100k SOURCE=VVRF INLATTICE=(0,0) MINLATTICE=(-9,-2) \
+             MAXLATTICE=(9,2) MAG=1 FROM=QPSS",
+        ),
+    ] {
+        let lowered = spectre(TWO_TONE, statements)
+            .unwrap_or_else(|error| panic!("{statements}: {error}"))
+            .analyses;
+        let dot = Netlist::parse(&format!("{DOT_TWO_TONE}{cards}\n.end\n"))
+            .unwrap_or_else(|error| panic!("{cards}: {error}"))
+            .analyses;
+        assert_eq!(format!("{lowered:?}"), format!("{dot:?}"), "{statements}");
+    }
+
+    let qpss = "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3 2]\n";
+    for (statements, expected) in [
+        (
+            "qp1 (out 0) qpss funds=[\"frf\" \"flo\"]".to_owned(),
+            "names oscillator nodes, and RSpice reads a Spectre qpss of driven tones only",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] harmonicbalance=yes".to_owned(),
+            "gives harmonicbalance=yes, which solves every tone by harmonic balance as Spectre's \
+             hb does; write it as an hb with the same funds= and maxharms=",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] flexbalance=yes".to_owned(),
+            "gives flexbalance=yes",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] tstab=1u".to_owned(),
+            "gives tstab=1u, a transient before the steady state; RSpice's .QPSS solves the \
+             steady state directly, so remove tstab=",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] fundfreqs=[1M 1.1M]".to_owned(),
+            "gives fundfreqs=[1M 1.1M], and a qpss reads each tone's frequency from the sources \
+             naming it with fundname=",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] maxharms=[3]".to_owned(),
+            "lists 1 harmonic count in maxharms= for 2 fundamentals; give one for each",
+        ),
+        (
+            "qp1 qpss funds=[\"frf\" \"flo\"] errpreset=moderate".to_owned(),
+            "Spectre qpss statement 'qp1' has unsupported parameters: errpreset",
+        ),
+        (
+            "qa1 qpac start=1k stop=100k dec=5".to_owned(),
+            "Spectre qpac analysis 'qa1' follows no qpss analysis in this file",
+        ),
+        (
+            format!("{qpss}qa1 qpac start=1k stop=100k dec=5 sidevec=[-1 0 1]"),
+            "lists its sidebands in sidevec=[-1 0 1]; RSpice reads the large tone's sidebands \
+             within clockmaxharm= and every other tone's within the qpss's maxharms=",
+        ),
+        (
+            format!("{qpss}qa1 qpac start=1k stop=100k dec=5 freqaxis=in"),
+            "gives freqaxis=in; RSpice reports each sideband against its own output frequency, \
+             which is Spectre's freqaxis=absout",
+        ),
+        (
+            format!("{qpss}qa1 qpac start=1k stop=100k dec=5 sweeptype=relative relharmnum=1"),
+            "gives relharmnum=1, a harmonic of one tone, and the qpss before it solves 2 tones",
+        ),
+        (
+            format!("{qpss}qa1 qpac start=1k stop=100k dec=5 sweeptype=relative relharmvec=[1]"),
+            "gives relharmvec=[1], 1 harmonic; the qpss before it solves 2 tones",
+        ),
+        (
+            format!(
+                "{qpss}qn1 (out 0) qpnoise start=1k stop=100k dec=5 iprobe=VRF refsideband=[1]"
+            ),
+            "gives refsideband=[1], 1 harmonic; the qpss before it solves 2 tones",
+        ),
+        (
+            format!("{qpss}qn1 qpnoise start=1k stop=100k dec=5 oprobe=R1"),
+            "measures the noise of oprobe='R1'; RSpice measures periodic noise at a node voltage",
+        ),
+        (
+            format!("{qpss}qn1 (out 0) qpnoise start=1k stop=100k dec=5 noiseout=[usb am]"),
+            "asks for noiseout=am",
+        ),
+        (
+            format!("{qpss}qn1 (out 0) qpnoise start=1k stop=100k dec=5 refsideband=[0 0]"),
+            "gives refsideband=, the input sideband of input-referred noise, without iprobe=",
+        ),
+        (
+            format!("{qpss}qx1 (out 0) qpxf start=1k stop=100k dec=5 freqaxis=absin"),
+            "gives freqaxis=absin; RSpice states a several-tone transfer against its output \
+             frequency, which is Spectre's freqaxis=out",
+        ),
+        (
+            format!("{qpss}qx1 (out 0) qpxf start=1k stop=100k dec=5 stimuli=nodes_and_terminals"),
+            "gives stimuli=nodes_and_terminals",
+        ),
+        (
+            format!("{qpss}qx1 qpxf start=1k stop=100k dec=5 probe=R1"),
+            "reads its transfers into probe='R1', which is not a voltage source or an iprobe",
+        ),
+        // RSpice reads a quasi-periodic analysis around the latest
+        // quasi-periodic steady state, whichever statement solved it.
+        (
+            format!("{qpss}hb1 hb funds=[\"frf\" \"flo\"]\nqa1 qpac start=1k stop=100k dec=5"),
+            "is solved around the qpss at line",
+        ),
+        (
+            format!("hb1 hb funds=[\"frf\" \"flo\"]\n{qpss}ha1 hbac start=1k stop=100k dec=5"),
+            "and the qpss at line",
+        ),
+    ] {
+        let message = refusal(TWO_TONE, &statements);
+        assert!(message.contains(expected), "{statements}: {message}");
+    }
+    let message = refusal(CIRCUIT, "qp1 qpss funds=[\"frf\"]");
+    assert!(
+        message.contains(
+            "solves one tone, and RSpice's .QPSS solves two or more; analyse one tone with pss \
+             or hb"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
 fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
     for (statements, expected) in [
         (

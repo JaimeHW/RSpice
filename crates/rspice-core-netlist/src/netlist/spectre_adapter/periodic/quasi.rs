@@ -60,8 +60,8 @@ pub(in super::super) fn lower_spectre_qpss(
             ));
         }
     }
-    if let Some(tstab) = take_assignment(parameters, "tstab")
-        .filter(|tstab| !is_literal_zero(&tstab.value))
+    if let Some(tstab) =
+        take_assignment(parameters, "tstab").filter(|tstab| !is_literal_zero(&tstab.value))
     {
         return Err(error(
             line,
@@ -130,9 +130,7 @@ fn quasi_periodic_lattice(
     line: usize,
 ) -> Result<Lattice, SpectreModelAdapterError> {
     let analysis = describe(instance);
-    let qpss = symbols
-        .periodic
-        .preceding_quasi_periodic(instance, line)?;
+    let qpss = symbols.periodic.preceding_quasi_periodic(instance, line)?;
     if let Some(listed) = take_assignment(parameters, "sidevec") {
         return Err(error(
             line,
@@ -252,9 +250,7 @@ pub(in super::super) fn lower_spectre_qpsp(
     let analysis = describe(instance);
     require_no_nodes(instance, line)?;
     let sweep = frequency_sweep(instance, parameters, line)?;
-    symbols
-        .periodic
-        .preceding_quasi_periodic(instance, line)?;
+    symbols.periodic.preceding_quasi_periodic(instance, line)?;
     let numbers = ports::qpsp_ports(instance, symbols, parameters, line)?;
     match take_assignment(parameters, "donoise") {
         Some(donoise) if unquoted(&donoise.value).eq_ignore_ascii_case("no") => {}

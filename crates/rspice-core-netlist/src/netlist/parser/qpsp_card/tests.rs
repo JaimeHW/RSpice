@@ -127,19 +127,19 @@ fn a_qpsp_card_refuses_what_it_cannot_run_with_what_to_change() {
 }
 
 #[test]
-fn a_spectre_qpsp_statement_is_refused_with_the_cards_to_write_instead() {
+fn a_spectre_qpsp_statement_is_read_around_the_qpss_before_it() {
     let error = Netlist::parse_with_path(
         "simulator lang=spectre\n\
          R1 (a 0) resistor r=50\n\
          sp1 qpsp start=1k stop=1M dec=5\n",
         Path::new("qpsp.scs"),
     )
-    .expect_err("Spectre qpsp is not lowered")
+    .expect_err("a qpsp with no qpss before it is refused")
     .to_string();
     assert!(
         error.contains(
-            "Spectre's quasi-periodic analyses are not lowered yet; write the circuit's \
-             quasi-periodic analyses as RSpice .QPSS and .QPSP cards"
+            "Spectre qpsp analysis 'sp1' follows no qpss analysis in this file; it is solved \
+             around the quasi-periodic steady state of the qpss before it"
         ),
         "{error}"
     );

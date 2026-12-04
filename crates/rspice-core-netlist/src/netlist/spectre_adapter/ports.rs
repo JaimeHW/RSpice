@@ -24,6 +24,9 @@
 
 use std::collections::HashMap;
 
+#[cfg(test)]
+mod tests;
+
 use super::periodic::{describe, frequency_sweep, spectre_array, unquoted};
 use super::values::card_value;
 use super::{
@@ -75,7 +78,11 @@ pub(super) struct NetworkSymbols {
 
 impl NetworkSymbols {
     /// Record a `port` or `iprobe` component.
-    pub(super) fn record_component(&mut self, instance: &SpectreInstance, subcircuit: Option<&str>) {
+    pub(super) fn record_component(
+        &mut self,
+        instance: &SpectreInstance,
+        subcircuit: Option<&str>,
+    ) {
         match instance.master.as_str() {
             "port" => self.ports.push(SpectrePort {
                 name: instance.name.clone(),
@@ -125,11 +132,9 @@ impl NetworkSymbols {
         name: &str,
     ) -> Option<&'a String> {
         let key = name.to_ascii_lowercase();
-        self.probes.get(&key).or_else(|| {
-            sources
-                .get(&key)
-                .filter(|source| source.starts_with('V'))
-        })
+        self.probes
+            .get(&key)
+            .or_else(|| sources.get(&key).filter(|source| source.starts_with('V')))
     }
 
     /// Number the ports as the deck's S-parameter analyses do.
@@ -191,9 +196,10 @@ impl NetworkSymbols {
             let same = |other: &ScatteringStatement| {
                 other.ports.as_deref().is_some_and(|listed| {
                     listed.len() == order.len()
-                        && listed.iter().zip(order).all(|(a, b)| {
-                            unquoted(a).eq_ignore_ascii_case(unquoted(b))
-                        })
+                        && listed
+                            .iter()
+                            .zip(order)
+                            .all(|(a, b)| unquoted(a).eq_ignore_ascii_case(unquoted(b)))
                 })
             };
             if let Some(other) = sp.iter().find(|other| !same(other)) {
@@ -213,10 +219,11 @@ impl NetworkSymbols {
         } else if !self.scattering.is_empty() {
             // Every port by its `num=`: what an `sp` without a list reads,
             // and what a `qpsp` without one reads too.
-            let every = sp
-                .first()
-                .copied()
-                .or_else(|| self.scattering.iter().find(|statement| statement.ports.is_none()));
+            let every = sp.first().copied().or_else(|| {
+                self.scattering
+                    .iter()
+                    .find(|statement| statement.ports.is_none())
+            });
             let declared = top
                 .iter()
                 .map(|port| {
@@ -228,7 +235,10 @@ impl NetworkSymbols {
             let mut sorted = declared.iter().copied().collect::<Option<Vec<_>>>();
             let dense = sorted.as_mut().is_some_and(|sorted| {
                 sorted.sort_unstable();
-                sorted.iter().enumerate().all(|(index, number)| *number == index + 1)
+                sorted
+                    .iter()
+                    .enumerate()
+                    .all(|(index, number)| *number == index + 1)
             });
             match (every, dense) {
                 (_, true) => {
@@ -353,8 +363,20 @@ fn bare(value: &str) -> &str {
 /// exact, so a number stays one.
 pub(super) fn doubled(value: &str) -> String {
     match number(value) {
-        Some(number) => format!("{:e}", 2.0 * number),
+        Some(number) => number_text(2.0 * number),
         None => format!("{{2*({})}}", bare(value)),
+    }
+}
+
+/// A number as a card token that reads back as exactly it: the shorter of
+/// its plain and scientific spellings.
+fn number_text(value: f64) -> String {
+    let plain = value.to_string();
+    let scientific = format!("{value:e}");
+    if plain.len() <= scientific.len() {
+        plain
+    } else {
+        scientific
     }
 }
 
@@ -364,13 +386,9 @@ fn amplitude_for_power(r: &str, dbm: &str) -> String {
     match (number(r), number(dbm)) {
         (Some(r), Some(dbm)) => {
             let watts = 1e-3 * 10f64.powf(dbm / 10.0);
-            format!("{:e}", (2.0 * r * watts).sqrt())
+            number_text((2.0 * r * watts).sqrt())
         }
-        _ => format!(
-            "{{sqrt(2*({})*1e-3*pow(10,({})/10))}}",
-            bare(r),
-            bare(dbm)
-        ),
+        _ => format!("{{sqrt(2*({})*1e-3*pow(10,({})/10))}}", bare(r), bare(dbm)),
     }
 }
 
@@ -563,10 +581,7 @@ pub(super) fn lower_spectre_port(
             }
         }
         (None, Some(_)) => {
-            return Err(error(
-                line,
-                format!("{port} declares phase= without mag="),
-            ));
+            return Err(error(line, format!("{port} declares phase= without mag=")));
         }
         (None, None) => {}
     }
@@ -654,7 +669,8 @@ pub(super) fn lower_spectre_sp(
         Some(donoise) if !unquoted(&donoise.value).eq_ignore_ascii_case("no") => Some(donoise),
         _ => None,
     };
-    let probe = take_assignment(parameters, "oprobe").or_else(|| take_assignment(parameters, "iprobe"));
+    let probe =
+        take_assignment(parameters, "oprobe").or_else(|| take_assignment(parameters, "iprobe"));
     if let Some(asked) = noise.or(probe) {
         return Err(error(
             line,
@@ -727,9 +743,11 @@ pub(super) fn qpsp_ports(
             ));
         }
         // An `sp`'s list leaves the ports it does not name unnumbered.
-        if let Some(port) = network.ports.iter().find(|port| {
-            port.subcircuit.is_none() && network.number(&port.name).is_none()
-        }) {
+        if let Some(port) = network
+            .ports
+            .iter()
+            .find(|port| port.subcircuit.is_none() && network.number(&port.name).is_none())
+        {
             return Err(error(
                 line,
                 format!(
@@ -820,7 +838,10 @@ pub(super) fn lower_spectre_stb(
             ),
         ));
     }
-    let Some(source) = symbols.network.current_probe(&symbols.sources, &probe.value) else {
+    let Some(source) = symbols
+        .network
+        .current_probe(&symbols.sources, &probe.value)
+    else {
         return Err(error(
             line,
             format!(
