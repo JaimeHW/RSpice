@@ -7,6 +7,11 @@
 //! Spectre deck names in `portharmsvec=` or `harmsvec=` are among them. A
 //! sweep relative to each port's harmonic is the offset the cards sweep; an
 //! absolute one is that offset only when every port sits at harmonic zero.
+//!
+//! Spectre's defaults, CHECKED against its 23.1 reference:
+//! - psp: https://wyz569.github.io/virtuoso/doc/spectreref/chap3_re_Periodic_S-Parameter_Analysis_psp.html
+//! - hbsp: https://wyz569.github.io/virtuoso/doc/spectreref/chap3_re_HB_S-Parameter_Analysis_hbsp.html
+//! - qpsp: https://wyz569.github.io/virtuoso/doc/spectreref/chap3_re_Quasi-Periodic_S-Parameter_Analysis_qpsp.html
 
 use super::super::ports;
 use super::{
@@ -53,28 +58,7 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
         }
     }
     let numbers = ports::qpsp_ports(instance, symbols, parameters, line)?;
-    match take_assignment(parameters, "donoise") {
-        Some(donoise) if unquoted(&donoise.value).eq_ignore_ascii_case("no") => {}
-        Some(donoise) => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} reads port noise with donoise={}; RSpice reads the S-parameters \
-                     of a Spectre {master} alone, so give donoise=no",
-                    donoise.written
-                ),
-            ));
-        }
-        None => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} gives no donoise=, and RSpice reads the S-parameters of a \
-                     Spectre {master} alone, without port noise; add donoise=no"
-                ),
-            ));
-        }
-    }
+    refuse_port_noise(&analysis, parameters, line)?;
     if let Some(probe) =
         take_assignment(parameters, "oprobe").or_else(|| take_assignment(parameters, "iprobe"))
     {
@@ -111,11 +95,14 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
             ),
         ));
     }
+    // Unspecified, a psp sweeps relative to each port's harmonic and an
+    // hbsp sweeps the absolute frequency (CHECKED, sweeptype=).
     let relative = match take_assignment(parameters, "sweeptype") {
-        None => false,
+        None => carrier == Carrier::Shooting,
         Some(sweep) => match unquoted(&sweep.value).to_ascii_lowercase().as_str() {
             "relative" => true,
-            "absolute" | "unspecified" => false,
+            "absolute" => false,
+            "unspecified" => carrier == Carrier::Shooting,
             _ => {
                 return Err(error(
                     line,
@@ -128,10 +115,13 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
             }
         },
     };
+    // Unsaid, 7 around a pss and the hb's harmonics around an hb (CHECKED,
+    // maxsideband=).
     let bound = max_sideband(instance, symbols, parameters, line, carrier)?;
     // Each pair is a port and its harmonic in `portharmsvec=`; `harmsvec=`
-    // gives the harmonics alone, one per port in `ports=` order.
-    let harmonics = match (
+    // lists harmonics, among which Spectre reads every translation. One of
+    // them must relate the ports to harmonics (CHECKED).
+    let (written, harmonics) = match (
         take_assignment(parameters, "portharmsvec"),
         take_assignment(parameters, "harmsvec"),
     ) {
@@ -156,63 +146,54 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
                     ),
                 ));
             }
-            Some((
+            (
                 format!("portharmsvec={}", pairs.written),
                 values.into_iter().skip(1).step_by(2).collect::<Vec<_>>(),
-            ))
+            )
         }
-        (None, Some(listed)) => Some((
+        (None, Some(listed)) => (
             format!("harmsvec={}", listed.written),
             spectre_array(&listed.value),
-        )),
-        (None, None) => None,
-    };
-    if let Some((written, harmonics)) = &harmonics {
-        // The window must hold each named harmonic; a bound written as an
-        // expression is left to the card to evaluate.
-        let window = bound.trim().parse::<i64>().ok();
-        let beyond = harmonics.iter().find_map(|harmonic| {
-            let harmonic = harmonic.trim().parse::<i64>().ok()?;
-            window
-                .filter(|window| harmonic.unsigned_abs() > window.unsigned_abs())
-                .map(|_| harmonic)
-        });
-        if let Some(harmonic) = beyond {
+        ),
+        (None, None) => {
             return Err(error(
                 line,
                 format!(
-                    "{analysis} places a port at harmonic {harmonic} with {written}, beyond the \
-                     sidebands -{bound} to {bound} it reads; give maxsideband={} or more",
-                    harmonic.unsigned_abs()
+                    "{analysis} gives no portharmsvec= or harmsvec=, and Spectre's {master} \
+                     needs one of them to relate its ports to harmonics; give portharmsvec= \
+                     with a harmonic for each port, or harmsvec="
                 ),
             ));
         }
+    };
+    // The window must hold each named harmonic; a bound written as an
+    // expression is left to the card to evaluate.
+    let window = bound.trim().parse::<i64>().ok();
+    let beyond = harmonics.iter().find_map(|harmonic| {
+        let harmonic = harmonic.trim().parse::<i64>().ok()?;
+        window
+            .filter(|window| harmonic.unsigned_abs() > window.unsigned_abs())
+            .map(|_| harmonic)
+    });
+    if let Some(harmonic) = beyond {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} places a port at harmonic {harmonic} with {written}, beyond the \
+                 sidebands -{bound} to {bound} it reads; give maxsideband={} or more",
+                harmonic.unsigned_abs()
+            ),
+        ));
     }
-    if !relative {
-        match &harmonics {
-            Some((_, listed)) if listed.iter().all(|harmonic| is_literal_zero(harmonic)) => {}
-            Some((written, _)) => {
-                return Err(error(
-                    line,
-                    format!(
-                        "{analysis} sweeps the absolute frequency at ports it places off harmonic \
-                         zero with {written}; RSpice sweeps the offset from each port's \
-                         harmonic, so give sweeptype=relative"
-                    ),
-                ));
-            }
-            None => {
-                return Err(error(
-                    line,
-                    format!(
-                        "{analysis} gives no portharmsvec= or harmsvec=, and Spectre's \
-                         documentation does not say which harmonic it places its ports at \
-                         without one, so its absolute sweep names no offset; give portharmsvec= \
-                         a zero for each port, or sweeptype=relative"
-                    ),
-                ));
-            }
-        }
+    if !relative && !harmonics.iter().all(|harmonic| is_literal_zero(harmonic)) {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} sweeps the absolute frequency at ports it places off harmonic zero \
+                 with {written}; RSpice sweeps the offset from each port's harmonic, so give \
+                 sweeptype=relative"
+            ),
+        ));
     }
     // The output axis only names the frequency each coefficient is plotted
     // against; the coefficients are the same.
@@ -253,4 +234,36 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
         carrier.selector()
     ));
     Ok(card)
+}
+
+/// Refuse the port noise a Spectre `psp`, `hbsp` or `qpsp` computes unless
+/// it gives `donoise=no`: its `donoise=` is yes when unsaid (CHECKED). RSpice's
+/// ports are noisy at the circuit temperature, not at Spectre's port noise
+/// temperature.
+pub(super) fn refuse_port_noise(
+    analysis: &str,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<(), SpectreModelAdapterError> {
+    let (reason, verb) = match take_assignment(parameters, "donoise") {
+        Some(donoise) if unquoted(&donoise.value).eq_ignore_ascii_case("no") => return Ok(()),
+        Some(donoise) => (
+            format!(
+                "gives donoise={}, which runs the noise analysis",
+                donoise.written
+            ),
+            "give",
+        ),
+        None => (
+            "gives no donoise=, and Spectre runs the noise analysis unless donoise=no".to_owned(),
+            "add",
+        ),
+    };
+    Err(error(
+        line,
+        format!(
+            "{analysis} {reason}; RSpice's ports are noisy at the circuit temperature, not at \
+             Spectre's port noise temperature, so {verb} donoise=no"
+        ),
+    ))
 }

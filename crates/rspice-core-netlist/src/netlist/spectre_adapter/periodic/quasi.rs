@@ -272,7 +272,8 @@ pub(in super::super) fn lower_spectre_qpxf(
 /// order, each read at the swept frequency.
 ///
 /// RSpice reads the S-parameters of a Spectre `qpsp` alone. Spectre's `qpsp`
-/// also reads port noise unless `donoise=no`, so a deck must say so, and
+/// also reads port noise unless `donoise=no` (CHECKED, see `scattering`), so a
+/// deck must say so, and
 /// `portharmsvec=` must put every port at sideband zero, which is what
 /// `.QPSP` reads.
 pub(in super::super) fn lower_spectre_qpsp(
@@ -286,29 +287,7 @@ pub(in super::super) fn lower_spectre_qpsp(
     let sweep = frequency_sweep(instance, parameters, line)?;
     symbols.periodic.preceding_quasi_periodic(instance, line)?;
     let numbers = ports::qpsp_ports(instance, symbols, parameters, line)?;
-    match take_assignment(parameters, "donoise") {
-        Some(donoise) if unquoted(&donoise.value).eq_ignore_ascii_case("no") => {}
-        Some(donoise) => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} reads port noise with donoise={}; RSpice reads the S-parameters \
-                     of a Spectre qpsp alone, so give donoise=no",
-                    donoise.written
-                ),
-            ));
-        }
-        None => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} reads port noise, as Spectre's qpsp does unless it gives \
-                     donoise=no; RSpice reads the S-parameters of a Spectre qpsp alone, so add \
-                     donoise=no"
-                ),
-            ));
-        }
-    }
+    super::scattering::refuse_port_noise(&analysis, parameters, line)?;
     // Spectre bounds only the noise computation with it.
     let _ = take_assignment(parameters, "clockmaxharm");
     if let Some(probe) =

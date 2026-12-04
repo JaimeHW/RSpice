@@ -525,7 +525,8 @@ fn spectre_periodic_s_parameters_answer_what_their_spice_cards_answer() {
         "balanced-ports",
         &format!(
             "{mixer}hb1 hb funds=[\"flo\"] maxharms=[8]\n\
-             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 sweeptype=relative donoise=no\n"
+             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 portharmsvec=[1 0 2 0] \
+             donoise=no\n"
         ),
         &format!(
             "{spice_mixer}.HB 1Meg HARMS=8 SOURCE1=VVLO\n\
