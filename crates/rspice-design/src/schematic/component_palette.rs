@@ -9,12 +9,10 @@
 
 use std::borrow::Cow;
 
-pub use crate::schematic::component_category::ComponentCategory;
 use crate::schematic::component::Component;
+pub use crate::schematic::component_category::ComponentCategory;
 use crate::schematic::component_type::ComponentType;
-use crate::schematic::device_catalog::{
-    CatalogXspiceDeviceDescriptor, engine_only_xspice_devices,
-};
+use crate::schematic::device_catalog::{CatalogXspiceDeviceDescriptor, engine_only_xspice_devices};
 use crate::schematic::functional_catalog::{FunctionalPartDescriptor, functional_parts};
 use crate::schematic::net_label::{NetLabelKind, SupplyGlyph};
 
