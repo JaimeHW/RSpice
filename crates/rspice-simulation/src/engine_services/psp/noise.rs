@@ -80,11 +80,23 @@ pub(super) fn collect_noise(
     } else {
         result.ports.iter().map(|p| p.z0).collect()
     };
+    let failure = |error| match error {
+        s_param::NetworkError::Aborted => ServiceRunError::Aborted,
+        error => ServiceRunError::Failure(format!("Periodic port noise parameters: {error}")),
+    };
     let mut covariances = Vec::with_capacity(points.len());
-    let mut parameters = config
-        .noise_reference
-        .as_ref()
-        .map(|_| Vec::with_capacity(points.len()));
+    // Single-ended, the noise parameters are the core's own reading of the
+    // result, the one a deck's card gets on every surface. Mixed mode reads
+    // them from the modal waves below.
+    let mut parameters = match &config.noise_reference {
+        Some(reference) if !config.mixed_mode => Some(
+            result
+                .derive_noise_parameters_with_abort(reference, boltzmann, abort)
+                .map_err(failure)?,
+        ),
+        Some(_) => Some(Vec::with_capacity(points.len())),
+        None => None,
+    };
     for (point, scattering) in points.iter().zip(&result.data) {
         ensure_not_aborted(abort)?;
         let covariance = if config.mixed_mode {
@@ -99,43 +111,25 @@ pub(super) fn collect_noise(
         } else {
             point.wave_correlation.clone()
         };
-        if let (Some(reference), Some(parameters)) = (&config.noise_reference, &mut parameters) {
-            let mixed;
-            let scattering = if config.mixed_mode {
-                let mut converted = SMatrix::new(scattering.frequency, count);
-                for row in 0..count {
-                    ensure_not_aborted(abort)?;
-                    for column in 0..count {
-                        converted.set(
-                            row + 1,
-                            column + 1,
-                            mixed_entry(row, column, bands, |r, c| scattering.get(r + 1, c + 1)),
-                        );
-                    }
+        if let (true, Some(reference), Some(parameters)) =
+            (config.mixed_mode, &config.noise_reference, &mut parameters)
+        {
+            let mut mixed = SMatrix::new(scattering.frequency, count);
+            for row in 0..count {
+                ensure_not_aborted(abort)?;
+                for column in 0..count {
+                    mixed.set(
+                        row + 1,
+                        column + 1,
+                        mixed_entry(row, column, bands, |r, c| scattering.get(r + 1, c + 1)),
+                    );
                 }
-                mixed = converted;
-                &mixed
-            } else {
-                scattering
-            };
-            // TUNUSED=PORTS: each other channel's termination at its own
-            // port's noise temperature, and the load silent on every
-            // sideband, as .QPSP reads it. Mixed mode is refused with it.
-            let derived = if reference.terminations_at_ports {
-                s_param::derive_periodic_port_noise_at_port_temperatures_with_abort(
-                    scattering,
-                    &covariance,
-                    &references,
-                    result.sideband_min,
-                    result.sideband_max,
-                    reference,
-                    &result.termination_noise_temperatures_kelvin,
-                    boltzmann,
-                    abort,
-                )
-            } else {
+            }
+            // TUNUSED=PORTS is refused with mixed mode, so one temperature
+            // stands for every other channel.
+            parameters.push(
                 s_param::derive_periodic_port_noise_with_abort(
-                    scattering,
+                    &mixed,
                     &covariance,
                     &references,
                     result.sideband_min,
@@ -144,13 +138,8 @@ pub(super) fn collect_noise(
                     boltzmann,
                     abort,
                 )
-            };
-            parameters.push(derived.map_err(|error| match error {
-                s_param::NetworkError::Aborted => ServiceRunError::Aborted,
-                error => {
-                    ServiceRunError::Failure(format!("Periodic port noise parameters: {error}"))
-                }
-            })?);
+                .map_err(failure)?,
+            );
         }
         covariances.push(covariance);
     }

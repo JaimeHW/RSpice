@@ -39,6 +39,76 @@ pub struct PspAnalysisResult {
     /// kelvin, in `ports`' order: the circuit's unless the port states
     /// `NOISETEMP=`, and zero for a noiseless one.
     pub termination_noise_temperatures_kelvin: Vec<Value>,
+    /// The noise parameters a `.PSP` or `.HBSP` card's `NOISEIN=` and
+    /// `NOISEOUT=` ask for, and the parameters at each offset, between the
+    /// reported channels.
+    pub noise_parameters: Option<PspNoiseParameters>,
+}
+
+/// The noise parameters a card asks for, offset by offset.
+#[derive(Debug, Clone)]
+pub struct PspNoiseParameters {
+    pub reference: crate::analysis::s_param::PeriodicPortNoiseReference,
+    pub points: Vec<crate::analysis::s_param::PeriodicPortNoiseParameters>,
+}
+
+impl PspAnalysisResult {
+    /// The noise parameters `reference` asks for at each offset, read on
+    /// the reported single-ended ports: their scattering, their intrinsic
+    /// noise waves, and each termination at the temperature the reference
+    /// gives it. Every port must be reported, since a port left out still
+    /// terminates the network and its noise reaches the output through
+    /// channels the reported matrix no longer holds; the caller checks that.
+    pub fn derive_noise_parameters_with_abort(
+        &self,
+        reference: &crate::analysis::s_param::PeriodicPortNoiseReference,
+        boltzmann: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<crate::analysis::s_param::PeriodicPortNoiseParameters>, NetworkError> {
+        use crate::analysis::s_param;
+        let Some(points) = &self.noise else {
+            return Err(NetworkError::NumericalFailure(
+                "noise parameters need the noise correlations".into(),
+            ));
+        };
+        if points.len() != self.data.len() {
+            return Err(NetworkError::NumericalFailure(
+                "the noise and scattering grids differ".into(),
+            ));
+        }
+        let references = self.ports.iter().map(|port| port.z0).collect::<Vec<_>>();
+        let mut parameters = Vec::with_capacity(points.len());
+        for (point, scattering) in points.iter().zip(&self.data) {
+            if abort.is_aborted() {
+                return Err(NetworkError::Aborted);
+            }
+            parameters.push(if reference.terminations_at_ports {
+                s_param::derive_periodic_port_noise_at_port_temperatures_with_abort(
+                    scattering,
+                    &point.wave_correlation,
+                    &references,
+                    self.sideband_min,
+                    self.sideband_max,
+                    reference,
+                    &self.termination_noise_temperatures_kelvin,
+                    boltzmann,
+                    abort,
+                )?
+            } else {
+                s_param::derive_periodic_port_noise_with_abort(
+                    scattering,
+                    &point.wave_correlation,
+                    &references,
+                    self.sideband_min,
+                    self.sideband_max,
+                    reference,
+                    boltzmann,
+                    abort,
+                )?
+            });
+        }
+        Ok(parameters)
+    }
 }
 
 /// Authenticated periodic setup, ready to sweep all physical ports together.
@@ -409,6 +479,7 @@ impl PreparedPsp {
             data,
             noise,
             termination_noise_temperatures_kelvin: self.termination_noise_temperatures_kelvin,
+            noise_parameters: None,
         })
     }
 }

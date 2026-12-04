@@ -18,7 +18,7 @@ impl Engine {
         operating_point: &crate::engine::PssOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<PspAnalysisResult, SimulationError> {
-        PeriodicPortNoiseReference::from_psp_card(card)?;
+        let reference = PeriodicPortNoiseReference::from_psp_card(card)?;
         let prepared = self.prepare_psp_from_pss_with_noise_and_abort(
             netlist,
             card_config(card),
@@ -26,7 +26,8 @@ impl Engine {
             card.donoise == Some(true),
             abort,
         )?;
-        reported_ports(card, prepared, abort)
+        let result = reported_ports(card, prepared, reference.is_some(), abort)?;
+        self.with_noise_parameters(card, result, reference, abort)
     }
 
     /// Run one authored `.HBSP` card around a retained harmonic-balance
@@ -39,7 +40,7 @@ impl Engine {
         operating_point: &HbOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<PspAnalysisResult, SimulationError> {
-        PeriodicPortNoiseReference::from_psp_card(card)?;
+        let reference = PeriodicPortNoiseReference::from_psp_card(card)?;
         let prepared = self.prepare_psp_from_hb_with_noise_and_abort(
             netlist,
             card_config(card),
@@ -47,7 +48,36 @@ impl Engine {
             card.donoise == Some(true),
             abort,
         )?;
-        reported_ports(card, prepared, abort)
+        let result = reported_ports(card, prepared, reference.is_some(), abort)?;
+        self.with_noise_parameters(card, result, reference, abort)
+    }
+
+    /// `result` with the noise parameters `reference` asks for, read at
+    /// each offset with the Boltzmann constant of this engine's dialect.
+    fn with_noise_parameters(
+        &self,
+        card: &PspCard,
+        mut result: PspAnalysisResult,
+        reference: Option<PeriodicPortNoiseReference>,
+        abort: &dyn AbortSignal,
+    ) -> Result<PspAnalysisResult, SimulationError> {
+        let Some(reference) = reference else {
+            return Ok(result);
+        };
+        let boltzmann =
+            crate::engine::hb::pnoise::pnoise_physical_constants(self.config.spice_dialect)
+                .boltzmann;
+        let points = result
+            .derive_noise_parameters_with_abort(&reference, boltzmann, abort)
+            .map_err(|error| match error {
+                crate::analysis::s_param::NetworkError::Aborted => SimulationError::Aborted,
+                error => SimulationError::Circuit(format!(
+                    "{}: the noise parameters could not be read: {error}",
+                    card.carrier.directive()
+                )),
+            })?;
+        result.noise_parameters = Some(super::PspNoiseParameters { reference, points });
+        Ok(result)
     }
 }
 
@@ -158,12 +188,25 @@ fn card_config(card: &PspCard) -> PacConfig {
 /// port stays terminated in its reference impedance whether it is reported
 /// or not, so the kept coefficients and noise waves are those of the whole
 /// network.
+///
+/// The noise parameters read every port's termination, so a card that asks
+/// for them (`noise_parameters`) must report every port.
 fn reported_ports(
     card: &PspCard,
     prepared: PreparedPsp,
+    noise_parameters: bool,
     abort: &dyn AbortSignal,
 ) -> Result<PspAnalysisResult, SimulationError> {
     let directive = card.carrier.directive();
+    let declared = prepared.ports().len();
+    if noise_parameters && !card.ports.is_empty() && card.ports.len() < declared {
+        return Err(SimulationError::Circuit(format!(
+            "{directive} reads noise parameters with every port reported, and PORTS= lists {} of \
+             the circuit's {declared} ports; list every port in PORTS=, or remove NOISEIN= and \
+             NOISEOUT=",
+            card.ports.len()
+        )));
+    }
     let indices = card
         .ports
         .iter()
@@ -242,5 +285,6 @@ fn reported_ports(
             .iter()
             .map(|index| result.termination_noise_temperatures_kelvin[*index])
             .collect(),
+        noise_parameters: None,
     })
 }

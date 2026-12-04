@@ -60,7 +60,7 @@ pub use pnoise::{
     PeriodicNoiseSampling, PeriodicNoiseSamplingEvidence, PeriodicNoiseSidebands,
     PnoiseAnalysisResult,
 };
-pub use psp::{PreparedPsp, PspAnalysisResult, PspNoiseCorrelation};
+pub use psp::{PreparedPsp, PspAnalysisResult, PspNoiseCorrelation, PspNoiseParameters};
 pub use quasi_periodic::{
     EnvelopeCarrierBasis, EnvelopeEventTolerances, EnvelopeSourceEvent, EnvelopeSourceSide,
     NetlistEnvelopeAdvance, NetlistEnvelopeEvent, NetlistEnvelopeMission, NetlistEnvelopeSample,
