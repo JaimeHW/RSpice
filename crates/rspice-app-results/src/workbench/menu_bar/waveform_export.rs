@@ -39,13 +39,16 @@ const ALL_TRACES_HIDDEN_MESSAGE: &str = "Every trace in the displayed analysis i
 
 // Touchstone carries an S-parameter network on a frequency axis and nothing
 // else, so each table route names what it holds instead of the reader being
-// told only that the format did not fit.
-const DERIVED_VIEWER_TOUCHSTONE_REFUSAL: &str =
-    "Touchstone export is not compatible with a derived viewer; select CSV export.";
+// told only that the format did not fit. Every refusal follows the title
+// "Touchstone export failed", so none says "Touchstone export" again.
+const DERIVED_VIEWER_TOUCHSTONE_REFUSAL: &str = "This view computes its curve from the result and \
+     holds no S-parameter matrix; select CSV export.";
 const RESULTS_SHEET_TOUCHSTONE_REFUSAL: &str =
-    "Touchstone export is not compatible with this Results sheet; select CSV export.";
+    "This Results sheet holds no S-parameter matrix; select CSV export.";
 const TYPED_RESULT_TOUCHSTONE_REFUSAL: &str =
-    "Touchstone export is not compatible with the active typed result; select CSV export.";
+    "The active result is a table of values, not an S-parameter matrix; select CSV export.";
+const NO_MATRIX_TOUCHSTONE_REFUSAL: &str =
+    "The active result holds no S-parameter matrix; select CSV export.";
 /// A quasi-periodic run's conversion terms join two sidebands at two frequencies, so only the
 /// terms between the zero sidebands, at the offset itself, are a Touchstone network.
 const QPSP_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one frequency per point, and this run \
@@ -57,7 +60,11 @@ const OTHER_SIDEBANDS_CLAUSE: &str = "CSV export keeps the terms at other sideba
 /// one wave per port, has no place for.
 const MIXED_MODE_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one wave per port, and this run \
      reports its ports as differential and common pairs; select CSV export.";
-const ANALYSIS_STACK_TOUCHSTONE_REFUSAL: &str = "Touchstone export requires one analysis; choose it in Export result dataset\u{2026} or select CSV export.";
+const ANALYSIS_STACK_TOUCHSTONE_REFUSAL: &str = "This view shows several analyses, and a \
+     Touchstone file holds one; choose the analysis in Export result dataset\u{2026}, or select \
+     CSV export.";
+/// The title every Touchstone refusal is said under, as the failed export it is.
+const TOUCHSTONE_FAILED: &str = "Touchstone export failed";
 
 /// Why a format that holds one analysis refuses a view of several.
 const ONE_ANALYSIS_REFUSAL: &str = "This format holds one analysis, and this view shows several. \
@@ -451,7 +458,7 @@ pub fn action_export_dataset_with_io(
                 signals,
             ),
             TabularExportFormat::TouchstoneWhereCompatible => {
-                state.prompt(ANALYSIS_STACK_TOUCHSTONE_REFUSAL);
+                state.report_failure(TOUCHSTONE_FAILED, ANALYSIS_STACK_TOUCHSTONE_REFUSAL);
                 None
             }
         };
@@ -571,7 +578,9 @@ fn export_prepared_table(
     match format {
         TabularExportFormat::Csv => export_typed_result_csv(state, io, prepared),
         TabularExportFormat::Tsv => export_typed_result_tsv(state, io, prepared),
-        TabularExportFormat::TouchstoneWhereCompatible => state.prompt(touchstone_refusal),
+        TabularExportFormat::TouchstoneWhereCompatible => {
+            state.report_failure(TOUCHSTONE_FAILED, touchstone_refusal);
+        }
     }
 }
 
@@ -1157,16 +1166,15 @@ fn export_touchstone(
         } else if quasi_periodic {
             QPSP_TOUCHSTONE_REFUSAL
         } else {
-            "Touchstone export is not compatible with the active result: it holds no \
-             S-parameter matrix; select CSV export."
+            NO_MATRIX_TOUCHSTONE_REFUSAL
         };
-        state.report_failure("Touchstone export failed", reason);
+        state.report_failure(TOUCHSTONE_FAILED, reason);
         return None;
     };
     // Every reason the file cannot be written, the noise it would carry among them, is the
     // exported signals' own, so it is said before the reader is asked where to write.
     if let Err(reason) = touchstone_text(chosen[0].0, &chosen[0].1, true) {
-        state.report_failure("Touchstone export failed", reason);
+        state.report_failure(TOUCHSTONE_FAILED, reason);
         return None;
     }
     let network_extension = format!("s{ports}p");
@@ -1220,13 +1228,13 @@ fn touchstone_text(
     waveforms: &[&crate::state::RetainedTrace],
     version_two: bool,
 ) -> Result<TouchstoneText, String> {
-    // A reason that already names Touchstone is said alone.
+    // A reason that already names Touchstone is said alone; any other says what did not fit.
     let incompatible = |error: &dyn std::fmt::Display| {
         let error = error.to_string();
         if error.starts_with("Touchstone") {
             error
         } else {
-            format!("Touchstone export is not compatible with the active result: {error}")
+            format!("The active result does not fit a Touchstone file: {error}")
         }
     };
     let mut dataset = prepare_single_analysis_dataset(analysis, waveforms, true)

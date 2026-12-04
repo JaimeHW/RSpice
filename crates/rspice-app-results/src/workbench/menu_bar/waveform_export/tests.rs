@@ -1654,10 +1654,108 @@ fn incompatible_touchstone_result_is_rejected_before_save_picker() {
     // The refusal is the failed export's, said alone, as every Touchstone refusal is.
     assert_eq!(
         last_log_message(&state),
-        "Touchstone export failed: Touchstone export is not compatible with the active result: \
-         it holds no S-parameter matrix; select CSV export."
+        "Touchstone export failed: The active result holds no S-parameter matrix; select CSV \
+         export."
     );
     assert_eq!(state.prompt_text(), None);
+}
+
+/// A view that owns its export, or shows several analyses, refuses Touchstone as the failed
+/// export it is, before any destination is asked for, in a sentence that reads under the
+/// "Touchstone export failed" title and names what the view holds.
+#[test]
+fn a_touchstone_export_a_view_refuses_fails_the_export() {
+    use rspice_results_ui::fft::data::SpectrumNormalization;
+
+    let refused = |mut state: ResultsTestHost, reason: &str| {
+        state
+            .model
+            .preferences
+            .set_choice(crate::workbench::ChoicePreference::EngineeringExport, 1)
+            .unwrap();
+        let io = MockExportWorkflowIo::default();
+        action_export_dataset_with_io(
+            &mut state.results_parts(),
+            &io,
+            &DatasetExportChoice::default(),
+        );
+        assert!(
+            io.dialog_titles.borrow().is_empty(),
+            "{:?}",
+            io.dialog_titles.borrow()
+        );
+        assert!(io.text_files.borrow().is_empty());
+        assert_eq!(
+            last_log_message(&state),
+            format!("Touchstone export failed: {reason}")
+        );
+        assert_eq!(state.prompt_text(), None);
+    };
+
+    // A spectrum the FFT sheet computes from a transient.
+    let transient = AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+        .with_waveforms(vec![waveform("V(out)", vec![0.0, 1.0e-6], vec![0.0, 1.0])]);
+    let mut state = state_with_typed_result(transient);
+    state
+        .results
+        .analysis
+        .fft_state
+        .load_data(rspice_results_ui::fft::spectrum_fixture(
+            "V(out)",
+            &[0.0, 1.0e3, 2.0e3],
+            &[1.0, 0.5, 0.25],
+            &[0.0, 0.1, 0.2],
+            4_000.0,
+            SpectrumNormalization::Peak,
+        ));
+    bind_active_fft_authority(&mut state);
+    state.results.results.session.viewer = crate::workbench::ResultViewer::Fft;
+    refused(
+        state,
+        "This view computes its curve from the result and holds no S-parameter matrix; select \
+         CSV export.",
+    );
+
+    // The operating-point sheet's own table.
+    let mut op = AnalysisResult::new(1, AnalysisType::DcOp, "OP");
+    op.dc_op = Some(dc_op_with_one_node());
+    refused(
+        state_with_typed_result(op),
+        "This Results sheet holds no S-parameter matrix; select CSV export.",
+    );
+
+    // A periodic steady state's Floquet evidence, a table of values.
+    let pss = AnalysisResult::new(1, AnalysisType::Pss, "PSS")
+        .with_waveforms(vec![waveform("display-only", vec![0.0], vec![1.0])])
+        .with_result_payload(AnalysisResultPayload::PssFloquet {
+            period_s: 2.0,
+            fundamental_frequency_hz: 0.5,
+            iterations: 4,
+            residual_norm: 1.0e-12,
+            multipliers: vec![PssFloquetMultiplierEvidence {
+                multiplier: ComplexResultValue {
+                    real: 0.5,
+                    imaginary: 0.0,
+                },
+            }],
+            floquet_evidence: FloquetSpectrumEvidence::Qualified {
+                certificate: floquet_certificate(1),
+            },
+            orbit_kind: FloquetOrbitKindEvidence::Driven,
+            trivial_multiplier_index: None,
+            stability_verdict: FloquetStabilityVerdictEvidence::Stable,
+        });
+    refused(
+        state_with_typed_result(pss),
+        "The active result is a table of values, not an S-parameter matrix; select CSV export.",
+    );
+
+    // Two transients on one sheet.
+    refused(
+        stacked_export_state(1),
+        "This view shows several analyses, and a Touchstone file holds one; choose the analysis \
+         in Export result dataset\u{2026}, or select CSV export.",
+    );
 }
 
 #[test]
