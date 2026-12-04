@@ -504,6 +504,8 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Variables | simulation-variables |  | on",
             "  Outputs | simulation-outputs |  | on",
             "  Corners & sweeps | simulation-run-set |  | on",
+            "  Monte Carlo | simulation-monte-carlo |  | on",
+            "  Optimization | simulation-optimization |  | on",
             "  Models | simulation-models |  | on",
             "  Connect rules | simulation-connect-rules |  | on",
             "  Options | simulation-solver |  | on",
