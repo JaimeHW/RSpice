@@ -731,12 +731,37 @@ pub fn submenu_row_id(label: &str) -> Id {
     Id::new(("workbench.title_menu.submenu", label))
 }
 
+/// Why a submenu of `rows` offers nothing to choose: the first of its
+/// greyed rows' reasons when every row it shows is greyed, `None` when one
+/// can be chosen.
+fn submenu_greyed_reason(rows: &[MenuRow]) -> Option<&'static str> {
+    let mut reason = None;
+    for row in visible_rows(rows) {
+        match row {
+            MenuRow::Command(row) => match row.availability {
+                CommandAvailability::Disabled(why) => {
+                    reason.get_or_insert(why);
+                }
+                CommandAvailability::Available | CommandAvailability::Hidden => return None,
+            },
+            MenuRow::Submenu { rows, .. } => {
+                let why = submenu_greyed_reason(rows)?;
+                reason.get_or_insert(why);
+            }
+            MenuRow::Separator => {}
+        }
+    }
+    reason
+}
+
 /// A submenu's row, and the submenu it opens, drawing `rows`.
 ///
 /// The submenu's rows are recorded apart from the enclosing menu's, so that
 /// menu's arrow keys step over the row rather than into its children. Right
 /// arrow, Enter or Space, or its access key, opens it with its first row
-/// focused; Left arrow or Escape closes it back onto the row.
+/// focused; Left arrow or Escape closes it back onto the row. A submenu whose
+/// every row is greyed greys too, as a menu button over nothing to choose
+/// does: it takes the focus and says why, and opens nothing.
 fn submenu_row(
     ui: &mut Ui,
     label: &'static str,
@@ -751,6 +776,8 @@ fn submenu_row(
     let submenu_id = SubMenu::id_from_widget_id(response.id);
     let parent_menu = MenuState::from_ui(ui, |_, stack| stack.id);
     let focus_first_id = row_id.with("focus_first");
+    let greyed = submenu_greyed_reason(rows);
+    let enabled = greyed.is_none();
 
     if response.has_focus() {
         claim_menu_keys(ui.ctx(), response.id);
@@ -759,7 +786,8 @@ fn submenu_row(
     let open_requested = ui
         .data_mut(|data| data.remove_temp::<bool>(row_id.with(SUBMENU_OPEN_REQUEST)))
         .is_some();
-    let opened_by_key = response.has_focus()
+    let opened_by_key = enabled
+        && response.has_focus()
         && (open_requested
             || ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::ArrowRight)));
     if opened_by_key {
@@ -774,13 +802,17 @@ fn submenu_row(
         ui.data_mut(|data| data.insert_temp(focus_first_id, true));
     }
 
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     record_menu_row(
         ui.ctx(),
         &response,
         label,
         access,
-        RowActivation::OpenSubmenu,
+        if enabled {
+            RowActivation::OpenSubmenu
+        } else {
+            RowActivation::Greyed
+        },
     );
     let is_open = MenuState::from_id(ui.ctx(), parent_menu, |state| {
         state.open_item == Some(submenu_id)
@@ -788,8 +820,8 @@ fn submenu_row(
     paint_menu_row(
         ui,
         rect,
-        is_open || response.hovered() || response.has_focus(),
-        true,
+        response.has_focus() || (enabled && (is_open || response.hovered())),
+        enabled,
         MenuRowLead::Blank,
         label,
         access,
@@ -797,6 +829,21 @@ fn submenu_row(
     );
     theme::paint_focus_ring_outset(ui, &response, rect);
 
+    let access_key = access
+        .filter(|_| access_keys_apply_here(ui.ctx()))
+        .map(String::from);
+    if let Some(reason) = greyed {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::MenuItem);
+            node.set_label(label);
+            node.set_description(reason);
+            if let Some(access_key) = access_key {
+                node.set_access_key(access_key);
+            }
+        });
+        response.on_hover_text(sentence(reason));
+        return None;
+    }
     let shown = SubMenu::new().show(ui, &response, |ui| {
         configure_menu_popup(ui, large_targets, rows);
         let focus_first = ui.data_mut(|data| data.remove_temp::<bool>(focus_first_id));
@@ -817,9 +864,6 @@ fn submenu_row(
     if shown.is_none() {
         ui.data_mut(|data| data.remove_temp::<bool>(focus_first_id));
     }
-    let access_key = access
-        .filter(|_| access_keys_apply_here(ui.ctx()))
-        .map(String::from);
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_role(egui::accesskit::Role::MenuItem);
         node.set_label(label);

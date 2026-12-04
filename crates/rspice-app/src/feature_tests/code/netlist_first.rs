@@ -176,6 +176,7 @@ fn the_design_page_of_a_deck_project_draws_nothing_of_a_schematic() {
 #[test]
 fn a_deck_project_s_menus_offer_no_schematic_edit() {
     use rspice_app_design::workbench::design::commands::DesignCommand;
+    use rspice_app_project::workbench::project::commands::ProjectCommand;
     use rspice_app_sheets::workbench::sheets::commands::SheetsCommand;
     use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
 
@@ -186,6 +187,10 @@ fn a_deck_project_s_menus_offer_no_schematic_edit() {
         (DesignCommand::PlaceWire.key(), "Place wire"),
         (DesignCommand::AlignSelectionLeft.key(), "Align left"),
         (DesignCommand::CheckCellview.key(), "Check cellview"),
+        (
+            ProjectCommand::CreateSymbol.key(),
+            "Create symbol from schematic",
+        ),
         (SheetsCommand::NewSheet.key(), "New sheet"),
         (SheetsCommand::SheetProperties.key(), "Sheet properties"),
         (ids::SELECT_ALL, "Select all"),

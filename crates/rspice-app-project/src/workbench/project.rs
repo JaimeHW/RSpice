@@ -550,13 +550,15 @@ fn open_create_symbol_dialog(project: &mut ProjectState, model: &Model, wb: &mut
 }
 
 /// Whether a schematic or testbench is the document in front of the Design
-/// workspace.
+/// workspace. A project opened from a deck that has no schematic drawn shows
+/// none: the drawing it keeps underneath is not one to edit.
 fn schematic_in_front(reads: &Reads<'_, ProjectFeature>) -> bool {
     reads.wb.workspace == Workspace::Design
         && matches!(
             reads.model.workspace.content.active_view_type(),
             Some(ViewType::Schematic | ViewType::Testbench)
         )
+        && !reads.model.is_netlist_first_without_schematic()
 }
 
 /// Whether a symbol is the drawing in front.
