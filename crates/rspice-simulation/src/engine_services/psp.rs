@@ -76,6 +76,13 @@ impl PspRunConfig {
             if !self.noise_parameters {
                 return Err("noise reference requires port noise to be enabled".into());
             }
+            if reference.terminations_at_ports && self.mixed_mode {
+                return Err(format!(
+                    "{analysis} reads each other channel's termination at its own port's noise \
+                     temperature, and mixed mode mixes two ports into each wave; give one \
+                     temperature for every other channel"
+                ));
+            }
             reference.validate(
                 (!self.ports.is_empty()).then_some(self.ports.len()),
                 -(self.max_sideband as i32),
@@ -608,6 +615,10 @@ fn keep_reported_ports(
     result.ports = reported
         .iter()
         .map(|index| result.ports[*index].clone())
+        .collect();
+    result.termination_noise_temperatures_kelvin = reported
+        .iter()
+        .map(|index| result.termination_noise_temperatures_kelvin[*index])
         .collect();
     Ok(result)
 }

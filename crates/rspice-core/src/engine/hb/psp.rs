@@ -35,6 +35,10 @@ pub struct PspAnalysisResult {
     /// Intrinsic device noise waves at the same authored references and
     /// channel order as `data`. External port-termination noise is excluded.
     pub noise: Option<Vec<PspNoiseCorrelation>>,
+    /// The temperature each port's termination makes its noise at, in
+    /// kelvin, in `ports`' order: the circuit's unless the port states
+    /// `NOISETEMP=`, and zero for a noiseless one.
+    pub termination_noise_temperatures_kelvin: Vec<Value>,
 }
 
 /// Authenticated periodic setup, ready to sweep all physical ports together.
@@ -52,6 +56,7 @@ pub struct PreparedPsp {
     config: PacConfig,
     lifted_unknowns: usize,
     noise_sources: Option<Vec<PeriodicNoiseSource>>,
+    termination_noise_temperatures_kelvin: Vec<Value>,
 }
 
 impl Engine {
@@ -142,6 +147,7 @@ impl Engine {
         let mut branch_drives = Vec::with_capacity(rf_ports.len());
         let mut physical_references = Vec::new();
         let mut authored_references = Vec::new();
+        let mut termination_noise_temperatures_kelvin = Vec::with_capacity(rf_ports.len());
         let node_row = |name: &str| -> Result<Option<usize>, SimulationError> {
             if netlist.ground_policy().is_ground(name) {
                 return Ok(None);
@@ -173,6 +179,14 @@ impl Engine {
             }
             let resistance =
                 super::super::sp::termination_impedance(&circuit, &materialized, abort)?;
+            // The temperature the periodic noise sources are read at.
+            termination_noise_temperatures_kelvin.push(
+                super::super::sp::termination_noise_temperature(
+                    &circuit,
+                    &materialized,
+                    self.config.temperature,
+                )?,
+            );
             let input = Self::pac_input_port(&circuit, &port.source_name, node_names.len())?;
             let branch = input
                 .voltage_source_index
@@ -244,6 +258,7 @@ impl Engine {
             config,
             lifted_unknowns,
             noise_sources,
+            termination_noise_temperatures_kelvin,
         })
     }
 }
@@ -393,6 +408,7 @@ impl PreparedPsp {
             sideband_max: self.config.sideband_max,
             data,
             noise,
+            termination_noise_temperatures_kelvin: self.termination_noise_temperatures_kelvin,
         })
     }
 }

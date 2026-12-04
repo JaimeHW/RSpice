@@ -118,7 +118,22 @@ pub(super) fn collect_noise(
             } else {
                 scattering
             };
-            parameters.push(
+            // TUNUSED=PORTS: each other channel's termination at its own
+            // port's noise temperature, and the load silent on every
+            // sideband, as .QPSP reads it. Mixed mode is refused with it.
+            let derived = if reference.terminations_at_ports {
+                s_param::derive_periodic_port_noise_at_port_temperatures_with_abort(
+                    scattering,
+                    &covariance,
+                    &references,
+                    result.sideband_min,
+                    result.sideband_max,
+                    reference,
+                    &result.termination_noise_temperatures_kelvin,
+                    boltzmann,
+                    abort,
+                )
+            } else {
                 s_param::derive_periodic_port_noise_with_abort(
                     scattering,
                     &covariance,
@@ -129,13 +144,13 @@ pub(super) fn collect_noise(
                     boltzmann,
                     abort,
                 )
-                .map_err(|error| match error {
-                    s_param::NetworkError::Aborted => ServiceRunError::Aborted,
-                    error => {
-                        ServiceRunError::Failure(format!("Periodic port noise parameters: {error}"))
-                    }
-                })?,
-            );
+            };
+            parameters.push(derived.map_err(|error| match error {
+                s_param::NetworkError::Aborted => ServiceRunError::Aborted,
+                error => {
+                    ServiceRunError::Failure(format!("Periodic port noise parameters: {error}"))
+                }
+            })?);
         }
         covariances.push(covariance);
     }

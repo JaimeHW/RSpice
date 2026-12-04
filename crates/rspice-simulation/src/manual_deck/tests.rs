@@ -129,6 +129,68 @@ fn a_periodic_scattering_card_queues_the_request_it_states() {
         )),
         "{errors:?}"
     );
+
+    // Port noise: the noise waves, and the noise parameters between the
+    // channels the card names, each termination at its own port's noise
+    // temperature.
+    let specs = specs_for(&deck(
+        ".hbsp lin 2 1k 2k maxsideband=2 donoise=yes noisein=2 noiseout=1 noiseinsideband=1 \
+         imagesideband=-1 tref=300 tunused=ports",
+    ));
+    let Some(AnalysisSpec::Hbsp {
+        noise_parameters: true,
+        noise_reference: Some(reference),
+        ..
+    }) = specs
+        .iter()
+        .find(|spec| matches!(spec, AnalysisSpec::Hbsp { .. }))
+    else {
+        panic!("{specs:?}");
+    };
+    assert_eq!(
+        reference,
+        &rspice_core::analysis::s_param::PeriodicPortNoiseReference {
+            input_port: 2,
+            output_port: 1,
+            input_sideband: 1,
+            output_sideband: 0,
+            reference_temperature_kelvin: 300.0,
+            termination_temperature_kelvin: 290.0,
+            terminations_at_ports: true,
+            image_sideband: Some(-1),
+        }
+    );
+    let specs = specs_for(&deck(".psp lin 2 1k 2k donoise=yes"));
+    assert!(
+        specs.iter().any(|spec| matches!(
+            spec,
+            AnalysisSpec::Psp {
+                noise_parameters: true,
+                noise_reference: None,
+                ..
+            }
+        )),
+        "{specs:?}"
+    );
+    for (card, expected) in [
+        (
+            ".psp lin 2 1k 2k noisein=1 noiseout=2",
+            ".PSP: noise parameters are derived from the noise correlations; set DONOISE=YES, or \
+             remove NOISEIN= and NOISEOUT=",
+        ),
+        (
+            ".hbsp lin 2 1k 2k maxsideband=1 donoise=yes noisein=1 noiseout=2 \
+             noiseoutsideband=-2",
+            ".HBSP: NOISEOUTSIDEBAND=-2 lies outside the sidebands MAXSIDEBAND=1 reads; give \
+             MAXSIDEBAND=2 or more",
+        ),
+    ] {
+        let errors = build_manual_deck_queue(27.0, &deck(card)).expect_err(card);
+        assert!(
+            errors.iter().any(|error| error.contains(expected)),
+            "{card}: {errors:?}"
+        );
+    }
 }
 
 /// A `.QPSP` card queues the quasi-periodic request it states, its ports,

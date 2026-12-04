@@ -1479,6 +1479,7 @@ fn encode_manifest_network(writer: &mut CanonicalWriter, spec: &AnalysisSpec) {
         writer.option(reference.image_sideband.as_ref(), |w, sideband| {
             w.i32(*sideband)
         });
+        writer.bool(reference.terminations_at_ports);
     }
 }
 

@@ -1849,13 +1849,14 @@ fn periodic_port_noise_options_have_distinct_execution_identities() {
             serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
         assert_eq!(expected, digest(&restored));
         assert_ne!(expected, digest(&request(hb, None)));
-        let changes: [fn(&mut PeriodicPortNoiseReference); 7] = [
+        let changes: [fn(&mut PeriodicPortNoiseReference); 8] = [
             |r| r.input_port = 2,
             |r| r.output_port = 1,
             |r| r.input_sideband = -1,
             |r| r.output_sideband = 1,
             |r| r.reference_temperature_kelvin = 325.0,
             |r| r.termination_temperature_kelvin = 0.0,
+            |r| r.terminations_at_ports = true,
             |r| r.image_sideband = Some(-1),
         ];
         for change in changes {

@@ -3,10 +3,14 @@
 
 use super::*;
 use crate::analysis::pac::PacSweepType;
+use crate::analysis::s_param::PeriodicPortNoiseReference;
 use crate::netlist::{FreqVariation, PspCard};
 
 impl Engine {
     /// Run one authored `.PSP` card around a retained shooting steady state.
+    /// With `DONOISE=YES` the result holds the reported channels' intrinsic
+    /// noise waves; [`PeriodicPortNoiseReference::from_psp_card`] reads the
+    /// noise parameters the card asks for between them.
     pub fn run_psp_card_from_pss_with_abort(
         &self,
         netlist: &Netlist,
@@ -14,18 +18,20 @@ impl Engine {
         operating_point: &crate::engine::PssOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<PspAnalysisResult, SimulationError> {
+        PeriodicPortNoiseReference::from_psp_card(card)?;
         let prepared = self.prepare_psp_from_pss_with_noise_and_abort(
             netlist,
             card_config(card),
             operating_point,
-            false,
+            card.donoise == Some(true),
             abort,
         )?;
         reported_ports(card, prepared, abort)
     }
 
     /// Run one authored `.HBSP` card around a retained harmonic-balance
-    /// steady state.
+    /// steady state, its noise as [`Self::run_psp_card_from_pss_with_abort`]
+    /// reads a `.PSP` card's.
     pub fn run_hbsp_card_from_hb_with_abort(
         &self,
         netlist: &Netlist,
@@ -33,14 +39,97 @@ impl Engine {
         operating_point: &HbOperatingPoint,
         abort: &dyn AbortSignal,
     ) -> Result<PspAnalysisResult, SimulationError> {
+        PeriodicPortNoiseReference::from_psp_card(card)?;
         let prepared = self.prepare_psp_from_hb_with_noise_and_abort(
             netlist,
             card_config(card),
             operating_point,
-            false,
+            card.donoise == Some(true),
             abort,
         )?;
         reported_ports(card, prepared, abort)
+    }
+}
+
+impl PeriodicPortNoiseReference {
+    /// The noise parameters a `.PSP` or `.HBSP` card asks for, between the
+    /// channels `NOISEIN=` and `NOISEOUT=` name, refused as the run would
+    /// refuse them; none when the card names neither. An unsaid sideband is
+    /// sideband zero, and an unsaid temperature this type's default.
+    pub fn from_psp_card(card: &PspCard) -> Result<Option<Self>, SimulationError> {
+        let directive = card.carrier.directive();
+        let refuse = |message: String| SimulationError::Circuit(format!("{directive}: {message}"));
+        let (Some(input_port), Some(output_port)) = (card.noise_input_port, card.noise_output_port)
+        else {
+            let parameters = card.noise_input_port.is_some()
+                || card.noise_output_port.is_some()
+                || card.noise_input_sideband.is_some()
+                || card.noise_output_sideband.is_some()
+                || card.image_sideband.is_some()
+                || card.reference_temperature.is_some()
+                || card.unused_temperature.is_some()
+                || card.unused_at_ports.is_some();
+            return if parameters {
+                Err(refuse(
+                    "noise parameters are read between the channels NOISEIN= and NOISEOUT= \
+                     name; give both"
+                        .into(),
+                ))
+            } else {
+                Ok(None)
+            };
+        };
+        if card.donoise != Some(true) {
+            return Err(refuse(
+                "noise parameters are derived from the noise correlations; set DONOISE=YES, or \
+                 remove NOISEIN= and NOISEOUT="
+                    .into(),
+            ));
+        }
+        if card.unused_temperature.is_some() && card.unused_at_ports == Some(true) {
+            return Err(refuse(
+                "TUNUSED= is given twice, as a temperature and as PORTS; give one".into(),
+            ));
+        }
+        for (key, sideband) in [
+            ("NOISEINSIDEBAND", card.noise_input_sideband),
+            ("NOISEOUTSIDEBAND", card.noise_output_sideband),
+            ("IMAGESIDEBAND", card.image_sideband),
+        ] {
+            if let Some(sideband) = sideband.filter(|band| band.unsigned_abs() > card.max_sideband)
+            {
+                return Err(refuse(format!(
+                    "{key}={sideband} lies outside the sidebands MAXSIDEBAND={} reads; give \
+                     MAXSIDEBAND={} or more",
+                    card.max_sideband,
+                    sideband.unsigned_abs()
+                )));
+            }
+        }
+        let defaults = Self::default();
+        let reference = Self {
+            input_port,
+            output_port,
+            input_sideband: card.noise_input_sideband.unwrap_or(0),
+            output_sideband: card.noise_output_sideband.unwrap_or(0),
+            reference_temperature_kelvin: card
+                .reference_temperature
+                .unwrap_or(defaults.reference_temperature_kelvin),
+            termination_temperature_kelvin: card
+                .unused_temperature
+                .unwrap_or(defaults.termination_temperature_kelvin),
+            terminations_at_ports: card.unused_at_ports == Some(true),
+            image_sideband: card.image_sideband,
+        };
+        let window = i32::try_from(card.max_sideband).unwrap_or(i32::MAX);
+        reference
+            .validate(
+                (!card.ports.is_empty()).then_some(card.ports.len()),
+                -window,
+                window,
+            )
+            .map_err(refuse)?;
+        Ok(Some(reference))
     }
 }
 
@@ -67,7 +156,8 @@ fn card_config(card: &PspCard) -> PacConfig {
 
 /// Solve every port, then keep the ports `PORTS=` lists, in its order. Each
 /// port stays terminated in its reference impedance whether it is reported
-/// or not, so the kept coefficients are those of the whole network.
+/// or not, so the kept coefficients and noise waves are those of the whole
+/// network.
 fn reported_ports(
     card: &PspCard,
     prepared: PreparedPsp,
@@ -119,6 +209,25 @@ fn reported_ports(
             kept
         })
         .collect();
+    let noise = result.noise.map(|points| {
+        points
+            .into_iter()
+            .map(|point| PspNoiseCorrelation {
+                frequency: point.frequency,
+                wave_correlation: channels
+                    .iter()
+                    .map(|from_row| {
+                        channels
+                            .iter()
+                            .map(|from_column| {
+                                point.wave_correlation[from_row - 1][from_column - 1]
+                            })
+                            .collect()
+                    })
+                    .collect(),
+            })
+            .collect()
+    });
     Ok(PspAnalysisResult {
         ports: indices
             .iter()
@@ -128,6 +237,10 @@ fn reported_ports(
         sideband_min: result.sideband_min,
         sideband_max: result.sideband_max,
         data,
-        noise: None,
+        noise,
+        termination_noise_temperatures_kelvin: indices
+            .iter()
+            .map(|index| result.termination_noise_temperatures_kelvin[*index])
+            .collect(),
     })
 }

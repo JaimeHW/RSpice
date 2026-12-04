@@ -1836,9 +1836,15 @@ pub(crate) fn command_to_queue_item(
         // no termination: the run reports the ports named, in their order,
         // with every port the deck declares terminated as the deck states it,
         // which is what the card reports. The task preparation binds the
-        // request to the deck's `.PSS` or `.HB`.
+        // request to the deck's `.PSS` or `.HB`. `DONOISE=YES` asks for the
+        // noise waves, and `NOISEIN=` and `NOISEOUT=` for the noise
+        // parameters between two of the reported channels.
         AnalysisCommand::Psp(card) => {
             let ports = listed_port_planes(netlist, card)?;
+            let noise_reference =
+                rspice_core::analysis::s_param::PeriodicPortNoiseReference::from_psp_card(card)
+                    .map_err(|error| error.to_string())?;
+            let noise_parameters = card.donoise == Some(true);
             let (start_freq, stop_freq, points_per_unit, sweep) = (
                 card.sweep.start_freq,
                 card.sweep.stop_freq,
@@ -1863,8 +1869,8 @@ pub(crate) fn command_to_queue_item(
                     reltol: card.reltol,
                     abstol: card.abstol,
                     mixed_mode: false,
-                    noise_parameters: false,
-                    noise_reference: None,
+                    noise_parameters,
+                    noise_reference,
                 },
                 rspice_core::netlist::PspCarrier::HarmonicBalance => AnalysisSpec::Hbsp {
                     start_freq,
@@ -1876,8 +1882,8 @@ pub(crate) fn command_to_queue_item(
                     reltol: card.reltol,
                     abstol: card.abstol,
                     mixed_mode: false,
-                    noise_parameters: false,
-                    noise_reference: None,
+                    noise_parameters,
+                    noise_reference,
                 },
             };
             Ok(QueuedAnalysis {

@@ -53,8 +53,8 @@ pub use network::{
 pub use noise_params::{TwoPortNoise, derive_two_port_noise};
 pub use periodic_noise::{
     PeriodicPortNoiseParameters, PeriodicPortNoiseReference, PortNoiseChannels,
-    PortNoiseTemperatures, derive_periodic_port_noise_with_abort,
-    derive_port_noise_between_channels_with_abort,
+    PortNoiseTemperatures, derive_periodic_port_noise_at_port_temperatures_with_abort,
+    derive_periodic_port_noise_with_abort, derive_port_noise_between_channels_with_abort,
 };
 pub use port_noise::PortNoiseAssembly;
 pub(crate) use port_noise::{PortNoiseAssemblyError, assemble_port_noise_with_abort};

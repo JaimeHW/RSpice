@@ -20,6 +20,12 @@ pub struct PeriodicPortNoiseReference {
     /// All unselected channels have this matched termination temperature.
     /// Zero disables their noise; it does not change their impedance.
     pub termination_temperature_kelvin: Value,
+    /// `TUNUSED=PORTS`: in place of `termination_temperature_kelvin`, each
+    /// unselected channel's termination is at its own port's noise
+    /// temperature, and the output port, the load, is silent on every
+    /// sideband, as `.QPSP` reads it.
+    #[serde(default)]
+    pub terminations_at_ports: bool,
     /// Optional second desired input band at the same wave port. Its source
     /// temperature is Tref; DSB gain is the sum of the two signal power gains.
     pub image_sideband: Option<i32>,
@@ -34,6 +40,7 @@ impl Default for PeriodicPortNoiseReference {
             output_sideband: 0,
             reference_temperature_kelvin: 290.0,
             termination_temperature_kelvin: 290.0,
+            terminations_at_ports: false,
             image_sideband: None,
         }
     }
@@ -96,6 +103,10 @@ pub struct PeriodicPortNoiseParameters {
 /// Intrinsic covariance is in W/Hz in the full scattering channel order.
 /// Other incident-channel thermal noise is added before reducing to two
 /// observations, so image conversion remains part of the SSB numerator.
+///
+/// A request with `terminations_at_ports` needs each port's own noise
+/// temperature, which [`derive_periodic_port_noise_at_port_temperatures_with_abort`]
+/// takes; this form refuses it.
 #[allow(clippy::too_many_arguments)]
 pub fn derive_periodic_port_noise_with_abort(
     scattering: &SMatrix,
@@ -104,6 +115,56 @@ pub fn derive_periodic_port_noise_with_abort(
     sideband_min: i32,
     sideband_max: i32,
     request: &PeriodicPortNoiseReference,
+    boltzmann: Value,
+    abort: &dyn AbortSignal,
+) -> Result<PeriodicPortNoiseParameters, super::NetworkError> {
+    derive_periodic(
+        scattering,
+        intrinsic,
+        references,
+        (sideband_min, sideband_max),
+        request,
+        None,
+        boltzmann,
+        abort,
+    )
+}
+
+/// [`derive_periodic_port_noise_with_abort`], with the noise temperature of
+/// each wave port's termination in kelvin, in `references`' order, which a
+/// request with `terminations_at_ports` reads each unselected channel at.
+#[allow(clippy::too_many_arguments)]
+pub fn derive_periodic_port_noise_at_port_temperatures_with_abort(
+    scattering: &SMatrix,
+    intrinsic: &[Vec<Complex64>],
+    references: &[Value],
+    sideband_min: i32,
+    sideband_max: i32,
+    request: &PeriodicPortNoiseReference,
+    port_temperatures_kelvin: &[Value],
+    boltzmann: Value,
+    abort: &dyn AbortSignal,
+) -> Result<PeriodicPortNoiseParameters, super::NetworkError> {
+    derive_periodic(
+        scattering,
+        intrinsic,
+        references,
+        (sideband_min, sideband_max),
+        request,
+        Some(port_temperatures_kelvin),
+        boltzmann,
+        abort,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn derive_periodic(
+    scattering: &SMatrix,
+    intrinsic: &[Vec<Complex64>],
+    references: &[Value],
+    (sideband_min, sideband_max): (i32, i32),
+    request: &PeriodicPortNoiseReference,
+    port_temperatures_kelvin: Option<&[Value]>,
     boltzmann: Value,
     abort: &dyn AbortSignal,
 ) -> Result<PeriodicPortNoiseParameters, super::NetworkError> {
@@ -147,6 +208,41 @@ pub fn derive_periodic_port_noise_with_abort(
     let image = request
         .image_sideband
         .map(|band| channel(request.input_port, band));
+    // Each other channel's termination at its own port's noise temperature,
+    // and the load silent on every sideband.
+    let at_ports = if request.terminations_at_ports {
+        let Some(kelvins) = port_temperatures_kelvin else {
+            return Err(failure(
+                "each termination at its own port's noise temperature needs every port's \
+                 temperature",
+            ));
+        };
+        if kelvins.len() != references.len()
+            || kelvins
+                .iter()
+                .any(|kelvin| !kelvin.is_finite() || *kelvin < 0.0)
+        {
+            return Err(failure(
+                "each port needs a finite, nonnegative termination noise temperature",
+            ));
+        }
+        Some(
+            kelvins
+                .iter()
+                .enumerate()
+                .flat_map(|(port, &kelvin)| {
+                    let kelvin = if port + 1 == request.output_port {
+                        0.0
+                    } else {
+                        kelvin
+                    };
+                    std::iter::repeat_n(kelvin, bands)
+                })
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
     derive_port_noise_between_channels_with_abort(
         scattering,
         [
@@ -162,7 +258,7 @@ pub fn derive_periodic_port_noise_with_abort(
         PortNoiseTemperatures {
             reference_kelvin: request.reference_temperature_kelvin,
             termination_kelvin: request.termination_temperature_kelvin,
-            termination_by_channel: None,
+            termination_by_channel: at_ports.as_deref(),
         },
         boltzmann,
         abort,

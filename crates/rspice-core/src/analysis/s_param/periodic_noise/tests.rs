@@ -138,6 +138,56 @@ fn a_termination_temperature_for_each_channel_can_silence_the_load_on_every_side
     assert!(run(Some(&[290.0, 290.0, 290.0, 0.0, 0.0, -1.0])).is_err());
 }
 
+/// The network of the test above with each termination at its own port's
+/// noise temperature: port 1 at 580 K, whose sideband -1 carries twice the
+/// source's 290 K share to the output, and the load at 1000 K, silent on
+/// every sideband. F = 1 + 2 = 3.
+#[test]
+fn terminations_at_their_ports_read_each_ports_temperature_and_silence_the_load() {
+    let mut scattering = SMatrix::new(1e4, 6);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    scattering.set(5, 2, Complex64::new(half, 0.0));
+    scattering.set(5, 1, Complex64::new(0.0, half));
+    scattering.set(5, 6, Complex64::new(0.5, 0.0));
+    let intrinsic = vec![vec![Complex64::ZERO; 6]; 6];
+    let reference = PeriodicPortNoiseReference {
+        terminations_at_ports: true,
+        ..Default::default()
+    };
+    let run = |kelvins: &[Value]| {
+        derive_periodic_port_noise_at_port_temperatures_with_abort(
+            &scattering,
+            &intrinsic,
+            &[50.0, 50.0],
+            -1,
+            1,
+            &reference,
+            kelvins,
+            crate::constants::K_BOLTZMANN,
+            &NoAbort,
+        )
+        .map(|noise| noise.single_sideband.noise_factor)
+    };
+    assert!((run(&[580.0, 1000.0]).unwrap() - 3.0).abs() < 1e-12);
+    assert!((run(&[0.0, 1000.0]).unwrap() - 1.0).abs() < 1e-12);
+    assert!(run(&[580.0]).is_err());
+    assert!(run(&[580.0, -1.0]).is_err());
+    // Without the ports' temperatures there is nothing to read them at.
+    assert!(
+        derive_periodic_port_noise_with_abort(
+            &scattering,
+            &intrinsic,
+            &[50.0, 50.0],
+            -1,
+            1,
+            &reference,
+            crate::constants::K_BOLTZMANN,
+            &NoAbort,
+        )
+        .is_err()
+    );
+}
+
 #[test]
 fn periodic_noise_reference_rejects_invalid_channels_and_preserves_noiseless_through() {
     let zero = [[Complex64::ZERO; 2]; 2];

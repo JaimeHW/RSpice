@@ -152,6 +152,8 @@ impl PeriodicNetworkDraft {
                     "unused-channel temperature",
                 ),
             ),
+            // The form gives one temperature for every unused channel.
+            terminations_at_ports: false,
             image_sideband: if self.noise.image_sideband.trim().is_empty() {
                 None
             } else {

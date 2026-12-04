@@ -637,14 +637,21 @@ fn periodic_sparameter_result(
                     reference.reference_temperature_kelvin,
                     "K",
                 ),
-                (
-                    "periodic_noise_termination_temperature_kelvin",
-                    reference.termination_temperature_kelvin,
-                    "K",
-                ),
             ] {
                 measurements.push(frequency_measurement(name, value, unit));
             }
+            // With TUNUSED=PORTS each termination is at its own port's noise
+            // temperature, so no one temperature stands for them, as QPSP
+            // says.
+            measurements.push(if reference.terminations_at_ports {
+                frequency_measurement("periodic_noise_terminations_at_ports", 1.0, "1")
+            } else {
+                frequency_measurement(
+                    "periodic_noise_termination_temperature_kelvin",
+                    reference.termination_temperature_kelvin,
+                    "K",
+                )
+            });
             if let Some(image) = reference.image_sideband {
                 measurements.push(frequency_measurement(
                     "periodic_noise_image_sideband",
