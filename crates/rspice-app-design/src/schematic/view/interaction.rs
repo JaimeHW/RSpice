@@ -259,23 +259,7 @@ pub fn handle_tool_interactions(
             // The armed tool determines whether the naming transaction makes
             // a local label or an off-sheet connector at this shared anchor.
             ToolPointerAction::NetLabel(anchor) => {
-                let dialog_modal_open = state.dialog_modal_open();
-                if label_anchor_on_unmarked_crossing(state, anchor) {
-                    refuse_label_on_unmarked_crossing(ui, state, anchor);
-                } else if !crate::workbench::app::place_sequenced_net_label_in(
-                    state.model,
-                    state.workbench,
-                    dialog_modal_open,
-                    anchor,
-                ) {
-                    crate::workbench::app::open_net_label_placement_in(
-                        &mut state.design.net_label_placement,
-                        state.model,
-                        state.workbench,
-                        dialog_modal_open,
-                        anchor,
-                    );
-                }
+                handle_net_label_click(ui.ctx(), state, symbol_context, current_tool, anchor);
             }
         }
     }
@@ -651,6 +635,69 @@ fn report_unrepresentable_conductor_attachment(state: &mut CanvasParts<'_>) {
     state.prompt("No schematic point can be attached to that conductor; the wire was not started.");
 }
 
+/// A Label or Off-sheet connector click at `anchor`. A label is always on a
+/// signal: a click that misses every wire, bus and pin end places nothing and
+/// says what to click. A supply rail armed from the shelf is a symbol a wire
+/// is drawn to afterwards, so it stands on the bare sheet. On a signal the
+/// next name of an armed sequence goes down at once; otherwise the name
+/// entry opens there.
+fn handle_net_label_click(
+    ctx: &egui::Context,
+    state: &mut CanvasParts<'_>,
+    symbol_context: &SchematicSymbolContext,
+    tool: Tool,
+    anchor: Point,
+) {
+    let dialog_modal_open = state.dialog_modal_open();
+    let supply = state
+        .model
+        .schematic
+        .session
+        .editor
+        .pending_net_label_sequence
+        .as_ref()
+        .is_some_and(|sequence| sequence.kind.supply_glyph().is_some());
+    if !supply && !label_anchor_on_a_signal(state, symbol_context, anchor) {
+        state.prompt(if tool == Tool::OffSheetConnector {
+            "Nothing placed: click a wire, a bus or a pin to carry it to another sheet."
+        } else {
+            "Nothing placed: click a wire, a bus or a pin to name it."
+        });
+    } else if label_anchor_on_unmarked_crossing(state, anchor) {
+        refuse_label_on_unmarked_crossing(ctx, state, anchor);
+    } else if !crate::workbench::app::place_sequenced_net_label_in(
+        state.model,
+        state.workbench,
+        dialog_modal_open,
+        anchor,
+    ) {
+        crate::workbench::app::open_net_label_placement_in(
+            &mut state.design.net_label_placement,
+            state.model,
+            state.workbench,
+            dialog_modal_open,
+            anchor,
+        );
+    }
+}
+
+/// Whether a label at `anchor` stands on one of this sheet's wires or buses
+/// or on a pin end.
+fn label_anchor_on_a_signal(
+    state: &CanvasParts<'_>,
+    symbol_context: &SchematicSymbolContext,
+    anchor: Point,
+) -> bool {
+    let view = state.design_view();
+    view.active_wire_at(anchor).is_some()
+        || view
+            .document
+            .buses
+            .iter()
+            .any(|bus| view.object_is_visible(bus.id) && bus.contains_point(anchor))
+        || view.pin_end_near(symbol_context, anchor, 0).is_some()
+}
+
 /// Whether a label dropped at `anchor` would sit exactly where two of this
 /// sheet's wires cross with no junction, naming neither of them.
 fn label_anchor_on_unmarked_crossing(state: &CanvasParts<'_>, anchor: Point) -> bool {
@@ -665,7 +712,11 @@ fn label_anchor_on_unmarked_crossing(state: &CanvasParts<'_>, anchor: Point) -> 
         .is_unmarked_crossing(anchor)
 }
 
-fn refuse_label_on_unmarked_crossing(ui: &Ui, state: &mut CanvasParts<'_>, anchor: Point) {
+fn refuse_label_on_unmarked_crossing(
+    ctx: &egui::Context,
+    state: &mut CanvasParts<'_>,
+    anchor: Point,
+) {
     let message = format!(
         "A label at ({}, {}) would sit where two wires cross with no junction, and would join \
          neither. Place a junction there to join the wires, or drop the label onto one wire.",
@@ -676,7 +727,7 @@ fn refuse_label_on_unmarked_crossing(ui: &Ui, state: &mut CanvasParts<'_>, ancho
     state
         .workbench
         .toasts
-        .warn_with_title(ui.ctx(), "Label not placed", message);
+        .warn_with_title(ctx, "Label not placed", message);
 }
 
 /// "/" while routing: the bend of the route flips between horizontal first

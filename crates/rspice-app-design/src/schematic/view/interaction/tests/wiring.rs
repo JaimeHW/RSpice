@@ -40,6 +40,106 @@ fn the_label_tool_refuses_an_unmarked_crossing() {
     );
 }
 
+/// A Label or Off-sheet connector click on the bare sheet names nothing: it
+/// leaves no label, opens no entry, records no undo step, and the status
+/// line says what to click. The same click on a wire, a bus or a pin end
+/// opens the name entry there. A supply rail may still stand alone.
+#[test]
+fn a_label_click_off_every_signal_places_nothing_and_says_what_to_click() {
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document
+        .wires
+        .push(Wire::segment(1, Point::new(0, 0), Point::new(100, 0)));
+    document.buses.push(
+        Bus::segment(
+            2,
+            Point::new(0, 100),
+            Point::new(100, 100),
+            Some(BusDeclaration::parse("D[3:0]").unwrap()),
+        )
+        .unwrap(),
+    );
+    document.components.push(Component::new(
+        3,
+        ComponentType::Resistor,
+        Point::new(0, 200),
+    ));
+    let pin = state.model.schematic.document().components[0].terminal_positions()[0].1;
+    state.model.schematic.init_undo_history();
+    let symbol_context = schematic_symbol_context(&state);
+    let ctx = egui::Context::default();
+
+    for (tool, said) in [
+        (
+            Tool::Label,
+            "Nothing placed: click a wire, a bus or a pin to name it.",
+        ),
+        (
+            Tool::OffSheetConnector,
+            "Nothing placed: click a wire, a bus or a pin to carry it to another sheet.",
+        ),
+    ] {
+        state.model.schematic.session.editor.tool = tool;
+        handle_net_label_click(
+            &ctx,
+            &mut canvas_parts(&mut state),
+            &symbol_context,
+            tool,
+            Point::new(300, 300),
+        );
+        assert_eq!(state.prompt_text(), Some(said));
+        assert!(!state.design.net_label_placement.open);
+        assert!(state.model.schematic.document().net_labels.is_empty());
+        assert!(!state.model.schematic.can_undo());
+    }
+
+    state.model.schematic.session.editor.tool = Tool::Label;
+    for anchor in [Point::new(40, 0), Point::new(40, 100), pin] {
+        handle_net_label_click(
+            &ctx,
+            &mut canvas_parts(&mut state),
+            &symbol_context,
+            Tool::Label,
+            anchor,
+        );
+        assert!(
+            state.design.net_label_placement.open,
+            "the entry opens on {anchor:?}"
+        );
+        state.design.net_label_placement.close();
+    }
+
+    // A supply rail armed from the shelf stands on the bare sheet, for a
+    // wire to be drawn to it.
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .pending_net_label_sequence = Some(
+        rspice_schematic_editor::session::net_label_sequence::NetLabelSequence::repeating(
+            "VDD",
+            rspice_design::schematic::net_label::NetLabelKind::Supply {
+                glyph: rspice_design::schematic::net_label::SupplyGlyph::Bar,
+            },
+        ),
+    );
+    handle_net_label_click(
+        &ctx,
+        &mut canvas_parts(&mut state),
+        &symbol_context,
+        Tool::Label,
+        Point::new(300, 300),
+    );
+    let placed = &state.model.schematic.document().net_labels;
+    assert_eq!(placed.len(), 1);
+    assert_eq!(
+        (placed[0].name.as_str(), placed[0].pos),
+        ("VDD", Point::new(300, 300))
+    );
+}
+
 /// "/" while routing flips the bend: a two-click route that went across
 /// then down goes down then across, on the wire being drawn and on the
 /// next bus. The choice is written where every activation reads it back, so
