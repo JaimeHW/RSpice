@@ -234,8 +234,11 @@ pub fn property_form(
         .partition(|definition| is_identity_category(&definition.category));
     PropertyForm {
         identity,
-        groups: lead_with_lone_rows(group_by_category(&open)),
-        advanced: lead_with_lone_rows(group_by_category(&advanced)),
+        groups: lead_with_lone_rows(
+            group_by_category(&open),
+            Some(rspice_design::properties::component::get_primary_property_name(kind)),
+        ),
+        advanced: lead_with_lone_rows(group_by_category(&advanced), None),
     }
 }
 
@@ -269,18 +272,32 @@ pub fn folds_when_unset(category: &str) -> bool {
         .any(|rarely| rarely.eq_ignore_ascii_case(category))
 }
 
-/// A heading over one row says no more than the row's label: a group of one
-/// row gives up its heading, and its row joins the unheaded rows that lead
-/// the form, in schema order.
-fn lead_with_lone_rows(groups: Vec<PropertyGroup>) -> Vec<PropertyGroup> {
+/// The part's own value, the row named `value` (a resistor's resistance, a
+/// transistor's model), leaves its group to lead the form unheaded, as
+/// KiCad sets Value under Reference and a Virtuoso CDF opens on it. A
+/// heading over one row says no more than the row's label: a group of one
+/// row gives up its heading, and its row joins the unheaded rows after the
+/// value, in schema order. The headed groups follow with their other rows.
+fn lead_with_lone_rows(mut groups: Vec<PropertyGroup>, value: Option<&str>) -> Vec<PropertyGroup> {
+    let value = value.and_then(|value| {
+        groups.iter_mut().find_map(|group| {
+            let at = group.rows.iter().position(|row| row.name == value)?;
+            Some(group.rows.remove(at))
+        })
+    });
+    groups.retain(|group| !group.rows.is_empty());
     let (lone, headed): (Vec<_>, Vec<_>) =
         groups.into_iter().partition(|group| group.rows.len() == 1);
-    if lone.is_empty() {
+    let rows = value
+        .into_iter()
+        .chain(lone.into_iter().flat_map(|group| group.rows))
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
         return headed;
     }
     let lead = PropertyGroup {
         category: String::new(),
-        rows: lone.into_iter().flat_map(|group| group.rows).collect(),
+        rows,
     };
     std::iter::once(lead).chain(headed).collect()
 }
@@ -1712,6 +1729,24 @@ mod tests {
             Some(reads),
         ));
         assert!(painted(&texts, "Model"), "{texts:?}");
+    }
+
+    /// A resistor's form opens on its resistance, unheaded, before the model
+    /// and the noise switch; the rest of its electrical rows keep their
+    /// heading after them.
+    #[test]
+    fn the_parts_own_value_leads_the_form_before_the_lone_rows() {
+        let texts = painted_texts(ComponentType::Resistor, |_| {});
+        let at = |wanted: &str| {
+            position_of(&texts, wanted).unwrap_or_else(|| panic!("{wanted}: {texts:?}"))
+        };
+        // A required field's name carries its mark.
+        let resistance = at("Resistance *");
+        let model = at("Resistor model");
+        let electrical = at("Electrical");
+        assert!(resistance.y < model.y, "{texts:?}");
+        assert!(model.y < electrical.y, "{texts:?}");
+        assert!(at("Multiplier").y > electrical.y, "{texts:?}");
     }
 
     /// A group a part rarely sets is shut while the draft sets none of it,

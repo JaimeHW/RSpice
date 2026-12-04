@@ -413,6 +413,19 @@ fn the_value_row_is_named_by_its_property() {
     assert!(texts.contains(&offset), "{offset} is offered: {texts:?}");
 }
 
+/// A resistor's inspector opens on its resistance, unheaded, as the
+/// component editor does: the model and the noise switch follow it, and the
+/// rest of its electrical rows keep their heading after them.
+#[test]
+fn a_resistors_inspector_leads_with_its_resistance() {
+    let panel = Panel::with_part(ComponentType::Resistor);
+    let resistance = panel.painted("Resistance");
+    let model = panel.painted("Resistor model");
+    let electrical = panel.painted("Electrical");
+    assert!(resistance.top() < model.top(), "{:?}", panel.texts());
+    assert!(model.top() < electrical.top(), "{:?}", panel.texts());
+}
+
 /// Browse beside a transistor's model opens the component editor with its
 /// model browser over it, so a model is picked from the libraries, not typed
 /// from memory.

@@ -1796,23 +1796,21 @@ pub fn inline_parameter_contract(
             &values,
             level_supported_instance_parameters(model, component),
         );
-        // A PWL source's points are a table of their own in the component
-        // editor, so its form leaves them out; here they are the value row
-        // of their group.
-        let mut value_pending =
-            value_definition.filter(|value| !form.rows().any(|row| row.name == value.name));
         for definition in &form.identity {
             seen.insert(definition.name.to_ascii_lowercase());
             rows.push(row(definition, &definition.category, false));
         }
+        // A PWL source's points are a table of their own in the component
+        // editor, so its form leaves them out; here they are the value row,
+        // and lead the rows unheaded as every part's value does.
+        if let Some(value) =
+            value_definition.filter(|value| !form.rows().any(|row| row.name == value.name))
+        {
+            seen.insert(value.name.to_ascii_lowercase());
+            rows.push(row(value, "", false));
+        }
         for (groups, advanced) in [(&form.groups, false), (&form.advanced, true)] {
             for group in groups {
-                if let Some(value) =
-                    value_pending.take_if(|value| !advanced && value.category == group.category)
-                {
-                    seen.insert(value.name.to_ascii_lowercase());
-                    rows.push(row(value, &group.category, false));
-                }
                 for definition in &group.rows {
                     // A value that is not a sheet property has its own row
                     // in the Identity group.
@@ -1824,10 +1822,6 @@ pub fn inline_parameter_contract(
                     rows.push(row(definition, &group.category, advanced));
                 }
             }
-        }
-        if let Some(value) = value_pending {
-            seen.insert(value.name.to_ascii_lowercase());
-            rows.insert(0, row(value, &value.category, false));
         }
     }
 
