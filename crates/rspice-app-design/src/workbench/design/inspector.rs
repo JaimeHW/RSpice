@@ -738,7 +738,9 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             return;
         }
         selection::instance_table(ui, cx, &selected.iter().collect::<Vec<_>>());
-        // Whether they are left out of simulation, for every one at once.
+        // Whether they are left out of simulation, for every one at once,
+        // set off from the table so it does not read as one of its rows.
+        crate::workbench::design_system::section_block_gap(ui);
         component::simulation_exclusion_row(
             ui,
             cx,
