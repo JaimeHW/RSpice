@@ -711,17 +711,27 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     });
     // The set's own action, the form Q opens for what its instances share,
     // stands in the title band; the toolbar, the context menu and the keys
-    // act on the set too.
-    let properties_available = crate::workbench::design::own_command_available(
+    // act on the set too. Refused, it says why on hover.
+    let availability = crate::workbench::design::own_command_availability(
         cx,
         crate::workbench::design::commands::DesignCommand::ObjectProperties,
     );
+    let refusal = match availability {
+        crate::workbench::framework::command_registry::CommandAvailability::Disabled(reason) => {
+            Some(reason)
+        }
+        _ => None,
+    };
     let properties = object_title_with(
         ui,
         &format!("{total} selected"),
         instances.as_deref(),
         None,
-        vec![Button::new("Properties\u{2026}").enabled(properties_available)],
+        vec![
+            Button::new("Properties\u{2026}")
+                .enabled(availability.is_available())
+                .unavailable(refusal),
+        ],
     );
     if properties.first().is_some_and(egui::Response::clicked) {
         cx.execute(crate::workbench::design::commands::DesignCommand::ObjectProperties.key());
