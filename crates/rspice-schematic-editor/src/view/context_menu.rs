@@ -737,12 +737,15 @@ fn menu_item(
         shortcut,
         checked,
     } = item;
+    // A greyed row takes the keyboard's focus and no press, so the arrows
+    // walk every row a reader can see, as the menu bar's do, and the row
+    // says why it is grey.
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), row_height),
         if enabled {
             Sense::click()
         } else {
-            Sense::hover()
+            Sense::focusable_noninteractive()
         },
     );
     response.widget_info(|| match checked {
@@ -903,9 +906,10 @@ fn paint_row(
     theme::paint_focus_ring(ui, response, rect);
 }
 
+/// The menu opens on its first row that can be chosen; the arrows then walk
+/// every row, greyed ones included, as the menu bar's do.
 fn manage_menu_focus(ui: &mut Ui, rows: &[ContextRow], focus_first: bool) {
-    let enabled: Vec<&ContextRow> = rows.iter().filter(|row| row.enabled).collect();
-    let Some(first) = enabled.first() else {
+    let Some(first) = rows.iter().find(|row| row.enabled).or_else(|| rows.first()) else {
         return;
     };
     if focus_first {
@@ -913,7 +917,7 @@ fn manage_menu_focus(ui: &mut Ui, rows: &[ContextRow], focus_first: bool) {
         return;
     }
 
-    let current = enabled.iter().position(|row| row.response.has_focus());
+    let current = rows.iter().position(|row| row.response.has_focus());
     let movement = ui.input_mut(|input| {
         let modifiers = input.modifiers;
         if input.consume_key(modifiers, Key::ArrowDown) {
@@ -932,15 +936,15 @@ fn manage_menu_focus(ui: &mut Ui, rows: &[ContextRow], focus_first: bool) {
         return;
     };
     let next = match movement {
-        FocusMove::Next => current.map_or(0, |index| (index + 1) % enabled.len()),
-        FocusMove::Previous => current.map_or(enabled.len() - 1, |index| {
-            (index + enabled.len() - 1) % enabled.len()
+        FocusMove::Next => current.map_or(0, |index| (index + 1) % rows.len()),
+        FocusMove::Previous => current.map_or(rows.len() - 1, |index| {
+            (index + rows.len() - 1) % rows.len()
         }),
         FocusMove::First => 0,
-        FocusMove::Last => enabled.len() - 1,
+        FocusMove::Last => rows.len() - 1,
     };
-    enabled[next].response.request_focus();
-    enabled[next].response.scroll_to_me(None);
+    rows[next].response.request_focus();
+    rows[next].response.scroll_to_me(None);
 }
 
 fn paint_copy_icon(painter: &egui::Painter, rect: Rect, color: Color32) {

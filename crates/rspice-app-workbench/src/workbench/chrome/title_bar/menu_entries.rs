@@ -707,10 +707,11 @@ fn command_row(ui: &mut Ui, row: &CommandRow) -> Option<MenuChoice> {
     );
     theme::paint_focus_ring_outset(ui, &response, rect);
 
-    let response = match availability {
-        CommandAvailability::Disabled(reason) => response.on_hover_text(sentence(reason)),
-        CommandAvailability::Available | CommandAvailability::Hidden => response,
-    };
+    // The reason a greyed row gives shows for the keyboard's focus and a
+    // tap as well as for a resting pointer.
+    if let CommandAvailability::Disabled(reason) = availability {
+        crate::ui::widgets::say_menu_row_reason(&response, sentence(reason));
+    }
     if enabled && response.clicked() {
         ui.close();
         return Some(MenuChoice::for_row(row));
@@ -841,7 +842,7 @@ fn submenu_row(
                 node.set_access_key(access_key);
             }
         });
-        response.on_hover_text(sentence(reason));
+        crate::ui::widgets::say_menu_row_reason(&response, sentence(reason));
         return None;
     }
     let shown = SubMenu::new().show(ui, &response, |ui| {

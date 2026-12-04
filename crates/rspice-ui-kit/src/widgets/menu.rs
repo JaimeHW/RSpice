@@ -192,39 +192,76 @@ pub fn menu_scroll_area(rows_height: f32, max_height: f32) -> ScrollArea {
 
 /// Why a menu's greyed row is greyed, said where it covers no other row.
 pub trait MenuRowReason: Sized {
-    /// Say `reason` while the pointer rests on this row, if it is greyed (it
-    /// takes no press): beside the menu, level with the row, so the rows
-    /// under it stay readable and pressable. Where the window leaves no room
-    /// on the menu's right, the reason stands on its left.
+    /// Say `reason` as [`say_menu_row_reason`] does, if this row is greyed
+    /// (it takes no press).
     fn menu_row_reason(self, reason: impl Into<WidgetText>) -> Self;
 }
 
 impl MenuRowReason for Response {
     fn menu_row_reason(self, reason: impl Into<WidgetText>) -> Self {
         let greyed = !self.enabled() || !self.sense.senses_click();
-        if !greyed {
-            return self;
+        if greyed {
+            say_menu_row_reason(&self, reason);
         }
-        let menu = self
-            .ctx
-            .memory(|memory| memory.area_rect(self.layer_id.id))
-            .unwrap_or(self.rect);
-        let beside = Rect::from_x_y_ranges(menu.x_range(), self.rect.y_range());
-        let mut tooltip = Tooltip::for_widget(&self);
-        tooltip.popup = tooltip
-            .popup
-            .open(Tooltip::should_show_tooltip(&self, true))
-            .anchor(beside)
-            .align(RectAlign::RIGHT_START)
-            .align_alternatives(&[RectAlign::LEFT_START])
-            .gap(REASON_GAP);
-        let reason = reason.into();
-        tooltip.show(|ui| {
-            ui.set_max_width(ui.spacing().tooltip_width);
-            ui.label(reason);
-        });
         self
     }
+}
+
+/// Say `reason`, why the greyed menu row `row` is greyed, beside the menu
+/// and level with the row, so the rows under it stay readable and
+/// pressable; where the window leaves no room on the menu's right, it stands
+/// on its left. It is said while the pointer rests on the row, while the
+/// row holds the keyboard's focus, and after a press on the row until the
+/// pointer moves off it or presses again: a tap leaves no pointer resting,
+/// and the keyboard none at all.
+pub fn say_menu_row_reason(row: &Response, reason: impl Into<WidgetText>) {
+    let pressed_id = row.id.with("menu row reason: pressed");
+    let (pressed, pointer) = row.ctx.input(|input| {
+        (
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.press_origin())
+                .flatten(),
+            input.pointer.hover_pos(),
+        )
+    });
+    let pressed_here = match (pressed, pointer) {
+        (Some(origin), _) => {
+            row.rect.contains(origin) && row.ctx.layer_id_at(origin) == Some(row.layer_id)
+        }
+        (None, Some(at)) if !row.rect.contains(at) => false,
+        (None, _) => row
+            .ctx
+            .data(|data| data.get_temp::<bool>(pressed_id))
+            .unwrap_or(false),
+    };
+    row.ctx.data_mut(|data| {
+        if pressed_here {
+            data.insert_temp(pressed_id, true);
+        } else {
+            data.remove::<bool>(pressed_id);
+        }
+    });
+    let open = pressed_here || row.has_focus() || Tooltip::should_show_tooltip(row, true);
+    let menu = row
+        .ctx
+        .memory(|memory| memory.area_rect(row.layer_id.id))
+        .unwrap_or(row.rect);
+    let beside = Rect::from_x_y_ranges(menu.x_range(), row.rect.y_range());
+    let mut tooltip = Tooltip::for_widget(row);
+    tooltip.popup = tooltip
+        .popup
+        .open(open)
+        .anchor(beside)
+        .align(RectAlign::RIGHT_START)
+        .align_alternatives(&[RectAlign::LEFT_START])
+        .gap(REASON_GAP);
+    let reason = reason.into();
+    tooltip.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.label(reason);
+    });
 }
 
 /// A separator between the rows of a menu whose rows the caller paints: a
