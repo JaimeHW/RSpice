@@ -40,18 +40,21 @@ impl SchematicState {
             .plan_hierarchy_extraction(terminals, connectivity, component_bounds)
     }
 
+    /// The parent and child the plan makes. `place_child` gives the step
+    /// that sets the child's drawing on its sheet, from the drawing as made.
     pub fn materialize_hierarchy_extraction(
         &self,
         plan: &HierarchyExtractionPlan,
         library: &str,
         cell: &str,
         view: &str,
+        place_child: impl FnOnce(&SchematicDocument) -> Point,
     ) -> Result<HierarchyExtractionCandidate, super::super::hierarchy::HierarchyExtractionError>
     {
         if self.session.read_only {
             return Err(super::super::hierarchy::HierarchyExtractionError::ReadOnly);
         }
-        let candidate = self.hierarchy_source().materialize_hierarchy_extraction(
+        let mut candidate = self.hierarchy_source().materialize_hierarchy_extraction(
             plan,
             library,
             cell,
@@ -59,6 +62,8 @@ impl SchematicState {
             self.session.editor.preview_rotation,
             self.session.editor.preview_mirror_h,
         )?;
+        let child_step = place_child(&candidate.child.document);
+        candidate.child.document.translate(child_step);
         let mut parent =
             self.clone_with_design(self.design.clone_with_hierarchy_document(candidate.parent));
         parent.session.is_dirty = true;
@@ -77,6 +82,7 @@ impl SchematicState {
             instance_id: candidate.instance_id,
             instance_name: candidate.instance_name,
             binding: candidate.binding,
+            child_step,
         })
     }
 

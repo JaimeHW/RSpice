@@ -13,6 +13,7 @@ use super::probe::SchematicProbe;
 use super::validated_revision::ValidatedRevisionJournal;
 use super::wire::{Wire, WireConnection};
 use crate::drc::DrcWaivers;
+use rspice_design_model::Point;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename = "SchematicState")]
@@ -195,6 +196,42 @@ impl SchematicDocument {
         self.components
             .iter()
             .any(|component| component.port_spec().is_some())
+    }
+
+    /// Moves every object by `delta`. Connections name objects, not places,
+    /// so they hold as they are.
+    pub fn translate(&mut self, delta: Point) {
+        let shift = |point: &mut Point| {
+            point.x = point.x.saturating_add(delta.x);
+            point.y = point.y.saturating_add(delta.y);
+        };
+        for component in &mut self.components {
+            shift(&mut component.pos);
+        }
+        for wire in &mut self.wires {
+            wire.translate(delta.x, delta.y);
+        }
+        for bus in &mut self.buses {
+            bus.translate(delta);
+        }
+        for tap in &mut self.bus_taps {
+            tap.translate(delta);
+        }
+        for note in &mut self.design_notes {
+            note.translate(delta);
+        }
+        for shape in &mut self.documentation_shapes {
+            shape.translate(delta);
+        }
+        for probe in &mut self.probes {
+            shift(&mut probe.position);
+        }
+        for label in &mut self.net_labels {
+            shift(&mut label.pos);
+        }
+        for junction in &mut self.junctions {
+            shift(&mut junction.pos);
+        }
     }
 }
 

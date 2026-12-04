@@ -17,6 +17,11 @@ use crate::state::{
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use rspice_design::drc::{DrcConfig, DrcViolation, run_check_with_hierarchy};
 use rspice_design::hierarchy::HierarchySource;
+use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::symbol_resolver::SymbolResolver;
+use rspice_design_model::Point;
+use rspice_schematic_editor::view::drawing_sheet::{DrawingSheetGeometry, WorldRect};
+use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
 use crate::workbench::app::SchematicEditAuthority;
 use crate::workbench::app::actions::workspace::symbol_document::SymbolUiState;
@@ -442,6 +447,7 @@ pub fn commit_create_hierarchy(
             &library_name,
             &cell_name,
             ViewType::Schematic.display_name(),
+            |child| child_sheet_step(model, child),
         )
         .map_err(|error| error.to_string())?;
 
@@ -593,6 +599,30 @@ pub fn commit_create_hierarchy(
     };
     model.record(LogSeverity::Info, LogSource::Studio, summary.clone());
     Ok(summary)
+}
+
+/// The whole-grid step that sets the new cell's drawing on its sheet, the
+/// project's default until the cell is given sheets of its own: inside the
+/// drawing area, clear of the frame, the zones and the title block, as a
+/// drawing brought in from another program is set.
+fn child_sheet_step(model: &Model, child: &SchematicDocument) -> Point {
+    let resolver = SymbolResolver::new(
+        model.library_manager.catalog(),
+        &model.workspace.content.schematic_buffers,
+    );
+    let Some(bounds) = SchematicSymbolContext::new(child, None, &resolver, 0).content_bounds(child)
+    else {
+        return Point::origin();
+    };
+    let sheet = DrawingSheetGeometry::from_format(
+        &model
+            .workspace
+            .content
+            .design_management
+            .drawing_sheet_settings()
+            .default_format,
+    );
+    sheet.placement_step(WorldRect::from_bounds(bounds), child.grid_size)
 }
 
 fn source_schematic_with_canonical_connections(model: &Model) -> crate::state::SchematicState {

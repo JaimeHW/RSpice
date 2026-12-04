@@ -389,11 +389,15 @@ pub struct HierarchyExtractionCandidate {
     pub binding: LibraryCellInstance,
 }
 
+/// Checks that the candidates keep every source net whole and apart.
+/// `child_step` is how far the child's drawing was moved after it was made,
+/// to stand on its sheet.
 pub fn validate_candidate_connectivity(
     parent: &SchematicDocument,
     child: &SchematicDocument,
     instance_id: u64,
     plan: &HierarchyExtractionPlan,
+    child_step: Point,
     parent_point_to_net: &HashMap<Point, String>,
     child_point_to_net: &HashMap<Point, String>,
 ) -> Result<(), HierarchyExtractionError> {
@@ -471,12 +475,13 @@ pub fn validate_candidate_connectivity(
         }
     }
 
+    let child_origin = checked_sub(plan.origin, child_step)?;
     let mut child_net_by_source = HashMap::<&str, String>::new();
     let mut distinct_child_nets = HashSet::new();
     for net in &plan.nets {
         let mut resolved = None::<String>;
         for source_point in &net.selected_points {
-            let child_point = checked_sub(*source_point, plan.origin)?;
+            let child_point = checked_sub(*source_point, child_origin)?;
             let actual = child_point_to_net.get(&child_point).ok_or_else(|| {
                 HierarchyExtractionError::CandidateConnectivity(format!(
                     "a moved terminal on '{}' is disconnected in the child",

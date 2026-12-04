@@ -54,6 +54,10 @@ pub const DRAWING_SHEET_ORIGIN: (f64, f64) = (-140.0, -40.0);
 
 pub const FIT_SCREEN_INSET: f64 = 26.0;
 
+/// The clearance between a drawing set on a sheet and the edge of the area
+/// it is set in, in world units: 10 mm.
+const PLACEMENT_CLEARANCE: f64 = 40.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WorldRect {
     pub min_x: f64,
@@ -72,6 +76,16 @@ impl WorldRect {
             min_y,
             max_x: min_x + rect.width_um as f64 / unit_um,
             max_y: min_y + rect.height_um as f64 / unit_um,
+        }
+    }
+
+    /// The rectangle of world bounds given as `(min_x, min_y, max_x, max_y)`.
+    pub fn from_bounds((min_x, min_y, max_x, max_y): (i32, i32, i32, i32)) -> Self {
+        Self {
+            min_x: f64::from(min_x),
+            min_y: f64::from(min_y),
+            max_x: f64::from(max_x),
+            max_y: f64::from(max_y),
         }
     }
 
@@ -185,6 +199,68 @@ impl DrawingSheetGeometry {
     fn zone_reference(&self, world_x: f64, world_y: f64) -> Option<String> {
         let (x_um, y_um) = world_to_sheet_um(world_x, world_y);
         self.zones.as_ref()?.reference_at(x_um, y_um)
+    }
+
+    /// The part of the drawing area clear of the title block that holds
+    /// `drawing` with 10 mm to spare all round: the band above the block, or
+    /// the one beside it, whichever leaves the drawing more room. `None` when
+    /// neither holds it.
+    pub fn holding_area(&self, drawing: WorldRect) -> Option<WorldRect> {
+        let area = self.drawing_area;
+        let regions = match self.title_block {
+            None => vec![area],
+            Some(block) => vec![
+                WorldRect {
+                    max_y: block.min_y,
+                    ..area
+                },
+                WorldRect {
+                    max_x: block.min_x,
+                    ..area
+                },
+            ],
+        };
+        let width = drawing.max_x - drawing.min_x + 2.0 * PLACEMENT_CLEARANCE;
+        let height = drawing.max_y - drawing.min_y + 2.0 * PLACEMENT_CLEARANCE;
+        regions
+            .into_iter()
+            .filter(|region| {
+                region.max_x - region.min_x >= width && region.max_y - region.min_y >= height
+            })
+            .max_by(|a, b| {
+                let room = |region: &WorldRect| {
+                    ((region.max_x - region.min_x) - width)
+                        .min((region.max_y - region.min_y) - height)
+                };
+                room(a).total_cmp(&room(b))
+            })
+    }
+
+    /// The whole-grid step that sets `drawing` on this sheet: into the
+    /// middle of its [holding area](Self::holding_area), clear of the frame,
+    /// the zones and the title block; a drawing too large for that, with its
+    /// top left corner 10 mm inside the drawing area's.
+    pub fn placement_step(&self, drawing: WorldRect, grid: i32) -> Point {
+        let area = self.holding_area(drawing).unwrap_or_else(|| {
+            let min_x = self.drawing_area.min_x + PLACEMENT_CLEARANCE;
+            let min_y = self.drawing_area.min_y + PLACEMENT_CLEARANCE;
+            WorldRect {
+                min_x,
+                min_y,
+                max_x: min_x + (drawing.max_x - drawing.min_x),
+                max_y: min_y + (drawing.max_y - drawing.min_y),
+            }
+        });
+        let grid = f64::from(grid.max(1));
+        let step = |from_min: f64, from_max: f64, to_min: f64, to_max: f64| {
+            let shift = (to_min + to_max - from_min - from_max) / 2.0;
+            // A step is at most the sheet's size, far inside `i32`.
+            ((shift / grid).round() * grid) as i32
+        };
+        Point::new(
+            step(drawing.min_x, drawing.max_x, area.min_x, area.max_x),
+            step(drawing.min_y, drawing.max_y, area.min_y, area.max_y),
+        )
     }
 }
 

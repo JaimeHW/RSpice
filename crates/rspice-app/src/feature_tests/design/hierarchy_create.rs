@@ -128,3 +128,50 @@ fn commit_publishes_synchronized_cell_and_exact_project_history() {
     );
     assert_eq!(state.model.workspace.content.active_view, target_ref);
 }
+
+#[test]
+fn the_new_cell_draws_inside_its_sheet_clear_of_the_frame_and_title_block() {
+    let mut state = AppState::default();
+    let schematic = &mut state.model.schematic;
+    let r1 = schematic.add_component(ComponentType::Resistor, Point::origin());
+    let r2 = schematic.add_component(ComponentType::Resistor, Point::new(80, 0));
+    schematic.add_component(ComponentType::Resistor, Point::new(160, 0));
+    schematic.add_wire(vec![Point::new(20, 0), Point::new(60, 0)]);
+    schematic.add_wire(vec![Point::new(100, 0), Point::new(140, 0)]);
+    schematic.session.editor.selection.select_component(r1);
+    schematic.session.editor.selection.select_component(r2);
+    open_create_hierarchy_dialog(
+        &mut state.design.create_hierarchy,
+        &state.model,
+        &mut state.workbench,
+    );
+    state.design.create_hierarchy.descend = true;
+    commit_create_hierarchy(
+        &mut state.design.create_hierarchy,
+        &mut state.design.symbol,
+        &mut state.model,
+        &state.workbench,
+    )
+    .expect("transaction commits");
+
+    let (min_x, min_y, max_x, max_y) = state
+        .model
+        .schematic_symbol_context()
+        .content_bounds(state.model.schematic.document())
+        .expect("the new cell draws its parts and ports");
+    let sheet = state.model.active_drawing_sheet().geometry;
+    let area = sheet.drawing_area;
+    assert!(
+        f64::from(min_x) > area.min_x
+            && f64::from(min_y) > area.min_y
+            && f64::from(max_x) < area.max_x
+            && f64::from(max_y) < area.max_y,
+        "the drawing ({min_x}, {min_y})..({max_x}, {max_y}) stands inside the frame {area:?}"
+    );
+    if let Some(block) = sheet.title_block {
+        assert!(
+            f64::from(max_x) < block.min_x || f64::from(max_y) < block.min_y,
+            "the drawing stays clear of the title block {block:?}"
+        );
+    }
+}
