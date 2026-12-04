@@ -153,3 +153,52 @@ fn the_set_properties_action_opens_the_shared_form() {
 
     assert!(replay.app.state.design.shared_properties.open);
 }
+
+/// Two labels on one wire name one net, and the net goes by one of them.
+/// Either label, selected, inspects that net with the label's own rows, as
+/// KiCad shows a selected label wherever it lands; neither leaves the
+/// inspector on the sheet as though nothing were selected.
+#[test]
+fn a_label_inspects_the_net_it_joins_whatever_its_own_text() {
+    use crate::feature_tests::replay::Replay;
+    use rspice_app_state::state::Tool;
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    let schematic = &mut app.state.model.schematic;
+    schematic.arm_tool(Tool::Wire);
+    schematic.start_wire(Point::new(0, 0));
+    schematic.extend_wire(Point::new(200, 0));
+    schematic
+        .finish_wire(|_| false)
+        .expect("the wire is laid down");
+    schematic.arm_tool(Tool::Select);
+    let labels = [
+        schematic.add_net_label(Point::new(0, 0), "A".to_owned()),
+        schematic.add_net_label(Point::new(200, 0), "B".to_owned()),
+    ];
+    schematic.clear_undo_history();
+    let mut replay = Replay::of(app);
+
+    for label in labels {
+        replay
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_only_net_label(label);
+        let shown = replay.frames(Vec::new());
+        assert!(
+            shown.iter().any(|control| control.label == "Side"),
+            "label {label} shows its own rows: {:?}",
+            shown
+                .iter()
+                .map(|control| control.label.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+}

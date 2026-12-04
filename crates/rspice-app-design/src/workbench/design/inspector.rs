@@ -246,18 +246,36 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
             }
         }
     };
-    // A selected label names its net outright.
+    let selection = &model.schematic.session.editor.selection;
+    // The one extraction says which net a drawn point is on, as the deck
+    // emits it; traced once, and only when a label or a junction asks.
+    let connectivity = (!selection.net_labels.is_empty() || !selection.junctions.is_empty())
+        .then(|| extract(&model.schematic, None));
+    // A selected label stands for the net its point joins, whatever its own
+    // text: an OUT label on the ground net is on net 0, and a second label
+    // on a net another name already leads is on that net. Only a label on
+    // no conductor names its net by its text.
     for label in &model.schematic.document().net_labels {
-        if model
-            .schematic
-            .session
-            .editor
-            .selection
-            .net_labels
-            .contains(&label.id)
-            && !accept(&label.name)
-        {
-            return None;
+        if !selection.net_labels.contains(&label.id) {
+            continue;
+        }
+        let joined = connectivity
+            .as_ref()
+            .and_then(|connectivity| connectivity.net_at(label.pos))
+            .map(|extracted| {
+                extracted
+                    .wires
+                    .iter()
+                    .filter_map(|wire_id| nets.iter().find(|net| net.wire_ids.contains(wire_id)))
+                    .map(|net| net.name.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|names| !names.is_empty())
+            .unwrap_or_else(|| vec![label.name.as_str()]);
+        for name in joined {
+            if !accept(name) {
+                return None;
+            }
         }
     }
     for wire_id in selected_wire_ids(model) {
@@ -268,14 +286,7 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
             return None;
         }
     }
-    if !model
-        .schematic
-        .session
-        .editor
-        .selection
-        .junctions
-        .is_empty()
-    {
+    if let Some(connectivity) = &connectivity {
         // A junction marker names the conductors the one extraction puts on
         // its node, so the inspector resolves the same net the deck emits. A
         // marker standing mid-conductor is not itself a node of the traced
@@ -283,8 +294,7 @@ fn selected_net_name(model: &Model, nets: &[DesignNet]) -> Option<String> {
         // still says which net that conductor is on, so membership is never
         // re-derived here. An ambiguous crossing takes one stable seed rather
         // than joining two electrical nets.
-        let connectivity = extract(&model.schematic, None);
-        for junction in &model.schematic.session.editor.selection.junctions {
+        for junction in &selection.junctions {
             let Some(extracted) = connectivity.net_at(junction.pos).or_else(|| {
                 model
                     .schematic
