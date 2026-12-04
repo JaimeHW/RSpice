@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::analysis_kind::AnalysisKind;
 use crate::drafts::{
     AcDataDraft, AcMismatchDraft, AcSetup, DcMismatchDraft, DcSetup, DistoDraft, FftDraft,
-    NoiseDraft, TranSetup, dc_mismatch_refusals, validate_ac_mismatch,
+    NoiseDraft, TranSetup, ac_mismatch_refusals, dc_mismatch_refusals,
 };
 use crate::envelope_draft::EnvelopeDialogState;
 use crate::field_refusal::FieldRefusal;
@@ -549,7 +549,7 @@ impl AnalysisDraft {
             Self::Qpxf(draft) => draft.field_refusals(),
             Self::Qpsp(draft) => whole(draft.to_spec().err()),
             Self::DcMismatch(draft) => dc_mismatch_refusals(draft),
-            Self::AcMismatch(draft) => whole(validate_ac_mismatch(draft)),
+            Self::AcMismatch(draft) => ac_mismatch_refusals(draft),
             Self::AcData(draft) => draft.field_refusals(),
             Self::Fft(draft) => whole(draft.to_request().err()),
             _ => Vec::new(),

@@ -362,5 +362,29 @@ mod tests {
             fields.contains(&Some("Start")) && fields.contains(&Some("Max sideband")),
             "{fields:?}"
         );
+
+        let mut mismatch = rspice_simulation_contract::drafts::AcMismatchDraft::default();
+        mismatch.sweep.fstop = "high".to_owned();
+        mismatch.sigma_multiplier = "wide".to_owned();
+        assert_eq!(
+            setup
+                .analysis_draft_refusals(&AnalysisDraft::AcMismatch(mismatch))
+                .iter()
+                .map(|refusal| refusal.field)
+                .collect::<Vec<_>>(),
+            vec![Some("Stop"), Some("Sigma multiplier")]
+        );
+
+        let mut reversed = rspice_simulation_contract::drafts::AcMismatchDraft::default();
+        reversed.sweep.fstart = "10k".to_owned();
+        reversed.sweep.fstop = "1k".to_owned();
+        assert_eq!(
+            setup
+                .analysis_draft_refusals(&AnalysisDraft::AcMismatch(reversed))
+                .iter()
+                .map(|refusal| refusal.field)
+                .collect::<Vec<_>>(),
+            vec![Some("Stop")]
+        );
     }
 }

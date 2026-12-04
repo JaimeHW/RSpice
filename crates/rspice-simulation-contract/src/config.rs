@@ -12,6 +12,7 @@ mod recorded_fft;
 mod sensitivity;
 mod transient;
 
+pub(crate) use ac::AcBandField;
 pub use ac::{
     AcAnalysisConfig, AcDataAnalysisConfig, AcDataParameterColumn, AcDataTableOptions, AcSweepType,
 };

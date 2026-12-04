@@ -117,6 +117,15 @@ impl Default for AcMismatchDraft {
 }
 
 impl AcMismatchDraft {
+    /// How the band is divided, as `.AC` divides it.
+    fn spacing(&self) -> crate::config::FrequencySweep {
+        match self.sweep.sweep {
+            1 => crate::config::FrequencySweep::Octave,
+            2 => crate::config::FrequencySweep::Linear,
+            _ => crate::config::FrequencySweep::Decade,
+        }
+    }
+
     /// The specification this draft runs as, or the first field that does not
     /// read. Ranges are the specification's to refuse.
     pub fn to_spec(&self) -> Result<crate::analysis_spec::AnalysisSpec, String> {
@@ -134,11 +143,7 @@ impl AcMismatchDraft {
             start_freq: frequency(&self.sweep.fstart, "start")?,
             stop_freq: frequency(&self.sweep.fstop, "stop")?,
             points_per_unit,
-            sweep: match self.sweep.sweep {
-                1 => crate::config::FrequencySweep::Octave,
-                2 => crate::config::FrequencySweep::Linear,
-                _ => crate::config::FrequencySweep::Decade,
-            },
+            sweep: self.spacing(),
             moment_options: moment_options(
                 &self.moment_relative_tolerance,
                 &self.moment_max_points,
@@ -161,7 +166,105 @@ impl AcMismatchDraft {
 /// What an AC mismatch draft refuses on: text that does not read, then the
 /// specification's own refusal, which is the engine card's.
 pub fn validate_ac_mismatch(draft: &AcMismatchDraft) -> Option<String> {
-    draft.to_spec().and_then(|spec| spec.validate()).err()
+    ac_mismatch_refusals(draft)
+        .into_iter()
+        .next()
+        .map(|refusal| refusal.reason)
+}
+
+/// The moment rows' refusal kept at the row that does not read; what
+/// neither row holds alone is the engine's bound on the pair.
+fn refuse_moment_options(
+    refused: &mut crate::field_refusal::Refusals,
+    relative_tolerance: &str,
+    max_points: &str,
+    reason: &str,
+) {
+    let tolerance = relative_tolerance.trim();
+    let points = max_points.trim();
+    if !tolerance.is_empty() && crate::options::parse_si_value(tolerance).is_err() {
+        refused.refuse("Moment relative tolerance", reason);
+    } else if !points.is_empty() && points.parse::<usize>().is_err() {
+        refused.refuse("Maximum moment points", reason);
+    } else {
+        refused.refuse_whole(reason);
+    }
+}
+
+/// Every refusal of an AC mismatch draft, each at the row of its form that
+/// holds it, in the order [`AcMismatchDraft::to_spec`] reads them; the
+/// specification's own refusal of what reads, about the settings together.
+#[must_use]
+pub fn ac_mismatch_refusals(draft: &AcMismatchDraft) -> Vec<crate::field_refusal::FieldRefusal> {
+    let mut refused = crate::field_refusal::Refusals::default();
+    let frequency = |text: &str, which: &str| {
+        crate::options::parse_si_value(text)
+            .map_err(|error| format!("invalid {which} frequency: {error}"))
+    };
+    let point_label = crate::field_refusal::sweep_point_label(draft.sweep.sweep);
+    let num_points = refused.read(
+        point_label,
+        draft
+            .sweep
+            .points
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "the point count must be a whole number".to_owned()),
+    );
+    let start_freq = refused.read("Start", frequency(&draft.sweep.fstart, "start"));
+    let stop_freq = refused.read("Stop", frequency(&draft.sweep.fstop, "stop"));
+    if let Err(reason) = moment_options(&draft.moment_relative_tolerance, &draft.moment_max_points)
+    {
+        refuse_moment_options(
+            &mut refused,
+            &draft.moment_relative_tolerance,
+            &draft.moment_max_points,
+            &reason,
+        );
+    }
+    refused.check(
+        "Sigma multiplier",
+        crate::options::parse_si_value(&draft.sigma_multiplier)
+            .map(drop)
+            .map_err(|error| format!("invalid sigma multiplier: {error}")),
+    );
+    refused.check(
+        "Contributor limit",
+        draft
+            .contributor_limit
+            .trim()
+            .parse::<usize>()
+            .map(drop)
+            .map_err(|_| "contributor limit must be a non-negative integer".to_owned()),
+    );
+    refused.check(
+        "Share threshold",
+        dc_mismatch_share_threshold(&draft.share_threshold).map(drop),
+    );
+    // The band's ranges, in `.AC`'s words, once its three rows read; after
+    // what does not read, so the first refusal is still what reads first.
+    if refused.reads(&[point_label, "Start", "Stop"]) {
+        let band = crate::config::AcAnalysisConfig {
+            sweep_type: draft.spacing(),
+            num_points,
+            start_freq,
+            stop_freq,
+        };
+        for (field, reason) in band.band_refusals() {
+            let field = match field {
+                crate::config::AcBandField::Start => "Start",
+                crate::config::AcBandField::Stop => "Stop",
+                crate::config::AcBandField::Points => point_label,
+            };
+            refused.refuse(field, reason);
+        }
+    }
+    if refused.is_empty()
+        && let Err(reason) = draft.to_spec().and_then(|spec| spec.validate())
+    {
+        refused.refuse_whole(reason);
+    }
+    refused.into_vec()
 }
 
 /// Read an authored DC mismatch share threshold, or `None` for the card's own
@@ -230,17 +333,12 @@ pub fn dc_mismatch_refusals(draft: &DcMismatchDraft) -> Vec<crate::field_refusal
     );
     let moment_options = draft.moment_options();
     if let Err(reason) = &moment_options {
-        // The two moment rows are read in this order; what neither row
-        // holds alone is the engine's bound on the pair.
-        let tolerance = draft.moment_relative_tolerance.trim();
-        let points = draft.moment_max_points.trim();
-        if !tolerance.is_empty() && crate::options::parse_si_value(tolerance).is_err() {
-            refused.refuse("Moment relative tolerance", reason.clone());
-        } else if !points.is_empty() && points.parse::<usize>().is_err() {
-            refused.refuse("Maximum moment points", reason.clone());
-        } else {
-            refused.refuse_whole(reason.clone());
-        }
+        refuse_moment_options(
+            &mut refused,
+            &draft.moment_relative_tolerance,
+            &draft.moment_max_points,
+            reason,
+        );
     }
     if let (true, Ok(moment_options)) = (refused.is_empty(), moment_options) {
         let spec = crate::analysis_spec::AnalysisSpec::DcMismatch {

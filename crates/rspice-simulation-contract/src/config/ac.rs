@@ -21,6 +21,14 @@ pub struct AcAnalysisConfig {
     pub stop_freq: f64,
 }
 
+/// The row of a band a refusal of [`AcAnalysisConfig::validate`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AcBandField {
+    Start,
+    Stop,
+    Points,
+}
+
 impl Default for AcAnalysisConfig {
     fn default() -> Self {
         Self {
@@ -46,37 +54,63 @@ impl AcAnalysisConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<(), Vec<String>> {
-        let mut errors = Vec::new();
-
-        if !self.start_freq.is_finite() {
-            errors.push("Start frequency must be finite".to_string());
-        } else if self.start_freq < 0.0
-            || (self.start_freq == 0.0 && self.sweep_type != FrequencySweep::Linear)
-        {
-            errors.push(
-                "Start frequency must be nonnegative for LIN and positive for DEC/OCT".to_string(),
-            );
-        }
-        if !self.stop_freq.is_finite() {
-            errors.push("Stop frequency must be finite".to_string());
-        } else if self.stop_freq < 0.0 {
-            errors.push("Stop frequency must be nonnegative".to_string());
-        }
-        if self.start_freq.is_finite()
-            && self.stop_freq.is_finite()
-            && self.start_freq > self.stop_freq
-        {
-            errors.push("Start frequency must not exceed stop frequency".to_string());
-        }
-        if self.num_points == 0 {
-            errors.push("Number of points must be positive".to_string());
-        }
-
+        let errors: Vec<String> = self
+            .band_refusals()
+            .into_iter()
+            .map(|(_, error)| error)
+            .collect();
         if errors.is_empty() {
             Ok(())
         } else {
             Err(errors)
         }
+    }
+
+    /// Every rule the band breaks, with the row each is about; two ends in
+    /// the wrong order are Stop's to put right.
+    pub(crate) fn band_refusals(&self) -> Vec<(AcBandField, String)> {
+        let mut errors = Vec::new();
+
+        if !self.start_freq.is_finite() {
+            errors.push((
+                AcBandField::Start,
+                "Start frequency must be finite".to_string(),
+            ));
+        } else if self.start_freq < 0.0
+            || (self.start_freq == 0.0 && self.sweep_type != FrequencySweep::Linear)
+        {
+            errors.push((
+                AcBandField::Start,
+                "Start frequency must be nonnegative for LIN and positive for DEC/OCT".to_string(),
+            ));
+        }
+        if !self.stop_freq.is_finite() {
+            errors.push((
+                AcBandField::Stop,
+                "Stop frequency must be finite".to_string(),
+            ));
+        } else if self.stop_freq < 0.0 {
+            errors.push((
+                AcBandField::Stop,
+                "Stop frequency must be nonnegative".to_string(),
+            ));
+        }
+        if self.start_freq.is_finite()
+            && self.stop_freq.is_finite()
+            && self.start_freq > self.stop_freq
+        {
+            errors.push((
+                AcBandField::Stop,
+                "Start frequency must not exceed stop frequency".to_string(),
+            ));
+        }
+        if self.num_points == 0 {
+            errors.push((
+                AcBandField::Points,
+                "Number of points must be positive".to_string(),
+            ));
+        }
+        errors
     }
 }
 
