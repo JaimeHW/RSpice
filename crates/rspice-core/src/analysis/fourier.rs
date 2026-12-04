@@ -1865,7 +1865,11 @@ mod shared_grid_tests {
                         assert_eq!(alone.1.to_bits(), shared.1.to_bits());
                     }
                 }
-                (Err(alone), Err(shared)) => assert_eq!(&alone, shared),
+                // A refused NaN never equals itself, so the errors are
+                // compared by what they say.
+                (Err(alone), Err(shared)) => {
+                    assert_eq!(format!("{alone:?}"), format!("{shared:?}"))
+                }
                 (alone, shared) => panic!("alone {alone:?}, shared {shared:?}"),
             }
         }
