@@ -269,6 +269,9 @@ fn take_step<H>(
         // left to arbitrate.
         parts.model.retire_replaced_redo_steps();
     }
+    if take_joined_steps(&mut parts, direction) {
+        return;
+    }
     if setup_step_comes_first(
         parts.model,
         parts.design.restore.symbol,
@@ -288,6 +291,38 @@ fn take_step<H>(
     if !take_document_history_step(&mut parts, direction) && !project_first {
         take_project_history_step(&mut parts, direction);
     }
+}
+
+/// Take every step one gesture recorded across the setup and the drawing,
+/// a probe's saved output and its flag, as the one step the reader made:
+/// they share a place in the global order ([`crate::state::one_undo_step`]),
+/// and they are taken back, or put back, together and keep sharing one.
+/// False when the setup's next step and the drawing's are not one gesture.
+fn take_joined_steps(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) -> bool {
+    let setup = |model: &Model| match direction {
+        HistoryDirection::Undo => model.simulation_setup_undo_sequence(),
+        HistoryDirection::Redo => model.simulation_setup_redo_sequence(),
+    };
+    let drawing = |model: &Model| match direction {
+        HistoryDirection::Undo => model.schematic.history().undo_sequence(),
+        HistoryDirection::Redo => model.live_schematic_redo_sequence(),
+    };
+    let gesture = match (setup(parts.model), drawing(parts.model)) {
+        (Some(setup), Some(drawing)) if setup == drawing => setup,
+        _ => return false,
+    };
+    if parts.wb.workspace != Workspace::Design
+        || parts.model.workspace.content.active_view_type() == Some(ViewType::Symbol)
+    {
+        return false;
+    }
+    crate::state::one_undo_step(|| {
+        while setup(parts.model) == Some(gesture) && take_setup_history_step(parts, direction) {}
+        while drawing(parts.model) == Some(gesture) && take_document_history_step(parts, direction)
+        {
+        }
+    });
+    true
 }
 
 /// Where the project history's next step `direction` sits in the global
@@ -325,18 +360,24 @@ fn document_sequence(
 /// never reaches past it into the design, which is undone where it is drawn.
 /// Design takes it too when it is the newer step, the setup being edited on
 /// Design's Setup tab as well.
-fn take_setup_history_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) {
+fn take_setup_history_step(parts: &mut HistoryStepParts<'_>, direction: HistoryDirection) -> bool {
     let stepped = match direction {
         HistoryDirection::Undo => parts.model.undo_simulation_setup(),
         HistoryDirection::Redo => parts.model.redo_simulation_setup(),
     };
     match stepped {
-        Some(Ok(_)) => rspice_app_runs::workbench::preflight::invalidate(
-            &mut parts.runs.preflight,
-            parts.run_controller,
-        ),
-        Some(Err(error)) => parts.wb.prompt(error),
-        None => {}
+        Some(Ok(_)) => {
+            rspice_app_runs::workbench::preflight::invalidate(
+                &mut parts.runs.preflight,
+                parts.run_controller,
+            );
+            true
+        }
+        Some(Err(error)) => {
+            parts.wb.prompt(error);
+            false
+        }
+        None => false,
     }
 }
 

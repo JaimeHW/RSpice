@@ -1,5 +1,7 @@
 //! Editor selection and dirty-state restoration for cancelled document edits.
-pub use super::committed_history::{SchematicSnapshot, UndoSequence, next_undo_sequence};
+pub use super::committed_history::{
+    SchematicSnapshot, UndoSequence, next_undo_sequence, one_undo_step,
+};
 
 #[derive(Debug, Clone)]
 pub(super) struct OperationCancelState {

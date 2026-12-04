@@ -1761,11 +1761,16 @@ pub(crate) fn probe_is_kept(model: &Model, name: &str, display: &str) -> bool {
 /// a flag on one of the net's wires says so, and the plot shows it. Pressed
 /// again on a kept net, the flags come off and the plan stops saving it.
 /// Whether the plan changed.
+/// What it saves and the flag are one step, which one Undo takes back.
 pub(crate) fn toggle_kept_net_with_feedback(
     state: &mut CanvasParts<'_>,
     name: &str,
     display: &str,
 ) -> bool {
+    crate::state::one_undo_step(|| toggle_kept_net_steps(state, name, display))
+}
+
+fn toggle_kept_net_steps(state: &mut CanvasParts<'_>, name: &str, display: &str) -> bool {
     if let Err(reason) = probe_edit_identity_is_current(state) {
         state.prompt(format!("{display} not kept: {reason}."));
         return false;
@@ -2572,7 +2577,17 @@ fn probe_power(state: &mut CanvasParts<'_>, place: Point, symbol_context: &Schem
 /// Ground at the minus end is a probe of the other net, with its marker;
 /// ground at the plus end reads the other net negated. Returns the markers
 /// kept with their signs, or `None` when nothing was probed.
+/// What it saves and its flags are one step, which one Undo takes back.
 pub(super) fn probe_difference(
+    state: &mut CanvasParts<'_>,
+    plus_at: Point,
+    minus_at: Point,
+    symbol_context: &SchematicSymbolContext,
+) -> Option<Vec<u64>> {
+    crate::state::one_undo_step(|| probe_difference_steps(state, plus_at, minus_at, symbol_context))
+}
+
+fn probe_difference_steps(
     state: &mut CanvasParts<'_>,
     plus_at: Point,
     minus_at: Point,
@@ -2808,7 +2823,21 @@ fn probe_subject_at(
         .map(ProbeSubject::Part)
 }
 
+/// Probe `subject` at `grid_pos`: what it saves for the next run and the flag
+/// that says so are one step, which one Undo takes back.
 fn probe_subject(
+    state: &mut CanvasParts<'_>,
+    grid_pos: Point,
+    subject: Option<ProbeSubject>,
+    symbol_context: &SchematicSymbolContext,
+    plot: ProbePlot,
+) {
+    crate::state::one_undo_step(|| {
+        probe_subject_steps(state, grid_pos, subject, symbol_context, plot);
+    });
+}
+
+fn probe_subject_steps(
     state: &mut CanvasParts<'_>,
     grid_pos: Point,
     subject: Option<ProbeSubject>,

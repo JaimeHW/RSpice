@@ -1,6 +1,7 @@
 //! A probe placed on the sheet before any run saves its signal in the active
 //! test's plan, and that change is a step of the setup's own history: Undo on
-//! a Simulate page takes it back, as it takes back an edit made there.
+//! a Simulate page takes it back, as it takes back an edit made there. On the
+//! drawing the output and its flag are one step, which one Undo takes back.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_design::schematic::view::gesture_commits::click_probe;
@@ -71,4 +72,63 @@ fn a_probe_placed_before_any_run_is_a_setup_step_undone_from_simulate() {
     );
     app.execute_command_key(ids::REDO);
     assert_eq!(saved_outputs(&app), probed, "and Redo saves it again");
+}
+
+/// The flags on the drawing.
+fn flags(app: &RSpiceApp) -> usize {
+    app.state.model.schematic.document().probes.len()
+}
+
+/// A probe before any run saves its signal and keeps a flag for it, and a
+/// two-net drag saves both nets and flags both ends; on the drawing, each is
+/// one gesture, which one Undo takes back whole and one Redo puts back.
+#[test]
+fn one_undo_in_design_takes_back_a_whole_probe() {
+    use rspice_app_design::schematic::view::gesture_commits::drag_probe;
+    let host = state_with_current_clean_drc();
+    let mut app = RSpiceApp::test_instance();
+    app.state.model = host.model;
+    app.state.runs = host.runs;
+    // Two nets, P and Q, drawn away from everything else on the sheet.
+    for (y, name) in [(2000, "P"), (2100, "Q")] {
+        let (a, b) = (Point::new(2000, y), Point::new(2040, y));
+        app.state.model.schematic.add_wire(vec![a, b]);
+        app.state.model.schematic.add_net_label(a, name.to_owned());
+    }
+    app.state.sync_active_schematic_to_workspace();
+    app.state.workbench.activate(Workspace::Design);
+    assert!(app.state.model.simulation.active_run().is_none());
+    let (before, flagged) = (saved_outputs(&app), flags(&app));
+    let undo_and_redo = |app: &mut RSpiceApp, what: &str| {
+        let (probed, probed_flags) = (saved_outputs(app), flags(app));
+        assert!(
+            probed.len() > before.len() && probed_flags > flagged,
+            "{what}"
+        );
+        app.execute_command_key(ids::UNDO);
+        assert_eq!(saved_outputs(app), before, "one Undo unsaves the {what}");
+        assert_eq!(flags(app), flagged, "and takes its flags off");
+        app.execute_command_key(ids::REDO);
+        assert_eq!(
+            saved_outputs(app),
+            probed,
+            "one Redo saves the {what} again"
+        );
+        assert_eq!(flags(app), probed_flags, "with its flags");
+        app.execute_command_key(ids::UNDO);
+        assert_eq!((saved_outputs(app), flags(app)), (before.clone(), flagged));
+    };
+
+    click_probe(&mut app.state.canvas_frame(), Point::new(2020, 2000));
+    app.after_contribution();
+    undo_and_redo(&mut app, "probe of P");
+
+    drag_probe(
+        &mut app.state.canvas_frame(),
+        Point::new(2020, 2000),
+        Point::new(2020, 2100),
+    );
+    app.after_contribution();
+    assert_eq!(saved_outputs(&app).len(), before.len() + 2);
+    undo_and_redo(&mut app, "two-net probe of P and Q");
 }

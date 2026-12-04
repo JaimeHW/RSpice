@@ -141,7 +141,7 @@ pub use state::{
 };
 pub(crate) use state::{SchematicEditorMut, SchematicEditorRef, SchematicSession};
 pub use tool::Tool;
-pub use undo_history::{SchematicSnapshot, UndoSequence, next_undo_sequence};
+pub use undo_history::{SchematicSnapshot, UndoSequence, next_undo_sequence, one_undo_step};
 pub use validated_revision::{
     AdvisoryDisposition, MAX_VALIDATED_REVISION_NOTE_LEN, ValidatedRevisionChange,
     ValidatedRevisionChangeKind, ValidatedRevisionDependency, ValidatedRevisionDomain,

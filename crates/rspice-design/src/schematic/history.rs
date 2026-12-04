@@ -42,11 +42,39 @@ pub const UNSTAMPED_UNDO_SEQUENCE: UndoSequence = 0;
 
 static NEXT_UNDO_SEQUENCE: AtomicU64 = AtomicU64::new(UNSTAMPED_UNDO_SEQUENCE + 1);
 
+thread_local! {
+    /// The sequence every boundary draws while [`one_undo_step`] runs.
+    static ONE_STEP: std::cell::Cell<Option<UndoSequence>> = const { std::cell::Cell::new(None) };
+}
+
 /// Draw the next global sequence. Every commit boundary — this module's
 /// `commit`, `undo` and `redo`, and every project-level transaction
 /// record — must call this and nothing else.
 pub fn next_undo_sequence() -> UndoSequence {
-    NEXT_UNDO_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ONE_STEP
+        .with(std::cell::Cell::get)
+        .unwrap_or_else(|| NEXT_UNDO_SEQUENCE.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Run `steps` with every boundary inside it drawing one sequence, so the
+/// records one gesture commits to several histories (a plan's output and the
+/// drawing's flag for it) sit at one place in the global order, where one
+/// Undo takes them all back and one Redo puts them all back. A call inside
+/// another joins the outer one.
+pub fn one_undo_step<R>(steps: impl FnOnce() -> R) -> R {
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            ONE_STEP.with(|held| held.set(None));
+        }
+    }
+    if ONE_STEP.with(std::cell::Cell::get).is_some() {
+        return steps();
+    }
+    let sequence = NEXT_UNDO_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    ONE_STEP.with(|held| held.set(Some(sequence)));
+    let _release = Release;
+    steps()
 }
 
 /// A snapshot of the undoable portion of schematic state
