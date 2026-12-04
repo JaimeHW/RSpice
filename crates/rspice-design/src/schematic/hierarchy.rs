@@ -14,7 +14,7 @@ use super::{
     document::SchematicDocument,
     identity::SchematicIdentity,
     junction_edit,
-    net_label::NetLabel,
+    net_label::{NetLabel, NetLabelKind},
     port::{PortContract, PortDirection, PortDiscipline, PortSignalType, PortSpec},
     rotation::Rotation,
     terminal_connection, wire_edit,
@@ -99,6 +99,23 @@ impl HierarchyDocument {
     }
     fn add_net_label(&mut self, pos: Point, name: String) {
         junction_edit::add_net_label(&mut self.document, &mut self.identity, pos, name);
+        self.topology_changes = self.topology_changes.wrapping_add(1);
+    }
+    /// `label` at `pos`, on the side it stood and drawn as it was. A rail
+    /// stays a rail; an off-sheet connector names a plain label, since the
+    /// new cell has no other sheet for it to continue on.
+    fn copy_net_label(&mut self, pos: Point, label: &NetLabel) {
+        let id = self.identity.allocate(&self.document);
+        let kind = match label.kind {
+            NetLabelKind::OffSheet { .. } => NetLabelKind::Local,
+            kind => kind,
+        };
+        self.document.net_labels.push(NetLabel {
+            id,
+            pos,
+            kind,
+            ..label.clone()
+        });
         self.topology_changes = self.topology_changes.wrapping_add(1);
     }
 }
@@ -356,7 +373,7 @@ struct PlannedNet {
     /// synthesized shortest path between terminals.
     paths: Vec<Vec<Point>>,
     child_junctions: Vec<Point>,
-    child_labels: Vec<(Point, String)>,
+    child_labels: Vec<NetLabel>,
     parent_segments: Vec<(Point, Point)>,
     boundary: bool,
     global_ground: bool,
@@ -758,7 +775,7 @@ impl HierarchySource<'_> {
                     connectivity.point_to_net.get(&label.pos) == Some(&source_name)
                         && point_is_in_child(label.pos)
                 })
-                .map(|label| (label.pos, label.name.clone()))
+                .cloned()
                 .collect::<Vec<_>>();
 
             if boundary {
@@ -872,8 +889,8 @@ impl HierarchySource<'_> {
             for junction in &net.child_junctions {
                 child.add_junction(checked_sub(*junction, plan.origin)?);
             }
-            for (position, name) in &net.child_labels {
-                child.add_net_label(checked_sub(*position, plan.origin)?, name.clone());
+            for label in &net.child_labels {
+                child.copy_net_label(checked_sub(label.pos, plan.origin)?, label);
             }
         }
         for net in plan
@@ -884,7 +901,7 @@ impl HierarchySource<'_> {
             .filter(|net| {
                 !net.child_labels
                     .iter()
-                    .any(|(_, name)| name.eq_ignore_ascii_case(&net.source_name))
+                    .any(|label| label.name.eq_ignore_ascii_case(&net.source_name))
             })
         {
             let position = checked_sub(net.selected_points[0], plan.origin)?;
@@ -2055,6 +2072,118 @@ mod tests {
             .collect::<Vec<_>>();
         names.sort_unstable();
         assert_eq!(names, ["R1_p", "out"]);
+    }
+
+    /// A boxed label comes out in the child on the side it stood, drawn as
+    /// it was: a name left of its pin stays left, a rail stays a rail (and
+    /// so stays global). An off-sheet connector, with no other sheet in the
+    /// new cell, names a plain label.
+    #[test]
+    fn boxed_labels_keep_their_side_and_kind_in_the_child() {
+        let mut document = SchematicDocument::default();
+        for (id, name, x) in [(1, "R1", 0), (2, "R2", 200)] {
+            let mut component = Component::new(id, ComponentType::Resistor, Point::new(x, 0));
+            component.name = name.to_owned();
+            document.components.push(component);
+        }
+        let pins = |id: usize| {
+            let positions = document.components[id].terminal_positions();
+            (positions[0].1, positions[1].1)
+        };
+        let ((r1_in, r1_out), (r2_in, r2_out)) = (pins(0), pins(1));
+        let middle = Point::new((r1_out.x + r2_in.x) / 2, r1_out.y);
+        document
+            .wires
+            .push(super::super::wire::Wire::new(3, vec![r1_out, r2_in]));
+        let mut mid = NetLabel::new(4, middle, "mid");
+        mid.side = super::super::net_label::NetLabelSide::Left;
+        document.net_labels.push(mid);
+        document.net_labels.push(NetLabel::supply(
+            5,
+            r1_in,
+            "VDD",
+            super::super::net_label::SupplyGlyph::Arrow,
+        ));
+        let mut out = NetLabel::off_sheet(
+            6,
+            r2_out,
+            "out",
+            rspice_design_model::design_management::CrossSheetPortDirection::Output,
+        );
+        out.side = super::super::net_label::NetLabelSide::Below;
+        document.net_labels.push(out);
+        let mut identity = SchematicIdentity::with_cursor(7);
+        identity.recalculate(&mut document);
+        let selected = HashSet::from([1, 2]);
+        let source = HierarchySource {
+            document: &document,
+            identity: &identity,
+            topology_version: 7,
+            selected_components: &selected,
+            selected_count: 2,
+        };
+        let terminals = document
+            .components
+            .iter()
+            .flat_map(|component| {
+                component
+                    .terminal_positions()
+                    .into_iter()
+                    .map(|(name, point)| HierarchyExtractionTerminal {
+                        component_id: component.id,
+                        terminal_name: name.to_owned(),
+                        point,
+                        direction: None,
+                        discipline: PortDiscipline::Electrical,
+                    })
+            })
+            .collect::<Vec<_>>();
+        let connectivity = HierarchyNetConnectivity {
+            point_to_net: HashMap::from([
+                (r1_in, "VDD".to_owned()),
+                (r1_out, "mid".to_owned()),
+                (middle, "mid".to_owned()),
+                (r2_in, "mid".to_owned()),
+                (r2_out, "out".to_owned()),
+            ]),
+            net_segments: HashMap::from([("mid".to_owned(), vec![(r1_out, r2_in)])]),
+        };
+        let plan = source
+            .plan_hierarchy_extraction(&terminals, &connectivity, &HashMap::new())
+            .unwrap();
+        let candidate = source
+            .materialize_hierarchy_extraction(
+                &plan,
+                "work",
+                "child",
+                "schematic",
+                Rotation::R0,
+                false,
+            )
+            .unwrap();
+
+        let child = |name: &str| {
+            candidate
+                .child
+                .document
+                .net_labels
+                .iter()
+                .find(|label| label.name == name)
+                .unwrap_or_else(|| panic!("no {name} label in the child"))
+                .clone()
+        };
+        let mid = child("mid");
+        assert_eq!(mid.side, super::super::net_label::NetLabelSide::Left);
+        assert_eq!(mid.kind, NetLabelKind::Local);
+        assert_eq!(
+            child("VDD").kind,
+            NetLabelKind::Supply {
+                glyph: super::super::net_label::SupplyGlyph::Arrow
+            }
+        );
+        let out = child("out");
+        assert_eq!(out.kind, NetLabelKind::Local);
+        assert_eq!(out.side, super::super::net_label::NetLabelSide::Below);
     }
 
     #[test]
