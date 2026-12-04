@@ -9,7 +9,6 @@ use super::*;
 pub struct DesignManagementOwnershipReceipt {
     pub catalog_revision: u64,
     pub affected_sheet_catalogs: usize,
-    pub remapped_variant_objects: usize,
     pub remapped_annotation_objects: usize,
 }
 
