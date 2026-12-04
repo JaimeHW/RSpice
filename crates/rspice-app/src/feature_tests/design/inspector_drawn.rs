@@ -202,3 +202,38 @@ fn a_label_inspects_the_net_it_joins_whatever_its_own_text() {
         );
     }
 }
+
+/// A probe's Save and Plot are the inspector's switches on its rows: a
+/// press on Save stops each run saving the signal, as the box it replaced
+/// did.
+#[test]
+fn a_press_on_a_probes_save_switch_stops_it_saving_the_signal() {
+    use crate::feature_tests::replay::Replay;
+    use egui::accesskit::Role;
+    use rspice_app_state::workbench::workspace::Workspace;
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .probes
+        .push(
+            SchematicProbe::new(5, Point::new(10, 20), "P1", Some("V(out)".to_owned()))
+                .expect("a bound probe is well formed"),
+        );
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_probe(5);
+    let mut replay = Replay::of(app);
+
+    replay.click("Save", Role::CheckBox);
+
+    let probe = &replay.app.state.model.schematic.document().probes[0];
+    assert!(!probe.enabled, "the run no longer saves the signal");
+}

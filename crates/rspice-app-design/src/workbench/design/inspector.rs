@@ -53,7 +53,7 @@ use rspice_design::drc::{DrcLocation, DrcViolation};
 use rspice_design::hierarchy::HierarchySource;
 
 use crate::workbench::docks::inspector::shared::{
-    action_stack, checks_current, count_label, current_findings, findings_problem,
+    checks_current, count_label, current_findings, findings_problem,
 };
 use crate::workbench::docks::inspector::soa::{ComponentSoaDisplay, component_soa_display};
 use rspice_ui_kit::panels::inspector::muted_inspector_copy;
@@ -904,7 +904,23 @@ pub fn probe_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
         Some(crate::state::DifferenceEnd::Plus) => "Two-net probe, plus end",
         Some(crate::state::DifferenceEnd::Minus) => "Two-net probe, minus end",
     };
-    object_title(ui, &probe.reference, Some(kind), None);
+    // Showing the signal is the panel's one action, in the title band where
+    // a part's Properties and a net's Plot V stand.
+    let pressed = object_title_with(
+        ui,
+        &probe.reference,
+        Some(kind),
+        None,
+        bound
+            .map(|_| Button::new("Show in results").icon(Icon::Results))
+            .into_iter()
+            .collect(),
+    );
+    let show = pressed.first().is_some_and(egui::Response::clicked);
+
+    let writable = !cx.model.schematic_edit_read_only();
+    let mut enabled = probe.enabled;
+    let mut plot_on_materialization = probe.plot_on_materialization;
     let labels = inspector_label_width(ui, std::iter::empty());
     crate::workbench::design_system::label_column(ui, labels, |ui| {
         section_block_gap(ui);
@@ -917,28 +933,31 @@ pub fn probe_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
             bound.is_none().then_some(Problem::Warning),
         );
         sheet_row(ui, cx.model, id);
+        // Whether each run saves the signal, and plots it once saved, as
+        // the Save and Plot columns of ADE's outputs say.
+        let save =
+            crate::workbench::design_system::property_row_switch(ui, "Save", enabled, writable);
+        if save.changed() {
+            enabled = !enabled;
+        }
+        if !writable {
+            save.on_hover_text("The active schematic is read-only.");
+        }
+        let plot = crate::workbench::design_system::property_row_switch(
+            ui,
+            "Plot",
+            plot_on_materialization,
+            writable && enabled,
+        );
+        if plot.changed() {
+            plot_on_materialization = !plot_on_materialization;
+        }
+        if !writable {
+            plot.on_hover_text("The active schematic is read-only.");
+        } else if !enabled {
+            plot.on_hover_text("Save the signal before choosing to plot it.");
+        }
     });
-
-    let writable = !cx.model.schematic_edit_read_only();
-    let mut enabled = probe.enabled;
-    section_block_gap(ui);
-    let enabled_response = ui.add_enabled(
-        writable,
-        egui::Checkbox::new(&mut enabled, "Save this signal"),
-    );
-    if !writable {
-        enabled_response.on_disabled_hover_text("The active schematic is read-only.");
-    }
-    let mut plot_on_materialization = probe.plot_on_materialization;
-    let plot_response = ui.add_enabled(
-        writable && enabled,
-        egui::Checkbox::new(&mut plot_on_materialization, "Plot after the next run"),
-    );
-    if !writable {
-        plot_response.on_disabled_hover_text("The active schematic is read-only.");
-    } else if !enabled {
-        plot_response.on_disabled_hover_text("Save the signal before choosing to plot it.");
-    }
     if enabled != probe.enabled || plot_on_materialization != probe.plot_on_materialization {
         let changed = cx
             .model
@@ -953,36 +972,27 @@ pub fn probe_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
         }
     }
 
-    let Some(expression) = bound else {
-        return;
-    };
-    action_stack(ui, |ui| {
-        if Button::new("Show in results")
-            .icon(Icon::Results)
-            .show(ui)
-            .clicked()
-        {
-            if writable {
-                let changed = crate::schematic::view::ensure_probe_visible_with_feedback(
-                    &mut crate::schematic::view::canvas_parts_in(cx),
-                    expression,
-                    expression,
-                );
-                if changed {
-                    rspice_app_runs::workbench::preflight::invalidate(
-                        &mut cx.runs.preflight,
-                        &mut *cx.handles.run_controller,
-                    );
-                }
-            } else {
-                crate::schematic::view::ensure_retained_probe_visible_with_feedback(
-                    &mut crate::schematic::view::canvas_parts_in(cx),
-                    expression,
-                    expression,
+    if let Some(expression) = bound.filter(|_| show) {
+        if writable {
+            let changed = crate::schematic::view::ensure_probe_visible_with_feedback(
+                &mut crate::schematic::view::canvas_parts_in(cx),
+                expression,
+                expression,
+            );
+            if changed {
+                rspice_app_runs::workbench::preflight::invalidate(
+                    &mut cx.runs.preflight,
+                    &mut *cx.handles.run_controller,
                 );
             }
+        } else {
+            crate::schematic::view::ensure_retained_probe_visible_with_feedback(
+                &mut crate::schematic::view::canvas_parts_in(cx),
+                expression,
+                expression,
+            );
         }
-    });
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
