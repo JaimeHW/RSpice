@@ -356,7 +356,7 @@ fn family_line(component: &Component) -> String {
         crate::state::stimulus_library::definition::StimulusKind::of(component.kind),
     ) {
         (Some(family), Some(kind)) => format!("{} \u{00b7} {}", family.label(), kind.word()),
-        _ => component.kind.display_name().to_owned(),
+        _ => component.kind_name().into_owned(),
     }
 }
 
@@ -462,7 +462,7 @@ pub fn commit_adoption(
     Ok(if re_placed {
         format!(
             "{reference} was re-placed as {} and adopted {} r{}; both terminals kept their nets.",
-            definition.component_type().display_name(),
+            rspice_schematic_editor::primitive_name(definition.component_type()),
             definition.name(),
             definition.revision(),
         )

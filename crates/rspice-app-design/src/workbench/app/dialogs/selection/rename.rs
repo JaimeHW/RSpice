@@ -321,7 +321,7 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
 pub fn object_context(target: &RenameSelectionTarget) -> String {
     match target {
         RenameSelectionTarget::Component(component) => {
-            format!("{} {}", component.kind.display_name(), component.name)
+            format!("{} {}", component.kind_name(), component.name)
         }
         RenameSelectionTarget::NetLabel(label) => format!("Net label {}", label.name),
         RenameSelectionTarget::NamedNet(net) => format!("Net {}", net.name),

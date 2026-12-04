@@ -148,7 +148,7 @@ pub fn source_spec(component: &Component) -> Result<SourceSpec, String> {
     let specification = specification_of(&card).ok_or_else(|| {
         format!(
             "{} '{}' emitted a card with no source specification",
-            component.kind.display_name(),
+            component.kind_name(),
             component.name
         )
     })?;

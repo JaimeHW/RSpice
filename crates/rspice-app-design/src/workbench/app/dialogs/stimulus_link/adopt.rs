@@ -649,7 +649,7 @@ fn preview_pane(
     let width = ui.available_width();
     let unit = placed_sources::source_unit(component);
     let family = StimulusFamily::of(component.kind).map_or_else(
-        || component.kind.display_name().to_owned(),
+        || component.kind_name().into_owned(),
         |family| family.label().to_owned(),
     );
     egui::Frame::NONE

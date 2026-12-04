@@ -519,7 +519,7 @@ impl ReplaceInstance<'_> {
         source: &SchematicReplacementAuthority,
         resolved: &ResolvedReplacement,
     ) {
-        let master = master_name(source.source_component()).to_owned();
+        let master = master_name(source.source_component()).into_owned();
         let outcome =
             every_instance_authorities(self.registry, self.model, source).and_then(|authorities| {
                 self.model
@@ -1129,13 +1129,13 @@ fn current_display(component: &Component) -> String {
     format!("{} \u{00b7} {}", component.name, master_name(component))
 }
 
-/// The name a placed part's master is read by: its cell, or its kind.
-fn master_name(component: &Component) -> &str {
-    component
-        .library_cell
-        .as_ref()
-        .map(|binding| binding.cell.as_str())
-        .unwrap_or_else(|| component.kind.display_name())
+/// The name a placed part's master is read by: its cell, or its kind as
+/// the palette names it.
+fn master_name(component: &Component) -> std::borrow::Cow<'static, str> {
+    component.library_cell.as_ref().map_or_else(
+        || component.kind_name(),
+        |binding| std::borrow::Cow::Owned(binding.cell.clone()),
+    )
 }
 
 /// Whether two placed parts are instances of one master: the same kind and
@@ -1398,7 +1398,9 @@ pub(crate) mod tests {
 
         let prompt = state.prompt_text().unwrap_or_default().to_owned();
         assert!(
-            prompt.starts_with(&format!("Replaced 2 instances of V DC with {replacement};")),
+            prompt.starts_with(&format!(
+                "Replaced 2 instances of Voltage Source with {replacement};"
+            )),
             "{prompt}"
         );
         let after = masters(&state);
@@ -1412,7 +1414,7 @@ pub(crate) mod tests {
     fn current_display_uses_stable_reference_and_master() {
         let component = Component::new(9, ComponentType::VoltageSource, Point::origin())
             .with_name_value("VREF", "1.2");
-        assert_eq!(current_display(&component), "VREF \u{00b7} V DC");
+        assert_eq!(current_display(&component), "VREF \u{00b7} Voltage Source");
     }
 
     #[test]

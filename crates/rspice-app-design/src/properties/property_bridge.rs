@@ -66,7 +66,7 @@ pub fn validate_component_properties(
             "schema".to_owned(),
             format!(
                 "{} has no registered property schema",
-                component.kind.display_name()
+                component.kind_name()
             ),
         )];
     };

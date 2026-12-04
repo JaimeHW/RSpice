@@ -1710,7 +1710,7 @@ fn component_row(
     } else if let Some(binding) = component.library_cell.as_ref() {
         binding.cell.clone()
     } else {
-        component.kind.display_name().to_owned()
+        component.kind_name().into_owned()
     };
     let lock = if !writable {
         Some("Read only".to_owned())
@@ -1759,7 +1759,7 @@ fn component_row(
             member: 0,
         },
         object: if component.name.is_empty() {
-            format!("{} #{}", component.kind.display_name(), component.id)
+            format!("{} #{}", component.kind_name(), component.id)
         } else {
             component.name.clone()
         },
@@ -1774,7 +1774,7 @@ fn component_row(
         value: displayed_value,
         search_text: format!(
             "{} {} {} {} {} {} {} {}",
-            component.kind.display_name(),
+            component.kind_name(),
             component.name,
             component.value,
             component.params,
@@ -1792,10 +1792,7 @@ fn component_matches_model_cell(component: &Component, pattern: &str) -> bool {
     if pattern.is_empty() {
         return true;
     }
-    let mut candidates = vec![
-        component.kind.display_name().to_owned(),
-        component.value.clone(),
-    ];
+    let mut candidates = vec![component.kind_name().into_owned(), component.value.clone()];
     if let Some(binding) = component.library_cell.as_ref() {
         candidates.push(binding.cell.clone());
         candidates.push(format!(

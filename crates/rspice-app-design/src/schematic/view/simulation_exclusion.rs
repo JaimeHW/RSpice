@@ -47,7 +47,7 @@ pub(crate) fn set_excluded_from_simulation(
         })
         .map(|component| {
             if component.name.trim().is_empty() {
-                component.kind.display_name().to_owned()
+                component.kind_name().into_owned()
             } else {
                 component.name.clone()
             }

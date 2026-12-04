@@ -8,7 +8,7 @@ use rspice_design::schematic::bom::BomField;
 use rspice_design::symbol::SymbolDocument;
 use rspice_schematic_editor::symbol_editor::pin_table::{PIN_TABLE_GRID_ID, PinTableColumn};
 
-use crate::state::{ComponentType, SchematicState};
+use crate::state::{Component, ComponentType, SchematicState};
 
 pub const ACTIVE_SCHEMATIC_GRID_ID: &str = "active-schematic-objects";
 
@@ -59,7 +59,7 @@ pub fn active_schematic_dataset(schematic: &SchematicState) -> EngineeringDatase
         );
         cells.insert(
             "object".to_owned(),
-            EngineeringCell::text(component_kind_label(component.kind)),
+            EngineeringCell::text(component_kind_label(component)),
         );
         cells.insert("value".to_owned(), EngineeringCell::text(&component.value));
         cells.insert(
@@ -282,12 +282,12 @@ fn object_row(
     EngineeringRow { stable_id, cells }
 }
 
-fn component_kind_label(kind: ComponentType) -> &'static str {
-    match kind {
-        ComponentType::Port => "Port",
-        ComponentType::Ground => "Ground",
-        ComponentType::CellInstance => "Cell instance",
-        _ => kind.display_name(),
+/// What kind of object a component row is: a cell instance as such, and a
+/// part as the palette names it.
+fn component_kind_label(component: &Component) -> String {
+    match component.kind {
+        ComponentType::CellInstance => "Cell instance".to_owned(),
+        _ => component.kind_name().into_owned(),
     }
 }
 

@@ -132,7 +132,7 @@ fn open_model_browser(
     // before Browse is the name the browser speaks to.
     let reference = text("name")
         .or_else(|| reference.map(str::to_owned))
-        .unwrap_or_else(|| kind.display_name().to_owned());
+        .unwrap_or_else(|| rspice_schematic_editor::primitive_name(kind).to_owned());
     // The drawn size as the draft holds it, which selects the bin
     // of a binned family. An expression of design variables is
     // not evaluated here, and selects none.

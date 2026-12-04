@@ -44,7 +44,7 @@ pub(crate) fn toggle_pin_no_connect(
     };
     let flagged = !component.is_no_connect(pin);
     let part = if component.name.trim().is_empty() {
-        component.kind.display_name().to_owned()
+        component.kind_name().into_owned()
     } else {
         component.name.clone()
     };
