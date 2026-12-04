@@ -358,15 +358,15 @@ impl Bench {
         id
     }
 
-    /// A probe flag dropped at `at`.
+    /// A probe flag dropped at `at`, and selected.
     pub(super) fn place_probe(&mut self, at: Point) -> u64 {
-        let id = self
-            .app
-            .state
-            .model
-            .schematic
+        let schematic = &mut self.app.state.model.schematic;
+        let id = schematic
             .place_schematic_probe(at, None, None, None)
             .unwrap_or(0);
+        if id != 0 {
+            schematic.session.editor.selection.select_only_probe(id);
+        }
         self.end_frame();
         id
     }

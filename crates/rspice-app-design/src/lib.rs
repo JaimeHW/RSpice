@@ -211,7 +211,7 @@ pub mod workbench {
             SymbolDefinitionFixtureDelta, publish_symbol_definition_candidate,
             publish_symbol_definition_candidate_with_fixture,
         };
-        pub(crate) use interaction_state::{ContextTarget, DragType, SchematicKeyboardFocus};
+        pub(crate) use interaction_state::{ContextTarget, DragType};
         pub(crate) use model::{Model, SlotFacts};
         #[cfg(test)]
         pub(crate) use sim_setup::TranSetup;

@@ -1991,7 +1991,8 @@ fn current_probe_output_binding(
     Some((plan_id, output_id))
 }
 
-/// Retain the marker for a probe.
+/// Retain the marker for a probe. The marker is not selected: a probe click
+/// leaves the selection as it was.
 ///
 /// The marker's reference is the reader's spelling and its source expression is
 /// the engine's, because the label is read on the drawing while the expression
@@ -2048,27 +2049,13 @@ fn retain_probe_flag(
                 .bind_probe_saved_output(existing_id, binding);
             state.sync_active_schematic_to_workspace();
         }
-        let id = existing_id;
-        state
-            .model
-            .schematic
-            .session
-            .editor
-            .selection
-            .select_only_probe(id);
-        state.design.interaction.schematic_keyboard_focus = Some(
-            crate::workbench::app_state::SchematicKeyboardFocus::Probe(id),
-        );
-        return Ok(id);
+        return Ok(existing_id);
     }
     let probe_id =
         state
             .model
             .schematic
             .place_schematic_probe(position, label, source_expression, binding)?;
-    state.design.interaction.schematic_keyboard_focus = Some(
-        crate::workbench::app_state::SchematicKeyboardFocus::Probe(probe_id),
-    );
     state.sync_active_schematic_to_workspace();
     Ok(probe_id)
 }
@@ -2799,11 +2786,6 @@ fn probe_difference_steps(
         }
     }
     state.model.schematic.end_operation();
-    let selection = &mut state.model.schematic.session.editor.selection;
-    selection.clear();
-    for id in &kept {
-        selection.select_probe(*id);
-    }
     state.sync_active_schematic_to_workspace();
     state.workbench.outbox.push(PlotProbedDifference {
         on,

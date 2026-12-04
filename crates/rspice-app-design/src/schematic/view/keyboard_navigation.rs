@@ -50,7 +50,7 @@ pub mod tests {
     #[cfg(test)]
     use crate::schematic::view::schematic_symbol_context;
     #[cfg(test)]
-    use crate::workbench::app_state::SchematicKeyboardFocus;
+    use crate::workbench::app_state::interaction_state::SchematicKeyboardFocus;
     #[cfg(test)]
     use crate::workbench::design::test_host::{DesignTestHost, canvas_parts};
     #[cfg(test)]

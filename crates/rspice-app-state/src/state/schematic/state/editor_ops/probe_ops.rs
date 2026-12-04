@@ -28,12 +28,11 @@ impl SchematicState {
         if self.session.read_only {
             return Err("the probe marker did not change the active schematic".to_owned());
         }
+        // A placed flag is not selected, as Virtuoso and KiCad select nothing
+        // they probe.
         let edit = self
             .design
             .place_schematic_probe(position, label, source_expression, binding);
-        if let Some(id) = edit.value {
-            self.session.editor.selection.select_only_probe(id);
-        }
         if edit.value.is_some() || edit.committed {
             self.finish_document_edit(edit.committed);
         }

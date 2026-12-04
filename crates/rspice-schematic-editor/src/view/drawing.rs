@@ -694,8 +694,9 @@ fn probe_tag(corner: Pos2, text: Vec2, zoom: f32) -> Rect {
     )
 }
 
-/// The ring around a probe's flag that says it is selected, under the
-/// pointer, or the trace selected in Results.
+/// The ring around a probe's flag that says it is selected or under the
+/// pointer, one outline as every other selected object takes, or that its
+/// trace is the one selected in Results.
 fn draw_probe_emphasis(
     painter: &Painter,
     around: Rect,
@@ -707,16 +708,7 @@ fn draw_probe_emphasis(
     let ring = around.expand(2.0 * zoom);
     let rounding = 3.0 * zoom;
     match emphasis {
-        ProbeEmphasis::Selected => {
-            painter.rect_filled(ring, rounding, palette.canvas_select.gamma_multiply(0.35));
-            painter.rect_stroke(
-                ring,
-                rounding,
-                Stroke::new(lod::mark_outline_pt(ppp), palette.canvas_select),
-                egui::StrokeKind::Outside,
-            );
-        }
-        ProbeEmphasis::Hovered => {
+        ProbeEmphasis::Selected | ProbeEmphasis::Hovered => {
             painter.rect_stroke(
                 ring,
                 rounding,

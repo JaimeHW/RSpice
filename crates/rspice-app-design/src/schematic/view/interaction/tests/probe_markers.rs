@@ -229,15 +229,9 @@ fn equivalent_probe_marker_placement_reuses_identity_without_an_undo_step() {
 
     assert_eq!(repeated, id);
     assert_eq!(state.model.schematic.document().probes.len(), 1);
-    assert_eq!(
-        state
-            .model
-            .schematic
-            .session
-            .editor
-            .selection
-            .single_probe(),
-        Some(id)
+    assert!(
+        state.model.schematic.session.editor.selection.is_empty(),
+        "a probe selects nothing it keeps"
     );
     assert!(!state.model.schematic.can_undo());
 }
@@ -291,7 +285,74 @@ fn two_net_host() -> (DesignTestHost, SchematicProbe) {
     );
     let original = state.model.schematic.document().probes[0].clone();
     assert_eq!(original.reference, "V(OUT)");
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_probe(original.id);
     (state, original)
+}
+
+/// A probe click and a two-net drag keep their flags for the next run and
+/// select none of them, as Virtuoso and KiCad select nothing they probe: no
+/// selection frame stands over the wire, and what the reader had selected
+/// stays selected.
+#[test]
+fn a_probe_keeps_its_flags_and_selects_none_of_them() {
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.wires = vec![
+        Wire::new(91, vec![Point::new(0, 20), Point::new(80, 20)]),
+        Wire::new(93, vec![Point::new(0, 120), Point::new(80, 120)]),
+    ];
+    document.net_labels = vec![
+        NetLabel::new(92, Point::new(70, 20), "OUT"),
+        NetLabel::new(94, Point::new(70, 120), "IN"),
+    ];
+    state.sync_active_schematic_to_workspace();
+    state.model.schematic.init_undo_history();
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_wire(93);
+    let symbol_context = schematic_symbol_context(&state);
+
+    handle_probe_click(
+        &mut canvas_parts(&mut state),
+        Point::new(40, 20),
+        &symbol_context,
+        ProbePlot::Show,
+    );
+    assert_eq!(state.model.schematic.document().probes.len(), 1);
+    assert!(
+        state
+            .prompt_text()
+            .is_some_and(|line| line.ends_with("it is plotted after the next run.")),
+        "{:?}",
+        state.prompt_text()
+    );
+    let selection = &state.model.schematic.session.editor.selection;
+    assert!(selection.probes.is_empty(), "the flag is not selected");
+    assert_eq!(selection.wires, [93].into(), "the reader's selection stays");
+    assert_eq!(state.design.interaction.schematic_keyboard_focus, None);
+
+    let markers = probe_difference(
+        &mut canvas_parts(&mut state),
+        Point::new(40, 20),
+        Point::new(40, 120),
+        &symbol_context,
+    )
+    .expect("the two-net probe");
+    assert!(!markers.is_empty(), "the drag keeps flags for the next run");
+    let selection = &state.model.schematic.session.editor.selection;
+    assert!(selection.probes.is_empty(), "no flag is selected");
+    assert_eq!(selection.wires, [93].into());
 }
 
 /// Copy what is selected and place the paste `offset` from where it was.
@@ -428,6 +489,10 @@ fn two_net_probe_host() -> (DesignTestHost, [SchematicProbe; 2]) {
         &symbol_context,
     )
     .expect("the two-net probe");
+    let selection = &mut state.model.schematic.session.editor.selection;
+    for id in &markers {
+        selection.select_probe(*id);
+    }
     let document = state.model.schematic.document();
     let marker = |id: u64| {
         document
