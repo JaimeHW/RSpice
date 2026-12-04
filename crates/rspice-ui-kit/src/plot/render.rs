@@ -2746,9 +2746,11 @@ fn handle_navigation(
     }
 }
 
-/// Whether a marker tag at `rect` covers a trace, a limit line or one of
-/// the limit labels at `labels`. Only the samples under the tag are read;
-/// a dense trace is read at a stride, which is fine enough for a tag.
+/// Whether a marker tag at `rect` covers a trace, a limit line, a dashed
+/// reference line or one of the limit labels at `labels`. A curve that
+/// rises in X is read only where it passes under the tag; a locus, which
+/// revisits X, is read whole. A dense trace is read at a stride, which is
+/// fine enough for a tag.
 fn tag_collides(
     rect: Rect,
     (spec, curves): (&PlotSpec, &[Trace<'_>]),
@@ -2762,9 +2764,16 @@ fn tag_collides(
     if labels.iter().any(|label| label.intersects(near)) {
         return true;
     }
-    if spec.limit_lines.iter().any(|line| {
-        line.y >= spec.y.min && line.y <= spec.y.max && near.y_range().contains(my(line.y))
-    }) {
+    let crosses_level =
+        |y: f64| y >= spec.y.min && y <= spec.y.max && near.y_range().contains(my(y));
+    let (x_low, x_high) = (spec.x.min.min(spec.x.max), spec.x.min.max(spec.x.max));
+    if spec.limit_lines.iter().any(|line| crosses_level(line.y))
+        || spec.ref_lines.iter().any(|line| crosses_level(line.y))
+        || spec
+            .x_ref_lines
+            .iter()
+            .any(|&x| x >= x_low && x <= x_high && near.x_range().contains(mx(x)))
+    {
         return true;
     }
     let data_x = |screen: f32| {
@@ -2772,35 +2781,24 @@ fn tag_collides(
         spec.x_scale.denormalize(at, spec.x.min, spec.x.max)
     };
     let (from, to) = (data_x(near.left()), data_x(near.right()));
-    spec.traces.iter().chain(curves).any(|trace| {
-        let (x, y) = (trace.x, trace.y);
-        let n = x.len().min(y.len());
-        // A trace that does not rise in x, or whose ends are not numbers,
-        // has no span to search.
-        if n < 2
-            || !matches!(
-                x[0].partial_cmp(&x[n - 1]),
-                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-            )
-        {
-            return false;
-        }
-        let first = x[..n].partition_point(|v| *v < from).saturating_sub(1);
-        let last = (x[..n].partition_point(|v| *v <= to) + 1).min(n);
-        if last <= first + 1 {
-            return false;
-        }
+    // The samples read, first to last at a stride: every one of a short
+    // run, at most `MOST_SEGMENTS` of a long one, and always the last.
+    let read = |first: usize, last: usize| -> Vec<usize> {
         let stride = ((last - first) / MOST_SEGMENTS).max(1);
+        let mut indices: Vec<usize> = (first..last).step_by(stride).collect();
+        if indices.last() != Some(&(last - 1)) {
+            indices.push(last - 1);
+        }
+        indices
+    };
+    let meets = |points: &mut dyn Iterator<Item = (f64, f64)>| {
         let mut previous: Option<Pos2> = None;
-        for i in (first..last)
-            .step_by(stride)
-            .chain(std::iter::once(last - 1))
-        {
-            if !(x[i].is_finite() && y[i].is_finite()) {
+        for (x, y) in points {
+            if !(x.is_finite() && y.is_finite()) {
                 previous = None;
                 continue;
             }
-            let point = pos2(mx(x[i]), my(y[i]));
+            let point = pos2(mx(x), my(y));
             if let Some(start) = previous
                 && segment_meets_rect(start, point, near)
             {
@@ -2809,6 +2807,48 @@ fn tag_collides(
             previous = Some(point);
         }
         false
+    };
+    spec.traces.iter().chain(curves).any(|trace| {
+        // A curve a results store keeps is read from the store, only the
+        // rows under the tag when its axis rises.
+        if let Some(stored) = trace.stored {
+            let n = stored.x.len().min(stored.y.len());
+            let (first, last) = if trace.parametric || !stored.x.is_ascending_axis() {
+                (0, n)
+            } else {
+                (
+                    stored.x.partition_point(|v| v < from).saturating_sub(1),
+                    (stored.x.partition_point(|v| v <= to) + 1).min(n),
+                )
+            };
+            if n < 2 || last <= first + 1 {
+                return false;
+            }
+            let indices = read(first, last);
+            let (x, y) = (stored.x.gather(&indices), stored.y.gather(&indices));
+            return meets(&mut x.into_iter().zip(y));
+        }
+        let (x, y) = (trace.x, trace.y);
+        let n = x.len().min(y.len());
+        if n < 2 {
+            return false;
+        }
+        let rises = matches!(
+            x[0].partial_cmp(&x[n - 1]),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        );
+        let (first, last) = if trace.parametric || !rises {
+            (0, n)
+        } else {
+            (
+                x[..n].partition_point(|v| *v < from).saturating_sub(1),
+                (x[..n].partition_point(|v| *v <= to) + 1).min(n),
+            )
+        };
+        if last <= first + 1 {
+            return false;
+        }
+        meets(&mut read(first, last).into_iter().map(|i| (x[i], y[i])))
     })
 }
 
