@@ -617,7 +617,8 @@ fn related_route(
             | DiagnosticRoute::DeckPlace { .. }
             | DiagnosticRoute::Repair(_)
             | DiagnosticRoute::RunLogLine { .. }
-            | DiagnosticRoute::SheetOverflow { .. },
+            | DiagnosticRoute::SheetOverflow { .. }
+            | DiagnosticRoute::PartsNeedingModel { .. },
         )
         | None => None,
     }

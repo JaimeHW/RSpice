@@ -20,7 +20,7 @@ use rspice_design::drc::{CheckReach, DrcConfig, DrcLocation, DrcResult, DrcViola
 use super::diagnostic_store::DigestStamp;
 pub use super::diagnostic_store::{
     DiagnosticInputs, DiagnosticRecord, DiagnosticRoute, DiagnosticSubject, FindingKey,
-    RelatedPlace, mint_canonical,
+    FindingVerb, RelatedPlace, mint_canonical,
 };
 use super::model::{Model, SlotFacts};
 use super::waivers;
@@ -28,6 +28,7 @@ use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibilit
 
 mod anchor;
 pub(crate) mod live;
+mod parts_needing_model;
 pub use anchor::{model_design_view, model_location_anchor};
 pub(in crate::workbench) use live::live_check_digest;
 
@@ -1008,7 +1009,7 @@ fn design_rule_records(
                 DrcLocation::CellView { reference } => reference.clone(),
                 _ => subject.clone(),
             };
-            DiagnosticRecord::new(
+            let record = DiagnosticRecord::new(
                 canonical,
                 violation.severity.into(),
                 DiagnosticSubject::new(project, violation.location.display())
@@ -1018,11 +1019,25 @@ fn design_rule_records(
             .keyed(key)
             .drawn_in(drawn_in)
             .drawn_object(object)
-            .with_details(violation.violation_type.suggested_fix())
+            .with_details(violation.suggested_fix())
             .with_rule(violation.violation_type.rule().explanation)
-            .with_route(route)
-            .with_related_places(related_places)
-            .with_waiver_action(waivers::finding_waiver_action(subject, violation))
+            .with_waiver_action(waivers::finding_waiver_action(subject, violation));
+            // A kind of part that needs a model is one finding however many
+            // parts it counts: its verbs reach them, and the canvas marks
+            // every one without a line for each under the finding.
+            match (violation.parts_needing_model(), route) {
+                (Some((requirement, parts)), Some(first)) => record
+                    .with_verbs(missing_model_verbs(
+                        subject,
+                        drawn_place(subject, &violation.location).0,
+                        requirement,
+                        parts,
+                        first,
+                    ))
+                    .with_marked_places(related_places),
+                (Some(_), route) => record.with_route(route).with_marked_places(related_places),
+                (None, route) => record.with_route(route).with_related_places(related_places),
+            }
         })
         .collect::<Vec<_>>();
     // The subject's own waivers that do not do what they say are stated with
@@ -1037,6 +1052,43 @@ fn design_rule_records(
         );
     }
     records
+}
+
+/// What a finding about `parts` parts of `requirement`'s kind that have no
+/// model offers in place of Follow: Show first, along `first`, the route to
+/// the first of them, and where there are several, Select all, which selects
+/// every one on the first one's sheet of `cell_view`, the view it is drawn
+/// in.
+fn missing_model_verbs(
+    subject: &CellViewRef,
+    cell_view: &CellViewRef,
+    requirement: rspice_design::schematic::component::ModelRequirement,
+    parts: usize,
+    first: DiagnosticRoute,
+) -> Vec<FindingVerb> {
+    let mut verbs = vec![FindingVerb {
+        label: "Show first".to_owned(),
+        description: format!(
+            "Select and frame the first {} that has no model",
+            requirement.singular()
+        ),
+        route: first,
+    }];
+    if parts > 1 {
+        verbs.push(FindingVerb {
+            label: "Select all".to_owned(),
+            description: format!(
+                "Select every {} that has no model on the sheet of the first",
+                requirement.singular()
+            ),
+            route: DiagnosticRoute::PartsNeedingModel {
+                subject: subject.clone(),
+                cell_view: cell_view.clone(),
+                requirement,
+            },
+        });
+    }
+    verbs
 }
 
 /// The cellview a location in a check of `subject` is drawn in, and where it

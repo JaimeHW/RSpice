@@ -103,7 +103,46 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             sheet,
             step,
         } => show_sheet_overflow(app, &cell_view, sheet, step),
+        DiagnosticRoute::PartsNeedingModel {
+            subject,
+            cell_view,
+            requirement,
+        } => select_parts_needing_model(app, &subject, &cell_view, requirement),
     }
+}
+
+/// Open `cell_view`, bring forward the sheet of the first part of
+/// `requirement`'s kind that has no model, and select every such part on it,
+/// so one choice of model in the inspector goes to them all. The parts are
+/// found again here, in the drawing as it now is; the prompt says what was
+/// selected, how many more stand on other sheets or in the other views of
+/// `subject`'s design, or that none is left.
+fn select_parts_needing_model(
+    app: &mut RSpiceApp,
+    subject: &CellViewRef,
+    cell_view: &CellViewRef,
+    requirement: rspice_design::schematic::component::ModelRequirement,
+) {
+    if !app.state.navigation().show_sheet(cell_view, None) {
+        return;
+    }
+    let sheet = app.state.model.first_part_needing_model_sheet(requirement);
+    if sheet.is_some() && !app.state.navigation().show_sheet(cell_view, sheet) {
+        return;
+    }
+    let notice = match app
+        .state
+        .model
+        .select_parts_needing_model(subject, requirement)
+    {
+        Some(selected) => selected.sentence(),
+        None => format!(
+            "Every {} in {} has a model now.",
+            requirement.singular(),
+            cell_view.display_path()
+        ),
+    };
+    app.state.prompt(notice);
 }
 
 /// Bring `sheet` of `cell_view` forward and show what of it stands outside

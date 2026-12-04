@@ -221,6 +221,18 @@ pub enum DiagnosticRoute {
         sheet: Option<crate::state::SheetId>,
         step: OverflowStep,
     },
+    /// Every part of one kind that has no model on the sheet of the first of
+    /// them, selected together so that one choice of model goes to them all.
+    /// The parts are found again when the route is followed, so an edit made
+    /// since never selects a part that has a model now.
+    PartsNeedingModel {
+        /// The design they were found in, across which the parts drawn in
+        /// other views are counted.
+        subject: CellViewRef,
+        /// The view the first of them is drawn in, which is opened.
+        cell_view: CellViewRef,
+        requirement: rspice_design::schematic::component::ModelRequirement,
+    },
 }
 
 /// What following a sheet's overflow shows of it.
@@ -356,6 +368,11 @@ pub struct DiagnosticRecord {
     /// stated them: each source in a loop, each instance carrying a
     /// duplicated name. Empty where it involves only what it is about.
     pub related_places: Vec<RelatedPlace>,
+    /// Whether the detail region lists [`Self::related_places`], one line
+    /// each. A finding about many objects of one kind lists none of them:
+    /// its message counts them, its verbs reach them, and the canvas marks
+    /// every one while the finding is current.
+    pub(in crate::workbench) places_listed: bool,
     /// The line of a run's own log that states the finding, for a condition
     /// a run raised and logged. `None` where no line of a log states it.
     pub log_place: Option<RunLogPlace>,
@@ -441,6 +458,7 @@ impl DiagnosticRecord {
             drawn_in: None,
             drawn_object: None,
             related_places: Vec::new(),
+            places_listed: true,
             log_place: None,
         }
     }
@@ -499,6 +517,14 @@ impl DiagnosticRecord {
     /// State the other objects the finding involves.
     pub(in crate::workbench) fn with_related_places(mut self, places: Vec<RelatedPlace>) -> Self {
         self.related_places = places;
+        self
+    }
+
+    /// State the other objects the finding involves for the canvas to mark,
+    /// without a line for each in the detail region.
+    pub(in crate::workbench) fn with_marked_places(mut self, places: Vec<RelatedPlace>) -> Self {
+        self.related_places = places;
+        self.places_listed = false;
         self
     }
 

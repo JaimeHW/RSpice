@@ -467,7 +467,11 @@ pub fn segment_row<'a>(segment: &Segment<'a>, index: usize) -> Option<Diagnostic
                 details: record.details.as_str(),
                 rule: record.rule.as_str(),
                 related: record.canonical.related_locations.as_slice(),
-                related_places: record.related_places.as_slice(),
+                related_places: if record.places_listed {
+                    record.related_places.as_slice()
+                } else {
+                    &[]
+                },
                 // Offered stale or current: an edit to the design moves
                 // nothing in what a run logged.
                 log_place: record.log_place,
