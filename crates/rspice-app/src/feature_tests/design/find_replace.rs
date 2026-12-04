@@ -440,3 +440,75 @@ fn find_next_and_previous_step_through_the_hits_of_the_search_box() {
         "and centres the hit it shows"
     );
 }
+
+/// Find reaches what the drawing letters beyond names and values: a part by
+/// the model its symbol letters, a bus by its name and a note by its words.
+/// F3 shows each, selected; Replace says it changes none of them.
+#[test]
+fn find_shows_a_part_by_its_model_a_bus_by_its_name_and_a_note_by_its_words() {
+    use rspice_app_design::workbench::design::commands::DesignCommand;
+    use rspice_app_state::state::{
+        Bus, BusDeclaration, BusNotation, Component, ComponentType, DesignNote, DesignNoteKind,
+    };
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let document = app.state.model.schematic.document_mut_for_test();
+    let mut amp = Component::new(1, ComponentType::CellInstance, Point::new(0, 0));
+    amp.name = "X1".to_owned();
+    let mut binding = LibraryCellInstance::new("vendor", "opamps", "symbol");
+    binding.module_name = Some("LM358".to_owned());
+    amp.library_cell = Some(binding);
+    document.components = vec![amp];
+    document.wires.clear();
+    document.buses = vec![
+        Bus::new(
+            2,
+            vec![Point::new(0, 300), Point::new(400, 300)],
+            Some(BusDeclaration::new("DATA", 7, 0, BusNotation::Angle).expect("bus")),
+        )
+        .expect("bus"),
+    ];
+    document.design_notes = vec![
+        DesignNote::new(
+            3,
+            Point::new(0, 600),
+            DesignNoteKind::PlainText,
+            "check the bias of X1",
+        )
+        .expect("note"),
+    ];
+    app.state.sync_active_schematic_to_workspace();
+    app.state.workbench.activate(Workspace::Design);
+
+    let selection = |app: &RSpiceApp| app.state.model.schematic.session.editor.selection.clone();
+    app.state.workbench.set_navigator_filter("LM358");
+    app.execute_command_key(DesignCommand::FindNext.key());
+    assert!(
+        selection(&app).has_component(1),
+        "the part placed from LM358"
+    );
+    app.state.workbench.set_navigator_filter("DATA");
+    app.execute_command_key(DesignCommand::FindNext.key());
+    assert!(selection(&app).has_bus(2), "the bus named DATA");
+    app.state.workbench.set_navigator_filter("bias");
+    app.execute_command_key(DesignCommand::FindNext.key());
+    assert!(selection(&app).has_design_note(3), "the note");
+    assert_eq!(
+        app.state.model.schematic.session.editor.center_request,
+        Some(Point::new(0, 600)),
+        "centred on the note"
+    );
+
+    ask(&mut app.state, "bias", "gain");
+    assert_eq!(
+        replace_refusal(
+            &app.state.design.find_replace,
+            &hits_of(&app.state),
+            false,
+            &app.state.model
+        )
+        .as_deref(),
+        Some("No hit is a name, value or label Replace can change.")
+    );
+}

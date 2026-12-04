@@ -2,13 +2,14 @@
 //! Search are.
 //!
 //! The Navigator's search box is its field. Every instance whose name,
-//! value or parameter matches, and every net label whose name does, is a
-//! hit, in the design's root cell view and in every cell view placed below
-//! it, read-only ones included. Enter and F3 step through the hits; each
-//! opens its cell view and sheet, selects the object and centres it.
-//! Unfolded, the Replace row replaces the hits that are ticked, as one undo
-//! step however many cell views they are in, and nothing changes anywhere
-//! unless every new name in every one of them is legal.
+//! value, parameter or master matches, every net label or bus whose name
+//! does and every note whose text does, is a hit, in the design's root cell
+//! view and in every cell view placed below it, read-only ones included.
+//! Enter and F3 step through the hits; each opens its cell view and sheet,
+//! selects the object and centres it. Unfolded, the Replace row replaces the
+//! hits that are ticked, as one undo step however many cell views they are
+//! in, and nothing changes anywhere unless every new name in every one of
+//! them is legal. A master, a bus or a note is found, never replaced.
 
 use std::collections::BTreeSet;
 
@@ -75,7 +76,7 @@ impl DocumentMatches {
 impl FindState {
     /// Whether Replace changes `found` of `document`.
     pub(crate) fn ticks(&self, document: &DocumentMatches, found: &FindMatch) -> bool {
-        !document.read_only && !self.unticked.contains(&document.hit_key(found))
+        replaceable(document, found) && !self.unticked.contains(&document.hit_key(found))
     }
 
     pub fn toggle_tick(&mut self, key: HitKey) {
@@ -89,6 +90,12 @@ impl FindState {
         let current = self.current.as_ref()?;
         hits(found).position(|(document, found)| document.hit_key(found) == *current)
     }
+}
+
+/// Whether Replace can change `found`: a text Replace edits, in a cell view
+/// that may change.
+pub(crate) fn replaceable(document: &DocumentMatches, found: &FindMatch) -> bool {
+    !document.read_only && found.field.replaceable()
 }
 
 /// Every hit in `found`, in the order Enter steps through them.
@@ -201,6 +208,16 @@ fn hit_position(document: &SchematicDocument, found: &FindMatch) -> Option<Point
             .iter()
             .find(|label| label.id == found.object_id)
             .map(|label| label.pos),
+        FindField::Bus => document
+            .buses
+            .iter()
+            .find(|bus| bus.id == found.object_id)
+            .and_then(|bus| bus.points.first().copied()),
+        FindField::Note => document
+            .design_notes
+            .iter()
+            .find(|note| note.id == found.object_id)
+            .map(|note| note.pos),
         _ => document
             .components
             .iter()
@@ -241,10 +258,7 @@ pub(crate) fn show_hit(
         .filter(|catalog| catalog.sheets().len() > 1)
         .and_then(|catalog| catalog.sheet_for_object(found.object_id));
     let mut selection = Selection::default();
-    match found.field {
-        FindField::NetLabel => selection.select_net_label(found.object_id),
-        _ => selection.select_component(found.object_id),
-    }
+    select_hit(&mut selection, found);
     design
         .navigation_parts(model, wb, runs)
         .show_on_schematic(ShowOnSchematic {
@@ -253,6 +267,16 @@ pub(crate) fn show_hit(
             point,
             selection,
         })
+}
+
+/// Add the object that owns `found` to `selection`.
+fn select_hit(selection: &mut Selection, found: &FindMatch) {
+    match found.field {
+        FindField::NetLabel => selection.select_net_label(found.object_id),
+        FindField::Bus => selection.select_bus(found.object_id),
+        FindField::Note => selection.select_design_note(found.object_id),
+        _ => selection.select_component(found.object_id),
+    }
 }
 
 /// Step to the hit after the current one (`forward`) or before it, wrapping
@@ -306,10 +330,7 @@ pub(crate) fn select_all_hits(
         if document.key.eq_ignore_ascii_case(&active)
             && object_is_on_active_sheet(&*model, found.object_id)
         {
-            match found.field {
-                FindField::NetLabel => selection.select_net_label(found.object_id),
-                _ => selection.select_component(found.object_id),
-            }
+            select_hit(&mut selection, found);
         } else {
             elsewhere += 1;
         }
@@ -372,6 +393,8 @@ pub fn replace_refusal(
     if edits.is_empty() {
         return Some(if found.iter().all(|document| document.read_only) {
             "Every hit is in a read-only cell view.".to_owned()
+        } else if !hits(found).any(|(document, found)| replaceable(document, found)) {
+            "No hit is a name, value or label Replace can change.".to_owned()
         } else {
             "Tick the hits to replace.".to_owned()
         });

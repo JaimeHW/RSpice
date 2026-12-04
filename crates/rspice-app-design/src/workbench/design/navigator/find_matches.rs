@@ -12,8 +12,8 @@ use super::{DesignNavigatorSection, nav_row_indented_mono_response, navigator_se
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Button;
 use crate::workbench::app::dialogs::find_replace::{
-    DocumentMatches, FindState, find_hits, hits, replace_refusal, replace_ticked, replaced_summary,
-    select_all_hits, show_hit,
+    DocumentMatches, FindState, find_hits, hits, replace_refusal, replace_ticked, replaceable,
+    replaced_summary, select_all_hits, show_hit,
 };
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
@@ -174,12 +174,12 @@ fn hit_rows(
                     &response,
                     level,
                     form.ticks(document, found),
-                    !document.read_only,
+                    replaceable(document, found),
                 );
             }
             if response.clicked() {
                 let on_tick = form.replacing
-                    && !document.read_only
+                    && replaceable(document, found)
                     && response.interact_pointer_pos().is_some_and(|pointer| {
                         pointer.x < response.rect.left() + TICK_HIT_W + 14.0 * level as f32
                     });
@@ -196,7 +196,7 @@ fn hit_rows(
 }
 
 /// The tick in front of a hit: filled where Replace changes it, empty where
-/// the reader unticked it, faint where its cell view cannot change.
+/// the reader unticked it, faint where Replace cannot change it.
 fn paint_tick(ui: &Ui, row: &egui::Response, level: usize, ticked: bool, editable: bool) {
     let t = Tokens::get(ui.ctx());
     let center = egui::pos2(
@@ -306,13 +306,19 @@ fn icon(field: &FindField) -> WorkbenchIcon {
         FindField::InstanceName => WorkbenchIcon::Component,
         FindField::NetLabel => WorkbenchIcon::Label,
         FindField::Value | FindField::Parameter(_) => WorkbenchIcon::Sliders,
+        FindField::Master => WorkbenchIcon::Models,
+        FindField::Bus => WorkbenchIcon::Bus,
+        FindField::Note => WorkbenchIcon::Text,
     }
 }
 
-/// What the row's text is: an instance's own name, or which of its fields.
+/// What the row's text is: an instance's own name, a label, bus or note, or
+/// which of an instance's fields.
 fn meta(found: &FindMatch) -> String {
     match found.field {
-        FindField::InstanceName | FindField::NetLabel => found.field.label(),
+        FindField::InstanceName | FindField::NetLabel | FindField::Bus | FindField::Note => {
+            found.field.label()
+        }
         _ => format!("{} {}", found.owner, found.field.label()),
     }
 }

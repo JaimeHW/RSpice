@@ -1,5 +1,8 @@
 //! Find and replace over one schematic document's instance names, net-label
-//! names and property values, as Virtuoso's Edit > Search/Replace does.
+//! names and property values, as Virtuoso's Edit > Search/Replace does. Find
+//! also reads what each instance is placed from, bus names and note text, as
+//! KiCad's Find reads every field and text item; those are found, never
+//! replaced.
 //!
 //! The query is compiled once; [`find_in_document`] lists what it would change
 //! and [`replace_in_document`] makes exactly those changes, after
@@ -7,7 +10,7 @@
 //! unique. The caller owns the scope (which objects, which documents) and
 //! the undo step.
 
-use super::component::Component;
+use super::component::{Component, instance_model_name};
 use super::document::SchematicDocument;
 use super::net_label::NetLabel;
 use regex::{NoExpand, Regex};
@@ -28,8 +31,11 @@ pub struct FindOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FindTargets {
     pub instance_names: bool,
+    /// Net labels' names and buses' names.
     pub net_labels: bool,
+    /// Instances' values, parameters and what they are placed from.
     pub values: bool,
+    pub notes: bool,
 }
 
 impl Default for FindTargets {
@@ -38,6 +44,7 @@ impl Default for FindTargets {
             instance_names: true,
             net_labels: true,
             values: true,
+            notes: true,
         }
     }
 }
@@ -59,6 +66,13 @@ pub enum FindField {
     Value,
     /// The value of the named instance parameter.
     Parameter(String),
+    /// What the instance is placed from: the cell it places, the model card
+    /// or module its instance line names, or the built-in code model.
+    Master,
+    /// A declared bus's name.
+    Bus,
+    /// A line of a note's text.
+    Note,
 }
 
 impl FindField {
@@ -69,7 +83,16 @@ impl FindField {
             Self::NetLabel => "label".to_owned(),
             Self::Value => "value".to_owned(),
             Self::Parameter(name) => name.clone(),
+            Self::Master => "master".to_owned(),
+            Self::Bus => "bus".to_owned(),
+            Self::Note => "note".to_owned(),
         }
+    }
+
+    /// Whether Replace can change the text: a master is the library's, and
+    /// a bus or a note is renamed or edited where it is drawn.
+    pub const fn replaceable(&self) -> bool {
+        !matches!(self, Self::Master | Self::Bus | Self::Note)
     }
 }
 
@@ -184,22 +207,78 @@ pub fn find_in_document(
             for (name, value) in parameters(&component.params) {
                 push(FindField::Parameter(name.to_owned()), value);
             }
+            // One hit for the instance however many of its master's names
+            // match, so stepping through the hits shows it once.
+            if let Some(master) = masters(component)
+                .into_iter()
+                .find(|master| query.pattern.is_match(master))
+            {
+                push(FindField::Master, &master);
+            }
         }
     }
+    let mut push = |object_id: u64, field: FindField, owner: &str, before: &str| {
+        if let Some(after) = query.replace(before) {
+            matches.push(FindMatch {
+                object_id,
+                field,
+                owner: owner.to_owned(),
+                before: before.to_owned(),
+                after,
+            });
+        }
+    };
     if targets.net_labels {
         for label in document.net_labels.iter().filter(|label| include(label.id)) {
-            if let Some(after) = query.replace(&label.name) {
-                matches.push(FindMatch {
-                    object_id: label.id,
-                    field: FindField::NetLabel,
-                    owner: label.name.clone(),
-                    before: label.name.clone(),
-                    after,
-                });
+            push(label.id, FindField::NetLabel, &label.name, &label.name);
+        }
+        for bus in document.buses.iter().filter(|bus| include(bus.id)) {
+            if let Some(declaration) = &bus.declaration {
+                push(bus.id, FindField::Bus, &declaration.name, &declaration.name);
+            }
+        }
+    }
+    if targets.notes {
+        for note in document.design_notes.iter().filter(|note| include(note.id)) {
+            // The note's first line that matches: a row reads one line.
+            if let Some(line) = note
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|line| query.pattern.is_match(line))
+            {
+                push(note.id, FindField::Note, line, line);
             }
         }
     }
     matches
+}
+
+/// What `component` is placed from, by every name a reader may know it by:
+/// the cell it places, the model card or module its symbol letters, and the
+/// built-in code model or functional part it binds. Empty for a primitive,
+/// whose model is its value or a parameter.
+fn masters(component: &Component) -> Vec<String> {
+    let Some(binding) = component.library_cell.as_ref() else {
+        return Vec::new();
+    };
+    let mut names = vec![binding.cell.clone()];
+    names.extend(instance_model_name(component));
+    names.extend(
+        binding
+            .builtin_xspice
+            .as_ref()
+            .map(|xspice| xspice.model_type.clone()),
+    );
+    names.extend(
+        binding
+            .builtin_functional
+            .as_ref()
+            .map(|functional| functional.subcircuit.clone()),
+    );
+    names.retain(|name| !name.trim().is_empty());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
 }
 
 /// Why `matches` cannot be applied to `document`, if they cannot: a new
@@ -225,6 +304,13 @@ pub fn refusal(document: &SchematicDocument, matches: &[FindMatch]) -> Option<St
                 if let Err(reason) = NetLabel::validate_name(&found.after, policy) {
                     return Some(format!("Net label {}: {reason}.", found.after));
                 }
+            }
+            FindField::Master | FindField::Bus | FindField::Note => {
+                return Some(format!(
+                    "{} {} is found, not replaced.",
+                    found.owner,
+                    found.field.label()
+                ));
             }
             FindField::Value | FindField::Parameter(_) => {
                 if found.after.chars().any(char::is_whitespace) && found.field != FindField::Value {
@@ -274,6 +360,7 @@ pub fn replace_in_document(document: &mut SchematicDocument, matches: &[FindMatc
                 .find(|label| label.id == found.object_id && label.name == found.before)
                 .map(|label| label.name.clone_from(&found.after))
                 .is_some(),
+            FindField::Master | FindField::Bus | FindField::Note => false,
             field => document
                 .components
                 .iter_mut()
@@ -460,6 +547,69 @@ mod tests {
         assert_eq!(refusal(&document, &fine), None);
     }
 
+    /// A part is found by what its symbol letters it is placed from, a bus
+    /// by its name and a note by its words; Replace changes none of them.
+    #[test]
+    fn masters_buses_and_notes_are_found_and_never_replaced() {
+        use crate::schematic::bus::{Bus, BusDeclaration, BusNotation};
+        use crate::schematic::component::LibraryCellInstance;
+        use crate::schematic::design_note::{DesignNote, DesignNoteKind};
+
+        let mut document = SchematicDocument::default();
+        let mut amp = Component::new(1, ComponentType::CellInstance, Point::new(0, 0));
+        amp.name = "X1".to_owned();
+        let mut binding = LibraryCellInstance::new("vendor", "opamps", "symbol");
+        binding.module_name = Some("LM358".to_owned());
+        amp.library_cell = Some(binding);
+        let mut stage = Component::new(2, ComponentType::CellInstance, Point::new(100, 0));
+        stage.name = "X2".to_owned();
+        stage.library_cell = Some(LibraryCellInstance::new("user", "amp_stage", "schematic"));
+        document.components = vec![amp, stage];
+        document.buses = vec![
+            Bus::new(
+                3,
+                vec![Point::new(0, 100), Point::new(200, 100)],
+                Some(BusDeclaration::new("DATA", 7, 0, BusNotation::Angle).expect("bus")),
+            )
+            .expect("bus"),
+        ];
+        document.design_notes = vec![
+            DesignNote::new(
+                4,
+                Point::new(0, 200),
+                DesignNoteKind::PlainText,
+                "Gain stage\ncheck the bias of X1",
+            )
+            .expect("note"),
+        ];
+        let found = |find: &str| {
+            find_in_document(&document, &query(find, "x", FindOptions::default()), |_| {
+                true
+            })
+            .into_iter()
+            .map(|found| (found.object_id, found.field, found.before))
+            .collect::<Vec<_>>()
+        };
+
+        assert_eq!(found("lm358"), [(1, FindField::Master, "LM358".to_owned())]);
+        assert_eq!(
+            found("amp_stage"),
+            [(2, FindField::Master, "amp_stage".to_owned())]
+        );
+        assert_eq!(found("data"), [(3, FindField::Bus, "DATA".to_owned())]);
+        assert_eq!(
+            found("bias"),
+            [(4, FindField::Note, "check the bias of X1".to_owned())]
+        );
+        let notes = find_in_document(
+            &document,
+            &query("bias", "gain", FindOptions::default()),
+            |_| true,
+        );
+        assert!(refusal(&document, &notes).is_some());
+        assert_eq!(replace_in_document(&mut document.clone(), &notes), 0);
+    }
+
     #[test]
     fn scope_and_targets_are_the_callers() {
         let only_labels = FindQuery::new(
@@ -470,6 +620,7 @@ mod tests {
                 instance_names: false,
                 net_labels: true,
                 values: false,
+                notes: false,
             },
         )
         .expect("query");
