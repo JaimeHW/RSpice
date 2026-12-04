@@ -433,7 +433,7 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
         (
             format!(
                 "{shooting}\npsp1 psp start=1e4 stop=1e5 lin=3 donoise=no ports=[P2 P1] \
-                 portharmsvec=[1 0 2 0] maxsideband=2"
+                 portharmsvec=[0 0] maxsideband=2"
             ),
             ".PSP LIN 4 1e4 1e5 PORTS=(2,1) MAXSIDEBAND=2 FROM=PSS",
         ),
@@ -441,7 +441,7 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
         // relative to each port's harmonic, which is the offset .PSP sweeps.
         (
             format!(
-                "{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 1 2 0]"
+                "{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0]"
             ),
             ".PSP DEC 5 1e4 1e5 MAXSIDEBAND=7 FROM=PSS",
         ),
@@ -470,10 +470,19 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
         // none, so the window widens to hold each harmonic a deck names.
         (
             format!(
-                "{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 3 2 0] \
+                "{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[3 0] \
                  maxsideband=2"
             ),
             ".PSP DEC 5 1e4 1e5 MAXSIDEBAND=3 FROM=PSS",
+        ),
+        // One harmonic for each port: Spectre's down-converting mixer, its
+        // port 1 at harmonic -9 and its port 2 at harmonic 1.
+        (
+            format!(
+                "{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no ports=[P1 P2] \
+                 portharmsvec=[-9 1]"
+            ),
+            ".PSP DEC 5 1e4 1e5 PORTS=(1,2) MAXSIDEBAND=9 FROM=PSS",
         ),
         (
             format!("{shooting}\npsp1 psp start=1e4 stop=1e5 dec=5 donoise=no harmsvec=[0 -9]"),
@@ -494,7 +503,7 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
     // harmonics, and the hb keeps twice as many for it.
     let lines = lowered(&format!(
         "{harmonic_balance}\nhsp1 hbsp start=1e4 stop=1e5 dec=5 donoise=no \
-         portharmsvec=[1 0 2 0]"
+         portharmsvec=[0 0]"
     ));
     assert_eq!(lines[6], ".HBSP DEC 5 1e4 1e5 MAXSIDEBAND=8 FROM=HB");
     assert!(lines[5].contains("HARMS=16"), "{}", lines[5]);
@@ -518,19 +527,19 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
 
     for (statement, expected) in [
         (
-            "psp1 psp start=1e4 stop=1e5 dec=5 portharmsvec=[1 0 2 0]",
+            "psp1 psp start=1e4 stop=1e5 dec=5 portharmsvec=[0 0]",
             "gives no donoise=, and Spectre runs the noise analysis unless donoise=no; \
              RSpice's .PSP and .HBSP compute the S-parameters alone, without the port noise, so \
              add donoise=no",
         ),
         (
-            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=yes portharmsvec=[1 0 2 0]",
+            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=yes portharmsvec=[0 0]",
             "gives donoise=yes, which runs the noise analysis; \
              RSpice's .PSP and .HBSP compute the S-parameters alone, without the port noise, so \
              give donoise=no",
         ),
         (
-            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0 2 0] mode=mm",
+            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[0 0] mode=mm",
             "gives mode=mm, the mixed-mode S-parameters",
         ),
         (
@@ -540,22 +549,23 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
              harmsvec=",
         ),
         (
-            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 1 2 0] \
+            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0] \
              sweeptype=absolute",
             "sweeps the absolute frequency at ports it places off harmonic zero with \
-             portharmsvec=[1 1 2 0]; RSpice sweeps the offset from each port's harmonic, so give \
+             portharmsvec=[1 0]; RSpice sweeps the offset from each port's harmonic, so give \
              sweeptype=relative",
         ),
         (
             "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0 2]",
-            "gives portharmsvec=[1 0 2], which is not a list of port and harmonic pairs",
+            "lists 3 harmonics in portharmsvec=[1 0 2] for its 2 ports; give one harmonic for \
+             each port, in the order it numbers them",
         ),
         (
-            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0 2 0] harmsvec=[0 0]",
+            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[0 0] harmsvec=[0 0]",
             "gives both portharmsvec= and harmsvec=",
         ),
         (
-            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[1 0 2 0] oprobe=P2",
+            "psp1 psp start=1e4 stop=1e5 dec=5 donoise=no portharmsvec=[0 0] oprobe=P2",
             "names a noise probe with oprobe=P2",
         ),
     ] {
@@ -565,12 +575,12 @@ fn a_psp_or_hbsp_reads_every_sideband_of_its_ports() {
     // Unspecified, an hbsp sweeps the absolute frequency.
     let message = refusal(&format!(
         "{harmonic_balance}\nhsp1 hbsp start=1e4 stop=1e5 dec=5 donoise=no \
-         portharmsvec=[1 1 2 0]"
+         portharmsvec=[1 0]"
     ));
     assert!(
         message.contains(
             "Spectre hbsp analysis 'hsp1' sweeps the absolute frequency at ports it places off \
-             harmonic zero with portharmsvec=[1 1 2 0]"
+             harmonic zero with portharmsvec=[1 0]"
         ),
         "{message}"
     );

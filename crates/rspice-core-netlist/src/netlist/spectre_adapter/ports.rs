@@ -895,6 +895,16 @@ pub(super) fn qpsp_ports(
         .collect()
 }
 
+/// The port numbers an analysis that lists `listed` reads, in its order:
+/// every port in number order when it lists none.
+pub(super) fn reported_ports(symbols: &SpectreSymbols, listed: &[usize]) -> Vec<usize> {
+    if listed.is_empty() {
+        (1..=symbols.network.numbers.len()).collect()
+    } else {
+        listed.to_vec()
+    }
+}
+
 /// The `.QPSP` noise parameters for a `qpsp`'s port noise, when it computes
 /// any; `reported` are the port numbers it lists, empty for every port in
 /// number order.
@@ -936,11 +946,7 @@ pub(super) fn qpsp_noise(
         return Ok(None);
     }
     let network = &symbols.network;
-    let reported = if reported.is_empty() {
-        (1..=network.numbers.len()).collect::<Vec<_>>()
-    } else {
-        reported.to_vec()
-    };
+    let reported = reported_ports(symbols, reported);
     if reported.len() < 2 {
         return Err(error(
             line,

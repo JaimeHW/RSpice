@@ -35,7 +35,7 @@ PP2 p2 0 PORT=2 Z0=50 DC 0\n\
 /// The PSS and PSP a Spectre deck states, and the cards a SPICE deck states
 /// them with.
 const SPECTRE_PSP: &str = "pss1 pss fund=1M\n\
-psp1 psp start=10k stop=100k lin=3 ports=[P2 P1] portharmsvec=[1 0 2 0] \
+psp1 psp start=10k stop=100k lin=3 ports=[P2 P1] portharmsvec=[0 0] \
 maxsideband=2 donoise=no\n";
 const SPICE_PSP: &str = ".PSS FUND=1Meg\n.PSP LIN 4 10k 100k PORTS=(2,1) MAXSIDEBAND=2\n.end\n";
 
@@ -132,7 +132,7 @@ fn a_spectre_periodic_network_runs_as_the_deck_route_runs_its_spice_card() {
         (
             AnalysisType::Hbsp,
             "hb1 hb funds=[\"flo\"] maxharms=[8]\n\
-             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 portharmsvec=[1 0 2 0] \
+             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 portharmsvec=[0 0] \
              donoise=no\n",
             ".HB 1Meg HARMS=8 SOURCE1=VVLO\n.HBSP LIN 4 10k 100k MAXSIDEBAND=2 FROM=HB\n.end\n",
         ),

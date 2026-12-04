@@ -15,7 +15,8 @@
 
 use super::super::ports;
 use super::{
-    Carrier, describe, frequency_sweep, is_literal_zero, max_sideband, spectre_array, unquoted,
+    Carrier, counted, describe, frequency_sweep, is_literal_zero, max_sideband, spectre_array,
+    unquoted,
 };
 use super::{
     SpectreInstance, SpectreModelAdapterError, SpectreModelAssignment, SpectreSymbols, card_value,
@@ -118,9 +119,15 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
     // Unsaid, 7 around a pss and the hb's harmonics around an hb (CHECKED,
     // maxsideband=).
     let bound = max_sideband(instance, symbols, parameters, line, carrier)?;
-    // Each pair is a port and its harmonic in `portharmsvec=`; `harmsvec=`
-    // lists harmonics, among which Spectre reads every translation. One of
-    // them must relate the ports to harmonics (CHECKED).
+    // `portharmsvec=` gives each port its harmonic, in the order the analysis
+    // numbers its ports; `harmsvec=` lists harmonics, among which Spectre
+    // reads every translation. One of them must relate the ports to
+    // harmonics (CHECKED). A one-tone portharmsvec= holds one harmonic for
+    // each port: hbsp's "Must have a one-to-one correspondence with the
+    // 'ports' vector", and psp's "portharmsvec set to [9 1] to examine a
+    // down-converting mixer", whose S21 runs from 900 MHz at port 1 to
+    // 100 MHz at port 2 around a 100 MHz pss.
+    let port_count = ports::reported_ports(symbols, &numbers).len();
     let (written, harmonics) = match (
         take_assignment(parameters, "portharmsvec"),
         take_assignment(parameters, "harmsvec"),
@@ -134,22 +141,21 @@ pub(in super::super) fn lower_spectre_periodic_scattering(
                 ),
             ));
         }
-        (Some(pairs), None) => {
-            let values = spectre_array(&pairs.value);
-            if !values.len().is_multiple_of(2) {
+        (Some(listed), None) => {
+            let values = spectre_array(&listed.value);
+            if values.len() != port_count {
                 return Err(error(
                     line,
                     format!(
-                        "{analysis} gives portharmsvec={}, which is not a list of port and \
-                         harmonic pairs",
-                        pairs.written
+                        "{analysis} lists {} in portharmsvec={} for its {}; give one harmonic \
+                         for each port, in the order it numbers them",
+                        counted(values.len(), "harmonic", "harmonics"),
+                        listed.written,
+                        counted(port_count, "port", "ports")
                     ),
                 ));
             }
-            (
-                format!("portharmsvec={}", pairs.written),
-                values.into_iter().skip(1).step_by(2).collect::<Vec<_>>(),
-            )
+            (format!("portharmsvec={}", listed.written), values)
         }
         (None, Some(listed)) => (
             format!("harmsvec={}", listed.written),

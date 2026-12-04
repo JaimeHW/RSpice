@@ -552,7 +552,7 @@ fn spectre_periodic_s_parameters_answer_what_their_spice_cards_answer() {
         "pumped-ports",
         &format!(
             "{mixer}pss1 pss fund=1M\n\
-             psp1 psp start=10k stop=100k lin=3 ports=[P2 P1] portharmsvec=[1 0 2 0] \
+             psp1 psp start=10k stop=100k lin=3 ports=[P2 P1] portharmsvec=[0 0] \
              maxsideband=2 donoise=no\n"
         ),
         &format!("{spice_mixer}.PSS FUND=1Meg\n.PSP LIN 4 10k 100k PORTS=(2,1) MAXSIDEBAND=2\n"),
@@ -561,7 +561,7 @@ fn spectre_periodic_s_parameters_answer_what_their_spice_cards_answer() {
         "balanced-ports",
         &format!(
             "{mixer}hb1 hb funds=[\"flo\"] maxharms=[8]\n\
-             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 portharmsvec=[1 0 2 0] \
+             hsp1 hbsp start=10k stop=100k lin=3 maxsideband=2 portharmsvec=[0 0] \
              donoise=no\n"
         ),
         &format!(
