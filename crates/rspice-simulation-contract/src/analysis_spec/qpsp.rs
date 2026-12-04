@@ -23,6 +23,7 @@ impl AnalysisSpec {
         else {
             return Err("QPSP configuration requested for another analysis".into());
         };
+        let noise = controls.noise_reference.as_ref();
         let card = QpspCard {
             sweep: match &controls.explicit_offsets {
                 Some(values) => QpacSweep::Explicit(values.clone()),
@@ -43,6 +44,15 @@ impl AnalysisSpec {
                 QpspLattices::Listed(tuples) => QpspCardLattices::Listed(tuples.clone()),
                 QpspLattices::All => QpspCardLattices::All,
             },
+            mixed_mode: controls.mixed_mode.then_some(true),
+            donoise: controls.noise_correlations.then_some(true),
+            noise_input_port: noise.map(|reference| reference.input_port),
+            noise_output_port: noise.map(|reference| reference.output_port),
+            noise_input_lattice: noise.and_then(|reference| reference.input_lattice.clone()),
+            noise_output_lattice: noise.and_then(|reference| reference.output_lattice.clone()),
+            image_lattice: noise.and_then(|reference| reference.image_lattice.clone()),
+            reference_temperature: noise.map(|reference| reference.reference_temperature_kelvin),
+            unused_temperature: noise.map(|reference| reference.termination_temperature_kelvin),
             linear_solver: Some(
                 match controls.solver.linear.method {
                     QuasiPeriodicLinearMethod::Auto => "AUTO",
@@ -96,6 +106,46 @@ mod tests {
             QpspRequest::from_qpsp_card(read).unwrap(),
             QpspRequest::from_qpsp_card(&card).unwrap()
         );
+    }
+
+    #[test]
+    fn port_noise_and_mixed_mode_reach_the_card_and_read_back() {
+        let spec = AnalysisSpec::Qpsp {
+            start_freq: 1e3,
+            stop_freq: 1e6,
+            points_per_unit: 5,
+            sweep: FrequencySweep::Decade,
+            ports: Vec::new(),
+            lattices: QpspLattices::Listed(vec![vec![0, 0], vec![1, -1]]),
+            controls: QpspControls {
+                mixed_mode: true,
+                noise_correlations: true,
+                noise_reference: Some(rspice_core::engine::QpspNoiseReference {
+                    input_port: 1,
+                    output_port: 3,
+                    output_lattice: Some(vec![1, -1]),
+                    image_lattice: Some(vec![-1, 1]),
+                    termination_temperature_kelvin: 0.0,
+                    ..Default::default()
+                }),
+                ..QpspControls::default()
+            },
+        };
+        let card = spec.qpsp_card().unwrap();
+        let written = card.to_spice();
+        assert!(
+            written.contains(
+                "MIXEDMODE=YES DONOISE=YES NOISEIN=1 NOISEOUT=3 NOISEOUTLATTICE=(1,-1) \
+                 IMAGELATTICE=(-1,1) TREF=290 TUNUSED=0"
+            ),
+            "{written}"
+        );
+        let request = QpspRequest::from_qpsp_card(&card).unwrap();
+        let AnalysisSpec::Qpsp { controls, .. } = &spec else {
+            unreachable!()
+        };
+        assert!(request.mixed_mode && request.noise_correlations);
+        assert_eq!(request.noise_reference, controls.noise_reference);
     }
 
     #[test]

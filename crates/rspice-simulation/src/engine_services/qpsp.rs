@@ -23,3 +23,6 @@ pub(crate) fn run_qpsp_analysis_from_qpss_on_materialized_with_context(
         .run_qpsp_card_from_qpss_with_abort(netlist, card, point, abort)
         .map_err(|error| ServiceRunError::from_core("QPSP", error))
 }
+
+#[cfg(test)]
+mod tests;

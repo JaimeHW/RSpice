@@ -1186,6 +1186,32 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             writer.f64(controls.solver.linear.relative_tolerance);
             writer.f64(controls.solver.current_absolute_tolerance);
             writer.f64(controls.solver.voltage_absolute_tolerance);
+            // A run without port noise or mixed mode keeps its earlier bytes.
+            if controls.mixed_mode
+                || controls.noise_correlations
+                || controls.noise_reference.is_some()
+            {
+                writer.string("qpsp-port-noise-v1");
+                writer.bool(controls.mixed_mode);
+                writer.bool(controls.noise_correlations);
+                writer.option(controls.noise_reference.as_ref(), |w, reference| {
+                    let tuple = |w: &mut CanonicalWriter, tuple: &Option<Vec<i32>>| {
+                        w.option(tuple.as_ref(), |w, tuple| {
+                            w.sequence(tuple.len());
+                            for index in tuple {
+                                w.i32(*index);
+                            }
+                        });
+                    };
+                    w.usize(reference.input_port);
+                    w.usize(reference.output_port);
+                    tuple(w, &reference.input_lattice);
+                    tuple(w, &reference.output_lattice);
+                    w.f64(reference.reference_temperature_kelvin);
+                    w.f64(reference.termination_temperature_kelvin);
+                    tuple(w, &reference.image_lattice);
+                });
+            }
         }
         AnalysisSpec::Qpnoise {
             start_freq,

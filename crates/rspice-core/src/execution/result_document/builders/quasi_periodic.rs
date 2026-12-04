@@ -4,7 +4,8 @@ use crate::abort_signal::AbortSignal;
 use crate::analysis::quasi_periodic::QuasiPeriodicGrid;
 use crate::engine::{
     QpacAnalysisResult, QpacInputQuantity, QpacOutput, QpacResultMetadata, QpnoiseAnalysisResult,
-    QpnoiseValue, QpspAnalysisResult, QpssOperatingPoint, QpxfAnalysisResult, QpxfGroupDelay,
+    QpnoiseValue, QpspAnalysisResult, QpspNoiseParameters, QpssOperatingPoint, QpxfAnalysisResult,
+    QpxfGroupDelay,
 };
 use crate::execution::result_document::quasi_periodic::evidence_error;
 use crate::execution::result_document::{
@@ -244,10 +245,23 @@ impl AnalysisResultDocument {
             .map_err(evidence_error)?;
         let points = result.request.offsets_hz.len();
         let channels = result.channels();
+        let matrices = 1 + usize::from(result.noise_correlations.is_some());
+        let parameters = if result.noise_parameters.is_some() {
+            9
+        } else {
+            0
+        };
         admit(
             result,
             points.saturating_mul(
-                1usize.saturating_add(channels.saturating_mul(channels).saturating_mul(2)),
+                1usize
+                    .saturating_add(
+                        channels
+                            .saturating_mul(channels)
+                            .saturating_mul(2)
+                            .saturating_mul(matrices),
+                    )
+                    .saturating_add(parameters),
             ),
             limits,
         )?;
@@ -405,6 +419,66 @@ pub(in crate::execution::result_document) fn qpsp_projection(
                 }
             }
         }
+    }
+    if result.noise_correlations.is_some() {
+        for output in 0..ports {
+            for output_band in 0..bands {
+                for input in 0..ports {
+                    for input_band in 0..bands {
+                        let values = (0..points)
+                            .filter_map(|offset| {
+                                result.noise_correlation(
+                                    offset,
+                                    output,
+                                    output_band,
+                                    input,
+                                    input_band,
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        projection = projection.signal(complex(
+                            &result.noise_trace_name(output, output_band, input, input_band),
+                            SignalUnit::Custom("W/Hz".into()),
+                            &values,
+                        )?);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(parameters) = &result.noise_parameters {
+        let series: [(&str, SignalUnit, fn(&QpspNoiseParameters) -> Option<f64>); 7] = [
+            ("PN_Rn", SignalUnit::Ohm, |p| Some(p.noise_resistance_ohm)),
+            ("PN_F", SignalUnit::Dimensionless, |p| Some(p.noise_factor)),
+            ("PN_Fmin", SignalUnit::Dimensionless, |p| {
+                Some(p.minimum_noise_factor)
+            }),
+            ("PN_NF", SignalUnit::Custom("dB".into()), |p| {
+                Some(10.0 * p.noise_factor.log10())
+            }),
+            ("PN_NFmin", SignalUnit::Custom("dB".into()), |p| {
+                Some(10.0 * p.minimum_noise_factor.log10())
+            }),
+            ("PN_Fdsb", SignalUnit::Dimensionless, |p| {
+                p.double_sideband_noise_factor
+            }),
+            ("PN_NFdsb", SignalUnit::Custom("dB".into()), |p| {
+                p.double_sideband_noise_factor
+                    .map(|factor| 10.0 * factor.log10())
+            }),
+        ];
+        for (name, unit, value) in series {
+            let samples = parameters.iter().map(value).collect::<Vec<_>>();
+            if samples.iter().all(Option::is_none) {
+                continue;
+            }
+            projection = projection.signal(real(name, unit, samples)?);
+        }
+        let optimum = parameters
+            .iter()
+            .map(|p| p.optimum_source_reflection)
+            .collect::<Vec<_>>();
+        projection = projection.signal(complex("PN_Sopt", SignalUnit::Dimensionless, &optimum)?);
     }
     Ok(projection)
 }

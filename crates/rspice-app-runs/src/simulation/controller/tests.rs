@@ -1095,6 +1095,7 @@ mod disk_pause;
 mod periodic_ac_carrier;
 mod periodic_own_dc_solve;
 mod periodic_port_noise;
+mod qpsp_port_noise;
 mod run_checks;
 mod run_log;
 mod simultaneous_tasks;

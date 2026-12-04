@@ -760,9 +760,144 @@ fn qpsp_result(
                             "1",
                         ),
                     );
+                    if let Some(name) = response
+                        .noise_correlation(0, output, output_band, input, input_band)
+                        .map(|_| response.noise_trace_name(output, output_band, input, input_band))
+                    {
+                        let (real, imaginary): (Vec<f64>, Vec<f64>) = (0..offsets.len())
+                            .filter_map(|offset| {
+                                response.noise_correlation(
+                                    offset,
+                                    output,
+                                    output_band,
+                                    input,
+                                    input_band,
+                                )
+                            })
+                            .map(|value| (value.re, value.im))
+                            .unzip();
+                        let mut waveform = SampledWaveform::new_complex(
+                            name.clone(),
+                            offsets.clone(),
+                            real,
+                            imaginary,
+                        );
+                        waveform.y_unit = "W/Hz".into();
+                        waveforms.insert(name, waveform);
+                    }
                 }
             }
         }
+    }
+    let mut measurements = Vec::new();
+    if response.request.noise_correlations {
+        measurements.push(frequency_measurement(
+            "periodic_noise_mixed_mode",
+            if response.request.mixed_mode { 1.0 } else { 0.0 },
+            "1",
+        ));
+    }
+    if let Some(reference) = &response.request.noise_reference {
+        for (name, value, unit) in [
+            (
+                "periodic_noise_input_port",
+                reference.input_port as f64,
+                "count",
+            ),
+            (
+                "periodic_noise_output_port",
+                reference.output_port as f64,
+                "count",
+            ),
+            (
+                "periodic_noise_reference_temperature_kelvin",
+                reference.reference_temperature_kelvin,
+                "K",
+            ),
+            (
+                "periodic_noise_termination_temperature_kelvin",
+                reference.termination_temperature_kelvin,
+                "K",
+            ),
+        ] {
+            measurements.push(frequency_measurement(name, value, unit));
+        }
+    }
+    if let Some(parameters) = &response.noise_parameters {
+        // PSP's noise-parameter traces, by PSP's names and units.
+        let decibels = |factor: f64| 10.0 * factor.log10();
+        let series: [(&str, &str, Vec<Option<f64>>); 7] = [
+            (
+                "PN_Rn",
+                "Ω",
+                parameters
+                    .iter()
+                    .map(|p| Some(p.noise_resistance_ohm))
+                    .collect(),
+            ),
+            (
+                "PN_F",
+                "1",
+                parameters.iter().map(|p| Some(p.noise_factor)).collect(),
+            ),
+            (
+                "PN_Fmin",
+                "1",
+                parameters
+                    .iter()
+                    .map(|p| Some(p.minimum_noise_factor))
+                    .collect(),
+            ),
+            (
+                "PN_NF",
+                "dB",
+                parameters
+                    .iter()
+                    .map(|p| Some(decibels(p.noise_factor)))
+                    .collect(),
+            ),
+            (
+                "PN_NFmin",
+                "dB",
+                parameters
+                    .iter()
+                    .map(|p| Some(decibels(p.minimum_noise_factor)))
+                    .collect(),
+            ),
+            (
+                "PN_Fdsb",
+                "1",
+                parameters
+                    .iter()
+                    .map(|p| p.double_sideband_noise_factor)
+                    .collect(),
+            ),
+            (
+                "PN_NFdsb",
+                "dB",
+                parameters
+                    .iter()
+                    .map(|p| p.double_sideband_noise_factor.map(decibels))
+                    .collect(),
+            ),
+        ];
+        for (name, unit, values) in series {
+            super::ensure_not_aborted(abort)?;
+            let Some(values) = values.into_iter().collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            waveforms.insert(
+                name.into(),
+                SampledWaveform::new_time_domain_in_unit(name, offsets.clone(), values, unit),
+            );
+        }
+        let (real, imaginary): (Vec<f64>, Vec<f64>) = parameters
+            .iter()
+            .map(|p| (p.optimum_source_reflection.re, p.optimum_source_reflection.im))
+            .unzip();
+        let mut optimum = SampledWaveform::new_complex("PN_Sopt", offsets.clone(), real, imaginary);
+        optimum.y_unit = "1".into();
+        waveforms.insert("PN_Sopt".into(), optimum);
     }
     Ok(SimulationResult::Ac {
         convergence: None,
@@ -770,7 +905,7 @@ fn qpsp_result(
         reference_impedances_ohm: Some(response.ports.iter().map(|port| port.z0).collect()),
         frequencies: offsets.clone(),
         waveforms,
-        measurements: Vec::new(),
+        measurements,
     })
 }
 

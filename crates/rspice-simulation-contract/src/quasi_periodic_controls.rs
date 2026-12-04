@@ -170,6 +170,13 @@ pub struct QpspControls {
     pub solver: QuasiPeriodicAcConfig,
     /// Overrides generated-sweep settings; ordering is meaningful.
     pub explicit_offsets: Option<Vec<f64>>,
+    /// Pair the reported ports in report order and report differential and
+    /// common waves in place of each pair's own.
+    pub mixed_mode: bool,
+    /// Report the intrinsic noise-wave correlations of the reported channels.
+    pub noise_correlations: bool,
+    /// Report noise parameters between these two channels.
+    pub noise_reference: Option<rspice_core::engine::QpspNoiseReference>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
