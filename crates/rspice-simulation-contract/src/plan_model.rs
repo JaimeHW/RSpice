@@ -990,6 +990,29 @@ impl SimulationPlan {
             && dependency_candidate_context_issue(prerequisite, &target.draft, context).is_none()
     }
 
+    /// Whether the picker of what `dependent` uses lists an exact target: as
+    /// [`Self::dependency_candidate_is_compatible_with_context`] asks, except
+    /// that a dependent whose own settings are refused is judged against the
+    /// target once they read. Its fields say what to change, and the choice
+    /// stays open meanwhile, as [`Self::bind_dependency`] accepts it.
+    #[must_use]
+    pub fn dependency_candidate_is_offered_with_context(
+        &self,
+        dependent: AnalysisInstanceId,
+        prerequisite: AnalysisKind,
+        target: AnalysisInstanceId,
+        context: &impl PlanDependencySourceContext,
+    ) -> bool {
+        let roles = self.bindable_prerequisite_roles(dependent);
+        let (Some(dependent), Some(target)) = (self.instance(dependent), self.instance(target))
+        else {
+            return false;
+        };
+        Self::dependency_candidate_fits(dependent, &roles, prerequisite, target)
+            && Self::binding_issue(&dependent.draft, &target.draft).is_none()
+            && dependency_candidate_context_issue(prerequisite, &target.draft, context).is_none()
+    }
+
     /// Whether quick repair can synthesize a valid draft for this role from
     /// the dependent's current configuration.
     #[must_use]
@@ -1116,13 +1139,34 @@ impl SimulationPlan {
         prerequisite: AnalysisKind,
         target: &AnalysisInstance,
     ) -> Result<bool, String> {
-        if dependent.id == target.id
-            || !dependent_roles.contains(&prerequisite)
-            || target.kind != prerequisite
-        {
+        if !Self::dependency_candidate_fits(dependent, dependent_roles, prerequisite, target) {
             return Ok(false);
         }
         Ok(dependency_configuration_issue(&dependent.draft, &target.draft).is_none())
+    }
+
+    /// Whether `target` is another analysis of the kind a role of `dependent`
+    /// names.
+    fn dependency_candidate_fits(
+        dependent: &AnalysisInstance,
+        dependent_roles: &[AnalysisKind],
+        prerequisite: AnalysisKind,
+        target: &AnalysisInstance,
+    ) -> bool {
+        dependent.id != target.id
+            && dependent_roles.contains(&prerequisite)
+            && target.kind == prerequisite
+    }
+
+    /// What refuses binding `target` to `dependent`: the pair, or the target's
+    /// own settings, never the dependent's. Its form owns that refusal, and
+    /// the pair is judged again once its settings read.
+    fn binding_issue(
+        dependent: &AnalysisDraft,
+        target: &AnalysisDraft,
+    ) -> Option<DependencyConfigurationIssue> {
+        dependency_configuration_issue(dependent, target)
+            .filter(|issue| !matches!(issue, DependencyConfigurationIssue::InvalidDependent(_)))
     }
 
     /// Repair runtime-only dialog sentinels and relinquish runner authority.

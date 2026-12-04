@@ -71,7 +71,7 @@ impl SimulationPlan {
                         target,
                     });
                 }
-                if let Some(issue) = dependency_configuration_issue(
+                if let Some(issue) = Self::binding_issue(
                     &candidate.instances[dependent_index].draft,
                     &target_instance.draft,
                 ) {

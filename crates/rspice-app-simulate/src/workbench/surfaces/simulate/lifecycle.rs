@@ -97,7 +97,7 @@ pub(super) fn selected_analysis(
                 .enumerate()
                 .filter(|(_, candidate)| {
                     candidate.enabled()
-                        && plan.dependency_candidate_is_compatible_with_context(
+                        && plan.dependency_candidate_is_offered_with_context(
                             id,
                             *prerequisite,
                             candidate.id(),

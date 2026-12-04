@@ -360,6 +360,41 @@ fn fourier_repair_skips_an_invalid_transient_but_invalid_fourier_is_atomic() {
 }
 
 #[test]
+fn a_refused_analysis_still_lists_and_binds_what_it_uses() {
+    let mut plan = SimulationPlan::empty();
+    let (transient, _) = plan.insert(AnalysisKind::Transient).unwrap();
+    let (fourier, _) = plan.insert(AnalysisKind::Fourier).unwrap();
+    plan.edit(fourier, |draft| {
+        let AnalysisDraft::Fourier(draft) = draft else {
+            panic!("expected Fourier draft");
+        };
+        draft.fundamental = "unfinished(".to_owned();
+    })
+    .expect("in-progress Fourier edit is retained");
+    let context = NoCircuitSourceContext;
+    // Its own field says what to change; what it uses stays a choice.
+    assert!(plan.dependency_candidate_is_offered_with_context(
+        fourier,
+        AnalysisKind::Transient,
+        transient,
+        &context,
+    ));
+    // Repair and automatic binding choose by its settings, so they wait.
+    assert!(!plan.dependency_candidate_is_compatible_with_context(
+        fourier,
+        AnalysisKind::Transient,
+        transient,
+        &context,
+    ));
+    plan.bind_dependency(fourier, AnalysisKind::Transient, transient)
+        .expect("binds while its own settings are refused");
+    assert_eq!(
+        plan.instance(fourier).unwrap().dependencies()[0].target(),
+        transient
+    );
+}
+
+#[test]
 fn incompatible_fourier_binding_is_editable_but_cannot_freeze_or_auto_bind() {
     let mut plan = SimulationPlan::new();
     let transient = plan.instances()[0].id();
