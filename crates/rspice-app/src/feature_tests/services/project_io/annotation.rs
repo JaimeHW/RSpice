@@ -4,9 +4,8 @@ use super::*;
 use rspice_app_state::state::{
     AnnotationObject, AnnotationPosition, ComponentType, ConfigurationBlackBoxPolicy,
     ConfigurationModelProfile, ConfigurationSetDefinition, LibraryCellInstance, Point,
-    ProtectedReferencePolicy, RenumberOrder, RenumberRequest, RenumberScope, SavedOutput,
-    SavedOutputCompatibility, SchematicObjectKey, SchematicProbe, SchematicState,
-    UnresolvedBindingPolicy,
+    RenumberOrder, RenumberRequest, RenumberScope, SavedOutput, SavedOutputCompatibility,
+    SchematicObjectKey, SchematicProbe, SchematicState, UnresolvedBindingPolicy,
 };
 use std::collections::BTreeMap;
 
@@ -142,27 +141,19 @@ fn pending_annotation() -> PendingAnnotation {
     workspace.descend_into("X42".to_owned(), child.clone(), ViewType::Schematic);
     (project.file.workspace, project.workspace_session) = workspace.into_parts();
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
-        objects: [
-            (&root, parent, "X42", "X", "/"),
-            (&child, voltage, "V42", "V", "/X42"),
-        ]
-        .into_iter()
-        .map(|(reference, id, name, family, path)| AnnotationObject {
-            object: SchematicObjectKey::new(&reference.key(), id).unwrap(),
-            current_reference: name.to_owned(),
-            device_family: family.to_owned(),
-            sheet_id: None,
-            hierarchy_path: path.to_owned(),
-            position: AnnotationPosition::default(),
-            locked: false,
-            external: false,
-            imported: false,
-        })
-        .collect(),
+        objects: [(&root, parent, "X42", "X"), (&child, voltage, "V42", "V")]
+            .into_iter()
+            .map(|(reference, id, name, family)| AnnotationObject {
+                object: SchematicObjectKey::new(&reference.key(), id).unwrap(),
+                current_reference: name.to_owned(),
+                device_family: family.to_owned(),
+                sheet_id: None,
+                position: AnnotationPosition::default(),
+                keep: false,
+            })
+            .collect(),
     };
     let annotation = project.file.workspace.design_management.annotation_mut();
     let preview = annotation.preview_renumbering(&request).unwrap();

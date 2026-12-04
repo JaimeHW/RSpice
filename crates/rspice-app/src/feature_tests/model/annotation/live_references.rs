@@ -534,11 +534,8 @@ fn history_resolves_current_configuration_roots_before_rewriting_shared_output_t
                     current_reference: "V42".to_owned(),
                     device_family: "V".to_owned(),
                     sheet_id: None,
-                    hierarchy_path: "/X1".to_owned(),
                     position: AnnotationPosition::default(),
-                    locked: false,
-                    external: false,
-                    imported: false,
+                    keep: false,
                 }],
             );
             publish(&mut fixture);

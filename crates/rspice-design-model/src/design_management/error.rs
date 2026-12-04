@@ -76,8 +76,6 @@ pub enum DesignManagementError {
         actual: usize,
         maximum: usize,
     },
-    #[error("{field} path {value:?} is not canonical")]
-    InvalidPath { field: &'static str, value: String },
     #[error("{field} contains duplicate entry {value:?}")]
     DuplicateListEntry { field: &'static str, value: String },
     #[error("{0} is outside the supported numeric range")]
@@ -142,8 +140,6 @@ pub enum DesignManagementError {
     DuplicateReferenceDesignator(String),
     #[error("renumber scope contains no eligible objects")]
     EmptyRenumberScope,
-    #[error("protected reference on object {0} requires explicit review")]
-    ProtectedReferenceReviewRequired(SchematicObjectKey),
     #[error("renumber preview is stale relative to the schematic objects")]
     StaleRenumberPreview,
     #[error(

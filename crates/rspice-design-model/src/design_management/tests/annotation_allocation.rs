@@ -1,93 +1,96 @@
-//! Allocation respects retained names and the scope of source identity.
+//! Allocation respects kept names, and each drawing is numbered on its own.
 
 use super::*;
 
 fn request(objects: Vec<AnnotationObject>) -> RenumberRequest {
     RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects,
     }
 }
 
 #[test]
-fn preserved_names_are_reserved_before_any_editable_object_is_allocated() {
+fn a_kept_name_is_taken_before_any_other_part_is_numbered() {
     for order in [RenumberOrder::AcrossThenDown, RenumberOrder::DownThenAcross] {
-        for protection in ["locked", "external", "imported"] {
-            let mut state = AnnotationState::default();
-            let mut retained = annotation_object(2, "r1", 20);
-            retained.locked = protection == "locked";
-            retained.external = protection == "external";
-            retained.imported = protection == "imported";
-            let mut request = request(vec![retained, annotation_object(1, "R10", 10)]);
-            request.order = order;
-            let before = state.clone();
-            let preview = state.preview_renumbering(&request).unwrap();
-            assert_eq!(state, before, "preview must not publish");
-            assert_eq!(preview.mappings.len(), 1);
-            assert_eq!(preview.mappings[&object_key(1)].new_reference, "R2");
-            assert!(!preview.mappings.contains_key(&object_key(2)));
-            state.commit_renumbering(&preview, &request).unwrap();
-            assert_eq!(
-                state.effective_mappings()[&object_key(1)].new_reference,
-                "R2"
-            );
-            assert_eq!(
-                serde_json::from_str::<AnnotationState>(&serde_json::to_string(&state).unwrap())
-                    .unwrap(),
-                state
-            );
-        }
+        let mut state = AnnotationState::default();
+        let mut kept = annotation_object(2, "r1", 20);
+        kept.keep = true;
+        let mut request = request(vec![kept, annotation_object(1, "R10", 10)]);
+        request.order = order;
+        let before = state.clone();
+        let preview = state.preview_renumbering(&request).unwrap();
+        assert_eq!(state, before, "preview must not publish");
+        assert_eq!(preview.mappings.len(), 1);
+        assert_eq!(preview.mappings[&object_key(1)].new_reference, "R2");
+        assert!(!preview.mappings.contains_key(&object_key(2)));
+        state.commit_renumbering(&preview, &request).unwrap();
+        assert_eq!(
+            state.effective_mappings()[&object_key(1)].new_reference,
+            "R2"
+        );
+        assert_eq!(
+            serde_json::from_str::<AnnotationState>(&serde_json::to_string(&state).unwrap())
+                .unwrap(),
+            state
+        );
     }
 }
 
+/// A block's `R1` and the `R1` of the drawing that places it are two
+/// parts: each drawing is numbered from 1, whatever the others hold.
 #[test]
-fn reviewed_names_remain_available_for_reallocation() {
-    let mut state = AnnotationState::default();
-    let mut retained = annotation_object(2, "R1", 20);
-    retained.locked = true;
-    let mut request = request(vec![annotation_object(1, "R10", 10), retained]);
-    request.protected_references = ProtectedReferencePolicy::IncludeAfterReview;
-    let before = state.clone();
-    assert!(matches!(
-        state.preview_renumbering(&request),
-        Err(DesignManagementError::ProtectedReferenceReviewRequired(_))
-    ));
-    assert_eq!(state, before);
-    request.protected_reviewed = true;
-    let preview = state.preview_renumbering(&request).unwrap();
-    assert_eq!(preview.mappings[&object_key(1)].new_reference, "R1");
-    assert_eq!(preview.mappings[&object_key(2)].new_reference, "R2");
-    state.commit_renumbering(&preview, &request).unwrap();
-}
-
-#[test]
-fn incoming_reference_uniqueness_is_scoped_to_the_owning_cell_view() {
+fn each_drawing_is_numbered_on_its_own() {
     for owner in ["work/child/schematic", "work/top/extracted"] {
         let mut state = AnnotationState::default();
-        let root = annotation_object(1, "R1", 10);
-        let mut child = annotation_object(1, "r1", 20);
+        let root = annotation_object(1, "R7", 10);
+        let mut child = annotation_object(1, "R9", 20);
         child.object = SchematicObjectKey::new(owner, 1).unwrap();
-        child.hierarchy_path = "/top/X1".to_owned();
         let request = request(vec![root, child]);
         let preview = state.preview_renumbering(&request).unwrap();
         assert_eq!(preview.mappings[&object_key(1)].new_reference, "R1");
         assert_eq!(
             preview.mappings[&request.objects[1].object].new_reference,
-            "R2"
+            "R1"
         );
         state.commit_renumbering(&preview, &request).unwrap();
         state.validate().unwrap();
     }
-    let state = AnnotationState::default();
+}
+
+/// Two parts of one drawing that share a name are given two names.
+#[test]
+fn parts_that_share_a_name_are_given_their_own() {
     let mut duplicate = annotation_object(2, "r1", 20);
     duplicate.object = SchematicObjectKey::new("WORK/TOP/SCHEMATIC", 2).unwrap();
+    let request = request(vec![annotation_object(1, "R1", 10), duplicate]);
+    let preview = AnnotationState::default()
+        .preview_renumbering(&request)
+        .unwrap();
+    assert!(!preview.mappings.contains_key(&object_key(1)));
+    assert_eq!(preview.mappings[&object_key(2)].new_reference, "R2");
+}
+
+/// A part whose name is already the one it would get is left out of the
+/// change, and names that already run in order change nothing.
+#[test]
+fn names_already_in_order_change_nothing() {
+    let state = AnnotationState::default();
+    let in_order = request(vec![
+        annotation_object(1, "R1", 10),
+        annotation_object(2, "R2", 20),
+    ]);
     assert!(matches!(
-        state.preview_renumbering(&request(vec![annotation_object(1, "R1", 10), duplicate])),
-        Err(DesignManagementError::DuplicateReferenceDesignator(_))
+        state.preview_renumbering(&in_order),
+        Err(DesignManagementError::NoChanges(_))
     ));
+    let gap = request(vec![
+        annotation_object(1, "R1", 10),
+        annotation_object(2, "R3", 20),
+    ]);
+    let preview = state.preview_renumbering(&gap).unwrap();
+    assert_eq!(preview.mappings.len(), 1);
+    assert_eq!(preview.mappings[&object_key(2)].new_reference, "R2");
 }
 
 /// The new name each part gets under `order`, in the order the parts were

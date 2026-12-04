@@ -15,9 +15,9 @@ use crate::workbench::app_state::AppState;
 use rspice_app_state::product::{ObjectRevision, SimulationPlanId};
 use rspice_app_state::state::{
     AnnotationObject, AnnotationPosition, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
-    ConfigurationSetDefinition, ConfigurationSetId, Point, ProtectedReferencePolicy, RenumberOrder,
-    RenumberRequest, RenumberScope, SavedOutput, SavedOutputCompatibility, SchematicObjectKey,
-    SchematicProbe, UnresolvedBindingPolicy,
+    ConfigurationSetDefinition, ConfigurationSetId, Point, RenumberOrder, RenumberRequest,
+    RenumberScope, SavedOutput, SavedOutputCompatibility, SchematicObjectKey, SchematicProbe,
+    UnresolvedBindingPolicy,
 };
 
 struct Fixture {
@@ -98,14 +98,11 @@ fn fixture(names: &[&str]) -> Fixture {
             current_reference: (*name).to_owned(),
             device_family: "V".to_owned(),
             sheet_id: None,
-            hierarchy_path: "/top".to_owned(),
             position: AnnotationPosition {
                 x: x.into(),
                 ..AnnotationPosition::default()
             },
-            locked: false,
-            external: false,
-            imported: false,
+            keep: false,
         });
     }
     let configuration = state
@@ -146,10 +143,8 @@ fn annotation_candidate(
     objects: Vec<AnnotationObject>,
 ) -> DesignManagementCatalog {
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects,
     };
     let mut candidate = (*state.model.workspace.content.design_management).clone();
@@ -569,11 +564,8 @@ fn verify_reused_master_annotation(original_names: [&str; 2]) {
         current_reference: "V42".to_owned(),
         device_family: "V".to_owned(),
         sheet_id: None,
-        hierarchy_path: format!("/{}", original_names[0]),
         position: AnnotationPosition::default(),
-        locked: false,
-        external: false,
-        imported: false,
+        keep: false,
     }];
     objects.extend(
         state
@@ -587,14 +579,11 @@ fn verify_reused_master_annotation(original_names: [&str; 2]) {
                 current_reference: component.name.clone(),
                 device_family: "X".to_owned(),
                 sheet_id: None,
-                hierarchy_path: "/top".to_owned(),
                 position: AnnotationPosition {
                     x: component.pos.x.into(),
                     ..AnnotationPosition::default()
                 },
-                locked: false,
-                external: false,
-                imported: false,
+                keep: false,
             }),
     );
     fixture.candidate = annotation_candidate(state, objects);

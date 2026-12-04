@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::state::{
-    AnnotationObject, AnnotationPosition, ProtectedReferencePolicy, RenumberOrder, RenumberRequest,
-    RenumberScope, SchematicObjectKey,
+    AnnotationObject, AnnotationPosition, RenumberOrder, RenumberRequest, RenumberScope,
+    SchematicObjectKey,
 };
 
 fn retain_annotation(
@@ -13,10 +13,8 @@ fn retain_annotation(
     ids: &[u64],
 ) {
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: ids
             .iter()
             .map(|id| {
@@ -31,15 +29,12 @@ fn retain_annotation(
                     current_reference: component.name.clone(),
                     device_family: component.kind.spice_prefix().to_owned(),
                     sheet_id: None,
-                    hierarchy_path: "/".to_owned(),
                     position: AnnotationPosition {
                         x: component.pos.x.into(),
                         y: component.pos.y.into(),
                         ..AnnotationPosition::default()
                     },
-                    locked: false,
-                    external: false,
-                    imported: false,
+                    keep: false,
                 }
             })
             .collect(),

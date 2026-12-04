@@ -5,10 +5,8 @@ use super::*;
 fn annotated() -> (AnnotationState, RenumberRequest) {
     let mut state = AnnotationState::default();
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![annotation_object(1, "R10", 10)],
     };
     let preview = state.preview_renumbering(&request).unwrap();

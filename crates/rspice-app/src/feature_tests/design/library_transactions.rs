@@ -501,21 +501,15 @@ fn rename_cell_remaps_design_management_scoped_variant_and_annotation_ownership(
         })
         .expect("source variant");
     let renumber_request = rspice_app_state::state::RenumberRequest {
-        scope: rspice_app_state::state::RenumberScope::WholeProject,
+        scope: rspice_app_state::state::RenumberScope::All,
         order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
-        protected_references:
-            rspice_app_state::state::ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![rspice_app_state::state::AnnotationObject {
             object: old_object.clone(),
             current_reference: "R9".to_owned(),
             device_family: "R".to_owned(),
             sheet_id: Some(sheet_id),
-            hierarchy_path: "/top".to_owned(),
             position: rspice_app_state::state::AnnotationPosition::default(),
-            locked: false,
-            external: false,
-            imported: false,
+            keep: false,
         }],
     };
     let preview = state
@@ -633,21 +627,15 @@ fn rename_cell_publishes_scoped_design_management_remaps_without_a_sheet_catalog
         })
         .expect("source variant");
     let renumber_request = rspice_app_state::state::RenumberRequest {
-        scope: rspice_app_state::state::RenumberScope::WholeProject,
+        scope: rspice_app_state::state::RenumberScope::All,
         order: rspice_app_state::state::RenumberOrder::AcrossThenDown,
-        protected_references:
-            rspice_app_state::state::ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![rspice_app_state::state::AnnotationObject {
             object: old_object,
             current_reference: "R19".to_owned(),
             device_family: "R".to_owned(),
             sheet_id: None,
-            hierarchy_path: "/top".to_owned(),
             position: rspice_app_state::state::AnnotationPosition::default(),
-            locked: false,
-            external: false,
-            imported: false,
+            keep: false,
         }],
     };
     let preview = designs

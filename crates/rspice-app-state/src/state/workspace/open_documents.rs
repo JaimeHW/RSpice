@@ -109,6 +109,19 @@ impl ProjectWorkspace {
         .resolve()
     }
 
+    /// Resolve the hierarchy below `root`, the drawing in front and every
+    /// drawing it places, the live editor buffer projected over its
+    /// persisted copy.
+    pub fn resolve_hierarchy_below<'a>(
+        &'a self,
+        libraries: &'a LibraryManager,
+        root: &'a CellViewRef,
+        active_schematic: &'a SchematicState,
+    ) -> Result<HierarchyResolution, String> {
+        self.project_hierarchy(libraries, Some((root, active_schematic.editor_ref())))
+            .resolve_for_reference(root, None)
+    }
+
     /// Materialize the exact multi-sheet, active-variant, and annotation
     /// projection consumed by DRC and netlisting. Authored canvas coordinates
     /// stay local to each sheet; the execution clone namespaces them by sheet
@@ -672,9 +685,8 @@ mod tests {
 
         use crate::state::{
             AnnotationObject, AnnotationPosition, AssemblyVariantDraft, ComponentSubstitution,
-            ProtectedReferencePolicy, RenumberOrder, RenumberRequest, RenumberScope,
-            SchematicObjectKey, VariantInheritance, VariantObjectOverride,
-            VariantQualificationPlan, VariantQualificationState,
+            RenumberOrder, RenumberRequest, RenumberScope, SchematicObjectKey, VariantInheritance,
+            VariantObjectOverride, VariantQualificationPlan, VariantQualificationState,
         };
 
         let mut workspace = ProjectWorkspace::default();
@@ -731,25 +743,20 @@ mod tests {
             .expect("activate variant");
 
         let request = RenumberRequest {
-            scope: RenumberScope::WholeProject,
+            scope: RenumberScope::All,
             order: RenumberOrder::AcrossThenDown,
-            protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-            protected_reviewed: false,
             objects: vec![AnnotationObject {
                 object: SchematicObjectKey::new(&key, substituted)
                     .expect("scoped annotation identity"),
                 current_reference: "R42".to_owned(),
                 device_family: "R".to_owned(),
                 sheet_id: None,
-                hierarchy_path: "/top".to_owned(),
                 position: AnnotationPosition {
                     x: 10,
                     y: 10,
                     ..AnnotationPosition::default()
                 },
-                locked: false,
-                external: false,
-                imported: false,
+                keep: false,
             }],
         };
         let preview = workspace

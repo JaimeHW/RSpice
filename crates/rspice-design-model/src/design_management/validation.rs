@@ -246,17 +246,12 @@ pub(super) fn validate_renumber_request(
         request.objects.len(),
         MAX_ANNOTATION_MAPPINGS_PER_ENTRY,
     )?;
-    match &request.scope {
-        RenumberScope::CurrentHierarchy { path } => {
-            validate_path("renumber hierarchy path", path)?;
-        }
-        RenumberScope::CurrentSheet { sheet_id } => {
-            require_non_nil(sheet_id.as_uuid(), "renumber sheet")?;
-        }
-        RenumberScope::WholeProject => {}
+    if let RenumberScope::Sheet { sheet_id } = &request.scope {
+        require_non_nil(sheet_id.as_uuid(), "renumber sheet")?;
     }
+    // Two parts of a drawing may share a name: renumbering is how they are
+    // given their own.
     let mut ids = HashSet::with_capacity(request.objects.len());
-    let mut references = HashSet::with_capacity(request.objects.len());
     for object in &request.objects {
         object.object.validate()?;
         if !ids.insert(object.object.clone()) {
@@ -266,22 +261,15 @@ pub(super) fn validate_renumber_request(
         }
         validate_reference_designator(&object.current_reference)?;
         validate_name("annotation device family", &object.device_family)?;
-        validate_path("annotation hierarchy path", &object.hierarchy_path)?;
         if let Some(sheet_id) = object.sheet_id {
             require_non_nil(sheet_id.as_uuid(), "annotation sheet")?;
-        }
-        if !references.insert((
-            object.object.cell_view_key(),
-            case_fold(&object.current_reference),
-        )) {
-            return Err(DesignManagementError::DuplicateReferenceDesignator(
-                object.current_reference.clone(),
-            ));
         }
     }
     Ok(())
 }
 
+/// Each new name is given once in its drawing; two drawings may each have
+/// their own `R1`.
 pub(super) fn validate_annotation_mappings(
     mappings: &BTreeMap<SchematicObjectKey, AnnotationMapping>,
 ) -> Result<(), DesignManagementError> {
@@ -290,7 +278,7 @@ pub(super) fn validate_annotation_mappings(
         object.validate()?;
         validate_reference_designator(&mapping.old_reference)?;
         validate_reference_designator(&mapping.new_reference)?;
-        if !new_refs.insert(case_fold(&mapping.new_reference)) {
+        if !new_refs.insert((object.cell_view_key(), case_fold(&mapping.new_reference))) {
             return Err(DesignManagementError::DuplicateReferenceDesignator(
                 mapping.new_reference.clone(),
             ));
@@ -299,21 +287,10 @@ pub(super) fn validate_annotation_mappings(
     Ok(())
 }
 
-fn hierarchy_contains(path: &str, occurrence: &str) -> bool {
-    path == "/"
-        || occurrence == path
-        || occurrence
-            .strip_prefix(path)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-}
-
 pub(super) fn object_in_scope(object: &AnnotationObject, scope: &RenumberScope) -> bool {
     match scope {
-        RenumberScope::WholeProject => true,
-        RenumberScope::CurrentHierarchy { path } => {
-            hierarchy_contains(path, &object.hierarchy_path)
-        }
-        RenumberScope::CurrentSheet { sheet_id } => object.sheet_id == Some(*sheet_id),
+        RenumberScope::All => true,
+        RenumberScope::Sheet { sheet_id } => object.sheet_id == Some(*sheet_id),
     }
 }
 
@@ -334,8 +311,9 @@ pub(super) fn sort_annotation_objects(objects: &mut [&AnnotationObject], order: 
     };
     objects.sort_by(|left, right| {
         let page = left
-            .hierarchy_path
-            .cmp(&right.hierarchy_path)
+            .object
+            .cell_view_key()
+            .cmp(right.object.cell_view_key())
             .then_with(|| left.position.page.cmp(&right.position.page));
         let within = match order {
             RenumberOrder::AcrossThenDown => row(left)
@@ -376,14 +354,14 @@ pub(super) fn annotation_prefix(
     Ok(prefix)
 }
 
-/// The lowest-numbered name with `prefix` that nothing in `occupied` holds.
+/// The lowest-numbered name with `prefix` that is not `occupied`.
 pub(super) fn allocate_reference(
     prefix: &str,
-    occupied: &HashSet<String>,
+    occupied: impl Fn(&str) -> bool,
 ) -> Result<String, DesignManagementError> {
     (1..=u32::MAX)
         .map(|number| format!("{prefix}{number}"))
-        .find(|candidate| !occupied.contains(&case_fold(candidate)))
+        .find(|candidate| !occupied(candidate))
         .ok_or(DesignManagementError::NumericRange(
             "reference designator number",
         ))
@@ -453,25 +431,6 @@ pub(super) fn validate_name(field: &'static str, value: &str) -> Result<(), Desi
             field,
             actual: value.len(),
             maximum: MAX_DESIGN_NAME_BYTES,
-        });
-    }
-    Ok(())
-}
-
-pub(super) fn validate_path(field: &'static str, value: &str) -> Result<(), DesignManagementError> {
-    validate_value(field, value, false)?;
-    if value.len() > MAX_DESIGN_PATH_BYTES {
-        return Err(DesignManagementError::TextTooLong {
-            field,
-            actual: value.len(),
-            maximum: MAX_DESIGN_PATH_BYTES,
-        });
-    }
-    if !value.starts_with('/') || value.contains("//") || value.split('/').any(|part| part == "..")
-    {
-        return Err(DesignManagementError::InvalidPath {
-            field,
-            value: value.to_owned(),
         });
     }
     Ok(())

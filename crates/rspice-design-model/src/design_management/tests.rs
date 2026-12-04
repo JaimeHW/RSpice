@@ -1501,14 +1501,11 @@ fn annotation_object(id: u64, reference: &str, x: i64) -> AnnotationObject {
         current_reference: reference.to_owned(),
         device_family: "R".to_owned(),
         sheet_id: None,
-        hierarchy_path: "/top".to_owned(),
         position: AnnotationPosition {
             x,
             ..AnnotationPosition::default()
         },
-        locked: false,
-        external: false,
-        imported: false,
+        keep: false,
     }
 }
 
@@ -1953,10 +1950,8 @@ fn a_value_override_changes_the_value_alone() {
 fn renumber_preview_is_deterministic_and_commit_retains_immutable_mapping() {
     let mut state = AnnotationState::default();
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![
             annotation_object(2, "R20", 20),
             annotation_object(1, "R10", 10),
@@ -1984,40 +1979,6 @@ fn renumber_preview_is_deterministic_and_commit_retains_immutable_mapping() {
 }
 
 #[test]
-fn the_design_root_scope_encloses_every_occurrence() {
-    let state = AnnotationState::default();
-    let mut nested = annotation_object(1, "R10", 10);
-    nested.hierarchy_path = "/X1".to_owned();
-    let mut deeper = annotation_object(2, "R20", 20);
-    deeper.hierarchy_path = "/X1/X2".to_owned();
-    let request = RenumberRequest {
-        scope: RenumberScope::CurrentHierarchy {
-            path: "/".to_owned(),
-        },
-        order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
-        objects: vec![nested, deeper],
-    };
-
-    let preview = state.preview_renumbering(&request).unwrap();
-    assert_eq!(preview.mappings.len(), 2);
-
-    let scoped = RenumberRequest {
-        scope: RenumberScope::CurrentHierarchy {
-            path: "/X1".to_owned(),
-        },
-        ..request
-    };
-    let preview = state.preview_renumbering(&scoped).unwrap();
-    assert_eq!(
-        preview.mappings.len(),
-        2,
-        "an occurrence scope encloses itself and everything below it"
-    );
-}
-
-#[test]
 fn effective_annotation_folds_partial_journal_entries_in_sequence_order() {
     let mut state = AnnotationState::default();
     let first_sheet = SheetId::new();
@@ -2027,12 +1988,10 @@ fn effective_annotation_folds_partial_journal_entries_in_sequence_order() {
     let mut second_object = annotation_object(2, "R20", 20);
     second_object.sheet_id = Some(second_sheet);
     let first_request = RenumberRequest {
-        scope: RenumberScope::CurrentSheet {
+        scope: RenumberScope::Sheet {
             sheet_id: first_sheet,
         },
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![first_object.clone(), second_object.clone()],
     };
     let first_preview = state.preview_renumbering(&first_request).unwrap();
@@ -2042,12 +2001,10 @@ fn effective_annotation_folds_partial_journal_entries_in_sequence_order() {
 
     first_object.current_reference = first_preview.mappings[&object_key(1)].new_reference.clone();
     let second_request = RenumberRequest {
-        scope: RenumberScope::CurrentSheet {
+        scope: RenumberScope::Sheet {
             sheet_id: second_sheet,
         },
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![first_object, second_object],
     };
     let second_preview = state.preview_renumbering(&second_request).unwrap();
@@ -2065,10 +2022,8 @@ fn effective_annotation_folds_partial_journal_entries_in_sequence_order() {
 fn annotation_authority_rejects_cycles_and_unrelated_object_conflation() {
     let mut state = AnnotationState::default();
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![
             annotation_object(1, "R10", 10),
             annotation_object(2, "R20", 20),
@@ -2209,10 +2164,8 @@ fn cell_rename_remaps_live_variant_and_annotation_object_owners() {
         ))
         .unwrap();
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![AnnotationObject {
             object: old_object.clone(),
             current_reference: "R10".to_owned(),
@@ -2221,11 +2174,8 @@ fn cell_rename_remaps_live_variant_and_annotation_object_owners() {
                 .sheet_catalog("work/amp/schematic")
                 .unwrap()
                 .active_sheet_id(),
-            hierarchy_path: "/top".to_owned(),
             position: AnnotationPosition::default(),
-            locked: false,
-            external: false,
-            imported: false,
+            keep: false,
         }],
     };
     let preview = catalog.annotation().preview_renumbering(&request).unwrap();
@@ -2288,20 +2238,15 @@ fn cell_delete_blocks_live_variant_then_tombstones_annotation_without_rewriting_
         ))
         .unwrap();
     let request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![AnnotationObject {
             object: object.clone(),
             current_reference: "R8".to_owned(),
             device_family: "R".to_owned(),
             sheet_id: None,
-            hierarchy_path: "/top".to_owned(),
             position: AnnotationPosition::default(),
-            locked: false,
-            external: false,
-            imported: false,
+            keep: false,
         }],
     };
     let preview = catalog.annotation().preview_renumbering(&request).unwrap();
@@ -2383,20 +2328,15 @@ fn cell_copy_regenerates_sheet_port_identity() {
         .unwrap();
     let source_port = sheets.cross_sheet_ports()[0].id();
     let annotation_request = RenumberRequest {
-        scope: RenumberScope::WholeProject,
+        scope: RenumberScope::All,
         order: RenumberOrder::AcrossThenDown,
-        protected_references: ProtectedReferencePolicy::RetainLockedAndExternalIds,
-        protected_reviewed: false,
         objects: vec![AnnotationObject {
             object: SchematicObjectKey::new("work/amp/schematic", 1).unwrap(),
             current_reference: "R12".to_owned(),
             device_family: "R".to_owned(),
             sheet_id: Some(main),
-            hierarchy_path: "/top".to_owned(),
             position: AnnotationPosition::default(),
-            locked: false,
-            external: false,
-            imported: false,
+            keep: false,
         }],
     };
     let annotation_preview = catalog
