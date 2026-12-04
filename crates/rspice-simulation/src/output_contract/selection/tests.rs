@@ -148,6 +148,15 @@ fn save_all_plots_ports_else_named_nets_else_every_node() {
         vec!["V(net1)", "V(net2)"],
         "with nothing named, every node"
     );
+    assert_eq!(
+        plotted(vec![
+            ground(),
+            output_test_net("vdd", true, NetClass::Supply, None),
+            output_test_net("net1", false, NetClass::Signal, None),
+        ]),
+        vec!["V(net1)"],
+        "a supply rail is named by its symbol, not plotted for it"
+    );
 }
 
 /// A probe joins what Save all plots rather than replacing it, so a net

@@ -476,7 +476,9 @@ pub fn effective_plan_saved_outputs(
 /// ports, with no port the nets its sheet names, with nothing named every
 /// node, as ADE plots its outputs on completion. The root's interface is what
 /// a reader looks at first; every other node voltage and current the engine
-/// computes, at every level, is kept beside them in the data browser.
+/// computes, at every level, is kept beside them in the data browser. Ground
+/// and the supply rails are never plotted: a flat line says nothing, and a
+/// supply symbol names its rail without making it a signal to look at.
 ///
 /// Each keeps every point the engine accepted, as Spectre and LTspice keep a
 /// saved signal: a transient resampled to its print step reads an edge up to
@@ -495,7 +497,13 @@ fn plotted_design_nets(
     let mut candidates = root
         .nets
         .iter()
-        .filter(|net| net.class != rspice_design::connectivity::summary::NetClass::Ground)
+        .filter(|net| {
+            !matches!(
+                net.class,
+                rspice_design::connectivity::summary::NetClass::Ground
+                    | rspice_design::connectivity::summary::NetClass::Supply
+            )
+        })
         .map(|net| PlottedCandidate {
             priority: match net.port {
                 Some(PortDirection::Out) => 0,
