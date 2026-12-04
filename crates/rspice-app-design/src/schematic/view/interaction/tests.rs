@@ -859,14 +859,7 @@ fn every_documentation_shape_gesture_commits_once_and_remains_non_electrical() {
 #[test]
 fn stale_documentation_shape_authority_is_consumed_without_document_mutation() {
     for finish_polygon in [false, true] {
-        for change in [
-            "document",
-            "occurrence",
-            "sheet",
-            "content",
-            "read-only",
-            "safe-mode",
-        ] {
+        for change in ["occurrence", "sheet", "read-only", "safe-mode"] {
             let mut state = DesignTestHost::default();
             let master = crate::state::CellViewRef::new("work", "shape_child", "schematic");
             state.model.workspace.descend_into(
@@ -910,7 +903,6 @@ fn stale_documentation_shape_authority_is_consumed_without_document_mutation() {
                 .documentation_shape_drawing
                 .keyboard_cursor = Some(Point::new(10, 10));
             match change {
-                "document" => state.model.active_schematic_epoch += 1,
                 "occurrence" => {
                     state.model.workspace.ascend_one().unwrap();
                     state.model.workspace.descend_into(
@@ -936,25 +928,6 @@ fn stale_documentation_shape_authority_is_consumed_without_document_mutation() {
                         )
                         .unwrap();
                     catalog.set_active(second).unwrap();
-                }
-                "content" => {
-                    let topology = state.model.schematic.topology_version();
-                    let content = state.model.schematic.content_version();
-                    let note = PendingDesignNotePlacement::new(
-                        DesignNoteKind::PlainText,
-                        "Changed context",
-                        topology,
-                        &[],
-                    )
-                    .unwrap();
-                    state
-                        .model
-                        .schematic
-                        .place_pending_design_note(Point::origin(), note)
-                        .unwrap();
-                    assert_eq!(state.model.schematic.topology_version(), topology);
-                    assert_ne!(state.model.schematic.content_version(), content);
-                    state.model.schematic.init_undo_history();
                 }
                 "read-only" => state.model.schematic.session.read_only = true,
                 "safe-mode" => state.model.safe_mode.activate(
@@ -1149,15 +1122,100 @@ fn focused_keyboard_cursor_places_exact_grid_resolved_shape_points() {
 }
 
 #[test]
+fn an_armed_note_or_shape_lands_after_an_edit_to_its_drawing() {
+    for edit in ["wire", "note", "reopened"] {
+        let mut state = DesignTestHost::default();
+        state.model.schematic.session.editor.pending_design_note = Some(
+            PendingDesignNotePlacement::new(
+                DesignNoteKind::PlainText,
+                "Bias check",
+                state.model.schematic.topology_version(),
+                &state.model.schematic.document().design_notes,
+            )
+            .unwrap()
+            .with_source(super::super::requests::editor_request_source(&state)),
+        );
+        state.model.schematic.session.editor.tool = Tool::DesignNote;
+        let shape = PendingDocumentationShapePlacement::new(
+            DocumentationShapeKind::Line,
+            state.model.schematic.topology_version(),
+            &state.model.schematic.document().documentation_shapes,
+        )
+        .with_source(super::super::requests::editor_request_source(&state));
+        match edit {
+            "wire" => {
+                state
+                    .model
+                    .schematic
+                    .add_wire(vec![Point::new(0, 100), Point::new(40, 100)])
+                    .unwrap();
+            }
+            "note" => {
+                let other = PendingDesignNotePlacement::new(
+                    DesignNoteKind::PlainText,
+                    "Another note",
+                    state.model.schematic.topology_version(),
+                    &state.model.schematic.document().design_notes,
+                )
+                .unwrap();
+                state
+                    .model
+                    .schematic
+                    .place_pending_design_note(Point::new(0, 200), other)
+                    .unwrap();
+            }
+            "reopened" => state.model.active_schematic_epoch += 1,
+            _ => unreachable!(),
+        }
+        let notes = state.model.schematic.document().design_notes.len();
+
+        place_pending_design_note(&mut canvas_parts(&mut state), Point::new(20, 30));
+
+        let document = state.model.schematic.document();
+        assert_eq!(document.design_notes.len(), notes + 1, "{edit}");
+        assert!(
+            document
+                .design_notes
+                .iter()
+                .any(|note| note.text == "Bias check" && note.pos == Point::new(20, 30)),
+            "{edit}"
+        );
+
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .pending_documentation_shape = Some(shape);
+        state.model.schematic.session.editor.tool = Tool::DocumentationShape;
+        match edit {
+            "wire" => {
+                state
+                    .model
+                    .schematic
+                    .add_wire(vec![Point::new(0, 300), Point::new(40, 300)])
+                    .unwrap();
+            }
+            "note" => {}
+            "reopened" => state.model.active_schematic_epoch += 1,
+            _ => unreachable!(),
+        }
+        let mut canvas = canvas_parts(&mut state);
+        handle_documentation_shape_click(&mut canvas, Point::new(0, 0), false);
+        handle_documentation_shape_click(&mut canvas, Point::new(20, 20), false);
+
+        assert_eq!(
+            state.model.schematic.document().documentation_shapes.len(),
+            1,
+            "{edit}"
+        );
+        assert_eq!(state.model.schematic.session.editor.tool, Tool::Select);
+    }
+}
+
+#[test]
 fn stale_design_note_authority_is_consumed_without_document_mutation() {
-    for change in [
-        "document",
-        "occurrence",
-        "sheet",
-        "content",
-        "read-only",
-        "safe-mode",
-    ] {
+    for change in ["occurrence", "sheet", "read-only", "safe-mode"] {
         let mut state = DesignTestHost::default();
         let master = crate::state::CellViewRef::new("work", "note_child", "schematic");
         state
@@ -1183,7 +1241,6 @@ fn stale_design_note_authority_is_consumed_without_document_mutation() {
         state.model.schematic.session.editor.pending_design_note = Some(pending);
         state.model.schematic.session.editor.tool = Tool::DesignNote;
         match change {
-            "document" => state.model.active_schematic_epoch += 1,
             "occurrence" => {
                 state.model.workspace.ascend_one().unwrap();
                 state
@@ -1208,31 +1265,6 @@ fn stale_design_note_authority_is_consumed_without_document_mutation() {
                     )
                     .unwrap();
                 catalog.set_active(second).unwrap();
-            }
-            "content" => {
-                let topology = state.model.schematic.topology_version();
-                let shape = PendingDocumentationShapePlacement::new(
-                    DocumentationShapeKind::Line,
-                    topology,
-                    &[],
-                );
-                state
-                    .model
-                    .schematic
-                    .commit_documentation_shape(
-                        shape,
-                        crate::state::DocumentationShapeGeometry::Line {
-                            start: Point::origin(),
-                            end: Point::new(10, 10),
-                        },
-                    )
-                    .unwrap();
-                assert_eq!(state.model.schematic.topology_version(), topology);
-                assert_ne!(
-                    state.model.schematic.content_version(),
-                    source.content_version
-                );
-                state.model.schematic.init_undo_history();
             }
             "read-only" => state.model.schematic.session.read_only = true,
             "safe-mode" => state.model.safe_mode.activate(

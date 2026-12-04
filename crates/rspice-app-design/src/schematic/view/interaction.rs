@@ -853,7 +853,7 @@ pub(super) fn place_component(
 }
 
 fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
-    let Some(pending) = state
+    let Some(mut pending) = state
         .model
         .schematic
         .session
@@ -865,17 +865,24 @@ fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
         state.model.schematic.cancel_tool();
         return;
     };
+    if state.schematic_edit_read_only() {
+        state.prompt("Note not placed: the active schematic is read-only.");
+        state.model.schematic.cancel_tool();
+        return;
+    }
     // A note holds nothing of the drawing it was armed on, so an edit made
     // there since does not stop it; another drawing or sheet does.
     let authority_matches = pending
         .source
         .as_ref()
         .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
-    if state.schematic_edit_read_only() || !authority_matches {
+    if !authority_matches {
         state.prompt("Note not placed: it was armed on another drawing. Place text or note again.");
         state.model.schematic.cancel_tool();
         return;
     }
+    pending.topology_version = state.model.schematic.topology_version();
+    pending.expected_design_notes = state.model.schematic.document().design_notes.clone();
     let kind = pending.kind.label();
     match state
         .model
@@ -925,13 +932,8 @@ fn handle_documentation_shape_click(
         state.model.schematic.cancel_tool();
         return;
     };
-    // Nor does a shape, whose points are drawn where it lands.
-    let authority_matches = pending
-        .source
-        .as_ref()
-        .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
-    if state.schematic_edit_read_only() || !authority_matches {
-        state.prompt("Shape not placed: it was armed on another drawing. Choose the shape again.");
+    if let Some(refusal) = shape_authority_refusal(state, pending) {
+        state.prompt(refusal);
         state.model.schematic.cancel_tool();
         return;
     }
@@ -1095,7 +1097,7 @@ fn finish_documentation_shape(
             return;
         }
     };
-    let Some(pending) = state
+    let Some(mut pending) = state
         .model
         .schematic
         .session
@@ -1105,18 +1107,20 @@ fn finish_documentation_shape(
     else {
         return;
     };
-    let authority_error = if state.schematic_edit_read_only() {
-        Some(crate::state::DocumentationShapeError::ReadOnly)
-    } else if pending.source.as_ref() != Some(&super::requests::editor_request_source(state)) {
-        Some(crate::state::DocumentationShapeError::StaleDocument)
-    } else {
-        None
-    };
-    if let Some(error) = authority_error {
-        report_documentation_shape_error(state, error);
+    if let Some(refusal) = shape_authority_refusal(state, &pending) {
+        state.prompt(refusal);
         state.model.schematic.cancel_tool();
         return;
     }
+    // A shape's points are drawn where it lands, so an edit made to the
+    // drawing while it was drawn does not stop it.
+    pending.topology_version = state.model.schematic.topology_version();
+    pending.expected_shapes = state
+        .model
+        .schematic
+        .document()
+        .documentation_shapes
+        .clone();
     match state
         .model
         .schematic
@@ -1138,6 +1142,24 @@ fn finish_documentation_shape(
             }
         }
     }
+}
+
+/// Why an armed shape may not go into the drawing in front: a read-only
+/// view, or a shape armed on another drawing or sheet. An edit to this
+/// drawing since is no reason.
+fn shape_authority_refusal(
+    state: &CanvasParts<'_>,
+    pending: &crate::state::PendingDocumentationShapePlacement,
+) -> Option<&'static str> {
+    if state.schematic_edit_read_only() {
+        return Some("Shape not placed: the active schematic is read-only.");
+    }
+    let same_place = pending
+        .source
+        .as_ref()
+        .is_some_and(|source| source.same_place(&super::requests::editor_request_source(state)));
+    (!same_place)
+        .then_some("Shape not placed: it was armed on another drawing. Choose the shape again.")
 }
 
 fn report_documentation_shape_error(
