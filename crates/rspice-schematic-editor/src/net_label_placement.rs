@@ -12,8 +12,10 @@ const DIRECTION_FIELD_ID: &str = "place-net-label-direction";
 const DIRECTION_LABEL: &str = "Direction";
 const NAME_HINT: &str = "vout or DATA[7]";
 /// The one fact the document's naming policy adds to what the reader is
-/// typing. The rest of the policy speaks through the refusal it causes.
-const NAME_TOOLTIP: &str = "Names are case-sensitive.";
+/// typing. The rest of the policy speaks through the refusal it causes. Net
+/// identity folds case under every policy, as the emitted deck does, so two
+/// labels that differ only in case join their wires.
+const NAME_TOOLTIP: &str = "Names are not case-sensitive: Out and out are the same net.";
 
 pub fn name_id() -> egui::Id {
     egui::Id::new(FIELD_ID)
