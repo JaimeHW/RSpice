@@ -1351,6 +1351,143 @@ fn the_keyboard_walks_greyed_rows_and_enter_on_one_does_nothing() {
     assert_eq!(focused.as_deref(), Some(grey.as_str()));
 }
 
+/// A greyed row says why it is grey beside the menu when the keyboard
+/// reaches it and when it is tapped, not only under a resting pointer: the
+/// reason was a hover tooltip, which shows for neither.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_greyed_row_says_why_under_the_keyboard_focus_and_a_tap() {
+    let ctx = title_test_ctx();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = title_test_app();
+    let results_menu = Id::new((
+        "workbench.title_menu.trigger",
+        MenuTriggerKey::Application(ApplicationMenu::Results),
+    ))
+    .with("popup");
+    let rows = menu_entries::resolve_menu_rows(
+        application_menu_entries(ApplicationMenu::Results),
+        &app,
+        rspice_app_state::state::command_catalog::CommandPlatform::Desktop,
+        egui::os::OperatingSystem::Windows,
+    );
+    let (grey_index, grey, reason) = menu_entries::visible_rows(&rows)
+        .into_iter()
+        .filter(|row| !matches!(row, menu_entries::MenuRow::Separator))
+        .enumerate()
+        .find_map(|(index, row)| match row {
+            menu_entries::MenuRow::Command(row) => match row.availability {
+                CommandAvailability::Disabled(reason) => {
+                    let mut letters = reason.chars();
+                    let first = letters.next().expect("a reason").to_uppercase();
+                    let reason = first.chain(letters).collect::<String>();
+                    Some((index, row.label.to_string(), reason))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the Results menu has a grey row without results");
+    // One frame: the words the window's labels say, the focused row and
+    // where each menu row is.
+    let mut frame = |events| {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1_440.0, 900.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    menus(ui, &mut app, MenuProjection::All, false, 35.0);
+                });
+            },
+        );
+        let update = output
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit menu tree");
+        let said = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Label)
+            .filter_map(|(_, node)| node.value().map(str::to_owned))
+            .collect::<Vec<_>>();
+        let focused = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .and_then(|(_, node)| node.label().map(str::to_owned));
+        let rows = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::MenuItem)
+            .filter_map(|(_, node)| {
+                let bounds = node.bounds()?;
+                Some((
+                    node.label()?.to_owned(),
+                    Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    ),
+                ))
+            })
+            .collect::<Vec<_>>();
+        (said, focused, rows)
+    };
+
+    Popup::open_id(&ctx, results_menu);
+    let (said, _, _) = frame(Vec::new());
+    assert!(
+        !said.contains(&reason),
+        "{reason:?} said before anything asked"
+    );
+    for _ in 0..=grey_index {
+        let _ = frame(vec![title_key_event(Key::ArrowDown)]);
+    }
+    let (said, focused, _) = frame(Vec::new());
+    assert_eq!(focused.as_deref(), Some(grey.as_str()));
+    assert!(
+        said.contains(&reason),
+        "the focused {grey:?} does not say {reason:?}: {said:?}"
+    );
+
+    let _ = frame(vec![title_key_event(Key::Escape)]);
+    Popup::open_id(&ctx, results_menu);
+    let (said, focused, rows) = frame(Vec::new());
+    assert_ne!(focused.as_deref(), Some(grey.as_str()));
+    assert!(
+        !said.contains(&reason),
+        "{reason:?} said after the menu reopened"
+    );
+    let at = rows
+        .iter()
+        .find(|(label, _)| *label == grey)
+        .map(|(_, rect)| rect.center())
+        .expect("the grey row is drawn");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let _ = frame(vec![egui::Event::PointerMoved(at), button(true)]);
+    let _ = frame(vec![button(false), egui::Event::PointerGone]);
+    let (said, _, _) = frame(Vec::new());
+    assert!(
+        Popup::is_id_open(&ctx, results_menu),
+        "a tap on {grey:?} closed the menu"
+    );
+    assert!(
+        said.contains(&reason),
+        "a tap on {grey:?} does not say {reason:?}: {said:?}"
+    );
+}
+
 /// A menu whose rows are all grey still answers Down, End, Home,
 /// type-to-find and Escape. It answered none of them: the keys stepped only
 /// among enabled rows and gave up when there were none.

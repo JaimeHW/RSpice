@@ -581,8 +581,12 @@ fn menu_trigger(
     }
     theme::paint_focus_ring_outset(ui, &response, rect);
 
+    // A press on a greyed row leaves the menu open, as a native menu does,
+    // so a tap there can say why it is grey; a row that is chosen closes the
+    // menu itself.
     let popup = crate::ui::widgets::menu_popup(&response)
         .gap(MENU_POPUP_GAP)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             let rows = menu_rows(entries, app, ui.ctx());
             configure_menu_popup(ui, large_targets, &rows);

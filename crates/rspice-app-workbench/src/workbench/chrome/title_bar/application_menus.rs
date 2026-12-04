@@ -175,6 +175,8 @@ fn show_context_menu(
     let large_targets = ctx.content_rect().width() <= 820.0
         || Tokens::get(&ctx).metrics.ctl_h >= MENU_TOUCH_ROW_HEIGHT;
     let popup_id = Popup::default_response_id(response);
+    // As the menu bar's menus: a press on a greyed row leaves it open.
+    let popup = popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     let shown = popup.show(|ui| {
         let rows = rows(ui.ctx());
         configure_menu_popup(ui, large_targets, &rows);

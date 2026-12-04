@@ -625,9 +625,10 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
                 // Consume a focused Enter/Space before consulting the egui
                 // click synthesis. If `clicked` is checked first, the
                 // short-circuit can execute the command while leaving the
-                // same key event available to the canvas behind the menu.
-                let activated =
-                    enabled && (menu_row_keyboard_activated(ui, &response) || response.clicked());
+                // same key event available to the canvas behind the menu. A
+                // greyed row takes the key too, and does nothing with it.
+                let keyed = menu_row_keyboard_activated(ui, &response);
+                let activated = enabled && (keyed || response.clicked());
                 rows.push(ContextRow { response, enabled });
                 if activated && command.action.turns_page() {
                     // A page turn, not a command: the menu stays open.

@@ -394,6 +394,102 @@ fn focused_keyboard_context_row_activates_with_enter_or_space() {
     }
 }
 
+/// The arrows walk every row of the canvas menu, greyed ones included, as
+/// the menu bar's do, and a greyed row under the focus says why it is grey.
+/// Enter on it does nothing and reaches nothing behind the menu. The arrows
+/// used to skip greyed rows, so a keyboard never learnt why one was grey.
+#[test]
+fn the_arrows_reach_a_greyed_canvas_row_and_it_says_why() {
+    let ctx = Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = design_app();
+    let state = &mut app.state;
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document
+        .components
+        .push(Component::new(7, ComponentType::Resistor, Point::origin()));
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(7);
+    state.design.interaction.context_target = Some((ContextTarget::Component(7), (0, 0)));
+    let symbol_context = schematic_symbol_context(&*state);
+    // One frame: the focused row's label and the reason it gives when it is
+    // greyed, the words the labels say, and whether the key was left over.
+    let mut frame = |key: Option<Key>, focus_first: bool| {
+        let mut input = context_key_input(key.unwrap_or(Key::Escape));
+        if key.is_none() {
+            input.events.clear();
+        }
+        let mut left = false;
+        let output = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                render_context_contents(ui, state, &symbol_context, 27.0, focus_first);
+                left = key.is_some_and(|key| {
+                    ui.ctx()
+                        .input_mut(|input| input.consume_key(Modifiers::NONE, key))
+                });
+            });
+        });
+        let update = output.platform_output.accesskit_update.expect("AccessKit");
+        let focused = update
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == update.focus)
+            .map(|(_, node)| {
+                let greyed = node
+                    .is_disabled()
+                    .then(|| node.description().map(str::to_owned));
+                (node.label().map(str::to_owned), greyed.flatten())
+            });
+        let said = update
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == egui::accesskit::Role::Label)
+            .filter_map(|(_, node)| node.value().map(str::to_owned))
+            .collect::<Vec<_>>();
+        (focused, said, left)
+    };
+
+    let _ = frame(None, true);
+    let mut reached = None;
+    for _ in 0..40 {
+        let _ = frame(Some(Key::ArrowDown), false);
+        let (focused, said, _) = frame(None, false);
+        if let Some((Some(label), Some(reason))) = focused {
+            reached = Some((label, reason, said));
+            break;
+        }
+    }
+    let (label, reason, said) = reached.expect("the arrows reach a greyed row");
+    assert!(
+        said.contains(&reason),
+        "the focused greyed {label:?} does not say {reason:?}: {said:?}"
+    );
+
+    let (_, _, left) = frame(Some(Key::Enter), false);
+    let (focused, _, _) = frame(None, false);
+    assert!(
+        !left,
+        "Enter on the greyed {label:?} reached behind the menu"
+    );
+    assert_eq!(
+        focused.and_then(|(focused, _)| focused).as_deref(),
+        Some(label.as_str()),
+        "Enter on the greyed {label:?} closed the menu"
+    );
+    app.after_contribution();
+    assert!(
+        !app.state.design.tabbed_property_dialog.open && !app.state.design.object_properties.open,
+        "Enter on the greyed {label:?} ran a row"
+    );
+}
+
 #[test]
 fn net_label_context_exposes_the_complete_object_lifecycle() {
     let mut app = design_app();
