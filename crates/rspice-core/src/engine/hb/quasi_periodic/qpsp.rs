@@ -53,6 +53,12 @@ pub struct QpspNoiseReference {
     /// Every other channel's matched termination, in kelvin. Zero silences
     /// them; it does not change their impedance.
     pub termination_temperature_kelvin: Value,
+    /// In place of `termination_temperature_kelvin`, every other channel's
+    /// termination at its own port's noise temperature, and the output
+    /// port, the load, silent on every sideband: the noise factor
+    /// (No^2 - Nl^2)/Ns^2 Spectre's psp, hbsp and qpsp report.
+    #[serde(default)]
+    pub terminations_at_ports: bool,
     /// A second desired input sideband at the input port, whose source is
     /// at the reference temperature, for the double-sideband noise figure.
     pub image_lattice: Option<Vec<i32>>,
@@ -67,6 +73,7 @@ impl Default for QpspNoiseReference {
             output_lattice: None,
             reference_temperature_kelvin: 290.0,
             termination_temperature_kelvin: 290.0,
+            terminations_at_ports: false,
             image_lattice: None,
         }
     }
@@ -247,6 +254,12 @@ impl QpspRequest {
                 ));
             }
             reference.validate((!self.ports.is_empty()).then_some(self.ports.len()))?;
+            if reference.terminations_at_ports && self.mixed_mode {
+                return Err(qpsp_error(
+                    "TUNUSED=PORTS reads each port's own termination, and MIXEDMODE=YES mixes \
+                     two ports into each wave; give TUNUSED= a temperature",
+                ));
+            }
         }
         Ok(())
     }
@@ -548,6 +561,9 @@ struct Plane {
     drive_row: usize,
     physical: Value,
     authored: Value,
+    /// The temperature the termination makes its noise at, zero when it
+    /// is noiseless.
+    noise_temperature: Value,
 }
 
 fn resolve_lattices(
@@ -798,6 +814,11 @@ impl Engine {
                 )));
             }
             let physical = crate::engine::sp::termination_impedance(&circuit, materialized, abort)?;
+            let noise_temperature = crate::engine::sp::termination_noise_temperature(
+                &circuit,
+                materialized,
+                self.config.temperature,
+            )?;
             let generator = Self::pac_input_port(&circuit, &port.source_name, nodes)?;
             let branch = generator
                 .voltage_source_index
@@ -814,6 +835,7 @@ impl Engine {
                 drive_row: nodes + branch,
                 physical,
                 authored: port.z0,
+                noise_temperature,
             });
         }
         let lattice_indices = lattices

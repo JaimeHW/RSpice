@@ -254,6 +254,7 @@ impl QuasiPeriodicSParameterDraft {
             output_lattice: lattice(output),
             reference_temperature_kelvin,
             termination_temperature_kelvin,
+            terminations_at_ports: false,
             image_lattice: image,
         })
     }
@@ -489,6 +490,7 @@ mod tests {
                 output_lattice: Some(vec![1, -1]),
                 reference_temperature_kelvin: 290.0,
                 termination_temperature_kelvin: 0.0,
+                terminations_at_ports: false,
                 image_lattice: Some(vec![-1, 1]),
             })
         );

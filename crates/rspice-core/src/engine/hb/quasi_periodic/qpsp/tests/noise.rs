@@ -330,6 +330,86 @@ R2 b d 50
     assert!(correlation(0, 3).norm() < 1e-10, "Cwdc1_2");
 }
 
+/// With each termination at its own port's temperature the load is silent
+/// on every sideband: against one temperature on every other channel, the
+/// noise factor loses exactly the share of the load's other sidebands that
+/// the scattering matrix carries to the output.
+#[test]
+fn terminations_at_their_ports_leave_the_load_out_on_every_sideband() {
+    let deck = format!(
+        "pumped load
+P1 a 0 portnum=1 z0=50
+RA a 0 50
+{}B1 0 b I=0.01*V(a)*(1+V(c1))
+B2 0 b I=0.005*V(b)*V(c2)
+RB b 0 50
+P2 b 0 portnum=2 z0=50
+.end
+",
+        pumps()
+    );
+    let (netlist, engine, point) = steady(&deck, [1, 1], None);
+    let temperature = engine.config.temperature;
+    let reference = |terminations_at_ports| QpspNoiseReference {
+        reference_temperature_kelvin: temperature,
+        termination_temperature_kelvin: temperature,
+        terminations_at_ports,
+        ..Default::default()
+    };
+    let run = |terminations_at_ports| {
+        qpsp(
+            &netlist,
+            &engine,
+            &point,
+            noisy(
+                request(&[0.37e6], QpspLattices::All),
+                Some(reference(terminations_at_ports)),
+            ),
+        )
+    };
+    let uniform = run(false);
+    let at_ports = run(true);
+    let bands = uniform.lattices.len();
+    let channels = uniform.channels();
+    let zero = uniform
+        .lattices
+        .iter()
+        .position(|tuple| tuple.iter().all(|index| *index == 0))
+        .unwrap();
+    let entry = |output: usize, input: usize| uniform.scattering[0][output * channels + input];
+    let (input, output) = (zero, bands + zero);
+    let load = (0..bands)
+        .filter(|band| *band != zero)
+        .map(|band| entry(output, bands + band).norm_sqr())
+        .sum::<Value>()
+        / entry(output, input).norm_sqr();
+    assert!(
+        load > 1e-6,
+        "the pump converts the load's other sidebands: {load}"
+    );
+    let factor =
+        |result: &QpspAnalysisResult| result.noise_parameters.as_ref().unwrap()[0].noise_factor;
+    let (uniform, at_ports) = (factor(&uniform), factor(&at_ports));
+    assert!(
+        ((uniform - at_ports) - load).abs() <= 1e-9 * uniform,
+        "F {uniform} with every channel at {temperature} K, {at_ports} with the load silent; \
+         the load's share is {load}"
+    );
+    let mut mixed = noisy(
+        request(&[0.37e6], QpspLattices::Zero),
+        Some(reference(true)),
+    );
+    mixed.mixed_mode = true;
+    let refused = engine
+        .run_qpsp_from_qpss_with_abort(&netlist, mixed, &point, &NoAbort)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("TUNUSED=PORTS reads each port's own termination"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn qpsp_noise_and_mixed_mode_refuse_with_what_to_change() {
     let deck = format!(

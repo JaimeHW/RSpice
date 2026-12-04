@@ -46,6 +46,10 @@ pub struct QpspCard {
     /// `TUNUSED=`: the temperature of every other channel's termination, in
     /// kelvin.
     pub unused_temperature: Option<Value>,
+    /// `TUNUSED=PORTS`: every other channel's termination at its own port's
+    /// noise temperature, and the output port, the load, silent on every
+    /// sideband.
+    pub unused_at_ports: Option<bool>,
     pub linear_solver: Option<String>,
     pub krylov_restart: Option<usize>,
     pub krylov_cycles: Option<usize>,
@@ -117,6 +121,9 @@ impl QpspCard {
             if let Some(value) = value {
                 fields.push(format!("{key}={value}"));
             }
+        }
+        if self.unused_at_ports == Some(true) {
+            fields.push("TUNUSED=PORTS".into());
         }
         if let Some(method) = &self.linear_solver {
             fields.push(format!("SOLVER={method}"));

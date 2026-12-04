@@ -1209,6 +1209,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
                     tuple(w, &reference.output_lattice);
                     w.f64(reference.reference_temperature_kelvin);
                     w.f64(reference.termination_temperature_kelvin);
+                    w.bool(reference.terminations_at_ports);
                     tuple(w, &reference.image_lattice);
                 });
             }

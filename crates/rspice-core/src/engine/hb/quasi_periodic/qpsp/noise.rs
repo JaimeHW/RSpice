@@ -392,6 +392,23 @@ impl Engine {
                     total[output * count + output],
                 ],
             ];
+            // Each other channel's termination at its own port's noise
+            // temperature, and the load silent on every sideband.
+            let at_ports = reference.terminations_at_ports.then(|| {
+                let load = solved_port(reported_ports[channels.output_port]);
+                solved_ports
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(slot, &plane)| {
+                        let kelvin = if slot == load {
+                            0.0
+                        } else {
+                            planes[plane].noise_temperature
+                        };
+                        std::iter::repeat_n(kelvin, solved_bands)
+                    })
+                    .collect::<Vec<_>>()
+            });
             let reference_ohm = port_references[channels.input_port];
             let input_reference_ohm = match (request.mixed_mode, channels.input_port % 2) {
                 (false, _) => reference_ohm,
@@ -412,6 +429,7 @@ impl Engine {
                 PortNoiseTemperatures {
                     reference_kelvin: reference.reference_temperature_kelvin,
                     termination_kelvin: reference.termination_temperature_kelvin,
+                    termination_by_channel: at_ports.as_deref(),
                 },
                 boltzmann,
                 abort,

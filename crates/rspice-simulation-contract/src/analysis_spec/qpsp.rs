@@ -52,7 +52,12 @@ impl AnalysisSpec {
             noise_output_lattice: noise.and_then(|reference| reference.output_lattice.clone()),
             image_lattice: noise.and_then(|reference| reference.image_lattice.clone()),
             reference_temperature: noise.map(|reference| reference.reference_temperature_kelvin),
-            unused_temperature: noise.map(|reference| reference.termination_temperature_kelvin),
+            unused_temperature: noise
+                .filter(|reference| !reference.terminations_at_ports)
+                .map(|reference| reference.termination_temperature_kelvin),
+            unused_at_ports: noise
+                .filter(|reference| reference.terminations_at_ports)
+                .map(|_| true),
             linear_solver: Some(
                 match controls.solver.linear.method {
                     QuasiPeriodicLinearMethod::Auto => "AUTO",

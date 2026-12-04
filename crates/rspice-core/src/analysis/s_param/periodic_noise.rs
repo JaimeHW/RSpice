@@ -162,6 +162,7 @@ pub fn derive_periodic_port_noise_with_abort(
         PortNoiseTemperatures {
             reference_kelvin: request.reference_temperature_kelvin,
             termination_kelvin: request.termination_temperature_kelvin,
+            termination_by_channel: None,
         },
         boltzmann,
         abort,
@@ -182,11 +183,14 @@ pub struct PortNoiseChannels {
 /// The source temperature the noise figure refers to, and that of every
 /// other, matched, channel's termination.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PortNoiseTemperatures {
+pub struct PortNoiseTemperatures<'a> {
     pub reference_kelvin: Value,
     /// Zero disables the other channels' noise; it does not change their
     /// impedance.
     pub termination_kelvin: Value,
+    /// Each channel's own termination temperature, in the scattering
+    /// matrix's channel order, in place of `termination_kelvin`.
+    pub termination_by_channel: Option<&'a [Value]>,
 }
 
 /// Noise parameters between two channels of any frequency-converting
@@ -199,7 +203,7 @@ pub fn derive_port_noise_between_channels_with_abort(
     intrinsic: [[Complex64; 2]; 2],
     channels: PortNoiseChannels,
     input_reference_ohm: Value,
-    temperatures: PortNoiseTemperatures,
+    temperatures: PortNoiseTemperatures<'_>,
     boltzmann: Value,
     abort: &dyn AbortSignal,
 ) -> Result<PeriodicPortNoiseParameters, super::NetworkError> {
@@ -237,6 +241,16 @@ pub fn derive_port_noise_between_channels_with_abort(
             "unused-channel noise temperature must be finite and nonnegative",
         ));
     }
+    if let Some(by_channel) = temperatures.termination_by_channel
+        && (by_channel.len() != count
+            || by_channel
+                .iter()
+                .any(|kelvin| !kelvin.is_finite() || *kelvin < 0.0))
+    {
+        return Err(failure(
+            "each channel needs a finite, nonnegative termination noise temperature",
+        ));
+    }
     let selected = [input, output];
     let thermal = boltzmann * temperatures.reference_kelvin;
     if !thermal.is_finite() || thermal <= 0.0 {
@@ -257,7 +271,9 @@ pub fn derive_port_noise_between_channels_with_abort(
                 let temperature = if image == Some(j) {
                     temperatures.reference_kelvin
                 } else {
-                    temperatures.termination_kelvin
+                    temperatures
+                        .termination_by_channel
+                        .map_or(temperatures.termination_kelvin, |by_channel| by_channel[j])
                 };
                 let term = scattering.get(selected[r] + 1, j + 1)
                     * scattering.get(selected[c] + 1, j + 1).conj()

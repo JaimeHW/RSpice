@@ -818,14 +818,20 @@ fn qpsp_result(
                 reference.reference_temperature_kelvin,
                 "K",
             ),
-            (
-                "periodic_noise_termination_temperature_kelvin",
-                reference.termination_temperature_kelvin,
-                "K",
-            ),
         ] {
             measurements.push(frequency_measurement(name, value, unit));
         }
+        // With TUNUSED=PORTS each termination is at its own port's noise
+        // temperature, so no one temperature stands for them.
+        measurements.push(if reference.terminations_at_ports {
+            frequency_measurement("periodic_noise_terminations_at_ports", 1.0, "1")
+        } else {
+            frequency_measurement(
+                "periodic_noise_termination_temperature_kelvin",
+                reference.termination_temperature_kelvin,
+                "K",
+            )
+        });
     }
     if let Some(parameters) = &response.noise_parameters {
         // PSP's noise-parameter traces, by PSP's names and units.

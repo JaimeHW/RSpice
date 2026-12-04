@@ -43,6 +43,7 @@ fn request_fields(card: &QpspCard) -> Result<QpspRequest, SimulationError> {
             termination_temperature_kelvin: card
                 .unused_temperature
                 .unwrap_or(defaults.termination_temperature_kelvin),
+            terminations_at_ports: card.unused_at_ports.unwrap_or(false),
             image_lattice: card.image_lattice.clone(),
         }),
         (None, None)
@@ -50,7 +51,8 @@ fn request_fields(card: &QpspCard) -> Result<QpspRequest, SimulationError> {
                 && card.noise_output_lattice.is_none()
                 && card.image_lattice.is_none()
                 && card.reference_temperature.is_none()
-                && card.unused_temperature.is_none() =>
+                && card.unused_temperature.is_none()
+                && card.unused_at_ports.is_none() =>
         {
             None
         }
@@ -134,7 +136,12 @@ impl QpspRequest {
             noise_output_lattice: noise.and_then(|reference| reference.output_lattice.clone()),
             image_lattice: noise.and_then(|reference| reference.image_lattice.clone()),
             reference_temperature: noise.map(|reference| reference.reference_temperature_kelvin),
-            unused_temperature: noise.map(|reference| reference.termination_temperature_kelvin),
+            unused_temperature: noise
+                .filter(|reference| !reference.terminations_at_ports)
+                .map(|reference| reference.termination_temperature_kelvin),
+            unused_at_ports: noise
+                .filter(|reference| reference.terminations_at_ports)
+                .map(|_| true),
             linear_solver: Some(
                 match self.solver.linear.method {
                     QuasiPeriodicLinearMethod::Auto => "AUTO",

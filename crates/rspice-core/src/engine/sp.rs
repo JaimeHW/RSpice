@@ -219,7 +219,15 @@ impl Engine {
         // The noise figure refers to the source port 1 is: its termination's
         // noise temperature, the circuit's unless the port states one.
         let reference_temperature = if do_noise {
-            termination_noise_temperature(&ac_bias, &rf_ports[0], temperature)?
+            let kelvin = termination_noise_temperature(&ac_bias, &rf_ports[0], temperature)?;
+            if kelvin <= 0.0 {
+                return Err(SimulationError::Circuit(format!(
+                    ".SP DONOISE refers its noise figure to the noise of port 1, and port \
+                     '{}' is noiseless; give it a NOISETEMP= above absolute zero",
+                    rf_ports[0].port.source_name
+                )));
+            }
+            kelvin
         } else {
             temperature
         };
@@ -526,7 +534,8 @@ pub(crate) fn card_frequency_grid(
 
 /// Read the termination from the same small-signal storage used by AC stamping.
 /// The temperature a port's termination makes its noise at: the circuit's
-/// `ambient`, unless the port states `NOISETEMP=`.
+/// `ambient`, unless the port states `NOISETEMP=`, and zero for a
+/// noiseless one.
 pub(super) fn termination_noise_temperature(
     circuit: &crate::CircuitData,
     port: &MaterializedRfPort,
@@ -553,14 +562,7 @@ pub(super) fn termination_noise_temperature(
             port.port.source_name, port.termination
         )));
     };
-    if !noisy || !kelvin.is_finite() || kelvin <= 0.0 {
-        return Err(SimulationError::Circuit(format!(
-            ".SP DONOISE refers its noise figure to the noise of port 1, and port '{}' \
-             is noiseless; give it a NOISETEMP= above absolute zero",
-            port.port.source_name
-        )));
-    }
-    Ok(kelvin)
+    Ok(if noisy { kelvin } else { 0.0 })
 }
 
 pub(super) fn termination_impedance(

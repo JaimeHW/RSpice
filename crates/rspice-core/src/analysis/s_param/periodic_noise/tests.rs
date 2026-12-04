@@ -96,6 +96,48 @@ fn periodic_noise_figure_retains_image_noise_and_explicit_termination_temperatur
     assert!((run(&reference).single_sideband.noise_factor - 3.0).abs() < 1e-12);
 }
 
+/// Port 1 at sidebands -1, 0 and 1 is channels 0, 1 and 2, and port 2
+/// channels 3, 4 and 5; the input is port 1 at sideband 0, the output
+/// port 2 at sideband 0. Half the input's power reaches the output, as
+/// does half of port 1's at sideband -1 and a quarter of port 2's at
+/// sideband 1.
+#[test]
+fn a_termination_temperature_for_each_channel_can_silence_the_load_on_every_sideband() {
+    let mut scattering = SMatrix::new(1e4, 6);
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    scattering.set(5, 2, Complex64::new(half, 0.0));
+    scattering.set(5, 1, Complex64::new(0.0, half));
+    scattering.set(5, 6, Complex64::new(0.5, 0.0));
+    let run = |termination_by_channel: Option<&[Value]>| {
+        derive_port_noise_between_channels_with_abort(
+            &scattering,
+            [[Complex64::ZERO; 2]; 2],
+            PortNoiseChannels {
+                input: 1,
+                output: 4,
+                image: None,
+            },
+            50.0,
+            PortNoiseTemperatures {
+                reference_kelvin: 290.0,
+                termination_kelvin: 290.0,
+                termination_by_channel,
+            },
+            crate::constants::K_BOLTZMANN,
+            &NoAbort,
+        )
+        .map(|noise| noise.single_sideband.noise_factor)
+    };
+    // One temperature on every other channel, the load's sideband 1 too.
+    assert!((run(None).unwrap() - 2.5).abs() < 1e-12);
+    // (No^2 - Nl^2)/Ns^2: the source's sideband -1 at its temperature, and
+    // the load silent.
+    let by_channel = [290.0, 290.0, 290.0, 0.0, 0.0, 0.0];
+    assert!((run(Some(&by_channel)).unwrap() - 2.0).abs() < 1e-12);
+    assert!(run(Some(&by_channel[..5])).is_err());
+    assert!(run(Some(&[290.0, 290.0, 290.0, 0.0, 0.0, -1.0])).is_err());
+}
+
 #[test]
 fn periodic_noise_reference_rejects_invalid_channels_and_preserves_noiseless_through() {
     let zero = [[Complex64::ZERO; 2]; 2];

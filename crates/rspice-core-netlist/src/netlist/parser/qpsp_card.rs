@@ -2,7 +2,7 @@
 //! `[PORTS=(n,...)] [LATTICES=((k1,k2,...),...)|ALL]`, the port-noise and
 //! mixed-mode keywords `[MIXEDMODE=YES] [DONOISE=YES] [NOISEIN=n NOISEOUT=n]
 //! [NOISEINLATTICE=(k...)] [NOISEOUTLATTICE=(k...)] [IMAGELATTICE=(k...)]
-//! [TREF=K] [TUNUSED=K]`, and the `.QPAC` solver keywords.
+//! [TREF=K] [TUNUSED=K|PORTS]`, and the `.QPAC` solver keywords.
 use super::analysis_card_scan::{
     at_card_end, at_keyword, bind_once, card_bool, card_choice, card_count, card_error, card_list,
     card_number, card_signed, take_keyword,
@@ -228,6 +228,15 @@ pub(super) fn parse(
                 line,
                 "TREF",
             )?,
+            // Each other channel's termination at its own port's noise
+            // temperature, the load silent.
+            "TUNUSED"
+                if matches!(&stream.peek().kind,
+                    TokenKind::Ident(word) if word.eq_ignore_ascii_case("PORTS")) =>
+            {
+                stream.advance();
+                bind_once(&mut card.unused_at_ports, true, CARD, line, "TUNUSED")?
+            }
             "TUNUSED" => bind_once(
                 &mut card.unused_temperature,
                 card_number(
@@ -315,7 +324,14 @@ pub(super) fn parse(
         || card.noise_output_lattice.is_some()
         || card.image_lattice.is_some()
         || card.reference_temperature.is_some()
-        || card.unused_temperature.is_some();
+        || card.unused_temperature.is_some()
+        || card.unused_at_ports.is_some();
+    if card.unused_temperature.is_some() && card.unused_at_ports.is_some() {
+        return Err(error(
+            line,
+            "TUNUSED= is given twice, as a temperature and as PORTS; give one",
+        ));
+    }
     if (parameters || card.noise_input_port.is_some() || card.noise_output_port.is_some())
         && (card.noise_input_port.is_none() || card.noise_output_port.is_none())
     {

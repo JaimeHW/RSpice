@@ -20,6 +20,7 @@ fn a_qpsp_card_reads_back_as_the_card_it_writes() {
         ".QPSP LIN 2 1 2 LATTICES=((0,0,0)) LINEARTOL=1e-11 IABSTOL=1e-14 VABSTOL=1e-11 FROM=QPSS",
         ".QPSP LIN 1 1k 1k MIXEDMODE=YES DONOISE=NO",
         ".QPSP LIN 1 1k 1k DONOISE=YES NOISEIN=1 NOISEOUT=2",
+        ".QPSP LIN 1 1k 1k DONOISE=YES NOISEIN=1 NOISEOUT=2 TREF=290 TUNUSED=PORTS",
         ".QPSP LIN 1 1k 1k MIXEDMODE=1 DONOISE=YES NOISEIN=1 NOISEOUT=3 \
          NOISEINLATTICE=(-1,0) NOISEOUTLATTICE=(1,-1) IMAGELATTICE=(1,0) TREF=300.15 TUNUSED=0",
     ] {
@@ -64,6 +65,13 @@ fn a_qpsp_card_reads_its_port_noise_and_mixed_mode_keywords() {
     assert_eq!(parsed.image_lattice, Some(vec![1, 0]));
     assert_eq!(parsed.reference_temperature, Some(300.15));
     assert_eq!(parsed.unused_temperature, Some(0.0));
+    assert_eq!(parsed.unused_at_ports, None);
+    let at_ports =
+        card(".QPSP LIN 1 1k 1k DONOISE=YES NOISEIN=1 NOISEOUT=2 TUNUSED=ports").unwrap();
+    assert_eq!(
+        (at_ports.unused_temperature, at_ports.unused_at_ports),
+        (None, Some(true))
+    );
 }
 
 #[test]
@@ -119,6 +127,14 @@ fn a_qpsp_card_refuses_what_it_cannot_run_with_what_to_change() {
         (
             ".QPSP LIN 1 1 1 DONOISE=YES NOISEIN=1 NOISEOUT=2 TUNUSED=-1",
             "TUNUSED",
+        ),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES NOISEIN=1 NOISEOUT=2 TUNUSED=290 TUNUSED=PORTS",
+            "TUNUSED= is given twice, as a temperature and as PORTS; give one",
+        ),
+        (
+            ".QPSP LIN 1 1 1 DONOISE=YES TUNUSED=PORTS",
+            "NOISEIN= and NOISEOUT= name; give both",
         ),
     ] {
         let error = card(line).expect_err(line);
