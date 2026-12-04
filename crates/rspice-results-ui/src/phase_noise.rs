@@ -349,11 +349,9 @@ pub fn show(
         .y
         .unwrap_or_else(|| plot::padded_fit((level_min, level_max)));
     let (frequency_scale, frequency_offset, frequency_unit) = quantities.frequency_axis_transform();
-    let x_axis = Axis::log_decades(x0, x1, "Hz").with_display_transform(
-        frequency_scale,
-        frequency_offset,
-        frequency_unit,
-    );
+    let x_axis = Axis::log_decades(x0, x1, "Hz")
+        .with_display_transform(frequency_scale, frequency_offset, frequency_unit)
+        .with_label("Offset");
     let y_axis = Axis::linear_with(y0, y1, "dBc/Hz", 6).with_label("L(f)");
     let guide_x = [x0, x1];
     let guide_y: Vec<[f64; 2]> = SLOPE_GUIDES

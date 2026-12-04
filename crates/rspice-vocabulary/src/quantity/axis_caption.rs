@@ -22,6 +22,9 @@ pub fn axis_caption(quantity: &str, unit: &str) -> String {
     let name = match unit {
         _ if named => quantity.to_owned(),
         "s" => "TIME".to_owned(),
+        // A sweep measured from a carrier is not a frequency the circuit
+        // runs at: 1 kHz on it is 1 kHz away from the carrier.
+        "Hz" if names_an_offset(quantity) => "OFFSET".to_owned(),
         "Hz" => "FREQ".to_owned(),
         // ASCII only: an uppercase σ is Σ, the summation sign.
         _ if names_a_generic_quantity(quantity) => quantity.to_ascii_uppercase(),
@@ -96,6 +99,14 @@ fn names_a_generic_quantity(quantity: &str) -> bool {
         })
 }
 
+/// Whether the generic name `quantity` says its sweep is an offset from a
+/// carrier ("Offset", "Probe offset", "Offset Frequency").
+fn names_an_offset(quantity: &str) -> bool {
+    quantity
+        .split_whitespace()
+        .any(|word| word.eq_ignore_ascii_case("offset"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::axis_caption;
@@ -115,6 +126,11 @@ mod tests {
         assert_eq!(axis_caption("Temperature", "C"), "TEMPERATURE \u{b7} C");
         assert_eq!(axis_caption("iteration", ""), "ITERATION");
         assert_eq!(axis_caption("Probe offset", ""), "PROBE OFFSET");
+        // A sweep measured from a carrier says so; an absolute one does not.
+        assert_eq!(axis_caption("Offset", "Hz"), "OFFSET \u{b7} Hz");
+        assert_eq!(axis_caption("Probe offset", "Hz"), "OFFSET \u{b7} Hz");
+        assert_eq!(axis_caption("Offset Frequency", "Hz"), "OFFSET \u{b7} Hz");
+        assert_eq!(axis_caption("Output frequency", "Hz"), "FREQ \u{b7} Hz");
         // A name keeps its own spelling: its case is data.
         assert_eq!(axis_caption("Ibias", "A"), "Ibias \u{b7} A");
         assert_eq!(axis_caption("XBRIDGE.dR", ""), "XBRIDGE.dR");
