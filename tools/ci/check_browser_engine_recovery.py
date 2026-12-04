@@ -73,14 +73,14 @@ def stop_label(browser):
 def run_deck_label(browser):
     """The run control while a deck is what Run runs, named for that deck."""
     labels = [control["label"] for control in controls(browser.snapshot())
-              if control["role"] == "button" and control["label"].startswith("Run deck ")]
+              if control["role"] == "button" and control["label"].startswith("Run the deck ")]
     if len(labels) != 1:
         raise AssertionError(f"Expected one Run naming the deck; got {labels}")
     return labels[0]
 
 
 def has_run_deck(browser):
-    return any(control["label"].startswith("Run deck ")
+    return any(control["label"].startswith("Run the deck ")
                for control in controls(browser.snapshot()))
 
 

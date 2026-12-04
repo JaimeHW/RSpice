@@ -54,11 +54,11 @@ pub(super) fn author_deck(replay: &mut Replay) {
 }
 
 /// The run control while a deck is what Run runs: one button, named for
-/// the deck it runs ("Run deck deck1.cir"), as the script finds it.
+/// the deck it runs ("Run the deck deck1.cir"), as the script finds it.
 pub(super) fn run_deck(controls: &[Control]) -> &Control {
-    let mut offered = controls
-        .iter()
-        .filter(|control| control.role == Role::Button && control.label.starts_with("Run deck "));
+    let mut offered = controls.iter().filter(|control| {
+        control.role == Role::Button && control.label.starts_with("Run the deck ")
+    });
     let run = offered.next().expect("Run names the deck it runs");
     assert!(offered.next().is_none(), "one Run runs the deck");
     run
@@ -131,7 +131,7 @@ fn the_engine_recovery_script_authors_and_runs_its_deck() {
     only(&recovery, "Create checkpoint", Role::Button);
 }
 
-/// A failed run's notice leaves the editor's Run deck where the reader can
+/// A failed run's notice leaves the editor's Run where the reader can
 /// press it. The browser job retries a failed run from the Netlist workspace
 /// while the run's failure notice is still up; the notice used to land
 /// over the editor's toolbar row, took the press, and the retry never started.
@@ -159,7 +159,7 @@ fn a_run_failure_notice_leaves_run_deck_pressable() {
     while replay.app.state.model.simulation.retained.runs.is_empty() {
         assert!(
             std::time::Instant::now() < deadline,
-            "Run deck under a failure notice never started a run"
+            "Run under a failure notice never started a run"
         );
         replay.frames(Vec::new());
         std::thread::sleep(std::time::Duration::from_millis(20));

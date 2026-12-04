@@ -11,7 +11,7 @@ use rspice_app_state::workbench::workspace::Workspace;
 
 const DECK: &str = "* divider\nV1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n.op\n.end\n";
 
-/// The deck in front prepared as Run deck prepares it and handed to the
+/// The deck in front prepared as Run prepares it and handed to the
 /// engine: the netlist the engine reads, or why it was refused.
 fn dispatched(state: &mut AppState) -> Result<String, String> {
     state.model.simulation.execution.run_intent =

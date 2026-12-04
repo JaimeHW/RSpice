@@ -159,10 +159,12 @@ fn run_control_parts<'a>(cx: &'a Cx<'_, SimulateFeature>, ui: &egui::Ui) -> RunC
     let mut primary = entry(primary);
     let mut check = entry(SimulateCommand::Check.key());
     let (unreadable, deck) = run_deck(cx.wb.workspace, cx.peers.code(), cx.model);
-    // The menu names what Run and Check run: "Run deck" for a deck, which is
-    // not the open test, and "Run ota_ac" for the open test.
-    if deck.is_some() && primary.key == SimulateCommand::Run.key() {
-        primary.label = RUN_DECK.to_owned();
+    // The menu names what Run and Check run: "Run front_end.sp" for a deck,
+    // which is not the open test, and "Run ota_ac" for the open test.
+    if let Some(deck) = deck.as_deref()
+        && primary.key == SimulateCommand::Run.key()
+    {
+        primary.label = format!("{} {deck}", primary.label);
     }
     if deck.is_none() {
         let test = cx.model.sim_setup.active_plan_name();
@@ -306,10 +308,6 @@ fn known_after(model: &Model, run: &crate::state::SimulationRun) -> Option<(usiz
     (ran > 0 && ran < trials as usize).then_some((ran, trials))
 }
 
-/// What Run reads as wherever it runs a deck: the run menu's entry, the run
-/// history's primary and every list of the commands.
-pub const RUN_DECK: &str = "Run deck";
-
 /// The deck Run runs as the context stands, by its file's name, and the
 /// project's entry for it while that file cannot be read; no name while Run
 /// runs the plan. On the Netlist workspace that is the deck tab Run runs;
@@ -342,11 +340,6 @@ pub fn run_deck<'m>(
         let unreadable = named.filter(|_| run_deck.is_some_and(|deck| deck.missing));
         (unreadable, named.map(crate::state::ProjectDeck::name))
     }
-}
-
-/// Whether Run runs a deck as the context stands, rather than the plan.
-pub fn runs_deck(workspace: Workspace, code: &dyn CodePort, model: &Model) -> bool {
-    run_deck(workspace, code, model).1.is_some()
 }
 
 /// Why Run cannot run `deck`: its file is not where the project says.

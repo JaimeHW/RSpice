@@ -30,7 +30,7 @@ fn run_control(app: &mut RSpiceApp) -> Option<(String, bool)> {
         .flat_map(|update| update.nodes.iter())
         .filter(|(_, node)| node.role() == egui::accesskit::Role::Button)
         .filter_map(|(_, node)| Some((node.label()?.to_owned(), node.is_disabled())))
-        .find(|(label, _)| label.starts_with("Run deck ") || label.starts_with("Run the test"))
+        .find(|(label, _)| label.starts_with("Run the deck ") || label.starts_with("Run the test"))
 }
 
 /// Whether the press started a run of the deck as written.
@@ -62,7 +62,7 @@ fn run_away_from_the_netlist_workspace_runs_the_deck() {
 
         match run_control(&mut app) {
             Some((label, disabled)) => assert!(
-                label.starts_with("Run deck front_end.sp") && !disabled,
+                label.starts_with("Run the deck front_end.sp") && !disabled,
                 "{workspace:?}: Run names the deck it runs: {label}"
             ),
             None => assert!(
@@ -174,17 +174,17 @@ fn a_missing_deck_refuses_run_from_the_project_workspace_with_its_reason() {
     reopened.state.workbench.activate(Workspace::Simulate);
     let (label, disabled) = run_control(&mut reopened).expect("Simulate draws the run control");
     assert!(
-        label.starts_with("Run deck front_end.sp") && disabled,
+        label.starts_with("Run the deck front_end.sp") && disabled,
         "Run names the missing deck and waits for it: {label}"
     );
 }
 
-/// Run's menu names what Run runs, as the run control does: Run deck, not
+/// Run's menu names what Run runs, as the run control does: the deck, not
 /// the active plan, and no plan options under it. Every list of the
-/// commands names it the same, and what would open or edit a plan is off
-/// and says why.
+/// commands reads Run, as it does for a plan, and what would open or edit a
+/// plan is off and says why.
 #[test]
-fn the_run_menu_reads_run_deck_and_offers_nothing_of_a_plan() {
+fn the_run_menu_names_the_deck_and_offers_nothing_of_a_plan() {
     let mut replay = Replay::of(netlist_first_app());
     replay.app.state.workbench.activate(Workspace::Simulate);
     replay.frames(Vec::new());
@@ -198,7 +198,7 @@ fn the_run_menu_reads_run_deck_and_offers_nothing_of_a_plan() {
     assert!(
         entries
             .iter()
-            .any(|label| *label == "Run deck" || label.starts_with("Run deck (")),
+            .any(|label| label.starts_with("Run front_end.sp")),
         "the menu's first entry runs the deck: {entries:?}"
     );
     assert!(
@@ -212,10 +212,7 @@ fn the_run_menu_reads_run_deck_and_offers_nothing_of_a_plan() {
         "the test's Run and its options are not in the deck's run menu: {entries:?}"
     );
 
-    assert_eq!(
-        Host::label(&replay.app, SimulateCommand::Run.key()),
-        "Run deck"
-    );
+    assert_eq!(Host::label(&replay.app, SimulateCommand::Run.key()), "Run");
     for plan in [
         SimulateCommand::AddAnalysis,
         SimulateCommand::Page(SimulationPage::Solver),
@@ -283,7 +280,7 @@ fn a_schematic_made_beside_the_deck_runs_once_it_is_drawn_and_the_top_cell() {
         }
         let (label, _) = run_control(app).expect("Design draws the run control");
         assert!(
-            label.starts_with("Run deck front_end.sp"),
+            label.starts_with("Run the deck front_end.sp"),
             "drawn {drawn}: Run names the deck: {label}"
         );
         app.execute_command_key(ids::RUN_SIMULATION);

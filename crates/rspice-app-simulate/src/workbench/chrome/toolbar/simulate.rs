@@ -44,7 +44,7 @@ pub(in crate::workbench) struct RunControls<'a> {
     /// The plan's run waits for Run anyway or Stop: it may write more than
     /// its results drive has above the reserve.
     pub(in crate::workbench) held_for_disk: bool,
-    /// Run, or Run deck where Run runs a deck.
+    /// Run, whether it runs the plan or a deck.
     pub(in crate::workbench) primary: RunEntry,
     /// Run enabled tests, its count of ticked tests in its label.
     pub(in crate::workbench) enabled_tests: RunEntry,
@@ -119,7 +119,7 @@ pub(in crate::workbench) fn run_controls(
     let t = Tokens::get(ui.ctx());
     let radius = t.radius.round().clamp(0.0, u8::MAX as f32) as u8;
     let label = match &controls.deck {
-        Some(_) => "Run deck".to_owned(),
+        Some(_) => "Run".to_owned(),
         None => run_control_label_for(model, layout),
     };
     let label_width = ui
@@ -144,7 +144,7 @@ pub(in crate::workbench) fn run_controls(
         |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let accessibility_label = if let Some(deck) = &controls.deck {
-                format!("Run deck {deck}")
+                format!("Run the deck {deck}")
             } else {
                 format!("Run the test at {}", reference_pvt_label(model))
             };

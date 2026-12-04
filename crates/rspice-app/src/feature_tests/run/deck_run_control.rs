@@ -84,11 +84,11 @@ fn run_deck_runs_in_the_frame_it_is_released_and_repaints() {
     let output = press_and_release(&mut replay, at);
     assert!(
         run_requested(&replay),
-        "Run deck runs the deck in the frame of its release"
+        "Run runs the deck in the frame of its release"
     );
     assert!(
         repaints_at_once(&output),
-        "the frame Run deck ran the deck in asks for the next at once"
+        "the frame Run ran the deck in asks for the next at once"
     );
 }
 

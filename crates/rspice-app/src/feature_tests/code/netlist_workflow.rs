@@ -63,7 +63,7 @@ pub(super) fn app_with_deck(path: &Path) -> RSpiceApp {
     app
 }
 
-/// The deck in front prepared as Run deck prepares it and handed to the
+/// The deck in front prepared as Run prepares it and handed to the
 /// engine: the netlist the engine reads, or why it was refused.
 pub(super) fn dispatched(state: &mut AppState) -> Result<String, String> {
     state.model.simulation.execution.run_intent =

@@ -1,5 +1,5 @@
 //! Simulate for a project whose simulation is its deck: one table of the
-//! deck's own setup, read-only at its lines, Open in Netlist and Run deck on
+//! deck's own setup, read-only at its lines, Open in Netlist and Run on
 //! the toolbar, and nothing of a plan to validate or preflight.
 
 use egui::accesskit::Role;
@@ -80,7 +80,7 @@ fn the_simulate_page_of_a_deck_project_is_one_table_of_its_setup_and_offers_no_p
         "1n 1u",
         ".op",
         "Open in Netlist",
-        "Run deck",
+        "Run",
     ] {
         assert!(
             text.lines().any(|line| line == expected),

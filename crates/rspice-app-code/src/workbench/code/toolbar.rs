@@ -208,7 +208,7 @@ fn veriloga_format_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layou
 /// this one and owns it.
 /// Toolbar of a deck project's Simulate page: the deck, in front of the
 /// Netlist workspace, where it is changed. Running it is the run control's,
-/// which reads Run deck there.
+/// which reads Run there, as it does for a plan.
 const DECK_SETUP: &[ToolbarEntry<SourceFeature>] = &[labelled(
     ids::SHOW_RUN_DECK,
     WorkbenchIcon::Netlist,

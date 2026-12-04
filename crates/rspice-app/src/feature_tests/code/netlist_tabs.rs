@@ -157,7 +157,7 @@ fn the_pinned_tabs_lead_the_strip_when_the_deck_opened_first() {
 }
 
 /// On a 1024-point window the toolbar still says what Run runs: the deck's
-/// chip stays beside Run deck.
+/// chip stays beside Run.
 #[test]
 fn the_deck_chip_stays_beside_run_on_a_small_window() {
     let mut app = plan_and_deck_session();

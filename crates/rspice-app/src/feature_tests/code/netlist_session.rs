@@ -292,7 +292,7 @@ fn a_deck_whose_file_went_between_launches_stands_on_its_tab_in_its_missing_stat
     assert!(
         nodes
             .iter()
-            .any(|(label, _, disabled, _)| label.starts_with("Run deck long.cir") && *disabled),
+            .any(|(label, _, disabled, _)| label.starts_with("Run the deck long.cir") && *disabled),
         "Run names the missing deck and cannot run it: {nodes:?}"
     );
     for gone in ["Save as deck", "Export netlist", "New deck…", "Open deck…"] {

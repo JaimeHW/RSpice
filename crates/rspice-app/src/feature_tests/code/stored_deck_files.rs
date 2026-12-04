@@ -22,7 +22,7 @@ const OPAMP: &str = "* op-amp\n.subckt opamp inp out vdd vss\nRIN inp vss 1meg\n
 const CORNERS: &str =
     "* corners\n.lib tt\n.param rload=10k\n.endl tt\n.lib ff\n.param rload=5k\n.endl ff\n";
 
-/// The deck in front prepared as Run deck prepares it and handed to the
+/// The deck in front prepared as Run prepares it and handed to the
 /// engine: the netlist the engine reads, or why it was refused.
 fn dispatched(state: &mut AppState) -> Result<String, String> {
     state.model.simulation.execution.run_intent =

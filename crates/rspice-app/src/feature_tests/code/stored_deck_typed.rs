@@ -66,7 +66,7 @@ fn kept(state: &AppState, id: DeckId) -> String {
         .expect("the project keeps the deck")
 }
 
-/// The deck in front prepared as Run deck prepares it and handed to the
+/// The deck in front prepared as Run prepares it and handed to the
 /// engine: the netlist the engine reads, or why it was refused.
 fn dispatched(state: &mut AppState) -> Result<String, String> {
     state.model.simulation.execution.run_intent =

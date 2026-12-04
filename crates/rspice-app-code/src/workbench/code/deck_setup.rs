@@ -7,7 +7,7 @@
 //! analysis, option, temperature and parameter statements in the order the
 //! deck states them, each at its line, read-only and as the deck writes
 //! them. A row opens the Netlist workspace at its line, where the deck is
-//! changed. The toolbar carries Open in Netlist and Run deck; the
+//! changed. The toolbar carries Open in Netlist and Run; the
 //! inspector, with nothing selected, the deck's facts.
 
 use egui::{Align2, Sense, Stroke, Ui, WidgetInfo, WidgetType, pos2, vec2};
