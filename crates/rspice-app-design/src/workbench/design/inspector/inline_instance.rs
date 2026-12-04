@@ -913,7 +913,7 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
         // Its scope and kind are words, set in the interface face.
         section_block_gap(ui);
         crate::workbench::design_system::property_row_words(ui, "Scope", &scope);
-        crate::workbench::design_system::property_row_words(ui, "Kind", &net.kind_label());
+        crate::workbench::design_system::property_row_words(ui, "Discipline", &net.kind_label());
         if let Some(declaration) = &off_sheet {
             property_row(
                 ui,

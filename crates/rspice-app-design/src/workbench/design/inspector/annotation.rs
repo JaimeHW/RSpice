@@ -229,7 +229,7 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let (mut kind, mut side) = (label.kind, label.side);
     if let Some(role) = choice_row(
         ui,
-        "Kind",
+        "Label type",
         ("label-kind", label.id),
         &LabelRole::ALL,
         LabelRole::label,
