@@ -164,11 +164,11 @@ fn a_maximized_strip_is_kept_by_the_view_across_a_restart() {
     assert!(!maximized(&reopened), "giving the others back is kept");
 }
 
-/// A plain probe click starts the plot afresh: a signal a Command-click once
-/// gave a strip of its own, added back with Shift, joins the strip of its
-/// unit instead of returning to a strip nothing else is on.
+/// Showing a signal alone, as a probe double-click does, keeps the strips
+/// the reader arranged: a signal a Command-click gave a strip of its own,
+/// added back, returns to that strip.
 #[test]
-fn a_plain_probe_forgets_the_strips_a_command_click_made() {
+fn showing_a_signal_alone_keeps_the_strips_a_command_click_made() {
     use crate::workbench::documents::result_document::{
         plot_alone, plot_on_own_strip, set_result_quantity_ticked,
     };
@@ -191,11 +191,12 @@ fn a_plain_probe_forgets_the_strips_a_command_click_made() {
 
     plot_alone(&mut state.results_parts(), &rail);
     state.quick_frame();
+    assert_eq!(strips_drawn(&mut state), [["V(rail)"]], "rail alone");
     set_result_quantity_ticked(
         &mut state.results_parts(),
         &ResultBrowserSelectionKey::Waveform(ripple),
         true,
     );
     state.quick_frame();
-    assert_eq!(strips_drawn(&mut state), [["V(rail)", "V(ripple)"]]);
+    assert_eq!(strips_drawn(&mut state), [["V(rail)"], ["V(ripple)"]]);
 }

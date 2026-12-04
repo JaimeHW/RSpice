@@ -28,16 +28,16 @@ pub fn click_junction(frame: &mut CanvasFrame<'_>, at: Point) {
     interaction::handle_junction_click(&mut frame.parts(), at);
 }
 
-/// A plain click with the probe tool at `at`: the signal there goes on the
-/// plot alone, and when the last run does not hold it an editable view saves
-/// it and keeps a probe flag for it.
+/// A plain click with the probe tool at `at`: the signal there joins the
+/// plot, and when the last run does not hold it an editable view saves it
+/// and keeps a probe flag for it.
 pub fn click_probe(frame: &mut CanvasFrame<'_>, at: Point) {
     let symbols = schematic_symbol_context(&*frame.model);
     interaction::handle_probe_click(
         &mut frame.parts(),
         at,
         &symbols,
-        super::requests::ProbePlot::Replace,
+        super::requests::ProbePlot::Show,
     );
 }
 

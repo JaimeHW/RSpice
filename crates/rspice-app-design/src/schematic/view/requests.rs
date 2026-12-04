@@ -97,23 +97,22 @@ pub enum ProbePlot {
     Show,
     /// Put the trace on the plot, or take it off when it is there.
     Toggle,
-    /// The trace alone on its analysis' plot: a plain Probe-tool click.
+    /// The trace alone on its analysis' plot: a Probe-tool double-click.
     Replace,
     /// The trace on a strip of its own under the others: a Command-click.
     NewStrip,
 }
 
 impl ProbePlot {
-    /// What a Probe-tool click asks of the plot by the modifier held: Shift
-    /// adds the trace, Command gives it a strip of its own, and a plain
-    /// click shows it alone.
+    /// What a Probe-tool click asks of the plot by the modifier held: a
+    /// click adds the trace, as KiCad's and PSpice's probes add each signal
+    /// clicked, and Command gives it a strip of its own. A double-click
+    /// shows it alone ([`Self::Replace`]).
     pub fn for_click(modifiers: egui::Modifiers) -> Self {
         if modifiers.command {
             Self::NewStrip
-        } else if modifiers.shift {
-            Self::Show
         } else {
-            Self::Replace
+            Self::Show
         }
     }
 }

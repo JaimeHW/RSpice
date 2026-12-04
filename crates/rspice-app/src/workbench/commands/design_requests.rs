@@ -102,9 +102,7 @@ pub(in crate::workbench) fn plot_probed_trace(state: &mut AppState, probed: Plot
         state.workbench.show_plot_page();
     }
     state.prompt(match (plot, plotted, tick) {
-        (ProbePlot::Replace, ..) => {
-            format!("{display} plotted. Shift-click adds a signal to the plot.")
-        }
+        (ProbePlot::Replace, ..) => format!("{display} shown alone."),
         (ProbePlot::NewStrip, ..) => format!("{display} plotted on a strip of its own."),
         (_, false, _) => format!("{display} added to the plot."),
         (_, true, true) => format!("{display} is already in the plot."),

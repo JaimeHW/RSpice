@@ -251,12 +251,14 @@ pub fn handle_tool_interactions(
                 if modifiers.alt {
                     probe_power(state, position, symbol_context);
                 } else {
-                    handle_probe_click(
-                        state,
-                        position,
-                        symbol_context,
-                        ProbePlot::for_click(modifiers),
-                    );
+                    // The second click of a double-click shows the signal
+                    // its first click added alone.
+                    let plot = if response.double_clicked_by(egui::PointerButton::Primary) {
+                        ProbePlot::Replace
+                    } else {
+                        ProbePlot::for_click(modifiers)
+                    };
+                    handle_probe_click(state, position, symbol_context, plot);
                 }
             }
             ToolPointerAction::NoConnect { position, radius } => {
@@ -2341,10 +2343,10 @@ struct ProbeTag {
 }
 
 /// While the Probe tool is armed, a tag beside the pointer names what a click
-/// there would plot, `V(out)` or `I(R1)`, so a crowded drawing is probed
-/// where the reader means: Shift reads `+ V(out)`, as the click adds it, and
-/// Command names the strip of its own it gets. Nothing is named where a click
-/// would probe nothing, or while a button is down.
+/// there would add to the plot, `V(out)` or `I(R1)`, so a crowded drawing is
+/// probed where the reader means; Command names the strip of its own it
+/// gets. Nothing is named where a click would probe nothing, or while a
+/// button is down.
 pub(super) fn paint_probe_tag(
     painter: &egui::Painter,
     response: &egui::Response,
@@ -2405,9 +2407,8 @@ pub(super) fn paint_probe_tag(
         return;
     };
     let label = match ProbePlot::for_click(ctx.input(|input| input.modifiers)) {
-        ProbePlot::Show => format!("+ {signal}"),
         ProbePlot::NewStrip => format!("{signal} on a new strip"),
-        ProbePlot::Replace | ProbePlot::Toggle => signal,
+        ProbePlot::Show | ProbePlot::Replace | ProbePlot::Toggle => signal,
     };
     paint_tag(painter, pointer, label);
 }
@@ -2766,7 +2767,7 @@ pub(super) fn probe_context_target(
             (click_pos, ProbeSubject::Part(part))
         }
     };
-    // A menu row adds to the plot rather than clearing it.
+    // A menu row adds to the plot, as a click does.
     probe_subject(
         state,
         position,

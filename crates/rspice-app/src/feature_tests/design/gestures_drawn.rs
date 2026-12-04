@@ -756,6 +756,95 @@ fn a_double_click_on_a_wire_shows_its_net_in_the_inspector() {
     );
 }
 
+/// The fixture's wires named OUT, a run of the drawing as it stands that
+/// holds V(OUT), and the Probe tool armed: the screen point on the net.
+fn probe_out_of_a_run(fixture: &mut Fixture) -> egui::Pos2 {
+    use rspice_app_state::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
+    let state = &mut fixture.app.state;
+    state
+        .model
+        .schematic
+        .add_net_label(Point::new(150, 100), "OUT".to_owned());
+    state.sync_active_schematic_to_workspace();
+    let mut run = SimulationRun::new(1);
+    run.add_analysis(
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+            RetainedTrace::new("V(OUT)", vec![0.0, 1.0], vec![0.0, 1.0], "#ffffff"),
+        ]),
+    );
+    state.model.simulation.retained.runs.insert(0, run);
+    state.model.simulation.view.active_run_idx = Some(0);
+    state.model.simulation.view.active_analysis_idx = Some(0);
+    let reference = state.model.workspace.content.active_view.clone();
+    let topology = state.model.schematic.topology_version();
+    state.model.simulation.source.cross_probe.install(
+        reference,
+        std::collections::HashMap::new(),
+        topology,
+        Vec::new(),
+    );
+    state.model.schematic.arm_tool(Tool::Probe);
+    fixture.frame(vec![], true);
+    fixture.origin + egui::vec2(170.0, 100.0)
+}
+
+/// What the last probe asked of the plot.
+fn probe_plot(fixture: &Fixture) -> Option<rspice_app_design::schematic::view::ProbePlot> {
+    fixture
+        .app
+        .state
+        .workbench
+        .outbox
+        .peek::<rspice_app_design::schematic::view::PlotProbedTrace>()
+        .map(|probed| probed.plot)
+}
+
+/// With the Probe tool a click on a net adds its signal to the plot, Shift
+/// held or not, as KiCad's and PSpice's probes add each signal clicked; a
+/// double-click shows it alone, and Command gives it a strip of its own.
+#[test]
+fn a_probe_click_adds_and_a_double_click_shows_alone() {
+    use rspice_app_design::schematic::view::ProbePlot;
+    let mut fixture = Fixture::new(true);
+    let at = probe_out_of_a_run(&mut fixture);
+    let button = |pressed, modifiers| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers,
+    };
+    let click = |fixture: &mut Fixture, modifiers| {
+        fixture.frame(
+            vec![egui::Event::PointerMoved(at), button(true, modifiers)],
+            true,
+        );
+        fixture.frame(vec![button(false, modifiers)], true);
+    };
+    // Far enough apart in time that two clicks are not a double-click.
+    let pause = |fixture: &mut Fixture| {
+        for _ in 0..30 {
+            fixture.frame(vec![], true);
+        }
+    };
+
+    click(&mut fixture, egui::Modifiers::NONE);
+    assert_eq!(probe_plot(&fixture), Some(ProbePlot::Show), "a click adds");
+    pause(&mut fixture);
+    click(&mut fixture, egui::Modifiers::SHIFT);
+    assert_eq!(probe_plot(&fixture), Some(ProbePlot::Show), "so does Shift");
+    pause(&mut fixture);
+    click(&mut fixture, egui::Modifiers::COMMAND);
+    assert_eq!(probe_plot(&fixture), Some(ProbePlot::NewStrip));
+    pause(&mut fixture);
+    click(&mut fixture, egui::Modifiers::NONE);
+    click(&mut fixture, egui::Modifiers::NONE);
+    assert_eq!(
+        probe_plot(&fixture),
+        Some(ProbePlot::Replace),
+        "a double-click shows it alone"
+    );
+}
+
 /// Press on the canvas at `press`, drag through `steps` (offsets from the
 /// press, one frame each) and release at the last.
 fn drag_from(fixture: &mut Fixture, press: egui::Pos2, steps: &[egui::Vec2]) {
