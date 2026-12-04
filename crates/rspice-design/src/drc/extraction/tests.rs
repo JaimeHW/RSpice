@@ -1110,17 +1110,20 @@ fn instances_written_under_one_name_are_duplicates() {
     }
 }
 
+/// A diode drawn with `variant`'s symbol, naming `model`.
+fn skinned_diode(id: u64, name: &str, variant: &str, model: &str) -> Component {
+    let mut part = Component::new(id, ComponentType::Diode, Point::new(200 * id as i32, 0))
+        .with_name_value(name, model);
+    part.symbol_variant = Some(variant.to_owned());
+    part
+}
+
 /// A drawn part the standard SPICE defaults would misdescribe is named by
-/// the missing-model finding until a model is chosen for it; a plain diode
-/// or transistor with no model runs the defaults and is not.
+/// the missing-model finding of its kind until a model is chosen for it; a
+/// plain diode or transistor with no model runs the defaults and is not.
 #[test]
 fn parts_the_standard_defaults_would_misdescribe_are_named_until_given_a_model() {
-    let diode = |id: u64, name: &str, variant: &str, model: &str| {
-        let mut part = Component::new(id, ComponentType::Diode, Point::new(200 * id as i32, 0))
-            .with_name_value(name, model);
-        part.symbol_variant = Some(variant.to_owned());
-        part
-    };
+    let diode = skinned_diode;
     let top = SchematicDocument {
         components: vec![
             diode(1, "D1", "default", ""),
@@ -1136,14 +1139,82 @@ fn parts_the_standard_defaults_would_misdescribe_are_named_until_given_a_model()
     let views = buffers([]);
     let hierarchy = HierarchySource::from_buffers(&views);
     let result = run_check_with_hierarchy(&top, &hierarchy, connectivity_only());
-    let missing = of_type(&result, DrcViolationType::MissingModel);
-    assert_eq!(missing.len(), 1, "{:?}", result.violations());
+    let missing = of_type(&result, DrcViolationType::MissingModel)
+        .into_iter()
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>();
     assert_eq!(
-        missing[0].message,
-        "D2, D5 and Q2 have no model, so the design cannot run. Choose a model for each in the \
-         inspector."
+        missing,
+        [
+            "Zener diode D2 has no model, so the design cannot run.",
+            "LED D5 has no model, so the design cannot run.",
+            "Self-heating transistor Q2 has no model, so the design cannot run.",
+        ],
+        "{:?}",
+        result.violations()
     );
-    assert_eq!(missing[0].severity, DrcSeverity::Error);
+    assert!(
+        of_type(&result, DrcViolationType::MissingModel)
+            .iter()
+            .all(|finding| finding.severity == DrcSeverity::Error)
+    );
+}
+
+/// A kind of part that needs a model is one finding across the hierarchy:
+/// the subject's own parts first, then each part drawn in a placed cell,
+/// named once at its first occurrence however many times the cell is
+/// placed, since one choice of model serves every occurrence.
+#[test]
+fn a_kind_of_part_that_needs_a_model_is_one_finding_across_the_hierarchy() {
+    let top = SchematicDocument {
+        components: vec![
+            skinned_diode(3, "D3", "zener", ""),
+            instance(1, "X1", "amp"),
+            instance(2, "X2", "amp"),
+        ],
+        ..SchematicDocument::default()
+    };
+    let amp = SchematicDocument {
+        components: vec![
+            skinned_diode(1, "D1", "zener", ""),
+            skinned_diode(2, "D2", "led", ""),
+        ],
+        ..SchematicDocument::default()
+    };
+    let views = buffers([("amp", amp)]);
+    let hierarchy = HierarchySource::from_buffers(&views);
+
+    let result = run_check_with_hierarchy(&top, &hierarchy, connectivity_only());
+
+    let missing = of_type(&result, DrcViolationType::MissingModel);
+    let rows = missing
+        .iter()
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "2 zener diodes have no model, so the design cannot run.",
+            "LED D2 has no model, so the design cannot run.",
+        ],
+        "{:?}",
+        result.violations()
+    );
+    assert_eq!(
+        missing[0].location,
+        DrcLocation::Component {
+            id: 3,
+            name: "D3".to_owned()
+        }
+    );
+    assert_eq!(missing[0].related_items(), ["/X1/D1"]);
+    assert!(missing[1].related.is_empty());
+    let ids = result
+        .violations()
+        .iter()
+        .map(|finding| finding.id)
+        .collect::<Vec<_>>();
+    assert_eq!(ids, (0..ids.len()).collect::<Vec<_>>());
 }
 
 /// A controlled source with an output limit or a polynomial is written as a

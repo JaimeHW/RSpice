@@ -522,8 +522,9 @@ impl DrcViolationType {
                     misdescribe it: a zener diode would have no breakdown voltage, a Schottky \
                     diode or an LED a silicon junction, a tunnel diode no negative resistance, \
                     and a self-heating transistor a thermal terminal that joins nothing. The \
-                    deck cannot carry the part, so the run is refused. One finding names every \
-                    such part. Choose a model for each in the inspector.",
+                    deck cannot carry the part, so the run is refused. Each kind of part is one \
+                    finding, however many parts it counts, since each kind needs a model of its \
+                    own.",
                 default_severity: DrcSeverity::Error,
                 floor: ENGINE_REFUSES,
                 max_severity: DrcSeverity::Critical,

@@ -20,7 +20,7 @@ use crate::properties::PropertyCatalog;
 use crate::properties::PropertyDefinition;
 use crate::properties::PropertyValue;
 use crate::schematic::component::{
-    Component, LibraryCellInstance, UnchosenModel, WrittenCard, written_cards,
+    Component, LibraryCellInstance, ModelRequirement, UnchosenModel, WrittenCard, written_cards,
 };
 use crate::schematic::component_references::{InstanceReference, resolve_instance_reference};
 use crate::schematic::component_type::ComponentType;
@@ -676,6 +676,8 @@ fn check_subject(
         }
     }
 
+    fold_missing_models(&mut result);
+
     // Waivers are stated last, over the findings as the report states them:
     // a finding inside an instance is waived by the cellview it is drawn in,
     // which only its restated location names.
@@ -728,6 +730,7 @@ fn restated(
         location,
         related,
         waiver,
+        model_required,
         ..
     } = finding.clone();
     let Some((path, reference)) = occurrence else {
@@ -739,6 +742,7 @@ fn restated(
             location,
             related,
             waiver,
+            model_required,
         };
     };
     if let Some(note) = note {
@@ -762,6 +766,67 @@ fn restated(
             .map(|related| DrcRelated::new(inside(related.location), related.relation))
             .collect(),
         waiver,
+        model_required,
+    }
+}
+
+/// Fold every Missing model finding about one kind of part into the first
+/// of them, and number the findings again in their order.
+///
+/// A check states each cellview's findings at every occurrence of it, beside
+/// the subject's own, so a kind of part that needs a model would be a
+/// finding in every cellview and at every occurrence of each. It is one
+/// condition, and one choice of model mends it, so it is one finding: the
+/// subject's own parts first, then each instance's in the order they were
+/// stated. A part drawn in a cellview that is placed many times is one part,
+/// named at its first occurrence, since the model chosen for it serves every
+/// occurrence.
+fn fold_missing_models(result: &mut DrcResult) {
+    let violations = result.take_violations();
+    let mut folded: Vec<DrcViolation> = Vec::with_capacity(violations.len());
+    let mut first_of: HashMap<ModelRequirement, usize> = HashMap::new();
+    let mut named: HashSet<(Option<String>, String)> = HashSet::new();
+    let mut grown: HashSet<usize> = HashSet::new();
+    let part = |location: &DrcLocation| {
+        let (drawn_in, object) = super::waiver_site(location);
+        (drawn_in.map(CellViewRef::key), object)
+    };
+    for violation in violations {
+        let Some(requirement) = violation.model_required else {
+            folded.push(violation);
+            continue;
+        };
+        let parts = std::iter::once(violation.location.clone())
+            .chain(violation.related.iter().map(|related| related.location.clone()))
+            .collect::<Vec<_>>();
+        let Some(&index) = first_of.get(&requirement) else {
+            named.extend(parts.iter().map(part));
+            first_of.insert(requirement, folded.len());
+            folded.push(violation);
+            continue;
+        };
+        for location in parts {
+            if named.insert(part(&location)) {
+                folded[index]
+                    .related
+                    .push(DrcRelated::new(location, DrcRelation::NoModel));
+                grown.insert(index);
+            }
+        }
+    }
+    for index in grown {
+        let finding = &mut folded[index];
+        if let Some((requirement, parts)) = finding.parts_needing_model() {
+            finding.message = super::types::missing_model_message(
+                requirement,
+                parts,
+                &finding.location.object_name(None),
+            );
+        }
+    }
+    for (id, mut violation) in folded.into_iter().enumerate() {
+        violation.id = id;
+        result.add_violation(violation);
     }
 }
 

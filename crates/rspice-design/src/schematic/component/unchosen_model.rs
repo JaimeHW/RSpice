@@ -28,7 +28,12 @@ pub enum UnchosenModel {
 }
 
 /// Why a device that names no model cannot run on the standard defaults.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Ordered as declared, which is the order the design check states its
+/// findings in: one per kind, since each kind needs a model of its own.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum ModelRequirement {
     /// A zener diode: the standard diode has no reverse breakdown.
     Zener,
@@ -53,6 +58,72 @@ impl ModelRequirement {
             Self::Led => "an LED",
             Self::Tunnel => "a tunnel diode",
             Self::ThermalBjt => "a self-heating transistor",
+        }
+    }
+
+    /// What one such device is called inside a sentence: "zener diode".
+    /// Only a proper name or an initialism keeps a capital.
+    #[must_use]
+    pub const fn singular(self) -> &'static str {
+        match self {
+            Self::Zener => "zener diode",
+            Self::Schottky => "Schottky diode",
+            Self::Led => "LED",
+            Self::Tunnel => "tunnel diode",
+            Self::ThermalBjt => "self-heating transistor",
+        }
+    }
+
+    /// What several such devices are called inside a sentence: "zener
+    /// diodes".
+    #[must_use]
+    pub const fn plural(self) -> &'static str {
+        match self {
+            Self::Zener => "zener diodes",
+            Self::Schottky => "Schottky diodes",
+            Self::Led => "LEDs",
+            Self::Tunnel => "tunnel diodes",
+            Self::ThermalBjt => "self-heating transistors",
+        }
+    }
+
+    /// `count` such devices, counted: "1 zener diode", "12 zener diodes".
+    #[must_use]
+    pub fn counted(self, count: usize) -> String {
+        let name = if count == 1 {
+            self.singular()
+        } else {
+            self.plural()
+        };
+        format!("{count} {name}")
+    }
+
+    /// Why such a device needs a model of its own, as a sentence: "The
+    /// standard SPICE diode has no breakdown voltage, so a zener diode needs
+    /// a model of its own."
+    #[must_use]
+    pub const fn need(self) -> &'static str {
+        match self {
+            Self::Zener => {
+                "The standard SPICE diode has no breakdown voltage, so a zener diode needs a \
+                 model of its own."
+            }
+            Self::Schottky => {
+                "The standard SPICE diode is a silicon junction, so a Schottky diode needs a \
+                 model of its own."
+            }
+            Self::Led => {
+                "The standard SPICE diode is a silicon junction, so an LED needs a model of its \
+                 own."
+            }
+            Self::Tunnel => {
+                "The standard SPICE diode has no negative resistance, so a tunnel diode needs a \
+                 model of its own."
+            }
+            Self::ThermalBjt => {
+                "The standard SPICE VBIC transistor has no thermal resistance, so a self-heating \
+                 transistor needs a model of its own."
+            }
         }
     }
 

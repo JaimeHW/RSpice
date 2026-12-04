@@ -13,9 +13,10 @@ use super::net::{NetInfo, fold_nets};
 use super::source_loops;
 use super::types::{
     DrcLocation, DrcRelated, DrcRelation, DrcResult, DrcSeverity, DrcViolation, DrcViolationType,
+    missing_model_message,
 };
 use crate::connectivity::{ConnectivityAnchor, ConnectivityDiagnosticKind, ExtractedConnectivity};
-use crate::schematic::component::{CardRole, WrittenCard};
+use crate::schematic::component::{CardRole, ModelRequirement, WrittenCard};
 use crate::schematic::port::PortDirection;
 use rspice_vocabulary::natural_order::natural_cmp;
 
@@ -383,66 +384,63 @@ impl DrcChecker {
         }
     }
 
-    /// Report, in one finding, every part that names no model where the
-    /// standard SPICE defaults would misdescribe it.
+    /// Report the parts that name no model where the standard SPICE defaults
+    /// would misdescribe them: one finding for each kind of part.
     ///
     /// The netlister writes no instance for such a part, so the run is
-    /// refused. The cause is one, so the finding is one: it names every such
-    /// part, points at the first and lists each other one beside it.
+    /// refused. Each kind needs a model of its own, so each kind is its own
+    /// finding, however many parts it counts: the finding points at the
+    /// first in designator order, and every other part of its kind stands
+    /// beside it, so the canvas marks them all.
     fn check_missing_models(&mut self, components: &[ComponentInfo], result: &mut DrcResult) {
-        let mut parts = components
-            .iter()
-            .filter(|component| component.model_required.is_some())
-            .collect::<Vec<_>>();
-        parts.sort_by(|left, right| {
-            natural_cmp(&component_identity(left), &component_identity(right))
-                .then(left.id.cmp(&right.id))
-        });
-        let Some((first, others)) = parts.split_first() else {
-            return;
-        };
-        let names = parts
-            .iter()
-            .map(|component| component_identity(component))
-            .collect::<Vec<_>>();
-        let message = match names.as_slice() {
-            [one] => format!(
-                "{one} has no model, so the design cannot run. Choose a model for it in the \
-                 inspector."
-            ),
-            _ => format!(
-                "{} have no model, so the design cannot run. Choose a model for each in the \
-                 inspector.",
-                listed(&names)
-            ),
-        };
-        let others = others
-            .iter()
-            .map(|component| {
-                DrcRelated::new(
+        let mut kinds: BTreeMap<ModelRequirement, Vec<&ComponentInfo>> = BTreeMap::new();
+        for component in components {
+            if let Some(requirement) = component.model_required {
+                kinds.entry(requirement).or_default().push(component);
+            }
+        }
+        for (requirement, mut parts) in kinds {
+            parts.sort_by(|left, right| {
+                natural_cmp(&component_identity(left), &component_identity(right))
+                    .then(left.id.cmp(&right.id))
+            });
+            let Some((first, others)) = parts.split_first() else {
+                continue;
+            };
+            let message = missing_model_message(
+                requirement,
+                parts.len(),
+                &component_identity(first),
+            );
+            let others = others
+                .iter()
+                .map(|component| {
+                    DrcRelated::new(
+                        DrcLocation::Component {
+                            id: component.id,
+                            name: component.name.clone(),
+                        },
+                        DrcRelation::NoModel,
+                    )
+                })
+                .collect();
+            let id = self.next_id();
+            self.add_instance_violation(
+                result,
+                DrcViolation::new(
+                    id,
+                    DrcViolationType::MissingModel,
+                    message,
                     DrcLocation::Component {
-                        id: component.id,
-                        name: component.name.clone(),
+                        id: first.id,
+                        name: first.name.clone(),
                     },
-                    DrcRelation::NoModel,
                 )
-            })
-            .collect();
-        let id = self.next_id();
-        self.add_instance_violation(
-            result,
-            DrcViolation::new(
-                id,
-                DrcViolationType::MissingModel,
-                message,
-                DrcLocation::Component {
-                    id: first.id,
-                    name: first.name.clone(),
-                },
-            )
-            .with_related(others),
-            false,
-        );
+                .with_related(others)
+                .about_parts_needing(requirement),
+                false,
+            );
+        }
     }
 
     /// Report every emitted instance whose type resolves to nothing the deck

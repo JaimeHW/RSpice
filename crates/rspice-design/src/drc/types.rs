@@ -6,6 +6,8 @@ use rspice_design_model::Point;
 use rspice_design_model::cell_view::CellViewRef;
 use rspice_vocabulary::hierarchy_path::InstancePath;
 
+use crate::schematic::component::ModelRequirement;
+
 /// Severity level for DRC violations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DrcSeverity {
@@ -464,7 +466,7 @@ impl DrcViolationType {
             Self::ValueOutOfRange => "Check the parameter value is within valid range",
             Self::UnknownComponent => "Check the component type or define the model",
             Self::UnresolvedReference => "Name exactly one instance of this cellview",
-            Self::MissingModel => "Choose a model for each part in the inspector",
+            Self::MissingModel => "Choose a model in the inspector",
             Self::SymbolUnplacedPin => "Place the symbol pin on the terminal grid",
             Self::SymbolOrphanedPin => {
                 "Click the finding to select the pin and press Delete, or declare the port where \
@@ -509,6 +511,11 @@ pub struct DrcViolation {
     /// carries — see [`super::CheckWaivers::apply`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiver: Option<super::DrcWaiver>,
+    /// The kind of part a Missing model finding is about: every part it
+    /// names is one, and each kind is its own finding, since each needs a
+    /// model of its own. `None` for every other finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_required: Option<crate::schematic::component::ModelRequirement>,
 }
 
 impl DrcViolation {
@@ -527,6 +534,7 @@ impl DrcViolation {
             location,
             related: Vec::new(),
             waiver: None,
+            model_required: None,
         }
     }
 
@@ -539,6 +547,30 @@ impl DrcViolation {
     pub fn with_related(mut self, related: Vec<DrcRelated>) -> Self {
         self.related = related;
         self
+    }
+
+    /// State the kind of part a Missing model finding is about.
+    pub fn about_parts_needing(mut self, requirement: ModelRequirement) -> Self {
+        self.model_required = Some(requirement);
+        self
+    }
+
+    /// The kind of part this finding says needs a model, and how many such
+    /// parts it names: the one it is located at and each one beside it.
+    pub fn parts_needing_model(&self) -> Option<(ModelRequirement, usize)> {
+        self.model_required
+            .map(|requirement| (requirement, self.related.len() + 1))
+    }
+
+    /// What the reader is told to do about this finding: its rule's
+    /// suggested fix, except where the finding names parts that need a
+    /// model, which says why their kind needs one and which action reaches
+    /// them.
+    pub fn suggested_fix(&self) -> String {
+        match self.parts_needing_model() {
+            Some((requirement, parts)) => missing_model_advice(requirement, parts),
+            None => self.violation_type.suggested_fix().to_owned(),
+        }
     }
 
     /// What each object the finding involves is called, in order.
@@ -592,6 +624,44 @@ impl DrcViolation {
         self.severity = self.violation_type.severity_for_instance(written);
         self
     }
+}
+
+/// What a Missing model finding about `parts` parts of `requirement`'s kind
+/// states as one row: "Zener diode D2 has no model, so the design cannot
+/// run." for one part, named `first`, and "120 zener diodes have no model,
+/// so the design cannot run." for several.
+pub(super) fn missing_model_message(
+    requirement: ModelRequirement,
+    parts: usize,
+    first: &str,
+) -> String {
+    if parts == 1 {
+        let name = requirement.singular();
+        let mut chars = name.chars();
+        let name = chars
+            .next()
+            .map(|initial| initial.to_uppercase().chain(chars).collect::<String>())
+            .unwrap_or_default();
+        format!("{name} {first} has no model, so the design cannot run.")
+    } else {
+        format!(
+            "{} have no model, so the design cannot run.",
+            requirement.counted(parts)
+        )
+    }
+}
+
+/// What the detail region tells the reader about `parts` parts of
+/// `requirement`'s kind that have no model: why the kind needs one, and the
+/// action that reaches them, named as the finding's buttons are.
+fn missing_model_advice(requirement: ModelRequirement, parts: usize) -> String {
+    let reach = if parts == 1 {
+        "Press Show first, then choose a model in the inspector."
+    } else {
+        "Press Select all, then choose a model in the inspector. It goes to every selected part \
+         at once."
+    };
+    format!("{} {reach}", requirement.need())
 }
 
 /// One object a finding involves besides the one it is located at.
@@ -859,6 +929,11 @@ impl DrcResult {
     /// Get all violations, waived ones included.
     pub fn violations(&self) -> &[DrcViolation] {
         &self.violations
+    }
+
+    /// Take every violation out, leaving none.
+    pub(super) fn take_violations(&mut self) -> Vec<DrcViolation> {
+        std::mem::take(&mut self.violations)
     }
 
     pub(super) fn violations_mut(&mut self) -> &mut [DrcViolation] {

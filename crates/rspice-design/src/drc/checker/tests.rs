@@ -916,53 +916,130 @@ fn unknown_component_requires_authoritative_resolution_and_honors_gate() {
     assert!(of_type(&result, DrcViolationType::UnknownComponent).is_empty());
 }
 
-/// Every part that must be given a model is named in one finding, in
-/// designator order, and the finding refuses the run.
-#[test]
-fn parts_with_no_model_are_named_in_one_finding() {
-    let needing = |id: u64, name: &str, requirement: ModelRequirement| {
-        let mut part = resistor(id, name, vec![]);
-        part.model_required = Some(requirement);
-        part
-    };
-    let config = DrcConfig {
+/// A part that must be given a model, of `requirement`'s kind.
+fn needing(id: u64, name: &str, requirement: ModelRequirement) -> ComponentInfo {
+    let mut part = resistor(id, name, vec![]);
+    part.model_required = Some(requirement);
+    part
+}
+
+/// A check of the parts' models alone.
+fn models_only() -> DrcConfig {
+    DrcConfig {
         check_missing_ground: false,
         check_floating_nodes: false,
         check_unconnected_pins: false,
         ..DrcConfig::default()
-    };
+    }
+}
+
+/// Each kind of part that must be given a model is one finding, since each
+/// needs a model of its own: located at its first part in designator order,
+/// with every other part of its kind beside it, and refusing the run.
+#[test]
+fn parts_with_no_model_are_one_finding_per_kind() {
     let result = check(
         &[
             needing(7, "Q10", ModelRequirement::ThermalBjt),
+            needing(4, "D10", ModelRequirement::Zener),
             needing(2, "D2", ModelRequirement::Zener),
             resistor(1, "R1", vec![]),
             needing(3, "D3", ModelRequirement::Led),
+            needing(5, "D9", ModelRequirement::Zener),
         ],
-        config.clone(),
+        models_only(),
     );
     let missing = of_type(&result, DrcViolationType::MissingModel);
-    assert_eq!(missing.len(), 1, "{:?}", result.violations());
+    let rows = missing
+        .iter()
+        .map(|finding| finding.message.as_str())
+        .collect::<Vec<_>>();
     assert_eq!(
-        missing[0].message,
-        "D2, D3 and Q10 have no model, so the design cannot run. Choose a model for each in the \
-         inspector."
+        rows,
+        [
+            "3 zener diodes have no model, so the design cannot run.",
+            "LED D3 has no model, so the design cannot run.",
+            "Self-heating transistor Q10 has no model, so the design cannot run.",
+        ]
     );
+    let zeners = missing[0];
     assert_eq!(
-        missing[0].location,
+        zeners.location,
         DrcLocation::Component {
             id: 2,
             name: "D2".to_owned()
         }
     );
-    assert_eq!(missing[0].related.len(), 2);
-    assert_eq!(missing[0].severity, DrcSeverity::Error);
-    assert!(result.has_errors());
-
-    let result = check(&[needing(5, "D5", ModelRequirement::Schottky)], config);
+    assert_eq!(zeners.related_items(), ["D9", "D10"]);
     assert_eq!(
-        of_type(&result, DrcViolationType::MissingModel)[0].message,
-        "D5 has no model, so the design cannot run. Choose a model for it in the inspector."
+        zeners.parts_needing_model(),
+        Some((ModelRequirement::Zener, 3))
     );
+    assert!(missing[1].related.is_empty());
+    assert!(
+        missing
+            .iter()
+            .all(|finding| finding.severity == DrcSeverity::Error)
+    );
+    assert!(result.has_errors());
+}
+
+/// The detail says why the kind needs a model of its own and which action
+/// reaches its parts: Show first for one part, Select all for several. The
+/// rule's own suggested fix stays for every other finding.
+#[test]
+fn the_detail_of_a_missing_model_says_why_and_how_to_reach_the_parts() {
+    let result = check(
+        &[
+            needing(1, "D1", ModelRequirement::Schottky),
+            needing(2, "D2", ModelRequirement::Zener),
+            needing(3, "D3", ModelRequirement::Zener),
+        ],
+        models_only(),
+    );
+    let missing = of_type(&result, DrcViolationType::MissingModel);
+    assert_eq!(
+        missing[0].suggested_fix(),
+        "The standard SPICE diode has no breakdown voltage, so a zener diode needs a model of \
+         its own. Press Select all, then choose a model in the inspector. It goes to every \
+         selected part at once."
+    );
+    assert_eq!(
+        missing[1].message,
+        "Schottky diode D1 has no model, so the design cannot run."
+    );
+    assert_eq!(
+        missing[1].suggested_fix(),
+        "The standard SPICE diode is a silicon junction, so a Schottky diode needs a model of \
+         its own. Press Show first, then choose a model in the inspector."
+    );
+    let other = DrcViolation::new(
+        0,
+        DrcViolationType::DuplicateName,
+        "R1 is named twice",
+        DrcLocation::Global,
+    );
+    assert_eq!(
+        other.suggested_fix(),
+        DrcViolationType::DuplicateName.suggested_fix()
+    );
+}
+
+/// However many parts of one kind need a model, they are one finding.
+#[test]
+fn a_hundred_and_twenty_zeners_are_one_finding() {
+    let parts = (1..=120)
+        .map(|id| needing(id, &format!("D{id}"), ModelRequirement::Zener))
+        .collect::<Vec<_>>();
+    let result = check(&parts, models_only());
+    let missing = of_type(&result, DrcViolationType::MissingModel);
+    assert_eq!(missing.len(), 1);
+    assert_eq!(
+        missing[0].message,
+        "120 zener diodes have no model, so the design cannot run."
+    );
+    assert_eq!(missing[0].related.len(), 119);
+    assert_eq!(result.summary().errors, 1);
 }
 
 /// The project's configured policy outranks the rule's own judgement, which
