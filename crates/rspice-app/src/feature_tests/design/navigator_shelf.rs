@@ -253,7 +253,7 @@ fn a_variant_row_places_its_type_with_its_skin_and_no_model() {
     assert_eq!(placed.symbol_variant.as_deref(), Some("zener"));
 }
 
-/// The four rails are filed with the connectivity objects. A rail's row arms
+/// The rails are filed with the connectivity objects. A rail's row arms
 /// the Label tool with its name and symbol, every click places that rail as
 /// a global label, and the row reads as armed until the tool changes.
 #[test]
@@ -268,12 +268,15 @@ fn a_supply_row_places_its_global_rail_on_every_click() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(filed, ["VDD", "VCC", "VSS", "VEE"]);
+    assert_eq!(filed, ["VDD", "VCC", "3V3", "5V", "12V", "VSS", "VEE"]);
 
     let mut app = RSpiceApp::test_instance();
     for (name, glyph) in [
         ("VDD", SupplyGlyph::Bar),
         ("VCC", SupplyGlyph::Arrow),
+        ("3V3", SupplyGlyph::Bar),
+        ("5V", SupplyGlyph::Bar),
+        ("12V", SupplyGlyph::Bar),
         ("VSS", SupplyGlyph::Down),
         ("VEE", SupplyGlyph::Down),
     ] {

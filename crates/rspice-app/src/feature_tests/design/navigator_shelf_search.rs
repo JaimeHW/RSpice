@@ -79,7 +79,13 @@ const TOP_HITS: &[(&str, &[&str])] = &[
     ("vcc", &["VCC"]),
     ("vss", &["VSS"]),
     ("vee", &["VEE"]),
-    ("rail", &["VDD", "VCC", "VSS", "VEE"]),
+    ("3v3", &["3V3"]),
+    ("3.3v", &["3V3"]),
+    ("5v", &["5V"]),
+    ("12v", &["12V"]),
+    ("rail", &["VDD", "VCC", "3V3", "5V", "12V", "VSS", "VEE"]),
+    ("mesfet transistor", &["N-MESFET", "P-MESFET"]),
+    ("soi transistor", &["NMOS SOI", "PMOS SOI"]),
 ];
 
 #[test]

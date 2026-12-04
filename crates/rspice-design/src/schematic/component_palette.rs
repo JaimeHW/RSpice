@@ -141,8 +141,11 @@ const HIERARCHY: &[ComponentPaletteEntry] = &[
     ),
 ];
 
-/// The rails every analog and mixed-signal design draws: two positive, two
-/// negative or return.
+/// The rails every analog and mixed-signal design draws: the positive rails
+/// by their conventional names and by the common board voltages, as KiCad's
+/// power library offers them, then the negative or return rails. A board
+/// rail is named `3V3` rather than `+3V3`: a strict drawing's net names take
+/// no `+`.
 const SUPPLIES: &[SupplyPaletteEntry] = &[
     SupplyPaletteEntry {
         name: "VDD",
@@ -151,6 +154,22 @@ const SUPPLIES: &[SupplyPaletteEntry] = &[
     SupplyPaletteEntry {
         name: "VCC",
         keywords: &["vcc", "supply", "rail", "power", "global", "positive"],
+    },
+    SupplyPaletteEntry {
+        name: "3V3",
+        keywords: &[
+            "3v3", "3.3v", "+3v3", "supply", "rail", "power", "global", "positive",
+        ],
+    },
+    SupplyPaletteEntry {
+        name: "5V",
+        keywords: &["5v", "+5v", "supply", "rail", "power", "global", "positive"],
+    },
+    SupplyPaletteEntry {
+        name: "12V",
+        keywords: &[
+            "12v", "+12v", "supply", "rail", "power", "global", "positive",
+        ],
     },
     SupplyPaletteEntry {
         name: "VSS",
@@ -379,12 +398,26 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
     entry(
         T::NmosSoi,
         "NMOS SOI",
-        &["soi", "bsimsoi", "mosfet", "nfet", "silicon on insulator"],
+        &[
+            "soi",
+            "bsimsoi",
+            "mosfet",
+            "nfet",
+            "silicon on insulator",
+            "transistor",
+        ],
     ),
     entry(
         T::PmosSoi,
         "PMOS SOI",
-        &["soi", "bsimsoi", "mosfet", "pfet", "silicon on insulator"],
+        &[
+            "soi",
+            "bsimsoi",
+            "mosfet",
+            "pfet",
+            "silicon on insulator",
+            "transistor",
+        ],
     ),
     entry(
         T::NpnBjt,
@@ -399,12 +432,26 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
     entry(
         T::NpnBjt4,
         "NPN BJT (substrate)",
-        &["bjt", "npn", "bipolar", "substrate", "4 terminal"],
+        &[
+            "bjt",
+            "npn",
+            "bipolar",
+            "substrate",
+            "4 terminal",
+            "transistor",
+        ],
     ),
     entry(
         T::PnpBjt4,
         "PNP BJT (substrate)",
-        &["bjt", "pnp", "bipolar", "substrate", "4 terminal"],
+        &[
+            "bjt",
+            "pnp",
+            "bipolar",
+            "substrate",
+            "4 terminal",
+            "transistor",
+        ],
     ),
     entry(
         T::NpnBjt5,
@@ -416,6 +463,7 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
             "vbic",
             "self heating",
             "5 terminal",
+            "transistor",
         ],
     ),
     entry(
@@ -428,6 +476,7 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
             "vbic",
             "self heating",
             "5 terminal",
+            "transistor",
         ],
     ),
     entry(
@@ -443,9 +492,13 @@ const SEMICONDUCTORS: &[ComponentPaletteEntry] = &[
     entry(
         T::Nmesfet,
         "N-MESFET",
-        &["z", "mesfet", "nmf", "gaas", "statz", "fet"],
+        &["z", "mesfet", "nmf", "gaas", "statz", "fet", "transistor"],
     ),
-    entry(T::Pmesfet, "P-MESFET", &["mesfet", "pmf", "gaas", "fet"]),
+    entry(
+        T::Pmesfet,
+        "P-MESFET",
+        &["mesfet", "pmf", "gaas", "fet", "transistor"],
+    ),
     entry(
         T::NVdmos,
         "N-VDMOS",
@@ -952,7 +1005,7 @@ pub fn device_class_keywords(class: &str) -> &'static [&'static str] {
         "mosfet-n" => &["mosfet", "nmos", "nfet", "transistor", "fet"],
         "mosfet-p" => &["mosfet", "pmos", "pfet", "transistor", "fet"],
         "mosfet-vdmos" => &["mosfet", "vdmos", "power mosfet", "transistor", "fet"],
-        "mesfet-n" | "mesfet-p" => &["mesfet", "gaas", "fet"],
+        "mesfet-n" | "mesfet-p" => &["mesfet", "gaas", "fet", "transistor"],
         "switch" => &["switch", "voltage controlled switch"],
         "switch-current" => &["switch", "current controlled switch"],
         "resistor" => &["resistor"],
