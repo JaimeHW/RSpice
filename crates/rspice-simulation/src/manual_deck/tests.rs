@@ -49,6 +49,24 @@ fn a_loop_gain_around_a_shooting_steady_state_is_refused_with_its_alternatives()
 }
 
 #[test]
+fn a_loop_transmission_is_refused_rather_than_reported_as_the_return_ratio() {
+    let errors = build_manual_deck_queue(
+        27.0,
+        "loop\nE1 eo 0 0 ctrl 2\nVprobe eo x DC 0\nR1 x ctrl 1k\nC1 ctrl 0 1n\n\
+         .stb dec 10 1k 100k probe=vprobe loopgain=transmission\n.end\n",
+    )
+    .expect_err("Simulate cannot report the loop transmission");
+    assert!(
+        errors.iter().any(|error| error.contains(
+            ".STB LOOPGAIN=TRANSMISSION reports the loop gain with the opposite sign, which \
+             Simulate cannot report; remove LOOPGAIN= to report the return ratio, whose margins \
+             are the same, or run the deck from the command line"
+        )),
+        "{errors:?}"
+    );
+}
+
+#[test]
 fn studio_sp_card_retains_differential_ports_and_effective_impedances() {
     use rspice_simulation_contract::sp_config::{SpConfig, SpPortConfig};
     let config = SpConfig {

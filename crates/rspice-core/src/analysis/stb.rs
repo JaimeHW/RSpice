@@ -78,6 +78,10 @@ pub struct StbConfig {
     /// hand; the operating-point route refuses it rather than measure at the
     /// operating point a card that asked for the periodic loop.
     pub carrier: crate::netlist::StbCarrier,
+
+    /// The sign the loop gain is reported with. The margins are extracted
+    /// from the return ratio either way.
+    pub loop_gain: crate::netlist::StbLoopGain,
 }
 
 /// Sweep type for STB analysis
@@ -153,6 +157,7 @@ impl TryFrom<&crate::netlist::AnalysisCommand> for StbConfig {
             compute_nyquist,
             pair,
             carrier,
+            loop_gain,
         } = card
         else {
             return Err(StbConfigError::NotAnStbCard);
@@ -170,6 +175,7 @@ impl TryFrom<&crate::netlist::AnalysisCommand> for StbConfig {
             config = config.with_probe_pair(&pair.second, pair.mode);
         }
         config.carrier = *carrier;
+        config.loop_gain = *loop_gain;
         config.validate()?;
         Ok(config)
     }
@@ -186,6 +192,7 @@ impl Default for StbConfig {
             compute_nyquist: true,
             probe_pair: None,
             carrier: crate::netlist::StbCarrier::OperatingPoint,
+            loop_gain: crate::netlist::StbLoopGain::ReturnRatio,
         }
     }
 }
@@ -427,6 +434,45 @@ pub struct NyquistPoint {
     pub frequency: Value,
 }
 
+impl StbResult {
+    /// Report the loop transmission -T in place of the return ratio T the
+    /// margins were extracted from: every swept loop gain, its Bode point
+    /// (each defined run unwrapped from its first phase, as for T) and its
+    /// Nyquist contour change sign, as does the DC return ratio; the margins
+    /// do not.
+    pub(crate) fn report_loop_transmission(&mut self) {
+        let mut previous = None;
+        for point in &mut self.bode_points {
+            let mut negated = BodePoint::from_loop_gain(point.frequency, -point.loop_gain);
+            negated.unwrap_after(previous);
+            previous = negated.phase_deg;
+            *point = negated;
+        }
+        for point in &mut self.nyquist_points {
+            point.real = -point.real;
+            point.imag = -point.imag;
+        }
+        self.margins.dc_loop_gain = self.margins.dc_loop_gain.map(|gain| -gain);
+        self.loop_transmission = true;
+    }
+
+    /// The return ratio's Bode points, which the margins are read off:
+    /// the reported ones, or theirs negated when the loop transmission is
+    /// reported.
+    fn return_ratio_points(&self) -> impl Iterator<Item = BodePoint> + '_ {
+        let mut previous = None;
+        self.bode_points.iter().map(move |point| {
+            if !self.loop_transmission {
+                return point.clone();
+            }
+            let mut ratio = BodePoint::from_loop_gain(point.frequency, -point.loop_gain);
+            ratio.unwrap_after(previous);
+            previous = ratio.phase_deg;
+            ratio
+        })
+    }
+}
+
 impl NyquistPoint {
     /// Create from complex loop gain
     pub fn from_loop_gain(loop_gain: Complex64, frequency: Value) -> Self {
@@ -471,6 +517,12 @@ pub struct StbResult {
 
     /// Warning messages
     pub warnings: Vec<String>,
+
+    /// Whether the loop gain is reported as the loop transmission -T
+    /// (`LOOPGAIN=TRANSMISSION`) rather than the return ratio T. The margins
+    /// are the return ratio's either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub loop_transmission: bool,
 }
 
 impl StbResult {
@@ -573,7 +625,7 @@ impl StbResult {
                 ));
             }
         }
-        let expected = StbAnalyzer::extract_margins(self.bode_points.iter().cloned(), abort)?;
+        let expected = StbAnalyzer::extract_margins(self.return_ratio_points(), abort)?;
         for (actual, expected) in [
             (self.margins.gain_margin, expected.gain_margin),
             (self.margins.phase_margin, expected.phase_margin),
@@ -611,6 +663,7 @@ impl StbResult {
             margins: StabilityMargins::default(),
             success: true,
             warnings: Vec::new(),
+            loop_transmission: false,
         }
     }
 

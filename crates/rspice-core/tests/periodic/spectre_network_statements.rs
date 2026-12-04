@@ -385,7 +385,7 @@ fn a_spectre_loop_gain_breaks_its_loop_at_the_iprobe_it_names() {
     assert_same_answers(
         "loop",
         &format!("{loop_body}stb1 stb start=10 stop=100k dec=20 probe=IPRB0\n"),
-        &format!("{spice_loop}.STB DEC 20 10 100k PROBE=VIPRB0\n"),
+        &format!("{spice_loop}.STB DEC 20 10 100k PROBE=VIPRB0 LOOPGAIN=TRANSMISSION\n"),
     );
     // Around a one-tone hb's steady state.
     assert_same_answers(
@@ -402,7 +402,7 @@ fn a_spectre_loop_gain_breaks_its_loop_at_the_iprobe_it_names() {
              R9 drv eo 10k\n\
              {spice_loop}\
              .HB 1Meg HARMS=4 SOURCE1=VVRF\n\
-             .STB DEC 20 10 100k PROBE=VIPRB0 FROM=HB\n"
+             .STB DEC 20 10 100k PROBE=VIPRB0 FROM=HB LOOPGAIN=TRANSMISSION\n"
         ),
     );
     // Around a driven pss's steady state.
@@ -420,7 +420,7 @@ fn a_spectre_loop_gain_breaks_its_loop_at_the_iprobe_it_names() {
              R9 drv eo 10k\n\
              {spice_loop}\
              .PSS FUND=1Meg\n\
-             .STB DEC 20 10 100k PROBE=VIPRB0 FROM=PSS\n"
+             .STB DEC 20 10 100k PROBE=VIPRB0 FROM=PSS LOOPGAIN=TRANSMISSION\n"
         ),
     );
 }

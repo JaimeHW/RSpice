@@ -2947,7 +2947,8 @@ pub enum AnalysisCommand {
     },
 
     /// Loop-stability analysis:
-    /// `.STB DEC|LIN|OCT np fstart fstop PROBE=vname [NYQUIST=yes|no] [FROM=HB|PSS]`
+    /// `.STB DEC|LIN|OCT np fstart fstop PROBE=vname [NYQUIST=yes|no] [FROM=HB|PSS]
+    /// [LOOPGAIN=RATIO|TRANSMISSION]`
     ///
     /// Tian double-injection loop gain at a designated 0 V voltage source
     /// placed in series with the feedback path (the Spectre probe
@@ -2975,6 +2976,8 @@ pub enum AnalysisCommand {
         pair: Option<StbProbePair>,
         /// The steady state the loop gain is measured around (`FROM=`).
         carrier: StbCarrier,
+        /// The sign the loop gain is reported with (`LOOPGAIN=`).
+        loop_gain: StbLoopGain,
     },
 
     /// Distortion analysis: `.DISTO DEC|LIN|OCT np fstart fstop [f2overf1]`
@@ -4339,6 +4342,24 @@ pub enum StbCarrier {
     /// `FROM=PSS`: the periodic steady state of the nearest preceding
     /// shooting `.PSS`, its loop broken as `FROM=HB` breaks it.
     Shooting,
+}
+
+/// The sign a `.STB` card reports its loop gain with. The margins are the
+/// same numbers either way; only the swept loop gain, its phase and its
+/// Nyquist contour change sign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StbLoopGain {
+    /// `LOOPGAIN=RATIO`: the return ratio T of Tian's method, positive at DC
+    /// around a negative-feedback loop. Its phase starts near 0 degrees, the
+    /// phase margin is 180 degrees plus its phase at unity gain, and the
+    /// loop is unstable where it reaches -1.
+    #[default]
+    ReturnRatio,
+    /// `LOOPGAIN=TRANSMISSION`: the loop transmission -T, negative at DC
+    /// around a negative-feedback loop. Its phase starts near 180 degrees,
+    /// the phase margin is its phase at unity gain, and the loop is unstable
+    /// where it reaches +1. This is the loop gain Spectre's `stb` reports.
+    Transmission,
 }
 
 /// The second probe of a differential `.STB` card.

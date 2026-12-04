@@ -512,7 +512,8 @@ const UNRUN_ANALYSIS_CARDS: &[&str] = &[
     ".TRANNOISE",
 ];
 
-/// Parse `.STB DEC|LIN|OCT np fstart fstop PROBE=<v>|<v> [NYQUIST=yes|no] [FROM=HB|PSS]`.
+/// Parse `.STB DEC|LIN|OCT np fstart fstop PROBE=<v>|<v> [NYQUIST=yes|no] [FROM=HB|PSS]
+/// [LOOPGAIN=RATIO|TRANSMISSION]`.
 ///
 /// The probe designates the 0 V source standing in the loop: `PROBE=vname`
 /// (the Spectre flavour) or, for decks written before the keyword existed, a
@@ -550,6 +551,7 @@ fn parse_stb_command(
     let mut mode: Option<crate::netlist::StbLoopMode> = None;
     let mut compute_nyquist: Option<bool> = None;
     let mut carrier: Option<crate::netlist::StbCarrier> = None;
+    let mut loop_gain: Option<crate::netlist::StbLoopGain> = None;
     loop {
         skip_commas(stream);
         if at_card_end(stream) || at_small_signal_state_keyword(stream) {
@@ -614,6 +616,25 @@ fn parse_stb_command(
                     };
                     bind_once(&mut carrier, source, CARD, line_num, "FROM")?;
                 }
+                "LOOPGAIN" => {
+                    let value = card_name(stream, line_num, CARD, "LOOPGAIN")?;
+                    let form = match value.to_ascii_uppercase().as_str() {
+                        "RATIO" => crate::netlist::StbLoopGain::ReturnRatio,
+                        "TRANSMISSION" => crate::netlist::StbLoopGain::Transmission,
+                        _ => {
+                            return Err(card_error(
+                                CARD,
+                                line_num,
+                                AnalysisCardIssue::InvalidChoice {
+                                    field: "LOOPGAIN",
+                                    value,
+                                    expected: "RATIO or TRANSMISSION",
+                                },
+                            ));
+                        }
+                    };
+                    bind_once(&mut loop_gain, form, CARD, line_num, "LOOPGAIN")?;
+                }
                 _ => {
                     return Err(card_error(
                         CARD,
@@ -662,6 +683,7 @@ fn parse_stb_command(
         compute_nyquist: compute_nyquist.unwrap_or(true),
         pair,
         carrier: carrier.unwrap_or_default(),
+        loop_gain: loop_gain.unwrap_or_default(),
     })
 }
 
@@ -741,6 +763,39 @@ mod stb_command_tests {
         assert_eq!(carrier("probe=vprobe from=hb"), StbCarrier::HarmonicBalance);
         assert_eq!(carrier("FROM=HB vprobe"), StbCarrier::HarmonicBalance);
         assert_eq!(carrier("probe=vprobe from=pss"), StbCarrier::Shooting);
+    }
+
+    #[test]
+    fn stb_reports_the_return_ratio_unless_loopgain_names_the_transmission() {
+        use crate::netlist::StbLoopGain;
+        let form = |tail: &str| {
+            let netlist = Netlist::parse(&stb_deck(tail)).expect(".STB card parses");
+            let [AnalysisCommand::Stb { loop_gain, .. }] = netlist.analyses.as_slice() else {
+                panic!("expected one .STB analysis, got {:?}", netlist.analyses);
+            };
+            *loop_gain
+        };
+        assert_eq!(form("probe=vprobe"), StbLoopGain::ReturnRatio);
+        assert_eq!(
+            form("probe=vprobe loopgain=ratio"),
+            StbLoopGain::ReturnRatio
+        );
+        assert_eq!(
+            form("probe=vprobe loopgain=transmission"),
+            StbLoopGain::Transmission
+        );
+        for tail in [
+            "probe=vprobe loopgain=inverted",
+            "probe=vprobe loopgain=ratio loopgain=ratio",
+        ] {
+            let message = Netlist::parse(&stb_deck(tail))
+                .expect_err("the card must be refused")
+                .to_string();
+            assert!(
+                message.contains(".STB") && message.contains("LOOPGAIN"),
+                "the refusal names the card and the field for '{tail}': {message}"
+            );
+        }
     }
 
     #[test]

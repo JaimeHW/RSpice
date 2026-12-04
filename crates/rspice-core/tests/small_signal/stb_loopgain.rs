@@ -85,6 +85,81 @@ fn single_pole_loop_gain_matches_the_closed_form() {
     assert_eq!(margins.gain_margin, None);
 }
 
+/// `LOOPGAIN=TRANSMISSION` reports -T, whose phase starts near 180 degrees
+/// around this negative-feedback loop and reads as the phase margin at unity
+/// gain; the margins are the same numbers as the return ratio's.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn the_loop_transmission_is_the_return_ratio_negated_with_the_same_margins() {
+    let run = |form: &str| {
+        let netlist = Netlist::parse(&SINGLE_POLE.replace(
+            ".end",
+            &format!(".stb dec 20 10 1e7 probe=vprobe{form}\n.end"),
+        ))
+        .expect("deck parses");
+        let card = netlist
+            .analyses
+            .iter()
+            .find(|analysis| matches!(analysis, rspice_core::netlist::AnalysisCommand::Stb { .. }))
+            .expect("the card parses");
+        Engine::new(SimulationConfig::default())
+            .run_stb(&netlist, StbConfig::try_from(card).expect("the card maps"))
+            .expect("STB completes")
+    };
+    let ratio = run("");
+    let transmission = run(" loopgain=transmission");
+    assert_eq!(ratio.frequencies, transmission.frequencies);
+    for (&t, &l) in ratio.loop_gains.iter().zip(&transmission.loop_gains) {
+        assert_eq!(l, -t);
+    }
+    for (t, l) in ratio
+        .result
+        .bode_points
+        .iter()
+        .zip(&transmission.result.bode_points)
+    {
+        assert_eq!(l.loop_gain, -t.loop_gain);
+        assert_eq!(l.magnitude_db, t.magnitude_db);
+        let turn = (l.phase_deg.unwrap() - t.phase_deg.unwrap()).rem_euclid(360.0);
+        assert!((turn - 180.0).abs() < 1e-9, "the phases differ by {turn}");
+    }
+    assert!(transmission.result.loop_transmission && !ratio.result.loop_transmission);
+    for (t, l) in ratio
+        .result
+        .nyquist_points
+        .iter()
+        .zip(&transmission.result.nyquist_points)
+    {
+        assert_eq!((l.real, l.imag), (-t.real, -t.imag));
+    }
+    let first = transmission.result.bode_points[0].phase_deg.unwrap();
+    assert!(
+        (first - 180.0).abs() < 1.0,
+        "the phase starts near 180 degrees: {first}"
+    );
+    let (ratio_margins, margins) = (&ratio.result.margins, &transmission.result.margins);
+    assert_eq!(margins.phase_margin, ratio_margins.phase_margin);
+    assert_eq!(margins.gain_margin, ratio_margins.gain_margin);
+    // Spectre reads the phase margin as the loop gain's phase at unity gain.
+    let crossover = margins.phase_margin.unwrap();
+    let at_crossover = transmission
+        .result
+        .bode_points
+        .iter()
+        .min_by(|a, b| {
+            (a.frequency - crossover.frequency)
+                .abs()
+                .total_cmp(&(b.frequency - crossover.frequency).abs())
+        })
+        .and_then(|point| point.phase_deg)
+        .unwrap();
+    assert!(
+        (at_crossover - crossover.value).abs() < 2.0,
+        "phase {at_crossover} at unity gain against margin {}",
+        crossover.value
+    );
+}
+
 /// Reversing the probe must not change the Tian loop gain.
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
@@ -270,6 +345,7 @@ c1 ctrl 0 159.154943091895n
         compute_nyquist,
         pair: None,
         carrier: rspice_core::netlist::StbCarrier::OperatingPoint,
+        loop_gain: rspice_core::netlist::StbLoopGain::ReturnRatio,
     } = card
     else {
         unreachable!("the card was selected by its variant");

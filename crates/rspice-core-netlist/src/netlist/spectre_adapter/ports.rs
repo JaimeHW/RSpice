@@ -881,5 +881,8 @@ pub(super) fn lower_spectre_stb(
             card.push_str(" FROM=PSS");
         }
     }
+    // Spectre reports the loop transmission, the return ratio's negative,
+    // whose phase at unity gain reads as the phase margin.
+    card.push_str(" LOOPGAIN=TRANSMISSION");
     Ok(card)
 }

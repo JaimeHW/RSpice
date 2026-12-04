@@ -168,7 +168,7 @@ fn an_iprobe_is_a_zero_volt_source_a_loop_gain_breaks_at() {
         ("R2 (b 0) resistor r=1k", ""),
         (
             "stb1 stb start=1 stop=1e9 dec=10 probe=IPRB0 localgnd=0",
-            ".STB DEC 10 1 1e9 PROBE=VIPRB0",
+            ".STB DEC 10 1 1e9 PROBE=VIPRB0 LOOPGAIN=TRANSMISSION",
         ),
     ]);
     // A voltage source in the loop breaks it as well.
@@ -178,7 +178,7 @@ fn an_iprobe_is_a_zero_volt_source_a_loop_gain_breaks_at() {
         ("R2 (b 0) resistor r=1k", ""),
         (
             "stb1 stb start=1 stop=1e9 dec=10 probe=V1",
-            ".STB DEC 10 1 1e9 PROBE=VV1",
+            ".STB DEC 10 1 1e9 PROBE=VV1 LOOPGAIN=TRANSMISSION",
         ),
     ]);
     // Around a one-tone hb, the loop gain of its steady state.
@@ -195,7 +195,7 @@ fn an_iprobe_is_a_zero_volt_source_a_loop_gain_breaks_at() {
         ),
         (
             "hs1 hbstb start=1 stop=1e6 dec=5 probe=IPRB0",
-            ".STB DEC 5 1 1e6 PROBE=VIPRB0 FROM=HB",
+            ".STB DEC 5 1 1e6 PROBE=VIPRB0 FROM=HB LOOPGAIN=TRANSMISSION",
         ),
     ]);
     // Around a driven pss, the loop gain of its steady state.
@@ -206,7 +206,7 @@ fn an_iprobe_is_a_zero_volt_source_a_loop_gain_breaks_at() {
         ("pss1 pss fund=1M", ".PSS FUND=1e6"),
         (
             "ps1 pstb start=1 stop=1e5 dec=5 probe=IPRB0",
-            ".STB DEC 5 1 1e5 PROBE=VIPRB0 FROM=PSS",
+            ".STB DEC 5 1 1e5 PROBE=VIPRB0 FROM=PSS LOOPGAIN=TRANSMISSION",
         ),
     ]);
 }

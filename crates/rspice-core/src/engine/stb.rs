@@ -487,10 +487,11 @@ impl Engine {
         let StbSweep {
             probe_name,
             frequencies,
-            loop_gains,
+            mut loop_gains,
             prepared_result,
             retained_result_values,
         } = sweep;
+        let form = config.loop_gain;
         let analyzer = StbAnalyzer::new(config);
         let mut result = analyzer
             .analyze_preallocated_with_abort(&frequencies, &loop_gains, prepared_result, projection)
@@ -498,6 +499,14 @@ impl Engine {
         result.circuit_poles = evidence.circuit_poles;
         result.margins.dc_loop_gain = evidence.dc_loop_gain;
         result.warnings.extend(evidence.warnings);
+        // The margins are read off the return ratio; the loop gain is then
+        // reported in the form the card names.
+        if form == crate::netlist::StbLoopGain::Transmission {
+            result.report_loop_transmission();
+            for gain in &mut loop_gains {
+                *gain = -*gain;
+            }
+        }
 
         self.ensure_result_values(
             retained_result_values.saturating_add(

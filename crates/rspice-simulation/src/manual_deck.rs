@@ -1311,7 +1311,17 @@ pub(crate) fn command_to_queue_item(
             compute_nyquist,
             pair,
             carrier,
+            loop_gain,
         } => {
+            if *loop_gain == rspice_core::netlist::StbLoopGain::Transmission {
+                return Err(
+                    ".STB LOOPGAIN=TRANSMISSION reports the loop gain with the opposite \
+                            sign, which Simulate cannot report; remove LOOPGAIN= to report the \
+                            return ratio, whose margins are the same, or run the deck from the \
+                            command line"
+                        .to_owned(),
+                );
+            }
             let probe_pair =
                 pair.as_ref()
                     .map(|pair| rspice_simulation_contract::stb_draft::StbProbePair {
