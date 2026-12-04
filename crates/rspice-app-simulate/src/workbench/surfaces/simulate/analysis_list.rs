@@ -650,7 +650,9 @@ fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
         name = name.editable();
     }
     // A row that cannot run reads why in place of its settings; a long
-    // reason is cut at the cell's end and said whole on hover.
+    // reason is cut at the cell's end and said whole on hover. No field
+    // stands above it, so the sentence keeps the field's name, and opens
+    // with a capital as the line under a field does.
     let settings = match &row.problem {
         Some(problem) => {
             let mark = if row.enabled {
@@ -658,6 +660,7 @@ fn row_cells(row: &ListRow, renaming: bool) -> Vec<Cell> {
             } else {
                 Problem::Warning
             };
+            let problem = super::drafts::capitalised(problem);
             Cell::problem(problem.clone(), mark).hint(problem)
         }
         None => Cell::runs(row.settings.clone()),

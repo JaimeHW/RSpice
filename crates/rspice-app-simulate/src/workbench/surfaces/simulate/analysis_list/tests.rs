@@ -483,7 +483,7 @@ fn an_analysis_whose_form_is_incomplete_says_what_it_needs() {
     assert_eq!(row(&shown, pstb).problem.as_deref(), Some("needs a probe"));
     let cell = settings_cell(&shown, pstb);
     assert!(
-        cell.contains(r#"text: "needs a probe""#)
+        cell.contains(r#"text: "Needs a probe""#)
             && cell.contains("Problem(Failure)")
             && cell.contains("state: None"),
         "a row with no settings reads its reason in their place: {cell}"
@@ -540,9 +540,11 @@ fn a_refused_row_reads_its_refusal_in_place_of_its_settings() {
         .problem
         .clone()
         .expect("a Stop below Start is refused on the row");
+    // The row opens the sentence with a capital, as one standing alone does.
+    let sentence = super::super::drafts::capitalised(&problem);
     let cell = settings_cell(&shown, ac);
     assert!(
-        cell.contains(&format!("text: {problem:?}"))
+        cell.contains(&format!("text: {sentence:?}"))
             && cell.contains("Problem(Failure)")
             && cell.contains("state: None"),
         "the cell reads the refusal with its mark: {cell}"

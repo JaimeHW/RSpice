@@ -152,7 +152,13 @@ pub(crate) fn under_field(label: &str, reason: &str) -> String {
         }
         rest = next;
     }
-    let mut characters = rest.chars();
+    capitalised(rest)
+}
+
+/// `text` opening with a capital letter, as a sentence that stands on its
+/// own does.
+pub(crate) fn capitalised(text: &str) -> String {
+    let mut characters = text.chars();
     match characters.next() {
         Some(first) => first.to_uppercase().chain(characters).collect(),
         None => String::new(),
