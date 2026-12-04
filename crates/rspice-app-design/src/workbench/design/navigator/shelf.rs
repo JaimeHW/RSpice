@@ -1936,11 +1936,7 @@ fn finish_shelf_placement(wb: &mut WorkbenchSession, ctx: &egui::Context) {
 
 /// The label a primitive's own shelf row carries.
 pub fn primitive_label(kind: ComponentType) -> &'static str {
-    component_palette()
-        .iter()
-        .flat_map(|section| section.entries)
-        .find(|entry| entry.kind == kind && entry.variant.is_none())
-        .map_or(kind.display_name(), |entry| entry.label)
+    rspice_schematic_editor::primitive_name(kind)
 }
 
 /// Rows the built-in catalog holds across every group.

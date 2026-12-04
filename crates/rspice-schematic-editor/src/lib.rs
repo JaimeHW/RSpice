@@ -21,7 +21,8 @@ pub mod xspice_placement;
 
 pub use component_palette::{
     ComponentCategory, ComponentPaletteEntry, ComponentPaletteSection, PaletteRow,
-    SupplyPaletteEntry, component_palette, device_class_keywords, palette_rows, supply_palette,
+    SupplyPaletteEntry, component_palette, device_class_keywords, palette_rows, part_kind_name,
+    primitive_name, supply_palette,
 };
 pub use symbols::SymbolLibrary;
 

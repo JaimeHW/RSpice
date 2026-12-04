@@ -7,6 +7,8 @@
 //! are filed with the connectivity objects: each places a global net label
 //! drawn with its rail symbol.
 
+use std::borrow::Cow;
+
 pub use rspice_design::schematic::component_category::ComponentCategory;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::schematic::device_catalog::{
@@ -787,6 +789,83 @@ pub fn supply_palette() -> &'static [SupplyPaletteEntry] {
     SUPPLIES
 }
 
+/// The skins a part's Symbol row offers that no palette row places: a
+/// device the shelf leaves to the libraries, or another drawing of the same
+/// device. Each is named as the palette names its own rows, and apart from
+/// the type's own drawing, so the Symbol row never offers two alike.
+const UNSHELVED_SKINS: &[(ComponentType, &str, &str)] = &[
+    (T::Diode, "tunnel", "Tunnel Diode"),
+    (T::VoltageSource, "battery_multi_cell", "Multi-Cell Battery"),
+    (T::NpnBjt, "discrete", "NPN BJT (discrete)"),
+    (T::PnpBjt, "discrete", "PNP BJT (discrete)"),
+    (T::Njfet, "discrete", "N-JFET (discrete)"),
+    (T::Pjfet, "discrete", "P-JFET (discrete)"),
+];
+
+/// The skin a Symbol row stores for a type's own drawing.
+const OWN_SKIN: &str = "default";
+
+/// What a placed part is called wherever the product says what kind of part
+/// it is: the label of the palette row that places it, read from the
+/// palette's own rows, so a zener is "Zener Diode" on the shelf, in its
+/// inspector's title and in a selection's table alike.
+///
+/// Asked of the part's type and the skin it is drawn with; no skin, or the
+/// type's own, is the type's own row. A skin no row places has the name
+/// [`UNSHELVED_SKINS`] gives it, and a type no row places keeps its display
+/// name. A skin nothing names, such as one an older drawing left, is the
+/// type's name with the skin's words after it, never the bare key.
+pub fn part_kind_name(kind: ComponentType, skin: Option<&str>) -> Cow<'static, str> {
+    let Some(skin) = skin
+        .map(str::trim)
+        .filter(|skin| !skin.is_empty() && !skin.eq_ignore_ascii_case(OWN_SKIN))
+    else {
+        return Cow::Borrowed(primitive_name(kind));
+    };
+    named_skin(kind, skin).map_or_else(
+        || {
+            Cow::Owned(format!(
+                "{} ({})",
+                primitive_name(kind),
+                skin.replace(['_', '-'], " ")
+            ))
+        },
+        Cow::Borrowed,
+    )
+}
+
+/// The label of the row that places `kind` in its own drawing, else the
+/// type's display name.
+pub fn primitive_name(kind: ComponentType) -> &'static str {
+    palette_entries()
+        .find(|entry| entry.kind == kind && entry.variant.is_none())
+        .map_or(kind.display_name(), |entry| entry.label)
+}
+
+/// The name a palette row or [`UNSHELVED_SKINS`] gives `kind` drawn as
+/// `skin`.
+fn named_skin(kind: ComponentType, skin: &str) -> Option<&'static str> {
+    palette_entries()
+        .find(|entry| {
+            entry.kind == kind
+                && entry
+                    .variant
+                    .is_some_and(|variant| variant.eq_ignore_ascii_case(skin))
+        })
+        .map(|entry| entry.label)
+        .or_else(|| {
+            UNSHELVED_SKINS
+                .iter()
+                .find(|(own, key, _)| *own == kind && key.eq_ignore_ascii_case(skin))
+                .map(|(.., name)| *name)
+        })
+}
+
+/// Every native row of the palette, in shelf order.
+fn palette_entries() -> impl Iterator<Item = &'static ComponentPaletteEntry> {
+    PALETTE.iter().flat_map(|section| section.entries)
+}
+
 /// Every row filed under `category`: its native primitives in palette order,
 /// its functional parts in catalog order, then its code models by name, then
 /// (for the connectivity group) the supply rails. A code model that duplicates
@@ -846,5 +925,75 @@ pub fn device_class_keywords(class: &str) -> &'static [&'static str] {
         "subckt" => &["subcircuit", "subckt", "macromodel"],
         "digital" | "digital-behavioral" => &["digital", "logic"],
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rspice_design::properties::{PropertyCatalog, PropertyValue};
+
+    /// Every palette row names the part it places by its own label, so a
+    /// part reads the same placed as it did on the shelf.
+    #[test]
+    fn every_placed_part_is_named_by_the_row_that_places_it() {
+        for entry in palette_entries() {
+            assert_eq!(
+                part_kind_name(entry.kind, entry.variant),
+                entry.label,
+                "{:?} drawn as {:?}",
+                entry.kind,
+                entry.variant
+            );
+        }
+        assert_eq!(
+            part_kind_name(ComponentType::Diode, Some("default")),
+            "Diode"
+        );
+        assert_eq!(
+            part_kind_name(ComponentType::Diode, Some(" Zener ")),
+            "Zener Diode"
+        );
+    }
+
+    /// Every skin a part's Symbol row offers has a name of its own, apart
+    /// from every other skin of that part, and never its stored key.
+    #[test]
+    fn every_skin_the_symbol_row_offers_has_a_readable_name() {
+        let catalog = PropertyCatalog::new();
+        let mut offered = 0;
+        for kind in ComponentType::ALL {
+            let Some(PropertyValue::Enum { options, .. }) = catalog
+                .get(kind)
+                .and_then(|sheet| sheet.get("symbol"))
+                .map(|definition| &definition.default_value)
+            else {
+                continue;
+            };
+            let names = options
+                .iter()
+                .map(|skin| {
+                    let named = skin == OWN_SKIN || named_skin(kind, skin).is_some();
+                    assert!(named, "{kind:?} drawn as {skin:?} has no name");
+                    let name = part_kind_name(kind, Some(skin));
+                    assert_ne!(name, skin.as_str(), "{kind:?} shows its key");
+                    name
+                })
+                .collect::<Vec<_>>();
+            let distinct = names.iter().collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(distinct.len(), names.len(), "{kind:?} offers {names:?}");
+            offered += options.len();
+        }
+        assert!(offered > 0, "the catalog offers skins");
+    }
+
+    /// A skin nothing names reads as the type's name with the skin's words
+    /// after it, not as a bare key.
+    #[test]
+    fn a_skin_nothing_names_is_read_after_its_types_name() {
+        assert_eq!(
+            part_kind_name(ComponentType::Diode, Some("power_rectifier")),
+            "Diode (power rectifier)"
+        );
     }
 }
