@@ -131,3 +131,21 @@ fn the_gilbert_mixer_lo_only_qpss_matches_harmonic_balance() {
         }
     }
 }
+
+/// From zero every junction is off, and the first Newton step moves Q3's
+/// internal emitter by about 5e7 V, where its forward current overflows.
+/// That trial is rejected and the step halved, as .HB's line search does;
+/// no halving reaches a state the BJT can evaluate, so the solve reports a
+/// convergence failure, not an invalid circuit.
+#[test]
+fn a_trial_the_bjt_cannot_evaluate_is_rejected_not_fatal() {
+    let error = run_qpss(
+        "DC 0 SIN(0 10m 0.9MEG)",
+        ".QPSS 1MEG 0.9MEG HARMS=(1,1) POINTS=(3,3) SOLVER=DIRECT INIT=ZERO",
+    )
+    .expect_err("twenty halvings of that step still overflow the BJT");
+    assert!(
+        matches!(error, SimulationError::ConvergenceFailed(_)),
+        "{error}"
+    );
+}

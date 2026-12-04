@@ -18,6 +18,10 @@ use std::sync::Arc;
 fn device_error(error: HbError) -> Error {
     match error {
         HbError::Aborted => Error::Aborted,
+        // A state some device cannot evaluate is a trial the Newton step
+        // proposed, not a defect of the circuit: the step search rejects it
+        // and halves the step, as .HB's line search does.
+        HbError::NonFiniteSample(reason) => Error::Numerical(reason),
         other => Error::InvalidCircuit(other.to_string()),
     }
 }
