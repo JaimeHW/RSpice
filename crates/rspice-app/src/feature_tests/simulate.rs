@@ -33,6 +33,7 @@ mod participation;
 mod plan_create;
 mod plan_removal;
 mod press_sweep;
+mod qpsp_port_noise;
 mod receipt_log;
 mod run_config_chip;
 mod run_host;

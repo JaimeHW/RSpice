@@ -10,12 +10,13 @@
 use egui::Ui;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
+use rspice_simulation_contract::periodic_network_draft::PeriodicNetworkNoiseDraft;
 
 use crate::simulation::plan::{HbNoiseDraft, NetworkPortDraft, PeriodicNetworkDraft};
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, design_name_row,
-    frequency_sweep_fields, input_row, name_input_row, sub_header, switch_row,
+    frequency_sweep_fields, hinted_input_row, input_row, name_input_row, sub_header, switch_row,
 };
 
 /// Render the scattering fields PSP and HBSP share.
@@ -30,36 +31,13 @@ pub(super) fn fields(
     input_row(ui, "Max sideband", &mut setup.max_sideband);
     input_row(ui, "Relative tolerance", &mut setup.reltol);
     input_row(ui, "Absolute tolerance", &mut setup.abstol);
-    switch_row(ui, "Mixed-mode matrix", &mut setup.mixed_mode);
-    switch_row(ui, "Noise correlations", &mut setup.noise_parameters);
-    if setup.noise_parameters {
-        switch_row(ui, "Noise parameters", &mut setup.noise.report_parameters);
-        if setup.noise.report_parameters {
-            name_input_row(ui, "Noise input port", &mut setup.noise.input_port);
-            name_input_row(ui, "Noise output port", &mut setup.noise.output_port);
-            input_row(ui, "Noise input sideband", &mut setup.noise.input_sideband);
-            input_row(
-                ui,
-                "Noise output sideband",
-                &mut setup.noise.output_sideband,
-            );
-            input_row(
-                ui,
-                "Reference temperature (K)",
-                &mut setup.noise.reference_temperature,
-            );
-            input_row(
-                ui,
-                "Unused-channel temperature (K)",
-                &mut setup.noise.termination_temperature,
-            );
-            input_row(
-                ui,
-                "DSB image sideband (optional)",
-                &mut setup.noise.image_sideband,
-            );
-        }
-    }
+    port_noise_rows(
+        ui,
+        &mut setup.mixed_mode,
+        &mut setup.noise_parameters,
+        &mut setup.noise,
+        None,
+    );
     let port_count = setup.ports.len();
     let mut remove = None;
     for (index, port) in setup.ports.iter_mut().enumerate() {
@@ -76,6 +54,50 @@ pub(super) fn fields(
     if action_line(ui, "+ Add port") {
         setup.ports.push(NetworkPortDraft::default());
     }
+}
+
+/// The mixed-mode and port-noise rows PSP, HBSP and QPSP share, in one order
+/// and one set of words. A QPSP's sidebands are lattice vectors, which
+/// `sideband_hint` states on each sideband row.
+pub(super) fn port_noise_rows(
+    ui: &mut Ui,
+    mixed_mode: &mut bool,
+    noise_correlations: &mut bool,
+    noise: &mut PeriodicNetworkNoiseDraft,
+    sideband_hint: Option<&str>,
+) {
+    switch_row(ui, "Mixed-mode matrix", mixed_mode);
+    switch_row(ui, "Noise correlations", noise_correlations);
+    if !*noise_correlations {
+        return;
+    }
+    switch_row(ui, "Noise parameters", &mut noise.report_parameters);
+    if !noise.report_parameters {
+        return;
+    }
+    let sideband_row = |ui: &mut Ui, label: &str, value: &mut String| match sideband_hint {
+        Some(hint) => hinted_input_row(ui, label, value, hint),
+        None => input_row(ui, label, value),
+    };
+    name_input_row(ui, "Noise input port", &mut noise.input_port);
+    name_input_row(ui, "Noise output port", &mut noise.output_port);
+    sideband_row(ui, "Noise input sideband", &mut noise.input_sideband);
+    sideband_row(ui, "Noise output sideband", &mut noise.output_sideband);
+    input_row(
+        ui,
+        "Reference temperature (K)",
+        &mut noise.reference_temperature,
+    );
+    input_row(
+        ui,
+        "Unused-channel temperature (K)",
+        &mut noise.termination_temperature,
+    );
+    sideband_row(
+        ui,
+        "DSB image sideband (optional)",
+        &mut noise.image_sideband,
+    );
 }
 
 /// One port of the scattering network: its two nodes and its reference Z0.

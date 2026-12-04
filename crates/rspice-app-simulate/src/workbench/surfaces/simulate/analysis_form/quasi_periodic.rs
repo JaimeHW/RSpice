@@ -322,6 +322,13 @@ pub(super) fn sparameter_fields(
             &mut setup.lattices,
         );
     }
+    super::periodic_network::port_noise_rows(
+        ui,
+        &mut setup.mixed_mode,
+        &mut setup.noise_parameters,
+        &mut setup.noise,
+        Some(TUPLE),
+    );
     use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Method;
     let mut method = match setup.linear_method {
         Method::Auto => 0,

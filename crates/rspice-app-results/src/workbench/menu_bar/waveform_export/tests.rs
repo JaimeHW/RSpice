@@ -1657,16 +1657,16 @@ fn incompatible_touchstone_result_is_rejected_before_save_picker() {
 #[test]
 fn a_quasi_periodic_network_exports_its_zero_sideband_block_to_touchstone_alone() {
     // Every port and listed sideband to every other, named as a run names them.
-    let export = |sidebands: &[&str]| {
+    let export = |modes: &str, sidebands: &[&str]| {
         let offsets = vec![1.0e5, 2.1e5];
         let mut names = Vec::new();
         for (output, input) in [(1, 1), (1, 2), (2, 1), (2, 2)] {
             for k in sidebands {
                 for m in sidebands {
                     names.push(if (*k, *m) == ("(0,0)", "(0,0)") {
-                        format!("S{output}{input}")
+                        format!("S{modes}{output}{input}")
                     } else {
-                        format!("S{output}{input}[k={k},m={m}]")
+                        format!("S{modes}{output}{input}[k={k},m={m}]")
                     });
                 }
             }
@@ -1712,15 +1712,23 @@ fn a_quasi_periodic_network_exports_its_zero_sideband_block_to_touchstone_alone(
     };
     // Conversion terms join two frequencies, so a run without the zero pair
     // is refused before any destination is asked for.
-    let (state, io) = export(&["(1,1)"]);
+    let (state, io) = export("", &["(1,1)"]);
     assert!(io.dialog_titles.borrow().is_empty());
     assert_eq!(
         refusal(&state),
         "Touchstone holds one frequency per point, and this run has no term between the zero \
          sidebands; select CSV export."
     );
+    // A mixed-mode run's waves are pairs, which no Touchstone port holds.
+    let (state, io) = export("dd", &["(0,0)"]);
+    assert!(io.dialog_titles.borrow().is_empty());
+    assert_eq!(
+        refusal(&state),
+        "Touchstone holds one wave per port, and this run reports its ports as differential \
+         and common pairs; select CSV export."
+    );
     // With the zero pair, the file holds that two-port network alone.
-    let (_, io) = export(&["(0,0)", "(1,1)"]);
+    let (_, io) = export("", &["(0,0)", "(1,1)"]);
     assert_eq!(io.dialog_titles.borrow().as_slice(), &["Export Touchstone"]);
     let text_files = io.text_files.borrow();
     assert_eq!(text_files[0].0, PathBuf::from("waveforms.s2p"));

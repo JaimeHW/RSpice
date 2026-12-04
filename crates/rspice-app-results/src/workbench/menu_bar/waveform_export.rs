@@ -50,6 +50,10 @@ const TYPED_RESULT_TOUCHSTONE_REFUSAL: &str =
 /// terms between the zero sidebands, at the offset itself, are a Touchstone network.
 const QPSP_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one frequency per point, and this run \
      has no term between the zero sidebands; select CSV export.";
+/// A mixed-mode run's waves are differential and common pairs, which a Touchstone file, holding
+/// one wave per port, has no place for.
+const MIXED_MODE_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one wave per port, and this run \
+     reports its ports as differential and common pairs; select CSV export.";
 const ANALYSIS_STACK_TOUCHSTONE_REFUSAL: &str = "Touchstone export requires one analysis; choose it in Export result dataset\u{2026} or select CSV export.";
 
 /// Why a format that holds one analysis refuses a view of several.
@@ -1117,6 +1121,13 @@ fn export_touchstone(
         })
         .collect::<Vec<_>>();
     let quasi_periodic = member.0.analysis_type == crate::state::AnalysisType::Qpsp;
+    let mixed_mode = member.1.iter().any(|waveform| {
+        waveform
+            .complex
+            .as_ref()
+            .and_then(|complex| rspice_results::network_matrix::trace_identity(&complex.source_name))
+            .is_some_and(|identity| !identity.physical_ports)
+    });
     let chosen = [member];
     let samples = members::read_samples(&chosen);
     let owned = members::OwnedMembers::of(&chosen);
@@ -1125,7 +1136,11 @@ fn export_touchstone(
         crate::io::WaveformWriter::touchstone_ports_named(names.iter().map(String::as_str))
     else {
         if quasi_periodic {
-            state.prompt(QPSP_TOUCHSTONE_REFUSAL);
+            state.prompt(if mixed_mode {
+                MIXED_MODE_TOUCHSTONE_REFUSAL
+            } else {
+                QPSP_TOUCHSTONE_REFUSAL
+            });
             return None;
         }
         state.prompt(
