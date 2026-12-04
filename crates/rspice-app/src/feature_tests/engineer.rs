@@ -401,6 +401,27 @@ impl Engineer {
         self.pins_of(&self.last_part())
     }
 
+    /// The fields in the inspector's fold `group` of the part at `at` set:
+    /// the part selected again, its fold opened if it is shut (a fold is a
+    /// heading, and a shut one is spoken as its title and how many fields it
+    /// holds), and each field given its text.
+    pub(super) fn set_in_group(&mut self, at: (i32, i32), group: &str, fields: &[(&str, &str)]) {
+        self.tap(Point::new(at.0, at.1));
+        let shut = format!("{group}, ");
+        let label = self
+            .step(Vec::new())
+            .iter()
+            .find(|control| control.role == Role::Heading && control.label.starts_with(&shut))
+            .map(|control| control.label.clone());
+        if let Some(label) = label {
+            self.press(&label, Role::Heading);
+        }
+        for (label, text) in fields {
+            self.field(label, text);
+        }
+        self.escape();
+    }
+
     pub(super) fn last_part(&self) -> rspice_app_state::state::Component {
         self.replay
             .app

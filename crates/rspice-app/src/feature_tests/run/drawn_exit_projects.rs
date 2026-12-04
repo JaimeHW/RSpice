@@ -1185,7 +1185,11 @@ mod c02 {
                 ("Source perimeter, m", size[2]),
                 ("Drain perimeter, m", size[3]),
             ];
-            part(e, row, row, at, &fields, nets);
+            // The areas and perimeters are parasitics, a group the
+            // inspector keeps shut while a part sets none of it.
+            let pins = e.place(row, row, at, &fields[..4]);
+            e.set_in_group(at, "Parasitics", &fields[4..]);
+            e.connect(&pins, nets);
         };
         let source = ("voltage source", "Voltage Source");
         // The pump's rails and its two devices onto dra.
