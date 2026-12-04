@@ -665,21 +665,22 @@ impl DrcChecker {
     }
 
     fn check_dangling_wires(&mut self, net_map: &HashMap<String, NetInfo>, result: &mut DrcResult) {
-        let mut dangling = std::collections::BTreeSet::<u64>::new();
-        for net in net_map.values() {
+        let mut dangling = std::collections::BTreeMap::<u64, &str>::new();
+        for (name, net) in net_map {
             if net.connection_count != 0 || net.tapped {
                 continue;
             }
-            dangling.extend(net.wire_ids.iter().copied());
+            dangling.extend(net.wire_ids.iter().map(|wire| (*wire, name.as_str())));
         }
-        for wire_id in dangling {
+        for (wire_id, net) in dangling {
             let id = self.next_id();
+            // The wire by its net, as the canvas names it, never its id.
             self.add_violation(
                 result,
                 DrcViolation::new(
                     id,
                     DrcViolationType::DanglingWire,
-                    format!("Wire #{wire_id} has no component or typed-bus endpoint"),
+                    format!("Wire on {net} touches no pin or bus tap"),
                     DrcLocation::Wire { id: wire_id },
                 ),
             );
