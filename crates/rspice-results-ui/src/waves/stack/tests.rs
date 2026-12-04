@@ -21,6 +21,47 @@ fn a_fit_reads_rounding_on_a_held_node_as_one_level() {
     );
 }
 
+/// An expression is fitted as a trace is: one that lies past the pane's
+/// curves takes the same headroom, so every point of it is drawn inside the
+/// plot. Fitted bare, a flat difference below the curves ran along the
+/// plot's bottom edge and was not seen at all.
+#[test]
+fn an_expression_past_the_curves_is_drawn_inside_the_fit() {
+    let model = volts(&["V(out)"]);
+    let x = vec![0.0, 0.5e-3, 1.0e-3];
+    let y = vec![-0.5, -0.5001, -0.5];
+    let expression = ResolvedExpr {
+        slot: 0,
+        x: rspice_results::waveform::WaveformValues::from(x.clone()),
+        y: rspice_results::waveform::WaveformValues::from(y.clone()),
+        shape: Arc::new(rspice_ui_kit::plot::sample::SweepShape::of(&x)),
+        color: egui::Color32::RED,
+        cache_key: 7,
+        label: "V(a) - V(b)".to_owned(),
+        y_extremes: Some((-0.5001, -0.5)),
+        family_style: None,
+        presentation_key: 0,
+        reading: None,
+    };
+    let fit = PaneFit {
+        traces: &[0],
+        expressions: std::slice::from_ref(&expression),
+        limits: &[],
+        window: (0.0, 1.0e-3),
+        log: false,
+    };
+    let (low, high) = pane_fit(&mut DerivedSeries::default(), &model, &fit, |_| {})
+        .expect("the pane fits its curves");
+    assert!(
+        y.iter().all(|value| low < *value && *value < high),
+        "{y:?} is drawn inside {low}..{high}"
+    );
+    assert!(
+        (-0.5001 - low - (high - 1.0)).abs() < 1.0e-12,
+        "the expression takes the headroom the curve takes: {low}..{high}"
+    );
+}
+
 /// A transient whose columns, all volts, are `names`, in that order.
 fn volts(names: &[&str]) -> StripModel {
     let columns: Vec<(&str, &str)> = names.iter().map(|name| (*name, "V")).collect();

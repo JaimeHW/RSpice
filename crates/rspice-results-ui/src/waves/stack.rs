@@ -505,25 +505,22 @@ pub fn pane_fit(
     mut note_samples: impl FnMut(usize),
 ) -> Option<(f64, f64)> {
     let mut measure = |window: Option<(f64, f64)>| {
-        let traces = pane_trace_extremes(derived, model, fit.traces, window, &mut note_samples);
-        let mut expressions = Extremes::default();
+        let mut all = pane_trace_extremes(derived, model, fit.traces, window, &mut note_samples);
         for expression in fit.expressions {
-            expressions.absorb(expression_extremes(derived, expression, window));
+            all.absorb(expression_extremes(derived, expression, window));
         }
-        (traces, expressions)
+        all
     };
-    let (mut traces, mut expressions) = measure(Some(fit.window));
-    let mut all = traces;
-    all.absorb(expressions);
+    let mut all = measure(Some(fit.window));
     if all.range().is_none() {
-        (traces, expressions) = measure(None);
-        all = traces;
-        all.absorb(expressions);
+        all = measure(None);
     }
     if fit.log {
         pane_view::pane_auto_log_y(all.positive_range(), fit.limits)
     } else {
-        pane_auto_y(traces.range().map(padded), expressions.range(), fit.limits)
+        // An expression takes the headroom a trace takes: one that sets an
+        // edge of the axis is drawn inside the plot, never on its frame.
+        pane_auto_y(all.range().map(padded), None, fit.limits)
     }
 }
 
