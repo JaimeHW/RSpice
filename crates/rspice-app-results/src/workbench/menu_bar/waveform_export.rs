@@ -1165,6 +1165,12 @@ fn export_touchstone(
         );
         return None;
     };
+    // Every reason the file cannot be written, the noise it would carry among them, is the
+    // exported signals' own, so it is said before the reader is asked where to write.
+    if let Err(reason) = touchstone_text(chosen[0].0, &chosen[0].1, true) {
+        state.report_failure("Touchstone export failed", reason);
+        return None;
+    }
     let network_extension = format!("s{ports}p");
     let file = members::ExportFile {
         label: "Touchstone",
