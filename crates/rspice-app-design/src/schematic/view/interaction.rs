@@ -28,7 +28,9 @@ use super::requests::{
     DesignSurfaceRequest, DifferencePlot, PlotProbedDifference, PlotProbedTrace, ProbePlot,
 };
 use super::selection_drag::handle_select_dragging;
-use super::sheet_visibility::{finish_wire_on_active_sheet, with_active_wire_topology_in};
+use super::sheet_visibility::{
+    finish_wire_on_active_sheet, off_active_sheet, with_active_wire_topology_in,
+};
 use super::snap_resolution::resolve_grid_pointer;
 use super::stretch_interaction::handle_armed_stretch_selection;
 use super::viewport::Viewport;
@@ -719,7 +721,10 @@ pub(super) fn flip_route_corner(state: &mut CanvasParts<'_>) {
 /// A placed part whose pin lands inside one of this sheet's wires is
 /// connected there: the wire splits so the pin owns a vertex and the wire
 /// follows the part. The dots any join earns, inside a wire, at a wire's
-/// end or on another pin, are placed under the document's junction policy.
+/// end or on another pin, are placed under the document's junction policy,
+/// and a label a pin lands on turns to read away from the part, as it does
+/// when the same part is pasted there. Called inside the placement's undo
+/// step, so one undo takes back the part, the split and the turn.
 pub(super) fn connect_pins_inside_wires(
     workspace: &crate::state::ProjectWorkspace,
     schematic: &mut crate::state::SchematicState,
@@ -739,6 +744,9 @@ pub(super) fn connect_pins_inside_wires(
         if schematic.session.editor.automatic_junctions {
             schematic.update_wire_junctions(scope);
         }
+    });
+    schematic.follow_net_labels_to_attachment(off_active_sheet(workspace), |part| {
+        symbols.resolved_symbol(part)
     });
 }
 

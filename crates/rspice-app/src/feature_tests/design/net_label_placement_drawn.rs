@@ -1071,3 +1071,39 @@ fn a_part_snapped_onto_a_label_turns_the_label_in_the_snaps_step() {
         "the snap and the turn are one step"
     );
 }
+
+/// A part put down with the placement tool so that a pin lands on a label
+/// standing on open sheet, and a wire drawn so that it ends on one, turn the
+/// label to read away from the pin and the wire in their one step, as the
+/// same part pasted there does; an undo puts back the label's side with the
+/// part or the wire.
+#[test]
+fn a_part_placed_or_a_wire_drawn_onto_a_label_turns_the_label_in_its_step() {
+    let mut bench = Bench::new(&[]);
+    let pin = Point::new(100, 100);
+    let free = bench.place_label(pin, "free");
+    let end = Point::new(300, 300);
+    let wired = bench.place_label(end, "wired");
+    bench.forget_history();
+    assert_eq!(reading(&bench.app, free), (pin, NetLabelSide::Right));
+    assert_eq!(reading(&bench.app, wired), (end, NetLabelSide::Right));
+
+    let resistor = bench.place(ComponentType::Resistor, Point::new(120, 100), Rotation::R0);
+    assert_eq!(ends_of(&bench.app, resistor)[0], pin, "the left pin landed");
+    assert_eq!(reading(&bench.app, free), (pin, NetLabelSide::Left));
+
+    bench.draw_wire(&[Point::new(400, 300), end]);
+    assert_eq!(reading(&bench.app, wired), (end, NetLabelSide::Left));
+
+    bench.undo();
+    assert_eq!(reading(&bench.app, wired), (end, NetLabelSide::Right));
+    assert!(bench.state().model.schematic.document().wires.is_empty());
+    bench.undo();
+    assert_eq!(reading(&bench.app, free), (pin, NetLabelSide::Right));
+    let document = bench.state().model.schematic.document();
+    assert!(document.components.is_empty());
+    assert!(
+        !bench.state().model.schematic.can_undo(),
+        "each edit and its turn are one step"
+    );
+}

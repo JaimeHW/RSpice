@@ -479,11 +479,26 @@ pub(crate) fn settle_pasted_labels_on_active_sheet(
 
 /// Finish the route being drawn on the active sheet. Conductors on the cell
 /// view's other sheets share its coordinates; they are kept out of reach so
-/// the route can neither split nor dot them.
+/// the route can neither split nor dot them. A label the route ends on
+/// turns to read away from it in the same undo step, as it does when a
+/// pasted wire lands there.
 pub fn finish_wire_on_active_sheet(model: &mut Model) -> Option<u64> {
-    model
-        .schematic
-        .finish_wire(off_active_sheet(&model.workspace))
+    if model.schematic.session.read_only {
+        return model
+            .schematic
+            .finish_wire(off_active_sheet(&model.workspace));
+    }
+    let symbols = model.frame_symbol_context();
+    let hidden = off_active_sheet(&model.workspace);
+    let mut drawn = None;
+    model.schematic.with_undo("draw wire", |schematic| {
+        drawn = schematic.finish_wire(&hidden);
+        if drawn.is_some() {
+            schematic
+                .follow_net_labels_to_attachment(&hidden, |part| symbols.resolved_symbol(part));
+        }
+    });
+    drawn
 }
 
 /// Whether the drawing holds anything at all, on any of its sheets. The
