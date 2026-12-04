@@ -132,6 +132,74 @@ fn the_gilbert_mixer_lo_only_qpss_matches_harmonic_balance() {
     }
 }
 
+/// A QPAC drive's Krylov solve stops once its equilibrated residual's
+/// 2-norm is below the linear tolerance relative to the 1 V drive, which
+/// lets it leave over 1e-12 A on KCL rows of undriven sidebands, where each
+/// equation is accepted at 1e-12 A. The solve is corrected by its actual
+/// residual until every equation meets its own tolerance, and its response
+/// agrees with the direct solve's.
+#[test]
+fn the_gilbert_mixer_qpac_on_krylov_meets_every_equation_and_agrees_with_direct() {
+    let netlist = Netlist::parse(&deck(
+        "DC 0 SIN(0 10m 0.9MEG)",
+        ".QPSS 1MEG 0.9MEG HARMS=(3,1) POINTS=(8,4) SOLVER=DIRECT\n\
+         .QPAC LIN 2 1k 10k SOURCE=V5 OUT=V(5,3) INLATTICE=(0,1) OUTLATTICE=(-1,1) SOLVER=KRYLOV",
+    ))
+    .expect("deck parses");
+    let qpss = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Qpss(card) => Some(card.clone()),
+            _ => None,
+        })
+        .expect("a .QPSS card");
+    let mut qpac = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Qpac(card) => Some(card.as_ref().clone()),
+            _ => None,
+        })
+        .expect("a .QPAC card");
+    let engine = Engine::new(SimulationConfig::default());
+    let point = engine
+        .run_qpss_with_abort(
+            &netlist,
+            QpssConfig::from_qpss_card(&qpss).expect("card configures"),
+            &NoAbort,
+        )
+        .expect("the Gilbert QPSS converges");
+    let krylov = engine
+        .run_qpac_card_from_qpss_with_abort(&netlist, &qpac, &point, &NoAbort)
+        .expect("the Krylov QPAC meets every equation's tolerance");
+    qpac.linear_solver = Some("DIRECT".into());
+    let direct = engine
+        .run_qpac_card_from_qpss_with_abort(&netlist, &qpac, &point, &NoAbort)
+        .expect("the direct QPAC solves");
+    for (krylov, direct) in krylov.unit_solutions.iter().zip(&direct.unit_solutions) {
+        assert!(krylov.normalized_residual <= 1.0);
+        let largest = direct
+            .spectra
+            .iter()
+            .flatten()
+            .map(|value| value.norm())
+            .fold(0.0, f64::max);
+        let difference = krylov
+            .spectra
+            .iter()
+            .flatten()
+            .zip(direct.spectra.iter().flatten())
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0, f64::max);
+        assert!(
+            difference <= 1e-9 * largest,
+            "offset {} Hz: Krylov differs from direct by {difference:e} of {largest:e}",
+            krylov.offset_hz
+        );
+    }
+}
+
 /// From zero every junction is off, and the first Newton step moves Q3's
 /// internal emitter by about 5e7 V, where its forward current overflows.
 /// That trial is rejected and the step halved, as .HB's line search does;

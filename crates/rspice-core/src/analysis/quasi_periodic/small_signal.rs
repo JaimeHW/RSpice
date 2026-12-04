@@ -423,10 +423,76 @@ impl Linearization {
             divisors,
             operator,
         } = translated;
-        let solution =
+        let mut solution =
             self.solve_operator(operator, frequencies, linear, divisors, rhs, &config, abort)?;
-        let applied = self.apply(frequencies, linear, &solution, abort)?;
-        let merit = if self.orientation == Orientation::Adjoint {
+        let mut applied = self.apply(frequencies, linear, &solution, abort)?;
+        let mut merit = self.residual_merit(&applied, rhs, divisors, &config)?;
+        // A Krylov solve stops on the 2-norm of its equilibrated residual
+        // relative to the whole right-hand side, but every equation is
+        // accepted against its own scale. The equilibrated KCL and branch
+        // rows share one unit, so a 1 V drive lets GMRES leave up to 1e-10 A
+        // on the KCL rows of undriven tones, where the default current
+        // tolerance is 1e-12 A. Correct the candidate by its actual residual
+        // through the same operator while that halves the merit: a
+        // correction solved to the linear tolerance gains orders of
+        // magnitude until the floor of the arithmetic, and one that no
+        // longer halves the merit has reached it.
+        while merit > 1.0 {
+            let residual: Vec<_> = rhs.iter().zip(&applied).map(|(b, a)| *b - *a).collect();
+            let correction = self.solve_operator(
+                operator,
+                frequencies,
+                linear,
+                divisors,
+                &residual,
+                &config,
+                abort,
+            )?;
+            let refined: Vec<_> = solution
+                .iter()
+                .zip(&correction)
+                .map(|(x, d)| *x + *d)
+                .collect();
+            let refined_applied = self.apply(frequencies, linear, &refined, abort)?;
+            let refined_merit = self.residual_merit(&refined_applied, rhs, divisors, &config)?;
+            if refined_merit >= 0.5 * merit {
+                break;
+            }
+            (solution, applied, merit) = (refined, refined_applied, refined_merit);
+        }
+        if merit > 1.0 {
+            return Err(Error::Numerical(
+                if self.orientation == Orientation::Adjoint {
+                    format!("QPXF adjoint equation residual exceeds tolerance ({merit:e})")
+                } else {
+                    format!("QPAC physical equation residual exceeds tolerance ({merit:e})")
+                },
+            ));
+        }
+        check_abort(abort)?;
+        Ok(QuasiPeriodicAcSolution {
+            offset_hz: *offset_hz,
+            spectra: solution
+                .chunks_exact(self.grid.len())
+                .map(<[_]>::to_vec)
+                .collect(),
+            normalized_residual: merit,
+        })
+    }
+
+    /// A candidate's residual against its acceptance, at most one when it
+    /// is accepted. A forward solve is accepted per physical equation, at
+    /// its current or voltage floor plus the linear tolerance relative to
+    /// the larger side; an adjoint solve by its equilibrated residual
+    /// relative to the larger side's norm.
+    fn residual_merit(
+        &self,
+        applied: &[Complex64],
+        rhs: &[Complex64],
+        divisors: &[Value],
+        config: &QuasiPeriodicAcConfig,
+    ) -> Result<Value, Error> {
+        if self.orientation == Orientation::Adjoint {
             let norm = |values: &[Complex64]| {
                 values
                     .iter()
@@ -434,7 +500,7 @@ impl Linearization {
                     .map(|(i, v)| v.norm() / divisors[i / self.grid.len()])
                     .fold(0.0_f64, Value::max)
             };
-            let scale = config.linear.relative_tolerance * norm(rhs).max(norm(&applied));
+            let scale = config.linear.relative_tolerance * norm(rhs).max(norm(applied));
             let residual = applied
                 .iter()
                 .zip(rhs)
@@ -447,46 +513,25 @@ impl Linearization {
                         .into(),
                 ));
             }
-            let merit = residual / scale;
-            if !merit.is_finite() || merit > 1.0 {
-                return Err(Error::Numerical(format!(
-                    "QPXF adjoint equation residual exceeds tolerance ({merit:e})"
-                )));
+            return Ok(residual / scale);
+        }
+        let mut merit: Value = 0.0;
+        for (index, (actual, expected)) in applied.iter().zip(rhs).enumerate() {
+            let absolute = if self.voltage_rows[index / self.grid.len()] {
+                config.voltage_absolute_tolerance
+            } else {
+                config.current_absolute_tolerance
+            };
+            let scale =
+                absolute + config.linear.relative_tolerance * actual.norm().max(expected.norm());
+            let residual = (*actual - *expected).norm() / scale;
+            if !residual.is_finite() || !scale.is_finite() {
+                return Err(Error::Numerical(
+                    "QPAC residual certificate overflowed".into(),
+                ));
             }
-            merit
-        } else {
-            let mut merit: Value = 0.0;
-            for (index, (actual, expected)) in applied.iter().zip(rhs).enumerate() {
-                let absolute = if self.voltage_rows[index / self.grid.len()] {
-                    config.voltage_absolute_tolerance
-                } else {
-                    config.current_absolute_tolerance
-                };
-                let scale = absolute
-                    + config.linear.relative_tolerance * actual.norm().max(expected.norm());
-                let residual = (*actual - *expected).norm() / scale;
-                if !residual.is_finite() || !scale.is_finite() {
-                    return Err(Error::Numerical(
-                        "QPAC residual certificate overflowed".into(),
-                    ));
-                }
-                merit = merit.max(residual);
-            }
-            if merit > 1.0 {
-                return Err(Error::Numerical(format!(
-                    "QPAC physical equation residual exceeds tolerance ({merit:e})"
-                )));
-            }
-            merit
-        };
-        check_abort(abort)?;
-        Ok(QuasiPeriodicAcSolution {
-            offset_hz: *offset_hz,
-            spectra: solution
-                .chunks_exact(self.grid.len())
-                .map(<[_]>::to_vec)
-                .collect(),
-            normalized_residual: merit,
-        })
+            merit = merit.max(residual);
+        }
+        Ok(merit)
     }
 }
