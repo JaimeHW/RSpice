@@ -389,3 +389,54 @@ fn run_from_design_with_the_caret_in_stop_time_runs_what_the_field_shows() {
     );
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Design);
 }
+
+/// The names of the outputs the active test holds.
+fn outputs(app: &RSpiceApp) -> Vec<String> {
+    let model = &app.state.model;
+    let plan = rspice_app_simulate::workbench::surfaces::simulate::fixtures::plan_id(model);
+    model
+        .workspace
+        .content
+        .plan_data(plan)
+        .map(|payload| {
+            payload
+                .saved_outputs
+                .iter()
+                .map(|output| output.name.clone())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Delete on a selected output row of the Setup tab deletes the output, as
+/// it deletes an analysis or a variable there, and one Undo brings it back.
+#[test]
+fn delete_on_a_selected_output_row_deletes_the_output() {
+    let mut replay = design();
+    let model = &mut replay.app.state.model;
+    let plan = rspice_app_simulate::workbench::surfaces::simulate::fixtures::plan_id(model);
+    let output = rspice_app_state::state::SavedOutput::new(
+        "vout",
+        "V(out)",
+        rspice_app_state::state::SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .expect("a valid output");
+    model
+        .workspace
+        .content
+        .add_saved_output(plan, output)
+        .expect("the plan accepts the output");
+    replay.click("Setup", Role::Tab);
+    let row = replay
+        .frames(Vec::new())
+        .into_iter()
+        .find(|control| control.label.starts_with("Outputs: vout"))
+        .unwrap_or_else(|| panic!("the Setup tab lists the output"));
+    replay.click(&row.label, row.role);
+
+    replay.key(Key::Delete, Modifiers::NONE);
+
+    assert!(outputs(&replay.app).is_empty(), "the output is gone");
+    replay.key(Key::Z, PRIMARY);
+    assert_eq!(outputs(&replay.app), ["vout"], "one Undo brings it back");
+}

@@ -589,6 +589,14 @@ fn outputs_table(
         acts.push(Act::Plot(row.id, on));
     }
     common_acts(&response, &named, acts);
+    if response.delete
+        && let Some(row) = panel
+            .outputs
+            .selected_row()
+            .and_then(|index| named.get(index))
+    {
+        acts.push(Act::Delete(*row));
+    }
 }
 
 /// Forget an open row, a selection, a typed value or a menu whose row is gone.
@@ -781,6 +789,10 @@ fn row_menu(
                 .unwrap_or_default();
             if menu_item(ui, "Edit on the Outputs page", "", true) {
                 choice = Some(Choice::EditOutput(name));
+            }
+            ui.separator();
+            if menu_item(ui, "Delete", "Del", true) {
+                choice = Some(Choice::Delete(row));
             }
         }
     });
