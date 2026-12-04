@@ -347,8 +347,17 @@ fn shape_hint(editor: &EditorSession) -> &'static str {
 }
 
 /// What an armed placement places, as the hint names it: the library cell,
-/// the model card or the port name armed with it, else the kind of part.
+/// the model card or the port name armed with it, else the kind of part by
+/// the palette row it was armed from.
 fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
+    let armed_part = editor
+        .pending_part_model
+        .as_ref()
+        .filter(|pending| pending.tool == Tool::Place(kind));
+    let part = in_running_text(&rspice_schematic_editor::part_kind_name(
+        kind,
+        armed_part.and_then(|pending| pending.variant.as_deref()),
+    ));
     let armed = match kind {
         ComponentType::CellInstance => editor
             .pending_library_cell
@@ -359,18 +368,14 @@ fn placed_name(editor: &EditorSession, kind: ComponentType) -> String {
             .as_ref()
             .and_then(|sequence| sequence.names.front())
             .map(|name| format!("port {name}")),
-        _ => editor
-            .pending_part_model
-            .as_ref()
-            .filter(|pending| pending.tool == Tool::Place(kind))
-            .map(|pending| format!("{} {}", in_running_text(kind.display_name()), pending.model)),
+        _ => armed_part.map(|pending| format!("{part} {}", pending.model)),
     };
-    armed.unwrap_or_else(|| in_running_text(kind.display_name()))
+    armed.unwrap_or(part)
 }
 
 /// `name` as it reads mid-sentence: a capitalised word reads in lower case
-/// ("Coupled Inductor" becomes "coupled inductor"), an acronym or a single
-/// letter keeps its case ("NPN BJT", "V DC", "AND gate").
+/// ("Voltage Source" becomes "voltage source"), an acronym or a single
+/// letter keeps its case ("NPN BJT", "K coupling", "AND gate").
 pub fn in_running_text(name: &str) -> String {
     name.split(' ')
         .map(|word| {
@@ -412,7 +417,7 @@ mod tests {
             ),
             (
                 Tool::Place(ComponentType::CoupledInductor),
-                Some("Place coupled inductor: click to place, R rotate, M mirror, Esc to stop"),
+                Some("Place K coupling: click to place, R rotate, M mirror, Esc to stop"),
             ),
             (
                 Tool::Place(ComponentType::NpnBjt),
@@ -420,7 +425,7 @@ mod tests {
             ),
             (
                 Tool::Place(ComponentType::VoltageSource),
-                Some("Place V DC: click to place, R rotate, M mirror, Esc to stop"),
+                Some("Place voltage source: click to place, R rotate, M mirror, Esc to stop"),
             ),
             (
                 Tool::Wire,
