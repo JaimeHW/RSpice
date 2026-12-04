@@ -14,8 +14,8 @@ pub mod surface;
 use crate::view::canvas_resize::{Resize, canvas_resized, note_fit};
 use crate::view::drawing::paint_upward_text;
 use crate::view::navigation::{
-    CanvasNavigation, SCHEMATIC_ZOOM_MIN, ZoomRequest, apply_zoom_request, frame_world_rect,
-    handle_viewport_navigation,
+    CanvasNavigation, SCHEMATIC_ZOOM_MIN, ZoomRequest, apply_zoom_request, command_zoom_pivot,
+    frame_world_rect, handle_viewport_navigation,
 };
 use crate::view::resolved_symbol_render::{draw_resolved_symbol, text_hang};
 use crate::view::symbol_style::{
@@ -222,6 +222,7 @@ pub fn update_viewport(
             &mut zoom,
             &mut pan,
             (half.0 * 2.0, half.1 * 2.0),
+            command_zoom_pivot(ui, rect),
             request,
             SCHEMATIC_ZOOM_MIN,
         ),

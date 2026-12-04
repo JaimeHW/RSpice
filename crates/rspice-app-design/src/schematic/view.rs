@@ -426,6 +426,7 @@ pub fn render_schematic_view(
             request,
             canvas_width,
             canvas_height,
+            navigation::command_zoom_pivot(ui, available),
             drawing_sheet::FIT_SCREEN_INSET,
             min_zoom,
         );

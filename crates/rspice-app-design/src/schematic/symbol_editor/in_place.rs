@@ -17,7 +17,7 @@ use rspice_schematic_editor::view::{
     design_view::DesignView,
     drawing::ProbeVisualStatus,
     navigation::{
-        SCHEMATIC_ZOOM_MIN, ZoomRequest, apply_zoom_request, frame_world_rect,
+        SCHEMATIC_ZOOM_MIN, ZoomRequest, apply_zoom_request, command_zoom_pivot, frame_world_rect,
         handle_viewport_navigation,
     },
     scene,
@@ -78,6 +78,7 @@ pub(super) fn frame(
             &mut session.zoom,
             &mut session.pan,
             (f64::from(rect.width()), f64::from(rect.height())),
+            command_zoom_pivot(ui, rect),
             request,
             SCHEMATIC_ZOOM_MIN,
         ),

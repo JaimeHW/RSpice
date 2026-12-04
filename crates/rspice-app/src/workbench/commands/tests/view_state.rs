@@ -213,8 +213,8 @@ fn world_at_canvas_centre(app: &RSpiceApp, width: f64, height: f64) -> (f64, f64
 
 /// Zoom In, Zoom Out and Zoom 1:1 used to scale about the world origin, so a
 /// sheet whose content sits far from (0, 0) slid off the screen one press at
-/// a time. They pivot on the middle of the canvas, as the wheel pivots on
-/// the pointer.
+/// a time. With the pointer off the canvas (a toolbar button, a menu row)
+/// they pivot on the middle of the canvas.
 #[test]
 fn zoom_commands_keep_the_middle_of_the_canvas_where_it_was() {
     let mut app = RSpiceApp::test_instance();
@@ -249,6 +249,60 @@ fn zoom_commands_keep_the_middle_of_the_canvas_where_it_was() {
         assert!(
             (x - 2000.0).abs() < 1e-6 && (y - 100.0).abs() < 1e-6,
             "{command:?} moved the middle of the canvas to ({x}, {y})"
+        );
+    }
+}
+
+/// With the pointer resting on a detail, Zoom In and Zoom Out keep that
+/// detail under the pointer, as the wheel does, rather than sliding it away
+/// toward the middle.
+#[test]
+fn zoom_keys_keep_the_detail_under_the_pointer_where_it_is() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    app.state.model.schematic.session.editor.needs_fit = false;
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .needs_drawing_sheet_fit = false;
+    app.state.model.schematic.session.editor.zoom = 0.5;
+    app.state.model.schematic.session.editor.pan = (-600.0, 50.0);
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let pointer = egui::pos2(650.0, 120.0);
+    drive_schematic_canvas(
+        &mut app.state,
+        &ctx,
+        vec![egui::Event::PointerMoved(pointer)],
+    );
+    let world_under_pointer = |app: &RSpiceApp| {
+        let editor = &app.state.model.schematic.session.editor;
+        (
+            (f64::from(pointer.x) - editor.pan.0) / editor.zoom,
+            (f64::from(pointer.y) - editor.pan.1) / editor.zoom,
+        )
+    };
+    let before = world_under_pointer(&app);
+
+    for (command, zoom) in [
+        (WorkbenchCommand::ZoomIn, 0.6),
+        (WorkbenchCommand::ZoomIn, 0.72),
+        (WorkbenchCommand::ZoomOut, 0.6),
+    ] {
+        app.execute_command_key(command.key());
+        drive_schematic_canvas(&mut app.state, &ctx, Vec::new());
+        let editor = &app.state.model.schematic.session.editor;
+        assert!(
+            (editor.zoom - zoom).abs() < 1e-9,
+            "{command:?}: zoom {}",
+            editor.zoom
+        );
+        let (x, y) = world_under_pointer(&app);
+        assert!(
+            (x - before.0).abs() < 1e-6 && (y - before.1).abs() < 1e-6,
+            "{command:?} slid the detail under the pointer from {before:?} to ({x}, {y})"
         );
     }
 }

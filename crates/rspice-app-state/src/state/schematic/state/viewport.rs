@@ -25,13 +25,15 @@ impl SchematicState {
     }
 
     /// Carry out a zoom a command left for the canvas, now that the canvas
-    /// rectangle is known. A step or a set zoom pivots on the middle of the
-    /// canvas; a frame fits its rectangle with `screen_inset` to spare.
+    /// rectangle is known. A step or a set zoom pivots on `pivot`, the
+    /// pointer over the canvas, else on the middle of the canvas; a frame
+    /// fits its rectangle with `screen_inset` to spare.
     pub fn apply_zoom_request(
         &mut self,
         request: ZoomRequest,
         viewport_width: f64,
         viewport_height: f64,
+        pivot: Option<(f64, f64)>,
         screen_inset: f64,
         min_zoom: f64,
     ) {
@@ -49,6 +51,7 @@ impl SchematicState {
                     &mut editor.zoom,
                     &mut editor.pan,
                     (viewport_width, viewport_height),
+                    pivot,
                     request,
                     min_zoom,
                 );

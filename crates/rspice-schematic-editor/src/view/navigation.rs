@@ -23,9 +23,10 @@ pub fn zoom_floor(sheet_fit_zoom: f64) -> f64 {
 /// rectangle, so the canvas carries the request out on its next frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ZoomRequest {
-    /// Multiply the zoom by this factor, pivoting on the middle of the canvas.
+    /// Multiply the zoom by this factor, pivoting on the pointer while it is
+    /// over the canvas, else on the middle of the canvas.
     By(f64),
-    /// Set this zoom, pivoting on the middle of the canvas.
+    /// Set this zoom, pivoting as [`Self::By`] does.
     To(f64),
     /// Frame this world rectangle, `(min_x, min_y, max_x, max_y)`.
     Frame((f64, f64, f64, f64)),
@@ -573,13 +574,30 @@ pub fn apply_zoom_about(
     zoom_to_about(zoom, pan, focus, target, min_zoom);
 }
 
-/// Carry out a [`ZoomRequest::By`] or [`ZoomRequest::To`] about the middle of
-/// a canvas `canvas_size` pixels across. A [`ZoomRequest::Frame`] needs the
-/// fit policy the caller owns and is left to it.
+/// Where a command's zoom pivots on `canvas`: the pointer, in pixels from the
+/// canvas's top-left corner, while it rests over the canvas. A key pressed
+/// over a detail keeps that detail under the pointer, as the wheel does; a
+/// toolbar button or a menu row chosen with the pointer elsewhere leaves
+/// `None`, and the zoom pivots on the middle.
+pub fn command_zoom_pivot(ui: &Ui, canvas: Rect) -> Option<(f64, f64)> {
+    let pointer = ui.ctx().pointer_hover_pos()?;
+    ui.rect_contains_pointer(canvas).then(|| {
+        (
+            f64::from(pointer.x - canvas.min.x),
+            f64::from(pointer.y - canvas.min.y),
+        )
+    })
+}
+
+/// Carry out a [`ZoomRequest::By`] or [`ZoomRequest::To`] about `pivot` (from
+/// [`command_zoom_pivot`]), or about the middle of a canvas `canvas_size`
+/// pixels across when there is none. A [`ZoomRequest::Frame`] needs the fit
+/// policy the caller owns and is left to it.
 pub fn apply_zoom_request(
     zoom: &mut f64,
     pan: &mut (f64, f64),
     canvas_size: (f64, f64),
+    pivot: Option<(f64, f64)>,
     request: ZoomRequest,
     min_zoom: f64,
 ) {
@@ -588,8 +606,8 @@ pub fn apply_zoom_request(
         ZoomRequest::To(target) if target.is_finite() && target > 0.0 => target,
         ZoomRequest::By(_) | ZoomRequest::To(_) | ZoomRequest::Frame(_) => return,
     };
-    let middle = (canvas_size.0 * 0.5, canvas_size.1 * 0.5);
-    zoom_to_about(zoom, pan, middle, target, min_zoom);
+    let focus = pivot.unwrap_or((canvas_size.0 * 0.5, canvas_size.1 * 0.5));
+    zoom_to_about(zoom, pan, focus, target, min_zoom);
 }
 
 /// Set the zoom to `target`, clamped to the range, keeping the world point
@@ -1156,10 +1174,39 @@ mod tests {
             ZoomRequest::To(1.0),
             ZoomRequest::By(0.5),
         ] {
-            apply_zoom_request(&mut zoom, &mut pan, (400.0, 300.0), request, 0.25);
+            apply_zoom_request(&mut zoom, &mut pan, (400.0, 300.0), None, request, 0.25);
             let after = world_at_centre(zoom, pan);
             assert!((after.0 - before.0).abs() < 1e-9 && (after.1 - before.1).abs() < 1e-9);
         }
         assert_eq!(zoom, 0.5);
+    }
+
+    /// With the pointer over the canvas, a command's zoom keeps the detail
+    /// under the pointer where it is.
+    #[test]
+    fn a_zoom_request_with_a_pivot_keeps_the_point_under_it_in_place() {
+        let pivot = (310.0, 45.0);
+        let world_at_pivot =
+            |zoom: f64, pan: (f64, f64)| ((pivot.0 - pan.0) / zoom, (pivot.1 - pan.1) / zoom);
+        let mut zoom = 0.5;
+        let mut pan = (-800.0, 40.0);
+        let before = world_at_pivot(zoom, pan);
+        for request in [
+            ZoomRequest::By(1.2),
+            ZoomRequest::To(2.0),
+            ZoomRequest::By(0.5),
+        ] {
+            apply_zoom_request(
+                &mut zoom,
+                &mut pan,
+                (400.0, 300.0),
+                Some(pivot),
+                request,
+                0.25,
+            );
+            let after = world_at_pivot(zoom, pan);
+            assert!((after.0 - before.0).abs() < 1e-9 && (after.1 - before.1).abs() < 1e-9);
+        }
+        assert_eq!(zoom, 1.0);
     }
 }
