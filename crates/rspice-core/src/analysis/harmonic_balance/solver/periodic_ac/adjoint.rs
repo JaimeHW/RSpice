@@ -106,14 +106,7 @@ impl HbSolver {
             ));
         }
 
-        let (spectra, cap_spectra) = if self.has_nonlinear_devices() {
-            (
-                self.conductance_spectra(state, span.max(self.num_harmonics), true)?,
-                self.capacitance_spectra(state, span.max(self.num_harmonics), true)?,
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let spectra = self.small_signal_spectra(state, span.max(self.num_harmonics))?;
         let operator = PeriodicConversionOperator {
             num_nodes: n,
             num_sidebands: s,
@@ -127,8 +120,8 @@ impl HbSolver {
             mna_static_entries: &self.exact_mna_static_entries,
             mna_inductance_entries: &self.exact_mna_inductance_entries,
             periodic_networks: &self.exact_periodic_networks,
-            g_spectra: &spectra,
-            c_spectra: &cap_spectra,
+            g_spectra: &spectra.conductance,
+            c_spectra: &spectra.capacitance,
         };
         operator.validate("periodic adjoint")?;
         let neutral = autonomous_tolerance

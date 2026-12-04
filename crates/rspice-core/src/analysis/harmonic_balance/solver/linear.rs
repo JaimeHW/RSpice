@@ -557,6 +557,7 @@ impl HbSolver {
             generated_nonlinear_devices: Vec::new(),
             #[cfg(feature = "veriloga-builtins-base")]
             generated_step_nodes: Vec::new(),
+            kept_small_signal_spectra: None,
         })
     }
 
@@ -606,6 +607,7 @@ impl HbSolver {
             generated_nonlinear_devices: Vec::new(),
             #[cfg(feature = "veriloga-builtins-base")]
             generated_step_nodes: Vec::new(),
+            kept_small_signal_spectra: None,
         }
     }
 

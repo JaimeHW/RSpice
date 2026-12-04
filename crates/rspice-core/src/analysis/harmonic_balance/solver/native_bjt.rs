@@ -44,6 +44,22 @@ impl PeriodicJunctionBias {
     pub(crate) fn limited(&self) -> bool {
         self.limited
     }
+
+    /// Whether `other` holds the same biases to the bit, and the same flags.
+    pub(super) fn same_bits(&self, other: &Self) -> bool {
+        let same = |left: &[BjtSampleBias], right: &[BjtSampleBias]| {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .flatten()
+                    .zip(right.iter().flatten())
+                    .all(|(left, right)| left.to_bits() == right.to_bits())
+        };
+        self.limited == other.limited
+            && self.opening == other.opening
+            && same(&self.reference, &other.reference)
+            && same(&self.evaluated, &other.evaluated)
+    }
 }
 
 /// How one time sample evaluates the native BJTs' junctions.
@@ -300,6 +316,7 @@ impl HbSolver {
         self.prescribed_integrals = prescribed;
         self.periodic_integral_budget = (!retained).then_some(max_values);
         self.quasi_prescribed_integrals = None;
+        self.kept_small_signal_spectra = None;
         self.behavioral_sources = sources.clone();
         self.behavioral_phase_dimensions = 0;
         Ok(())
@@ -428,6 +445,7 @@ impl HbSolver {
         }
         self.register_integral_coordinates(sources)?;
         self.periodic_capacitors = capacitors;
+        self.kept_small_signal_spectra = None;
         self.behavioral_sources = lifted;
         self.prescribed_integrals.clear();
         self.periodic_integral_budget = None;
@@ -468,6 +486,7 @@ impl HbSolver {
                 self.non_electrical_nodes.insert(index, node - 1);
             }
         }
+        self.kept_small_signal_spectra = None;
         self.native_bjts.push(bjt);
         Ok(())
     }
@@ -563,6 +582,7 @@ impl HbSolver {
                 &name,
             )?;
         }
+        self.kept_small_signal_spectra = None;
         self.native_mos.push(device);
         Ok(())
     }

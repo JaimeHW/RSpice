@@ -30,6 +30,65 @@ pub(crate) use noise_correlation::{PeriodicNoiseOutput, PeriodicNoiseProjection}
 
 type PeriodicSpectrum = (usize, usize, Vec<Complex64>);
 
+/// A steady state's small-signal conductance and capacitance spectra, as
+/// [`HbSolver::conductance_spectra`] and [`HbSolver::capacitance_spectra`]
+/// build them.
+#[derive(Debug, Default)]
+pub(super) struct SmallSignalSpectra {
+    pub(super) conductance: Vec<PeriodicSpectrum>,
+    pub(super) capacitance: Vec<PeriodicSpectrum>,
+}
+
+/// The spectra a solver last built, with the harmonic count and the steady
+/// state's coordinates they were built from. Adding a device or setting the
+/// behavioural sources drops them.
+#[derive(Debug)]
+pub(super) struct SmallSignalSpectraCache {
+    harmonics: usize,
+    x: Vec<Vec<Complex64>>,
+    branches: Vec<Vec<Complex64>>,
+    junction_bias: Option<super::native_bjt::PeriodicJunctionBias>,
+    spectra: std::sync::Arc<SmallSignalSpectra>,
+}
+
+impl SmallSignalSpectraCache {
+    /// Whether these spectra were built from `state` to `harmonics`
+    /// harmonics: every coordinate the device evaluation reads is the same
+    /// to the bit.
+    fn holds(&self, state: &HbSolverState, harmonics: usize) -> bool {
+        let same = |left: &[Vec<Complex64>], right: &[Vec<Complex64>]| {
+            left.len() == right.len()
+                && left.iter().zip(right).all(|(left, right)| {
+                    left.len() == right.len()
+                        && left.iter().zip(right).all(|(left, right)| {
+                            left.re.to_bits() == right.re.to_bits()
+                                && left.im.to_bits() == right.im.to_bits()
+                        })
+                })
+        };
+        self.harmonics == harmonics
+            && same(&self.x, &state.x)
+            && same(&self.branches, &state.mna_branch_currents)
+            && match (&self.junction_bias, &state.junction_bias) {
+                (None, None) => true,
+                (Some(kept), Some(asked)) => kept.same_bits(asked),
+                _ => false,
+            }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SMALL_SIGNAL_SPECTRA_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has built a steady state's small-signal
+/// spectra by evaluating its devices.
+#[cfg(test)]
+pub(crate) fn small_signal_spectra_builds() -> usize {
+    SMALL_SIGNAL_SPECTRA_BUILDS.with(std::cell::Cell::get)
+}
+
 #[inline]
 /// The highest harmonic at which any of `spectra` holds a coefficient above
 /// `reltol` times the largest magnitude in its own row, pumped or `fixed`.
@@ -1735,6 +1794,44 @@ impl HbSolver {
         Ok(spectra)
     }
 
+    /// The small-signal conductance and capacitance spectra of `state` to
+    /// `harmonic_count` harmonics; none for a circuit with nothing pumped.
+    ///
+    /// Every frequency point and sideband of a periodic small-signal run
+    /// linearizes about the same steady state, and building the spectra
+    /// evaluates every device at every time sample of the period. So they
+    /// are built once and handed out again for as long as the state's
+    /// coordinates and the harmonic count are the same to the bit.
+    pub(super) fn small_signal_spectra(
+        &mut self,
+        state: &HbSolverState,
+        harmonic_count: usize,
+    ) -> Result<std::sync::Arc<SmallSignalSpectra>, HbError> {
+        if !self.has_nonlinear_devices() {
+            return Ok(std::sync::Arc::default());
+        }
+        if let Some(kept) = &self.kept_small_signal_spectra
+            && kept.holds(state, harmonic_count)
+        {
+            return Ok(std::sync::Arc::clone(&kept.spectra));
+        }
+        self.kept_small_signal_spectra = None;
+        let spectra = std::sync::Arc::new(SmallSignalSpectra {
+            conductance: self.conductance_spectra(state, harmonic_count, true)?,
+            capacitance: self.capacitance_spectra(state, harmonic_count, true)?,
+        });
+        #[cfg(test)]
+        SMALL_SIGNAL_SPECTRA_BUILDS.with(|builds| builds.set(builds.get() + 1));
+        self.kept_small_signal_spectra = Some(SmallSignalSpectraCache {
+            harmonics: harmonic_count,
+            x: state.x.clone(),
+            branches: state.mna_branch_currents.clone(),
+            junction_bias: state.junction_bias.clone(),
+            spectra: std::sync::Arc::clone(&spectra),
+        });
+        Ok(spectra)
+    }
+
     /// The farthest harmonic one conversion step of this steady state
     /// reaches: the highest at which a pumped conductance or capacitance
     /// coefficient stays above `reltol` times the largest magnitude of its
@@ -1748,9 +1845,8 @@ impl HbSolver {
         if !self.has_nonlinear_devices() {
             return Ok(0);
         }
-        let harmonics = self.num_harmonics;
-        let conductance = self.conductance_spectra(state, harmonics, true)?;
-        let capacitance = self.capacitance_spectra(state, harmonics, true)?;
+        let spectra = self.small_signal_spectra(state, self.num_harmonics)?;
+        let (conductance, capacitance) = (&spectra.conductance, &spectra.capacitance);
         let static_conductance = self
             .periodic_g_matrix
             .iter()
@@ -1758,8 +1854,8 @@ impl HbSolver {
             .copied()
             .collect::<Vec<_>>();
         Ok(
-            spectral_reach(&conductance, &static_conductance, reltol).max(spectral_reach(
-                &capacitance,
+            spectral_reach(conductance, &static_conductance, reltol).max(spectral_reach(
+                capacitance,
                 &self.c_matrix,
                 reltol,
             )),
@@ -1911,13 +2007,10 @@ impl HbSolver {
             Some(self.assemble_conversion_matrix(state, window)?)
         };
 
-        let (spectra, cap_spectra) = if try_krylov && self.has_nonlinear_devices() {
-            (
-                self.conductance_spectra(state, span.max(self.num_harmonics), true)?,
-                self.capacitance_spectra(state, span.max(self.num_harmonics), true)?,
-            )
+        let spectra = if try_krylov {
+            self.small_signal_spectra(state, span.max(self.num_harmonics))?
         } else {
-            (Vec::new(), Vec::new())
+            std::sync::Arc::default()
         };
         let operator = PeriodicConversionOperator {
             num_nodes: n,
@@ -1932,8 +2025,8 @@ impl HbSolver {
             mna_static_entries: &self.exact_mna_static_entries,
             mna_inductance_entries: &self.exact_mna_inductance_entries,
             periodic_networks: &self.exact_periodic_networks,
-            g_spectra: &spectra,
-            c_spectra: &cap_spectra,
+            g_spectra: &spectra.conductance,
+            c_spectra: &spectra.capacitance,
         };
         operator.validate("PAC")?;
         let preconditioner = if try_krylov {
@@ -2081,16 +2174,7 @@ impl HbSolver {
                 "PAC conversion assembly requires at least one circuit unknown".to_string(),
             ));
         }
-        let spectra = if self.has_nonlinear_devices() {
-            self.conductance_spectra(state, span.max(self.num_harmonics), true)?
-        } else {
-            Vec::new()
-        };
-        let cap_spectra = if self.has_nonlinear_devices() {
-            self.capacitance_spectra(state, span.max(self.num_harmonics), true)?
-        } else {
-            Vec::new()
-        };
+        let spectra = self.small_signal_spectra(state, span.max(self.num_harmonics))?;
 
         let operator = PeriodicConversionOperator {
             num_nodes: n,
@@ -2105,8 +2189,8 @@ impl HbSolver {
             mna_static_entries: &self.exact_mna_static_entries,
             mna_inductance_entries: &self.exact_mna_inductance_entries,
             periodic_networks: &self.exact_periodic_networks,
-            g_spectra: &spectra,
-            c_spectra: &cap_spectra,
+            g_spectra: &spectra.conductance,
+            c_spectra: &spectra.capacitance,
         };
         operator.validate("PAC conversion assembly")?;
         Ok(operator.to_dense())
@@ -2144,14 +2228,7 @@ impl HbSolver {
                 "PAC row {row} is outside the {size}-value lifted system"
             )));
         }
-        let (spectra, cap_spectra) = if self.has_nonlinear_devices() {
-            (
-                self.conductance_spectra(state, span.max(self.num_harmonics), true)?,
-                self.capacitance_spectra(state, span.max(self.num_harmonics), true)?,
-            )
-        } else {
-            (Vec::new(), Vec::new())
-        };
+        let spectra = self.small_signal_spectra(state, span.max(self.num_harmonics))?;
         let operator = PeriodicConversionOperator {
             num_nodes: n,
             num_sidebands: s,
@@ -2165,8 +2242,8 @@ impl HbSolver {
             mna_static_entries: &self.exact_mna_static_entries,
             mna_inductance_entries: &self.exact_mna_inductance_entries,
             periodic_networks: &self.exact_periodic_networks,
-            g_spectra: &spectra,
-            c_spectra: &cap_spectra,
+            g_spectra: &spectra.conductance,
+            c_spectra: &spectra.capacitance,
         };
         operator.validate("PAC row")?;
         let mut entries = std::collections::BTreeMap::<usize, Complex64>::new();

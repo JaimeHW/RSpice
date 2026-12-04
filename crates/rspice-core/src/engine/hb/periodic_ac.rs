@@ -567,6 +567,67 @@ fn sideband_capacity_refusal(
 mod tests {
     use super::conversion_window;
 
+    /// A periodic small-signal run linearizes about one steady state, so it
+    /// evaluates the devices over the period for their conductance and
+    /// capacitance spectra once: not again for each frequency point, each
+    /// sideband or each excitation column.
+    #[test]
+    fn a_periodic_small_signal_run_builds_its_spectra_once() {
+        use crate::abort_signal::NoAbort;
+        use crate::analysis::harmonic_balance::small_signal_spectra_builds;
+        use crate::analysis::pac::{PacConfig, PacSweepType};
+        use crate::analysis::pss::PssConfig;
+        use crate::engine::{Engine, SimulationConfig};
+        use crate::netlist::Netlist;
+
+        let netlist = Netlist::parse(
+            "* rectifying diode\nV1 in 0 SIN(0 2 1meg)\nD1 in out DM\nR1 out 0 1k\n\
+             C1 out 0 100p\n.model DM D(IS=1e-14)\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::new(SimulationConfig::default());
+        let point = engine
+            .run_pss_operating_point_with_abort(
+                &netlist,
+                PssConfig::new(1e6).with_points_per_period(64),
+                &NoAbort,
+            )
+            .unwrap();
+        let before = small_signal_spectra_builds();
+        let pac = engine
+            .run_pac_from_pss_with_abort(
+                &netlist,
+                PacConfig::new()
+                    .with_fundamental(1e6)
+                    .with_sweep(1e5, 4e5, 4)
+                    .with_sweep_type(PacSweepType::Linear)
+                    .with_sidebands(-2, 2)
+                    .with_input_source("V1")
+                    .with_output_node("out"),
+                &point,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(pac.result.frequencies.len(), 4);
+        assert_eq!(small_signal_spectra_builds() - before, 1, "PAC");
+
+        let before = small_signal_spectra_builds();
+        let pnoise = engine
+            .run_pnoise_from_pss_with_abort(
+                &netlist,
+                &[1e5, 2e5, 3e5],
+                "out",
+                None,
+                Some("V1"),
+                2,
+                &point,
+                &NoAbort,
+            )
+            .unwrap();
+        assert_eq!(pnoise.output_noise.len(), 3);
+        assert_eq!(small_signal_spectra_builds() - before, 1, "PNOISE");
+    }
+
     #[test]
     fn the_solve_window_grows_the_asked_sidebands_by_the_conversion_reach() {
         // Nothing pumped: solved as asked.

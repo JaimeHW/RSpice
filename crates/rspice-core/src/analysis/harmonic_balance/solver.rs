@@ -69,6 +69,8 @@ pub(crate) use periodic_ac::{
     normalize_scaled_noise_waveform,
 };
 
+#[cfg(test)]
+pub(crate) use periodic_ac::small_signal_spectra_builds;
 pub use periodic_ac::{PeriodicAcExcitation, PeriodicFlickerNoise, PeriodicNoiseSource};
 
 /// What one harmonic-balance Newton inner loop is allowed to do: the gmin it
@@ -1179,6 +1181,10 @@ pub struct HbSolver {
     /// Newton step is limited on, as the transient limits them.
     #[cfg(feature = "veriloga-builtins-base")]
     generated_step_nodes: Vec<usize>,
+    /// The small-signal conductance and capacitance spectra last built, with
+    /// the steady state they linearize; every frequency point and sideband
+    /// of a periodic small-signal run reads them from here.
+    kept_small_signal_spectra: Option<periodic_ac::SmallSignalSpectraCache>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

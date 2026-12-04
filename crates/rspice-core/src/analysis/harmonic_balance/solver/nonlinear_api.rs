@@ -90,6 +90,7 @@ impl HbSolver {
         device: HbNonlinearDevice,
         noise_temperature: NonlinearNoiseTemperature,
     ) {
+        self.kept_small_signal_spectra = None;
         self.nonlinear_devices.push(device);
         self.nonlinear_device_names.push(name.into());
         self.nonlinear_noise_temperatures.push(noise_temperature);
@@ -143,6 +144,7 @@ impl HbSolver {
         let unknowns = self.num_nodes + self.exact_mna_branches().len();
         let (device, networks) =
             HbVerilogADevice::try_new(device, self.config.fundamental_freq, unknowns, &ports)?;
+        self.kept_small_signal_spectra = None;
         self.veriloga_nonlinear_devices.push(device);
         for network in networks {
             self.try_add_exact_periodic_network(ExactPeriodicNetwork::VerilogAOperator {
@@ -238,6 +240,7 @@ impl HbSolver {
         );
         self.generated_step_nodes.sort_unstable();
         self.generated_step_nodes.dedup();
+        self.kept_small_signal_spectra = None;
         self.generated_nonlinear_devices.push(device);
         Ok(())
     }
