@@ -19,6 +19,7 @@ use rspice_app_design::workbench::app::{
     actions::workspace::copy_active_schematic_selection,
     dialogs::selection::commands::{delete_schematic_selection, paste_schematic_clipboard_at},
 };
+use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::state::{
     BusDeclaration, BusSlice, BusTapOrientation, Cell, CellViewRef, ComponentType, Library,
     MoveSelectionMode, Point, Rotation, Selection, SheetDefinition, SheetId, View, ViewType,
@@ -421,6 +422,13 @@ impl Bench {
     /// Edit > Undo.
     pub(super) fn undo(&mut self) {
         self.app.execute_command_key(ids::UNDO);
+        self.end_frame();
+    }
+
+    /// Run the command `key` as its menu row, the palette or its shortcut
+    /// runs it.
+    pub(super) fn command(&mut self, key: &'static str) {
+        self.app.execute_command_key(CommandKey::new(key));
         self.end_frame();
     }
 

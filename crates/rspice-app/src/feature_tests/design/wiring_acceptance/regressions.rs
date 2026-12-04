@@ -537,3 +537,57 @@ fn wire_with_end(bench: &Bench, point: Point) -> u64 {
         .map(|wire| wire.id)
         .unwrap_or_else(|| panic!("no wire ends at {point:?}\n{}", bench.describe()))
 }
+
+/// R1 stands off the grid, as a drawing made on another grid leaves it,
+/// with the label IN on its left pin and a probe on its right pin. Snap
+/// Selection to Grid with the part, the label and the probe selected moved
+/// the label and the probe with the part and then once more by their own
+/// steps: both left the pins and the pin's net lost its name. They land on
+/// the pins, and one undo puts all three back.
+#[test]
+fn aligning_parts_keeps_a_selected_probe_on_its_pin() {
+    let mut wrong = Vec::new();
+    for command in ["align-selection-left", "align-selection-top"] {
+        let mut bench = Bench::new(&[
+            ("R1", ComponentType::Resistor, p(0, 0), Rotation::R0),
+            ("R2", ComponentType::Resistor, p(200, 100), Rotation::R0),
+        ]);
+        let probe = bench.place_probe(p(220, 100));
+        let document = bench.state().model.schematic.document();
+        let parts = document
+            .components
+            .iter()
+            .map(|part| part.id)
+            .collect::<Vec<_>>();
+        let drawn = document.clone();
+        bench.select(|selection| {
+            for part in &parts {
+                selection.select_component(*part);
+            }
+            selection.select_probe(probe);
+        });
+        bench.command(command);
+        let document = bench.state().model.schematic.document();
+        let r2 = document.components.iter().find(|part| part.name == "R2");
+        let pin = r2.map(|part| part.pos + p(20, 0));
+        if r2.map(|part| part.pos) == Some(p(200, 100)) {
+            wrong.push(format!(
+                "{command} left R2 where it was:\n{}",
+                bench.describe()
+            ));
+        }
+        let probe_at = document.probes.iter().find(|probe_| probe_.id == probe);
+        if probe_at.map(|probe| probe.position) != pin {
+            wrong.push(format!(
+                "{command} took the probe to {:?}, off R2's pin at {pin:?}",
+                probe_at.map(|probe| probe.position)
+            ));
+        }
+        bench.undo();
+        let document = bench.state().model.schematic.document();
+        if document.components != drawn.components || document.probes != drawn.probes {
+            wrong.push(format!("one undo of {command} left:\n{}", bench.describe()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

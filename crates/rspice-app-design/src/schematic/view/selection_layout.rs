@@ -91,10 +91,37 @@ fn apply_request(
                     _ => None,
                 })
                 .collect::<Vec<_>>();
+            // A selected probe on a moved part's pin or wire goes with it,
+            // as one left out of the selection does, and takes no step of
+            // its own.
+            let probes = deltas
+                .iter()
+                .filter_map(|edit| match edit.object {
+                    SelectionLayoutObject::Probe(id) => Some(id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let probe_at = |schematic: &crate::state::SchematicState, id: u64| {
+                schematic
+                    .document()
+                    .probes
+                    .iter()
+                    .find(|probe| probe.id == id)
+                    .map(|probe| probe.position)
+            };
+            let stood = probes
+                .iter()
+                .map(|id| (*id, probe_at(schematic, *id)))
+                .collect::<std::collections::HashMap<_, _>>();
             if !parts.is_empty() {
                 let terminal_points =
                     |component: &Component| symbol_context.terminal_points(component);
+                let selection = schematic.session.editor.selection.clone();
+                for id in &probes {
+                    schematic.session.editor.selection.probes.remove(id);
+                }
                 schematic.move_components_with_wires_resolved(&parts, terminal_points, scope);
+                schematic.session.editor.selection = selection;
                 let moved = parts.iter().map(|(id, _)| *id).collect();
                 schematic.connect_moved_pins(&moved, terminal_points, scope);
                 let automatic_junctions = schematic.session.editor.automatic_junctions;
@@ -110,7 +137,11 @@ fn apply_request(
                     SelectionLayoutObject::DocumentationShape(id) => {
                         schematic.translate_layout_documentation_shape(id, delta)
                     }
-                    SelectionLayoutObject::Probe(id) => schematic.translate_layout_probe(id, delta),
+                    SelectionLayoutObject::Probe(id) => {
+                        if stood.get(&id).copied().flatten() == probe_at(schematic, id) {
+                            schematic.translate_layout_probe(id, delta);
+                        }
+                    }
                 }
             }
         },
