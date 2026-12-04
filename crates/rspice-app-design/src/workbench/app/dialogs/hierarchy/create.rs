@@ -904,6 +904,99 @@ mod tests {
         );
     }
 
+    /// A box round a block that also took a note or a drawn shape greyed
+    /// Create hierarchy, with a reason that named neither. The note and the
+    /// shape are the sheet's documentation: the block is made and they stay
+    /// on the sheet beside the new instance. A probe, which would be left on
+    /// a net the block takes away, is still refused.
+    #[test]
+    fn create_hierarchy_leaves_a_boxed_note_and_shape_on_the_sheet() {
+        use rspice_design::schematic::design_note::{DesignNote, DesignNoteKind};
+        use rspice_design::schematic::documentation_shape::{
+            DocumentationShape, DocumentationShapeGeometry,
+        };
+        use rspice_design::schematic::probe::SchematicProbe;
+
+        let (mut state, _) = two_resistors_boxed_with_their_wire();
+        let document = state.model.schematic.document_mut_for_test();
+        document.design_notes.push(
+            DesignNote::new(
+                90,
+                Point::new(40, -40),
+                DesignNoteKind::PlainText,
+                "Divider",
+            )
+            .expect("note"),
+        );
+        document.documentation_shapes.push(
+            DocumentationShape::new(
+                91,
+                DocumentationShapeGeometry::Rectangle {
+                    first: Point::new(-40, -60),
+                    opposite: Point::new(120, 30),
+                },
+            )
+            .expect("shape"),
+        );
+        document.probes.push(
+            SchematicProbe::new(92, Point::new(40, 0), "V(mid)", Some("V(mid)".to_owned()))
+                .expect("probe"),
+        );
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_design_note(90);
+        selection.select_documentation_shape(91);
+        let boxed = selection.clone();
+        assert!(state.model.create_hierarchy_available());
+        let mut with_probe = boxed.clone();
+        with_probe.select_probe(92);
+        state.model.schematic.session.editor.selection = with_probe;
+        assert!(!state.model.create_hierarchy_available());
+        state.model.schematic.session.editor.selection = boxed;
+
+        let parent = state.model.workspace.content.active_view.clone();
+        open_create_hierarchy_dialog(
+            &mut state.design.create_hierarchy,
+            &state.model,
+            &mut state.workbench,
+        );
+        assert!(state.design.create_hierarchy.open);
+        commit_create_hierarchy(
+            &mut state.design.create_hierarchy,
+            &mut state.design.symbol,
+            &mut state.model,
+            &state.workbench,
+        )
+        .expect("the boxed block becomes a cell");
+        let buffer = state
+            .model
+            .workspace
+            .content
+            .schematic_buffers
+            .get(&parent.key())
+            .expect("parent buffer");
+        let document = buffer.document();
+        assert_eq!(
+            document
+                .components
+                .iter()
+                .filter(|component| component.kind == ComponentType::CellInstance)
+                .count(),
+            1,
+            "the block is made"
+        );
+        assert!(
+            document.design_notes.iter().any(|note| note.id == 90),
+            "the note stays on the sheet"
+        );
+        assert!(
+            document
+                .documentation_shapes
+                .iter()
+                .any(|shape| shape.id == 91),
+            "the shape stays on the sheet"
+        );
+    }
+
     /// Create leaves the reader on the parent with the new instance in place,
     /// the cell in the library chosen, its ports named and directed as typed.
     #[test]

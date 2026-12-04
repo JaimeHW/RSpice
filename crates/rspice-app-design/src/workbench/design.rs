@@ -311,7 +311,10 @@ impl CommandSet for DesignCommand {
             {
                 Some("the active schematic is read-only")
             }
-            Self::ReplaceInstance | Self::CreateHierarchy => Some("select an editable object"),
+            Self::CreateHierarchy => Some(
+                "select one or more instances, with no port, probe, bus, tap or piece of a wire",
+            ),
+            Self::ReplaceInstance => Some("select an editable object"),
             // The new part is placed on the drawing in front.
             Self::SymbolFromModel if !schematic => Some("open an editable schematic or testbench"),
             Self::SymbolFromModel if reads.model.schematic_edit_read_only() => {

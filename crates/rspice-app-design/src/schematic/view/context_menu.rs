@@ -1715,7 +1715,7 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
         }
         ContextAction::CreateHierarchy => (
             state.model.create_hierarchy_available(),
-            "Select one or more editable instances, with no port, bus, note or piece of a wire",
+            "Select one or more editable instances, with no port, probe, bus, tap or piece of a wire",
         ),
         // The command's own test, on the schematic in front: a project open.
         ContextAction::CreateSymbolFromSchematic => (

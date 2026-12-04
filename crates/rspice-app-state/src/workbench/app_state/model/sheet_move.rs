@@ -30,8 +30,9 @@ impl Model {
     /// junctions and net labels a selection box takes with the instances
     /// are left to the extraction plan, which works out for itself which
     /// conductors and labels go with the block, as Virtuoso's Make Cell takes
-    /// a mixed selection. A piece of a wire, a bus, a tap, a note, a shape, a
-    /// probe or a port is refused.
+    /// a mixed selection. The notes and drawn shapes it takes are the sheet's
+    /// documentation and stay on the sheet. A piece of a wire, a bus, a tap,
+    /// a probe or a port is refused.
     pub fn create_hierarchy_available(&self) -> bool {
         let selection = &self.schematic.session.editor.selection;
         self.selected_instances_extractable()
@@ -40,6 +41,8 @@ impl Model {
                     + selection.wires.len()
                     + selection.junctions.len()
                     + selection.net_labels.len()
+                    + selection.design_notes.len()
+                    + selection.documentation_shapes.len()
     }
 
     /// Whether the selection is one or more complete instances on a

@@ -12,7 +12,8 @@ use std::collections::HashMap;
 impl SchematicState {
     /// The selection as hierarchy extraction reads it: its instances, and
     /// how many objects it holds besides the whole wires, junctions and net
-    /// labels a selection box takes with them, which the plan places itself.
+    /// labels a selection box takes with them, which the plan places itself,
+    /// and the notes and shapes, which stay on the sheet.
     fn hierarchy_source(&self) -> HierarchySource<'_> {
         let selection = &self.session.editor.selection;
         self.design.hierarchy_source(
@@ -20,7 +21,9 @@ impl SchematicState {
             selection.count()
                 - selection.wires.len()
                 - selection.junctions.len()
-                - selection.net_labels.len(),
+                - selection.net_labels.len()
+                - selection.design_notes.len()
+                - selection.documentation_shapes.len(),
         )
     }
 
