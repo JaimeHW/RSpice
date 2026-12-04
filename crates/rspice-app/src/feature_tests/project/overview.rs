@@ -93,7 +93,7 @@ fn a_deck_driven_project_opens_its_deck() {
 }
 
 /// The design's devices are counted through every instance of its
-/// hierarchy, each kind spelled out.
+/// hierarchy, each kind by its palette name.
 #[test]
 fn the_band_counts_the_devices_every_instance_places() {
     let mut app = RSpiceApp::test_instance();
@@ -103,7 +103,7 @@ fn the_band_counts_the_devices_every_instance_places() {
     // a vendor's, each a resistor and a capacitor.
     assert_eq!(
         fact(&snapshot, "Devices").value,
-        "4 resistors \u{b7} 4 capacitors \u{b7} 1 source"
+        "4 Resistors \u{b7} 4 Capacitors \u{b7} 1 Voltage Source"
     );
     assert_eq!(
         fact(&snapshot, "Hierarchy").value,

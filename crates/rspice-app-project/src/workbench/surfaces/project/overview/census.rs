@@ -7,42 +7,23 @@
 //! projection is shared and kept until an input changes, so the census is
 //! kept against it and counted again only when the design changes.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use rspice_design::hierarchy::HierarchyOccurrences;
 use rspice_design::projection::{DesignProjection, ProjectedSchematic};
 
-use crate::state::{CellViewRef, ComponentType};
+use crate::state::{CellViewRef, Component, ComponentType};
 use crate::workbench::app_state::Model;
 use crate::workbench::project::configuration_state::count_scan;
 
 use super::super::derived::derived;
 
-/// The kinds a device is counted under, in the order the Overview lists
-/// them: the active devices, the passives, then what drives the circuit.
-const KINDS: [&str; 16] = [
-    "MOSFET",
-    "BJT",
-    "JFET",
-    "MESFET",
-    "diode",
-    "R",
-    "C",
-    "L",
-    "K",
-    "memristor",
-    "line",
-    "switch",
-    "controlled",
-    "XSPICE",
-    "source",
-    "subckt",
-];
-
-/// Where a leaf instance of a cell with no schematic is counted: a
-/// subcircuit the engine reads from its own netlist or model.
-const SUBCIRCUIT: usize = KINDS.len() - 1;
+/// What a leaf instance of a cell with no schematic is counted as: a
+/// subcircuit the engine reads from its own netlist or model. It is listed
+/// after every part.
+const SUBCIRCUIT: &str = "Subcircuit";
 
 /// What the design is made of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -52,9 +33,10 @@ pub struct DesignCensus {
     pub levels: usize,
     /// How many distinct cell views it places, the top among them.
     pub cells: usize,
-    /// How many devices of each kind it holds, flattened, in [`KINDS`]
-    /// order; kinds it holds none of are left out.
-    pub devices: Vec<(&'static str, usize)>,
+    /// How many devices of each kind it holds, flattened, each kind named
+    /// as the palette names it and listed in the palette's order, then the
+    /// subcircuits; kinds it holds none of are left out.
+    pub devices: Vec<(Cow<'static, str>, usize)>,
 }
 
 impl DesignCensus {
@@ -67,8 +49,8 @@ impl DesignCensus {
         )
     }
 
-    /// "12 MOSFETs · 8 resistors · 4 capacitors · 3 sources", or "None" for
-    /// a design that places nothing that simulates.
+    /// "12 NMOS · 8 Resistors · 4 Capacitors · 3 Voltage Sources", or
+    /// "None" for a design that places nothing that simulates.
     pub fn devices_text(&self) -> String {
         if self.devices.is_empty() {
             return "None".to_owned();
@@ -76,33 +58,43 @@ impl DesignCensus {
         self.devices
             .iter()
             .map(|(kind, count)| {
-                let (one, many) = spelled(kind);
-                counted(*count, one, many)
+                if *count == 1 {
+                    format!("1 {kind}")
+                } else {
+                    format!("{count} {}", plural(kind))
+                }
             })
             .collect::<Vec<_>>()
             .join(" \u{b7} ")
     }
 }
 
-/// A kind of [`KINDS`] in words, one and many.
-fn spelled(kind: &str) -> (&'static str, &'static str) {
-    match kind {
-        "MOSFET" => ("MOSFET", "MOSFETs"),
-        "BJT" => ("BJT", "BJTs"),
-        "JFET" => ("JFET", "JFETs"),
-        "MESFET" => ("MESFET", "MESFETs"),
-        "diode" => ("diode", "diodes"),
-        "R" => ("resistor", "resistors"),
-        "C" => ("capacitor", "capacitors"),
-        "L" => ("inductor", "inductors"),
-        "K" => ("coupling", "couplings"),
-        "memristor" => ("memristor", "memristors"),
-        "line" => ("transmission line", "transmission lines"),
-        "switch" => ("switch", "switches"),
-        "controlled" => ("controlled source", "controlled sources"),
-        "XSPICE" => ("XSPICE model", "XSPICE models"),
-        "source" => ("source", "sources"),
-        _ => ("subcircuit", "subcircuits"),
+/// Several of the part a palette name names: its noun made plural, before
+/// any qualifier in brackets ("NPN BJTs (substrate)"). An initialism that
+/// ends in S stands for several as it is ("NMOS").
+fn plural(name: &str) -> String {
+    let (noun, qualifier) = name
+        .split_once(" (")
+        .map_or((name, None), |(noun, qualifier)| (noun, Some(qualifier)));
+    let last = noun.rsplit([' ', '-']).next().unwrap_or(noun);
+    let initialism = last.chars().all(|c| !c.is_ascii_lowercase());
+    let many = if initialism && last.ends_with('S') {
+        noun.to_owned()
+    } else if initialism {
+        format!("{noun}s")
+    } else if ["s", "x", "ch", "sh"].iter().any(|end| noun.ends_with(end)) {
+        format!("{noun}es")
+    } else if let Some(stem) = noun
+        .strip_suffix('y')
+        .filter(|stem| !stem.ends_with(['a', 'e', 'o', 'u']))
+    {
+        format!("{stem}ies")
+    } else {
+        format!("{noun}s")
+    };
+    match qualifier {
+        Some(qualifier) => format!("{many} ({qualifier}"),
+        None => many,
     }
 }
 
@@ -146,7 +138,8 @@ fn census(projection: &DesignProjection) -> DesignCensus {
     let Some(root) = occurrences.root() else {
         return DesignCensus::default();
     };
-    let mut counts = [0_usize; KINDS.len()];
+    let mut counts = BTreeMap::<(usize, Cow<'static, str>), usize>::new();
+    let mut subcircuits = 0_usize;
     let mut cells = HashSet::new();
     let mut seen = HashSet::new();
     let mut stack = vec![root];
@@ -165,13 +158,14 @@ fn census(projection: &DesignProjection) -> DesignCensus {
         match reference.and_then(|reference| schematic(projection, reference)) {
             Some(schematic) => {
                 for component in &schematic.document().components {
-                    if let Some(kind) = kind_of(component.kind) {
-                        counts[kind] = counts[kind].saturating_add(multiplicity);
+                    if let Some(kind) = kind_of(component) {
+                        let count = counts.entry((palette_rank(&kind), kind)).or_default();
+                        *count = count.saturating_add(multiplicity);
                     }
                 }
             }
             None if node != root => {
-                counts[SUBCIRCUIT] = counts[SUBCIRCUIT].saturating_add(multiplicity);
+                subcircuits = subcircuits.saturating_add(multiplicity);
             }
             None => {}
         }
@@ -181,11 +175,10 @@ fn census(projection: &DesignProjection) -> DesignCensus {
     DesignCensus {
         levels: depth(occurrences, root, &mut depths),
         cells: cells.len(),
-        devices: KINDS
-            .iter()
-            .zip(counts)
-            .filter(|(_, count)| *count > 0)
-            .map(|(kind, count)| (*kind, count))
+        devices: counts
+            .into_iter()
+            .map(|((_, kind), count)| (kind, count))
+            .chain((subcircuits > 0).then_some((Cow::Borrowed(SUBCIRCUIT), subcircuits)))
             .collect(),
     }
 }
@@ -230,37 +223,31 @@ fn schematic<'a>(
     })
 }
 
-/// The kind a placed component is counted under, by the element the deck
-/// writes for it; `None` for what the deck writes no element for, and for
-/// a cell instance, whose devices are counted in its own cell.
-fn kind_of(kind: ComponentType) -> Option<usize> {
-    let named = match kind {
+/// The kind a placed component is counted under: the name the palette
+/// gives it ("Resistor", "Zener Diode"). `None` for what the deck writes no
+/// element for, and for a cell instance, whose devices are counted in its
+/// own cell.
+fn kind_of(component: &Component) -> Option<Cow<'static, str>> {
+    match component.kind {
         ComponentType::LoopProbe
         | ComponentType::DiffLoopProbe
         | ComponentType::RfPort
         | ComponentType::Ground
         | ComponentType::Port
-        | ComponentType::CellInstance => return None,
-        _ => match kind.spice_prefix() {
-            "M" => "MOSFET",
-            "Q" => "BJT",
-            "J" => "JFET",
-            "Z" => "MESFET",
-            "D" => "diode",
-            "R" => "R",
-            "C" => "C",
-            "L" => "L",
-            "K" => "K",
-            "MR" => "memristor",
-            "T" | "O" | "P" => "line",
-            "S" | "W" => "switch",
-            "E" | "F" | "G" | "H" | "B" => "controlled",
-            "A" => "XSPICE",
-            "V" | "I" => "source",
-            _ => return None,
-        },
-    };
-    KINDS.iter().position(|listed| *listed == named)
+        | ComponentType::CellInstance => None,
+        kind if kind.spice_prefix().is_empty() => None,
+        _ => Some(component.kind_name()),
+    }
+}
+
+/// Where the palette lists the part `name` names, so the census reads in
+/// the shelf's order; a name no row carries follows every row.
+fn palette_rank(name: &str) -> usize {
+    rspice_schematic_editor::component_palette()
+        .iter()
+        .flat_map(|section| section.entries)
+        .position(|entry| entry.label == name)
+        .unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
@@ -268,19 +255,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_device_is_counted_under_the_element_the_deck_writes_for_it() {
-        let named = |kind| kind_of(kind).map(|at| KINDS[at]);
-        assert_eq!(named(ComponentType::Nmos), Some("MOSFET"));
-        assert_eq!(named(ComponentType::PnpBjt4), Some("BJT"));
-        assert_eq!(named(ComponentType::SaturableInductor), Some("L"));
-        assert_eq!(named(ComponentType::VoltageSourcePulse), Some("source"));
-        assert_eq!(named(ComponentType::OpAmp), Some("controlled"));
-        assert_eq!(named(ComponentType::LossyTransmissionLine), Some("line"));
+    fn a_device_is_counted_under_its_palette_name() {
+        let named = |kind, skin: Option<&str>| {
+            let mut component =
+                Component::new(1, kind, crate::state::Point::new(0, 0)).with_name_value("X1", "");
+            component.symbol_variant = skin.map(str::to_owned);
+            kind_of(&component)
+        };
+        assert_eq!(named(ComponentType::Nmos, None).as_deref(), Some("NMOS"));
+        assert_eq!(
+            named(ComponentType::Diode, Some("zener")).as_deref(),
+            Some("Zener Diode")
+        );
+        assert_eq!(
+            named(ComponentType::PnpBjt4, None).as_deref(),
+            Some("PNP BJT (substrate)")
+        );
+        assert_eq!(
+            named(ComponentType::VoltageSourcePulse, None).as_deref(),
+            Some("Pulse Voltage Source")
+        );
+        assert_eq!(
+            named(ComponentType::Transformer, None).as_deref(),
+            Some("Transformer")
+        );
         // A probe and a port are the circuit's furniture, not its devices;
         // an instance is counted through its cell.
-        assert_eq!(named(ComponentType::LoopProbe), None);
-        assert_eq!(named(ComponentType::Ground), None);
-        assert_eq!(named(ComponentType::CellInstance), None);
+        assert_eq!(named(ComponentType::LoopProbe, None), None);
+        assert_eq!(named(ComponentType::Ground, None), None);
+        assert_eq!(named(ComponentType::CellInstance, None), None);
     }
 
     #[test]
@@ -288,10 +291,29 @@ mod tests {
         let census = DesignCensus {
             levels: 2,
             cells: 1,
-            devices: vec![("R", 4), ("source", 1)],
+            devices: vec![
+                (Cow::Borrowed("Resistor"), 4),
+                (Cow::Borrowed("Voltage Source"), 1),
+                (Cow::Borrowed("NMOS"), 2),
+                (Cow::Borrowed("NPN BJT (substrate)"), 3),
+                (Cow::Borrowed("Battery"), 2),
+                (Cow::Borrowed("V-Switch (S)"), 2),
+                (Cow::Borrowed(SUBCIRCUIT), 2),
+            ],
         };
         assert_eq!(census.hierarchy_text(), "2 levels \u{b7} 1 cell");
-        assert_eq!(census.devices_text(), "4 resistors \u{b7} 1 source");
+        assert_eq!(
+            census.devices_text(),
+            "4 Resistors \u{b7} 1 Voltage Source \u{b7} 2 NMOS \u{b7} 3 NPN BJTs (substrate) \
+             \u{b7} 2 Batteries \u{b7} 2 V-Switches (S) \u{b7} 2 Subcircuits"
+        );
         assert_eq!(DesignCensus::default().devices_text(), "None");
+    }
+
+    #[test]
+    fn the_census_lists_kinds_in_the_palettes_order() {
+        assert!(palette_rank("Resistor") < palette_rank("Voltage Source"));
+        assert!(palette_rank("Voltage Source") < palette_rank("Zener Diode"));
+        assert_eq!(palette_rank("Subcircuit"), usize::MAX);
     }
 }
