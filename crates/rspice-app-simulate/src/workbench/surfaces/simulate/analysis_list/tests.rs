@@ -480,13 +480,10 @@ fn an_analysis_whose_form_is_incomplete_says_what_it_needs() {
         .expect("the probe is cleared");
 
     let shown = rows(&harness.model);
-    assert_eq!(
-        row(&shown, pstb).problem.as_deref(),
-        Some("needs a loop probe")
-    );
+    assert_eq!(row(&shown, pstb).problem.as_deref(), Some("needs a probe"));
     let cell = settings_cell(&shown, pstb);
     assert!(
-        cell.contains(r#"text: "needs a loop probe""#)
+        cell.contains(r#"text: "needs a probe""#)
             && cell.contains("Problem(Failure)")
             && cell.contains("state: None"),
         "a row with no settings reads its reason in their place: {cell}"
@@ -640,7 +637,7 @@ fn a_required_field_left_empty_is_named_on_the_row() {
                     stb.probe_source.clear();
                 }
             }),
-            "needs a loop probe",
+            "needs a probe",
         ),
     ];
     let worded = add(AnalysisKind::Transient, |draft| {

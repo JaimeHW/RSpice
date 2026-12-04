@@ -96,7 +96,7 @@ impl PstbConfig {
     /// row of the form that holds it where one does.
     pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.probe.is_empty() {
-            refused.refuse("Probe", "Choose the loop probe");
+            refused.refuse("Probe", "This analysis has no probe.");
         }
         if self.max_harmonics == 0 {
             refused.refuse("Harmonics", "Maximum harmonics must be at least 1");

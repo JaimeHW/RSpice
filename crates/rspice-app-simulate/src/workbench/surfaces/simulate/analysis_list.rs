@@ -465,7 +465,7 @@ fn own_problems(
 }
 
 /// A refusal of an analysis's own settings as its row says it: "needs a
-/// loop probe" where a field it cannot run without is empty, and otherwise
+/// probe" where a field it cannot run without is empty, and otherwise
 /// the form's own sentence.
 fn settings_reason(draft: &AnalysisDraft, refusal: String) -> String {
     match draft.missing_required_field() {

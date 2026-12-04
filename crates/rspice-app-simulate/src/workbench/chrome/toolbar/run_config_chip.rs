@@ -1657,7 +1657,7 @@ mod tests {
         let issue = PreflightIssue {
             check: "Analyses".to_owned(),
             headline: Some("stb1 has no probe".to_owned()),
-            observed: "stb1 (Stability): Probe source required".to_owned(),
+            observed: "stb1 (Stability): This analysis has no probe.".to_owned(),
             required: "Choose the loop's probe to run".to_owned(),
             remediation: PreflightRemediation::SavedOutput { name: None },
         };

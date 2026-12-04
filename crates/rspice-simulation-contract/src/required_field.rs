@@ -40,7 +40,7 @@ impl RequiredField {
             Self::OutputExpression => "an output expression",
             Self::PeriodicToneSource => "a periodic tone source",
             Self::OscillatorNode => "an oscillator node",
-            Self::LoopProbe => "a loop probe",
+            Self::LoopProbe => "a probe",
         }
     }
 }

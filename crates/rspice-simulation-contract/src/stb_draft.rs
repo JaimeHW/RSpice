@@ -219,7 +219,7 @@ impl StbConfig {
     /// row of the form that holds it where one does.
     pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.probe_source.is_empty() {
-            refused.refuse("Probe", "Probe source required");
+            refused.refuse("Probe", "This analysis has no probe.");
         }
         if !self.start_freq.is_finite() || self.start_freq <= 0.0 {
             refused.refuse("Start", "Start frequency must be finite and positive");
