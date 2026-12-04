@@ -7,6 +7,7 @@ use crate::config::FrequencySweep;
 use crate::config::{
     NoiseAnalysisConfig, NoiseContributionDetail, NoiseIntegrationMode, NoiseSweepType,
 };
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 
 /// Noise draft with an independent, losslessly persisted analysis contract.
 ///
@@ -80,18 +81,36 @@ fn default_noise_frequency_list() -> String {
 impl NoiseDraft {
     /// Parse this raw draft into a complete executable configuration.
     pub fn to_config(&self) -> Result<NoiseAnalysisConfig, String> {
-        let (output_node, reference_node) =
-            parse_noise_output_expression(&self.output, &self.reference)?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of this draft, each at the row of the noise form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// The configuration this draft holds, or every refusal of it.
+    fn read_config(&self) -> Result<NoiseAnalysisConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let (output_node, reference_node) = refused.read(
+            "Output",
+            parse_noise_output_expression(&self.output, &self.reference),
+        );
         let input_source = self.input.trim().to_owned();
         if input_source.is_empty() {
-            return Err("input source is required".to_owned());
+            refused.refuse("Input source", "input source is required");
         }
 
         // A sweep over a variable at one frequency is the run's own table:
         // the frequency on every row, the swept values beside it. A density
         // at one frequency has no band to integrate.
         if let Some(sweep) = &self.over {
-            let (frequencies, column) = sweep.table(true)?;
+            let Ok((frequencies, column)) = sweep.table(true) else {
+                refused.extend(sweep.refusals(true));
+                return Err(refused.into_vec());
+            };
             let frequency = frequencies[0];
             let config = NoiseAnalysisConfig {
                 output_node,
@@ -108,33 +127,42 @@ impl NoiseDraft {
                 integration_mode: NoiseIntegrationMode::Disabled,
                 temperature_kelvin: rspice_core::constants::TEMP_REFERENCE,
             };
-            return config
-                .validate()
-                .map_err(|errors| errors.join("; "))
-                .map(|()| config);
+            refused.extend(config.refusals());
+            return refused.finish(config);
         }
 
         let (sweep_type, num_points, start_freq, stop_freq, explicit_frequencies) = match self.sweep
         {
             NoiseSweepType::Decade | NoiseSweepType::Octave | NoiseSweepType::Linear => {
-                let num_points = parse_positive_usize(&self.points, "noise point count")?;
-                let start_freq = parse_positive(&self.fstart, "noise start frequency")?;
-                let stop_freq = parse_positive(&self.fstop, "noise stop frequency")?;
-                if stop_freq < start_freq {
-                    return Err(
-                        "noise stop frequency must be at least the start frequency".to_owned()
-                    );
-                }
                 let sweep_type = match self.sweep {
                     NoiseSweepType::Decade => FrequencySweep::Decade,
                     NoiseSweepType::Octave => FrequencySweep::Octave,
                     NoiseSweepType::Linear => FrequencySweep::Linear,
                     _ => unreachable!("matched fixed noise sweep"),
                 };
+                let num_points = refused.read(
+                    sweep_type.point_label(),
+                    parse_positive_usize(&self.points, "noise point count"),
+                );
+                let start_freq = refused.read(
+                    "Start",
+                    parse_positive(&self.fstart, "noise start frequency"),
+                );
+                let stop_freq =
+                    refused.read("Stop", parse_positive(&self.fstop, "noise stop frequency"));
+                if refused.reads(&["Start", "Stop"]) && stop_freq < start_freq {
+                    refused.refuse(
+                        "Stop",
+                        "noise stop frequency must be at least the start frequency",
+                    );
+                }
                 (sweep_type, num_points, start_freq, stop_freq, None)
             }
             NoiseSweepType::ExplicitFrequencyList => {
-                let frequencies = parse_noise_frequency_list(&self.explicit_frequencies)?;
+                let frequencies = refused.read(
+                    "Spacing",
+                    parse_noise_frequency_list(&self.explicit_frequencies),
+                );
                 let start = frequencies.first().copied().unwrap_or_default();
                 let stop = frequencies.last().copied().unwrap_or_default();
                 (
@@ -146,9 +174,13 @@ impl NoiseDraft {
                 )
             }
             NoiseSweepType::Unsupported(index) => {
-                return Err(format!(
-                    "noise sweep mode {index} is not one RSpice runs; choose decade, octave or linear"
-                ));
+                refused.refuse(
+                    "Spacing",
+                    format!(
+                        "noise sweep mode {index} is not one RSpice runs; choose decade, octave or linear"
+                    ),
+                );
+                return Err(refused.into_vec());
             }
         };
 
@@ -167,10 +199,8 @@ impl NoiseDraft {
             integration_mode: self.integration_mode,
             temperature_kelvin: rspice_core::constants::TEMP_REFERENCE,
         };
-        config
-            .validate()
-            .map_err(|errors| errors.join("; "))
-            .map(|()| config)
+        refused.extend(config.refusals());
+        refused.finish(config)
     }
 }
 

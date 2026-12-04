@@ -19,6 +19,7 @@
 //! ```
 
 use crate::config::FrequencySweep;
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::periodic_carrier::PeriodicCarrier;
 
 use crate::options::{format_freq, parse_si_value};
@@ -183,54 +184,88 @@ impl PnoiseConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if let Some(sampling) = &self.sampling {
-            sampling.validate()?;
+            if let Err(reason) = sampling.validate() {
+                refused.refuse("Sampling", reason);
+            }
             if self.noise_ref == NoiseReferenceType::Phase || self.output_sideband != 0 {
-                return Err(
-                    "Sampled noise requires output or input reference and output sideband zero"
-                        .into(),
+                refused.refuse(
+                    "Sampling",
+                    "Sampled noise requires output or input reference and output sideband zero",
                 );
             }
         }
         if !self.start_freq.is_finite() || self.start_freq <= 0.0 {
-            return Err("Start frequency must be finite and positive".to_string());
+            refused.refuse("Start", "Start frequency must be finite and positive");
         }
 
         if !self.stop_freq.is_finite() || self.stop_freq <= 0.0 {
-            return Err("Stop frequency must be finite and positive".to_string());
+            refused.refuse("Stop", "Stop frequency must be finite and positive");
         }
 
-        if self.start_freq > self.stop_freq {
-            return Err("Start frequency must be at or below stop frequency".to_string());
+        if refused.reads(&["Start", "Stop"]) && self.start_freq > self.stop_freq {
+            refused.refuse("Stop", "Start frequency must be at or below stop frequency");
         }
 
         if self.num_points == 0 {
-            return Err("Number of points must be at least 1".to_string());
+            refused.refuse(
+                self.sweep_type.point_label(),
+                "Number of points must be at least 1",
+            );
         }
         if self.integrated_noise
+            && refused.reads(&["Start", "Stop", self.sweep_type.point_label()])
             && (self.start_freq == self.stop_freq
                 || (self.sweep_type == FrequencySweep::Linear && self.num_points <= 2))
         {
-            return Err("Integrated noise requires at least two distinct frequency points".into());
+            refused.refuse(
+                "Integrated noise",
+                "Integrated noise requires at least two distinct frequency points",
+            );
         }
 
-        crate::config::validate_noise_sidebands(
-            self.input_sideband,
-            self.output_sideband,
-            usize::try_from(self.max_sideband)
-                .map_err(|_| "Maximum sideband must be nonnegative")?,
-        )?;
+        match usize::try_from(self.max_sideband) {
+            Err(_) => refused.refuse("Max sideband", "Maximum sideband must be nonnegative"),
+            Ok(maximum) => {
+                if let Err(reason) = crate::config::validate_noise_sidebands(
+                    self.input_sideband,
+                    self.output_sideband,
+                    maximum,
+                ) {
+                    let input_outside = self.input_sideband.unsigned_abs() as usize > maximum;
+                    refused.refuse(
+                        if input_outside {
+                            "Input sideband"
+                        } else {
+                            "Output sideband"
+                        },
+                        reason,
+                    );
+                }
+            }
+        }
         if (self.noise_ref == NoiseReferenceType::Phase && self.output_sideband != 0)
             || (self.noise_ref != NoiseReferenceType::Input && self.input_sideband != 0)
         {
-            return Err("Conversion sidebands apply to driven noise; input sideband requires input-referred noise".into());
+            refused.refuse("Refer to", "Conversion sidebands apply to driven noise; input sideband requires input-referred noise");
         }
 
         if self.output_node.trim().is_empty() {
-            return Err("Output node must be specified".to_string());
+            refused.refuse("Output", "Output node must be specified");
         }
         if self.noise_ref == NoiseReferenceType::Input && self.input_source.trim().is_empty() {
-            return Err("Input source must be specified for input-referred noise".to_string());
+            refused.refuse(
+                "Input source",
+                "Input source must be specified for input-referred noise",
+            );
         }
         // The carrier is not validated here: it is a *dependency*, and the
         // plan owns it. `AnalysisDraft::prerequisite_roles` turns this
@@ -238,7 +273,6 @@ impl PnoiseConfig {
         // `dependency_configuration_issue` asks whether the bound carrier can
         // answer the measurement — which is the question a form field cannot
         // ask, because the answer depends on the instance it is bound to.
-        Ok(())
     }
 }
 
@@ -388,15 +422,42 @@ impl PnoiseDialogState {
 
     /// Convert to config
     pub fn to_config(&self) -> Result<PnoiseConfig, String> {
-        let start = parse_si_value(&self.start_freq)
-            .map_err(|e| format!("Invalid start frequency: {}", e))?;
+        self.read_config().map_err(first_reason)
+    }
 
-        let stop = parse_si_value(&self.stop_freq)
-            .map_err(|e| format!("Invalid stop frequency: {}", e))?;
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
 
-        let points: u32 = self.num_points.parse().map_err(|_| "Invalid point count")?;
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<PnoiseConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let start = refused.read(
+            "Start",
+            parse_si_value(&self.start_freq).map_err(|e| format!("Invalid start frequency: {}", e)),
+        );
 
-        let max_sb: i32 = self.max_sideband.parse().map_err(|_| "Invalid sideband")?;
+        let stop = refused.read(
+            "Stop",
+            parse_si_value(&self.stop_freq).map_err(|e| format!("Invalid stop frequency: {}", e)),
+        );
+
+        let points: u32 = refused.read(
+            crate::field_refusal::sweep_point_label(self.sweep_type_idx),
+            self.num_points
+                .parse()
+                .map_err(|_| "Invalid point count".to_owned()),
+        );
+
+        let max_sb: i32 = refused.read(
+            "Max sideband",
+            self.max_sideband
+                .parse()
+                .map_err(|_| "Invalid sideband".to_owned()),
+        );
 
         let sweep_type = match self.sweep_type_idx {
             0 => FrequencySweep::Decade,
@@ -413,22 +474,28 @@ impl PnoiseDialogState {
         let sampling = if noise_ref == NoiseReferenceType::Phase {
             None
         } else {
-            self.sampling.to_config()?
+            refused.read("Sampling", self.sampling.to_config())
         };
         let config = PnoiseConfig {
             input_sideband: if noise_ref == NoiseReferenceType::Input {
-                self.input_sideband
-                    .trim()
-                    .parse()
-                    .map_err(|_| "Input sideband must be a signed integer")?
+                refused.read(
+                    "Input sideband",
+                    self.input_sideband
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Input sideband must be a signed integer".to_owned()),
+                )
             } else {
                 0
             },
             output_sideband: if noise_ref != NoiseReferenceType::Phase && sampling.is_none() {
-                self.output_sideband
-                    .trim()
-                    .parse()
-                    .map_err(|_| "Output sideband must be a signed integer")?
+                refused.read(
+                    "Output sideband",
+                    self.output_sideband
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Output sideband must be a signed integer".to_owned()),
+                )
             } else {
                 0
             },
@@ -447,8 +514,8 @@ impl PnoiseDialogState {
             carrier: PeriodicCarrier::at(self.carrier_idx),
         };
 
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     /// Ensure initialized

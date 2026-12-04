@@ -41,11 +41,24 @@ impl SmallSignalAt {
 
     /// Why the setting cannot run as written, before any transient is read.
     pub fn configuration_error(&self) -> Option<String> {
+        self.refusal().map(|refusal| refusal.reason)
+    }
+
+    /// [`Self::configuration_error`] at the row of the form that holds it:
+    /// At while no transient is chosen, else Times.
+    #[must_use]
+    pub fn refusal(&self) -> Option<crate::field_refusal::FieldRefusal> {
+        use crate::field_refusal::FieldRefusal;
         let (transient, times) = self.transient_times()?;
         if transient.is_none() {
-            return Some("choose the transient whose times it runs at".to_owned());
+            return Some(FieldRefusal::at(
+                "At",
+                "choose the transient whose times it runs at",
+            ));
         }
-        parse_state_times(times).err()
+        parse_state_times(times)
+            .err()
+            .map(|reason| FieldRefusal::at("Times", reason))
     }
 }
 

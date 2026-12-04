@@ -3,6 +3,7 @@ use crate::analysis_spec::{AnalysisSpec, QpxfControls};
 use crate::config::FrequencySweep;
 use crate::drafts::FrequencySweepDraft;
 use crate::drafts::parse::{parse_i32_tuple, parse_positive_usize};
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use rspice_core::analysis::quasi_periodic::{QuasiPeriodicLinearConfig, QuasiPeriodicLinearMethod};
 use rspice_core::engine::{QpxfFrequencyAxis, QpxfInputLattices, QpxfSources};
 use serde::{Deserialize, Serialize};
@@ -85,27 +86,48 @@ fn value(text: &str, field: &str) -> Result<f64, String> {
 }
 impl QuasiPeriodicTransferDraft {
     pub fn to_spec(&self) -> Result<AnalysisSpec, String> {
+        self.read_spec().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_spec().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_spec(&self) -> Result<AnalysisSpec, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_frequencies) =
             if self.explicit_frequencies.trim().is_empty() {
                 (
-                    value(&self.sweep.start, "QPXF start frequency")?,
-                    value(&self.sweep.stop, "QPXF stop frequency")?,
-                    parse_positive_usize(&self.sweep.points, "QPXF frequency points")?,
+                    refused.read("Start", value(&self.sweep.start, "QPXF start frequency")),
+                    refused.read("Stop", value(&self.sweep.stop, "QPXF stop frequency")),
+                    refused.read(
+                        crate::field_refusal::sweep_point_label(self.sweep.sweep),
+                        parse_positive_usize(&self.sweep.points, "QPXF frequency points"),
+                    ),
                     match self.sweep.sweep {
                         0 => FrequencySweep::Decade,
                         1 => FrequencySweep::Octave,
                         2 => FrequencySweep::Linear,
-                        _ => return Err("QPXF frequency sweep mode is invalid".into()),
+                        _ => {
+                            refused.refuse("Spacing", "QPXF frequency sweep mode is invalid");
+                            FrequencySweep::Linear
+                        }
                     },
                     None,
                 )
             } else {
-                let values = self
-                    .explicit_frequencies
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|v| !v.is_empty())
-                    .map(|v| value(v, "QPXF frequency"))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let values = refused.read(
+                    "Explicit frequencies (Hz, optional)",
+                    self.explicit_frequencies
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|v| !v.is_empty())
+                        .map(|v| value(v, "QPXF frequency"))
+                        .collect::<Result<Vec<_>, _>>(),
+                );
                 (0.0, 0.0, 1, FrequencySweep::Linear, Some(values))
             };
         let (input_source, input_sources) = match self.source_selection {
@@ -130,33 +152,40 @@ impl QuasiPeriodicTransferDraft {
         };
         let (input_lattice, input_lattices) = match self.sideband_selection {
             QpxfSidebandSelection::Single => (
-                parse_i32_tuple(&self.input_lattice, "QPXF input sideband")?,
+                refused.read(
+                    "Input tuple",
+                    parse_i32_tuple(&self.input_lattice, "QPXF input sideband"),
+                ),
                 None,
             ),
             QpxfSidebandSelection::AllRetained => {
                 (Vec::new(), Some(QpxfInputLattices::AllRetained))
             }
             QpxfSidebandSelection::MaxOrders => {
-                let orders = self
-                    .max_orders
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|v| !v.is_empty())
-                    .map(|v| {
-                        v.parse::<usize>().map_err(|_| {
-                            "QPXF maximum orders must be nonnegative integers".to_owned()
+                let orders = refused.read(
+                    "Maximum order per tone",
+                    self.max_orders
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|v| !v.is_empty())
+                        .map(|v| {
+                            v.parse::<usize>().map_err(|_| {
+                                "QPXF maximum orders must be nonnegative integers".to_owned()
+                            })
                         })
-                    })
-                    .collect::<Result<_, _>>()?;
+                        .collect::<Result<_, _>>(),
+                );
                 (Vec::new(), Some(QpxfInputLattices::MaxOrders(orders)))
             }
             QpxfSidebandSelection::Explicit => {
-                let mut tuples = self
-                    .input_lattices
-                    .split([';', '\n'])
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(|v| parse_i32_tuple(v, "QPXF input sideband"))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let mut tuples = refused.read(
+                    "Input tuples, one per line",
+                    self.input_lattices
+                        .split([';', '\n'])
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(|v| parse_i32_tuple(v, "QPXF input sideband"))
+                        .collect::<Result<Vec<_>, _>>(),
+                );
                 if tuples.len() == 1 {
                     (tuples.remove(0), None)
                 } else {
@@ -177,25 +206,34 @@ impl QuasiPeriodicTransferDraft {
             solver: QuasiPeriodicLinearConfig {
                 method: self.linear_method,
                 restart: if iterative {
-                    parse_positive_usize(&self.krylov_restart, "QPXF Krylov restart")?
+                    refused.read(
+                        "Krylov restart vectors",
+                        parse_positive_usize(&self.krylov_restart, "QPXF Krylov restart"),
+                    )
                 } else {
                     defaults.restart
                 },
                 max_cycles: if iterative {
-                    parse_positive_usize(&self.krylov_cycles, "QPXF Krylov cycles")?
+                    refused.read(
+                        "Krylov restart cycles",
+                        parse_positive_usize(&self.krylov_cycles, "QPXF Krylov cycles"),
+                    )
                 } else {
                     defaults.max_cycles
                 },
-                relative_tolerance: value(
-                    &self.linear_tolerance,
-                    "QPXF relative adjoint tolerance",
-                )?,
+                relative_tolerance: refused.read(
+                    "Relative adjoint tolerance",
+                    value(&self.linear_tolerance, "QPXF relative adjoint tolerance"),
+                ),
             },
             group_delay_magnitude_floor: if self.group_delay {
-                value(
-                    &self.group_delay_magnitude_floor,
-                    "QPXF group-delay magnitude floor",
-                )?
+                refused.read(
+                    "Group-delay magnitude floor",
+                    value(
+                        &self.group_delay_magnitude_floor,
+                        "QPXF group-delay magnitude floor",
+                    ),
+                )
             } else {
                 0.0
             },
@@ -217,12 +255,19 @@ impl QuasiPeriodicTransferDraft {
                 self.output_ref.trim().into()
             },
             input_lattice,
-            output_lattice: parse_i32_tuple(&self.output_lattice, "QPXF output sideband")?,
+            output_lattice: refused.read(
+                "Output tuple",
+                parse_i32_tuple(&self.output_lattice, "QPXF output sideband"),
+            ),
             group_delay: self.group_delay,
             controls,
         };
-        spec.validate()?;
-        Ok(spec)
+        if refused.is_empty()
+            && let Err(reason) = spec.validate()
+        {
+            refused.refuse_whole(reason);
+        }
+        refused.finish(spec)
     }
     pub fn summary(&self) -> String {
         let source = match self.source_selection {

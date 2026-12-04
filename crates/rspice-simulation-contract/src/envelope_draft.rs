@@ -4,6 +4,7 @@
 //! The execution specification retains the first carrier as the legacy
 //! `fundamental_freq` while this authoring model presents one ordered list.
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use std::collections::HashSet;
 
 use crate::envelope_initialization::EnvelopeInitializationConfig;
@@ -93,35 +94,63 @@ impl EnvelopeConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
+        // The multirate solver checks its settings together, once each of
+        // them reads.
         if let Some(settings) = &self.multirate {
-            return settings
-                .core_config(
+            if refused.is_empty()
+                && let Err(reason) = settings.core_config(
                     &self.carrier_tones,
                     self.harmonic_order as usize,
                     self.stop_time,
                     self.envelope_step,
                     &self.modulation_sources,
                 )
-                .map(|_| ());
+            {
+                refused.refuse_whole(reason);
+            }
+            return;
         }
-        validate_carrier_tones(&self.carrier_tones)?;
+        if let Err(reason) = validate_carrier_tones(&self.carrier_tones) {
+            refused.refuse("Carrier tones", reason);
+        }
         if !self.stop_time.is_finite() || self.stop_time <= 0.0 {
-            return Err("Envelope stop must be finite and positive".to_owned());
+            refused.refuse("Envelope stop", "Envelope stop must be finite and positive");
         }
         if !self.envelope_step.is_finite() || self.envelope_step <= 0.0 {
-            return Err("Envelope step must be finite and positive".to_owned());
+            refused.refuse("Envelope step", "Envelope step must be finite and positive");
         }
         if self.harmonic_order == 0 {
-            return Err("Harmonic order must be a positive integer (minimum 1)".to_owned());
+            refused.refuse(
+                "Harmonic order",
+                "Harmonic order must be a positive integer (minimum 1)",
+            );
         }
         match self.initial_periodic_solve {
             EnvelopeInitialPeriodicSolve::HarmonicBalance => {
-                self.initialization
-                    .hb_config(&self.carrier_tones, self.harmonic_order as usize)?;
+                if refused.is_empty()
+                    && let Err(reason) = self
+                        .initialization
+                        .hb_config(&self.carrier_tones, self.harmonic_order as usize)
+                {
+                    refused.refuse_whole(reason);
+                }
             }
             EnvelopeInitialPeriodicSolve::PeriodicSteadyState => {
-                self.initialization
-                    .pss_config(&self.carrier_tones, self.harmonic_order as usize)?;
+                if refused.is_empty()
+                    && let Err(reason) = self
+                        .initialization
+                        .pss_config(&self.carrier_tones, self.harmonic_order as usize)
+                {
+                    refused.refuse_whole(reason);
+                }
             }
             EnvelopeInitialPeriodicSolve::TransientSpectralEstimate => {}
         }
@@ -132,11 +161,15 @@ impl EnvelopeConfig {
         let legacy_source_inference = self.initial_periodic_solve
             == EnvelopeInitialPeriodicSolve::TransientSpectralEstimate
             && self.adaptive_mode == EnvelopeAdaptiveMode::FixedEnvelopeStep;
-        validate_modulation_sources(&self.modulation_sources, legacy_source_inference)?;
-        if self.envelope_step > self.stop_time {
-            return Err("Envelope step cannot exceed envelope stop".to_owned());
+        if let Err(reason) =
+            validate_modulation_sources(&self.modulation_sources, legacy_source_inference)
+        {
+            refused.refuse("Modulation sources", reason);
         }
-        Ok(())
+        if refused.reads(&["Envelope stop", "Envelope step"]) && self.envelope_step > self.stop_time
+        {
+            refused.refuse("Envelope step", "Envelope step cannot exceed envelope stop");
+        }
     }
 }
 
@@ -203,17 +236,41 @@ impl EnvelopeDialogState {
     }
 
     pub fn to_config(&self) -> Result<EnvelopeConfig, String> {
-        let carrier_tones = parse_carrier_tones(&self.carrier_tones)?;
-        let stop_time = parse_si_value(&self.stop_time)
-            .map_err(|error| format!("Invalid envelope stop: {error}"))?;
-        let envelope_step = parse_si_value(&self.envelope_step)
-            .map_err(|error| format!("Invalid envelope step: {error}"))?;
-        let harmonic_order = self
-            .harmonic_order
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| "Harmonic order must be a positive integer (minimum 1)".to_owned())?;
-        let modulation_sources = parse_source_list(&self.modulation_sources)?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<EnvelopeConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let carrier_tones = refused.read("Carrier tones", parse_carrier_tones(&self.carrier_tones));
+        let stop_time = refused.read(
+            "Envelope stop",
+            parse_si_value(&self.stop_time)
+                .map_err(|error| format!("Invalid envelope stop: {error}")),
+        );
+        let envelope_step = refused.read(
+            "Envelope step",
+            parse_si_value(&self.envelope_step)
+                .map_err(|error| format!("Invalid envelope step: {error}")),
+        );
+        let harmonic_order = refused.read(
+            "Harmonic order",
+            self.harmonic_order
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| "Harmonic order must be a positive integer (minimum 1)".to_owned()),
+        );
+        let modulation_sources = refused.read(
+            "Modulation sources",
+            parse_source_list(&self.modulation_sources),
+        );
         let initial_periodic_solve = if self.multirate_enabled {
             EnvelopeInitialPeriodicSolve::HarmonicBalance
         } else {
@@ -221,27 +278,38 @@ impl EnvelopeDialogState {
                 0 => EnvelopeInitialPeriodicSolve::HarmonicBalance,
                 1 => EnvelopeInitialPeriodicSolve::PeriodicSteadyState,
                 2 => EnvelopeInitialPeriodicSolve::TransientSpectralEstimate,
-                _ => return Err("Invalid initial periodic solve selection".to_owned()),
+                _ => {
+                    refused.refuse(
+                        "Initial periodic solve",
+                        "Invalid initial periodic solve selection",
+                    );
+                    EnvelopeInitialPeriodicSolve::HarmonicBalance
+                }
             }
         };
         let adaptive_mode = match self.adaptive_mode_idx {
             0 => EnvelopeAdaptiveMode::Enabled,
             1 => EnvelopeAdaptiveMode::FixedEnvelopeStep,
             2 => EnvelopeAdaptiveMode::EventAlignedOnly,
-            _ => return Err("Invalid Envelope output-schedule selection".to_owned()),
+            _ => {
+                refused.refuse(
+                    "Output schedule",
+                    "Invalid Envelope output-schedule selection",
+                );
+                EnvelopeAdaptiveMode::Enabled
+            }
         };
         // One path, and no control that could ask for another.
         let extraction_path = EnvelopeExtractionPath::Projection;
         let config = EnvelopeConfig {
             multirate: self
                 .multirate_enabled
-                .then(|| self.multirate.to_config(carrier_tones.len()))
-                .transpose()?,
+                .then(|| self.multirate.read_into(carrier_tones.len(), &mut refused)),
             initialization: if self.multirate_enabled {
                 Default::default()
             } else {
                 self.initialization
-                    .to_config(self.initial_periodic_solve_idx)?
+                    .read_into(self.initial_periodic_solve_idx, &mut refused)
             },
             carrier_tones,
             stop_time,
@@ -252,8 +320,8 @@ impl EnvelopeDialogState {
             adaptive_mode,
             extraction_path,
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

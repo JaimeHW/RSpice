@@ -4,6 +4,7 @@ use crate::config::{
     OpAccuracy, OpAnnotation, OpConfig, OpDeviceDetail, OpHomotopy, OpInitialGuess,
     OpNodeInitialization, OpRunPointContext, OpSaveDevice, OpTemperatureMode,
 };
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use serde::{Deserialize, Serialize};
 
 /// Persisted editor state. New fields serialize; retired fields only decode.
@@ -95,51 +96,97 @@ impl OpDialogState {
     }
 
     pub fn to_config(&self) -> Result<OpConfig, String> {
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// The configuration these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<OpConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         if let Some(legacy_gmin_steps) = self.gmin_steps.as_deref()
             && legacy_gmin_steps.trim().parse::<usize>().is_err()
         {
-            return Err(
-                "Legacy operating-point gmin_steps must be a non-negative integer".to_owned(),
-            );
+            refused
+                .refuse_whole("Legacy operating-point gmin_steps must be a non-negative integer");
         }
-        let temperature_mode = selected(
-            &OpTemperatureMode::ALL,
-            self.temperature_mode_idx,
-            "temperature",
-        )?;
+        let temperature_mode = refused.read_or(
+            "Temperature",
+            selected(
+                &OpTemperatureMode::ALL,
+                self.temperature_mode_idx,
+                "temperature",
+            ),
+            OpTemperatureMode::ALL[0],
+        );
         let temperature_celsius = match temperature_mode {
             OpTemperatureMode::Nominal => 27.0,
-            _ => self
-                .temperature
-                .parse()
-                .map_err(|_| "Invalid operating-point temperature")?,
+            _ => refused.read(
+                "Fixed temperature",
+                self.temperature
+                    .parse()
+                    .map_err(|_| "Invalid operating-point temperature".to_owned()),
+            ),
         };
         let config = OpConfig {
             temperature_mode,
             temperature_celsius,
-            initial_guess: selected(
-                &OpInitialGuess::ALL,
-                self.initial_guess_idx,
-                "initial guess",
-            )?,
-            node_initialization: selected(
-                &OpNodeInitialization::ALL,
-                self.node_initialization_idx,
-                "node initialization",
-            )?,
-            homotopy: selected(&OpHomotopy::ALL, self.homotopy_idx, "homotopy strategy")?,
-            annotation: selected(&OpAnnotation::ALL, self.annotation_idx, "annotation")?,
-            device_detail: selected(
-                &OpDeviceDetail::ALL,
-                self.device_detail_idx,
-                "device detail",
-            )?,
-            save_device_op: selected(
-                &OpSaveDevice::ALL,
-                self.save_device_op_idx,
-                "device OP save",
-            )?,
-            accuracy: selected(&OpAccuracy::ALL, self.accuracy_idx, "accuracy")?,
+            initial_guess: refused.read_or(
+                "Initial guess",
+                selected(
+                    &OpInitialGuess::ALL,
+                    self.initial_guess_idx,
+                    "initial guess",
+                ),
+                OpInitialGuess::ALL[0],
+            ),
+            node_initialization: refused.read_or(
+                "Node initialization",
+                selected(
+                    &OpNodeInitialization::ALL,
+                    self.node_initialization_idx,
+                    "node initialization",
+                ),
+                OpNodeInitialization::ALL[0],
+            ),
+            homotopy: refused.read_or(
+                "Homotopy strategy",
+                selected(&OpHomotopy::ALL, self.homotopy_idx, "homotopy strategy"),
+                OpHomotopy::ALL[0],
+            ),
+            annotation: refused.read_or(
+                "Annotate schematic",
+                selected(&OpAnnotation::ALL, self.annotation_idx, "annotation"),
+                OpAnnotation::ALL[0],
+            ),
+            device_detail: refused.read_or(
+                "Device detail",
+                selected(
+                    &OpDeviceDetail::ALL,
+                    self.device_detail_idx,
+                    "device detail",
+                ),
+                OpDeviceDetail::ALL[0],
+            ),
+            save_device_op: refused.read_or(
+                "Save device OP",
+                selected(
+                    &OpSaveDevice::ALL,
+                    self.save_device_op_idx,
+                    "device OP save",
+                ),
+                OpSaveDevice::ALL[0],
+            ),
+            accuracy: refused.read_or(
+                "Accuracy preset",
+                selected(&OpAccuracy::ALL, self.accuracy_idx, "accuracy"),
+                OpAccuracy::ALL[0],
+            ),
             selected_devices: Vec::new(),
             previous_state: None,
             violation_devices: Vec::new(),
@@ -150,8 +197,8 @@ impl OpDialogState {
                 save: crate::config::OpBiasFile::named(&self.bias_save),
             },
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

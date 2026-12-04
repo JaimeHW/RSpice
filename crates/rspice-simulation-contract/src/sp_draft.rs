@@ -1,6 +1,7 @@
 //! S-parameter port dialog state.
 
 use crate::config::FrequencySweep;
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::{format_freq, parse_si_value};
 use crate::sp_config::{SpConfig, SpPortConfig};
 use rspice_vocabulary::quantity::parse_engineering_value;
@@ -292,16 +293,41 @@ impl SpDialogState {
     /// sweep, the impedance and the table it does own, and leaves the port
     /// roster to the dispatching caller that can read the design.
     pub fn to_config(&self, design: Option<&[SpPlacedPort<'_>]>) -> Result<SpConfig, String> {
-        let start = parse_si_value(&self.start_freq)
-            .map_err(|e| format!("Invalid start frequency: {}", e))?;
-        let stop = parse_si_value(&self.stop_freq)
-            .map_err(|e| format!("Invalid stop frequency: {}", e))?;
-        let points: u32 = self
-            .num_points
-            .trim()
-            .parse()
-            .map_err(|_| "Invalid point count")?;
-        let z0 = parse_si_value(&self.z0).map_err(|error| format!("Invalid Z0: {error}"))?;
+        self.read_config(design).map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it: `design` as [`Self::to_config`] reads it.
+    #[must_use]
+    pub fn field_refusals(&self, design: Option<&[SpPlacedPort<'_>]>) -> Vec<FieldRefusal> {
+        self.read_config(design).err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(
+        &self,
+        design: Option<&[SpPlacedPort<'_>]>,
+    ) -> Result<SpConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let start = refused.read(
+            "Start",
+            parse_si_value(&self.start_freq).map_err(|e| format!("Invalid start frequency: {}", e)),
+        );
+        let stop = refused.read(
+            "Stop",
+            parse_si_value(&self.stop_freq).map_err(|e| format!("Invalid stop frequency: {}", e)),
+        );
+        let points: u32 = refused.read(
+            crate::field_refusal::sweep_point_label(self.sweep_type_idx),
+            self.num_points
+                .trim()
+                .parse()
+                .map_err(|_| "Invalid point count".to_owned()),
+        );
+        let z0 = refused.read(
+            "Z0",
+            parse_si_value(&self.z0).map_err(|error| format!("Invalid Z0: {error}")),
+        );
 
         let sweep_type = match self.sweep_type_idx {
             0 => FrequencySweep::Decade,
@@ -309,7 +335,7 @@ impl SpDialogState {
             _ => FrequencySweep::Linear,
         };
 
-        let ports = self.resolve_ports(design)?;
+        let ports = refused.read("Ports", self.resolve_ports(design));
 
         let config = SpConfig {
             start_freq: start,
@@ -323,8 +349,8 @@ impl SpDialogState {
             touchstone_version: self.touchstone_version.clamp(1, 2),
         };
 
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     /// The ports this analysis would run, in the order the matrix indexes them.

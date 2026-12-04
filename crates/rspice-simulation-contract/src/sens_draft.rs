@@ -3,6 +3,7 @@
 //! Configuration for sensitivity analysis (.sens).
 //! Computes the sensitivity of an output to all circuit parameters.
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::format_freq;
 
 /// Sensitivity analysis type
@@ -72,9 +73,26 @@ impl SensConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`: an empty output
+    /// at the Output row, and what the analysis refuses of the rest, about
+    /// the settings together.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.output_expr.trim().is_empty() {
-            return Err("Output expression required".into());
+            refused.refuse("Output", "Output expression required");
+            return;
         }
+        if let Err(reason) = self.engine_rules() {
+            refused.refuse_whole(reason);
+        }
+    }
+
+    /// What the analysis itself refuses of these settings.
+    fn engine_rules(&self) -> Result<(), String> {
         let ac_mode = self.sens_type == SensType::Ac;
         crate::config::SensitivityConfig {
             output_var: self.output_expr.clone(),
@@ -195,14 +213,33 @@ impl SensDialogState {
     }
 
     pub fn to_config(&self) -> Result<SensConfig, String> {
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<SensConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         let sens_type = match self.sens_type_idx {
             0 => SensType::Dc,
             1 => SensType::Ac,
-            _ => return Err("Select a valid sensitivity mode (DC or AC)".to_owned()),
+            _ => {
+                refused.refuse("Mode", "Select a valid sensitivity mode (DC or AC)");
+                SensType::Dc
+            }
         };
         let freq = if sens_type == SensType::Ac {
-            crate::options::parse_si_value(&self.ac_freq)
-                .map_err(|err| format!("Invalid AC frequency: {}", err))?
+            refused.read(
+                "Start",
+                crate::options::parse_si_value(&self.ac_freq)
+                    .map_err(|err| format!("Invalid AC frequency: {}", err)),
+            )
         } else {
             // A disabled AC field has no effect on a DC solve. Keep its draft
             // text intact so switching back to AC restores the authored value.
@@ -214,18 +251,26 @@ impl SensDialogState {
         // Disabled AC fields stay in the draft for switching back, but cannot
         // block or alter a DC request.
         let sweep = if sens_type == SensType::Ac && !self.ac_stop.trim().is_empty() {
-            let stop_frequency = crate::options::parse_si_value(&self.ac_stop)
-                .map_err(|err| format!("Invalid stop frequency: {err}"))?;
-            let points = self
-                .ac_points
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| "Sweep points must be a positive whole number".to_owned())?;
+            let stop_frequency = refused.read(
+                "Stop",
+                crate::options::parse_si_value(&self.ac_stop)
+                    .map_err(|err| format!("Invalid stop frequency: {err}")),
+            );
+            let points = refused.read(
+                crate::field_refusal::sweep_point_label(self.ac_sweep_idx),
+                self.ac_points
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| "Sweep points must be a positive whole number".to_owned()),
+            );
             let variation = match self.ac_sweep_idx {
                 0 => crate::config::FrequencySweep::Decade,
                 1 => crate::config::FrequencySweep::Octave,
                 2 => crate::config::FrequencySweep::Linear,
-                _ => return Err("Select a valid sweep kind (dec, oct or lin)".to_owned()),
+                _ => {
+                    refused.refuse("Spacing", "Select a valid sweep kind (dec, oct or lin)");
+                    crate::config::FrequencySweep::Decade
+                }
             };
             Some(crate::config::SensitivitySweep {
                 stop_frequency,
@@ -242,8 +287,8 @@ impl SensDialogState {
             filter: crate::config::canonical_sensitivity_filter(&self.filter),
             sweep,
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

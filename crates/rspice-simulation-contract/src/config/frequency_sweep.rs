@@ -32,6 +32,17 @@ impl FrequencySweep {
             FrequencySweep::Linear => rspice_core::netlist::FreqVariation::Lin,
         }
     }
+
+    /// What a form's point field is called under this spacing, which is the
+    /// label a refusal of the point count is keyed by.
+    #[must_use]
+    pub const fn point_label(self) -> &'static str {
+        crate::field_refusal::sweep_point_label(match self {
+            FrequencySweep::Decade => 0,
+            FrequencySweep::Octave => 1,
+            FrequencySweep::Linear => 2,
+        })
+    }
 }
 
 /// The band of a swept transfer function: the transfer from every

@@ -6,6 +6,8 @@
 //! the transfer from every independent source to the one output, at each
 //! frequency, from one adjoint solve per frequency.
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
+
 /// Result normalization applied after the exact DC-linearized solve.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum XfNormalization {
@@ -71,15 +73,35 @@ impl Default for XfConfig {
 
 impl XfConfig {
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the row
+    /// of the form that holds it.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.swept {
-            return validate_output_expression(&self.output_expression);
+            refused.check(
+                "Output expression",
+                validate_output_expression(&self.output_expression),
+            );
+            return;
         }
-        validate_identifier(&self.input_source, "Input source")?;
-        validate_output_expression(&self.output_expression)?;
+        refused.check(
+            "Input source",
+            validate_identifier(&self.input_source, "Input source"),
+        );
+        refused.check(
+            "Output expression",
+            validate_output_expression(&self.output_expression),
+        );
         if !self.transfer_gain && !self.input_resistance && !self.output_resistance {
-            return Err("Enable transfer gain, input resistance, or output resistance".to_owned());
+            refused.refuse(
+                "Transfer gain",
+                "Enable transfer gain, input resistance, or output resistance",
+            );
         }
-        Ok(())
     }
 
     #[cfg(test)]
@@ -179,14 +201,35 @@ impl XfDialogState {
     }
 
     pub fn to_config(&self) -> Result<XfConfig, String> {
-        let normalization = XfNormalization::ALL
-            .get(self.normalization_idx)
-            .copied()
-            .ok_or_else(|| "Transfer-function normalization selection is invalid".to_owned())?;
-        let accuracy = XfAccuracy::ALL
-            .get(self.accuracy_idx)
-            .copied()
-            .ok_or_else(|| "Transfer-function accuracy selection is invalid".to_owned())?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<XfConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let normalization = refused.read_or(
+            "Normalize",
+            XfNormalization::ALL
+                .get(self.normalization_idx)
+                .copied()
+                .ok_or_else(|| "Transfer-function normalization selection is invalid".to_owned()),
+            XfNormalization::ALL[0],
+        );
+        let accuracy = refused.read_or(
+            "Accuracy",
+            XfAccuracy::ALL
+                .get(self.accuracy_idx)
+                .copied()
+                .ok_or_else(|| "Transfer-function accuracy selection is invalid".to_owned()),
+            XfAccuracy::ALL[0],
+        );
         let config = XfConfig {
             swept: self.swept,
             input_source: self.input_source.trim().to_owned(),
@@ -197,8 +240,8 @@ impl XfDialogState {
             normalization,
             accuracy,
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

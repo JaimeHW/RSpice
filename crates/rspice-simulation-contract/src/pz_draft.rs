@@ -7,6 +7,7 @@
 //! there is no iteration count or convergence tolerance to configure — the
 //! ports and which roots to report are the whole contract.
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use serde::{Deserialize, Deserializer};
 
 /// Pole-Zero analysis type
@@ -58,13 +59,20 @@ impl Default for PzConfig {
 
 impl PzConfig {
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.input_pos.is_empty() {
-            return Err("Input positive node required".into());
+            refused.refuse("Input +", "Input positive node required");
         }
         if self.output_pos.is_empty() {
-            return Err("Output positive node required".into());
+            refused.refuse("Output +", "Output positive node required");
         }
-        Ok(())
     }
 }
 
@@ -152,6 +160,19 @@ impl PzDialogState {
     }
 
     pub fn to_config(&self) -> Result<PzConfig, String> {
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<PzConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         let transfer = match self.transfer_idx {
             0 => PzTransferType::Voltage,
             _ => PzTransferType::Current,
@@ -169,8 +190,8 @@ impl PzDialogState {
             transfer_type: transfer,
             analysis_type: analysis,
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

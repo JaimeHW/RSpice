@@ -1,6 +1,7 @@
 //! S-parameter sweep configuration.
 
 use crate::config::FrequencySweep;
+use crate::field_refusal::Refusals;
 
 /// Configuration for a single port
 #[derive(Debug, Clone)]
@@ -126,21 +127,37 @@ impl SpConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if !self.start_freq.is_finite()
             || self.start_freq < 0.0
             || (self.start_freq == 0.0
                 && (self.sweep_type != FrequencySweep::Linear || self.do_noise))
         {
-            return Err("Start frequency must be nonnegative for LIN, and positive for logarithmic sweeps or noise".into());
+            refused.refuse("Start", "Start frequency must be nonnegative for LIN, and positive for logarithmic sweeps or noise");
         }
-        if !self.stop_freq.is_finite() || self.stop_freq < self.start_freq {
-            return Err("Stop frequency must be finite and at least the start frequency".into());
+        if !self.stop_freq.is_finite()
+            || (refused.reads(&["Start"]) && self.stop_freq < self.start_freq)
+        {
+            refused.refuse(
+                "Stop",
+                "Stop frequency must be finite and at least the start frequency",
+            );
         }
         if self.num_points == 0 {
-            return Err("Number of points must be at least 1".to_string());
+            refused.refuse(
+                self.sweep_type.point_label(),
+                "Number of points must be at least 1",
+            );
         }
         if !self.z0.is_finite() || self.z0 <= 0.0 {
-            return Err("Reference impedance Z0 must be positive".to_string());
+            refused.refuse("Z0", "Reference impedance Z0 must be positive");
         }
         // An empty table is legitimate: a design drawn with RF Port components
         // declares its ports in the deck, and typing them again here would be
@@ -148,15 +165,18 @@ impl SpConfig {
 
         for port in &self.ports {
             if port.node_pos.is_empty() {
-                return Err(format!(
-                    "Port {} positive node cannot be empty",
-                    port.number
-                ));
+                refused.refuse(
+                    "Ports",
+                    format!("Port {} positive node cannot be empty", port.number),
+                );
             }
             if let Some(pz0) = port.z0
                 && (!pz0.is_finite() || pz0 <= 0.0)
             {
-                return Err(format!("Port {} impedance must be positive", port.number));
+                refused.refuse(
+                    "Ports",
+                    format!("Port {} impedance must be positive", port.number),
+                );
             }
         }
 
@@ -164,10 +184,8 @@ impl SpConfig {
         port_nums.sort();
         for i in 1..port_nums.len() {
             if port_nums[i] == port_nums[i - 1] {
-                return Err(format!("Duplicate port number: {}", port_nums[i]));
+                refused.refuse("Ports", format!("Duplicate port number: {}", port_nums[i]));
             }
         }
-
-        Ok(())
     }
 }

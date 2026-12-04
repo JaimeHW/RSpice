@@ -199,17 +199,52 @@ pub fn dc_mismatch_share_threshold(text: &str) -> Result<Option<f64>, String> {
 /// A contributor limit of zero is legal here because it is legal on the card:
 /// zero is how a deck asks for every contributor.
 pub fn validate_dc_mismatch(draft: &DcMismatchDraft) -> Option<String> {
-    (|| {
-        let sigma_multiplier = crate::options::parse_si_value(&draft.sigma_multiplier)
-            .map_err(|error| format!("invalid sigma multiplier: {error}"))?;
-        let contributor_limit = draft
+    dc_mismatch_refusals(draft)
+        .into_iter()
+        .next()
+        .map(|refusal| refusal.reason)
+}
+
+/// Every refusal of a DC mismatch draft, each at the row of its form that
+/// holds it; the card's own refusal of what reads, about the settings
+/// together.
+#[must_use]
+pub fn dc_mismatch_refusals(draft: &DcMismatchDraft) -> Vec<crate::field_refusal::FieldRefusal> {
+    let mut refused = crate::field_refusal::Refusals::default();
+    let sigma_multiplier = refused.read(
+        "Sigma multiplier",
+        crate::options::parse_si_value(&draft.sigma_multiplier)
+            .map_err(|error| format!("invalid sigma multiplier: {error}")),
+    );
+    let contributor_limit = refused.read(
+        "Contributor limit",
+        draft
             .contributor_limit
             .trim()
             .parse::<usize>()
-            .map_err(|_| "contributor limit must be a non-negative integer".to_owned())?;
-        let contribution_threshold = dc_mismatch_share_threshold(&draft.share_threshold)?;
-        crate::analysis_spec::AnalysisSpec::DcMismatch {
-            moment_options: draft.moment_options()?,
+            .map_err(|_| "contributor limit must be a non-negative integer".to_owned()),
+    );
+    let contribution_threshold = refused.read(
+        "Share threshold",
+        dc_mismatch_share_threshold(&draft.share_threshold),
+    );
+    let moment_options = draft.moment_options();
+    if let Err(reason) = &moment_options {
+        // The two moment rows are read in this order; what neither row
+        // holds alone is the engine's bound on the pair.
+        let tolerance = draft.moment_relative_tolerance.trim();
+        let points = draft.moment_max_points.trim();
+        if !tolerance.is_empty() && crate::options::parse_si_value(tolerance).is_err() {
+            refused.refuse("Moment relative tolerance", reason.clone());
+        } else if !points.is_empty() && points.parse::<usize>().is_err() {
+            refused.refuse("Maximum moment points", reason.clone());
+        } else {
+            refused.refuse_whole(reason.clone());
+        }
+    }
+    if let (true, Ok(moment_options)) = (refused.is_empty(), moment_options) {
+        let spec = crate::analysis_spec::AnalysisSpec::DcMismatch {
+            moment_options,
             output_expression: draft.output_expression.trim().to_owned(),
             sigma_multiplier,
             contributor_limit,
@@ -217,8 +252,10 @@ pub fn validate_dc_mismatch(draft: &DcMismatchDraft) -> Option<String> {
             include_mismatch: draft.include_mismatch,
             normalized_contributions: draft.normalized_contributions,
             contribution_threshold,
+        };
+        if let Err(reason) = spec.validate() {
+            refused.refuse_whole(reason);
         }
-        .validate()
-    })()
-    .err()
+    }
+    refused.into_vec()
 }

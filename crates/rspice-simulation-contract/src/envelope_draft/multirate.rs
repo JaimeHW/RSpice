@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::envelope_multirate::EnvelopeMultirateConfig;
+use crate::field_refusal::Refusals;
 use rspice_core::analysis::quasi_periodic::{QuasiPeriodicLinearMethod, SpectralEnvelopeMethod};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -103,6 +104,18 @@ impl EnvelopeMultirateState {
     }
 
     pub fn to_config(&self, carrier_count: usize) -> Result<EnvelopeMultirateConfig, String> {
+        let mut refused = Refusals::default();
+        let config = self.read_into(carrier_count, &mut refused);
+        refused.first(config)
+    }
+
+    /// What these settings hold for `carrier_count` carriers, keeping each refusal in `refused` at
+    /// the row of the form that holds it.
+    pub(crate) fn read_into(
+        &self,
+        carrier_count: usize,
+        refused: &mut Refusals,
+    ) -> EnvelopeMultirateConfig {
         let number = |text: &str, label: &str| {
             parse_si_value(text).map_err(|e| format!("Invalid Envelope {label}: {e}"))
         };
@@ -131,32 +144,66 @@ impl EnvelopeMultirateState {
             } else {
                 SpectralEnvelopeMethod::BackwardEuler
             },
-            maximum_step: optional(&self.maximum_step, "maximum step")?,
-            maximum_steps: count(&self.maximum_steps, "step limit")?,
+            maximum_step: refused.read(
+                "Maximum slow step",
+                optional(&self.maximum_step, "maximum step"),
+            ),
+            maximum_steps: refused.read(
+                "Maximum accepted steps",
+                count(&self.maximum_steps, "step limit"),
+            ),
             ..Default::default()
         };
         if self.adaptive {
-            c.minimum_step = number(&self.minimum_step, "minimum step")?;
-            c.relative_tolerance = number(&self.relative_tolerance, "relative error tolerance")?;
-            c.voltage_absolute_tolerance =
-                number(&self.voltage_absolute_tolerance, "voltage error tolerance")?;
-            c.current_absolute_tolerance =
-                number(&self.current_absolute_tolerance, "current error tolerance")?;
-            c.auxiliary_absolute_tolerance = number(
-                &self.auxiliary_absolute_tolerance,
-                "auxiliary error tolerance",
-            )?;
-            c.maximum_rejections = count(&self.maximum_rejections, "rejection limit")?;
+            c.minimum_step = refused.read(
+                "Minimum slow step",
+                number(&self.minimum_step, "minimum step"),
+            );
+            c.relative_tolerance = refused.read(
+                "Relative error tolerance",
+                number(&self.relative_tolerance, "relative error tolerance"),
+            );
+            c.voltage_absolute_tolerance = refused.read(
+                "Voltage error tolerance (V)",
+                number(&self.voltage_absolute_tolerance, "voltage error tolerance"),
+            );
+            c.current_absolute_tolerance = refused.read(
+                "Current error tolerance (A)",
+                number(&self.current_absolute_tolerance, "current error tolerance"),
+            );
+            c.auxiliary_absolute_tolerance = refused.read(
+                "Auxiliary error tolerance",
+                number(
+                    &self.auxiliary_absolute_tolerance,
+                    "auxiliary error tolerance",
+                ),
+            );
+            c.maximum_rejections = refused.read(
+                "Maximum rejections per step",
+                count(&self.maximum_rejections, "rejection limit"),
+            );
         }
-        c.harmonics = counts(&self.harmonics, "harmonic orders")?;
-        c.collocation_points = counts(&self.collocation_points, "collocation points")?;
+        c.harmonics = refused.read(
+            "Harmonic orders (optional)",
+            counts(&self.harmonics, "harmonic orders"),
+        );
+        c.collocation_points = refused.read(
+            "Collocation points (optional)",
+            counts(&self.collocation_points, "collocation points"),
+        );
         if c.collocation_points.is_empty() {
-            c.oversample = counts(&self.oversample, "oversampling")?;
+            c.oversample = refused.read(
+                "Oversampling per carrier",
+                counts(&self.oversample, "oversampling"),
+            );
         }
         c.max_mixing_order = if carrier_count < 2 || self.max_mixing_order.trim().is_empty() {
             None
         } else {
-            Some(count(&self.max_mixing_order, "mixing order")?)
+            Some(refused.read(
+                "Mixing order (blank: full grid)",
+                count(&self.max_mixing_order, "mixing order"),
+            ))
         };
         for binding in self
             .source_tones
@@ -164,40 +211,89 @@ impl EnvelopeMultirateState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let (name, tone) = binding
+            let tone = binding
                 .rsplit_once('=')
-                .ok_or("Envelope source assignments use source=tone, for example Vrf=1")?;
-            c.source_tones.push(rspice_core::engine::QpssSourceTone {
-                source: name.trim().into(),
-                tone: count(tone, "source tone")?
-                    .checked_sub(1)
-                    .ok_or("Envelope source tone numbers start at 1")?,
-            });
+                .ok_or_else(|| {
+                    "Envelope source assignments use source=tone, for example Vrf=1".to_owned()
+                })
+                .and_then(|(name, tone)| {
+                    let tone = count(tone, "source tone")?
+                        .checked_sub(1)
+                        .ok_or_else(|| "Envelope source tone numbers start at 1".to_owned())?;
+                    Ok(rspice_core::engine::QpssSourceTone {
+                        source: name.trim().into(),
+                        tone,
+                    })
+                });
+            match tone {
+                Ok(tone) => c.source_tones.push(tone),
+                Err(reason) => refused.refuse("AC-only source tones", reason),
+            }
         }
         c.dc_initialization = self.dc_initialization;
-        c.source_time_step = optional(&self.source_time_step, "waveform default step")?;
-        c.solver.relative_tolerance = number(&self.solver_relative, "Newton relative tolerance")?;
-        c.solver.current_absolute_tolerance =
-            number(&self.solver_current, "Newton current tolerance")?;
-        c.solver.voltage_absolute_tolerance =
-            number(&self.solver_voltage, "Newton voltage tolerance")?;
-        c.solver.max_iterations = count(&self.solver_iterations, "Newton iterations")?;
-        c.solver.max_backtracks = count(&self.solver_backtracks, "Newton backtracks")?;
+        c.source_time_step = refused.read(
+            "Waveform default step",
+            optional(&self.source_time_step, "waveform default step"),
+        );
+        c.solver.relative_tolerance = refused.read(
+            "Newton relative tolerance",
+            number(&self.solver_relative, "Newton relative tolerance"),
+        );
+        c.solver.current_absolute_tolerance = refused.read(
+            "Newton current tolerance (A)",
+            number(&self.solver_current, "Newton current tolerance"),
+        );
+        c.solver.voltage_absolute_tolerance = refused.read(
+            "Newton voltage tolerance (V)",
+            number(&self.solver_voltage, "Newton voltage tolerance"),
+        );
+        c.solver.max_iterations = refused.read(
+            "Newton iteration limit",
+            count(&self.solver_iterations, "Newton iterations"),
+        );
+        c.solver.max_backtracks = refused.read(
+            "Maximum Newton backtracks",
+            count(&self.solver_backtracks, "Newton backtracks"),
+        );
         c.solver.linear.method = self.linear_method;
         if self.linear_method != QuasiPeriodicLinearMethod::Direct {
-            c.solver.linear.restart = count(&self.linear_restart, "Krylov restart")?;
-            c.solver.linear.max_cycles = count(&self.linear_cycles, "Krylov cycles")?;
-            c.solver.linear.relative_tolerance =
-                number(&self.linear_relative, "linear relative tolerance")?;
+            c.solver.linear.restart = refused.read(
+                "Krylov restart vectors",
+                count(&self.linear_restart, "Krylov restart"),
+            );
+            c.solver.linear.max_cycles = refused.read(
+                "Krylov restart cycles",
+                count(&self.linear_cycles, "Krylov cycles"),
+            );
+            c.solver.linear.relative_tolerance = refused.read(
+                "Linear relative tolerance",
+                number(&self.linear_relative, "linear relative tolerance"),
+            );
         }
-        c.events.charge_coulombs = number(&self.event_charge, "event charge tolerance")?;
-        c.events.flux_webers = number(&self.event_flux, "event flux tolerance")?;
-        c.events.current_amperes = number(&self.event_current, "event current tolerance")?;
-        c.events.voltage_volts = number(&self.event_voltage, "event voltage tolerance")?;
-        c.events.current_rate_amperes_per_second =
-            number(&self.event_current_rate, "event current-rate tolerance")?;
-        c.events.voltage_rate_volts_per_second =
-            number(&self.event_voltage_rate, "event voltage-rate tolerance")?;
-        Ok(c)
+        c.events.charge_coulombs = refused.read(
+            "Charge conservation (C)",
+            number(&self.event_charge, "event charge tolerance"),
+        );
+        c.events.flux_webers = refused.read(
+            "Flux conservation (Wb)",
+            number(&self.event_flux, "event flux tolerance"),
+        );
+        c.events.current_amperes = refused.read(
+            "Event current (A)",
+            number(&self.event_current, "event current tolerance"),
+        );
+        c.events.voltage_volts = refused.read(
+            "Event voltage (V)",
+            number(&self.event_voltage, "event voltage tolerance"),
+        );
+        c.events.current_rate_amperes_per_second = refused.read(
+            "Current rate (A/s)",
+            number(&self.event_current_rate, "event current-rate tolerance"),
+        );
+        c.events.voltage_rate_volts_per_second = refused.read(
+            "Voltage rate (V/s)",
+            number(&self.event_voltage_rate, "event voltage-rate tolerance"),
+        );
+        c
     }
 }

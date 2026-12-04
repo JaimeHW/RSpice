@@ -3,6 +3,7 @@
 use crate::config::validate_noise_sidebands;
 use crate::drafts::FrequencySweepDraft;
 use crate::drafts::parse::{parse_positive, parse_positive_usize};
+use crate::field_refusal::{FieldRefusal, Refusals};
 use crate::hbnoise_policy::{HbNoiseReference, validate_hbnoise_frequency_options};
 use serde::{Deserialize, Serialize};
 
@@ -95,34 +96,97 @@ impl HbNoiseDraft {
 }
 
 pub fn validate_hbnoise(draft: &HbNoiseDraft) -> Option<String> {
-    (|| {
-        if draft.sweep.sweep > 2 {
-            return Err(
-                "the frequency sweep mode is not one RSpice runs; choose linear, decade or octave"
-                    .to_owned(),
-            );
-        }
-        let max_sideband =
-            draft.max_sideband.trim().parse::<usize>().map_err(|_| {
-                "maximum sideband must be an integer from 0 to 2147483647".to_owned()
-            })?;
-        validate_hbnoise_frequency_options(
-            parse_positive(&draft.sweep.start, "start frequency")?,
-            parse_positive(&draft.sweep.stop, "stop frequency")?,
-            parse_positive_usize(&draft.sweep.points, "sweep point count")?,
+    hbnoise_refusals(draft)
+        .into_iter()
+        .next()
+        .map(|refusal| refusal.reason)
+}
+
+/// Every refusal of an HBNOISE draft, each at the row of its form that
+/// holds it where one does.
+#[must_use]
+pub fn hbnoise_refusals(draft: &HbNoiseDraft) -> Vec<FieldRefusal> {
+    let mut refused = Refusals::default();
+    if draft.sweep.sweep > 2 {
+        refused.refuse(
+            "Spacing",
+            "the frequency sweep mode is not one RSpice runs; choose linear, decade or octave",
+        );
+        return refused.into_vec();
+    }
+    let max_sideband = refused.read(
+        "Max sideband",
+        draft
+            .max_sideband
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "maximum sideband must be an integer from 0 to 2147483647".to_owned()),
+    );
+    let start = refused.read(
+        "Start",
+        parse_positive(&draft.sweep.start, "start frequency"),
+    );
+    let stop = refused.read("Stop", parse_positive(&draft.sweep.stop, "stop frequency"));
+    let points = refused.read(
+        crate::field_refusal::sweep_point_label(draft.sweep.sweep),
+        parse_positive_usize(&draft.sweep.points, "sweep point count"),
+    );
+    if refused.is_empty()
+        && let Err(reason) = validate_hbnoise_frequency_options(
+            start,
+            stop,
+            points,
             draft.sweep.sweep == 2,
             max_sideband,
             draft.integrated_noise || draft.contributor_ranking,
-        )?;
-        if draft.output_node.trim().is_empty() {
-            return Err("HBNOISE requires an output node".to_owned());
+        )
+    {
+        refused.refuse_whole(reason);
+    }
+    if draft.output_node.trim().is_empty() {
+        refused.refuse("Output", "HBNOISE requires an output node");
+    }
+    if draft.input_source.trim().is_empty() {
+        refused.refuse("Input source", "HBNOISE requires an input source");
+    }
+    let input = refused.read(
+        "Input sideband",
+        draft
+            .input_sideband
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| "Input sideband must be a signed integer".to_owned()),
+    );
+    let output = refused.read(
+        "Output sideband",
+        draft
+            .output_sideband
+            .trim()
+            .parse::<i32>()
+            .map_err(|_| "Output sideband must be a signed integer".to_owned()),
+    );
+    if refused.reads(&["Input sideband", "Output sideband", "Max sideband"])
+        && let Err(reason) = validate_noise_sidebands(input, output, max_sideband)
+    {
+        refused.refuse("Input sideband", reason);
+    }
+    if draft.noise_figure {
+        let temperature = refused.read(
+            "Reference temperature (K)",
+            parse_positive(
+                &draft.reference_temperature,
+                "noise reference temperature (K)",
+            ),
+        );
+        let reference = HbNoiseReference {
+            source_resistor: draft.source_resistor.trim().into(),
+            temperature_kelvin: temperature,
+        };
+        if refused.reads(&["Reference temperature (K)"])
+            && let Err(reason) = reference.validate()
+        {
+            refused.refuse("Source resistor", reason);
         }
-        if draft.input_source.trim().is_empty() {
-            return Err("HBNOISE requires an input source".to_owned());
-        }
-        draft.sidebands()?;
-        draft.noise_reference()?;
-        Ok(())
-    })()
-    .err()
+    }
+    refused.into_vec()
 }

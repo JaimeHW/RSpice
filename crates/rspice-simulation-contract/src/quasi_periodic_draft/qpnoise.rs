@@ -3,6 +3,7 @@ use crate::analysis_spec::{AnalysisSpec, QpnoiseControls};
 use crate::config::FrequencySweep;
 use crate::drafts::FrequencySweepDraft;
 use crate::drafts::parse::{parse_i32_tuple, parse_positive_usize};
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use rspice_core::analysis::quasi_periodic::{QuasiPeriodicLinearConfig, QuasiPeriodicLinearMethod};
 use rspice_core::engine::{
     QpnoiseFrequencyAxis, QpnoiseIntegrationMethod, QpnoiseLattices, QpnoiseNoiseFigure,
@@ -154,17 +155,36 @@ fn tuples(text: &str, field: &str) -> Result<Vec<Vec<i32>>, String> {
 }
 impl QuasiPeriodicNoiseDraft {
     pub fn to_spec(&self) -> Result<AnalysisSpec, String> {
+        self.read_spec().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_spec().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_spec(&self) -> Result<AnalysisSpec, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_frequencies) =
             if self.explicit_frequencies.trim().is_empty() {
                 (
-                    value(&self.sweep.start, "QPNOISE start frequency")?,
-                    value(&self.sweep.stop, "QPNOISE stop frequency")?,
-                    parse_positive_usize(&self.sweep.points, "QPNOISE frequency points")?,
+                    refused.read("Start", value(&self.sweep.start, "QPNOISE start frequency")),
+                    refused.read("Stop", value(&self.sweep.stop, "QPNOISE stop frequency")),
+                    refused.read(
+                        crate::field_refusal::sweep_point_label(self.sweep.sweep),
+                        parse_positive_usize(&self.sweep.points, "QPNOISE frequency points"),
+                    ),
                     match self.sweep.sweep {
                         0 => FrequencySweep::Decade,
                         1 => FrequencySweep::Octave,
                         2 => FrequencySweep::Linear,
-                        _ => return Err("invalid QPNOISE frequency sweep".into()),
+                        _ => {
+                            refused.refuse("Spacing", "invalid QPNOISE frequency sweep");
+                            FrequencySweep::Linear
+                        }
                     },
                     None,
                 )
@@ -175,11 +195,14 @@ impl QuasiPeriodicNoiseDraft {
                     1,
                     FrequencySweep::Linear,
                     Some(
-                        self.explicit_frequencies
-                            .split(|c: char| c == ',' || c.is_whitespace())
-                            .filter(|s| !s.is_empty())
-                            .map(|s| value(s, "QPNOISE frequency"))
-                            .collect::<Result<Vec<_>, _>>()?,
+                        refused.read(
+                            "Explicit frequencies (Hz, optional)",
+                            self.explicit_frequencies
+                                .split(|c: char| c == ',' || c.is_whitespace())
+                                .filter(|s| !s.is_empty())
+                                .map(|s| value(s, "QPNOISE frequency"))
+                                .collect::<Result<Vec<_>, _>>(),
+                        ),
                     ),
                 )
             };
@@ -191,44 +214,51 @@ impl QuasiPeriodicNoiseDraft {
                 Vec::new(),
                 Vec::new(),
                 Some(QpnoiseLattices::Explicit {
-                    tuples: tuples(&self.explicit_lattices, "QPNOISE noise tuple")?,
+                    tuples: refused.read(
+                        "Noise tuples, one per line",
+                        tuples(&self.explicit_lattices, "QPNOISE noise tuple"),
+                    ),
                 }),
             ),
             QpnoiseLatticeSelection::MaxOrders => (
                 Vec::new(),
                 Vec::new(),
                 Some(QpnoiseLattices::MaxOrders {
-                    orders: self
-                        .max_orders
-                        .split(|c: char| c == ',' || c.is_whitespace())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| {
-                            s.parse::<usize>().map_err(|_| {
-                                "maximum noise orders require nonnegative integers".to_owned()
+                    orders: refused.read(
+                        "Maximum orders",
+                        self.max_orders
+                            .split(|c: char| c == ',' || c.is_whitespace())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| {
+                                s.parse::<usize>().map_err(|_| {
+                                    "maximum noise orders require nonnegative integers".to_owned()
+                                })
                             })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
+                            .collect::<Result<Vec<_>, _>>(),
+                    ),
                 }),
             ),
             QpnoiseLatticeSelection::Range => {
-                let pairs = self
-                    .lattice_products
-                    .split(',')
-                    .map(|s| {
-                        let pair = s
-                            .split(':')
-                            .map(|v| {
-                                v.trim().parse::<i32>().map_err(|_| {
-                                    "noise lattice bounds require signed integers".to_owned()
+                let pairs = refused.read(
+                    "Ranges (min:max per tone)",
+                    self.lattice_products
+                        .split(',')
+                        .map(|s| {
+                            let pair = s
+                                .split(':')
+                                .map(|v| {
+                                    v.trim().parse::<i32>().map_err(|_| {
+                                        "noise lattice bounds require signed integers".to_owned()
+                                    })
                                 })
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-                        let [low, high]: [i32; 2] = pair
-                            .try_into()
-                            .map_err(|_| "each noise lattice bound requires min:max".to_owned())?;
-                        Ok((low, high))
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
+                                .collect::<Result<Vec<_>, _>>()?;
+                            let [low, high]: [i32; 2] = pair.try_into().map_err(|_| {
+                                "each noise lattice bound requires min:max".to_owned()
+                            })?;
+                            Ok((low, high))
+                        })
+                        .collect::<Result<Vec<_>, String>>(),
+                );
                 let (minimum, maximum) = pairs.into_iter().unzip();
                 (minimum, maximum, None)
             }
@@ -252,19 +282,31 @@ impl QuasiPeriodicNoiseDraft {
             None
         } else {
             Some([
-                value(&self.band_start, "integration lower frequency")?,
-                value(&self.band_stop, "integration upper frequency")?,
+                refused.read(
+                    "Band start (Hz, optional)",
+                    value(&self.band_start, "integration lower frequency"),
+                ),
+                refused.read(
+                    "Band stop (Hz, optional)",
+                    value(&self.band_stop, "integration upper frequency"),
+                ),
             ])
         };
         let defaults = QuasiPeriodicLinearConfig::default();
         let iterative = self.linear_method != QuasiPeriodicLinearMethod::Direct;
-        let output_lattice = parse_i32_tuple(&self.output_lattice, "QPNOISE output tuple")?;
+        let output_lattice = refused.read(
+            "Output tuple",
+            parse_i32_tuple(&self.output_lattice, "QPNOISE output tuple"),
+        );
         let controls = QpnoiseControls {
             frequency_axis: self.frequency_axis,
             explicit_frequencies,
             input_referral: self.input_referral,
             input_lattice: if self.input_referral {
-                parse_i32_tuple(&self.input_lattice, "QPNOISE input tuple")?
+                refused.read(
+                    "Input signal tuple",
+                    parse_i32_tuple(&self.input_lattice, "QPNOISE input tuple"),
+                )
             } else {
                 vec![0; output_lattice.len()]
             },
@@ -276,7 +318,11 @@ impl QuasiPeriodicNoiseDraft {
                 .additional_outputs
                 .iter()
                 .map(QpnoiseOutputDraft::resolve)
-                .collect::<Result<_, _>>()?,
+                .collect::<Result<_, _>>()
+                .unwrap_or_else(|reason| {
+                    refused.refuse_whole(reason);
+                    Vec::new()
+                }),
             noise_lattices,
             sources,
             integration_band: band,
@@ -288,17 +334,17 @@ impl QuasiPeriodicNoiseDraft {
             noise_figure: if self.noise_figure {
                 Some(QpnoiseNoiseFigure {
                     source_resistor: self.source_resistor.trim().into(),
-                    reference_temperature: value(
-                        &self.reference_temperature,
-                        "noise reference temperature",
-                    )?,
+                    reference_temperature: refused.read(
+                        "Reference temperature (K)",
+                        value(&self.reference_temperature, "noise reference temperature"),
+                    ),
                     reference_lattices: if self.reference_lattices.trim().is_empty() {
                         None
                     } else {
-                        Some(tuples(
-                            &self.reference_lattices,
-                            "noise figure reference tuple",
-                        )?)
+                        Some(refused.read(
+                            "Reference tuples (optional, one per line)",
+                            tuples(&self.reference_lattices, "noise figure reference tuple"),
+                        ))
                     },
                 })
             } else {
@@ -307,16 +353,25 @@ impl QuasiPeriodicNoiseDraft {
             solver: QuasiPeriodicLinearConfig {
                 method: self.linear_method,
                 restart: if iterative {
-                    parse_positive_usize(&self.krylov_restart, "Krylov restart")?
+                    refused.read(
+                        "Krylov restart vectors",
+                        parse_positive_usize(&self.krylov_restart, "Krylov restart"),
+                    )
                 } else {
                     defaults.restart
                 },
                 max_cycles: if iterative {
-                    parse_positive_usize(&self.krylov_cycles, "Krylov cycles")?
+                    refused.read(
+                        "Krylov restart cycles",
+                        parse_positive_usize(&self.krylov_cycles, "Krylov cycles"),
+                    )
                 } else {
                     defaults.max_cycles
                 },
-                relative_tolerance: value(&self.linear_tolerance, "adjoint relative tolerance")?,
+                relative_tolerance: refused.read(
+                    "Relative adjoint tolerance",
+                    value(&self.linear_tolerance, "adjoint relative tolerance"),
+                ),
             },
         };
         let spec = AnalysisSpec::Qpnoise {
@@ -345,8 +400,12 @@ impl QuasiPeriodicNoiseDraft {
             contributor_ranking: self.contributor_ranking,
             controls,
         };
-        spec.validate()?;
-        Ok(spec)
+        if refused.is_empty()
+            && let Err(reason) = spec.validate()
+        {
+            refused.refuse_whole(reason);
+        }
+        refused.finish(spec)
     }
     pub fn summary(&self) -> String {
         let output = if self.current_output {

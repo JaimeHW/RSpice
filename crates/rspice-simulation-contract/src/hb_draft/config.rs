@@ -1,5 +1,6 @@
 //! Harmonic balance solver configuration.
 
+use crate::field_refusal::Refusals;
 use serde::{Deserialize, Serialize};
 
 /// Solver type for Harmonic Balance
@@ -181,12 +182,20 @@ impl HbConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if !self.fundamental_freq.is_finite() || self.fundamental_freq <= 0.0 {
-            return Err("Fundamental frequency must be positive".to_string());
+            refused.refuse("Fundamental", "Fundamental frequency must be positive");
         }
 
         if self.num_harmonics == 0 {
-            return Err("Number of harmonics must be at least 1".to_string());
+            refused.refuse("Harmonics", "Number of harmonics must be at least 1");
         }
         if self
             .fundamental_source
@@ -194,27 +203,38 @@ impl HbConfig {
             .map(str::trim)
             .is_some_and(|name| name.is_empty())
         {
-            return Err("Fundamental tone source cannot be empty".to_string());
+            refused.refuse("Source", "Fundamental tone source cannot be empty");
         }
 
         if self.oversample < 2 {
-            return Err("Oversample factor must be at least 2".to_string());
+            refused.refuse("Oversample", "Oversample factor must be at least 2");
         }
 
         if !self.reltol.is_finite() || self.reltol <= 0.0 || self.reltol >= 1.0 {
-            return Err("Relative tolerance must be between 0 and 1".to_string());
+            refused.refuse(
+                "Relative tolerance",
+                "Relative tolerance must be between 0 and 1",
+            );
         }
 
         if !self.abstol.is_finite() || self.abstol <= 0.0 {
-            return Err("Absolute tolerance must be finite and positive".into());
+            refused.refuse(
+                "Absolute tolerance",
+                "Absolute tolerance must be finite and positive",
+            );
         }
         if self.max_mixing_order == 0 || !(1..=64).contains(&self.gmres_restart) {
-            return Err(
-                "Mixing order must be positive and GMRES restart must be between 1 and 64".into(),
+            refused.refuse(
+                if self.max_mixing_order == 0 {
+                    "Mixing order"
+                } else {
+                    "GMRES restart"
+                },
+                "Mixing order must be positive and GMRES restart must be between 1 and 64",
             );
         }
         if self.maxiter == 0 {
-            return Err("Maximum iterations must be at least 1".to_string());
+            refused.refuse("Max iterations", "Maximum iterations must be at least 1");
         }
 
         // The engine's own authored domain, not a looser one: the core builder
@@ -223,14 +243,15 @@ impl HbConfig {
         // solve ever takes. A first trial gentler than that is asked for with
         // the floor below, which the line search honours as authored.
         if !(0.1..=1.0).contains(&self.damping) {
-            return Err("Damping factor must be between 0.1 and 1".to_string());
+            refused.refuse("Damping", "Damping factor must be between 0.1 and 1");
         }
 
-        if !self.min_damping.is_finite()
-            || self.min_damping <= 0.0
-            || self.min_damping > self.damping
+        if refused.reads(&["Damping"])
+            && (!self.min_damping.is_finite()
+                || self.min_damping <= 0.0
+                || self.min_damping > self.damping)
         {
-            return Err(format!(
+            refused.refuse("Damping floor", format!(
                 "Damping floor must be greater than 0 and no greater than the damping factor ({})",
                 self.damping
             ));
@@ -240,16 +261,19 @@ impl HbConfig {
             .collocation_points
             .is_some_and(|points| points % 2 == 0)
         {
-            return Err("Collocation points must be an odd count".to_string());
+            refused.refuse(
+                "Collocation points",
+                "Collocation points must be an odd count",
+            );
         }
 
         // Validate additional tones
         for (i, tone) in self.additional_tones.iter().enumerate() {
             if !tone.frequency.is_finite() || tone.frequency <= 0.0 {
-                return Err(format!("Tone {} frequency must be positive", i + 2));
+                refused.refuse_whole(format!("Tone {} frequency must be positive", i + 2));
             }
             if tone.harmonics == 0 {
-                return Err(format!("Tone {} harmonics must be at least 1", i + 2));
+                refused.refuse_whole(format!("Tone {} harmonics must be at least 1", i + 2));
             }
             if tone
                 .source
@@ -257,11 +281,9 @@ impl HbConfig {
                 .map(str::trim)
                 .is_some_and(|name| name.is_empty())
             {
-                return Err(format!("Tone {} source cannot be empty", i + 2));
+                refused.refuse_whole(format!("Tone {} source cannot be empty", i + 2));
             }
         }
-
-        Ok(())
     }
 }
 

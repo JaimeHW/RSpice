@@ -10,6 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::AcDataParameterColumn;
+use crate::field_refusal::{FieldRefusal, Refusals, sweep_point_label};
 
 /// How the engine spells the temperature as a swept quantity, in degrees
 /// Celsius.
@@ -77,12 +78,34 @@ impl VariableSweep {
 
     /// The swept values in solve order, or why they do not read.
     pub fn values(&self) -> Result<Vec<f64>, String> {
+        let mut refused = Refusals::default();
+        let values = self.read_values(&mut refused);
+        refused.first(values)
+    }
+
+    /// Every refusal of the sweep, each at the row of its form that holds
+    /// it: the variable, the two ends, the point count, the frequency.
+    #[must_use]
+    pub fn refusals(&self, positive_frequency: bool) -> Vec<FieldRefusal> {
+        let mut refused = Refusals::default();
+        self.read_values(&mut refused);
+        refused.read("Frequency", self.frequency_hz(positive_frequency));
+        refused.into_vec()
+    }
+
+    /// The swept values, each problem kept in `refused` at its row.
+    fn read_values(&self, refused: &mut Refusals) -> Vec<f64> {
         let name = self.variable.trim();
         if name.is_empty() {
-            return Err("choose the variable it sweeps".to_owned());
+            refused.refuse("Variable", "choose the variable it sweeps");
+        } else if !rspice_core::netlist::data_table_parameter_name_is_valid(name) {
+            refused.refuse(
+                "Variable",
+                format!("{name} is not a variable name the engine reads"),
+            );
         }
-        if !rspice_core::netlist::data_table_parameter_name_is_valid(name) {
-            return Err(format!("{name} is not a variable name the engine reads"));
+        if !refused.is_empty() {
+            return Vec::new();
         }
         let read = |text: &str, what: &str| {
             if text.trim().is_empty() {
@@ -93,31 +116,42 @@ impl VariableSweep {
                 .filter(|value| value.is_finite())
                 .ok_or_else(|| format!("the {what} value {} does not read", text.trim()))
         };
-        let start = read(&self.start, "start")?;
-        let stop = read(&self.stop, "stop")?;
-        let points = self
-            .points
-            .trim()
-            .parse::<usize>()
-            .ok()
-            .filter(|points| *points > 0)
-            .ok_or_else(|| "the point count must be a whole number above zero".to_owned())?;
+        let start = refused.read("Start", read(&self.start, "start"));
+        let stop = refused.read("Stop", read(&self.stop, "stop"));
+        let points_label = sweep_point_label(self.spacing);
+        let points = refused.read(
+            points_label,
+            self.points
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|points| *points > 0)
+                .ok_or_else(|| "the point count must be a whole number above zero".to_owned()),
+        );
+        if !refused.is_empty() {
+            return Vec::new();
+        }
         let values = match self.spacing {
             LINEAR => linear(start, stop, points),
             spacing => {
                 let base = if spacing == 0 { 10.0 } else { 2.0 };
                 if start <= 0.0 || stop <= 0.0 {
-                    return Err(format!(
-                        "a spacing per {} needs a start and a stop above zero",
-                        if spacing == 0 { "decade" } else { "octave" }
-                    ));
+                    refused.refuse(
+                        if start <= 0.0 { "Start" } else { "Stop" },
+                        format!(
+                            "a spacing per {} needs a start and a stop above zero",
+                            if spacing == 0 { "decade" } else { "octave" }
+                        ),
+                    );
+                    return Vec::new();
                 }
                 if stop < start {
-                    return Err(
+                    refused.refuse(
+                        "Stop",
                         "the stop value must not be below the start value on a logarithmic \
-                         spacing"
-                            .to_owned(),
+                         spacing",
                     );
+                    return Vec::new();
                 }
                 logarithmic(start, stop, points, base)
             }
@@ -125,9 +159,13 @@ impl VariableSweep {
         if self.is_temperature()
             && let Some(cold) = values.iter().find(|value| **value < -273.15)
         {
-            return Err(format!("{cold} °C is below absolute zero"));
+            refused.refuse(
+                if start < -273.15 { "Start" } else { "Stop" },
+                format!("{cold} °C is below absolute zero"),
+            );
+            return Vec::new();
         }
-        Ok(values)
+        values
     }
 
     /// The frequency every value is solved at, in hertz. AC reads zero as

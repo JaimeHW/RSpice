@@ -1,6 +1,7 @@
 //! Harmonic balance tone dialog state.
 
 use super::{HbConfig, HbSolverType, HbToneConfig};
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::{format_freq, parse_si_value};
 
 /// Dialog state with string buffers for SI-prefix input
@@ -152,55 +153,101 @@ impl HbDialogState {
 
     /// Convert to config
     pub fn to_config(&self) -> Result<HbConfig, String> {
-        let fundamental = parse_si_value(&self.fundamental)
-            .map_err(|e| format!("Invalid fundamental frequency: {}", e))?;
+        self.read_config().map_err(first_reason)
+    }
 
-        let harmonics: u32 = self
-            .harmonics
-            .parse()
-            .map_err(|_| "Invalid harmonics count")?;
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
 
-        let oversample: u32 = self
-            .oversample
-            .parse()
-            .map_err(|_| "Invalid oversample factor")?;
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<HbConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let fundamental = refused.read(
+            "Fundamental",
+            parse_si_value(&self.fundamental)
+                .map_err(|e| format!("Invalid fundamental frequency: {}", e)),
+        );
 
-        let max_mixing_order: u32 = self
-            .max_mixing_order
-            .parse()
-            .map_err(|_| "Invalid mixing order")?;
+        let harmonics: u32 = refused.read(
+            "Harmonics",
+            self.harmonics
+                .parse()
+                .map_err(|_| "Invalid harmonics count".to_owned()),
+        );
 
-        let reltol =
-            parse_si_value(&self.reltol).map_err(|e| format!("Invalid tolerance: {}", e))?;
+        let oversample: u32 = refused.read(
+            "Oversample",
+            self.oversample
+                .parse()
+                .map_err(|_| "Invalid oversample factor".to_owned()),
+        );
 
-        let abstol = parse_si_value(&self.abstol)
-            .map_err(|e| format!("Invalid absolute tolerance: {}", e))?;
+        let max_mixing_order: u32 = refused.read(
+            "Mixing order",
+            self.max_mixing_order
+                .parse()
+                .map_err(|_| "Invalid mixing order".to_owned()),
+        );
 
-        let maxiter: u32 = self.maxiter.parse().map_err(|_| "Invalid max iterations")?;
+        let reltol = refused.read(
+            "Relative tolerance",
+            parse_si_value(&self.reltol).map_err(|e| format!("Invalid tolerance: {}", e)),
+        );
 
-        let damping: f64 = self.damping.parse().map_err(|_| "Invalid damping factor")?;
+        let abstol = refused.read(
+            "Absolute tolerance",
+            parse_si_value(&self.abstol).map_err(|e| format!("Invalid absolute tolerance: {}", e)),
+        );
 
-        let min_damping: f64 = self
-            .min_damping
-            .parse()
-            .map_err(|_| "Invalid damping floor")?;
+        let maxiter: u32 = refused.read(
+            "Max iterations",
+            self.maxiter
+                .parse()
+                .map_err(|_| "Invalid max iterations".to_owned()),
+        );
+
+        let damping: f64 = refused.read(
+            "Damping",
+            self.damping
+                .parse()
+                .map_err(|_| "Invalid damping factor".to_owned()),
+        );
+
+        let min_damping: f64 = refused.read(
+            "Damping floor",
+            self.min_damping
+                .parse()
+                .map_err(|_| "Invalid damping floor".to_owned()),
+        );
 
         let solver = match self.solver_idx {
             0 => HbSolverType::Newton,
             _ => HbSolverType::Krylov,
         };
 
-        let gmres_restart: u32 = self
-            .gmres_restart
-            .parse()
-            .map_err(|_| "Invalid GMRES restart")?;
+        let gmres_restart: u32 = refused.read(
+            "GMRES restart",
+            self.gmres_restart
+                .parse()
+                .map_err(|_| "Invalid GMRES restart".to_owned()),
+        );
 
         // Empty is the automatic grid, which is a configuration and not an
         // omission: the solver picks its own oversampled power-of-two FFT
         // size, and an authored count pins the minimal odd grid instead.
         let collocation_points = match self.collocation_points.trim() {
             "" => None,
-            text => Some(text.parse().map_err(|_| "Invalid collocation points")?),
+            text => Some(
+                refused.read(
+                    "Collocation points",
+                    text.parse()
+                        .map_err(|_| "Invalid collocation points".to_owned()),
+                ),
+            ),
         };
 
         let mut config = HbConfig {
@@ -236,12 +283,23 @@ impl HbDialogState {
                 continue;
             }
 
-            let freq = parse_si_value(&tone.frequency)
-                .map_err(|e| format!("Invalid tone {} frequency: {}", idx + 2, e))?;
-            let harm: u32 = tone
-                .harmonics
-                .parse()
-                .map_err(|_| format!("Invalid tone {} harmonics", idx + 2))?;
+            // A further tone's rows repeat the fundamental's labels, so its
+            // refusal names the tone and stands for the settings together.
+            let tone_values = parse_si_value(&tone.frequency)
+                .map_err(|e| format!("Invalid tone {} frequency: {}", idx + 2, e))
+                .and_then(|freq| {
+                    tone.harmonics
+                        .parse::<u32>()
+                        .map(|harm| (freq, harm))
+                        .map_err(|_| format!("Invalid tone {} harmonics", idx + 2))
+                });
+            let (freq, harm) = match tone_values {
+                Ok(values) => values,
+                Err(reason) => {
+                    refused.refuse_whole(reason);
+                    continue;
+                }
+            };
 
             let mut tone_cfg =
                 HbToneConfig::new(freq, harm).with_name(if tone.name.trim().is_empty() {
@@ -255,8 +313,8 @@ impl HbDialogState {
             config.additional_tones.push(tone_cfg);
         }
 
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     /// Initialize defaults if not already

@@ -19,7 +19,7 @@
 //! ```
 
 use crate::config::FrequencySweep;
-use crate::field_refusal::{FieldRefusal, sweep_point_label};
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason, sweep_point_label};
 use crate::periodic_carrier::PeriodicCarrier;
 
 use crate::options::{format_freq, parse_si_value};
@@ -245,62 +245,81 @@ impl PacConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the field
+    /// of the form that holds it.
+    fn refuse_into(&self, refused: &mut Refusals) {
         if self.start_freq <= 0.0 {
-            return Err("Start frequency must be positive".to_string());
+            refused.refuse("Start", "Start frequency must be positive");
         }
 
         if self.stop_freq <= 0.0 {
-            return Err("Stop frequency must be positive".to_string());
+            refused.refuse("Stop", "Stop frequency must be positive");
         }
 
-        if self.start_freq >= self.stop_freq {
-            return Err("Start frequency must be less than stop frequency".to_string());
+        if refused.reads(&["Start", "Stop"]) && self.start_freq >= self.stop_freq {
+            refused.refuse("Stop", "Start frequency must be less than stop frequency");
         }
 
         if self.num_points == 0 {
-            return Err("Number of points must be at least 1".to_string());
+            refused.refuse(
+                self.sweep_type.point_label(),
+                "Number of points must be at least 1",
+            );
         }
 
         // Each bound below is the engine's own, read off the `.PAC` arm that
         // parses the keyword, so the form refuses exactly what the card
         // cannot spell.
         if self.max_sideband < 0 {
-            return Err("Maximum sideband must be non-negative".to_string());
+            refused.refuse("Max sideband", "Maximum sideband must be non-negative");
         }
 
+        let sidebands = ["Max sideband", "Sideband min", "Sideband max"];
         let (resolved_min, resolved_max) = self.resolved_sidebands();
-        if resolved_min > resolved_max {
-            return Err(format!(
-                "Sideband min {resolved_min} is above sideband max {resolved_max}"
-            ));
+        if refused.reads(&sidebands) && resolved_min > resolved_max {
+            refused.refuse(
+                "Sideband min",
+                format!("Sideband min {resolved_min} is above sideband max {resolved_max}"),
+            );
         }
         // The engine refuses a card that both withholds sideband zero and
         // analyses no other sideband, whichever spelling stated the range.
-        if !self.include_dc && resolved_min == 0 && resolved_max == 0 {
-            return Err(
-                "Withholding sideband zero leaves this analysis with nothing to publish"
-                    .to_string(),
+        if refused.reads(&sidebands) && !self.include_dc && resolved_min == 0 && resolved_max == 0 {
+            refused.refuse(
+                "Include DC",
+                "Withholding sideband zero leaves this analysis with nothing to publish",
             );
         }
 
-        for (label, tolerance) in [("Relative", self.reltol), ("Absolute", self.abstol)] {
+        for (field, label, tolerance) in [
+            ("Relative tolerance", "Relative", self.reltol),
+            ("Absolute tolerance", "Absolute", self.abstol),
+        ] {
             if let Some(tolerance) = tolerance
                 && (!tolerance.is_finite() || tolerance <= 0.0)
             {
-                return Err(format!("{label} tolerance must be finite and positive"));
+                refused.refuse(
+                    field,
+                    format!("{label} tolerance must be finite and positive"),
+                );
             }
         }
 
         if self.input_source.is_empty() {
-            return Err("Input source must be specified".to_string());
+            refused.refuse("Input source", "Input source must be specified");
         }
 
         if self.output_node.is_empty() {
-            return Err("Output node must be specified".to_string());
+            refused.refuse("Output", "Output node must be specified");
         }
 
         if self.pac_magnitude <= 0.0 {
-            return Err("PAC magnitude must be positive".to_string());
+            refused.refuse("Magnitude", "PAC magnitude must be positive");
         }
 
         // The carrier is not validated here: it is a *dependency*, and the
@@ -309,7 +328,6 @@ impl PacConfig {
         // `dependency_configuration_issue` asks whether the bound carrier can
         // answer the measurement — which is the question a form field cannot
         // ask, because the answer depends on the instance it is bound to.
-        Ok(())
     }
 }
 
@@ -404,105 +422,70 @@ impl PacDialogState {
 
     /// Every refusal of these settings, each keyed to the field of the form
     /// that holds what is wrong, in the order [`Self::to_config`] reads them.
-    /// A field is read on its own, so several wrong fields are each refused;
-    /// what the settings refuse together is read once every field reads.
+    /// A field is read on its own, so several wrong fields are each refused.
     #[must_use]
     pub fn field_refusals(&self) -> Vec<FieldRefusal> {
-        let mut refused = Vec::new();
-        let mut read = |field: &'static str, outcome: Result<(), String>| {
-            if let Err(reason) = outcome {
-                refused.push(FieldRefusal::at(field, reason));
-            }
-        };
-        read(
-            "Start",
-            parse_si_value(&self.start_freq)
-                .map(drop)
-                .map_err(|e| format!("Invalid start frequency: {e}")),
-        );
-        read(
-            "Stop",
-            parse_si_value(&self.stop_freq)
-                .map(drop)
-                .map_err(|e| format!("Invalid stop frequency: {e}")),
-        );
-        read(
-            sweep_point_label(self.sweep_type_idx),
-            self.num_points
-                .parse::<u32>()
-                .map(drop)
-                .map_err(|_| "Invalid point count".to_owned()),
-        );
-        read(
-            "Max sideband",
-            self.max_sideband
-                .parse::<i32>()
-                .map(drop)
-                .map_err(|_| "Invalid sideband".to_owned()),
-        );
-        read(
-            "Sideband min",
-            optional_integer(&self.sideband_min, "sideband min").map(drop),
-        );
-        read(
-            "Sideband max",
-            optional_integer(&self.sideband_max, "sideband max").map(drop),
-        );
-        read(
-            "Relative tolerance",
-            optional_tolerance(&self.reltol, "relative tolerance").map(drop),
-        );
-        read(
-            "Absolute tolerance",
-            optional_tolerance(&self.abstol, "absolute tolerance").map(drop),
-        );
-        read(
-            "Magnitude",
-            self.pac_magnitude
-                .parse::<f64>()
-                .map(drop)
-                .map_err(|_| "Invalid magnitude".to_owned()),
-        );
-        if self.sweep_relative {
-            read(
-                "From harmonic",
-                relative_harmonic(&self.relative_harmonic).map(drop),
-            );
-        }
-        if refused.is_empty()
-            && let Err(reason) = self.to_config()
-        {
-            refused.push(FieldRefusal::whole(reason));
-        }
-        refused
+        self.read_config().err().unwrap_or_default()
     }
 
     /// Convert to config
     pub fn to_config(&self) -> Result<PacConfig, String> {
-        let start = parse_si_value(&self.start_freq)
-            .map_err(|e| format!("Invalid start frequency: {}", e))?;
+        self.read_config().map_err(first_reason)
+    }
 
-        let stop = parse_si_value(&self.stop_freq)
-            .map_err(|e| format!("Invalid stop frequency: {}", e))?;
+    /// The configuration these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<PacConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let start = refused.read(
+            "Start",
+            parse_si_value(&self.start_freq).map_err(|e| format!("Invalid start frequency: {e}")),
+        );
 
-        let points: u32 = self.num_points.parse().map_err(|_| "Invalid point count")?;
+        let stop = refused.read(
+            "Stop",
+            parse_si_value(&self.stop_freq).map_err(|e| format!("Invalid stop frequency: {e}")),
+        );
 
-        let max_sb: i32 = self.max_sideband.parse().map_err(|_| "Invalid sideband")?;
-        let sideband_min = optional_integer(&self.sideband_min, "sideband min")?;
-        let sideband_max = optional_integer(&self.sideband_max, "sideband max")?;
-        let reltol = optional_tolerance(&self.reltol, "relative tolerance")?;
-        let abstol = optional_tolerance(&self.abstol, "absolute tolerance")?;
+        let points: u32 = refused.read(
+            sweep_point_label(self.sweep_type_idx),
+            self.num_points
+                .parse()
+                .map_err(|_| "Invalid point count".to_owned()),
+        );
 
-        let mag: f64 = self
-            .pac_magnitude
-            .parse()
-            .map_err(|_| "Invalid magnitude")?;
+        let max_sb: i32 = refused.read(
+            "Max sideband",
+            self.max_sideband
+                .parse()
+                .map_err(|_| "Invalid sideband".to_owned()),
+        );
+        let sideband_min = refused.read(
+            "Sideband min",
+            optional_integer(&self.sideband_min, "sideband min"),
+        );
+        let sideband_max = refused.read(
+            "Sideband max",
+            optional_integer(&self.sideband_max, "sideband max"),
+        );
+        let reltol = refused.read(
+            "Relative tolerance",
+            optional_tolerance(&self.reltol, "relative tolerance"),
+        );
+        let abstol = refused.read(
+            "Absolute tolerance",
+            optional_tolerance(&self.abstol, "absolute tolerance"),
+        );
 
-        let relative_harmonic = if self.sweep_relative {
-            Some(relative_harmonic(&self.relative_harmonic)?)
-        } else {
-            None
-        };
+        let mag: f64 = refused.read(
+            "Magnitude",
+            self.pac_magnitude
+                .parse()
+                .map_err(|_| "Invalid magnitude".to_owned()),
+        );
+
+        let relative_harmonic = self
+            .sweep_relative
+            .then(|| refused.read("From harmonic", relative_harmonic(&self.relative_harmonic)));
 
         let sweep_type = match self.sweep_type_idx {
             0 => FrequencySweep::Decade,
@@ -529,8 +512,8 @@ impl PacDialogState {
             relative_harmonic,
         };
 
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     /// A fresh draft carried by the harmonic-balance steady state, the only

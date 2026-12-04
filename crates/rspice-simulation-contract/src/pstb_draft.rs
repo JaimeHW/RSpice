@@ -16,6 +16,7 @@
 //! + stabilitythreshold=1.000001 detectsubharmonics=yes
 //! ```
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::parse_si_value;
 use crate::stb_draft::{StbProbeReference, deleted_loop_probe_error};
 use serde::{Deserialize, Deserializer};
@@ -86,11 +87,19 @@ impl PstbConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.probe.is_empty() {
-            return Err("Choose the loop probe".to_string());
+            refused.refuse("Probe", "Choose the loop probe");
         }
         if self.max_harmonics == 0 {
-            return Err("Maximum harmonics must be at least 1".to_string());
+            refused.refuse("Harmonics", "Maximum harmonics must be at least 1");
         }
         // The engine's bound, not a looser one of the editor's own. The
         // physical boundary is |lambda| = 1: the parser refuses
@@ -99,11 +108,11 @@ impl PstbConfig {
         // outright. The line carries the key, so a form that admitted 0.5 would
         // write a deck the engine cannot read.
         if !self.stability_threshold.is_finite() || self.stability_threshold < 1.0 {
-            return Err(
+            refused.refuse(
+                "Unstable above",
                 "Stability threshold must be a finite magnitude of at least one".to_string(),
             );
         }
-        Ok(())
     }
 }
 
@@ -199,12 +208,30 @@ impl PstbDialogState {
 
     /// Convert to config
     pub fn to_config(&self) -> Result<PstbConfig, String> {
-        let max_harm: u32 = self
-            .max_harmonics
-            .parse()
-            .map_err(|_| "Invalid harmonics")?;
-        let stability_threshold = parse_si_value(&self.stability_threshold)
-            .map_err(|e| format!("Invalid stability threshold: {e}"))?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<PstbConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let max_harm: u32 = refused.read(
+            "Harmonics",
+            self.max_harmonics
+                .parse()
+                .map_err(|_| "Invalid harmonics".to_owned()),
+        );
+        let stability_threshold = refused.read(
+            "Unstable above",
+            parse_si_value(&self.stability_threshold)
+                .map_err(|e| format!("Invalid stability threshold: {e}")),
+        );
 
         let config = PstbConfig {
             probe: self.probe.clone(),
@@ -213,9 +240,8 @@ impl PstbDialogState {
             stability_threshold,
             detect_subharmonics: self.detect_subharmonics,
         };
-
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     /// Ensure initialized

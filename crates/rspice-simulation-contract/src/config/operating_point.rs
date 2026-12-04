@@ -1,5 +1,6 @@
 //! Operating-point execution settings, retained evidence bindings, and validation.
 
+use crate::field_refusal::Refusals;
 use serde::{Deserialize, Serialize};
 
 pub use rspice_results::operating_point::OpPreviousState;
@@ -358,17 +359,21 @@ impl OpBiasFiles {
         cards
     }
 
-    fn validate(&self) -> Result<(), String> {
-        for (file, field) in [(&self.load, "start from"), (&self.save, "save to")] {
+    /// Keep each bias file's problem in `refused`, at the row that names it.
+    fn refuse_into(&self, refused: &mut Refusals) {
+        for (file, field, row) in [
+            (&self.load, "start from", "Start from bias file"),
+            (&self.save, "save to", "Save bias to file"),
+        ] {
             if let Some(file) = file
                 && (file.name.trim().is_empty() || file.name.contains(['\n', '\r', '"']))
             {
-                return Err(format!(
-                    "Name the bias file to {field} on one line, without quotes"
-                ));
+                refused.refuse(
+                    row,
+                    format!("Name the bias file to {field} on one line, without quotes"),
+                );
             }
         }
-        Ok(())
     }
 }
 
@@ -396,27 +401,37 @@ impl Default for OpConfig {
 
 impl OpConfig {
     pub fn validate(&self) -> Result<(), String> {
-        self.bias_files.validate()?;
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule the configuration breaks in `refused`, each at the
+    /// row of the operating-point form that holds it where one does.
+    pub fn refuse_into(&self, refused: &mut Refusals) {
+        self.bias_files.refuse_into(refused);
         if !self.temperature_celsius.is_finite() || self.temperature_celsius <= -273.15 {
-            return Err(
-                "Operating-point temperature must be finite and above absolute zero".into(),
+            refused.refuse(
+                "Fixed temperature",
+                "Operating-point temperature must be finite and above absolute zero",
             );
         }
         if self.selected_devices.iter().any(|name| {
             name.is_empty() || name.trim() != name || name.chars().any(char::is_whitespace)
         }) {
-            return Err("Name each selected operating-point device as the netlist names it".into());
+            refused
+                .refuse_whole("Name each selected operating-point device as the netlist names it");
         }
         if self
             .selected_devices
             .windows(2)
             .any(|pair| pair[0] >= pair[1])
         {
-            return Err("Select each operating-point device once".into());
+            refused.refuse_whole("Select each operating-point device once");
         }
         if self.violation_devices.is_empty() != self.violation_source_content_digest.is_none() {
-            return Err(
-                "The operating point's SOA devices must name the netlist they were found in".into(),
+            refused.refuse_whole(
+                "The operating point's SOA devices must name the netlist they were found in",
             );
         }
         if self.violation_devices.iter().any(|name| {
@@ -426,16 +441,17 @@ impl OpConfig {
             .windows(2)
             .any(|pair| pair[0] >= pair[1])
         {
-            return Err(
-                "Name each operating-point SOA device once, as the netlist names it".into(),
-            );
+            refused
+                .refuse_whole("Name each operating-point SOA device once, as the netlist names it");
         }
-        if let Some(previous) = &self.previous_state {
-            previous.validate()?;
+        if let Some(previous) = &self.previous_state
+            && let Err(reason) = previous.validate()
+        {
+            refused.refuse_whole(reason);
         }
         if self.run_point.count == 0 || self.run_point.index >= self.run_point.count {
-            return Err(
-                "Operating-point run-point position is outside its retained sequence".into(),
+            refused.refuse_whole(
+                "Operating-point run-point position is outside its retained sequence",
             );
         }
         match (
@@ -446,9 +462,8 @@ impl OpConfig {
             (Some(supply), Some(nominal))
                 if supply.is_finite() && supply > 0.0 && nominal.is_finite() && nominal > 0.0 => {}
             _ => {
-                return Err(
-                    "Operating-point PVT supply and nominal voltages must be paired positive finite values"
-                        .into(),
+                refused.refuse_whole(
+                    "Operating-point PVT supply and nominal voltages must be paired positive finite values",
                 );
             }
         }
@@ -466,13 +481,15 @@ impl OpConfig {
             ),
         };
         if !startup_compatible {
-            return Err(format!(
-                "Operating-point initial guess '{}' is incompatible with node initialization '{}'",
-                self.initial_guess.display_name(),
-                self.node_initialization.display_name()
-            ));
+            refused.refuse(
+                "Node initialization",
+                format!(
+                    "Operating-point initial guess '{}' is incompatible with node initialization '{}'",
+                    self.initial_guess.display_name(),
+                    self.node_initialization.display_name()
+                ),
+            );
         }
-        Ok(())
     }
 
     /// Validate contextual bindings after immutable task preparation.

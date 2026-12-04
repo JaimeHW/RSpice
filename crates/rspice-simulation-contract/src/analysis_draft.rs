@@ -5,17 +5,18 @@ use serde::{Deserialize, Serialize};
 use crate::analysis_kind::AnalysisKind;
 use crate::drafts::{
     AcDataDraft, AcMismatchDraft, AcSetup, DcMismatchDraft, DcSetup, DistoDraft, FftDraft,
-    NoiseDraft, TranSetup, validate_ac_mismatch, validate_dc_mismatch,
+    NoiseDraft, TranSetup, dc_mismatch_refusals, validate_ac_mismatch,
 };
 use crate::envelope_draft::EnvelopeDialogState;
+use crate::field_refusal::FieldRefusal;
 use crate::fourier_draft::FourierDialogState;
 use crate::hb_draft::HbDialogState;
-use crate::hbnoise_draft::{HbNoiseDraft, validate_hbnoise};
+use crate::hbnoise_draft::{HbNoiseDraft, hbnoise_refusals};
 use crate::op_draft::OpDialogState;
 use crate::pac_draft::PacDialogState;
 use crate::periodic_carrier::PeriodicCarrier;
 use crate::periodic_network_draft::{
-    PeriodicNetworkDraft, validate_periodic_network, validate_psp_network,
+    PeriodicNetworkDraft, periodic_network_refusals, psp_network_refusals,
 };
 use crate::pnoise_draft::PnoiseDialogState;
 use crate::pss_draft::PssDialogState;
@@ -24,7 +25,7 @@ use crate::pxf_draft::PxfDialogState;
 use crate::pz_draft::PzDialogState;
 use crate::quasi_periodic_draft::{
     QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft, QuasiPeriodicSParameterDraft,
-    QuasiPeriodicTransferDraft, validate_qpss,
+    QuasiPeriodicTransferDraft, qpss_refusals,
 };
 use crate::sens_draft::SensDialogState;
 use crate::sp_draft::SpDialogState;
@@ -465,7 +466,7 @@ impl AnalysisDraft {
     /// Why the draft's transient times cannot run, from the draft alone. A DC
     /// sensitivity perturbs its own operating point, so only the AC kind
     /// reads a transient's state.
-    fn small_signal_at_error(&self) -> Option<String> {
+    fn small_signal_at_refusal(&self) -> Option<FieldRefusal> {
         let at = self.small_signal_at()?;
         if at.is_operating_point() {
             return None;
@@ -473,12 +474,12 @@ impl AnalysisDraft {
         if let Self::Sensitivity(draft) = self
             && draft.sens_type_idx == 0
         {
-            return Some(
-                "a DC sensitivity runs at its operating point; choose AC to run at transient times"
-                    .to_owned(),
-            );
+            return Some(FieldRefusal::at(
+                "At",
+                "a DC sensitivity runs at its operating point; choose AC to run at transient times",
+            ));
         }
-        at.configuration_error()
+        at.refusal()
     }
 
     /// The sweep over a variable an AC or noise analysis runs instead of a
@@ -495,49 +496,63 @@ impl AnalysisDraft {
     /// Why the draft's sweep over a variable cannot run, from the draft
     /// alone. Each value re-solves its own operating point, so a sweep over
     /// a variable does not read a transient's states.
-    fn variable_sweep_error(&self) -> Option<String> {
-        let sweep = self.variable_sweep()?;
+    fn variable_sweep_refusals(&self) -> Vec<FieldRefusal> {
+        let Some(sweep) = self.variable_sweep() else {
+            return Vec::new();
+        };
         if self
             .small_signal_at()
             .is_some_and(|at| !at.is_operating_point())
         {
-            return Some(
+            return vec![FieldRefusal::at(
+                "At",
                 "a sweep over a variable solves the operating point at each value; set At to \
-                 the operating point or sweep frequency"
-                    .to_owned(),
-            );
+                 the operating point or sweep frequency",
+            )];
         }
-        sweep.table(matches!(self, Self::Noise(_))).err()
+        sweep.refusals(matches!(self, Self::Noise(_)))
     }
 
     /// Validate, from the draft alone, the drafts whose engines are not yet
     /// available, the transient's noise block and a small-signal analysis's
     /// transient times.
     pub fn manifest_configuration_error(&self) -> Option<String> {
-        if let Some(error) = self.variable_sweep_error() {
-            return Some(error);
+        self.manifest_refusals()
+            .into_iter()
+            .next()
+            .map(|refusal| refusal.reason)
+    }
+
+    /// Every refusal [`Self::manifest_configuration_error`] reads, each at
+    /// the field of the analysis's form that holds it where one does. The
+    /// sweep over a variable and the transient times come first, as the
+    /// single reason states them.
+    #[must_use]
+    pub fn manifest_refusals(&self) -> Vec<FieldRefusal> {
+        let refusals = self.variable_sweep_refusals();
+        if !refusals.is_empty() {
+            return refusals;
         }
-        if let Some(error) = self.small_signal_at_error() {
-            return Some(error);
+        if let Some(refusal) = self.small_signal_at_refusal() {
+            return vec![refusal];
         }
+        let whole = |error: Option<String>| error.map(FieldRefusal::whole).into_iter().collect();
         match self {
-            Self::Noise(draft) => draft.to_config().err(),
-            Self::Transient(draft) => draft
-                .noise_configuration_error()
-                .or_else(|| draft.cards_configuration_error()),
-            Self::Qpss(draft) => validate_qpss(draft),
-            Self::Hbsp(draft) => validate_periodic_network(draft),
-            Self::Psp(draft) => validate_psp_network(draft),
-            Self::Hbnoise(draft) => validate_hbnoise(draft),
-            Self::Qpac(draft) => draft.to_spec().err(),
-            Self::Qpnoise(draft) => draft.to_spec().err(),
-            Self::Qpxf(draft) => draft.to_spec().err(),
-            Self::Qpsp(draft) => draft.to_spec().err(),
-            Self::DcMismatch(draft) => validate_dc_mismatch(draft),
-            Self::AcMismatch(draft) => validate_ac_mismatch(draft),
-            Self::AcData(draft) => draft.to_config().err(),
-            Self::Fft(draft) => draft.to_request().err(),
-            _ => None,
+            Self::Noise(draft) => draft.field_refusals(),
+            Self::Transient(draft) => draft.manifest_refusals(),
+            Self::Qpss(draft) => qpss_refusals(draft),
+            Self::Hbsp(draft) => periodic_network_refusals(draft),
+            Self::Psp(draft) => psp_network_refusals(draft),
+            Self::Hbnoise(draft) => hbnoise_refusals(draft),
+            Self::Qpac(draft) => draft.field_refusals(),
+            Self::Qpnoise(draft) => draft.field_refusals(),
+            Self::Qpxf(draft) => draft.field_refusals(),
+            Self::Qpsp(draft) => whole(draft.to_spec().err()),
+            Self::DcMismatch(draft) => dc_mismatch_refusals(draft),
+            Self::AcMismatch(draft) => whole(validate_ac_mismatch(draft)),
+            Self::AcData(draft) => draft.field_refusals(),
+            Self::Fft(draft) => whole(draft.to_request().err()),
+            _ => Vec::new(),
         }
     }
 

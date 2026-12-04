@@ -40,6 +40,7 @@
 //! so the whole periodic family reads one way.
 
 use crate::config::FrequencySweep;
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::periodic_carrier::PeriodicCarrier;
 
 use crate::options::{format_freq, parse_si_value};
@@ -168,47 +169,67 @@ impl PxfConfig {
 
     /// Validate configuration
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.start_freq <= 0.0 {
-            return Err("Start frequency must be positive".to_string());
+            refused.refuse("Start", "Start frequency must be positive");
         }
         if self.stop_freq <= 0.0 {
-            return Err("Stop frequency must be positive".to_string());
+            refused.refuse("Stop", "Stop frequency must be positive");
         }
-        if self.start_freq >= self.stop_freq {
-            return Err("Start frequency must be less than stop frequency".to_string());
+        if refused.reads(&["Start", "Stop"]) && self.start_freq >= self.stop_freq {
+            refused.refuse("Stop", "Start frequency must be less than stop frequency");
         }
         if self.num_points == 0 {
-            return Err("Number of points must be at least 1".to_string());
+            refused.refuse(
+                self.sweep_type.point_label(),
+                "Number of points must be at least 1",
+            );
         }
         if self.output_node.is_empty() {
-            return Err("Output node must be specified".to_string());
+            refused.refuse("Output", "Output node must be specified");
         }
         if self.input_source.is_empty() {
-            return Err("Input source must be specified".to_string());
+            refused.refuse("Input source", "Input source must be specified");
         }
         if self.max_sideband < 0 {
-            return Err("Maximum sideband must be non-negative".to_string());
+            refused.refuse("Max sideband", "Maximum sideband must be non-negative");
         }
         // The card refuses a conversion depth it then measures outside of, and
         // so does the manual-deck reader. Without this the form could write a
         // line the engine will not read: a transfer between two sidebands the
         // solve it asked for does not contain.
-        for (label, sideband) in [
-            ("Input", self.input_sideband),
-            ("Output", self.output_sideband),
+        for (field, label, sideband) in [
+            ("In sideband", "Input", self.input_sideband),
+            ("Out sideband", "Output", self.output_sideband),
         ] {
-            if sideband.saturating_abs() > self.max_sideband {
-                return Err(format!(
-                    "{label} sideband {sideband} lies outside the maximum sideband {}",
-                    self.max_sideband
-                ));
+            if refused.reads(&["Max sideband"]) && sideband.saturating_abs() > self.max_sideband {
+                refused.refuse(
+                    field,
+                    format!(
+                        "{label} sideband {sideband} lies outside the maximum sideband {}",
+                        self.max_sideband
+                    ),
+                );
             }
         }
-        for (label, tolerance) in [("Relative", self.reltol), ("Absolute", self.abstol)] {
+        for (field, label, tolerance) in [
+            ("Relative tolerance", "Relative", self.reltol),
+            ("Absolute tolerance", "Absolute", self.abstol),
+        ] {
             if let Some(tolerance) = tolerance
                 && (!tolerance.is_finite() || tolerance <= 0.0)
             {
-                return Err(format!("{label} tolerance must be finite and positive"));
+                refused.refuse(
+                    field,
+                    format!("{label} tolerance must be finite and positive"),
+                );
             }
         }
         // The carrier is not validated here: it is a *dependency*, and the
@@ -217,7 +238,6 @@ impl PxfConfig {
         // `dependency_configuration_issue` asks whether the bound carrier can
         // answer the measurement — which is the question a form field cannot
         // ask, because the answer depends on the instance it is bound to.
-        Ok(())
     }
 }
 
@@ -290,23 +310,51 @@ impl PxfDialogState {
 
     /// Convert to config
     pub fn to_config(&self) -> Result<PxfConfig, String> {
-        let start = parse_si_value(&self.start_freq)
-            .map_err(|e| format!("Invalid start frequency: {}", e))?;
-        let stop = parse_si_value(&self.stop_freq)
-            .map_err(|e| format!("Invalid stop frequency: {}", e))?;
-        let points: u32 = self.num_points.parse().map_err(|_| "Invalid point count")?;
-        let out_sb: i32 = self
-            .output_sideband
-            .parse()
-            .map_err(|_| "Invalid output sideband")?;
-        let in_sb: i32 = self
-            .input_sideband
-            .parse()
-            .map_err(|_| "Invalid input sideband")?;
-        let max_sb: i32 = self
-            .max_sideband
-            .parse()
-            .map_err(|_| "Invalid max sideband")?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<PxfConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let start = refused.read(
+            "Start",
+            parse_si_value(&self.start_freq).map_err(|e| format!("Invalid start frequency: {}", e)),
+        );
+        let stop = refused.read(
+            "Stop",
+            parse_si_value(&self.stop_freq).map_err(|e| format!("Invalid stop frequency: {}", e)),
+        );
+        let points: u32 = refused.read(
+            crate::field_refusal::sweep_point_label(self.sweep_type_idx),
+            self.num_points
+                .parse()
+                .map_err(|_| "Invalid point count".to_owned()),
+        );
+        let out_sb: i32 = refused.read(
+            "Out sideband",
+            self.output_sideband
+                .parse()
+                .map_err(|_| "Invalid output sideband".to_owned()),
+        );
+        let in_sb: i32 = refused.read(
+            "In sideband",
+            self.input_sideband
+                .parse()
+                .map_err(|_| "Invalid input sideband".to_owned()),
+        );
+        let max_sb: i32 = refused.read(
+            "Max sideband",
+            self.max_sideband
+                .parse()
+                .map_err(|_| "Invalid max sideband".to_owned()),
+        );
 
         let sweep_type = match self.sweep_type_idx {
             0 => FrequencySweep::Decade,
@@ -325,13 +373,19 @@ impl PxfDialogState {
             input_source: self.input_source.clone(),
             input_sideband: in_sb,
             max_sideband: max_sb,
-            reltol: optional_tolerance(&self.reltol, "relative tolerance")?,
-            abstol: optional_tolerance(&self.abstol, "absolute tolerance")?,
+            reltol: refused.read(
+                "Relative tolerance",
+                optional_tolerance(&self.reltol, "relative tolerance"),
+            ),
+            abstol: refused.read(
+                "Absolute tolerance",
+                optional_tolerance(&self.abstol, "absolute tolerance"),
+            ),
             carrier: PeriodicCarrier::at(self.carrier_idx),
         };
 
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     /// Ensure initialized

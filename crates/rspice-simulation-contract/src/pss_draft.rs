@@ -5,6 +5,7 @@
 //! preflight so incomplete edits can be saved without silently changing the
 //! last valid execution request.
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::options::{IntegrationMethod, format_freq, parse_si_value};
@@ -96,11 +97,22 @@ impl Default for PssConfig {
 
 impl PssConfig {
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if !self.fund_freq.is_finite() || self.fund_freq <= 0.0 {
-            return Err("Fundamental frequency must be finite and positive".to_owned());
+            refused.refuse(
+                "Fundamental",
+                "Fundamental frequency must be finite and positive",
+            );
         }
         if !self.osc_mode && self.tone_sources.is_empty() {
-            return Err("At least one periodic tone source is required".to_owned());
+            refused.refuse("Tones", "At least one periodic tone source is required");
         }
         // A tone list under autonomous mode is a control that does nothing.
         // The engine's own PSS configuration carries no tone field
@@ -111,7 +123,7 @@ impl PssConfig {
         // authored list the run will not read — and naming the tones makes the
         // refusal actionable: the fix is to delete exactly these.
         if self.osc_mode && !self.tone_sources.is_empty() {
-            return Err(format!(
+            refused.refuse("Tones", format!(
                 "An autonomous oscillator takes its period from the oscillator node and reads no \
                  tone list; remove {} from the tone source list",
                 named_tones(&self.tone_sources)
@@ -119,33 +131,45 @@ impl PssConfig {
         }
         for (index, source) in self.tone_sources.iter().enumerate() {
             if source.trim().is_empty() || source.chars().any(char::is_control) {
-                return Err(format!(
-                    "Tone source {} is not a valid source name",
-                    index + 1
-                ));
+                refused.refuse(
+                    "Tones",
+                    format!("Tone source {} is not a valid source name", index + 1),
+                );
             }
             if self.tone_sources[..index]
                 .iter()
                 .any(|prior| prior.eq_ignore_ascii_case(source))
             {
-                return Err(format!("Tone source '{source}' is listed more than once"));
+                refused.refuse(
+                    "Tones",
+                    format!("Tone source '{source}' is listed more than once"),
+                );
             }
         }
         if self.points_per_period < 16 {
-            return Err("Shooting points must be at least 16".to_owned());
+            refused.refuse("Shooting points", "Shooting points must be at least 16");
         }
-        let minimum_points = self
-            .num_harmonics
-            .max(1)
-            .checked_mul(2)
-            .ok_or_else(|| "Save harmonics exceeds the supported numeric range".to_owned())?;
-        if self.points_per_period < minimum_points {
-            return Err(
-                "Shooting points must be at least twice the retained harmonic count".to_owned(),
-            );
+        match self.num_harmonics.max(1).checked_mul(2) {
+            None => refused.refuse(
+                "Save harmonics",
+                "Save harmonics exceeds the supported numeric range",
+            ),
+            Some(minimum_points)
+                if refused.reads(&["Save harmonics"])
+                    && self.points_per_period < minimum_points =>
+            {
+                refused.refuse(
+                    "Shooting points",
+                    "Shooting points must be at least twice the retained harmonic count",
+                );
+            }
+            Some(_) => {}
         }
         if !self.tolerance.is_finite() || self.tolerance <= 0.0 {
-            return Err("Period tolerance must be finite and positive".to_owned());
+            refused.refuse(
+                "Period tolerance",
+                "Period tolerance must be finite and positive",
+            );
         }
         // The engine's own bound, taken here so the form refuses what the card
         // cannot spell rather than letting preparation refuse the deck:
@@ -154,34 +178,48 @@ impl PssConfig {
         // `TSTABPERIODS` arm), and `TSTAB=0` does not mean "no stabilization"
         // — it means "take the window from the period count" instead.
         if self.tstab_periods == 0 {
-            return Err("Stabilization cycles must be at least 1".to_owned());
+            refused.refuse(
+                "Stabilization cycles",
+                "Stabilization cycles must be at least 1",
+            );
         }
         // Each bound below is the engine's own, taken from the card arm that
         // reads the keyword and from `PssConfig::validate`. A looser one here
         // would queue a run the deck cannot spell; a tighter one would refuse
         // a deck the engine accepts.
         if !self.tstab.is_finite() || self.tstab < 0.0 {
-            return Err("Stabilization time must be finite and non-negative".to_owned());
+            refused.refuse(
+                "Stabilization time",
+                "Stabilization time must be finite and non-negative",
+            );
         }
         if self.max_iterations == 0 {
-            return Err("Max iterations must be at least 1".to_owned());
+            refused.refuse("Max iterations", "Max iterations must be at least 1");
         }
         if !self.abstol.is_finite() || self.abstol <= 0.0 {
-            return Err("Absolute tolerance must be finite and positive".to_owned());
+            refused.refuse(
+                "Absolute tolerance",
+                "Absolute tolerance must be finite and positive",
+            );
         }
         // `PssConfig::with_damping` clamps to this range and the card's
         // `DAMPING` arm refuses outside it. Refused rather than clamped, so a
         // form showing 0.05 never runs a solve damped at 0.1.
         if !self.damping.is_finite() || !(0.1..=1.0).contains(&self.damping) {
-            return Err("Damping must be between 0.1 and 1".to_owned());
+            refused.refuse("Damping", "Damping must be between 0.1 and 1");
         }
         if !self.max_period_change.is_finite() || self.max_period_change <= 0.0 {
-            return Err("Max period change must be finite and positive".to_owned());
+            refused.refuse(
+                "Max period change",
+                "Max period change must be finite and positive",
+            );
         }
         if self.osc_mode && self.osc_node.trim().is_empty() {
-            return Err("Oscillator node is required for an autonomous oscillator".to_owned());
+            refused.refuse(
+                "Oscillator node",
+                "Oscillator node is required for an autonomous oscillator",
+            );
         }
-        Ok(())
     }
 
     /// The `.PSS` card the engine reads, in the engine's own grammar.
@@ -424,30 +462,71 @@ impl PssDialogState {
     }
 
     pub fn to_config(&self) -> Result<PssConfig, String> {
-        let fund_freq =
-            parse_si_value(&self.fund_freq).map_err(|error| format!("Bad frequency: {error}"))?;
-        let tone_sources = parse_tone_sources(&self.tone_sources)?;
-        let tstab_periods = parse_usize(&self.tstab_periods, "stabilization cycles")?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<PssConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let fund_freq = refused.read(
+            "Fundamental",
+            parse_si_value(&self.fund_freq).map_err(|error| format!("Bad frequency: {error}")),
+        );
+        let tone_sources = refused.read("Tones", parse_tone_sources(&self.tone_sources));
+        let tstab_periods = refused.read(
+            "Stabilization cycles",
+            parse_usize(&self.tstab_periods, "stabilization cycles"),
+        );
         // An empty well is the engine's zero rather than a parse failure: the
         // field's own hint says the period count decides when it is blank, and
         // clearing it has to be how a reader says that.
         let tstab = if self.tstab.trim().is_empty() {
             0.0
         } else {
-            parse_si_value(&self.tstab)
-                .map_err(|error| format!("Bad stabilization time: {error}"))?
+            refused.read(
+                "Stabilization time",
+                parse_si_value(&self.tstab)
+                    .map_err(|error| format!("Bad stabilization time: {error}")),
+            )
         };
-        let max_iterations = parse_usize(&self.max_iterations, "max iterations")?;
-        let abstol = parse_si_value(&self.abstol)
-            .map_err(|error| format!("Bad absolute tolerance: {error}"))?;
-        let damping =
-            parse_si_value(&self.damping).map_err(|error| format!("Bad damping: {error}"))?;
-        let max_period_change = parse_si_value(&self.max_period_change)
-            .map_err(|error| format!("Bad max period change: {error}"))?;
-        let points_per_period = parse_usize(&self.points_per_period, "shooting points")?;
-        let tolerance = parse_si_value(&self.tolerance)
-            .map_err(|error| format!("Bad period tolerance: {error}"))?;
-        let num_harmonics = parse_usize(&self.num_harmonics, "save harmonics")?;
+        let max_iterations = refused.read(
+            "Max iterations",
+            parse_usize(&self.max_iterations, "max iterations"),
+        );
+        let abstol = refused.read(
+            "Absolute tolerance",
+            parse_si_value(&self.abstol)
+                .map_err(|error| format!("Bad absolute tolerance: {error}")),
+        );
+        let damping = refused.read(
+            "Damping",
+            parse_si_value(&self.damping).map_err(|error| format!("Bad damping: {error}")),
+        );
+        let max_period_change = refused.read(
+            "Max period change",
+            parse_si_value(&self.max_period_change)
+                .map_err(|error| format!("Bad max period change: {error}")),
+        );
+        let points_per_period = refused.read(
+            "Shooting points",
+            parse_usize(&self.points_per_period, "shooting points"),
+        );
+        let tolerance = refused.read(
+            "Period tolerance",
+            parse_si_value(&self.tolerance)
+                .map_err(|error| format!("Bad period tolerance: {error}")),
+        );
+        let num_harmonics = refused.read(
+            "Save harmonics",
+            parse_usize(&self.num_harmonics, "save harmonics"),
+        );
         let config = PssConfig {
             integration_method: integration_method_at(self.integration_method_idx),
             fund_freq,
@@ -465,8 +544,8 @@ impl PssDialogState {
             num_harmonics,
             verbose: self.verbose,
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

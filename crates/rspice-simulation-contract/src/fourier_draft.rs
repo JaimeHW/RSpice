@@ -3,6 +3,7 @@
 //! Configuration for Fourier/spectral analysis of transient waveforms.
 //! Computes harmonic distortion (THD), spectral content, and fundamental metrics.
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::fourier_output::{fourier_card_output, split_fourier_output};
 use crate::options::{format_freq, parse_si_value};
 
@@ -104,38 +105,59 @@ impl FourierConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if !self.fundamental_freq.is_finite() || self.fundamental_freq <= 0.0 {
-            return Err("Fundamental frequency must be finite and positive".into());
+            refused.refuse(
+                "Fundamental",
+                "Fundamental frequency must be finite and positive",
+            );
         }
         if self.num_harmonics == 0 {
-            return Err("Number of harmonics must be at least 1".into());
+            refused.refuse("Harmonics", "Number of harmonics must be at least 1");
         }
         if self.output_node.is_empty() {
-            return Err("Output node must be specified".into());
+            refused.refuse("Output", "Output node must be specified");
         }
         for (index, output) in self.additional_outputs.iter().enumerate() {
-            split_fourier_output(output)
-                .map_err(|error| format!("Output {}: {error}", index + 2))?;
+            if let Err(error) = split_fourier_output(output) {
+                refused.refuse_whole(format!("Output {}: {error}", index + 2));
+            }
         }
         if !self.start_time.is_finite() || !self.stop_time.is_finite() {
-            return Err("Analysis window times must be finite".into());
+            refused.refuse(
+                if self.start_time.is_finite() {
+                    "To"
+                } else {
+                    "From"
+                },
+                "Analysis window times must be finite",
+            );
         }
         if self.start_time < 0.0 {
-            return Err("Start time must be non-negative".into());
+            refused.refuse("From", "Start time must be non-negative");
         }
-        if self.stop_time <= self.start_time {
-            return Err("Stop time must be after start time".into());
+        if refused.reads(&["From", "To"]) && self.stop_time <= self.start_time {
+            refused.refuse("To", "Stop time must be after start time");
         }
         if self.num_periods == 0 {
-            return Err("Number of periods must be at least 1".into());
+            refused.refuse("Periods", "Number of periods must be at least 1");
         }
         let available = self.periods_in_window();
-        if !available.is_finite()
+        if refused.reads(&["Fundamental", "From", "To", "Periods"]) && !available.is_finite()
             || available + 16.0 * f64::EPSILON * available.abs() < self.num_periods as f64
         {
-            return Err("Analysis window must contain the requested complete periods".into());
+            refused.refuse(
+                "Periods",
+                "Analysis window must contain the requested complete periods",
+            );
         }
-        Ok(())
     }
 }
 
@@ -184,18 +206,47 @@ impl FourierDialogState {
     }
 
     pub fn to_config(&self) -> Result<FourierConfig, String> {
-        let fund = parse_si_value(&self.fundamental).map_err(|e| format!("Bad freq: {}", e))?;
-        let harm: u32 = self.harmonics.parse().map_err(|_| "Bad harmonics")?;
-        let start = parse_si_value(&self.start_time).map_err(|e| format!("Bad start: {}", e))?;
-        let stop = parse_si_value(&self.stop_time).map_err(|e| format!("Bad stop: {}", e))?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<FourierConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let fund = refused.read(
+            "Fundamental",
+            parse_si_value(&self.fundamental).map_err(|e| format!("Bad freq: {}", e)),
+        );
+        let harm: u32 = refused.read(
+            "Harmonics",
+            self.harmonics
+                .parse()
+                .map_err(|_| "Bad harmonics".to_owned()),
+        );
+        let start = refused.read(
+            "From",
+            parse_si_value(&self.start_time).map_err(|e| format!("Bad start: {}", e)),
+        );
+        let stop = refused.read(
+            "To",
+            parse_si_value(&self.stop_time).map_err(|e| format!("Bad stop: {}", e)),
+        );
 
         let config = FourierConfig {
             fundamental_freq: fund,
             num_harmonics: harm,
-            num_periods: self
-                .periods
-                .parse()
-                .map_err(|_| "Periods must be a positive integer")?,
+            num_periods: refused.read(
+                "Periods",
+                self.periods
+                    .parse()
+                    .map_err(|_| "Periods must be a positive integer".to_owned()),
+            ),
             output_node: self.output_node.clone(),
             output_ref: self.output_ref.trim().to_owned(),
             additional_outputs: self
@@ -209,8 +260,8 @@ impl FourierDialogState {
             compute_thd: self.compute_thd,
             normalize: self.normalize,
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

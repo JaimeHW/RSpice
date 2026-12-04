@@ -3,6 +3,7 @@ use crate::analysis_spec::{AnalysisSpec, QpacControls};
 use crate::config::FrequencySweep;
 use crate::drafts::FrequencySweepDraft;
 use crate::drafts::parse::{parse_i32_tuple, parse_positive_usize};
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use rspice_core::analysis::quasi_periodic::{
     QuasiPeriodicAcConfig, QuasiPeriodicLinearConfig, QuasiPeriodicLinearMethod,
 };
@@ -61,58 +62,94 @@ fn value(text: &str, field: &str) -> Result<f64, String> {
 
 impl QuasiPeriodicAcDraft {
     pub fn to_spec(&self) -> Result<AnalysisSpec, String> {
+        self.read_spec().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_spec().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_spec(&self) -> Result<AnalysisSpec, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_offsets) =
             if self.explicit_offsets.trim().is_empty() {
                 (
-                    value(&self.sweep.start, "QPAC start frequency")?,
-                    value(&self.sweep.stop, "QPAC stop frequency")?,
-                    parse_positive_usize(&self.sweep.points, "QPAC frequency points")?,
+                    refused.read("Start", value(&self.sweep.start, "QPAC start frequency")),
+                    refused.read("Stop", value(&self.sweep.stop, "QPAC stop frequency")),
+                    refused.read(
+                        crate::field_refusal::sweep_point_label(self.sweep.sweep),
+                        parse_positive_usize(&self.sweep.points, "QPAC frequency points"),
+                    ),
                     match self.sweep.sweep {
                         0 => FrequencySweep::Decade,
                         1 => FrequencySweep::Octave,
                         2 => FrequencySweep::Linear,
-                        _ => return Err("QPAC frequency sweep mode is invalid".into()),
+                        _ => {
+                            refused.refuse("Spacing", "QPAC frequency sweep mode is invalid");
+                            FrequencySweep::Linear
+                        }
                     },
                     None,
                 )
             } else {
-                let offsets = self
-                    .explicit_offsets
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|v| !v.is_empty())
-                    .map(|v| value(v, "QPAC probe offset"))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let offsets = refused.read(
+                    "Explicit probe offsets (optional)",
+                    self.explicit_offsets
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|v| !v.is_empty())
+                        .map(|v| value(v, "QPAC probe offset"))
+                        .collect::<Result<Vec<_>, _>>(),
+                );
                 (0.0, 0.0, 1, FrequencySweep::Linear, Some(offsets))
             };
         let defaults = QuasiPeriodicLinearConfig::default();
         let iterative = self.linear_method != QuasiPeriodicLinearMethod::Direct;
         let controls = QpacControls {
-            magnitude: value(&self.magnitude, "QPAC magnitude")?,
-            phase_degrees: value(&self.phase_degrees, "QPAC phase")?,
+            magnitude: refused.read(
+                "Drive magnitude (V or A)",
+                value(&self.magnitude, "QPAC magnitude"),
+            ),
+            phase_degrees: refused.read(
+                "Drive phase (degrees)",
+                value(&self.phase_degrees, "QPAC phase"),
+            ),
             explicit_offsets,
             solver: QuasiPeriodicAcConfig {
                 linear: QuasiPeriodicLinearConfig {
                     method: self.linear_method,
                     restart: if iterative {
-                        parse_positive_usize(&self.krylov_restart, "QPAC Krylov restart")?
+                        refused.read(
+                            "Krylov restart vectors",
+                            parse_positive_usize(&self.krylov_restart, "QPAC Krylov restart"),
+                        )
                     } else {
                         defaults.restart
                     },
                     max_cycles: if iterative {
-                        parse_positive_usize(&self.krylov_cycles, "QPAC Krylov cycles")?
+                        refused.read(
+                            "Krylov restart cycles",
+                            parse_positive_usize(&self.krylov_cycles, "QPAC Krylov cycles"),
+                        )
                     } else {
                         defaults.max_cycles
                     },
-                    relative_tolerance: value(&self.linear_tolerance, "QPAC relative tolerance")?,
+                    relative_tolerance: refused.read(
+                        "Relative equation tolerance",
+                        value(&self.linear_tolerance, "QPAC relative tolerance"),
+                    ),
                 },
-                current_absolute_tolerance: value(
-                    &self.current_absolute_tolerance,
-                    "QPAC current tolerance",
-                )?,
-                voltage_absolute_tolerance: value(
-                    &self.voltage_absolute_tolerance,
-                    "QPAC voltage tolerance",
-                )?,
+                current_absolute_tolerance: refused.read(
+                    "Absolute current tolerance (A)",
+                    value(&self.current_absolute_tolerance, "QPAC current tolerance"),
+                ),
+                voltage_absolute_tolerance: refused.read(
+                    "Absolute voltage tolerance (V)",
+                    value(&self.voltage_absolute_tolerance, "QPAC voltage tolerance"),
+                ),
             },
         };
         let spec = AnalysisSpec::Qpac {
@@ -123,12 +160,22 @@ impl QuasiPeriodicAcDraft {
             input_source: self.input_source.trim().into(),
             output_node: Some(self.output_node.trim().into()),
             output_ref: self.output_ref.trim().into(),
-            input_lattice: parse_i32_tuple(&self.input_lattice, "QPAC input tuple")?,
-            output_lattice: parse_i32_tuple(&self.output_lattice, "QPAC output tuple")?,
+            input_lattice: refused.read(
+                "Input lattice",
+                parse_i32_tuple(&self.input_lattice, "QPAC input tuple"),
+            ),
+            output_lattice: refused.read(
+                "Output lattice",
+                parse_i32_tuple(&self.output_lattice, "QPAC output tuple"),
+            ),
             lattice_bounds: None,
             controls,
         };
-        spec.validate()?;
-        Ok(spec)
+        if refused.is_empty()
+            && let Err(reason) = spec.validate()
+        {
+            refused.refuse_whole(reason);
+        }
+        refused.finish(spec)
     }
 }

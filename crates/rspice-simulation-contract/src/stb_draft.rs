@@ -8,6 +8,7 @@
 //! control that claimed to enable them would only be able to lie.
 
 use crate::config::FrequencySweep;
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::{format_freq, parse_si_value};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -209,22 +210,32 @@ impl StbConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        let mut refused = Refusals::default();
+        self.refuse_into(&mut refused);
+        refused.first(())
+    }
+
+    /// Keep every rule these settings break in `refused`, each at the
+    /// row of the form that holds it where one does.
+    pub(crate) fn refuse_into(&self, refused: &mut Refusals) {
         if self.probe_source.is_empty() {
-            return Err("Probe source required".into());
+            refused.refuse("Probe", "Probe source required");
         }
         if !self.start_freq.is_finite() || self.start_freq <= 0.0 {
-            return Err("Start frequency must be finite and positive".into());
+            refused.refuse("Start", "Start frequency must be finite and positive");
         }
         if !self.stop_freq.is_finite() || self.stop_freq <= 0.0 {
-            return Err("Stop frequency must be finite and positive".into());
+            refused.refuse("Stop", "Stop frequency must be finite and positive");
         }
-        if self.start_freq > self.stop_freq {
-            return Err("Start must not exceed stop".into());
+        if refused.reads(&["Start", "Stop"]) && self.start_freq > self.stop_freq {
+            refused.refuse("Stop", "Start must not exceed stop");
         }
         if self.num_points == 0 {
-            return Err("Point count must be at least 1".into());
+            refused.refuse(
+                self.sweep_type.point_label(),
+                "Point count must be at least 1",
+            );
         }
-        Ok(())
     }
 }
 
@@ -318,9 +329,33 @@ impl StbDialogState {
     }
 
     pub fn to_config(&self) -> Result<StbConfig, String> {
-        let start = parse_si_value(&self.start_freq).map_err(|e| format!("Bad start: {}", e))?;
-        let stop = parse_si_value(&self.stop_freq).map_err(|e| format!("Bad stop: {}", e))?;
-        let points: u32 = self.num_points.parse().map_err(|_| "Invalid points")?;
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<StbConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
+        let start = refused.read(
+            "Start",
+            parse_si_value(&self.start_freq).map_err(|e| format!("Bad start: {}", e)),
+        );
+        let stop = refused.read(
+            "Stop",
+            parse_si_value(&self.stop_freq).map_err(|e| format!("Bad stop: {}", e)),
+        );
+        let points: u32 = refused.read(
+            crate::field_refusal::sweep_point_label(self.sweep_type_idx),
+            self.num_points
+                .parse()
+                .map_err(|_| "Invalid points".to_owned()),
+        );
         let config = StbConfig {
             probe_source: self.probe_source.clone(),
             probe_reference: self.probe_reference,
@@ -331,8 +366,8 @@ impl StbDialogState {
             compute_nyquist: self.compute_nyquist,
             pair: self.pair,
         };
-        config.validate()?;
-        Ok(config)
+        config.refuse_into(&mut refused);
+        refused.finish(config)
     }
 
     pub fn ensure_initialized(&mut self) {

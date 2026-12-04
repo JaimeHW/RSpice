@@ -1,6 +1,7 @@
 //! Core persisted simulator setup drafts.
 
 use super::parse::{parse_nonnegative, parse_positive};
+use crate::field_refusal::{FieldRefusal, Refusals};
 
 /// `.tran` draft. SI suffixes allowed; "auto" max step defers to the
 /// engine's LTE control.
@@ -55,36 +56,59 @@ impl TranSetup {
     /// Why the noise block cannot run as authored, or `None` when it is off
     /// or runs.
     pub fn noise_configuration_error(&self) -> Option<String> {
+        let mut refused = Refusals::default();
+        self.read_noise(&mut refused);
+        refused.first(()).err()
+    }
+
+    /// Every refusal the run of this transient meets before its own times
+    /// are read: the noise block's, the steady-state settings' and each WAV
+    /// file's, each at the row of the form that holds it.
+    #[must_use]
+    pub fn manifest_refusals(&self) -> Vec<FieldRefusal> {
+        let mut refused = Refusals::default();
+        self.read_noise(&mut refused);
+        refused.extend(self.cards_refusals());
+        refused.into_vec()
+    }
+
+    /// The noise block's problems, each kept in `refused` at its row.
+    fn read_noise(&self, refused: &mut Refusals) {
         if !self.noise.enabled {
-            return None;
+            return;
         }
-        (|| {
-            self.noise.parsed_seed()?;
-            let fmax = parse_positive(&self.noise.fmax, "maximum noise frequency")?;
-            // An empty floor is the engine's `1/tstop`, not a missing value;
-            // an authored one has to sit inside the band the ceiling opens.
-            if !self.noise.fmin.trim().is_empty() {
-                let fmin = parse_positive(&self.noise.fmin, "minimum noise frequency")?;
-                if fmin >= fmax {
-                    return Err(
-                        "minimum noise frequency must be below the maximum noise frequency"
-                            .to_owned(),
-                    );
-                }
+        refused.read("Seed", self.noise.parsed_seed());
+        let fmax = refused.read(
+            "Max frequency",
+            parse_positive(&self.noise.fmax, "maximum noise frequency"),
+        );
+        // An empty floor is the engine's `1/tstop`, not a missing value;
+        // an authored one has to sit inside the band the ceiling opens.
+        if !self.noise.fmin.trim().is_empty() {
+            let fmin = refused.read(
+                "Min frequency",
+                parse_positive(&self.noise.fmin, "minimum noise frequency"),
+            );
+            if refused.reads(&["Max frequency", "Min frequency"]) && fmin >= fmax {
+                refused.refuse(
+                    "Min frequency",
+                    "minimum noise frequency must be below the maximum noise frequency",
+                );
             }
-            parse_nonnegative(&self.noise.scale, "noise scale")?;
-            // A checkpoint restores the circuit, not the noise sources' draw,
-            // so a resumed noisy run would not be the run it continues.
-            if self
-                .checkpoint
-                .as_ref()
-                .is_some_and(|draft| draft.interval.is_some() || !draft.resume.is_empty())
-            {
-                return Err("checkpoints are not kept for a transient with noise".to_owned());
-            }
-            Ok(())
-        })()
-        .err()
+        }
+        refused.read("Scale", parse_nonnegative(&self.noise.scale, "noise scale"));
+        // A checkpoint restores the circuit, not the noise sources' draw,
+        // so a resumed noisy run would not be the run it continues.
+        if self
+            .checkpoint
+            .as_ref()
+            .is_some_and(|draft| draft.interval.is_some() || !draft.resume.is_empty())
+        {
+            refused.refuse(
+                "Transient noise",
+                "checkpoints are not kept for a transient with noise",
+            );
+        }
     }
 }
 

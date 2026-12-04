@@ -3,6 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::config::FrequencySweep;
+use crate::field_refusal::FieldRefusal;
 
 /// Check that conversion sidebands fit the configured noise-folding window.
 pub fn validate_noise_sidebands(input: i32, output: i32, maximum: usize) -> Result<(), String> {
@@ -336,58 +337,91 @@ impl NoiseAnalysisConfig {
 
     /// Validate the complete, executable noise configuration.
     pub fn validate(&self) -> Result<(), Vec<String>> {
+        let errors = self
+            .refusals()
+            .into_iter()
+            .map(|refusal| refusal.reason)
+            .collect::<Vec<_>>();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Every rule the configuration breaks, each at the row of the noise
+    /// form that holds it where one does.
+    #[must_use]
+    pub fn refusals(&self) -> Vec<FieldRefusal> {
         let mut errors = Vec::new();
 
         if self.output_node.trim().is_empty() {
-            errors.push("Output node is required".to_owned());
+            errors.push(FieldRefusal::at("Output", "Output node is required"));
         } else if !is_single_spice_node_token(&self.output_node) {
-            errors.push("Output node must be one valid SPICE node token".to_owned());
+            errors.push(FieldRefusal::at(
+                "Output",
+                "Output node must be one valid SPICE node token",
+            ));
         }
         if !self.reference_node.trim().is_empty()
             && !is_single_spice_node_token(&self.reference_node)
         {
-            errors.push("Reference node must be one valid SPICE node token".to_owned());
+            errors.push(FieldRefusal::at(
+                "Output",
+                "Reference node must be one valid SPICE node token",
+            ));
         }
         if self.input_source.trim().is_empty() {
-            errors.push("Input source is required".to_owned());
+            errors.push(FieldRefusal::at("Input source", "Input source is required"));
         } else if !is_single_spice_identifier_token(&self.input_source) {
-            errors.push("Input source must be one valid SPICE identifier".to_owned());
+            errors.push(FieldRefusal::at(
+                "Input source",
+                "Input source must be one valid SPICE identifier",
+            ));
         }
         if !self.temperature_kelvin.is_finite() || self.temperature_kelvin <= 0.0 {
-            errors.push("Temperature must be finite and greater than zero kelvin".to_owned());
+            errors.push(FieldRefusal::whole(
+                "Temperature must be finite and greater than zero kelvin",
+            ));
         }
         if !self.parameter_columns.is_empty() {
             let frequencies = self.explicit_frequencies.as_deref().unwrap_or_default();
             if self.data_table_name.is_none() {
-                errors.push("Noise parameter columns need the table that holds them".to_owned());
+                errors.push(FieldRefusal::whole(
+                    "Noise parameter columns need the table that holds them",
+                ));
             }
             for column in &self.parameter_columns {
                 if !rspice_core::netlist::data_table_parameter_name_is_valid(&column.name) {
-                    errors.push(format!(
+                    errors.push(FieldRefusal::whole(format!(
                         "Invalid noise DATA parameter name '{}'",
                         column.name
-                    ));
+                    )));
                 }
                 if column.values.len() != frequencies.len() {
-                    errors.push(format!(
+                    errors.push(FieldRefusal::whole(format!(
                         "Noise DATA column '{}' needs one value per frequency ({} values)",
                         column.name,
                         frequencies.len()
-                    ));
+                    )));
                 }
                 if column.values.iter().any(|value| !value.is_finite()) {
-                    errors.push(format!(
+                    errors.push(FieldRefusal::whole(format!(
                         "Noise DATA column '{}' must contain finite values",
                         column.name
-                    ));
+                    )));
                 }
             }
         }
         if let Some(table_name) = self.data_table_name.as_deref() {
             if table_name.trim().is_empty() {
-                errors.push("Noise DATA table name must not be empty".to_owned());
+                errors.push(FieldRefusal::whole(
+                    "Noise DATA table name must not be empty",
+                ));
             } else if !is_single_spice_identifier_token(table_name) {
-                errors.push("Noise DATA table name must be one valid SPICE identifier".to_owned());
+                errors.push(FieldRefusal::whole(
+                    "Noise DATA table name must be one valid SPICE identifier",
+                ));
             }
         }
 
@@ -397,33 +431,47 @@ impl NoiseAnalysisConfig {
             } else {
                 super::frequency_table::FrequencyOrdering::AsAuthored
             };
-            errors.extend(super::frequency_table::validate_explicit_frequencies(
-                frequencies,
-                ordering,
-            ));
+            // A list typed on the form is read in its Spacing row; a sweep's own
+            // table is no row's.
+            errors.extend(
+                super::frequency_table::validate_explicit_frequencies(frequencies, ordering).map(
+                    |reason| match self.data_table_name {
+                        None => FieldRefusal::at("Spacing", reason),
+                        Some(_) => FieldRefusal::whole(reason),
+                    },
+                ),
+            );
         } else {
             if !self.start_freq.is_finite() || self.start_freq <= 0.0 {
-                errors.push("Start frequency must be finite and positive".to_owned());
+                errors.push(FieldRefusal::at(
+                    "Start",
+                    "Start frequency must be finite and positive",
+                ));
             }
             if !self.stop_freq.is_finite() || self.stop_freq <= 0.0 {
-                errors.push("Stop frequency must be finite and positive".to_owned());
+                errors.push(FieldRefusal::at(
+                    "Stop",
+                    "Stop frequency must be finite and positive",
+                ));
             }
             if self.start_freq.is_finite()
                 && self.stop_freq.is_finite()
                 && self.start_freq > self.stop_freq
             {
-                errors.push("Start frequency must not exceed stop frequency".to_owned());
+                errors.push(FieldRefusal::at(
+                    "Stop",
+                    "Start frequency must not exceed stop frequency",
+                ));
             }
             if self.num_points == 0 {
-                errors.push("Number of points must be positive".to_owned());
+                errors.push(FieldRefusal::at(
+                    self.sweep_type.point_label(),
+                    "Number of points must be positive",
+                ));
             }
         }
 
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
+        errors
     }
 
     /// Generate the exact frequency points represented by this configuration.

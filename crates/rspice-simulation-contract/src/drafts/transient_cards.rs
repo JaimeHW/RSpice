@@ -76,6 +76,24 @@ impl TranSteadyState {
         .collect::<Vec<_>>();
         (!stated.is_empty()).then(|| format!(".options {}", stated.join(" ")))
     }
+
+    /// The row whose setting the engine refuses when it stands alone in the
+    /// options card, so the refusal stands under it: `None` when no one
+    /// setting alone is refused.
+    fn refused_setting(&self) -> Option<&'static str> {
+        [
+            ("Tolerance", "sstol", &self.tolerance),
+            ("Delay", "ststdelay", &self.delay),
+            ("Cycles", "ststclocks", &self.cycles),
+            ("Switching node", "ststnode", &self.node),
+        ]
+        .into_iter()
+        .filter(|(_, _, value)| !value.trim().is_empty())
+        .find(|(_, key, value)| {
+            engine_refusal(&format!(".options {key}={}", value.trim())).is_some()
+        })
+        .map(|(field, _, _)| field)
+    }
 }
 
 /// One `.WAVE` file a transient writes: its name under the design's folder,
@@ -294,10 +312,36 @@ impl super::TranSetup {
     /// in the engine's words, a WAV file as [`TranWaveFile::refusal`] says
     /// it.
     pub fn cards_configuration_error(&self) -> Option<String> {
-        self.steady
+        self.cards_refusals()
+            .into_iter()
+            .next()
+            .map(|refusal| refusal.reason)
+    }
+
+    /// [`Self::cards_configuration_error`], each refusal at the row of the
+    /// form that holds it: a steady-state setting the engine refuses on its
+    /// own, and the WAV files under their table, whose cells mark the
+    /// setting at fault.
+    pub fn cards_refusals(&self) -> Vec<crate::field_refusal::FieldRefusal> {
+        use crate::field_refusal::FieldRefusal;
+        let steady = self
+            .steady
             .options_card()
             .and_then(|card| engine_refusal(&card))
-            .or_else(|| self.wave_files.iter().find_map(TranWaveFile::refusal))
+            .map(|reason| match self.steady.refused_setting() {
+                Some(field) => FieldRefusal::at(field, reason),
+                None => FieldRefusal::whole(reason),
+            });
+        steady
+            .into_iter()
+            .chain(
+                self.wave_files
+                    .iter()
+                    .filter_map(TranWaveFile::refusal)
+                    .map(|reason| FieldRefusal::at("WAV files", reason))
+                    .take(1),
+            )
+            .collect()
     }
 }
 

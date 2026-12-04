@@ -1,6 +1,7 @@
 //! Editable periodic-initializer settings retained independently in each envelope draft.
 
 use crate::envelope_initialization::{EnvelopeInitializationConfig, EnvelopeShootingIntegration};
+use crate::field_refusal::Refusals;
 use crate::options::parse_si_value;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -63,70 +64,108 @@ impl EnvelopeInitializationState {
     }
 
     pub fn to_config(&self, method: usize) -> Result<EnvelopeInitializationConfig, String> {
+        let mut refused = Refusals::default();
+        let config = self.read_into(method, &mut refused);
+        refused.first(config)
+    }
+
+    /// What these settings hold for the initial periodic solve `method`, keeping each refusal in `refused` at
+    /// the row of the form that holds it.
+    pub(crate) fn read_into(
+        &self,
+        method: usize,
+        refused: &mut Refusals,
+    ) -> EnvelopeInitializationConfig {
         let mut config = EnvelopeInitializationConfig::default();
         if method == 2 {
-            return Ok(config);
+            return config;
         }
         if method < 2 {
-            config.max_iterations = parse_integer(&self.max_iterations, "max_iterations")?;
+            config.max_iterations = refused.read(
+                "Iteration limit",
+                parse_integer(&self.max_iterations, "max_iterations"),
+            );
         }
         if method < 2 {
-            config.reltol = parse_si_value(&self.reltol)
-                .map_err(|error| format!("Initializer reltol: {error}"))?;
+            config.reltol = refused.read(
+                "Relative tolerance",
+                parse_si_value(&self.reltol)
+                    .map_err(|error| format!("Initializer reltol: {error}")),
+            );
         }
         if method < 2 {
-            config.abstol = parse_si_value(&self.abstol)
-                .map_err(|error| format!("Initializer abstol: {error}"))?;
+            config.abstol = refused.read(
+                "Absolute tolerance",
+                parse_si_value(&self.abstol)
+                    .map_err(|error| format!("Initializer abstol: {error}")),
+            );
         }
         if method < 2 {
-            config.damping = parse_si_value(&self.damping)
-                .map_err(|error| format!("Initializer damping: {error}"))?;
+            config.damping = refused.read(
+                "Newton damping",
+                parse_si_value(&self.damping)
+                    .map_err(|error| format!("Initializer damping: {error}")),
+            );
         }
         if method < 2 {
             config.verbose = self.verbose;
         }
         if method == 1 {
-            config.pss_stabilization_periods =
-                parse_integer(&self.pss_stabilization_periods, "pss_stabilization_periods")?;
+            config.pss_stabilization_periods = refused.read(
+                "Stabilization periods",
+                parse_integer(&self.pss_stabilization_periods, "pss_stabilization_periods"),
+            );
             config.pss_stabilization_time = if self.pss_stabilization_time.trim().is_empty() {
                 0.0
             } else {
-                parse_si_value(&self.pss_stabilization_time)
-                    .map_err(|error| format!("Initializer stabilization time: {error}"))?
+                refused.read(
+                    "Stabilization time",
+                    parse_si_value(&self.pss_stabilization_time)
+                        .map_err(|error| format!("Initializer stabilization time: {error}")),
+                )
             };
         }
         if method == 1 {
             config.pss_points_per_period = if self.pss_points_per_period.trim().is_empty() {
                 None
             } else {
-                Some(parse_integer(
-                    &self.pss_points_per_period,
-                    "pss_points_per_period",
-                )?)
+                Some(refused.read(
+                    "Points per period",
+                    parse_integer(&self.pss_points_per_period, "pss_points_per_period"),
+                ))
             };
         }
         if method == 0 {
-            config.hb_min_damping = parse_si_value(&self.hb_min_damping)
-                .map_err(|error| format!("Initializer hb_min_damping: {error}"))?;
+            config.hb_min_damping = refused.read(
+                "Minimum damping",
+                parse_si_value(&self.hb_min_damping)
+                    .map_err(|error| format!("Initializer hb_min_damping: {error}")),
+            );
         }
         if method == 0 {
-            config.hb_oversample = parse_integer(&self.hb_oversample, "hb_oversample")?;
+            config.hb_oversample = refused.read(
+                "Oversampling",
+                parse_integer(&self.hb_oversample, "hb_oversample"),
+            );
         }
         if method == 0 {
             config.hb_collocation_points = if self.hb_collocation_points.trim().is_empty() {
                 None
             } else {
-                Some(parse_integer(
-                    &self.hb_collocation_points,
-                    "hb_collocation_points",
-                )?)
+                Some(refused.read(
+                    "Collocation points",
+                    parse_integer(&self.hb_collocation_points, "hb_collocation_points"),
+                ))
             };
         }
         if method == 0 {
             config.hb_use_krylov = self.hb_use_krylov;
         }
         if method == 0 {
-            config.hb_gmres_restart = parse_integer(&self.hb_gmres_restart, "hb_gmres_restart")?;
+            config.hb_gmres_restart = refused.read(
+                "GMRES restart",
+                parse_integer(&self.hb_gmres_restart, "hb_gmres_restart"),
+            );
         }
         if method == 0 {
             config.hb_source_stepping = self.hb_source_stepping;
@@ -141,10 +180,16 @@ impl EnvelopeInitializationState {
                 2 => EnvelopeShootingIntegration::Trapezoidal,
                 3 => EnvelopeShootingIntegration::Gear2,
                 4 => EnvelopeShootingIntegration::TrapGear,
-                _ => return Err("Invalid envelope shooting integration method".into()),
+                _ => {
+                    refused.refuse(
+                        "Shooting integration",
+                        "Invalid envelope shooting integration method",
+                    );
+                    EnvelopeShootingIntegration::Automatic
+                }
             };
         }
-        Ok(config)
+        config
     }
 }
 

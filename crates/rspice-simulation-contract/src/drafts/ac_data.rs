@@ -8,6 +8,7 @@
 //! (`CanonicalAnalysisKind::AcData`, tag 3), and a plan kind names exactly one
 //! tag.
 
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
@@ -62,16 +63,29 @@ impl Default for AcDataDraft {
 impl AcDataDraft {
     /// Parse this raw draft into a complete executable configuration.
     pub fn to_config(&self) -> Result<AcDataAnalysisConfig, String> {
+        self.read_config().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_config().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_config(&self) -> Result<AcDataAnalysisConfig, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         let table_name = self.table_name.trim();
         if table_name.is_empty() {
-            return Err("AC DATA table name is required".to_owned());
+            refused.refuse("Table", "AC DATA table name is required");
         }
         let config = AcDataAnalysisConfig {
             table_name: table_name.to_owned(),
             frequencies: if self.from_netlist {
                 Vec::new()
             } else {
-                parse_ac_frequency_list(&self.frequencies)?
+                refused.read("Frequencies", parse_ac_frequency_list(&self.frequencies))
             },
             authored: !self.from_netlist,
             parameter_columns: if self.from_netlist {
@@ -94,11 +108,19 @@ impl AcDataDraft {
                             values,
                         })
                     })
-                    .collect::<Result<Vec<_>, String>>()?
+                    .collect::<Result<Vec<_>, String>>()
+                    .unwrap_or_else(|reason| {
+                        refused.refuse_whole(reason);
+                        Vec::new()
+                    })
             },
         };
-        config.validate().map_err(|errors| errors.join("; "))?;
-        Ok(config)
+        if refused.is_empty()
+            && let Err(errors) = config.validate()
+        {
+            refused.refuse_whole(errors.join("; "));
+        }
+        refused.finish(config)
     }
 
     /// The one-line summary the plan manager shows for this instance.
