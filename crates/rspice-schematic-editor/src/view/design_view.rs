@@ -105,6 +105,18 @@ impl<'a> DesignView<'a> {
         })
     }
 
+    /// Whether `point` is on a signal of this sheet a net label can name: a
+    /// wire, a bus or a pin end.
+    pub fn names_a_signal_at(&self, symbols: &SchematicSymbolContext, point: Point) -> bool {
+        self.active_wire_at(point).is_some()
+            || self
+                .document
+                .buses
+                .iter()
+                .any(|bus| self.object_is_visible(bus.id) && bus.contains_point(point))
+            || self.pin_end_near(symbols, point, 0).is_some()
+    }
+
     pub fn active_junction_at(&self, point: Point) -> Option<u64> {
         self.document
             .junctions

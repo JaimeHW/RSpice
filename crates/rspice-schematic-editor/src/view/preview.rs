@@ -201,6 +201,12 @@ pub fn draw_net_label_preview(
     // A sequence armed by the entry shows the name the click will place, with
     // the direction the entry chose.
     let sequence = view.editor.pending_net_label_sequence.as_ref();
+    // A label names a wire, a bus or a pin: off them a click places nothing,
+    // so no ghost offers one. A supply rail stands anywhere.
+    let supply = sequence.is_some_and(|sequence| sequence.kind.supply_glyph().is_some());
+    if !supply && !view.design.names_a_signal_at(symbol_context, position) {
+        return;
+    }
     let name = sequence
         .and_then(|sequence| sequence.next_name())
         .unwrap_or_else(|| "click to name".to_owned());

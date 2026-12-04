@@ -657,7 +657,11 @@ fn handle_net_label_click(
         .pending_net_label_sequence
         .as_ref()
         .is_some_and(|sequence| sequence.kind.supply_glyph().is_some());
-    if !supply && !label_anchor_on_a_signal(state, symbol_context, anchor) {
+    if !supply
+        && !state
+            .design_view()
+            .names_a_signal_at(symbol_context, anchor)
+    {
         state.prompt(if tool == Tool::OffSheetConnector {
             "Nothing placed: click a wire, a bus or a pin to carry it to another sheet."
         } else {
@@ -679,23 +683,6 @@ fn handle_net_label_click(
             anchor,
         );
     }
-}
-
-/// Whether a label at `anchor` stands on one of this sheet's wires or buses
-/// or on a pin end.
-fn label_anchor_on_a_signal(
-    state: &CanvasParts<'_>,
-    symbol_context: &SchematicSymbolContext,
-    anchor: Point,
-) -> bool {
-    let view = state.design_view();
-    view.active_wire_at(anchor).is_some()
-        || view
-            .document
-            .buses
-            .iter()
-            .any(|bus| view.object_is_visible(bus.id) && bus.contains_point(anchor))
-        || view.pin_end_near(symbol_context, anchor, 0).is_some()
 }
 
 /// Whether a label dropped at `anchor` would sit exactly where two of this
