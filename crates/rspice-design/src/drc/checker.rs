@@ -407,11 +407,8 @@ impl DrcChecker {
             let Some((first, others)) = parts.split_first() else {
                 continue;
             };
-            let message = missing_model_message(
-                requirement,
-                parts.len(),
-                &component_identity(first),
-            );
+            let message =
+                missing_model_message(requirement, parts.len(), &component_identity(first));
             let others = others
                 .iter()
                 .map(|component| {

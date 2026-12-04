@@ -797,7 +797,12 @@ fn fold_missing_models(result: &mut DrcResult) {
             continue;
         };
         let parts = std::iter::once(violation.location.clone())
-            .chain(violation.related.iter().map(|related| related.location.clone()))
+            .chain(
+                violation
+                    .related
+                    .iter()
+                    .map(|related| related.location.clone()),
+            )
             .collect::<Vec<_>>();
         let Some(&index) = first_of.get(&requirement) else {
             named.extend(parts.iter().map(part));
