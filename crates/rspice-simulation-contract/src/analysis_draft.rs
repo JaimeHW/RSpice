@@ -547,7 +547,7 @@ impl AnalysisDraft {
             Self::Qpac(draft) => draft.field_refusals(),
             Self::Qpnoise(draft) => draft.field_refusals(),
             Self::Qpxf(draft) => draft.field_refusals(),
-            Self::Qpsp(draft) => whole(draft.to_spec().err()),
+            Self::Qpsp(draft) => draft.field_refusals(),
             Self::DcMismatch(draft) => dc_mismatch_refusals(draft),
             Self::AcMismatch(draft) => ac_mismatch_refusals(draft),
             Self::AcData(draft) => draft.field_refusals(),

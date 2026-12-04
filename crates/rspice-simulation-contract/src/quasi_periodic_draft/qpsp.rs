@@ -3,6 +3,7 @@ use crate::analysis_spec::{AnalysisSpec, QpspControls};
 use crate::config::FrequencySweep;
 use crate::drafts::FrequencySweepDraft;
 use crate::drafts::parse::{parse_i32_tuple, parse_positive_usize};
+use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use rspice_core::analysis::quasi_periodic::{
     QuasiPeriodicAcConfig, QuasiPeriodicLinearConfig, QuasiPeriodicLinearMethod,
 };
@@ -104,27 +105,48 @@ impl QuasiPeriodicSParameterDraft {
     }
 
     pub fn to_spec(&self) -> Result<AnalysisSpec, String> {
+        self.read_spec().map_err(first_reason)
+    }
+
+    /// Every refusal of these settings, each at the row of the form that
+    /// holds it.
+    #[must_use]
+    pub fn field_refusals(&self) -> Vec<FieldRefusal> {
+        self.read_spec().err().unwrap_or_default()
+    }
+
+    /// What these settings hold, or every refusal of them.
+    fn read_spec(&self) -> Result<AnalysisSpec, Vec<FieldRefusal>> {
+        let mut refused = Refusals::default();
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_offsets) =
             if self.explicit_offsets.trim().is_empty() {
                 (
-                    value(&self.sweep.start, "QPSP start frequency")?,
-                    value(&self.sweep.stop, "QPSP stop frequency")?,
-                    parse_positive_usize(&self.sweep.points, "QPSP frequency points")?,
+                    refused.read("Start", value(&self.sweep.start, "QPSP start frequency")),
+                    refused.read("Stop", value(&self.sweep.stop, "QPSP stop frequency")),
+                    refused.read(
+                        crate::field_refusal::sweep_point_label(self.sweep.sweep),
+                        parse_positive_usize(&self.sweep.points, "QPSP frequency points"),
+                    ),
                     match self.sweep.sweep {
                         0 => FrequencySweep::Decade,
                         1 => FrequencySweep::Octave,
                         2 => FrequencySweep::Linear,
-                        _ => return Err("QPSP frequency sweep mode is invalid".into()),
+                        _ => {
+                            refused.refuse("Spacing", "QPSP frequency sweep mode is invalid");
+                            FrequencySweep::Linear
+                        }
                     },
                     None,
                 )
             } else {
-                let offsets = self
-                    .explicit_offsets
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|v| !v.is_empty())
-                    .map(|v| value(v, "QPSP offset"))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let offsets = refused.read(
+                    "Explicit offsets (Hz, optional)",
+                    self.explicit_offsets
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|v| !v.is_empty())
+                        .map(|v| value(v, "QPSP offset"))
+                        .collect::<Result<Vec<_>, _>>(),
+                );
                 (0.0, 0.0, 1, FrequencySweep::Linear, Some(offsets))
             };
         let defaults = QuasiPeriodicLinearConfig::default();
@@ -135,25 +157,34 @@ impl QuasiPeriodicSParameterDraft {
                 linear: QuasiPeriodicLinearConfig {
                     method: self.linear_method,
                     restart: if iterative {
-                        parse_positive_usize(&self.krylov_restart, "QPSP Krylov restart")?
+                        refused.read(
+                            "Krylov restart vectors",
+                            parse_positive_usize(&self.krylov_restart, "QPSP Krylov restart"),
+                        )
                     } else {
                         defaults.restart
                     },
                     max_cycles: if iterative {
-                        parse_positive_usize(&self.krylov_cycles, "QPSP Krylov cycles")?
+                        refused.read(
+                            "Krylov restart cycles",
+                            parse_positive_usize(&self.krylov_cycles, "QPSP Krylov cycles"),
+                        )
                     } else {
                         defaults.max_cycles
                     },
-                    relative_tolerance: value(&self.linear_tolerance, "QPSP relative tolerance")?,
+                    relative_tolerance: refused.read(
+                        "Relative equation tolerance",
+                        value(&self.linear_tolerance, "QPSP relative tolerance"),
+                    ),
                 },
-                current_absolute_tolerance: value(
-                    &self.current_absolute_tolerance,
-                    "QPSP current tolerance",
-                )?,
-                voltage_absolute_tolerance: value(
-                    &self.voltage_absolute_tolerance,
-                    "QPSP voltage tolerance",
-                )?,
+                current_absolute_tolerance: refused.read(
+                    "Absolute current tolerance (A)",
+                    value(&self.current_absolute_tolerance, "QPSP current tolerance"),
+                ),
+                voltage_absolute_tolerance: refused.read(
+                    "Absolute voltage tolerance (V)",
+                    value(&self.voltage_absolute_tolerance, "QPSP voltage tolerance"),
+                ),
             },
         };
         let spec = AnalysisSpec::Qpsp {
@@ -161,12 +192,20 @@ impl QuasiPeriodicSParameterDraft {
             stop_freq,
             points_per_unit,
             sweep,
-            ports: self.port_numbers()?,
-            lattices: self.sidebands()?,
+            ports: refused.read("Ports", self.port_numbers()),
+            lattices: if self.sideband_selection == QpspSidebandSelection::Listed {
+                refused.read("Sidebands, one per line", self.sidebands())
+            } else {
+                self.sidebands().unwrap_or(QpspLattices::Zero)
+            },
             controls,
         };
-        spec.validate()?;
-        Ok(spec)
+        if refused.is_empty()
+            && let Err(reason) = spec.validate()
+        {
+            refused.refuse_whole(reason);
+        }
+        refused.finish(spec)
     }
 
     /// One line for the analysis list: the ports, the sweep and the sidebands.
@@ -253,5 +292,34 @@ mod tests {
         assert!(ports.is_empty());
         assert_eq!(lattices, QpspLattices::Zero);
         assert_eq!(draft.summary(), "every port · 1k…10G · zero sideband");
+    }
+
+    #[test]
+    fn each_wrong_row_is_refused_at_its_row() {
+        let draft = QuasiPeriodicSParameterDraft {
+            ports: "1, P2".into(),
+            sideband_selection: QpspSidebandSelection::Listed,
+            lattices: " ; ".into(),
+            linear_tolerance: "tight".into(),
+            ..QuasiPeriodicSParameterDraft::default()
+        };
+        assert_eq!(
+            draft
+                .field_refusals()
+                .iter()
+                .map(|refusal| refusal.field)
+                .collect::<Vec<_>>(),
+            vec![
+                Some("Relative equation tolerance"),
+                Some("Ports"),
+                Some("Sidebands, one per line")
+            ]
+        );
+        assert!(
+            draft
+                .to_spec()
+                .unwrap_err()
+                .starts_with("invalid QPSP relative tolerance")
+        );
     }
 }

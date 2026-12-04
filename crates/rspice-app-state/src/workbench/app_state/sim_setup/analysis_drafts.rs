@@ -386,5 +386,22 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Some("Stop")]
         );
+
+        // The loop gain around a harmonic balance reads the loop-stability
+        // draft, and its form has the same rows.
+        let mut around_hb =
+            AnalysisDraft::for_kind(rspice_simulation_contract::analysis_kind::AnalysisKind::Hbstb);
+        if let AnalysisDraft::Hbstb(stb) = &mut around_hb {
+            stb.probe_source.clear();
+            stb.start_freq = "fast".to_owned();
+        }
+        assert_eq!(
+            setup
+                .analysis_draft_refusals(&around_hb)
+                .iter()
+                .map(|refusal| refusal.field)
+                .collect::<Vec<_>>(),
+            vec![Some("Start"), Some("Probe")]
+        );
     }
 }
