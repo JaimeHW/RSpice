@@ -1,158 +1,6 @@
-//! Reference-annotation policy, previews, immutable journals, and object authority.
+//! Reference-annotation previews, immutable journals, and object authority.
 
 use super::*;
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-// The dialog offers these as "By device family", "By sheet", "By hierarchy",
-// and the saved policy spells them the same way. The shared word is the
-// product's, not an accident of naming.
-#[allow(clippy::enum_variant_names)]
-pub enum AnnotationPrefixAllocation {
-    #[default]
-    ByDeviceFamily,
-    BySheet,
-    ByHierarchy,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ImportedReferencePolicy {
-    #[default]
-    PreserveWithSourceMap,
-    NormalizeAfterReview,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum AnnotationRangeScope {
-    Project,
-    Sheet { sheet_id: SheetId },
-    Hierarchy { path: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnnotationReservedRange {
-    pub scope: AnnotationRangeScope,
-    pub prefixes: Vec<String>,
-    pub first: u32,
-    pub last: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnnotationPolicyDefinition {
-    pub prefix_allocation: AnnotationPrefixAllocation,
-    pub reserved_ranges: Vec<AnnotationReservedRange>,
-    pub imported_ids: ImportedReferencePolicy,
-}
-
-/// What one reserved range holds in a design.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReservedRangeUse {
-    /// How many of its names parts it applies to hold.
-    pub used: usize,
-    /// Its names that parts it does not apply to hold, in name order: the
-    /// names a renumbering in its scope cannot give out.
-    pub foreign: Vec<String>,
-    /// The other ranges that reserve some of the same names, by their place
-    /// in the policy.
-    pub overlapping: Vec<usize>,
-}
-
-impl AnnotationPolicyDefinition {
-    /// What each reserved range holds among `objects`, each holding the name
-    /// its current reference gives, in the policy's order.
-    #[must_use]
-    pub fn reserved_range_use(&self, objects: &[AnnotationObject]) -> Vec<ReservedRangeUse> {
-        self.reserved_ranges
-            .iter()
-            .enumerate()
-            .map(|(index, range)| {
-                let mut used = 0;
-                let mut foreign = Vec::new();
-                for object in objects
-                    .iter()
-                    .filter(|object| annotation_range_holds(range, &object.current_reference))
-                {
-                    if annotation_range_applies(range, object) {
-                        used += 1;
-                    } else {
-                        foreign.push(object.current_reference.clone());
-                    }
-                }
-                foreign.sort();
-                foreign.dedup();
-                let overlapping = self
-                    .reserved_ranges
-                    .iter()
-                    .enumerate()
-                    .filter(|(other, candidate)| {
-                        *other != index && annotation_ranges_overlap(range, candidate)
-                    })
-                    .map(|(other, _)| other)
-                    .collect();
-                ReservedRangeUse {
-                    used,
-                    foreign,
-                    overlapping,
-                }
-            })
-            .collect()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AnnotationPolicy {
-    pub(super) revision: u64,
-    pub(super) semantic_digest: ContentDigest,
-    pub(super) definition: AnnotationPolicyDefinition,
-}
-
-impl Default for AnnotationPolicy {
-    fn default() -> Self {
-        let definition = AnnotationPolicyDefinition::default();
-        Self {
-            revision: 1,
-            semantic_digest: digest_infallible("rspice-annotation-policy-semantic/v1", &definition),
-            definition,
-        }
-    }
-}
-
-impl AnnotationPolicy {
-    #[must_use]
-    pub const fn revision(&self) -> u64 {
-        self.revision
-    }
-
-    #[must_use]
-    pub const fn semantic_digest(&self) -> ContentDigest {
-        self.semantic_digest
-    }
-
-    #[must_use]
-    pub const fn definition(&self) -> &AnnotationPolicyDefinition {
-        &self.definition
-    }
-
-    fn validate(&self) -> Result<(), DesignManagementError> {
-        require_nonzero_revision(
-            self.revision,
-            "annotation policy",
-            "project policy".to_owned(),
-        )?;
-        validate_annotation_policy_definition(&self.definition)?;
-        require_digest(
-            self.semantic_digest,
-            digest("rspice-annotation-policy-semantic/v1", &self.definition)?,
-            "annotation policy",
-            "project policy".to_owned(),
-        )
-    }
-}
 
 /// The order Renumber gives numbers in across a sheet. Either way parts are
 /// numbered hierarchy by hierarchy and, within one, sheet by sheet in page
@@ -245,8 +93,6 @@ pub struct AnnotationMapping {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RenumberPreview {
-    pub policy_revision: u64,
-    pub policy_digest: ContentDigest,
     pub request_digest: ContentDigest,
     pub mappings: BTreeMap<SchematicObjectKey, AnnotationMapping>,
     pub semantic_digest: ContentDigest,
@@ -273,8 +119,6 @@ impl AnnotationJournalOrigin {
 pub struct AnnotationJournalEntry {
     id: AnnotationJournalId,
     sequence: u64,
-    policy_revision: u64,
-    policy_digest: ContentDigest,
     request_digest: ContentDigest,
     mappings: BTreeMap<SchematicObjectKey, AnnotationMapping>,
     #[serde(
@@ -302,16 +146,6 @@ impl AnnotationJournalEntry {
     }
 
     #[must_use]
-    pub const fn policy_revision(&self) -> u64 {
-        self.policy_revision
-    }
-
-    #[must_use]
-    pub const fn policy_digest(&self) -> ContentDigest {
-        self.policy_digest
-    }
-
-    #[must_use]
     pub fn mappings(&self) -> &BTreeMap<SchematicObjectKey, AnnotationMapping> {
         &self.mappings
     }
@@ -326,11 +160,6 @@ impl AnnotationJournalEntry {
         require_nonzero_revision(
             self.sequence,
             "annotation journal entry",
-            self.id.to_string(),
-        )?;
-        require_nonzero_revision(
-            self.policy_revision,
-            "annotation policy",
             self.id.to_string(),
         )?;
         require_limit(
@@ -355,8 +184,6 @@ impl AnnotationJournalEntry {
 struct AnnotationJournalMaterial<'a> {
     id: AnnotationJournalId,
     sequence: u64,
-    policy_revision: u64,
-    policy_digest: ContentDigest,
     request_digest: ContentDigest,
     mappings: &'a BTreeMap<SchematicObjectKey, AnnotationMapping>,
     #[serde(skip_serializing_if = "AnnotationJournalOrigin::is_renumbering")]
@@ -381,8 +208,6 @@ impl<'a> From<&'a AnnotationJournalEntry> for AnnotationJournalMaterial<'a> {
         Self {
             id: entry.id,
             sequence: entry.sequence,
-            policy_revision: entry.policy_revision,
-            policy_digest: entry.policy_digest,
             request_digest: entry.request_digest,
             mappings: &entry.mappings,
             origin: entry.origin,
@@ -394,7 +219,6 @@ impl<'a> From<&'a AnnotationJournalEntry> for AnnotationJournalMaterial<'a> {
 #[serde(deny_unknown_fields)]
 pub struct AnnotationState {
     pub(super) schema_version: u16,
-    pub(super) policy: AnnotationPolicy,
     pub(super) journal: Vec<AnnotationJournalEntry>,
     pub(super) object_authorities: BTreeMap<SchematicObjectKey, AnnotationObjectAuthority>,
 }
@@ -403,7 +227,6 @@ pub struct AnnotationState {
 #[serde(deny_unknown_fields)]
 struct AnnotationStateWire {
     schema_version: u16,
-    policy: AnnotationPolicy,
     #[serde(default)]
     journal: Vec<AnnotationJournalEntry>,
     #[serde(default)]
@@ -418,7 +241,6 @@ impl<'de> Deserialize<'de> for AnnotationState {
         let wire = AnnotationStateWire::deserialize(deserializer)?;
         let value = Self {
             schema_version: wire.schema_version,
-            policy: wire.policy,
             journal: wire.journal,
             object_authorities: wire.object_authorities,
         };
@@ -431,7 +253,6 @@ impl Default for AnnotationState {
     fn default() -> Self {
         Self {
             schema_version: ANNOTATION_STATE_SCHEMA_VERSION,
-            policy: AnnotationPolicy::default(),
             journal: Vec::new(),
             object_authorities: BTreeMap::new(),
         }
@@ -439,11 +260,6 @@ impl Default for AnnotationState {
 }
 
 impl AnnotationState {
-    #[must_use]
-    pub const fn policy(&self) -> &AnnotationPolicy {
-        &self.policy
-    }
-
     #[must_use]
     pub fn journal(&self) -> &[AnnotationJournalEntry] {
         &self.journal
@@ -677,7 +493,6 @@ impl AnnotationState {
                 actual: self.schema_version,
             });
         }
-        self.policy.validate()?;
         require_limit(
             "annotation journal entries",
             self.journal.len(),
@@ -743,39 +558,6 @@ impl AnnotationState {
         Ok(())
     }
 
-    pub fn update_policy(
-        &mut self,
-        expected_revision: u64,
-        definition: AnnotationPolicyDefinition,
-    ) -> Result<u64, DesignManagementError> {
-        self.validate()?;
-        require_revision(
-            expected_revision,
-            self.policy.revision,
-            "annotation policy",
-            "project policy".to_owned(),
-        )?;
-        let definition = normalize_annotation_policy_definition(definition);
-        validate_annotation_policy_definition(&definition)?;
-        if definition == self.policy.definition {
-            return Err(DesignManagementError::NoChanges("annotation policy"));
-        }
-        let revision = next_revision(
-            self.policy.revision,
-            "annotation policy",
-            "project policy".to_owned(),
-        )?;
-        let mut candidate = self.clone();
-        candidate.policy = AnnotationPolicy {
-            revision,
-            semantic_digest: digest("rspice-annotation-policy-semantic/v1", &definition)?,
-            definition,
-        };
-        candidate.validate()?;
-        *self = candidate;
-        Ok(revision)
-    }
-
     pub fn preview_renumbering(
         &self,
         request: &RenumberRequest,
@@ -802,13 +584,12 @@ impl AnnotationState {
             .iter()
             .map(|object| object.object.clone())
             .collect::<HashSet<_>>();
+        // An imported name stays, with the source it came from.
         let retains_reference = |object: &AnnotationObject| {
             ((object.locked || object.external)
                 && request.protected_references
                     == ProtectedReferencePolicy::RetainLockedAndExternalIds)
-                || (object.imported
-                    && self.policy.definition.imported_ids
-                        == ImportedReferencePolicy::PreserveWithSourceMap)
+                || object.imported
         };
         // Retained names are occupied even when their owners sort after an
         // editable object. Otherwise preview can allocate the same name twice.
@@ -832,13 +613,8 @@ impl AnnotationState {
             if retains_reference(object) {
                 continue;
             }
-            let prefix = annotation_prefix(object, self.policy.definition.prefix_allocation)?;
-            let ranges = matching_annotation_ranges(
-                &self.policy.definition.reserved_ranges,
-                object,
-                &prefix,
-            );
-            let new_reference = allocate_reference(&prefix, &ranges, &occupied)?;
+            let prefix = annotation_prefix(object)?;
+            let new_reference = allocate_reference(&prefix, &occupied)?;
             occupied.insert(case_fold(&new_reference));
             mappings.insert(
                 object.object.clone(),
@@ -853,23 +629,17 @@ impl AnnotationState {
         }
         #[derive(Serialize)]
         struct Material<'a> {
-            policy_revision: u64,
-            policy_digest: ContentDigest,
             request_digest: ContentDigest,
             mappings: &'a BTreeMap<SchematicObjectKey, AnnotationMapping>,
         }
         let semantic_digest = digest(
-            "rspice-renumber-preview-semantic/v1",
+            "rspice-renumber-preview-semantic/v2",
             &Material {
-                policy_revision: self.policy.revision,
-                policy_digest: self.policy.semantic_digest,
                 request_digest,
                 mappings: &mappings,
             },
         )?;
         Ok(RenumberPreview {
-            policy_revision: self.policy.revision,
-            policy_digest: self.policy.semantic_digest,
             request_digest,
             mappings,
             semantic_digest,
@@ -882,11 +652,6 @@ impl AnnotationState {
         current_request: &RenumberRequest,
     ) -> Result<AnnotationJournalId, DesignManagementError> {
         self.validate()?;
-        if preview.policy_revision != self.policy.revision
-            || preview.policy_digest != self.policy.semantic_digest
-        {
-            return Err(DesignManagementError::StaleRenumberPreview);
-        }
         let current = self.preview_renumbering(current_request)?;
         if &current != preview {
             return Err(DesignManagementError::StaleRenumberPreview);
@@ -965,8 +730,6 @@ impl AnnotationState {
         let mut entry = AnnotationJournalEntry {
             id,
             sequence,
-            policy_revision: self.policy.revision,
-            policy_digest: self.policy.semantic_digest,
             request_digest,
             mappings,
             origin,

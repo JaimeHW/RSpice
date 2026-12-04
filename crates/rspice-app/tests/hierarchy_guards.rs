@@ -1195,7 +1195,7 @@ struct PolicyRecord {
     receivers: &'static [&'static str],
 }
 
-/// The persisted connectivity contract and the sheet catalog's settings.
+/// The persisted connectivity contract.
 const POLICY_RECORDS: &[PolicyRecord] = &[
     PolicyRecord {
         struct_name: "ConnectivityContract",
@@ -1206,11 +1206,6 @@ const POLICY_RECORDS: &[PolicyRecord] = &[
         struct_name: "ConnectivityPolicy",
         declared_in: "design/connectivity_contract.rs",
         receivers: &["policy"],
-    },
-    PolicyRecord {
-        struct_name: "SheetCatalogSettings",
-        declared_in: "design_management/sheets.rs",
-        receivers: &["settings"],
     },
 ];
 
@@ -1224,10 +1219,8 @@ const NESTED_RECORD_FIELDS: &[(&str, &str)] = &[("ConnectivityContract", "policy
 /// What a projection is, and which module produces it.
 ///
 /// A persisted policy earns its place by changing something the user or the
-/// engine can see: the generated deck, the ERC/DRC report, the materialized
-/// projection buffers, the outcome of deleting a sheet, or — for the sheet
-/// catalog — the page numbers a hardcopy prints. This is where each of those
-/// is built. Reads anywhere else are how a dead control looks alive: the
+/// engine can see: the generated deck, the ERC/DRC report or the materialized
+/// projection buffers. This is where each of those is built. Reads anywhere else are how a dead control looks alive: the
 /// manager dialog that edits the field reads it back, and the project summary
 /// prints its label, and neither is evidence that setting it does anything.
 const PROJECTION_MODULES: &[(&str, &str)] = &[
@@ -1248,18 +1241,6 @@ const PROJECTION_MODULES: &[(&str, &str)] = &[
         "state/workspace/open_documents.rs",
         "the materialized projection buffers",
     ),
-    (
-        "design_management/sheets.rs",
-        "the sheet catalog's page projection",
-    ),
-    // Deleting a sheet either refuses while objects reference it or moves them
-    // to a reviewed replacement. Which of the two happens is a user-visible
-    // outcome the catalog's own settings decide, so this is where that
-    // decision is projected — not a dialog reading its own field back.
-    (
-        "workbench/app/actions/sheets.rs",
-        "the outcome of deleting a sheet",
-    ),
 ];
 
 /// Fields a projection reads only through a method on their own type.
@@ -1277,31 +1258,19 @@ const FIELD_ACCESSORS: &[(&str, &str, &str)] = &[(
 /// Persisted fields that reach no projection, and why.
 ///
 /// Each entry is a claim that the field legitimately cannot change the deck,
-/// the report, or the materialized buffers. One of the two is that claim — a
-/// schema tag. The other is not: it is a control the sheet manager renders,
-/// validates and saves, that nothing downstream reads. A user setting it is
-/// choosing between identical outcomes. It is listed so the number is visible
-/// and falling, not so it can be left alone.
+/// the report, or the materialized buffers, such as a schema tag.
 ///
 /// `ConnectivityPolicy::width_mismatch` left this table when the ERC began
-/// refusing a mismatched vector connection because of it.
-/// `SheetCatalogSettings::delete_behavior` left it because the claim was
-/// wrong: sheet deletion does not always take the same branch, and the branch
-/// it takes is now recorded as the projection it always was.
-const INERT_POLICY_FIELDS: &[(&str, &str, &str)] = &[
-    (
-        "ConnectivityContract",
-        "schema_version",
-        "persisted schema tag read by the load-time migration gate; \
+/// refusing a mismatched vector connection because of it. The sheet
+/// catalog's settings left it when they were deleted: sheet deletion asks
+/// what becomes of a sheet's objects each time, and page numbers follow
+/// sheet order.
+const INERT_POLICY_FIELDS: &[(&str, &str, &str)] = &[(
+    "ConnectivityContract",
+    "schema_version",
+    "persisted schema tag read by the load-time migration gate; \
          bookkeeping, not a setting",
-    ),
-    (
-        "SheetCatalogSettings",
-        "connector_policy",
-        "the sheet manager renders and persists it; off-sheet connectors are \
-         matched by name regardless, so the policy selects nothing",
-    ),
-];
+)];
 
 /// Field names declared by `pub struct <name>` in a source file.
 fn struct_fields(code: &str, struct_name: &str) -> Vec<String> {
@@ -1324,7 +1293,7 @@ fn struct_fields(code: &str, struct_name: &str) -> Vec<String> {
 /// Whether `code` reads `receiver.field` anywhere.
 ///
 /// An optional `()` between the receiver and the dot covers an accessor —
-/// `catalog.settings().page_numbering` — which is how the shipped code reaches
+/// `contract.policy().global_promotion` — which is how shipped code reaches
 /// a private record.
 fn reads_field(code: &str, receivers: &[&str], field: &str) -> bool {
     let needle = format!(".{field}");

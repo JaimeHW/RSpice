@@ -99,7 +99,7 @@ pub fn net_geometry_by_sheet(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_design_model::design_management::{SheetDefinition, SheetPortPolicy};
+    use rspice_design_model::design_management::SheetDefinition;
 
     fn two_sheets() -> (SheetCatalog, SheetId, SheetId) {
         let mut catalog = SheetCatalog::default();
@@ -110,8 +110,6 @@ mod tests {
                     .create_sheet(
                         SheetDefinition {
                             name: format!("Sheet {page}"),
-                            port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                            explicit_page_number: Some(page),
                         },
                         ids.last().copied(),
                     )

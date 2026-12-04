@@ -155,9 +155,6 @@ fn retained_properties_reject_changed_context_without_committing() {
                     .create_sheet(
                         rspice_app_state::state::SheetDefinition {
                             name: "Sheet 2".to_owned(),
-                            port_policy:
-                                rspice_app_state::state::SheetPortPolicy::TypedOffSheetPorts,
-                            explicit_page_number: Some(2),
                         },
                         Some(first),
                     )

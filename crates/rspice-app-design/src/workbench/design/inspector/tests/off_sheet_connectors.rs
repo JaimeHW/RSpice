@@ -9,9 +9,7 @@ use crate::workbench::design::test_host::DesignTestHost;
 /// connector names must not grow the rows at all.
 #[test]
 fn the_net_inspector_states_the_sheets_a_connector_partners_with() {
-    use crate::state::{
-        CrossSheetPortDirection, NetLabel, NetLabelKind, SheetDefinition, SheetPortPolicy,
-    };
+    use crate::state::{CrossSheetPortDirection, NetLabel, NetLabelKind, SheetDefinition};
 
     let mut state = DesignTestHost::default();
     let key = state
@@ -76,8 +74,6 @@ fn the_net_inspector_states_the_sheets_a_connector_partners_with() {
         .create_sheet(
             SheetDefinition {
                 name: "Output".to_owned(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(first),
         )
@@ -156,7 +152,7 @@ fn the_net_inspector_folds_case_the_way_connectivity_does() {
 /// one sheet, its own sheet.
 #[test]
 fn the_net_inspector_names_each_nets_real_scope() {
-    use crate::state::{CrossSheetPortDirection, NetLabel, SheetDefinition, SheetPortPolicy, Wire};
+    use crate::state::{CrossSheetPortDirection, NetLabel, SheetDefinition, Wire};
     use rspice_design::schematic::net_label::SupplyGlyph;
 
     let mut state = DesignTestHost::default();
@@ -235,8 +231,6 @@ fn the_net_inspector_names_each_nets_real_scope() {
         .create_sheet(
             SheetDefinition {
                 name: "Output".to_owned(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(first),
         )

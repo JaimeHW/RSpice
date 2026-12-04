@@ -575,7 +575,7 @@ mod tests {
         use crate::state::{
             CellViewRef, CrossSheetDiscipline, CrossSheetPortAnchor, CrossSheetPortDefinition,
             CrossSheetPortDirection, CrossSheetPortEndpoint, CrossSheetSignalType,
-            MoveBoundaryResolution, MoveSelectionRequest, Point, SheetDefinition, SheetPortPolicy,
+            MoveBoundaryResolution, MoveSelectionRequest, Point, SheetDefinition,
         };
 
         let mut workspace = ProjectWorkspace::default();
@@ -602,8 +602,6 @@ mod tests {
             .create_sheet(
                 SheetDefinition {
                     name: "Output".to_owned(),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(2),
                 },
                 Some(source_sheet),
             )

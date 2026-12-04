@@ -5,6 +5,22 @@ use super::drawing_sheet::presets::{
 };
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesignManagementOwnershipReceipt {
+    pub catalog_revision: u64,
+    pub affected_sheet_catalogs: usize,
+    pub remapped_variant_objects: usize,
+    pub remapped_annotation_objects: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DesignManagementCopyReceipt {
+    pub catalog_revision: u64,
+    pub copied_sheet_catalogs: usize,
+    pub sheet_identity_map: BTreeMap<SheetId, SheetId>,
+    pub port_identity_map: BTreeMap<CrossSheetPortId, CrossSheetPortId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DesignManagementCatalog {
@@ -14,8 +30,6 @@ pub struct DesignManagementCatalog {
     variants: AssemblyVariantCatalog,
     annotation: AnnotationState,
     drawing_sheet_settings: DrawingSheetProjectSettings,
-    hierarchy_settings: HierarchyManagementSettings,
-    hierarchy_audits: Vec<HierarchyAuditReceipt>,
 }
 
 #[derive(Deserialize)]
@@ -31,10 +45,6 @@ struct DesignManagementCatalogWire {
     annotation: AnnotationState,
     #[serde(default)]
     drawing_sheet_settings: DrawingSheetProjectSettings,
-    #[serde(default)]
-    hierarchy_settings: HierarchyManagementSettings,
-    #[serde(default)]
-    hierarchy_audits: Vec<HierarchyAuditReceipt>,
 }
 
 impl<'de> Deserialize<'de> for DesignManagementCatalog {
@@ -50,8 +60,6 @@ impl<'de> Deserialize<'de> for DesignManagementCatalog {
             variants: wire.variants,
             annotation: wire.annotation,
             drawing_sheet_settings: wire.drawing_sheet_settings,
-            hierarchy_settings: wire.hierarchy_settings,
-            hierarchy_audits: wire.hierarchy_audits,
         };
         value.normalize_drawing_sheet_preset_references();
         value.validate().map_err(serde::de::Error::custom)?;
@@ -68,8 +76,6 @@ impl Default for DesignManagementCatalog {
             variants: AssemblyVariantCatalog::default(),
             annotation: AnnotationState::default(),
             drawing_sheet_settings: DrawingSheetProjectSettings::default(),
-            hierarchy_settings: HierarchyManagementSettings::default(),
-            hierarchy_audits: Vec::new(),
         }
     }
 }
@@ -126,7 +132,6 @@ impl DesignManagementCatalog {
             && self.annotation.journal.is_empty()
             && self.annotation.object_authorities.is_empty()
             && self.drawing_sheet_settings == DrawingSheetProjectSettings::default()
-            && self.hierarchy_audits.is_empty()
     }
 
     #[must_use]
@@ -453,8 +458,6 @@ impl DesignManagementCatalog {
         let id = catalog.create_sheet_with_page_format(
             SheetDefinition {
                 name: sheet_name.into(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(1),
             },
             None,
             self.drawing_sheet_settings.default_format.clone(),
@@ -621,7 +624,6 @@ impl DesignManagementCatalog {
             let copied = SheetCatalog {
                 schema_version: SHEET_CATALOG_SCHEMA_VERSION,
                 revision: 1,
-                settings: source.settings.clone(),
                 sheets,
                 active_sheet_id: source.active_sheet_id.map(|id| sheet_identity_map[&id]),
                 object_assignments,
@@ -642,33 +644,6 @@ impl DesignManagementCatalog {
                     target,
                 ));
             }
-        }
-        let copied_ranges = self
-            .annotation
-            .policy
-            .definition
-            .reserved_ranges
-            .iter()
-            .filter_map(|range| match range.scope {
-                AnnotationRangeScope::Sheet { sheet_id } => {
-                    sheet_identity_map.get(&sheet_id).map(|new_sheet_id| {
-                        let mut copied = range.clone();
-                        copied.scope = AnnotationRangeScope::Sheet {
-                            sheet_id: *new_sheet_id,
-                        };
-                        copied
-                    })
-                }
-                AnnotationRangeScope::Project | AnnotationRangeScope::Hierarchy { .. } => None,
-            })
-            .collect::<Vec<_>>();
-        if !copied_ranges.is_empty() {
-            let mut policy = candidate.annotation.policy.definition.clone();
-            policy.reserved_ranges.extend(copied_ranges);
-            let policy_revision = candidate.annotation.policy.revision;
-            candidate
-                .annotation
-                .update_policy(policy_revision, policy)?;
         }
         candidate.revision = next_revision(
             self.revision,
@@ -995,10 +970,9 @@ impl DesignManagementCatalog {
     }
 
     /// Remove the sheet catalog owned by one exact deleted cell/view. The
-    /// operation blocks while a live variant override still owns an object or
-    /// annotation policy reserves a sheet range. Historical annotation
-    /// receipts remain immutable; their effective object authority is
-    /// tombstoned as part of the same transaction.
+    /// operation blocks while a live variant override still owns an object.
+    /// Historical annotation receipts remain immutable; their effective
+    /// object authority is tombstoned as part of the same transaction.
     pub fn remove_sheet_catalog_for_view(
         &mut self,
         cell_view_key: &str,
@@ -1006,9 +980,6 @@ impl DesignManagementCatalog {
         self.validate()?;
         let key = canonical_cell_view_key(cell_view_key)?;
         self.require_no_variant_objects(|object| object.cell_view_key() == key)?;
-        if let Some(catalog) = self.sheet_catalogs.get(&key) {
-            self.require_sheets_unreferenced(catalog.sheets.iter().map(|sheet| sheet.id))?;
-        }
         let mut candidate = self.clone();
         let affected_sheet_catalogs = usize::from(candidate.sheet_catalogs.remove(&key).is_some());
         let remapped_annotation_objects = candidate
@@ -1063,11 +1034,6 @@ impl DesignManagementCatalog {
             })
             .cloned()
             .collect::<Vec<_>>();
-        let sheet_ids = keys
-            .iter()
-            .filter_map(|key| self.sheet_catalogs.get(key))
-            .flat_map(|catalog| catalog.sheets.iter().map(|sheet| sheet.id));
-        self.require_sheets_unreferenced(sheet_ids)?;
         let mut candidate = self.clone();
         for key in &keys {
             candidate.sheet_catalogs.remove(key);
@@ -1129,72 +1095,6 @@ impl DesignManagementCatalog {
 
     pub fn annotation_mut(&mut self) -> &mut AnnotationState {
         &mut self.annotation
-    }
-
-    #[must_use]
-    pub const fn hierarchy_settings(&self) -> &HierarchyManagementSettings {
-        &self.hierarchy_settings
-    }
-
-    #[must_use]
-    pub fn hierarchy_audits(&self) -> &[HierarchyAuditReceipt] {
-        &self.hierarchy_audits
-    }
-
-    pub fn set_hierarchy_settings(
-        &mut self,
-        settings: HierarchyManagementSettings,
-    ) -> Result<(), DesignManagementError> {
-        self.validate()?;
-        if self.hierarchy_settings == settings {
-            return Err(DesignManagementError::NoChanges(
-                "hierarchy management settings",
-            ));
-        }
-        let mut candidate = self.clone();
-        candidate.hierarchy_settings = settings;
-        candidate.validate()?;
-        *self = candidate;
-        Ok(())
-    }
-
-    pub fn run_and_record_hierarchy_audit(
-        &mut self,
-        request: &HierarchyAuditRequest,
-    ) -> Result<HierarchyAuditReceiptId, DesignManagementError> {
-        self.validate()?;
-        validate_hierarchy_audit_request(request)?;
-        require_limit(
-            "hierarchy audit receipts",
-            self.hierarchy_audits.len() + 1,
-            MAX_HIERARCHY_AUDIT_RECEIPTS,
-        )?;
-        let request_digest = digest("rspice-hierarchy-audit-request-semantic/v1", request)?;
-        let findings = evaluate_hierarchy_audit(request)?;
-        let sequence = u64::try_from(self.hierarchy_audits.len() + 1)
-            .map_err(|_| DesignManagementError::NumericRange("hierarchy audit sequence"))?;
-        let id = HierarchyAuditReceiptId::new();
-        let mut receipt = HierarchyAuditReceipt {
-            id,
-            sequence,
-            request_digest,
-            resolved_subjects: request
-                .subjects
-                .iter()
-                .filter(|subject| subject.resolved_simulation_view.is_some())
-                .count(),
-            findings,
-            semantic_digest: empty_digest(),
-        };
-        receipt.semantic_digest = digest(
-            "rspice-hierarchy-audit-receipt-semantic/v1",
-            &HierarchyAuditReceiptMaterial::from(&receipt),
-        )?;
-        let mut candidate = self.clone();
-        candidate.hierarchy_audits.push(receipt);
-        candidate.validate()?;
-        *self = candidate;
-        Ok(id)
     }
 
     pub fn publish_reviewed_candidate(
@@ -1328,39 +1228,6 @@ impl DesignManagementCatalog {
                 });
             }
         }
-        for range in &self.annotation.policy.definition.reserved_ranges {
-            if let AnnotationRangeScope::Sheet { sheet_id } = range.scope
-                && !project_sheet_ids.contains(&sheet_id)
-            {
-                return Err(DesignManagementError::MissingReference {
-                    domain: "annotation range sheet",
-                    identity: sheet_id.to_string(),
-                });
-            }
-        }
-        require_limit(
-            "hierarchy audit receipts",
-            self.hierarchy_audits.len(),
-            MAX_HIERARCHY_AUDIT_RECEIPTS,
-        )?;
-        let mut ids = HashSet::with_capacity(self.hierarchy_audits.len());
-        for (index, receipt) in self.hierarchy_audits.iter().enumerate() {
-            receipt.validate()?;
-            if !ids.insert(receipt.id) {
-                return Err(DesignManagementError::DuplicateIdentity {
-                    domain: "hierarchy audit receipt",
-                    identity: receipt.id.to_string(),
-                });
-            }
-            let expected = u64::try_from(index + 1)
-                .map_err(|_| DesignManagementError::NumericRange("hierarchy audit sequence"))?;
-            if receipt.sequence != expected {
-                return Err(DesignManagementError::InvalidHierarchyAuditSequence {
-                    expected,
-                    actual: receipt.sequence,
-                });
-            }
-        }
         Ok(())
     }
 
@@ -1391,25 +1258,8 @@ impl DesignManagementCatalog {
                 sheet_catalogs: &sheet_catalogs,
                 variants: &self.variants,
                 annotation: &self.annotation,
-                hierarchy_settings: &self.hierarchy_settings,
-                hierarchy_audits: &self.hierarchy_audits,
             },
         )
-    }
-
-    fn require_sheets_unreferenced(
-        &self,
-        sheet_ids: impl IntoIterator<Item = SheetId>,
-    ) -> Result<(), DesignManagementError> {
-        let sheet_ids = sheet_ids.into_iter().collect::<HashSet<_>>();
-        for range in &self.annotation.policy.definition.reserved_ranges {
-            if let AnnotationRangeScope::Sheet { sheet_id } = range.scope
-                && sheet_ids.contains(&sheet_id)
-            {
-                return Err(DesignManagementError::SheetCatalogReferenced(sheet_id));
-            }
-        }
-        Ok(())
     }
 
     fn require_no_variant_objects(
@@ -1469,8 +1319,6 @@ struct DesignManagementSemanticMaterial<'a> {
     sheet_catalogs: &'a BTreeMap<String, SheetCatalog>,
     variants: &'a AssemblyVariantCatalog,
     annotation: &'a AnnotationState,
-    hierarchy_settings: &'a HierarchyManagementSettings,
-    hierarchy_audits: &'a [HierarchyAuditReceipt],
 }
 
 fn semantic_material(
@@ -1481,7 +1329,5 @@ fn semantic_material(
         sheet_catalogs: &catalog.sheet_catalogs,
         variants: &catalog.variants,
         annotation: &catalog.annotation,
-        hierarchy_settings: &catalog.hierarchy_settings,
-        hierarchy_audits: &catalog.hierarchy_audits,
     })
 }

@@ -132,7 +132,7 @@ mod tests {
     use crate::state::{
         ComponentType, CrossSheetDiscipline, CrossSheetPortAnchor, CrossSheetPortDefinition,
         CrossSheetPortDirection, CrossSheetPortEndpoint, CrossSheetSignalType,
-        MoveBoundaryResolution, MoveSelectionRequest, Point, SheetDefinition, SheetPortPolicy,
+        MoveBoundaryResolution, MoveSelectionRequest, Point, SheetDefinition,
     };
 
     /// Closes the reload defect: a crossing anchored to a component terminal
@@ -172,8 +172,6 @@ mod tests {
             .create_sheet(
                 SheetDefinition {
                     name: "Auxiliary".to_owned(),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(2),
                 },
                 Some(main),
             )
@@ -252,8 +250,6 @@ mod tests {
             .create_sheet(
                 SheetDefinition {
                     name: "Auxiliary".to_owned(),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(2),
                 },
                 Some(main),
             )

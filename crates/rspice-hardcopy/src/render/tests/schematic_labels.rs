@@ -388,7 +388,6 @@ pub(super) fn sheet(components: Vec<Component>) -> SemanticSchematic {
         view_path: "test-schematic".to_owned(),
         drawing_sheet: None,
         drawing_sheet_title_values: BTreeMap::new(),
-        drawing_sheet_page_numbering: None,
         drawing_sheet_owner_logo: None,
         off_sheet_references: Default::default(),
         grid_pitch_units: 10,
@@ -1574,7 +1573,6 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
     use rspice_design::schematic::{document::SchematicDocument, owned::Schematic};
     use rspice_design_model::design_management::{
         DrawingSheetInheritance, DrawingSheetProjectSettings, SheetCatalog, SheetDefinition,
-        SheetPortPolicy,
     };
 
     // CLK leaves the first sheet and arrives twice on the second; DATA has
@@ -1593,8 +1591,6 @@ fn each_printed_page_letters_where_its_connectors_partners_stand() {
     });
     let definition = |name: &str| SheetDefinition {
         name: name.to_owned(),
-        port_policy: SheetPortPolicy::TypedOffSheetPorts,
-        explicit_page_number: None,
     };
     let mut catalog = SheetCatalog::default();
     let first = catalog.create_sheet(definition("Input"), None).unwrap();

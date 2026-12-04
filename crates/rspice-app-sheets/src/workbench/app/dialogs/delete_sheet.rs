@@ -1,10 +1,8 @@
-//! The confirmation a sheet delete asks for when it would move objects.
+//! The confirmation a sheet delete asks for when the sheet holds objects.
 //!
-//! A sheet that holds objects is deleted, under the catalog's
-//! move-to-replacement policy, by moving them onto the sheet next to it. The
-//! sheet strip states that outcome in its menu row before it is chosen; a
-//! menu command has no such row, so the delete it runs stops here and names
-//! the count and the destination instead of moving them silently.
+//! Each delete asks what becomes of them: they go with the sheet, as OrCAD
+//! and Virtuoso delete a page with its contents, or they move to a sheet the
+//! engineer picks. Either way the delete is one undo step.
 
 use egui::{Context, Id};
 
@@ -15,15 +13,17 @@ use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
 const PRIMARY: &str = "Delete sheet";
+const DELETE_WITH_SHEET: &str = "Delete with the sheet";
 
-/// A delete that is waiting for its confirmation, as it was planned.
+/// A delete that is waiting for its confirmation, as it was planned, and the
+/// choice the confirmation holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingSheetDelete {
     pub sheet: SheetId,
     pub name: String,
     pub objects: usize,
-    pub destination: SheetId,
-    pub destination_name: String,
+    /// The sheet its objects move to; `None` deletes them with it.
+    pub destination: Option<SheetId>,
 }
 
 impl PendingSheetDelete {
@@ -32,11 +32,7 @@ impl PendingSheetDelete {
     }
 
     fn still_planned(&self, plan: &SheetDeletePlan) -> bool {
-        matches!(
-            plan,
-            SheetDeletePlan::MovesObjects { objects, destination, .. }
-                if *objects == self.objects && *destination == self.destination
-        )
+        matches!(plan, SheetDeletePlan::HasObjects { objects } if *objects == self.objects)
     }
 }
 
@@ -48,28 +44,76 @@ pub(in crate::workbench) fn render_delete_sheet_confirmation(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
 ) {
-    let Some(pending) = pending_delete.clone() else {
+    let Some(pending) = pending_delete.as_mut() else {
         return;
     };
+    let others = model
+        .active_sheet_catalog()
+        .map(|catalog| {
+            catalog
+                .sheets()
+                .iter()
+                .filter(|sheet| sheet.id() != pending.sheet)
+                .map(|sheet| (sheet.id(), sheet.name().to_owned()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if pending
+        .destination
+        .is_some_and(|destination| others.iter().all(|(id, _)| *id != destination))
+    {
+        pending.destination = None;
+    }
+    let options = std::iter::once(DELETE_WITH_SHEET.to_owned())
+        .chain(
+            others
+                .iter()
+                .map(|(_, name)| format!("Move to \u{201c}{name}\u{201d}")),
+        )
+        .collect::<Vec<_>>();
+    let selected = pending
+        .destination
+        .and_then(|destination| others.iter().position(|(id, _)| *id == destination))
+        .map_or(0, |index| index + 1);
     let title = pending.title();
     let objects = pending.objects.to_string();
     let description = format!(
-        "Deleting this sheet moves its {} object{} to \u{201c}{}\u{201d}.",
-        pending.objects,
-        if pending.objects == 1 { "" } else { "s" },
-        pending.destination_name
+        "Sheet \u{201c}{}\u{201d} holds {}. They can go with it or move to another sheet.",
+        pending.name,
+        sheet_actions::counted_objects(pending.objects)
     );
+    let consequence = pending.destination.is_none().then(|| {
+        format!(
+            "The {} on it are deleted with the sheet.",
+            sheet_actions::counted_objects(pending.objects)
+        )
+    });
+    let mut picked = None;
     let choice = CommandForm::new(&title, PRIMARY)
         .describe(&description)
+        .destructive()
+        .consequence(consequence.as_deref())
         .show(ctx, |rows| {
             rows.value("Objects on it", &objects);
-            rows.value("Moved to", &pending.destination_name);
+            picked = rows.select(
+                "Its objects",
+                "sheets.delete_sheet.objects",
+                &options[selected],
+                &options,
+            );
             None::<Id>
         });
+    if let Some(index) = picked {
+        pending.destination = index
+            .checked_sub(1)
+            .and_then(|index| others.get(index))
+            .map(|(id, _)| *id);
+    }
     match choice {
         DialogChoice::Primary => {
-            *pending_delete = None;
-            confirm_sheet_delete(model, workbench, &pending);
+            if let Some(pending) = pending_delete.take() {
+                confirm_sheet_delete(model, workbench, &pending);
+            }
         }
         DialogChoice::Ghost | DialogChoice::Cancelled => *pending_delete = None,
         DialogChoice::Secondary | DialogChoice::None => {}
@@ -78,9 +122,8 @@ pub(in crate::workbench) fn render_delete_sheet_confirmation(
 
 /// Run the confirmed delete, provided it still does what was confirmed.
 ///
-/// Anything that changes the sheet's objects or its neighbour while the
-/// confirmation is open changes the outcome, and a delete is not run on an
-/// outcome nobody saw.
+/// Anything that changes the sheet's objects while the confirmation is open
+/// changes the outcome, and a delete is not run on an outcome nobody saw.
 pub fn confirm_sheet_delete(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
@@ -88,7 +131,12 @@ pub fn confirm_sheet_delete(
 ) {
     let plan = sheet_actions::plan_delete(model, pending.sheet);
     if pending.still_planned(&plan) {
-        let _ = sheet_actions::commit_delete_sheet(model, workbench, pending.sheet);
+        let _ = sheet_actions::commit_delete_sheet(
+            model,
+            workbench,
+            pending.sheet,
+            pending.destination,
+        );
     } else {
         workbench.prompt(format!(
             "Sheet \u{201c}{}\u{201d} changed while the delete waited for confirmation, so \

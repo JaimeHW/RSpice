@@ -21,11 +21,9 @@ fn iso_a4() -> SchematicSheetFormat {
     )
 }
 
-fn sheet(name: &str, page: u32) -> SheetDefinition {
+fn sheet(name: &str) -> SheetDefinition {
     SheetDefinition {
         name: name.to_owned(),
-        port_policy: SheetPortPolicy::TypedOffSheetPorts,
-        explicit_page_number: Some(page),
     }
 }
 
@@ -62,7 +60,7 @@ fn drawing_sheet_preset(
 #[test]
 fn governed_sheet_page_format_is_revisioned_and_legacy_safe() {
     let mut catalog = SheetCatalog::default();
-    let id = catalog.create_sheet(sheet("Input", 1), None).unwrap();
+    let id = catalog.create_sheet(sheet("Input"), None).unwrap();
     let original_sheet_revision = catalog.find(id).unwrap().revision();
     let original_catalog_revision = catalog.revision();
     let semantic_digest = catalog.find(id).unwrap().semantic_digest();
@@ -1072,7 +1070,7 @@ fn project_default_changes_refresh_inherited_fallbacks_without_authored_sheet_re
             .unwrap();
         let explicit_id = sheets
             .create_sheet_with_page_format(
-                sheet("Detail", 2),
+                sheet("Detail"),
                 Some(inherited_id),
                 explicit_format.clone(),
             )
@@ -1363,7 +1361,7 @@ fn legacy_scale_mirror_and_missing_preset_references_normalize_safely() {
 #[test]
 fn a_sheet_title_may_be_cleared_and_is_read_back_as_stored() {
     let mut catalog = SheetCatalog::default();
-    let id = catalog.create_sheet(sheet("Control", 1), None).unwrap();
+    let id = catalog.create_sheet(sheet("Control"), None).unwrap();
     let titled = authored_format(SchematicSheetFormat::default(), "Loop control");
     catalog.update_sheet_page_format(id, 1, titled).unwrap();
     // Clearing the Title is an edit like any other: the block letters the
@@ -1543,20 +1541,14 @@ fn empty_catalog_round_trips_and_rejects_unknown_fields() {
 #[test]
 fn sheet_order_changes_presentation_without_changing_stable_identity() {
     let mut catalog = SheetCatalog::default();
-    let afe = catalog.create_sheet(sheet("AFE core", 1), None).unwrap();
+    let afe = catalog.create_sheet(sheet("AFE core"), None).unwrap();
     let bias = catalog
-        .create_sheet(sheet("Bias and reference", 2), Some(afe))
+        .create_sheet(sheet("Bias and reference"), Some(afe))
         .unwrap();
     let afe_digest = catalog.find(afe).unwrap().semantic_digest();
     let revision = catalog.revision();
 
-    catalog
-        .reorder(
-            revision,
-            vec![bias, afe],
-            ReorderPageNumbering::RetainExplicitPageNumbers,
-        )
-        .unwrap();
+    catalog.reorder(revision, vec![bias, afe]).unwrap();
 
     assert_eq!(
         catalog
@@ -1568,11 +1560,7 @@ fn sheet_order_changes_presentation_without_changing_stable_identity() {
     );
     assert_eq!(catalog.find(afe).unwrap().semantic_digest(), afe_digest);
     assert!(matches!(
-        catalog.reorder(
-            revision,
-            vec![afe, bias],
-            ReorderPageNumbering::RetainExplicitPageNumbers,
-        ),
+        catalog.reorder(revision, vec![afe, bias]),
         Err(DesignManagementError::RevisionConflict { .. })
     ));
 }
@@ -1580,8 +1568,8 @@ fn sheet_order_changes_presentation_without_changing_stable_identity() {
 #[test]
 fn sheet_move_and_reconciliation_are_atomic_and_remove_dead_ports() {
     let mut catalog = SheetCatalog::default();
-    let source = catalog.create_sheet(sheet("Bias", 1), None).unwrap();
-    let destination = catalog.create_sheet(sheet("AFE", 2), Some(source)).unwrap();
+    let source = catalog.create_sheet(sheet("Bias"), None).unwrap();
+    let destination = catalog.create_sheet(sheet("AFE"), Some(source)).unwrap();
     catalog
         .assign_objects(catalog.revision(), source, [1, 2])
         .unwrap();
@@ -1642,8 +1630,8 @@ fn sheet_move_and_reconciliation_are_atomic_and_remove_dead_ports() {
 #[test]
 fn typed_cross_sheet_anchor_rejects_ambiguous_terminal_without_mutation() {
     let mut catalog = SheetCatalog::default();
-    let source = catalog.create_sheet(sheet("Bias", 1), None).unwrap();
-    let destination = catalog.create_sheet(sheet("AFE", 2), Some(source)).unwrap();
+    let source = catalog.create_sheet(sheet("Bias"), None).unwrap();
+    let destination = catalog.create_sheet(sheet("AFE"), Some(source)).unwrap();
     catalog
         .assign_objects(catalog.revision(), source, [1, 2])
         .unwrap();
@@ -1691,8 +1679,8 @@ fn typed_cross_sheet_anchor_rejects_ambiguous_terminal_without_mutation() {
 #[test]
 fn verified_empty_boundary_move_is_distinct_from_empty_explicit_ports() {
     let mut catalog = SheetCatalog::default();
-    let source = catalog.create_sheet(sheet("Bias", 1), None).unwrap();
-    let destination = catalog.create_sheet(sheet("AFE", 2), Some(source)).unwrap();
+    let source = catalog.create_sheet(sheet("Bias"), None).unwrap();
+    let destination = catalog.create_sheet(sheet("AFE"), Some(source)).unwrap();
     catalog
         .assign_objects(catalog.revision(), source, [1])
         .unwrap();
@@ -2030,35 +2018,6 @@ fn the_design_root_scope_encloses_every_occurrence() {
 }
 
 #[test]
-fn invalid_annotation_policy_is_rejected_without_partial_mutation() {
-    let mut state = AnnotationState::default();
-    let before = state.clone();
-    let definition = AnnotationPolicyDefinition {
-        reserved_ranges: vec![
-            AnnotationReservedRange {
-                scope: AnnotationRangeScope::Project,
-                prefixes: vec!["R".to_owned()],
-                first: 1,
-                last: 10,
-            },
-            AnnotationReservedRange {
-                scope: AnnotationRangeScope::Project,
-                prefixes: vec!["R".to_owned()],
-                first: 5,
-                last: 15,
-            },
-        ],
-        ..AnnotationPolicyDefinition::default()
-    };
-    let revision = state.policy().revision();
-    assert!(matches!(
-        state.update_policy(revision, definition),
-        Err(DesignManagementError::OverlappingAnnotationRanges)
-    ));
-    assert_eq!(state, before);
-}
-
-#[test]
 fn effective_annotation_folds_partial_journal_entries_in_sequence_order() {
     let mut state = AnnotationState::default();
     let first_sheet = SheetId::new();
@@ -2158,55 +2117,6 @@ fn annotation_authority_rejects_cycles_and_unrelated_object_conflation() {
 }
 
 #[test]
-fn hierarchy_audit_records_cycle_and_protected_boundary_failures() {
-    let mut catalog = DesignManagementCatalog::default();
-    let request = HierarchyAuditRequest {
-        configuration: HierarchyAuditConfiguration::ActiveProject,
-        view_checks: HierarchyViewChecks::AllDeclaredFallbacks,
-        protected_boundaries: ProtectedBoundaryChecks::ValidateSignaturesAndPins,
-        subjects: vec![
-            HierarchyAuditSubject {
-                instance_path: "/top".to_owned(),
-                cell_name: "top".to_owned(),
-                design_view: "schematic".to_owned(),
-                declared_fallbacks: vec!["schematic".to_owned()],
-                resolved_simulation_view: Some("schematic".to_owned()),
-                fallback_used: Some("schematic".to_owned()),
-                child_instance_paths: vec!["/top/X1".to_owned()],
-                protected_boundary_id: None,
-            },
-            HierarchyAuditSubject {
-                instance_path: "/top/X1".to_owned(),
-                cell_name: "vendor".to_owned(),
-                design_view: "symbol".to_owned(),
-                declared_fallbacks: vec!["protected-spice".to_owned()],
-                resolved_simulation_view: Some("protected-spice".to_owned()),
-                fallback_used: Some("protected-spice".to_owned()),
-                child_instance_paths: vec!["/top".to_owned()],
-                protected_boundary_id: Some("vendor-boundary".to_owned()),
-            },
-        ],
-        boundary_evidence: vec![ProtectedBoundaryEvidence {
-            boundary_id: "vendor-boundary".to_owned(),
-            signature_valid: false,
-            pins_match: false,
-        }],
-    };
-    let id = catalog.run_and_record_hierarchy_audit(&request).unwrap();
-    let receipt = catalog.hierarchy_audits().last().unwrap();
-    assert_eq!(receipt.id(), id);
-    assert!(!receipt.passed());
-    let kinds = receipt
-        .findings()
-        .iter()
-        .map(|finding| finding.kind)
-        .collect::<BTreeSet<_>>();
-    assert!(kinds.contains(&HierarchyAuditFindingKind::HierarchyCycle));
-    assert!(kinds.contains(&HierarchyAuditFindingKind::InvalidProtectedBoundarySignature));
-    assert!(kinds.contains(&HierarchyAuditFindingKind::ProtectedBoundaryPinMismatch));
-}
-
-#[test]
 fn cell_view_sheet_ownership_and_reviewed_publish_are_deterministic() {
     let mut live = DesignManagementCatalog::default();
     let sheet_id = live
@@ -2226,7 +2136,7 @@ fn cell_view_sheet_ownership_and_reviewed_publish_are_deterministic() {
     candidate
         .sheet_catalog_mut("project/top/schematic")
         .unwrap()
-        .create_sheet(sheet("Power", 2), Some(sheet_id))
+        .create_sheet(sheet("Power"), Some(sheet_id))
         .unwrap();
     let new_revision = live
         .publish_reviewed_candidate(original_revision, candidate)
@@ -2275,32 +2185,6 @@ fn cell_rename_and_delete_remap_sheet_catalog_ownership_atomically() {
     assert_eq!(copy.copied_sheet_catalogs, 0);
     assert_eq!(copy.catalog_revision, revision);
     assert_eq!(catalog.revision(), revision);
-}
-
-#[test]
-fn deleting_sheet_ownership_blocks_while_annotation_range_references_it() {
-    let mut catalog = DesignManagementCatalog::default();
-    let sheet_id = catalog
-        .bootstrap_for_cell_view("work/amp/schematic", "Main", [1])
-        .unwrap();
-    let mut policy = catalog.annotation().policy().definition().clone();
-    policy.reserved_ranges.push(AnnotationReservedRange {
-        scope: AnnotationRangeScope::Sheet { sheet_id },
-        prefixes: vec!["R".to_owned()],
-        first: 1,
-        last: 399,
-    });
-    let revision = catalog.annotation().policy().revision();
-    catalog
-        .annotation_mut()
-        .update_policy(revision, policy)
-        .unwrap();
-    let before = catalog.clone();
-    assert!(matches!(
-        catalog.remove_sheet_catalog_for_view("work/amp/schematic"),
-        Err(DesignManagementError::SheetCatalogReferenced(id)) if id == sheet_id
-    ));
-    assert_eq!(catalog, before);
 }
 
 #[test]
@@ -2461,15 +2345,13 @@ fn cell_delete_blocks_live_variant_then_tombstones_annotation_without_rewriting_
 }
 
 #[test]
-fn cell_copy_regenerates_sheet_port_identity_and_clones_sheet_annotation_policy() {
+fn cell_copy_regenerates_sheet_port_identity() {
     let mut catalog = DesignManagementCatalog::default();
     let main = catalog
         .bootstrap_for_cell_view("work/amp/schematic", "Main", [1, 2, 3])
         .unwrap();
     let sheets = catalog.sheet_catalog_mut("work/amp/schematic").unwrap();
-    let auxiliary = sheets
-        .create_sheet(sheet("Auxiliary", 2), Some(main))
-        .unwrap();
+    let auxiliary = sheets.create_sheet(sheet("Auxiliary"), Some(main)).unwrap();
     sheets
         .move_selection(MoveSelectionRequest {
             expected_catalog_revision: sheets.revision(),
@@ -2500,18 +2382,6 @@ fn cell_copy_regenerates_sheet_port_identity_and_clones_sheet_annotation_policy(
         })
         .unwrap();
     let source_port = sheets.cross_sheet_ports()[0].id();
-    let mut policy = catalog.annotation().policy().definition().clone();
-    policy.reserved_ranges.push(AnnotationReservedRange {
-        scope: AnnotationRangeScope::Sheet { sheet_id: main },
-        prefixes: vec!["R".to_owned()],
-        first: 1,
-        last: 399,
-    });
-    let policy_revision = catalog.annotation().policy().revision();
-    catalog
-        .annotation_mut()
-        .update_policy(policy_revision, policy)
-        .unwrap();
     let annotation_request = RenumberRequest {
         scope: RenumberScope::WholeProject,
         order: RenumberOrder::AcrossThenDown,
@@ -2572,18 +2442,6 @@ fn cell_copy_regenerates_sheet_port_identity_and_clones_sheet_annotation_policy(
             component_id: 1,
             terminal_name: "BIAS_OUT".to_owned(),
         }
-    );
-    assert!(
-        catalog
-            .annotation()
-            .policy()
-            .definition()
-            .reserved_ranges
-            .iter()
-            .any(|range| range.scope
-                == AnnotationRangeScope::Sheet {
-                    sheet_id: receipt.sheet_identity_map[&main],
-                })
     );
     let resolved = catalog.variants().resolve(variant).unwrap();
     assert!(

@@ -1071,7 +1071,7 @@ fn design_management_projection_namespaces_sheets_and_materializes_explicit_port
     use crate::state::{
         CrossSheetDiscipline, CrossSheetPortAnchor, CrossSheetPortDefinition,
         CrossSheetPortDirection, CrossSheetPortEndpoint, CrossSheetSignalType,
-        MoveBoundaryResolution, MoveSelectionRequest, SheetDefinition, SheetPortPolicy,
+        MoveBoundaryResolution, MoveSelectionRequest, SheetDefinition,
     };
 
     let mut workspace = ProjectWorkspace::default();
@@ -1118,8 +1118,6 @@ fn design_management_projection_namespaces_sheets_and_materializes_explicit_port
         .create_sheet(
             SheetDefinition {
                 name: "Output".to_owned(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(source_sheet),
         )

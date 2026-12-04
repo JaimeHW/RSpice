@@ -684,7 +684,6 @@ mod drawing_sheet_geometry_tests {
             view_path: "library/cell/schematic".to_owned(),
             drawing_sheet: None,
             drawing_sheet_title_values: std::collections::BTreeMap::new(),
-            drawing_sheet_page_numbering: None,
             drawing_sheet_owner_logo: None,
             off_sheet_references: Default::default(),
             grid_pitch_units: 10,

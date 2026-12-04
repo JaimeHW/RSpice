@@ -32,7 +32,6 @@ pub(crate) fn resolve_blank_schematic_sheet_with_format(
         drawing_sheet_title_values: drawing_sheet.map_or_else(BTreeMap::new, |format| {
             drawing_sheet_title_values(&identity, format, None, None)
         }),
-        drawing_sheet_page_numbering: None,
         drawing_sheet_owner_logo: None,
         off_sheet_references: Default::default(),
         grid_pitch_units: 10,

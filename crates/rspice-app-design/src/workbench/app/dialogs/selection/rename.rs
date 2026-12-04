@@ -765,7 +765,7 @@ pub mod tests {
         state: &mut DesignTestHost,
         destination: bool,
     ) -> (u64, u64, u64) {
-        use crate::state::{BusSlice, BusTapOrientation, SheetDefinition, SheetPortPolicy};
+        use crate::state::{BusSlice, BusTapOrientation, SheetDefinition};
         let schematic = &mut state.model.schematic;
         let source = schematic
             .add_bus(
@@ -820,8 +820,6 @@ pub mod tests {
             .create_sheet(
                 SheetDefinition {
                     name: "Sheet 2".to_owned(),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(2),
                 },
                 Some(first),
             )

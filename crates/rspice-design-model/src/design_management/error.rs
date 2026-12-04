@@ -82,8 +82,6 @@ pub enum DesignManagementError {
     DuplicateListEntry { field: &'static str, value: String },
     #[error("{0} is outside the supported numeric range")]
     NumericRange(&'static str),
-    #[error("explicit sheet page number {0} is duplicated")]
-    DuplicateSheetPage(u32),
     #[error("sheet reorder must contain every current sheet exactly once")]
     InvalidSheetOrder,
     #[error("sheet {sheet} still owns {objects} schematic object(s)")]
@@ -136,25 +134,17 @@ pub enum DesignManagementError {
         object: SchematicObjectKey,
         reason: String,
     },
-    #[error("annotation reserved range {first}..{last} is invalid")]
-    InvalidAnnotationRange { first: u32, last: u32 },
-    #[error("annotation reserved range must name at least one prefix")]
-    EmptyAnnotationPrefixes,
-    #[error("annotation reserved ranges overlap for a shared scope and prefix")]
-    OverlappingAnnotationRanges,
     #[error("annotation prefix {0:?} must contain 1..={MAX_PREFIX_BYTES} ASCII letters")]
     InvalidAnnotationPrefix(String),
     #[error("reference designator {0:?} is invalid")]
     InvalidReferenceDesignator(String),
     #[error("reference designator {0:?} is duplicated")]
     DuplicateReferenceDesignator(String),
-    #[error("annotation range for prefix {0:?} is exhausted")]
-    AnnotationRangeExhausted(String),
     #[error("renumber scope contains no eligible objects")]
     EmptyRenumberScope,
     #[error("protected reference on object {0} requires explicit review")]
     ProtectedReferenceReviewRequired(SchematicObjectKey),
-    #[error("renumber preview is stale relative to policy or schematic objects")]
+    #[error("renumber preview is stale relative to the schematic objects")]
     StaleRenumberPreview,
     #[error(
         "annotation reference for {object} changed: expected {expected:?}, current is {actual:?}"
@@ -181,14 +171,6 @@ pub enum DesignManagementError {
     },
     #[error("annotation request refers to renamed or deleted object authority {0}")]
     InactiveAnnotationObjectAuthority(SchematicObjectKey),
-    #[error("hierarchy audit requires at least one subject")]
-    EmptyHierarchyAudit,
-    #[error("hierarchy audit instance path {0:?} is duplicated")]
-    DuplicateHierarchyPath(String),
-    #[error("protected boundary evidence {0:?} is duplicated")]
-    DuplicateProtectedBoundary(String),
-    #[error("hierarchy audit sequence is {actual}; expected {expected}")]
-    InvalidHierarchyAuditSequence { expected: u64, actual: u64 },
     #[error("cell-view key {0:?} is invalid")]
     InvalidCellViewKey(String),
     #[error("schematic object key {0:?} is invalid")]
@@ -199,8 +181,6 @@ pub enum DesignManagementError {
     NonCanonicalCellViewKey(String),
     #[error("sheet-catalog ownership key {0:?} already exists")]
     SheetCatalogOwnershipCollision(String),
-    #[error("sheet {0} remains referenced by the annotation policy")]
-    SheetCatalogReferenced(SheetId),
     #[error("assembly variant {variant} still owns deleted schematic object {object}")]
     LiveVariantObjectReference {
         variant: AssemblyVariantId,

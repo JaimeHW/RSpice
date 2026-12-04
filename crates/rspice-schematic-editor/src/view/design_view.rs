@@ -209,7 +209,7 @@ pub fn design_note_visible(note: &DesignNote, visibility: SchematicReviewMarkerV
 mod tests {
     use super::*;
     use rspice_design::schematic::wire::Wire;
-    use rspice_design_model::design_management::{SheetDefinition, SheetPortPolicy};
+    use rspice_design_model::design_management::SheetDefinition;
 
     fn view(document: &SchematicDocument) -> DesignView<'_> {
         DesignView {
@@ -248,8 +248,6 @@ mod tests {
                     .create_sheet(
                         SheetDefinition {
                             name: format!("Sheet {page}"),
-                            port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                            explicit_page_number: Some(page),
                         },
                         sheets.last().copied(),
                     )
@@ -306,8 +304,6 @@ mod tests {
                     .create_sheet(
                         SheetDefinition {
                             name: format!("Sheet {page}"),
-                            port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                            explicit_page_number: Some(page),
                         },
                         sheets.last().copied(),
                     )

@@ -30,7 +30,6 @@ fn blank_schematic_titled(
         view_path: identity.source_key.clone(),
         drawing_sheet: Some(format.clone()),
         drawing_sheet_title_values: values,
-        drawing_sheet_page_numbering: None,
         drawing_sheet_owner_logo: None,
         off_sheet_references: Default::default(),
         grid_pitch_units: 10,

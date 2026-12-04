@@ -4,48 +4,6 @@ use super::*;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum SheetPortPolicy {
-    #[default]
-    TypedOffSheetPorts,
-    NoAutomaticPorts,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum OffSheetConnectorPolicy {
-    #[default]
-    TypedPortsWithExplicitDirection,
-    NamedConnectorsCompatibility,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SheetPageNumbering {
-    #[default]
-    StableProjectOrder,
-    PerPrintSet,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SheetDeleteBehavior {
-    /// The sheet goes with everything drawn on it, as one undo step, the way
-    /// KiCad and OrCAD delete a page with its contents.
-    #[default]
-    DeleteObjects,
-    MoveReferencesToReviewedReplacement,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ReorderPageNumbering {
-    #[default]
-    UpdatePrintPageNumbers,
-    RetainExplicitPageNumbers,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum CrossSheetPortDirection {
     Input,
     Output,
@@ -73,20 +31,10 @@ pub enum CrossSheetDiscipline {
     Thermal,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SheetCatalogSettings {
-    pub connector_policy: OffSheetConnectorPolicy,
-    pub page_numbering: SheetPageNumbering,
-    pub delete_behavior: SheetDeleteBehavior,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SheetDefinition {
     pub name: String,
-    pub port_policy: SheetPortPolicy,
-    pub explicit_page_number: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -375,7 +323,6 @@ struct ReconciliationPlan {
 pub struct SheetCatalog {
     pub(super) schema_version: u16,
     pub(super) revision: u64,
-    pub(super) settings: SheetCatalogSettings,
     pub(super) sheets: Vec<DesignSheet>,
     pub(super) active_sheet_id: Option<SheetId>,
     pub(super) object_assignments: BTreeMap<u64, SheetId>,
@@ -387,7 +334,6 @@ pub struct SheetCatalog {
 struct SheetCatalogWire {
     schema_version: u16,
     revision: u64,
-    settings: SheetCatalogSettings,
     #[serde(default)]
     sheets: Vec<DesignSheet>,
     #[serde(default)]
@@ -407,7 +353,6 @@ impl<'de> Deserialize<'de> for SheetCatalog {
         let value = Self {
             schema_version: wire.schema_version,
             revision: wire.revision,
-            settings: wire.settings,
             sheets: wire.sheets,
             active_sheet_id: wire.active_sheet_id,
             object_assignments: wire.object_assignments,
@@ -423,7 +368,6 @@ impl Default for SheetCatalog {
         Self {
             schema_version: SHEET_CATALOG_SCHEMA_VERSION,
             revision: 1,
-            settings: SheetCatalogSettings::default(),
             sheets: Vec::new(),
             active_sheet_id: None,
             object_assignments: BTreeMap::new(),
@@ -436,11 +380,6 @@ impl SheetCatalog {
     #[must_use]
     pub const fn revision(&self) -> u64 {
         self.revision
-    }
-
-    #[must_use]
-    pub const fn settings(&self) -> &SheetCatalogSettings {
-        &self.settings
     }
 
     #[must_use]
@@ -473,22 +412,14 @@ impl SheetCatalog {
         self.active_sheet_id.and_then(|id| self.find(id))
     }
 
-    /// Resolve the page number printed for a sheet under the catalog's
-    /// numbering authority. Stable-project numbering honors the sheet's
-    /// explicit number; per-print-set numbering uses catalog order until a
-    /// publication supplies a narrower ordered print set.
+    /// The page number a sheet prints and the number of pages: its place in
+    /// catalog order, so creating, deleting and reordering sheets renumber
+    /// the set as they go.
     #[must_use]
     pub fn page_number_and_count(&self, id: SheetId) -> Option<(u32, u32)> {
         let index = self.sheets.iter().position(|sheet| sheet.id == id)?;
-        let ordinal = u32::try_from(index + 1).ok()?;
+        let number = u32::try_from(index + 1).ok()?;
         let count = u32::try_from(self.sheets.len()).ok()?;
-        let number = match self.settings.page_numbering {
-            SheetPageNumbering::StableProjectOrder => self.sheets[index]
-                .definition
-                .explicit_page_number
-                .unwrap_or(ordinal),
-            SheetPageNumbering::PerPrintSet => ordinal,
-        };
         Some((number, count))
     }
 
@@ -544,7 +475,6 @@ impl SheetCatalog {
 
         let mut sheet_ids = HashSet::with_capacity(self.sheets.len());
         let mut names = HashSet::with_capacity(self.sheets.len());
-        let mut page_numbers = HashSet::new();
         for sheet in &self.sheets {
             sheet.validate()?;
             if !sheet_ids.insert(sheet.id) {
@@ -558,11 +488,6 @@ impl SheetCatalog {
                     domain: "sheet",
                     name: sheet.name().to_owned(),
                 });
-            }
-            if let Some(page) = sheet.definition.explicit_page_number
-                && !page_numbers.insert(page)
-            {
-                return Err(DesignManagementError::DuplicateSheetPage(page));
             }
         }
 
@@ -630,13 +555,6 @@ impl SheetCatalog {
     /// format. Callers that own project default policy resolve it before this
     /// catalog-local transaction; the sheet receives an exact snapshot, but
     /// no Title: its block letters the sheet name until someone types one.
-    ///
-    /// A sheet inserted before the end of the catalog changes the order the
-    /// set prints in, as deleting and reordering do, so every printed page
-    /// number is restated in catalog order: the new sheet takes the number of
-    /// the place it is inserted at and the sheets after it move up by one. A
-    /// sheet appended at the end moves no other sheet and keeps the number it
-    /// was given.
     pub fn create_sheet_with_page_format(
         &mut self,
         definition: SheetDefinition,
@@ -645,7 +563,7 @@ impl SheetCatalog {
     ) -> Result<SheetId, DesignManagementError> {
         self.validate()?;
         require_limit("sheets", self.sheets.len() + 1, MAX_DESIGN_SHEETS)?;
-        let mut definition = normalize_sheet_definition(definition);
+        let definition = normalize_sheet_definition(definition);
         validate_sheet_definition(&definition)?;
         if self
             .sheets
@@ -670,15 +588,6 @@ impl SheetCatalog {
             }
             None => self.sheets.len(),
         };
-        let renumbers = insertion < self.sheets.len();
-        if renumbers {
-            // The new sheet is born with the number its place prints, so its
-            // own first revision already carries it.
-            definition.explicit_page_number = Some(
-                u32::try_from(insertion + 1)
-                    .map_err(|_| DesignManagementError::NumericRange("sheet page number"))?,
-            );
-        }
         // A new sheet starts untitled: a Title that came with a format copied
         // from another sheet is that sheet's own.
         let page_format = page_format.try_update(|draft| {
@@ -700,9 +609,6 @@ impl SheetCatalog {
         };
         let mut candidate = self.clone();
         candidate.sheets.insert(insertion, sheet);
-        if renumbers {
-            candidate.renumber_print_pages()?;
-        }
         candidate.active_sheet_id.get_or_insert(id);
         candidate.bump_revision("sheet catalog")?;
         candidate.validate()?;
@@ -771,8 +677,7 @@ impl SheetCatalog {
     /// A catalog is never left without a sheet, so removing the final one is
     /// refused instead of silently emptying the design. Deleting the active
     /// sheet moves activation to the following sheet, or to the preceding one
-    /// when the removed sheet was last. The survivors are renumbered into a
-    /// contiguous print order under the same authority `reorder` applies.
+    /// when the removed sheet was last.
     pub fn delete_sheet(
         &mut self,
         expected_catalog_revision: u64,
@@ -848,7 +753,6 @@ impl SheetCatalog {
         }
         candidate.sheets.remove(index);
         candidate.active_sheet_id = next_active_sheet_id;
-        candidate.renumber_print_pages()?;
         candidate.bump_revision("sheet catalog")?;
         candidate.validate()?;
         let mut receipt = SheetDeleteReceipt {
@@ -902,23 +806,6 @@ impl SheetCatalog {
         self.cross_sheet_ports
             .retain(|port| !doomed.contains(&port.id));
         Ok(dropped)
-    }
-
-    /// Restate every printed page number as the sheet's position in catalog
-    /// order, advancing the revision of each sheet whose number changed. A
-    /// structural change must not leave a hole in the print set.
-    fn renumber_print_pages(&mut self) -> Result<(), DesignManagementError> {
-        for (index, sheet) in self.sheets.iter_mut().enumerate() {
-            let page = u32::try_from(index + 1)
-                .map_err(|_| DesignManagementError::NumericRange("sheet page number"))?;
-            if sheet.definition.explicit_page_number != Some(page) {
-                sheet.definition.explicit_page_number = Some(page);
-                sheet.revision = next_revision(sheet.revision, "sheet", sheet.id.to_string())?;
-                sheet.semantic_digest =
-                    digest("rspice-design-sheet-semantic/v1", &sheet.definition)?;
-            }
-        }
-        Ok(())
     }
 
     /// Atomically replace one sheet's authored physical page format.
@@ -1000,30 +887,6 @@ impl SheetCatalog {
         Ok(changed)
     }
 
-    pub fn set_settings(
-        &mut self,
-        expected_catalog_revision: u64,
-        settings: SheetCatalogSettings,
-    ) -> Result<u64, DesignManagementError> {
-        self.validate()?;
-        require_revision(
-            expected_catalog_revision,
-            self.revision,
-            "sheet catalog",
-            "catalog".to_owned(),
-        )?;
-        if self.settings == settings {
-            return Err(DesignManagementError::NoChanges("sheet catalog settings"));
-        }
-        let mut candidate = self.clone();
-        candidate.settings = settings;
-        candidate.bump_revision("sheet catalog")?;
-        candidate.validate()?;
-        let revision = candidate.revision;
-        *self = candidate;
-        Ok(revision)
-    }
-
     pub fn set_active(&mut self, id: SheetId) -> Result<(), DesignManagementError> {
         self.validate()?;
         if self.find(id).is_none() {
@@ -1040,7 +903,6 @@ impl SheetCatalog {
         &mut self,
         expected_catalog_revision: u64,
         ordered_ids: Vec<SheetId>,
-        page_numbering: ReorderPageNumbering,
     ) -> Result<u64, DesignManagementError> {
         self.validate()?;
         require_revision(
@@ -1060,7 +922,6 @@ impl SheetCatalog {
             .iter()
             .map(|sheet| sheet.id)
             .eq(ordered_ids.iter().copied())
-            && page_numbering == ReorderPageNumbering::RetainExplicitPageNumbers
         {
             return Err(DesignManagementError::NoChanges("sheet order"));
         }
@@ -1075,12 +936,6 @@ impl SheetCatalog {
             .iter()
             .map(|id| by_id.get(id).cloned().expect("order was validated"))
             .collect();
-        if page_numbering == ReorderPageNumbering::UpdatePrintPageNumbers {
-            candidate.renumber_print_pages()?;
-        }
-        if candidate.sheets == self.sheets {
-            return Err(DesignManagementError::NoChanges("sheet order"));
-        }
         candidate.bump_revision("sheet catalog")?;
         candidate.validate()?;
         let revision = candidate.revision;
@@ -1099,7 +954,6 @@ impl SheetCatalog {
         expected_catalog_revision: u64,
         id: SheetId,
         to_index: usize,
-        page_numbering: ReorderPageNumbering,
     ) -> Result<u64, DesignManagementError> {
         self.validate()?;
         require_revision(
@@ -1122,7 +976,7 @@ impl SheetCatalog {
         let mut ordered_ids = self.sheets.iter().map(|sheet| sheet.id).collect::<Vec<_>>();
         let moved = ordered_ids.remove(from_index);
         ordered_ids.insert(to_index, moved);
-        self.reorder(expected_catalog_revision, ordered_ids, page_numbering)
+        self.reorder(expected_catalog_revision, ordered_ids)
     }
 
     pub fn assign_objects(
@@ -1261,7 +1115,6 @@ impl SheetCatalog {
         let mut candidate = Self {
             schema_version: self.schema_version,
             revision: self.revision,
-            settings: self.settings.clone(),
             sheets: self.sheets.clone(),
             active_sheet_id: self.active_sheet_id,
             object_assignments: assignments.into_iter().collect(),

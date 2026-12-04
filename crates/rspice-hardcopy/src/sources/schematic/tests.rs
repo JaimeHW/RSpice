@@ -4,7 +4,7 @@ use rspice_design::schematic::{
     component::LibraryCellInstance, document::SchematicDocument, wire::Wire,
 };
 use rspice_design::symbol::SymbolPin;
-use rspice_design_model::design_management::{SheetDefinition, SheetPortPolicy};
+use rspice_design_model::design_management::SheetDefinition;
 use rspice_design_model::port::PortDirection;
 use rspice_hardcopy_contract::sources::HardcopyPublicationIdentity;
 use std::collections::HashMap;
@@ -22,8 +22,6 @@ fn identity(key: &str) -> HardcopySourceIdentity {
 fn sheet_definition(name: &str) -> SheetDefinition {
     SheetDefinition {
         name: name.to_owned(),
-        port_policy: SheetPortPolicy::TypedOffSheetPorts,
-        explicit_page_number: None,
     }
 }
 
@@ -538,10 +536,6 @@ fn a_governed_selection_prints_only_the_active_sheet() {
 /// letters the design's name on all of them: adding a sheet changes no Title.
 #[test]
 fn a_sheet_inserted_mid_catalog_prints_its_place_in_the_set() {
-    let numbered = |name: &str, page: u32| SheetDefinition {
-        explicit_page_number: Some(page),
-        ..sheet_definition(name)
-    };
     let mut document = SchematicDocument::default();
     for id in 1..=4 {
         let x = i32::try_from(id).unwrap() * 100;
@@ -551,16 +545,17 @@ fn a_sheet_inserted_mid_catalog_prints_its_place_in_the_set() {
     }
     let schematic = Schematic::from_document(document);
     let mut catalog = SheetCatalog::default();
-    let input = catalog.create_sheet(numbered("Input", 1), None).unwrap();
+    let input = catalog
+        .create_sheet(sheet_definition("Input"), None)
+        .unwrap();
     let filter = catalog
-        .create_sheet(numbered("Filter", 2), Some(input))
+        .create_sheet(sheet_definition("Filter"), Some(input))
         .unwrap();
     let output = catalog
-        .create_sheet(numbered("Output", 3), Some(filter))
+        .create_sheet(sheet_definition("Output"), Some(filter))
         .unwrap();
-    // The application offers a new sheet the lowest free number.
     let bias = catalog
-        .create_sheet(numbered("Bias", 4), Some(input))
+        .create_sheet(sheet_definition("Bias"), Some(input))
         .unwrap();
     for (sheet, wire) in [(input, 1), (filter, 2), (output, 3), (bias, 4)] {
         catalog

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::product::ContentDigest;
 use crate::state::model_library::ModelSourceAuthority;
 use crate::state::{
-    CellViewRef, ValidatedRevisionJournal, ValidatedRevisionSemanticDelta,
+    AnnotationJournalOrigin, CellViewRef, ValidatedRevisionJournal, ValidatedRevisionSemanticDelta,
     ValidatedSchematicRevision, ValidatedSchematicRevisionId, ViewType,
 };
 use crate::ui::widgets::table::{RowKey, TableState};
@@ -73,7 +73,6 @@ pub(crate) enum ProjectAuditArtifactKind {
     SimulationPlan,
     ModelOrPdk,
     Annotation,
-    HierarchyCheck,
 }
 
 /// What a History row is, which its Kind column says and its kind filter
@@ -85,7 +84,7 @@ pub enum HistoryKind {
     Schematic,
     SimulationPlan,
     ModelsAndPdk,
-    AnnotationAndChecks,
+    Annotation,
     SetAside,
 }
 
@@ -96,7 +95,7 @@ impl HistoryKind {
         Self::Schematic,
         Self::SimulationPlan,
         Self::ModelsAndPdk,
-        Self::AnnotationAndChecks,
+        Self::Annotation,
         Self::SetAside,
     ];
 
@@ -107,7 +106,7 @@ impl HistoryKind {
             Self::Schematic => "Schematic",
             Self::SimulationPlan => "Simulation plan",
             Self::ModelsAndPdk => "Models and PDK",
-            Self::AnnotationAndChecks => "Annotation and checks",
+            Self::Annotation => "Annotation",
             Self::SetAside => "Set aside",
         }
     }
@@ -119,7 +118,7 @@ impl HistoryKind {
             Self::Schematic => "Schematics",
             Self::SimulationPlan => "Simulation plans",
             Self::ModelsAndPdk => "Models and PDK",
-            Self::AnnotationAndChecks => "Annotation and checks",
+            Self::Annotation => "Annotation",
             Self::SetAside => "Set aside",
         }
     }
@@ -132,7 +131,7 @@ impl ProjectAuditArtifactKind {
             Self::Schematic => HistoryKind::Schematic,
             Self::SimulationPlan => HistoryKind::SimulationPlan,
             Self::ModelOrPdk => HistoryKind::ModelsAndPdk,
-            Self::Annotation | Self::HierarchyCheck => HistoryKind::AnnotationAndChecks,
+            Self::Annotation => HistoryKind::Annotation,
         }
     }
 
@@ -143,7 +142,6 @@ impl ProjectAuditArtifactKind {
             Self::SimulationPlan => "Simulation plan",
             Self::ModelOrPdk => "Model or PDK",
             Self::Annotation => "Annotation",
-            Self::HierarchyCheck => "Hierarchy check",
         }
     }
 }
@@ -760,34 +758,13 @@ fn append_governed_rows(rows: &mut Vec<ProjectAuditRow>, model: &Model) {
             time: String::new(),
             made_unix_ms: None,
             actor: String::new(),
-            change: format!("Annotation rules revision {}", entry.policy_revision()),
-            affected_evidence: counted(entry.mappings().len(), "reference", "references"),
-            status: "Committed".to_owned(),
-            schematic_revision: None,
-            view: None,
-            current: false,
-        });
-    }
-    for receipt in management.hierarchy_audits().iter().rev() {
-        rows.push(ProjectAuditRow {
-            key: format!("hierarchy-audit:{}", receipt.id()),
-            kind: ProjectAuditArtifactKind::HierarchyCheck,
-            revision: receipt.sequence().to_string(),
-            time: String::new(),
-            made_unix_ms: None,
-            actor: String::new(),
-            change: "Checked the hierarchy".to_owned(),
-            affected_evidence: [
-                counted(receipt.resolved_subjects(), "instance", "instances"),
-                counted(receipt.findings().len(), "finding", "findings"),
-            ]
-            .join(SEPARATOR),
-            status: if receipt.passed() {
-                "Passed"
-            } else {
-                "Has findings"
+            change: match entry.origin() {
+                AnnotationJournalOrigin::ReviewedRenumbering => "Renumbered parts",
+                AnnotationJournalOrigin::ManualEdit => "Renamed a part",
             }
             .to_owned(),
+            affected_evidence: counted(entry.mappings().len(), "reference", "references"),
+            status: "Committed".to_owned(),
             schematic_revision: None,
             view: None,
             current: false,
@@ -961,11 +938,7 @@ mod tests {
             ),
             (
                 ProjectAuditArtifactKind::Annotation,
-                HistoryKind::AnnotationAndChecks,
-            ),
-            (
-                ProjectAuditArtifactKind::HierarchyCheck,
-                HistoryKind::AnnotationAndChecks,
+                HistoryKind::Annotation,
             ),
         ] {
             assert_eq!(kind.history_kind(), listed, "{kind:?}");

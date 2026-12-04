@@ -57,7 +57,6 @@ use rspice_app_state::state::PeriodicNoiseOutputQuantity;
 use rspice_app_state::state::Point;
 use rspice_app_state::state::RetainedTrace;
 use rspice_app_state::state::SheetDefinition;
-use rspice_app_state::state::SheetPortPolicy;
 use rspice_app_state::state::SimulationRun;
 use rspice_app_state::state::SimulationRunLifecycle;
 use rspice_app_state::state::Wire;
@@ -698,8 +697,6 @@ fn kept_figure() -> FrozenReportArtifact {
 fn sheet_definition(name: &str) -> SheetDefinition {
     SheetDefinition {
         name: name.to_owned(),
-        port_policy: SheetPortPolicy::TypedOffSheetPorts,
-        explicit_page_number: None,
     }
 }
 

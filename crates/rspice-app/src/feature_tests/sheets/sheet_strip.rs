@@ -12,7 +12,7 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_sheets::workbench::app::actions::sheets as sheet_actions;
 use rspice_app_sheets::workbench::chrome::sheet_strip::*;
-use rspice_app_state::state::{Component, ComponentType, Point, SheetDefinition, SheetPortPolicy};
+use rspice_app_state::state::{Component, ComponentType, Point, SheetDefinition};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::layout::LayoutSpec;
 
@@ -55,8 +55,6 @@ fn app_with_sheets(count: usize) -> RSpiceApp {
             .create_sheet(
                 SheetDefinition {
                     name: format!("Sheet {ordinal}"),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(ordinal as u32),
                 },
                 None,
             )
@@ -78,6 +76,7 @@ fn strip(state: &mut AppState) -> SheetStrip<'_> {
         model: &mut state.model,
         workbench: &mut state.workbench,
         reveal_sheet_section: &mut state.sheets.reveal_sheet_section,
+        pending_delete: &mut state.sheets.delete_sheet,
         gesture: &mut *state.design,
     }
 }

@@ -84,6 +84,7 @@ impl SheetsFeature {
                 model: cx.model,
                 workbench: cx.wb,
                 reveal_sheet_section: &mut cx.state.reveal_sheet_section,
+                pending_delete: &mut cx.state.delete_sheet,
                 gesture: &mut cx.peers,
             },
             layout,

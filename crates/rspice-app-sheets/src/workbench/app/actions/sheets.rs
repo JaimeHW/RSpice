@@ -1,10 +1,10 @@
 //! Sheet navigation and sheet lifecycle for the active cell view.
 //!
 //! Sheets are project-owned identities, so every operation here publishes one
-//! reviewed design-management transaction against the live project rather than
-//! editing a dialog draft. That is what lets a strip chip, a chord, a palette
-//! row and the design manager act on the same sheet without three of them
-//! holding a private copy of the catalog.
+//! design-management transaction against the live project rather than
+//! editing a dialog draft. That is what lets a strip chip, a chord and a
+//! palette row act on the same sheet without any of them holding a private
+//! copy of the catalog.
 //!
 //! Activation, and the transaction each edit publishes, are the model's own
 //! operations ([`Model::activate_sheet`], [`Model::edit_sheet_catalog`]),
@@ -13,8 +13,7 @@
 
 use crate::state::{
     DrawingSheetInheritance, DrawingSheetNewSheetPolicy, MoveSelectionRequest,
-    ReorderPageNumbering, SchematicSheetFormat, SheetCatalog, SheetDefinition, SheetDeleteBehavior,
-    SheetDeleteResolution, SheetId, SheetPortPolicy,
+    SchematicSheetFormat, SheetCatalog, SheetDefinition, SheetDeleteResolution, SheetId,
 };
 use crate::workbench::app::dialogs::delete_sheet::PendingSheetDelete;
 use crate::workbench::app_state::Model;
@@ -35,14 +34,10 @@ pub struct SheetEntry {
 pub enum SheetDeletePlan {
     LastSheet,
     Empty,
-    /// The sheet goes with the objects drawn on it.
-    DeletesObjects {
+    /// The sheet holds objects, so deleting it asks whether they go with it
+    /// or move to another sheet.
+    HasObjects {
         objects: usize,
-    },
-    MovesObjects {
-        objects: usize,
-        destination: SheetId,
-        destination_name: String,
     },
 }
 
@@ -194,11 +189,7 @@ pub fn duplicate_sheet(
                 .ok_or_else(|| Model::NO_SUCH_SHEET.to_owned())?;
             source_name = sheet.name().to_owned();
             name = unique_sheet_name(catalog);
-            Ok(SheetDefinition {
-                name: name.clone(),
-                port_policy: sheet.definition().port_policy,
-                explicit_page_number: Some(first_free_page_number(catalog)?),
-            })
+            Ok(SheetDefinition { name: name.clone() })
         })
         .map(|_| format!("Duplicated `{source_name}` as `{name}`."));
     workbench.report(outcome)
@@ -225,7 +216,7 @@ pub fn rename_sheet(
     workbench.report(outcome)
 }
 
-/// What [`delete_sheet`] would do, under the catalog's own delete policy.
+/// What [`delete_sheet`] would do.
 pub fn plan_delete(model: &Model, id: SheetId) -> SheetDeletePlan {
     let Some(catalog) = model.active_sheet_catalog() else {
         return SheetDeletePlan::LastSheet;
@@ -235,54 +226,35 @@ pub fn plan_delete(model: &Model, id: SheetId) -> SheetDeletePlan {
     }
     let objects = catalog.objects_on_sheet(id).count();
     if objects == 0 {
-        return SheetDeletePlan::Empty;
-    }
-    match (
-        catalog.settings().delete_behavior,
-        replacement_sheet(catalog, id),
-    ) {
-        (SheetDeleteBehavior::MoveReferencesToReviewedReplacement, Some(destination)) => {
-            SheetDeletePlan::MovesObjects {
-                objects,
-                destination,
-                destination_name: catalog
-                    .find(destination)
-                    .map_or_else(String::new, |sheet| sheet.name().to_owned()),
-            }
-        }
-        _ => SheetDeletePlan::DeletesObjects { objects },
+        SheetDeletePlan::Empty
+    } else {
+        SheetDeletePlan::HasObjects { objects }
     }
 }
 
-/// Delete a sheet from a menu or a chord, which state no outcome beforehand.
+/// Delete a sheet from a menu, a chord or the sheet strip.
 ///
-/// The outcome is resolved first. A delete that would move objects onto the
-/// neighbouring sheet waits for a confirmation naming how many and where;
-/// any other outcome (an empty sheet, a refusal) is run, or reported, now.
+/// An empty sheet goes now, and a refusal is reported now. A sheet that holds
+/// objects waits for a confirmation that asks whether they go with it, as
+/// OrCAD and Virtuoso delete a page, or move to another sheet.
 pub fn delete_sheet(
     pending: &mut Option<PendingSheetDelete>,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
     id: SheetId,
 ) -> Result<String, String> {
-    if let SheetDeletePlan::MovesObjects {
-        objects,
-        destination,
-        destination_name,
-    } = plan_delete(model, id)
-    {
+    if let SheetDeletePlan::HasObjects { objects } = plan_delete(model, id) {
         let name = model.sheet_name(id);
         let message = format!("Deleting sheet `{name}` waits for confirmation.");
         *pending = Some(PendingSheetDelete {
             sheet: id,
             name,
             objects,
-            destination,
-            destination_name,
+            destination: None,
         });
         return Ok(message);
     }
-    commit_delete_sheet(model, workbench, id)
+    commit_delete_sheet(model, workbench, id, None)
 }
 
 /// `count` schematic objects, in words.
@@ -303,36 +275,38 @@ fn counted_ports(count: usize) -> String {
     }
 }
 
-/// Delete a sheet now, under the catalog's own delete policy.
-///
-/// For a caller that has already shown the outcome (the sheet strip's menu
-/// row names it) or had it confirmed. A sheet that holds objects goes with
-/// them, as one undo step, unless the policy moves them to the adjacent
-/// sheet; the status line says what went.
+/// Delete a sheet now, as one undo step, for an empty sheet or a confirmed
+/// delete. `destination` is the sheet its objects move to; `None` deletes
+/// them with it. The status line says what went.
 pub(in crate::workbench) fn commit_delete_sheet(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
     id: SheetId,
+    destination: Option<SheetId>,
 ) -> Result<String, String> {
     let name = model.sheet_name(id);
-    let outcome = match plan_delete(model, id) {
-        SheetDeletePlan::MovesObjects { destination, .. } => model
-            .edit_sheet_catalog("delete sheet", |catalog| {
-                catalog
-                    .delete_sheet(
-                        catalog.revision(),
-                        id,
-                        SheetDeleteResolution::MoveObjectsTo(destination),
-                    )
-                    .map_err(|error| error.to_string())
-            })
-            .map(|receipt| {
-                format!(
-                    "Deleted sheet `{name}` and moved {} to the adjacent sheet.",
-                    counted_objects(receipt.moved_object_ids.len())
-                )
-            }),
-        _ => model.delete_sheet_with_its_objects(id).map(|receipt| {
+    let outcome = match destination {
+        Some(destination) => {
+            let destination_name = model.sheet_name(destination);
+            model
+                .edit_sheet_catalog("delete sheet", |catalog| {
+                    catalog
+                        .delete_sheet(
+                            catalog.revision(),
+                            id,
+                            SheetDeleteResolution::MoveObjectsTo(destination),
+                        )
+                        .map_err(|error| error.to_string())
+                })
+                .map(|receipt| match receipt.moved_object_ids.len() {
+                    0 => format!("Deleted sheet `{name}`."),
+                    objects => format!(
+                        "Deleted sheet `{name}` and moved {} to `{destination_name}`.",
+                        counted_objects(objects)
+                    ),
+                })
+        }
+        None => model.delete_sheet_with_its_objects(id).map(|receipt| {
             match receipt.deleted_object_ids.len() {
                 0 => format!("Deleted sheet `{name}`."),
                 objects => format!(
@@ -361,12 +335,7 @@ pub fn move_sheet(
     let outcome = model
         .edit_sheet_catalog("reorder sheets", |catalog| {
             catalog
-                .move_sheet(
-                    catalog.revision(),
-                    id,
-                    to_index,
-                    ReorderPageNumbering::UpdatePrintPageNumbers,
-                )
+                .move_sheet(catalog.revision(), id, to_index)
                 .map_err(|error| error.to_string())
         })
         .map(|_| format!("Moved sheet `{name}` to position {}.", to_index + 1));
@@ -384,10 +353,9 @@ pub(in crate::workbench) fn move_selection_to_sheet(
     workbench.report(outcome)
 }
 
-/// Both the strip's "Move selection here" and the design manager's reviewed
-/// Move-selection page publish through
+/// The strip's "Move selection here" publishes through
 /// [`Model::sheet_move_boundary_resolution`], so a boundary net receives the
-/// same typed contract whichever surface asked for the move.
+/// typed contract every move gives it.
 fn move_selection(model: &mut Model, destination: SheetId) -> Result<String, String> {
     let connectivity = model.selected_component_sheet_move_plan()?;
     let all_objects = live_object_ids(model);
@@ -474,14 +442,9 @@ fn second_sheet(
         .ok_or_else(|| Model::NO_SHEET_CATALOG.to_owned())?;
     let name = unique_sheet_name(catalog);
     let page_format = new_sheet_page_format(&settings, catalog)?;
-    let page_number = first_free_page_number(catalog)?;
     let second = catalog
         .create_sheet_with_page_format(
-            SheetDefinition {
-                name: name.clone(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(page_number),
-            },
+            SheetDefinition { name: name.clone() },
             Some(first),
             page_format,
         )
@@ -507,16 +470,11 @@ fn create(model: &mut Model, insert_after: Option<SheetId>) -> Result<(SheetId, 
     let name = unique_sheet_name(catalog);
     let insert_after = insert_after.or_else(|| catalog.active_sheet_id());
     let page_format = new_sheet_page_format(&settings, catalog)?;
-    let page_number = first_free_page_number(catalog)?;
     let created = name.clone();
     let id = model.edit_sheet_catalog("create sheet", move |catalog| {
         catalog
             .create_sheet_with_page_format(
-                SheetDefinition {
-                    name: created,
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(page_number),
-                },
+                SheetDefinition { name: created },
                 insert_after,
                 page_format,
             )
@@ -526,9 +484,9 @@ fn create(model: &mut Model, insert_after: Option<SheetId>) -> Result<(SheetId, 
 }
 
 /// Resolve the drawing sheet a newly created sheet is printed on, under the
-/// project's own new-sheet policy. `Ask` reaches here only when a drawing is
-/// first split into sheets, which Design management's New sheet page does not
-/// do, so it takes the format that page would have offered first.
+/// project's own new-sheet policy. Nothing asks for a new sheet's format, so
+/// `Ask` takes the format it would have offered first: the one last chosen,
+/// where the project remembers it, else the open sheet's.
 fn new_sheet_page_format(
     settings: &crate::state::DrawingSheetProjectSettings,
     catalog: &SheetCatalog,
@@ -559,17 +517,6 @@ fn new_sheet_page_format(
     })
 }
 
-fn first_free_page_number(catalog: &SheetCatalog) -> Result<u32, String> {
-    let used = catalog
-        .sheets()
-        .iter()
-        .filter_map(|sheet| sheet.definition().explicit_page_number)
-        .collect::<std::collections::BTreeSet<_>>();
-    (1..=u32::MAX)
-        .find(|page| !used.contains(page))
-        .ok_or_else(|| "No free sheet page number remains.".to_owned())
-}
-
 /// `Sheet N`, where `N` is the lowest ordinal the catalog has not claimed.
 /// Sheet names are unique case-insensitively, so a generated name has to
 /// avoid the ones already authored rather than count the sheets.
@@ -586,14 +533,6 @@ fn unique_sheet_name(catalog: &SheetCatalog) -> String {
         }
         ordinal += 1;
     }
-}
-
-/// Where a deleted sheet's objects go: the sheet before it, or the one after
-/// it when the sheet being removed is first.
-fn replacement_sheet(catalog: &SheetCatalog, id: SheetId) -> Option<SheetId> {
-    catalog
-        .previous_sheet(id)
-        .or_else(|| catalog.next_sheet(id))
 }
 
 fn live_object_ids(model: &Model) -> Vec<u64> {

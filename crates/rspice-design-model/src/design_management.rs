@@ -1,5 +1,5 @@
 //! Durable design-management authority for schematic sheets, assembly
-//! variants, reference annotation, and hierarchy preflight evidence.
+//! variants and reference annotation.
 //!
 //! The UI only edits drafts. Every mutation in this module is applied to a
 //! cloned candidate and committed after complete validation, so malformed or
@@ -16,24 +16,20 @@ use thiserror::Error;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
-use crate::primitives::{
-    ConfigurationSetId, ContentDigest, Point, SchematicPageOrientation, SchematicPageSize,
-};
+use crate::primitives::{ContentDigest, Point, SchematicPageOrientation, SchematicPageSize};
 
-pub const DESIGN_MANAGEMENT_SCHEMA_VERSION: u16 = 1;
-pub const SHEET_CATALOG_SCHEMA_VERSION: u16 = 1;
+pub const DESIGN_MANAGEMENT_SCHEMA_VERSION: u16 = 2;
+pub const SHEET_CATALOG_SCHEMA_VERSION: u16 = 2;
 pub const VARIANT_CATALOG_SCHEMA_VERSION: u16 = 1;
-pub const ANNOTATION_STATE_SCHEMA_VERSION: u16 = 1;
+pub const ANNOTATION_STATE_SCHEMA_VERSION: u16 = 2;
 pub const MAX_DESIGN_SHEETS: usize = 1_024;
 pub const MAX_SHEET_PORTS: usize = 65_536;
 pub const MAX_SHEET_OBJECT_ASSIGNMENTS: usize = 1_000_000;
 pub const MAX_ASSEMBLY_VARIANTS: usize = 1_024;
 pub const MAX_VARIANT_OVERRIDES: usize = 250_000;
-pub const MAX_ANNOTATION_RANGES: usize = 16_384;
 pub const MAX_ANNOTATION_JOURNAL_ENTRIES: usize = 16_384;
 pub const MAX_ANNOTATION_MAPPINGS_PER_ENTRY: usize = 1_000_000;
 pub const MAX_ANNOTATION_OBJECT_AUTHORITIES: usize = 1_000_000;
-pub const MAX_HIERARCHY_AUDIT_RECEIPTS: usize = 4_096;
 pub const MAX_DESIGN_NAME_BYTES: usize = 128;
 pub const MAX_DESIGN_PATH_BYTES: usize = 4_096;
 pub const MAX_DESIGN_VALUE_BYTES: usize = 8_192;
@@ -57,9 +53,6 @@ pub use variants::*;
 
 mod annotation;
 pub use annotation::*;
-
-mod hierarchy;
-pub use hierarchy::*;
 
 mod catalog;
 pub use catalog::*;

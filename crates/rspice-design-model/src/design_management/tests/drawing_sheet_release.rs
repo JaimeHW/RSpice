@@ -6,22 +6,20 @@
 use super::*;
 
 #[test]
-fn sheet_page_number_authority_honors_stable_and_per_print_set_modes() {
+fn sheet_page_numbers_follow_catalog_order() {
     let mut catalog = SheetCatalog::default();
-    let first = catalog.create_sheet(sheet("Input", 7), None).unwrap();
-    let second = catalog
-        .create_sheet(sheet("Output", 9), Some(first))
-        .unwrap();
-
-    assert_eq!(catalog.page_number_and_count(first), Some((7, 2)));
-    assert_eq!(catalog.page_number_and_count(second), Some((9, 2)));
-
-    let mut settings = catalog.settings().clone();
-    settings.page_numbering = SheetPageNumbering::PerPrintSet;
-    catalog.set_settings(catalog.revision(), settings).unwrap();
+    let first = catalog.create_sheet(sheet("Input"), None).unwrap();
+    let second = catalog.create_sheet(sheet("Output"), Some(first)).unwrap();
 
     assert_eq!(catalog.page_number_and_count(first), Some((1, 2)));
     assert_eq!(catalog.page_number_and_count(second), Some((2, 2)));
+
+    catalog
+        .reorder(catalog.revision(), vec![second, first])
+        .unwrap();
+
+    assert_eq!(catalog.page_number_and_count(second), Some((1, 2)));
+    assert_eq!(catalog.page_number_and_count(first), Some((2, 2)));
 }
 
 #[test]

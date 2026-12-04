@@ -149,9 +149,7 @@ mod tests {
             command,
         )
     }
-    use crate::state::{
-        Component, ComponentType, SchematicProbe, SheetDefinition, SheetPortPolicy,
-    };
+    use crate::state::{Component, ComponentType, SchematicProbe, SheetDefinition};
 
     fn selected_components(positions: &[(u64, i32, i32)]) -> DesignTestHost {
         let mut state = DesignTestHost::default();
@@ -463,8 +461,6 @@ mod tests {
                         .create_sheet(
                             SheetDefinition {
                                 name: "Sheet 2".to_owned(),
-                                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                                explicit_page_number: Some(2),
                             },
                             Some(first),
                         )
@@ -666,8 +662,6 @@ mod tests {
             .create_sheet(
                 SheetDefinition {
                     name: "Sheet 2".to_owned(),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(2),
                 },
                 Some(first),
             )

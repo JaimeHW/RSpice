@@ -58,8 +58,8 @@ fn port_id(catalog: &SheetCatalog, net_name: &str) -> CrossSheetPortId {
 #[test]
 fn sheet_rename_leaves_the_typed_title_alone() {
     let mut catalog = SheetCatalog::default();
-    let input = catalog.create_sheet(sheet("Input", 1), None).unwrap();
-    let bias = catalog.create_sheet(sheet("Bias", 2), Some(input)).unwrap();
+    let input = catalog.create_sheet(sheet("Input"), None).unwrap();
+    let bias = catalog.create_sheet(sheet("Bias"), Some(input)).unwrap();
     // A new sheet has no Title of its own: its block letters the sheet name.
     assert_eq!(sheet_title(catalog.find(input).unwrap()), "");
     let titled = authored_format(
@@ -113,10 +113,10 @@ fn sheet_rename_leaves_the_typed_title_alone() {
 #[test]
 fn a_new_sheet_starts_untitled_whatever_format_it_copies() {
     let mut catalog = SheetCatalog::default();
-    let input = catalog.create_sheet(sheet("Input", 1), None).unwrap();
+    let input = catalog.create_sheet(sheet("Input"), None).unwrap();
     let copied = authored_format(SchematicSheetFormat::default(), "5 V buck converter");
     let output = catalog
-        .create_sheet_with_page_format(sheet("Output", 2), Some(input), copied)
+        .create_sheet_with_page_format(sheet("Output"), Some(input), copied)
         .unwrap();
     assert_eq!(sheet_title(catalog.find(output).unwrap()), "");
 }
@@ -124,7 +124,7 @@ fn a_new_sheet_starts_untitled_whatever_format_it_copies() {
 #[test]
 fn sheet_delete_refuses_the_last_sheet_and_a_populated_one() {
     let mut catalog = SheetCatalog::default();
-    let top = catalog.create_sheet(sheet("Top", 1), None).unwrap();
+    let top = catalog.create_sheet(sheet("Top"), None).unwrap();
     assert!(matches!(
         catalog.delete_sheet(
             catalog.revision(),
@@ -134,7 +134,7 @@ fn sheet_delete_refuses_the_last_sheet_and_a_populated_one() {
         Err(DesignManagementError::LastSheetRemoval)
     ));
 
-    let bias = catalog.create_sheet(sheet("Bias", 2), Some(top)).unwrap();
+    let bias = catalog.create_sheet(sheet("Bias"), Some(top)).unwrap();
     catalog
         .assign_objects(catalog.revision(), top, [1, 2])
         .unwrap();
@@ -167,9 +167,9 @@ fn sheet_delete_refuses_the_last_sheet_and_a_populated_one() {
 #[test]
 fn sheet_delete_moves_objects_and_re_anchors_or_drops_cross_sheet_ports() {
     let mut catalog = SheetCatalog::default();
-    let bias = catalog.create_sheet(sheet("Bias", 1), None).unwrap();
-    let afe = catalog.create_sheet(sheet("AFE", 2), Some(bias)).unwrap();
-    let output = catalog.create_sheet(sheet("Output", 3), Some(afe)).unwrap();
+    let bias = catalog.create_sheet(sheet("Bias"), None).unwrap();
+    let afe = catalog.create_sheet(sheet("AFE"), Some(bias)).unwrap();
+    let output = catalog.create_sheet(sheet("Output"), Some(afe)).unwrap();
     catalog
         .assign_objects(catalog.revision(), bias, [1, 2, 3])
         .unwrap();
@@ -244,8 +244,8 @@ fn sheet_delete_moves_objects_and_re_anchors_or_drops_cross_sheet_ports() {
 #[test]
 fn sheet_delete_hands_back_the_objects_the_schematic_must_remove() {
     let mut catalog = SheetCatalog::default();
-    let bias = catalog.create_sheet(sheet("Bias", 1), None).unwrap();
-    let afe = catalog.create_sheet(sheet("AFE", 2), Some(bias)).unwrap();
+    let bias = catalog.create_sheet(sheet("Bias"), None).unwrap();
+    let afe = catalog.create_sheet(sheet("AFE"), Some(bias)).unwrap();
     catalog
         .assign_objects(catalog.revision(), bias, [1, 2])
         .unwrap();
@@ -284,11 +284,9 @@ fn sheet_delete_hands_back_the_objects_the_schematic_must_remove() {
 #[test]
 fn sheet_delete_reactivates_a_neighbor_and_renumbers_the_print_set() {
     let mut catalog = SheetCatalog::default();
-    let top = catalog.create_sheet(sheet("Top", 1), None).unwrap();
-    let middle = catalog.create_sheet(sheet("Middle", 2), Some(top)).unwrap();
-    let last = catalog
-        .create_sheet(sheet("Last", 3), Some(middle))
-        .unwrap();
+    let top = catalog.create_sheet(sheet("Top"), None).unwrap();
+    let middle = catalog.create_sheet(sheet("Middle"), Some(top)).unwrap();
+    let last = catalog.create_sheet(sheet("Last"), Some(middle)).unwrap();
     catalog.set_active(last).unwrap();
 
     let receipt = catalog
@@ -312,23 +310,19 @@ fn sheet_delete_reactivates_a_neighbor_and_renumbers_the_print_set() {
         .unwrap();
     assert_eq!(receipt.next_active_sheet_id, Some(middle));
     assert_eq!(catalog.page_number_and_count(middle), Some((1, 1)));
-    assert_eq!(catalog.find(middle).unwrap().revision(), 2);
+    // A sheet's number is its place, so renumbering edits no sheet.
+    assert_eq!(catalog.find(middle).unwrap().revision(), 1);
     catalog.validate().unwrap();
 }
 
 #[test]
 fn a_sheet_inserted_mid_catalog_renumbers_the_print_set_in_catalog_order() {
     let mut catalog = SheetCatalog::default();
-    let input = catalog.create_sheet(sheet("Input", 1), None).unwrap();
-    let filter = catalog
-        .create_sheet(sheet("Filter", 2), Some(input))
-        .unwrap();
-    let output = catalog
-        .create_sheet(sheet("Output", 3), Some(filter))
-        .unwrap();
+    let input = catalog.create_sheet(sheet("Input"), None).unwrap();
+    let filter = catalog.create_sheet(sheet("Filter"), Some(input)).unwrap();
+    let output = catalog.create_sheet(sheet("Output"), Some(filter)).unwrap();
 
-    // The application offers a new sheet the lowest free number.
-    let bias = catalog.create_sheet(sheet("Bias", 4), Some(input)).unwrap();
+    let bias = catalog.create_sheet(sheet("Bias"), Some(input)).unwrap();
 
     let printed = catalog
         .sheets()
@@ -344,47 +338,28 @@ fn a_sheet_inserted_mid_catalog_renumbers_the_print_set_in_catalog_order() {
             (output, Some((4, 4))),
         ]
     );
-    // The new sheet is born at its number, and each sheet it moved down
-    // advances, so an edit made against the old number fails closed.
-    assert_eq!(catalog.find(bias).unwrap().revision(), 1);
-    assert_eq!(catalog.find(input).unwrap().revision(), 1);
-    assert_eq!(catalog.find(filter).unwrap().revision(), 2);
-    assert_eq!(catalog.find(output).unwrap().revision(), 2);
+    // A sheet's number is its place, so the sheets moved down are not
+    // edited.
+    assert_eq!(catalog.find(filter).unwrap().revision(), 1);
+    assert_eq!(catalog.find(output).unwrap().revision(), 1);
     catalog.validate().unwrap();
 
-    // Appending moves no sheet, so every number stands.
-    let notes = catalog
-        .create_sheet(sheet("Notes", 5), Some(output))
-        .unwrap();
+    let notes = catalog.create_sheet(sheet("Notes"), Some(output)).unwrap();
     assert_eq!(catalog.page_number_and_count(notes), Some((5, 5)));
-    assert_eq!(catalog.find(output).unwrap().revision(), 2);
 }
 
 #[test]
 fn moving_one_sheet_commits_the_same_transaction_as_the_equivalent_reorder() {
     let mut catalog = SheetCatalog::default();
-    let top = catalog.create_sheet(sheet("Top", 1), None).unwrap();
-    let middle = catalog.create_sheet(sheet("Middle", 2), Some(top)).unwrap();
-    let last = catalog
-        .create_sheet(sheet("Last", 3), Some(middle))
-        .unwrap();
+    let top = catalog.create_sheet(sheet("Top"), None).unwrap();
+    let middle = catalog.create_sheet(sheet("Middle"), Some(top)).unwrap();
+    let last = catalog.create_sheet(sheet("Last"), Some(middle)).unwrap();
     let mut reordered = catalog.clone();
     let revision = catalog.revision();
 
-    let moved_revision = catalog
-        .move_sheet(
-            revision,
-            last,
-            0,
-            ReorderPageNumbering::UpdatePrintPageNumbers,
-        )
-        .unwrap();
+    let moved_revision = catalog.move_sheet(revision, last, 0).unwrap();
     let reordered_revision = reordered
-        .reorder(
-            revision,
-            vec![last, top, middle],
-            ReorderPageNumbering::UpdatePrintPageNumbers,
-        )
+        .reorder(revision, vec![last, top, middle])
         .unwrap();
     assert_eq!(moved_revision, reordered_revision);
     assert_eq!(catalog, reordered);
@@ -398,21 +373,11 @@ fn moving_one_sheet_commits_the_same_transaction_as_the_equivalent_reorder() {
     );
 
     assert!(matches!(
-        catalog.move_sheet(
-            catalog.revision(),
-            last,
-            3,
-            ReorderPageNumbering::UpdatePrintPageNumbers
-        ),
+        catalog.move_sheet(catalog.revision(), last, 3),
         Err(DesignManagementError::InvalidSheetOrder)
     ));
     assert!(matches!(
-        catalog.move_sheet(
-            revision,
-            last,
-            2,
-            ReorderPageNumbering::UpdatePrintPageNumbers
-        ),
+        catalog.move_sheet(revision, last, 2),
         Err(DesignManagementError::RevisionConflict { .. })
     ));
 }
@@ -420,8 +385,8 @@ fn moving_one_sheet_commits_the_same_transaction_as_the_equivalent_reorder() {
 #[test]
 fn sheet_neighbours_stop_at_the_ends_of_the_catalog() {
     let mut catalog = SheetCatalog::default();
-    let top = catalog.create_sheet(sheet("Top", 1), None).unwrap();
-    let bias = catalog.create_sheet(sheet("Bias", 2), Some(top)).unwrap();
+    let top = catalog.create_sheet(sheet("Top"), None).unwrap();
+    let bias = catalog.create_sheet(sheet("Bias"), Some(top)).unwrap();
 
     assert_eq!(catalog.previous_sheet(top), None);
     assert_eq!(catalog.next_sheet(top), Some(bias));
@@ -434,8 +399,8 @@ fn sheet_neighbours_stop_at_the_ends_of_the_catalog() {
 #[test]
 fn reconciliation_prefers_a_recorded_sheet_over_the_default() {
     let mut catalog = SheetCatalog::default();
-    let bias = catalog.create_sheet(sheet("Bias", 1), None).unwrap();
-    let afe = catalog.create_sheet(sheet("AFE", 2), Some(bias)).unwrap();
+    let bias = catalog.create_sheet(sheet("Bias"), None).unwrap();
+    let afe = catalog.create_sheet(sheet("AFE"), Some(bias)).unwrap();
     catalog
         .assign_objects(catalog.revision(), bias, [1])
         .unwrap();
@@ -452,10 +417,8 @@ fn reconciliation_prefers_a_recorded_sheet_over_the_default() {
     catalog.validate().unwrap();
 
     let mut plain = SheetCatalog::default();
-    let plain_afe = plain.create_sheet(sheet("AFE", 1), None).unwrap();
-    let plain_bias = plain
-        .create_sheet(sheet("Bias", 2), Some(plain_afe))
-        .unwrap();
+    let plain_afe = plain.create_sheet(sheet("AFE"), None).unwrap();
+    let plain_bias = plain.create_sheet(sheet("Bias"), Some(plain_afe)).unwrap();
     plain
         .reconcile_object_assignments(plain.revision(), [1, 2], Some(plain_bias))
         .unwrap();

@@ -1196,8 +1196,6 @@ fn the_inspector_reads_the_projection_so_coincident_pages_stay_two_nets() {
         .create_sheet(
             crate::state::SheetDefinition {
                 name: "Page 2".to_owned(),
-                port_policy: crate::state::SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(first),
         )

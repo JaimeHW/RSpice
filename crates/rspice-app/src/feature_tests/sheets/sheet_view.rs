@@ -12,7 +12,7 @@ use crate::workbench::app_state::AppState;
 use rspice_app_sheets::workbench::app::drawing_sheet_edit::DrawingSheetEdit;
 use rspice_app_state::state::{
     Component, ComponentType, DrawingSheetStandard, DrawingSheetTitleFieldId, Point,
-    SchematicPageOrientation, SheetDefinition, SheetId, SheetPortPolicy,
+    SchematicPageOrientation, SheetDefinition, SheetId,
 };
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
@@ -151,8 +151,6 @@ fn two_sheet_app(on_second: &[u64]) -> (RSpiceApp, SheetId, SheetId) {
         .create_sheet(
             SheetDefinition {
                 name: "Sheet 2".to_owned(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(first),
         )

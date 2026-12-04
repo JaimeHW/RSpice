@@ -4,8 +4,7 @@
 //! chrome directly beneath the document row and every chip is a live tab. It
 //! projects the governed catalog and owns no copy of it: activation, ordering,
 //! naming and deletion all publish through `app::sheets`, which is what keeps
-//! a chip, a chord and the design manager from disagreeing about which sheet
-//! is current.
+//! a chip and a chord from disagreeing about which sheet is current.
 //!
 //! Rename and drag state are the only things retained here, and they live in
 //! egui memory for exactly as long as the gesture does. A drag interrupted by
@@ -16,6 +15,7 @@ use egui::{Frame, Id, Layout, Panel, Sense, Ui, Vec2};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::workbench::app::dialogs::delete_sheet::PendingSheetDelete;
 use crate::workbench::app::sheets::{self as sheet_actions, SheetDeletePlan, SheetEntry};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::session::shortcuts::request_engineering_canvas_focus_in_this_pass;
@@ -44,12 +44,14 @@ pub fn is_visible(workbench: &WorkbenchSession, model: &Model) -> bool {
 }
 
 /// What the strip reads and writes: the model whose sheets it shows and
-/// edits, the session that states what an action did, and the sheets
-/// feature's request that the inspector bring its Sheet section into view.
+/// edits, the session that states what an action did, the sheets feature's
+/// request that the inspector bring its Sheet section into view, and the
+/// delete waiting for its confirmation.
 pub struct SheetStrip<'a> {
     pub model: &'a mut Model,
     pub workbench: &'a mut WorkbenchSession,
     pub reveal_sheet_section: &'a mut bool,
+    pub pending_delete: &'a mut Option<PendingSheetDelete>,
     /// What a switch to another sheet lets go of first.
     pub gesture: &'a mut dyn CanvasGesturePort,
 }
@@ -159,9 +161,8 @@ pub fn apply(strip: &mut SheetStrip<'_>, action: StripAction, entries: &[SheetEn
         StripAction::Duplicate(id) => {
             let _ = sheet_actions::duplicate_sheet(model, workbench, gesture, Some(id));
         }
-        // The menu row the delete was chosen from named its outcome.
         StripAction::Delete(id) => {
-            let _ = sheet_actions::commit_delete_sheet(model, workbench, id);
+            let _ = sheet_actions::delete_sheet(strip.pending_delete, model, workbench, id);
         }
         StripAction::MoveSelection(id) => {
             let _ = sheet_actions::move_selection_to_sheet(model, workbench, id);
@@ -500,7 +501,7 @@ fn sheet_chip(ui: &mut Ui, entry: &SheetEntry, selected: bool, height: f32) -> C
 }
 
 /// What deleting this sheet does, said in the control rather than discovered
-/// afterwards. The catalog's own policy decides, so the label changes with it.
+/// afterwards: a sheet that holds objects asks what becomes of them first.
 fn delete_label(ui: &Ui, id: crate::state::SheetId) -> String {
     let plan = ui
         .ctx()
@@ -511,18 +512,7 @@ fn delete_label(ui: &Ui, id: crate::state::SheetId) -> String {
 /// The Delete row's words for `plan`.
 fn delete_plan_label(plan: Option<SheetDeletePlan>) -> String {
     match plan {
-        Some(SheetDeletePlan::MovesObjects {
-            objects,
-            destination_name,
-            ..
-        }) => format!(
-            "Delete \u{00b7} move {} to `{destination_name}`",
-            sheet_actions::counted_objects(objects)
-        ),
-        Some(SheetDeletePlan::DeletesObjects { objects }) => format!(
-            "Delete with its {}",
-            sheet_actions::counted_objects(objects)
-        ),
+        Some(SheetDeletePlan::HasObjects { .. }) => "Delete\u{2026}".to_owned(),
         Some(SheetDeletePlan::LastSheet) => "Delete \u{00b7} the last sheet is retained".to_owned(),
         Some(SheetDeletePlan::Empty) | None => "Delete".to_owned(),
     }

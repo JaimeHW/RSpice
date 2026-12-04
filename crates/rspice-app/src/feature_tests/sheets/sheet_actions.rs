@@ -3,10 +3,11 @@
 use super::apply_drawing_sheet_edit;
 use crate::workbench::app_state::AppState;
 use rspice_app_sheets::workbench::app::actions::sheets::*;
+use rspice_app_sheets::workbench::app::dialogs::delete_sheet::PendingSheetDelete;
 use rspice_app_sheets::workbench::app::drawing_sheet_edit::DrawingSheetEdit;
 use rspice_app_state::state::{
     Component, ComponentType, CrossSheetPortDirection, DrawingSheetTitleFieldId, NetLabel, Point,
-    SheetDefinition, SheetDeleteBehavior, SheetId, SheetPortPolicy,
+    SheetDefinition, SheetId,
 };
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_workbench::workbench::framework::feature::CanvasGesturePort;
@@ -64,8 +65,6 @@ fn two_sheets_on(state: &mut AppState) -> (SheetId, SheetId) {
         .create_sheet(
             SheetDefinition {
                 name: "Sheet 2".to_owned(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(first),
         )
@@ -75,31 +74,6 @@ fn two_sheets_on(state: &mut AppState) -> (SheetId, SheetId) {
         .expect("second sheet assignment");
     catalog.set_active(first).expect("active sheet");
     (first, second)
-}
-
-fn delete_behavior(state: &mut AppState, behavior: SheetDeleteBehavior) {
-    let key = state
-        .model
-        .workspace
-        .content
-        .active_schematic_reference()
-        .key();
-    let catalog = state
-        .model
-        .workspace
-        .content
-        .design_management
-        .sheet_catalog_mut(&key)
-        .expect("sheet catalog");
-    let mut settings = catalog.settings().clone();
-    if settings.delete_behavior == behavior {
-        return;
-    }
-    settings.delete_behavior = behavior;
-    let revision = catalog.revision();
-    catalog
-        .set_settings(revision, settings)
-        .expect("delete behavior");
 }
 
 #[test]
@@ -439,16 +413,47 @@ fn a_new_schematic_letters_its_name_and_sheet_on_the_compact_block() {
     }
 }
 
-/// Delete asks nothing: a sheet that holds objects goes at once with them,
-/// the status line says what went, and one undo gives back the sheet and its
-/// objects together.
-#[test]
-fn deleting_a_sheet_takes_its_objects_in_one_undo_step() {
-    let (mut state, first, second) = two_sheet_state();
-    assert_eq!(
-        plan_delete(&state.model, second),
-        SheetDeletePlan::DeletesObjects { objects: 1 }
+/// The delete a sheet that holds objects asks for.
+fn confirm(state: &mut AppState, pending: &PendingSheetDelete) {
+    rspice_app_sheets::workbench::app::dialogs::delete_sheet::confirm_sheet_delete(
+        &mut state.model,
+        &mut state.workbench,
+        pending,
     );
+}
+
+fn component_ids(state: &AppState) -> Vec<u64> {
+    state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .map(|component| component.id)
+        .collect()
+}
+
+/// An empty sheet goes at once: nothing on it needs a decision.
+#[test]
+fn deleting_an_empty_sheet_asks_nothing() {
+    let (mut state, first, second) = two_sheet_state();
+    let key = state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference()
+        .key();
+    let catalog = state
+        .model
+        .workspace
+        .content
+        .design_management
+        .sheet_catalog_mut(&key)
+        .expect("sheet catalog");
+    catalog
+        .assign_objects(catalog.revision(), first, [20])
+        .expect("the capacitor moves to the first sheet");
+    assert_eq!(plan_delete(&state.model, second), SheetDeletePlan::Empty);
 
     let outcome = delete_sheet(
         &mut state.sheets.delete_sheet,
@@ -457,52 +462,23 @@ fn deleting_a_sheet_takes_its_objects_in_one_undo_step() {
         second,
     )
     .expect("the sheet goes at once");
-    assert!(
-        state.sheets.delete_sheet.is_none(),
-        "nothing waits to be confirmed"
-    );
-    assert_eq!(outcome, "Deleted sheet `Sheet 2` and the 1 object on it.");
-    let catalog = active_sheet_catalog(&state).expect("catalog");
-    assert_eq!(catalog.sheets().len(), 1);
-    assert_eq!(active_sheet_id(&state), Some(first));
-    let ids = |state: &AppState| {
-        state
-            .model
-            .schematic
-            .document()
-            .components
-            .iter()
-            .map(|component| component.id)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(ids(&state), [10], "the capacitor went with its sheet");
 
-    state
-        .undo_project_design()
-        .expect("one guarded transaction");
-    let catalog = active_sheet_catalog(&state).expect("catalog");
-    assert_eq!(catalog.sheets().len(), 2);
-    assert_eq!(catalog.sheet_for_object(20), Some(second));
-    assert_eq!(ids(&state), [10, 20]);
+    assert!(state.sheets.delete_sheet.is_none());
+    assert_eq!(outcome, "Deleted sheet `Sheet 2`.");
+    assert_eq!(sheet_count(&state), 1);
 }
 
+/// A sheet that holds objects asks what becomes of them, offering first to
+/// delete them with it. Confirmed so, the sheet and its objects go together
+/// and one undo gives both back.
 #[test]
-fn a_moving_delete_policy_relocates_the_objects_and_undo_restores_them() {
+fn deleting_a_sheet_with_its_objects_is_one_undo_step() {
     let (mut state, first, second) = two_sheet_state();
-    delete_behavior(
-        &mut state,
-        SheetDeleteBehavior::MoveReferencesToReviewedReplacement,
-    );
-
     assert_eq!(
         plan_delete(&state.model, second),
-        SheetDeletePlan::MovesObjects {
-            objects: 1,
-            destination: first,
-            destination_name: "Sheet 1".to_owned(),
-        }
+        SheetDeletePlan::HasObjects { objects: 1 }
     );
-    // The menu's delete moves nothing until the move is confirmed.
+
     delete_sheet(
         &mut state.sheets.delete_sheet,
         &mut state.model,
@@ -513,26 +489,49 @@ fn a_moving_delete_policy_relocates_the_objects_and_undo_restores_them() {
     assert_eq!(
         sheet_count(&state),
         2,
-        "nothing moved before the confirmation"
+        "nothing went before the confirmation"
     );
-    let pending = state
-        .sheets
-        .delete_sheet
-        .clone()
-        .expect("the confirmation names the outcome");
+    let pending = state.sheets.delete_sheet.take().expect("the confirmation");
+    assert_eq!((pending.objects, pending.destination), (1, None));
+    confirm(&mut state, &pending);
+
+    assert_eq!(sheet_count(&state), 1);
+    assert_eq!(active_sheet_id(&state), Some(first));
     assert_eq!(
-        (pending.objects, pending.destination_name.as_str()),
-        (1, "Sheet 1")
+        component_ids(&state),
+        [10],
+        "the capacitor went with its sheet"
     );
-    rspice_app_sheets::workbench::app::dialogs::delete_sheet::confirm_sheet_delete(
+
+    state
+        .undo_project_design()
+        .expect("one guarded transaction");
+    let catalog = active_sheet_catalog(&state).expect("catalog");
+    assert_eq!(catalog.sheets().len(), 2);
+    assert_eq!(catalog.sheet_for_object(20), Some(second));
+    assert_eq!(component_ids(&state), [10, 20]);
+}
+
+/// Moving the objects to a sheet the engineer picked keeps every one of them,
+/// on that sheet, and one undo puts the sheet back with them on it.
+#[test]
+fn deleting_a_sheet_can_move_its_objects_to_a_picked_sheet() {
+    let (mut state, first, second) = two_sheet_state();
+    delete_sheet(
+        &mut state.sheets.delete_sheet,
         &mut state.model,
         &mut state.workbench,
-        &pending,
-    );
+        second,
+    )
+    .expect("the delete waits for confirmation");
+    let mut pending = state.sheets.delete_sheet.take().expect("the confirmation");
+    pending.destination = Some(first);
+    confirm(&mut state, &pending);
 
     let catalog = active_sheet_catalog(&state).expect("catalog");
     assert_eq!(catalog.sheets().len(), 1);
     assert_eq!(catalog.sheet_for_object(20), Some(first));
+    assert_eq!(component_ids(&state), [10, 20], "nothing was deleted");
 
     state
         .undo_project_design()
@@ -542,15 +541,12 @@ fn a_moving_delete_policy_relocates_the_objects_and_undo_restores_them() {
     assert_eq!(catalog.sheet_for_object(20), Some(second));
 }
 
-/// A confirmation is for the outcome it showed. When the sheet empties while
-/// it is open, the confirmed delete is not run on the new outcome.
+/// A confirmation is for the outcome it showed. When the sheet's objects
+/// change while it is open, the confirmed delete is not run on the new
+/// outcome.
 #[test]
 fn a_confirmed_delete_whose_outcome_changed_deletes_nothing() {
     let (mut state, _, second) = two_sheet_state();
-    delete_behavior(
-        &mut state,
-        SheetDeleteBehavior::MoveReferencesToReviewedReplacement,
-    );
     delete_sheet(
         &mut state.sheets.delete_sheet,
         &mut state.model,
@@ -558,14 +554,10 @@ fn a_confirmed_delete_whose_outcome_changed_deletes_nothing() {
         second,
     )
     .expect("the delete waits for confirmation");
-    let mut pending = state.sheets.delete_sheet.clone().expect("pending");
+    let mut pending = state.sheets.delete_sheet.take().expect("pending");
     pending.objects += 1;
 
-    rspice_app_sheets::workbench::app::dialogs::delete_sheet::confirm_sheet_delete(
-        &mut state.model,
-        &mut state.workbench,
-        &pending,
-    );
+    confirm(&mut state, &pending);
 
     assert_eq!(sheet_count(&state), 2);
 }

@@ -33,7 +33,7 @@ use rspice_app_state::state::{
     CrossSheetPortEndpoint, CrossSheetSignalType, InstancePath, Library, LibraryCellInstance,
     MoveBoundaryResolution, MoveSelectionRequest, PendingPortPlacement, Point, PortDirectionType,
     PortDiscipline, PortSpec, SavedOutput, SavedOutputCompatibility, SchematicState,
-    SheetDefinition, SheetId, SheetPortPolicy, SymbolDocument, SymbolEditorMetadata, SymbolShape,
+    SheetDefinition, SheetId, SymbolDocument, SymbolEditorMetadata, SymbolShape,
     UnresolvedBindingPolicy, View, ViewType,
 };
 use rspice_design::symbol::{SymbolTextAlign, SymbolTextSize};
@@ -338,8 +338,6 @@ fn split_amp_across_sheets(
         .create_sheet(
             SheetDefinition {
                 name: AMP_SHEET_NAMES[1].to_owned(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(first),
         )

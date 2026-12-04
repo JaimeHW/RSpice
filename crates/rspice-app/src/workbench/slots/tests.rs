@@ -409,8 +409,7 @@ const DIALOG_GATE: &[DialogRow] = &[
                 sheet: rspice_app_state::state::SheetId::new(),
                 name: "Sheet 2".to_owned(),
                 objects: 3,
-                destination: rspice_app_state::state::SheetId::new(),
-                destination_name: "Sheet 1".to_owned(),
+                destination: None,
             },
         );
     }),

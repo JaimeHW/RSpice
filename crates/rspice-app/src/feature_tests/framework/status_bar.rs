@@ -501,7 +501,7 @@ fn backend_startup_and_failure_do_not_advertise_running_progress() {
 /// position.
 #[test]
 fn the_page_segment_appears_only_above_one_sheet_and_follows_activation() {
-    use rspice_app_state::state::{SheetDefinition, SheetPortPolicy};
+    use rspice_app_state::state::SheetDefinition;
 
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
@@ -530,13 +530,11 @@ fn the_page_segment_appears_only_above_one_sheet_and_follows_activation() {
         .design_management
         .sheet_catalog_mut(&key)
         .expect("the catalog was just bootstrapped");
-    for (page, name) in [(2, "Output stage"), (3, "Supplies"), (4, "Test points")] {
+    for name in ["Output stage", "Supplies", "Test points"] {
         catalog
             .create_sheet(
                 SheetDefinition {
                     name: name.to_owned(),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(page),
                 },
                 None,
             )

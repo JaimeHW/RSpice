@@ -182,31 +182,3 @@ fn manual_assignment_follows_relocated_object_authority() {
             .is_err()
     );
 }
-
-#[test]
-fn old_journal_digest_material_is_unchanged() {
-    let (state, _) = annotated();
-    let entry = &state.journal()[0];
-    #[derive(Serialize)]
-    struct LegacyMaterial<'a> {
-        id: AnnotationJournalId,
-        sequence: u64,
-        policy_revision: u64,
-        policy_digest: ContentDigest,
-        request_digest: ContentDigest,
-        mappings: &'a BTreeMap<SchematicObjectKey, AnnotationMapping>,
-    }
-    let encoded = serde_json::to_value(entry).unwrap();
-    let legacy = LegacyMaterial {
-        id: entry.id(),
-        sequence: entry.sequence(),
-        policy_revision: entry.policy_revision(),
-        policy_digest: entry.policy_digest(),
-        request_digest: serde_json::from_value(encoded["request_digest"].clone()).unwrap(),
-        mappings: entry.mappings(),
-    };
-    assert_eq!(
-        digest("rspice-annotation-journal-entry-semantic/v1", &legacy).unwrap(),
-        entry.semantic_digest()
-    );
-}

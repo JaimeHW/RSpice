@@ -196,7 +196,7 @@ pub mod tests {
     /// choice.
     #[test]
     fn the_bus_field_starts_with_the_one_bus_the_active_sheet_draws() {
-        use crate::state::{BusDeclaration, Point, SheetDefinition, SheetPortPolicy};
+        use crate::state::{BusDeclaration, Point, SheetDefinition};
         let mut state = DesignTestHost::default();
         let declared = |state: &mut DesignTestHost, declaration: &str, y: i32| {
             state
@@ -233,8 +233,6 @@ pub mod tests {
             .create_sheet(
                 SheetDefinition {
                     name: "Sheet 2".to_owned(),
-                    port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                    explicit_page_number: Some(2),
                 },
                 Some(first),
             )

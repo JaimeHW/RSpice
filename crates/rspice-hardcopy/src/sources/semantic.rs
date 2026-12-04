@@ -28,8 +28,7 @@ use rspice_design::schematic::{
 use rspice_design::symbol::SymbolDocument;
 use rspice_design_model::Point;
 use rspice_design_model::design_management::{
-    DrawingSheetOwnerLogo, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetPageNumbering,
-    SheetTextVariables,
+    DrawingSheetOwnerLogo, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetTextVariables,
 };
 use rspice_hardcopy_contract::sources::{
     DISPLAY_NAME_LIMIT, MAX_HARDCOPY_SOURCE_SET_MEMBERS, SOURCE_KEY_LIMIT, validate_label,
@@ -152,10 +151,6 @@ pub struct SemanticSchematic {
     /// output identical even if the active workspace changes after queuing.
     #[serde(default)]
     pub drawing_sheet_title_values: BTreeMap<DrawingSheetTitleFieldId, String>,
-    /// Numbering authority retained with governed schematic sheets. Aggregate
-    /// publication uses this to project exact named-print-set page labels.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drawing_sheet_page_numbering: Option<SheetPageNumbering>,
     /// The project's logo, frozen with the page, which its title block
     /// seats in the cell that names the legal owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,8 +529,8 @@ pub struct SemanticAggregateChild {
     pub local_bounds: SemanticBounds,
     pub placement_origin: SemanticPoint,
     pub page_break_before: bool,
-    /// Aggregate-owned page label for a per-print-set schematic. The child
-    /// source remains digest-authenticated independently of this projection.
+    /// Aggregate-owned page label, such as a result strip's `2 of 5`. The
+    /// child source remains digest-authenticated independently of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publication_page_label: Option<String>,
     pub document: Box<HardcopySemanticDocument>,

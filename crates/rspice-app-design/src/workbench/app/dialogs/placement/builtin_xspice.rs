@@ -184,9 +184,7 @@ mod tests {
 
     #[test]
     fn retained_configuration_rejects_changed_context_before_arming() {
-        use crate::state::{
-            CellViewRef, ComponentType, Point, SheetDefinition, SheetPortPolicy, ViewType,
-        };
+        use crate::state::{CellViewRef, ComponentType, Point, SheetDefinition, ViewType};
         for change in [
             "design",
             "buffer",
@@ -249,8 +247,6 @@ mod tests {
                         .create_sheet(
                             SheetDefinition {
                                 name: "Sheet 2".to_owned(),
-                                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                                explicit_page_number: Some(2),
                             },
                             Some(first),
                         )

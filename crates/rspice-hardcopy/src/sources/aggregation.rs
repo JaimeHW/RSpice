@@ -67,41 +67,6 @@ pub fn resolve_hardcopy_source_set_with(
         }
     }
 
-    // A per-print-set schematic is numbered by the exact ordered schematic
-    // subset in this authenticated aggregate, not by its full source catalog.
-    // The override belongs to the aggregate projection and therefore does not
-    // mutate or misrepresent the retained child source digest.
-    let per_print_set_count = children
-        .iter()
-        .filter(|child| {
-            matches!(
-                child.document.as_ref(),
-                HardcopySemanticDocument::Schematic(schematic)
-                    if schematic.drawing_sheet_page_numbering
-                        == Some(rspice_design_model::design_management::SheetPageNumbering::PerPrintSet)
-            )
-        })
-        .count();
-    if per_print_set_count > 0 {
-        let mut page = 0_usize;
-        for child in &mut children {
-            if matches!(
-                child.document.as_ref(),
-                HardcopySemanticDocument::Schematic(schematic)
-                    if schematic.drawing_sheet_page_numbering
-                        == Some(rspice_design_model::design_management::SheetPageNumbering::PerPrintSet)
-            ) {
-                page += 1;
-                child.publication_page_label = Some(
-                    rspice_design_model::design_management::drawing_sheet_page_label(
-                        page,
-                        per_print_set_count,
-                    ),
-                );
-            }
-        }
-    }
-
     let aggregate = SemanticAggregate {
         source_set_digest: source_set.definition_digest(),
         children,

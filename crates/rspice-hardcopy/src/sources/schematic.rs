@@ -310,8 +310,6 @@ pub fn resolve_schematic_source(
                 source.project_title_block_field_values,
             )
         }),
-        drawing_sheet_page_numbering: governed_sheet
-            .map(|(catalog, _)| catalog.settings().page_numbering),
         drawing_sheet_owner_logo: drawing_sheet
             .as_ref()
             .and(source.project_owner_logo)

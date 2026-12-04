@@ -640,9 +640,7 @@ fn incompatible_replacements_refuse_without_changing_the_source_or_prior_project
 
 #[test]
 fn replacement_connectivity_follows_the_projected_sheet_translation() {
-    use crate::state::{
-        MoveBoundaryResolution, MoveSelectionRequest, SheetDefinition, SheetPortPolicy,
-    };
+    use crate::state::{MoveBoundaryResolution, MoveSelectionRequest, SheetDefinition};
     let (mut workspace, libraries, mut top) = fixture(true);
     connect_testbench(&mut top, &workspace, &libraries);
     let owner = CellViewRef::new("work", "div", "schematic");
@@ -667,8 +665,6 @@ fn replacement_connectivity_follows_the_projected_sheet_translation() {
         .create_sheet(
             SheetDefinition {
                 name: "Second".to_owned(),
-                port_policy: SheetPortPolicy::TypedOffSheetPorts,
-                explicit_page_number: Some(2),
             },
             Some(first),
         )

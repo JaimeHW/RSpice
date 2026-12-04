@@ -44,105 +44,23 @@ fn preserved_names_are_reserved_before_any_editable_object_is_allocated() {
 }
 
 #[test]
-fn a_preserved_name_exhausts_its_reserved_range_without_publishing() {
+fn reviewed_names_remain_available_for_reallocation() {
     let mut state = AnnotationState::default();
-    let policy = AnnotationPolicyDefinition {
-        reserved_ranges: vec![AnnotationReservedRange {
-            scope: AnnotationRangeScope::Project,
-            prefixes: vec!["R".to_owned()],
-            first: 1,
-            last: 1,
-        }],
-        ..AnnotationPolicyDefinition::default()
-    };
-    state
-        .update_policy(state.policy().revision(), policy)
-        .unwrap();
     let mut retained = annotation_object(2, "R1", 20);
     retained.locked = true;
-    let request = request(vec![annotation_object(1, "R10", 10), retained]);
+    let mut request = request(vec![annotation_object(1, "R10", 10), retained]);
+    request.protected_references = ProtectedReferencePolicy::IncludeAfterReview;
     let before = state.clone();
     assert!(matches!(
         state.preview_renumbering(&request),
-        Err(DesignManagementError::AnnotationRangeExhausted(_))
+        Err(DesignManagementError::ProtectedReferenceReviewRequired(_))
     ));
     assert_eq!(state, before);
-}
-
-#[test]
-fn reviewed_and_normalized_names_remain_available_for_reallocation() {
-    for imported in [false, true] {
-        let mut state = AnnotationState::default();
-        let mut retained = annotation_object(2, "R1", 20);
-        retained.locked = !imported;
-        retained.imported = imported;
-        let mut request = request(vec![annotation_object(1, "R10", 10), retained]);
-        if imported {
-            let policy = AnnotationPolicyDefinition {
-                imported_ids: ImportedReferencePolicy::NormalizeAfterReview,
-                ..AnnotationPolicyDefinition::default()
-            };
-            state
-                .update_policy(state.policy().revision(), policy)
-                .unwrap();
-        } else {
-            request.protected_references = ProtectedReferencePolicy::IncludeAfterReview;
-            let before = state.clone();
-            assert!(matches!(
-                state.preview_renumbering(&request),
-                Err(DesignManagementError::ProtectedReferenceReviewRequired(_))
-            ));
-            assert_eq!(state, before);
-            request.protected_reviewed = true;
-        }
-        let preview = state.preview_renumbering(&request).unwrap();
-        assert_eq!(preview.mappings[&object_key(1)].new_reference, "R1");
-        assert_eq!(preview.mappings[&object_key(2)].new_reference, "R2");
-        state.commit_renumbering(&preview, &request).unwrap();
-    }
-}
-
-#[test]
-fn hierarchy_ranges_include_the_root_and_only_complete_descendant_segments() {
-    for (scope, expected) in [
-        ("/", ["R100", "R101", "R102", "R103"]),
-        ("/X1", ["R1", "R100", "R101", "R2"]),
-    ] {
-        let mut state = AnnotationState::default();
-        let policy = AnnotationPolicyDefinition {
-            reserved_ranges: vec![AnnotationReservedRange {
-                scope: AnnotationRangeScope::Hierarchy {
-                    path: scope.to_owned(),
-                },
-                prefixes: vec!["R".to_owned()],
-                first: 100,
-                last: 103,
-            }],
-            ..AnnotationPolicyDefinition::default()
-        };
-        state
-            .update_policy(state.policy().revision(), policy)
-            .unwrap();
-        let objects = ["/", "/X1", "/X1/X2", "/X10"]
-            .into_iter()
-            .enumerate()
-            .map(|(index, path)| {
-                let mut object =
-                    annotation_object(index as u64 + 1, &format!("R{}", index + 10), 0);
-                object.hierarchy_path = path.to_owned();
-                object
-            })
-            .collect();
-        let request = request(objects);
-        let preview = state.preview_renumbering(&request).unwrap();
-        for (index, reference) in expected.into_iter().enumerate() {
-            assert_eq!(
-                preview.mappings[&object_key(index as u64 + 1)].new_reference,
-                reference
-            );
-        }
-        state.commit_renumbering(&preview, &request).unwrap();
-    }
+    request.protected_reviewed = true;
+    let preview = state.preview_renumbering(&request).unwrap();
+    assert_eq!(preview.mappings[&object_key(1)].new_reference, "R1");
+    assert_eq!(preview.mappings[&object_key(2)].new_reference, "R2");
+    state.commit_renumbering(&preview, &request).unwrap();
 }
 
 #[test]
@@ -170,43 +88,6 @@ fn incoming_reference_uniqueness_is_scoped_to_the_owning_cell_view() {
         state.preview_renumbering(&request(vec![annotation_object(1, "R1", 10), duplicate])),
         Err(DesignManagementError::DuplicateReferenceDesignator(_))
     ));
-}
-
-#[test]
-fn a_nested_hierarchy_range_precedes_ancestor_ranges() {
-    let mut state = AnnotationState::default();
-    let policy = AnnotationPolicyDefinition {
-        reserved_ranges: [("/", 10), ("/X1", 100), ("/X1/X2", 200)]
-            .into_iter()
-            .map(|(path, first)| AnnotationReservedRange {
-                scope: AnnotationRangeScope::Hierarchy {
-                    path: path.to_owned(),
-                },
-                prefixes: vec!["R".to_owned()],
-                first,
-                last: first + 9,
-            })
-            .collect(),
-        ..AnnotationPolicyDefinition::default()
-    };
-    state
-        .update_policy(state.policy().revision(), policy)
-        .unwrap();
-    let objects = [("/X1", "R30"), ("/X1/X2", "R40"), ("/X1/X20", "R50")]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (path, name))| {
-            let mut object = annotation_object(index as u64 + 1, name, 0);
-            object.hierarchy_path = path.to_owned();
-            object
-        })
-        .collect();
-    let request = request(objects);
-    let preview = state.preview_renumbering(&request).unwrap();
-    for (id, reference) in [(1, "R100"), (2, "R200"), (3, "R101")] {
-        assert_eq!(preview.mappings[&object_key(id)].new_reference, reference);
-    }
-    state.commit_renumbering(&preview, &request).unwrap();
 }
 
 /// The new name each part gets under `order`, in the order the parts were
@@ -301,60 +182,4 @@ fn sheets_are_numbered_in_page_order() {
             ["R3", "R2", "R1"]
         );
     }
-}
-
-/// A reserved range counts the names in it that parts in its scope hold,
-/// names in it that parts outside its scope hold, and the ranges that
-/// reserve some of the same names.
-#[test]
-fn a_reserved_range_reports_the_names_it_holds_and_what_collides_with_it() {
-    let [power, output] = [SheetId::new(), SheetId::new()];
-    let range = |scope, first, last| AnnotationReservedRange {
-        scope,
-        prefixes: vec!["R".to_owned(), "C".to_owned()],
-        first,
-        last,
-    };
-    let policy = AnnotationPolicyDefinition {
-        reserved_ranges: vec![
-            range(AnnotationRangeScope::Project, 1, 99),
-            range(AnnotationRangeScope::Sheet { sheet_id: power }, 100, 199),
-            range(AnnotationRangeScope::Sheet { sheet_id: output }, 200, 299),
-        ],
-        ..AnnotationPolicyDefinition::default()
-    };
-    let on = |id, name: &str, sheet| {
-        let mut object = annotation_object(id, name, 0);
-        object.sheet_id = Some(sheet);
-        object
-    };
-    let uses = policy.reserved_range_use(&[
-        on(1, "R1", power),
-        on(2, "c7", output),
-        on(3, "R150", power),
-        on(4, "R151", output),
-        on(5, "R250", output),
-        on(6, "U150", output),
-        on(7, "R1500", power),
-    ]);
-    // The project range applies everywhere and overlaps no sheet range.
-    assert_eq!(uses[0].used, 2);
-    assert!(uses[0].foreign.is_empty());
-    assert!(uses[0].overlapping.is_empty());
-    // Power's range holds R150; R151 on Output collides with it.
-    assert_eq!(uses[1].used, 1);
-    assert_eq!(uses[1].foreign, ["R151"]);
-    assert_eq!(uses[2].used, 1);
-    assert!(uses[2].foreign.is_empty());
-
-    let overlapping = AnnotationPolicyDefinition {
-        reserved_ranges: vec![
-            range(AnnotationRangeScope::Project, 1, 399),
-            range(AnnotationRangeScope::Sheet { sheet_id: power }, 100, 199),
-        ],
-        ..AnnotationPolicyDefinition::default()
-    };
-    let uses = overlapping.reserved_range_use(&[]);
-    assert_eq!(uses[0].overlapping, [1]);
-    assert_eq!(uses[1].overlapping, [0]);
 }
