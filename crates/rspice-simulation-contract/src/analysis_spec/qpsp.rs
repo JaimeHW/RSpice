@@ -75,6 +75,44 @@ impl AnalysisSpec {
         QpspRequest::from_qpsp_card(&card).map_err(|e| e.to_string())?;
         Ok(card)
     }
+
+    /// The specification a deck's `.QPSP` card asks for, refused as the
+    /// engine would refuse the card: the sweep as the card writes it, and
+    /// every port, sideband, noise and solver setting it gives.
+    pub fn from_qpsp_card(card: &QpspCard) -> Result<Self, String> {
+        let request = QpspRequest::from_qpsp_card(card).map_err(|e| e.to_string())?;
+        let (start_freq, stop_freq, points_per_unit, sweep, explicit_offsets) = match &card.sweep {
+            QpacSweep::Generated(s) => (
+                s.start_freq,
+                s.stop_freq,
+                s.points,
+                match s.variation {
+                    FreqVariation::Lin => FrequencySweep::Linear,
+                    FreqVariation::Dec => FrequencySweep::Decade,
+                    FreqVariation::Oct => FrequencySweep::Octave,
+                },
+                None,
+            ),
+            QpacSweep::Explicit(values) => {
+                (0.0, 0.0, 1, FrequencySweep::Linear, Some(values.clone()))
+            }
+        };
+        Ok(Self::Qpsp {
+            start_freq,
+            stop_freq,
+            points_per_unit,
+            sweep,
+            ports: request.ports,
+            lattices: request.lattices,
+            controls: QpspControls {
+                solver: request.solver,
+                explicit_offsets,
+                mixed_mode: request.mixed_mode,
+                noise_correlations: request.noise_correlations,
+                noise_reference: request.noise_reference,
+            },
+        })
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +189,37 @@ mod tests {
         };
         assert!(request.mixed_mode && request.noise_correlations);
         assert_eq!(request.noise_reference, controls.noise_reference);
+    }
+
+    /// A deck's card reads into the specification that writes it back: the
+    /// same request, ports, sidebands, noise and solver settings included.
+    #[test]
+    fn a_deck_card_reads_into_the_specification_that_writes_it() {
+        for card in [
+            ".QPSP DEC 3 1k 1Meg PORTS=(2,1) LATTICES=((0,0),(1,-1)) DONOISE=YES NOISEIN=1 \
+             NOISEOUT=2 NOISEOUTLATTICE=(1,-1) TREF=300 TUNUSED=PORTS SOLVER=DIRECT",
+            ".QPSP LIST=(1k,20k) LATTICES=ALL MIXEDMODE=YES LINEARTOL=1e-10",
+        ] {
+            let deck = format!(
+                "* qpsp\nP1 a 0 portnum=1 z0=50\nP2 b 0 portnum=2 z0=50\nR1 a b 50\n\
+                 .qpss 1k 1.5k\n{card}\n.end\n"
+            );
+            let netlist = parse_netlist(&deck).unwrap();
+            let read = netlist
+                .analyses
+                .iter()
+                .find_map(|analysis| match analysis {
+                    AnalysisCommand::Qpsp(card) => Some(card),
+                    _ => None,
+                })
+                .unwrap();
+            let spec = AnalysisSpec::from_qpsp_card(read).unwrap();
+            assert_eq!(
+                QpspRequest::from_qpsp_card(&spec.qpsp_card().unwrap()).unwrap(),
+                QpspRequest::from_qpsp_card(read).unwrap(),
+                "{card}"
+            );
+        }
     }
 
     #[test]

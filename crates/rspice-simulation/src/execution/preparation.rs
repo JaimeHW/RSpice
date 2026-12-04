@@ -1829,4 +1829,6 @@ mod tests {
             .expect_err("the shipped count does not hold the design");
         assert!(refused.resource_limit().is_some(), "{refused}");
     }
+
+    mod deck_scattering;
 }

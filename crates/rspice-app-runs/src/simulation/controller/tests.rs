@@ -1100,6 +1100,7 @@ mod run_checks;
 mod run_log;
 mod simultaneous_tasks;
 mod small_signal_bias;
+mod spectre_periodic_network;
 mod task_progress;
 
 mod pvt_family;

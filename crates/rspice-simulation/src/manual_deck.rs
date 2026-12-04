@@ -941,15 +941,35 @@ fn command_name(command: &AnalysisCommand) -> &'static str {
     }
 }
 
+/// `source` ended with the `.end` card a deck run reads up to, when it has
+/// none. Spectre has no such card and refuses SPICE's, so a deck whose last
+/// `simulator lang=` line names Spectre is given the card after a line that
+/// returns to SPICE.
 pub fn compose_manual_deck_source(source: &str) -> String {
-    let has_end = crate::netlist_preparation::terminal_end_card_offset(source).is_some();
-    if has_end {
-        source.to_string()
-    } else if source.ends_with('\n') {
-        format!("{source}.end\n")
-    } else {
-        format!("{source}\n.end\n")
+    if crate::netlist_preparation::terminal_end_card_offset(source).is_some() {
+        return source.to_string();
     }
+    let separator = if source.is_empty() || source.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    let ends_in_spectre = source
+        .lines()
+        .rev()
+        .map(|line| line.trim().to_ascii_lowercase())
+        .find_map(|line| match line.as_str() {
+            "simulator lang=spectre" => Some(true),
+            "simulator lang=spice" => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false);
+    let boundary = if ends_in_spectre {
+        "simulator lang=spice\n"
+    } else {
+        ""
+    };
+    format!("{source}{separator}{boundary}.end\n")
 }
 
 fn frequency_sweep(variation: FreqVariation) -> FrequencySweep {
@@ -1799,26 +1819,126 @@ pub(crate) fn command_to_queue_item(
                 spec_options,
             })
         }
-        // `.ENVELOPE` and `.QPSP` stay refused: the queue carries an
-        // `AnalysisSpec`, and neither has a manual-deck route yet.
-        // Simulate runs these from its own Analyses page, which states the
-        // ports and sidebands it reports.
-        AnalysisCommand::Psp(card) => Err(format!(
-            "{} is not read from a deck by Simulate; add {} on the Analyses page and \
-             remove the card",
-            command_name(command),
-            match card.carrier {
-                rspice_core::netlist::PspCarrier::Shooting => "Periodic S-parameters",
-                rspice_core::netlist::PspCarrier::HarmonicBalance => {
-                    "Large-signal S-parameters"
-                }
-            }
-        )),
-        AnalysisCommand::Envelope(_) | AnalysisCommand::Qpsp(_) => Err(format!(
+        // The card's sweep, window and tolerances are the request's; its
+        // ports are named by number, and the request names each by its
+        // plane, read off the deck's own port elements. Naming a port adds
+        // no termination: the run reports the ports named, in their order,
+        // with every port the deck declares terminated as the deck states it,
+        // which is what the card reports. The task preparation binds the
+        // request to the deck's `.PSS` or `.HB`.
+        AnalysisCommand::Psp(card) => {
+            let ports = listed_port_planes(netlist, card)?;
+            let (start_freq, stop_freq, points_per_unit, sweep) = (
+                card.sweep.start_freq,
+                card.sweep.stop_freq,
+                card.sweep.points,
+                frequency_sweep(card.sweep.variation),
+            );
+            let max_sideband = usize::try_from(card.max_sideband).map_err(|_| {
+                format!(
+                    "{} MAXSIDEBAND={} exceeds this platform's index range",
+                    card.carrier.directive(),
+                    card.max_sideband
+                )
+            })?;
+            let spec = match card.carrier {
+                rspice_core::netlist::PspCarrier::Shooting => AnalysisSpec::Psp {
+                    start_freq,
+                    stop_freq,
+                    points_per_unit,
+                    sweep,
+                    ports,
+                    max_sideband,
+                    reltol: card.reltol,
+                    abstol: card.abstol,
+                    mixed_mode: false,
+                    noise_parameters: false,
+                    noise_reference: None,
+                },
+                rspice_core::netlist::PspCarrier::HarmonicBalance => AnalysisSpec::Hbsp {
+                    start_freq,
+                    stop_freq,
+                    points_per_unit,
+                    sweep,
+                    ports,
+                    max_sideband,
+                    reltol: card.reltol,
+                    abstol: card.abstol,
+                    mixed_mode: false,
+                    noise_parameters: false,
+                    noise_reference: None,
+                },
+            };
+            Ok(QueuedAnalysis {
+                numeric_override: None,
+                spec,
+                config: None,
+                spec_options,
+                analysis_line: card.to_spice(),
+            })
+        }
+        AnalysisCommand::Qpsp(card) => {
+            let spec = AnalysisSpec::from_qpsp_card(card)?;
+            let analysis_line = spec.qpsp_card()?.to_spice();
+            Ok(QueuedAnalysis {
+                numeric_override: None,
+                spec,
+                config: None,
+                spec_options,
+                analysis_line,
+            })
+        }
+        // `.ENVELOPE` stays refused: the queue carries an `AnalysisSpec`,
+        // and it has no manual-deck route yet.
+        AnalysisCommand::Envelope(_) => Err(format!(
             "{} has no manual-deck queue route in this build",
             command_name(command)
         )),
     }
+}
+
+/// The plane of each port a periodic scattering card's `PORTS=` lists, in
+/// its order, read off the port elements of the deck with its hierarchy
+/// expanded; none when it lists none, which reports every port.
+fn listed_port_planes(
+    netlist: &Netlist,
+    card: &rspice_core::netlist::PspCard,
+) -> Result<Vec<rspice_simulation_contract::analysis_spec::SpPort>, String> {
+    if card.ports.is_empty() {
+        return Ok(Vec::new());
+    }
+    let directive = card.carrier.directive();
+    let mut expanded = netlist.clone();
+    expanded.elements = rspice_core::netlist::flatten_netlist(netlist).map_err(|error| {
+        format!("{directive} PORTS= names the deck's ports, which could not be read: {error}")
+    })?;
+    let declared = rspice_core::analysis::s_param::collect_ports(&expanded).map_err(|error| {
+        format!("{directive} PORTS= names the deck's ports, which could not be read: {error}")
+    })?;
+    card.ports
+        .iter()
+        .map(|number| {
+            declared
+                .iter()
+                .find(|port| port.number == *number)
+                .map(|port| rspice_simulation_contract::analysis_spec::SpPort {
+                    node_pos: port.node_pos.clone(),
+                    node_neg: port.node_neg.clone(),
+                    z0: Some(port.z0),
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "{directive} PORTS= lists port {number}, and the deck declares ports {}; \
+                         list ports it declares",
+                        declared
+                            .iter()
+                            .map(|port| port.number.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                })
+        })
+        .collect()
 }
 
 /// A mismatch card's probe in the spelling the engine itself echoes back,

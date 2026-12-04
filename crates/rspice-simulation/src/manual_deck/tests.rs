@@ -48,33 +48,116 @@ fn a_loop_gain_around_a_shooting_steady_state_is_refused_with_its_alternatives()
     );
 }
 
+/// A periodic scattering card queues the request it states: its sweep,
+/// window and tolerances, and the ports `PORTS=` lists, in its order, each
+/// named by the plane and reference resistance the deck's own port element
+/// gives it. A card that lists no ports reports every port.
 #[test]
-fn a_periodic_scattering_card_names_the_page_that_runs_it() {
-    for (card, page) in [
-        (
-            ".psp lin 2 1k 2k",
-            ".psp is not read from a deck by Simulate; add Periodic \
-             S-parameters on the Analyses page and remove the card",
-        ),
-        (
-            ".hbsp lin 2 1k 2k",
-            ".hbsp is not read from a deck by Simulate; add \
-             Large-signal S-parameters on the Analyses page and remove the card",
-        ),
-    ] {
-        let errors = build_manual_deck_queue(
-            27.0,
-            &format!(
-                "ports\nV1 a 0 SIN(0 0.1 1Meg)\nR1 a b 50\nP1 b 0 PORT=1 Z0=50 DC 0\n\
-                 .pss fund=1Meg\n.hb 1Meg\n{card}\n.end\n"
-            ),
+fn a_periodic_scattering_card_queues_the_request_it_states() {
+    use rspice_simulation_contract::analysis_spec::SpPort;
+    let deck = |card: &str| {
+        format!(
+            "ports\nV1 a 0 SIN(0 0.1 1Meg)\nR1 a b 50\nR2 b c 50\n\
+             P1 b 0 PORT=1 Z0=50 DC 0\nP2 c 0 PORT=2 Z0=75 DC 0\n\
+             .pss fund=1Meg\n.hb 1Meg\n{card}\n.end\n"
         )
-        .expect_err("Simulate reads no periodic scattering card");
-        assert!(
-            errors.iter().any(|error| error.contains(page)),
-            "{errors:?}"
-        );
-    }
+    };
+    let specs = specs_for(&deck(
+        ".psp lin 2 1k 2k ports=(2,1) maxsideband=3 reltol=1e-4 abstol=1e-13",
+    ));
+    let Some(AnalysisSpec::Psp {
+        start_freq,
+        stop_freq,
+        points_per_unit,
+        sweep,
+        ports,
+        max_sideband,
+        reltol,
+        abstol,
+        mixed_mode: false,
+        noise_parameters: false,
+        noise_reference: None,
+    }) = specs
+        .iter()
+        .find(|spec| matches!(spec, AnalysisSpec::Psp { .. }))
+    else {
+        panic!("{specs:?}");
+    };
+    assert_eq!(
+        (*start_freq, *stop_freq, *points_per_unit, *sweep),
+        (1e3, 2e3, 2, FrequencySweep::Linear)
+    );
+    assert_eq!((*max_sideband, *reltol, *abstol), (3, 1e-4, 1e-13));
+    let plane = |node: &str, z0| SpPort {
+        node_pos: node.to_owned(),
+        node_neg: "0".to_owned(),
+        z0: Some(z0),
+    };
+    let planes = ports
+        .iter()
+        .map(|port| SpPort {
+            node_pos: port.node_pos.to_ascii_lowercase(),
+            ..port.clone()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(planes, [plane("c", 75.0), plane("b", 50.0)]);
+
+    let specs = specs_for(&deck(".hbsp dec 3 1k 1Meg"));
+    let Some(AnalysisSpec::Hbsp {
+        ports,
+        max_sideband,
+        reltol,
+        sweep,
+        ..
+    }) = specs
+        .iter()
+        .find(|spec| matches!(spec, AnalysisSpec::Hbsp { .. }))
+    else {
+        panic!("{specs:?}");
+    };
+    assert!(ports.is_empty(), "every port is reported: {ports:?}");
+    assert_eq!(
+        (*max_sideband, *reltol, *sweep),
+        (5, 1e-3, FrequencySweep::Decade)
+    );
+
+    let errors = build_manual_deck_queue(27.0, &deck(".psp lin 2 1k 2k ports=(3)"))
+        .expect_err("the deck declares no port 3");
+    assert!(
+        errors.iter().any(|error| error.contains(
+            ".PSP PORTS= lists port 3, and the deck declares ports 1, 2; list ports it declares"
+        )),
+        "{errors:?}"
+    );
+}
+
+/// A `.QPSP` card queues the quasi-periodic request it states, its ports,
+/// sidebands and noise settings included.
+#[test]
+fn a_quasi_periodic_scattering_card_queues_the_request_it_states() {
+    let card = ".QPSP DEC 3 1k 1Meg PORTS=(2,1) LATTICES=((0,0),(1,-1)) DONOISE=YES NOISEIN=1 \
+                NOISEOUT=2 TUNUSED=PORTS";
+    let deck = format!(
+        "qpsp\nP1 a 0 portnum=1 z0=50\nP2 b 0 portnum=2 z0=50\nR1 a b 50\n\
+         V1 c1 0 SIN(0 1 1k)\nR2 c1 0 1k\nV2 c2 0 SIN(0 1 1.5k)\nR3 c2 0 1k\n\
+         .qpss 1k 1.5k\n{card}\n.end\n"
+    );
+    let specs = specs_for(&deck);
+    let spec = specs
+        .iter()
+        .find(|spec| matches!(spec, AnalysisSpec::Qpsp { .. }))
+        .unwrap_or_else(|| panic!("{specs:?}"));
+    let netlist = rspice_core::netlist::parse_netlist(&deck).unwrap();
+    let Some(read) = netlist.analyses.iter().find_map(|analysis| match analysis {
+        AnalysisCommand::Qpsp(card) => Some(card),
+        _ => None,
+    }) else {
+        panic!("{:?}", netlist.analyses);
+    };
+    assert_eq!(
+        rspice_core::engine::QpspRequest::from_qpsp_card(&spec.qpsp_card().unwrap()).unwrap(),
+        rspice_core::engine::QpspRequest::from_qpsp_card(read).unwrap()
+    );
 }
 
 #[test]
@@ -1129,6 +1212,25 @@ fn manual_deck_adds_end_only_when_missing() {
         let source = format!("deck\r\n.op\r\n{terminal}\r\n");
         assert_eq!(compose_manual_deck_source(&source), source);
     }
+}
+
+/// Spectre has no `.end` card and refuses SPICE's, so a deck that ends in
+/// Spectre is given its `.end` after a return to SPICE, and a deck that
+/// returned to SPICE itself is given the card alone.
+#[test]
+fn a_deck_that_ends_in_spectre_gets_its_end_card_in_spice() {
+    let spectre = "R1 (a 0) resistor r=1k\n";
+    for source in [
+        format!("simulator lang=spectre\n{spectre}"),
+        format!("title\nsimulator lang=spectre\n{spectre}"),
+    ] {
+        assert_eq!(
+            compose_manual_deck_source(&source),
+            format!("{source}simulator lang=spice\n.end\n")
+        );
+    }
+    let back = format!("simulator lang=spectre\n{spectre}simulator lang=spice\n.op");
+    assert_eq!(compose_manual_deck_source(&back), format!("{back}\n.end\n"));
 }
 
 #[test]
