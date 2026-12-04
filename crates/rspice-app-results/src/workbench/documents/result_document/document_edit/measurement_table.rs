@@ -445,21 +445,12 @@ pub fn measurements_page(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
         return false;
     }
     let page = page(ui, state.results_reads());
-    // Under Simulate a measurement is the open test's, whatever run the
-    // dock shows.
-    let for_test = state.workbench.workspace == Workspace::Simulate;
-    let test = page.test.clone().or_else(|| {
-        for_test
-            .then(|| state.model.sim_setup.stable_analysis_plan().ok())
-            .flatten()
-            .map(|_| state.model.sim_setup.active_plan_name().as_str().to_owned())
-    });
     let (add, copy) = console::toolbar(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let label = "Add measurement\u{2026}";
             let add = compact_chip(ui, label, false, chip_width(ui, label))
-                .on_hover_text(match &test {
+                .on_hover_text(match &page.test {
                     Some(test) => {
                         format!(
                             "Add a measurement to the outputs of {test}, read on every run of it"
@@ -486,9 +477,7 @@ pub fn measurements_page(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
         ui.ctx().copy_text(page.tsv());
         state.prompt("Copied the measurements");
     }
-    if add && for_test {
-        super::measurement::open_measurement_for_test(state);
-    } else if add {
+    if add {
         super::measurement::open_measurement(state);
     }
     if page.rows.is_empty() {
