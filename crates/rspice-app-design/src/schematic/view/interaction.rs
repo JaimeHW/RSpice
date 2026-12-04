@@ -1294,11 +1294,15 @@ fn unique_probe_output_name(outputs: &[SavedOutput], preferred: &str) -> String 
 /// The last run's trace of `probe_name`: the active analysis's when it holds
 /// the signal, else that of the first other analysis of the run that does,
 /// so a net only another analysis kept is still shown (the dock's Plot page
-/// follows the trace to its analysis).
+/// follows the trace to its analysis). `None` while the run is not of the
+/// drawing as it stands ([`shown_run_is_stale`]).
 fn materialized_probe_trace(
     model: &Model,
     probe_name: &str,
 ) -> Option<rspice_results_ui::selection::SelectedResultTrace> {
+    if !model.result_mapping_is_current() {
+        return None;
+    }
     let run = model.simulation.active_run()?;
     let active = model.simulation.active_analysis().and_then(|analysis| {
         run.analyses
@@ -1325,6 +1329,17 @@ fn materialized_probe_trace(
             )
         })
 }
+
+/// Whether the shown run is of another drawing than the one in front as it
+/// stands, most often the same one before its last edit: an edit may give a
+/// generated net name to another conductor, so a probe plots nothing from
+/// such a run, as the canvas lends its trace colours to no wire.
+fn shown_run_is_stale(model: &Model) -> bool {
+    model.simulation.active_run().is_some() && !model.result_mapping_is_current()
+}
+
+/// Why a probe plots nothing from the shown run, in [`shown_run_is_stale`]'s case.
+const STALE_RUN: &str = "the drawing has changed since the last run";
 
 /// Ask the results workspace to plot the last run's trace of `spelling`, as
 /// a tick in its Data Browser does, and to select it. `None` when the last
@@ -1870,10 +1885,20 @@ pub(crate) fn ensure_retained_probe_visible_with_feedback(
 }
 
 fn report_probe_outcome(state: &mut CanvasParts<'_>, display: &str, outcome: ProbeSignalOutcome) {
+    let stale = shown_run_is_stale(state.model);
     state.prompt(match outcome {
         // The results workspace says what it did when it plots.
         ProbeSignalOutcome::PlotRequested => return,
         ProbeSignalOutcome::GroundReference => "Node 0 is the 0 V reference.".to_owned(),
+        ProbeSignalOutcome::SavedOutputCreated { .. }
+        | ProbeSignalOutcome::SavedOutputAlreadyPresent { .. }
+            if stale =>
+        {
+            format!("{display} is plotted after the next run: {STALE_RUN}.")
+        }
+        ProbeSignalOutcome::NotInLastRun if stale => {
+            format!("{display} is not plotted: {STALE_RUN}.")
+        }
         ProbeSignalOutcome::SavedOutputCreated { plan_name } => format!(
             "{display} added to the saved outputs of {plan_name}; it is plotted after the next run."
         ),
@@ -2518,6 +2543,9 @@ fn power_probe_at(
             unspellable_occurrence(&occurrence)
         )));
     };
+    if shown_run_is_stale(state.model) {
+        return Some(Err(format!("{display} is not plotted: {STALE_RUN}.")));
+    }
     let notations = crate::state::bus_notations(&state.model.workspace, &state.model.schematic);
     let mut missing = Vec::new();
     let mut operand = |spelling: &OccurrenceProbeSpelling| -> Option<String> {
@@ -2684,7 +2712,12 @@ fn probe_difference_steps(
         [Some(on), _] | [None, Some(on)] => Some(on),
         [None, None] => None,
     };
-    let shown = held.or_else(|| shown_analysis(state.model));
+    // A run of the drawing before its last edit holds nothing to plot the
+    // difference on: it waits for the plan's next run.
+    let stale = shown_run_is_stale(state.model);
+    let shown = held
+        .or_else(|| shown_analysis(state.model))
+        .filter(|_| !stale);
     if read_only {
         // A view that may not write the design plots what the run holds.
         match shown.filter(|_| missing.is_empty()) {
@@ -2693,6 +2726,10 @@ fn probe_difference_steps(
                 expression,
                 saved: Vec::new(),
             }),
+            None if stale => {
+                state.prompt(format!("{expression} is not plotted: {STALE_RUN}."));
+                return None;
+            }
             None => {
                 state.prompt(format!(
                     "{expression} is not plotted: the last run does not hold {}.",

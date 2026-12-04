@@ -5,7 +5,21 @@
 use super::*;
 use crate::workbench::design::test_host::{DesignTestHost, canvas_parts};
 
-/// A transient run whose active analysis holds `V(OUT)`.
+/// The cross-probe map a run of the drawing in front installs, read off it
+/// as it stands now: the run is of this drawing.
+fn run_is_of_the_drawing(state: &mut DesignTestHost) {
+    let reference = state.model.workspace.content.active_view.clone();
+    let topology = state.model.schematic.topology_version();
+    state.model.simulation.source.cross_probe.install(
+        reference,
+        Default::default(),
+        topology,
+        Vec::new(),
+    );
+}
+
+/// A transient run of the drawing as it stands whose active analysis holds
+/// `V(OUT)`.
 fn hold_out_in_the_last_run(state: &mut DesignTestHost) {
     let mut run = crate::state::SimulationRun::new(1);
     run.add_analysis(
@@ -20,6 +34,7 @@ fn hold_out_in_the_last_run(state: &mut DesignTestHost) {
     state.model.simulation.retained.runs.insert(0, run);
     state.model.simulation.view.active_run_idx = Some(0);
     state.model.simulation.view.active_analysis_idx = Some(0);
+    run_is_of_the_drawing(state);
 }
 
 /// What the probe asked the results workspace to plot, if anything.
@@ -83,6 +98,7 @@ fn a_probe_finds_a_signal_only_another_analysis_of_the_run_kept() {
     state.model.simulation.retained.runs.insert(0, run);
     state.model.simulation.view.active_run_idx = Some(0);
     state.model.simulation.view.active_analysis_idx = Some(0);
+    run_is_of_the_drawing(&mut state);
     let run = &state.model.simulation.retained.runs[0];
     let expected = [
         (
@@ -693,6 +709,65 @@ fn a_cell_open_on_its_own_is_not_probed_as_the_simulated_root() {
     );
 }
 
+/// After an edit the last run is of another drawing, whose generated names
+/// may belong to other conductors: a probe plots nothing from it, as the
+/// wires take no trace colour from it, and says why. An editable view saves
+/// the signal for the next run; a read-only one only says so.
+#[test]
+fn a_probe_after_an_edit_plots_nothing_from_the_older_run() {
+    let click = Point::new(40, 20);
+    let mut state = wire_menu_host(click);
+    hold_out_in_the_last_run(&mut state);
+    state
+        .model
+        .schematic
+        .add_wire(vec![Point::new(0, 100), Point::new(80, 100)]);
+    state.sync_active_schematic_to_workspace();
+    let symbol_context = schematic_symbol_context(&state);
+
+    state.model.schematic.session.read_only = true;
+    handle_probe_click(
+        &mut canvas_parts(&mut state),
+        click,
+        &symbol_context,
+        ProbePlot::Show,
+    );
+    assert_eq!(
+        plot_request(&state),
+        None,
+        "the older run's V(OUT) stays off"
+    );
+    assert_eq!(
+        state.prompt_text(),
+        Some("V(OUT) is not plotted: the drawing has changed since the last run.")
+    );
+
+    state.model.schematic.session.read_only = false;
+    handle_probe_click(
+        &mut canvas_parts(&mut state),
+        click,
+        &symbol_context,
+        ProbePlot::Show,
+    );
+    assert_eq!(
+        plot_request(&state),
+        None,
+        "the older run's V(OUT) stays off"
+    );
+    assert_eq!(
+        saved_outputs(&state)
+            .iter()
+            .map(|output| normalized_probe_expression(&output.source_expression))
+            .collect::<Vec<_>>(),
+        ["v(out)"],
+        "the next run saves it"
+    );
+    assert_eq!(
+        state.prompt_text(),
+        Some("V(OUT) is plotted after the next run: the drawing has changed since the last run.")
+    );
+}
+
 /// Nets A and B on the drawing, and a run of it whose operating point,
 /// the analysis shown, holds `shown` and whose transient holds `other`.
 fn two_nets_and_a_run(shown: &[&str], other: &[&str]) -> DesignTestHost {
@@ -728,6 +803,7 @@ fn two_nets_and_a_run(shown: &[&str], other: &[&str]) -> DesignTestHost {
     state.model.simulation.retained.runs.insert(0, run);
     state.model.simulation.view.active_run_idx = Some(0);
     state.model.simulation.view.active_analysis_idx = Some(0);
+    run_is_of_the_drawing(&mut state);
     state
 }
 

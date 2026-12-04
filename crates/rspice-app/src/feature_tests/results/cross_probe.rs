@@ -226,6 +226,20 @@ fn a_net_two_levels_down_opens_that_occurrence_and_selects_it() {
     );
 }
 
+/// The cross-probe map a run of the drawing as it stands installs, so the
+/// run a test made up before drawing its nets reads as a run of them: a
+/// probe plots nothing from a run of the drawing before an edit.
+fn run_reads_the_drawing(app: &mut RSpiceApp) {
+    let reference = app.state.model.workspace.content.active_view.clone();
+    let topology = app.state.model.schematic.topology_version();
+    app.state.model.simulation.source.cross_probe.install(
+        reference,
+        HashMap::new(),
+        topology,
+        Vec::new(),
+    );
+}
+
 /// A probe click on a net the last run holds puts its signal on the plan's
 /// working view, which every strip of the run draws from.
 #[cfg(not(target_arch = "wasm32"))]
@@ -265,6 +279,7 @@ fn a_schematic_probe_puts_its_signal_on_the_working_view() {
         .schematic
         .add_net_label(a, "PROBED".to_owned());
     app.state.sync_active_schematic_to_workspace();
+    run_reads_the_drawing(&mut app);
     app.state.workbench.activate(Workspace::Design);
 
     click_probe(&mut app.state.canvas_frame(), Point::new(2020, 2000));
@@ -316,6 +331,7 @@ fn a_two_net_probe_plots_the_voltage_between_the_nets() {
         app.state.model.schematic.add_net_label(a, name.to_owned());
     }
     app.state.sync_active_schematic_to_workspace();
+    run_reads_the_drawing(&mut app);
     app.state.workbench.activate(Workspace::Design);
 
     drag_probe(
