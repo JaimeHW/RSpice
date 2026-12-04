@@ -1438,3 +1438,16 @@ fn a_new_projects_first_run_settles_a_dc_drawing_and_sweeps_an_ac_one() {
         planned(&user)
     );
 }
+
+/// A run leaves its cross-probe map current for the drawing it read, as the
+/// drawing stands: what lends a plotted trace's colour to its wires and lets
+/// a probe read the run. Preparing the run repairs its own copy of the
+/// drawing, which once counted as an edit and left the map current for
+/// nothing on screen.
+#[test]
+fn a_run_answers_for_the_drawing_it_read() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    assert!(user.app.state.model.result_mapping_is_current());
+}

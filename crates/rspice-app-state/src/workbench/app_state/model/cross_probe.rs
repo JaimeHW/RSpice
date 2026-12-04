@@ -243,6 +243,35 @@ impl Model {
             .map(|(_, schematic)| schematic.topology_version())
     }
 
+    /// Install the cross-probe map a starting run captured, each drawing it
+    /// was read off stamped with the topology it is drawn at now rather than
+    /// the one its execution copy carries. A run starts only on a design
+    /// unchanged since it was prepared, so that is the drawing it read; but
+    /// preparing it repairs the copy (a wire of one point dropped, the
+    /// connections recalculated) and counts the repair as an edit, which
+    /// left the map current for no drawing the reader sees: no wire took a
+    /// plotted trace's colour after a run.
+    pub fn install_run_cross_probe(
+        &mut self,
+        source_reference: CellViewRef,
+        sheets: rspice_simulation::netlist_gen::SheetNetGeometries,
+        topology_version: u64,
+        mut masters: Vec<rspice_simulation::netlist_gen::MasterCrossProbe>,
+    ) {
+        let topology = self
+            .drawn_topology(&source_reference)
+            .unwrap_or(topology_version);
+        for master in &mut masters {
+            if let Some(drawn) = self.drawn_topology(&master.reference) {
+                master.topology_version = drawn;
+            }
+        }
+        self.simulation
+            .source
+            .cross_probe
+            .install(source_reference, sheets, topology, masters);
+    }
+
     /// The cross-probe map as a session keeps it, while it is current for
     /// the drawings the session keeps beside it.
     pub fn kept_cross_probe(&self) -> Option<KeptCrossProbe> {

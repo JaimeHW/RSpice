@@ -845,7 +845,7 @@ impl SimulationController {
         if let Some(cross_probe) = cross_probe
             && campaign_membership.is_none()
         {
-            model.simulation.source.cross_probe.install(
+            model.install_run_cross_probe(
                 cross_probe.source_reference,
                 cross_probe.sheets,
                 cross_probe.topology_version,
