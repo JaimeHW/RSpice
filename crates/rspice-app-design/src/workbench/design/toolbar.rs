@@ -259,9 +259,11 @@ const SCHEMATIC: &[ToolbarEntry<DesignFeature>] = &[
     ),
     icon(DesignCommand::AscendHierarchy.key(), WorkbenchIcon::ArrowUp),
     ToolbarEntry::Separator,
+    // Fit leads the zoom group, as in the symbol row: it is the zoom command
+    // used most, so a narrow row sets the others aside before it.
+    named(ids::ZOOM_FIT, WorkbenchIcon::ZoomFit, "Fit drawing sheet"),
     icon(ids::ZOOM_OUT, WorkbenchIcon::ZoomOut),
     icon(ids::ZOOM_IN, WorkbenchIcon::ZoomIn),
-    named(ids::ZOOM_FIT, WorkbenchIcon::ZoomFit, "Fit drawing sheet"),
     ToolbarEntry::Control(ToolbarControl {
         show: grid_display,
         overflow: Some(ToolbarIcon {
@@ -458,9 +460,11 @@ const SYMBOL: &[ToolbarEntry<DesignFeature>] = &[
     icon(ids::UNDO, WorkbenchIcon::Undo),
     icon(ids::REDO, WorkbenchIcon::Redo),
     ToolbarEntry::Separator,
+    // Fit leads the zoom group, as in the schematic row: it is the zoom
+    // command used most, so a narrow row sets the others aside before it.
+    named(ids::ZOOM_FIT, WorkbenchIcon::ZoomFit, "Fit"),
     icon(ids::ZOOM_OUT, WorkbenchIcon::ZoomOut),
     icon(ids::ZOOM_IN, WorkbenchIcon::ZoomIn),
-    named(ids::ZOOM_FIT, WorkbenchIcon::ZoomFit, "Fit"),
     // Each control a row with no room for it sets aside behind More tools
     // as the command it stands for, under the name its tooltip gives it.
     ToolbarEntry::Control(ToolbarControl {

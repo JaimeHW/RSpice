@@ -109,9 +109,10 @@ fn amp_in(window: egui::Vec2) -> (Replay, rspice_app_state::state::CellViewRef) 
 }
 
 /// At 1024 px the symbol row lays every tool it has room for before the run
-/// controls, and sets the rest aside behind More tools, in order: the grid
-/// spacing, the placed preview and Focus workspace among them. Each answers
-/// from there as its button does.
+/// controls, and sets the rest aside behind More tools, in order: Zoom in,
+/// the grid spacing, the placed preview and Focus workspace among them. Fit
+/// leads the zoom group, so the row keeps it and sets Zoom in aside first.
+/// Each answers from there as its button does.
 #[test]
 fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
     let (mut replay, symbol) = amp_at_1024();
@@ -123,9 +124,11 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
             "{drawn} stands in the row: {controls:?}"
         );
     }
-    for set_aside in ["Preview as placed on a sheet", "Focus workspace"] {
+    for set_aside in ["Zoom in", "Preview as placed on a sheet", "Focus workspace"] {
         assert!(
-            !controls.iter().any(|(label, _)| label == set_aside),
+            !controls
+                .iter()
+                .any(|(label, _)| label.starts_with(set_aside)),
             "{set_aside} has no room in the row: {controls:?}"
         );
     }
@@ -141,6 +144,7 @@ fn at_1024_the_symbol_row_sets_aside_what_it_has_no_room_for() {
             .position(|row| *row == label)
             .unwrap_or_else(|| panic!("More tools lists {label}: {rows:?}"))
     };
+    assert!(at("Zoom in") < at("Grid spacing"));
     assert!(at("Grid spacing") < at("Preview as placed on a sheet"));
     assert!(at("Preview as placed on a sheet") < at("Focus workspace"));
 
