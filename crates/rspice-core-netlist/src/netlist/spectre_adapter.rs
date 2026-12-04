@@ -19,6 +19,7 @@ use std::path::Path;
 
 mod names;
 mod periodic;
+mod ports;
 mod values;
 
 use names::SpectreNames;
@@ -130,6 +131,9 @@ struct SpectreSymbols {
     /// What the sources say for a periodic analysis (`pacmag=`, `fundname=`)
     /// and what each `hb` keeps.
     periodic: PeriodicSymbols,
+    /// The ports and current probes, and how the S-parameter analyses
+    /// number the ports.
+    network: ports::NetworkSymbols,
 }
 
 /// Whether `path` names a `.scs` file, which is Spectre from its first line.
@@ -549,18 +553,26 @@ fn record_instance_names(names: &mut SpectreNames, instance: &SpectreInstance, l
     }
     for parameter in &instance.parameters {
         match parameter.name.as_str() {
-            "dev" | "iprobe" | "oprobe" | "probe" if analysis => {
+            "dev" | "iprobe" | "oprobe" | "probe" | "diffprobe" if analysis => {
                 names.instance(&parameter.value, line, false)
             }
+            // An S-parameter analysis lists the port instances it drives.
+            "ports" if analysis => {
+                for port in periodic::spectre_array(&parameter.value) {
+                    names.instance(&port, line, false);
+                }
+            }
+            "localgnd" if analysis => names.node(&parameter.value, line),
             "param" if analysis => names.parameter(&parameter.value, line, false),
-            // These select a keyword (`relative`, `timeaverage`, `usb`), not
-            // a parameter.
+            // These select a keyword (`relative`, `timeaverage`, `usb`, `mm`,
+            // `yes`), not a parameter.
             "sweeptype" | "noisetype" | "noiseout" | "refsidebandoption" | "stimuli"
-            | "freqaxis"
+            | "freqaxis" | "donoise" | "mode" | "paramtype" | "datafmt" | "datatype"
+            | "noisedata" | "harmonicbalance" | "flexbalance" | "file"
                 if analysis => {}
             // A primitive's `type=` selects a keyword (`sine`, `pulse`), not
-            // a parameter.
-            "type" if primitive => {}
+            // a parameter, and so does a port's `isnoisy=` (`yes`, `no`).
+            "type" | "isnoisy" if primitive => {}
             _ => {
                 if !primitive {
                     names.subcircuit_override(&instance.master, &parameter.name, line);
@@ -1407,14 +1419,10 @@ spectre_constructs! {
         ),
         ["cccs"],
     ),
-    MasterSp => (
-        SpectreNamespace::Master,
-        SpectreSupport::Unsupported(
-            "a Spectre sp analysis names its ports on the analysis statement, while .SP takes its \
-             ports from P elements; no port mapping is defined",
-        ),
-        ["sp"],
-    ),
+    MasterPort => (SpectreNamespace::Master, SpectreSupport::Lowered, ["port"]),
+    MasterIprobe => (SpectreNamespace::Master, SpectreSupport::Lowered, ["iprobe"]),
+    MasterSp => (SpectreNamespace::Master, SpectreSupport::Lowered, ["sp"]),
+    MasterStb => (SpectreNamespace::Master, SpectreSupport::Lowered, ["stb"]),
     MasterPss => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pss"]),
     MasterPac => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pac"]),
     MasterPnoise => (SpectreNamespace::Master, SpectreSupport::Lowered, ["pnoise"]),
@@ -1434,19 +1442,57 @@ spectre_constructs! {
     ),
     MasterHarmonicBalanceStability => (
         SpectreNamespace::Master,
-        SpectreSupport::Unsupported(
-            "hbstb is a harmonic-balance loop-gain analysis RSpice cannot yet read from a \
-             Spectre deck; state it in SPICE as .HB and .STB FROM=HB instead",
-        ),
+        SpectreSupport::Lowered,
         ["hbstb"],
     ),
-    MasterQpsp => (
+    MasterPeriodicStability => (
         SpectreNamespace::Master,
         SpectreSupport::Unsupported(
-            "Spectre's quasi-periodic analyses are not lowered yet; write the circuit's \
-             quasi-periodic analyses as RSpice .QPSS and .QPSP cards",
+            "Spectre's pstb analysis reads the loop gain around a pss, and RSpice reads a loop \
+             gain only around the operating point or a harmonic-balance steady state; solve the \
+             steady state with hb and read the loop gain with hbstb",
         ),
-        ["qpsp"],
+        ["pstb"],
+    ),
+    MasterPeriodicScattering => (
+        SpectreNamespace::Master,
+        SpectreSupport::Unsupported(
+            "Spectre's psp analysis has no RSpice card to read it onto; remove it from the deck \
+             and add Periodic S-parameters on the Simulate page",
+        ),
+        ["psp"],
+    ),
+    MasterHarmonicBalanceScattering => (
+        SpectreNamespace::Master,
+        SpectreSupport::Unsupported(
+            "Spectre's hbsp analysis has no RSpice card to read it onto; remove it from the deck \
+             and add Large-signal S-parameters on the Simulate page",
+        ),
+        ["hbsp"],
+    ),
+    MasterQpss => (SpectreNamespace::Master, SpectreSupport::Lowered, ["qpss"]),
+    MasterQpac => (SpectreNamespace::Master, SpectreSupport::Lowered, ["qpac"]),
+    MasterQpnoise => (SpectreNamespace::Master, SpectreSupport::Lowered, ["qpnoise"]),
+    MasterQpxf => (SpectreNamespace::Master, SpectreSupport::Lowered, ["qpxf"]),
+    MasterQpsp => (SpectreNamespace::Master, SpectreSupport::Lowered, ["qpsp"]),
+    MasterEnvelope => (
+        SpectreNamespace::Master,
+        SpectreSupport::Unsupported(
+            "Spectre's envlp analysis follows the envelope from the circuit's start at time zero, \
+             and RSpice's .ENVELOPE continues from a harmonic-balance steady state with the slow \
+             sources held, so the two answer different questions; state the envelope in SPICE as \
+             .HB and .ENVELOPE FREEZE= naming the slow sources",
+        ),
+        ["envlp"],
+    ),
+    MasterPeriodicDistortion => (
+        SpectreNamespace::Master,
+        SpectreSupport::Unsupported(
+            "Spectre's pdisto analysis has no RSpice card to read it onto; solve the tones \
+             together with a several-tone hb and read the intermodulation products from its \
+             spectrum",
+        ),
+        ["pdisto"],
     ),
     MasterOptions => (
         SpectreNamespace::Master,
@@ -1627,8 +1673,29 @@ impl SpectreSymbols {
                     let prefix = match instance.master.to_ascii_lowercase().as_str() {
                         "vsource" => "V",
                         "isource" => "I",
+                        // A port is a source too, behind its resistance,
+                        // and its levels are what it puts across a matched
+                        // load: the periodic drive is twice its pacmag=.
+                        "port" if instance.master == "port" => {
+                            symbols
+                                .network
+                                .record_component(instance, open_subcircuits.last().copied());
+                            symbols.periodic.record_port(
+                                instance,
+                                &format!("P{}", instance.name),
+                                open_subcircuits.last().copied(),
+                            );
+                            continue;
+                        }
+                        "iprobe" if instance.master == "iprobe" => {
+                            symbols
+                                .network
+                                .record_component(instance, open_subcircuits.last().copied());
+                            continue;
+                        }
                         _ => {
                             symbols.periodic.record_analysis(instance, statement.line);
+                            symbols.network.record_analysis(instance, statement.line);
                             continue;
                         }
                     };
@@ -1653,6 +1720,7 @@ impl SpectreSymbols {
                 SpectreStatementKind::Statistics(_) => {}
             }
         }
+        symbols.network.number_ports()?;
         Ok(symbols)
     }
 }
@@ -1869,6 +1937,8 @@ fn lower_spectre_instance(
         "vcvs" => lower_voltage_controlled_source(instance, "E", "gain", line),
         "vccs" => lower_voltage_controlled_source(instance, "G", "gm", line),
         "bsource" => lower_behavioral_source(instance, line),
+        "port" => ports::lower_spectre_port(instance, symbols, line),
+        "iprobe" => ports::lower_spectre_iprobe(instance, line),
         analysis if LOWERED_ANALYSES.contains(&analysis) => {
             lower_spectre_analysis(instance, symbols, line)
         }
@@ -2078,6 +2148,26 @@ fn lower_spectre_analysis(
             Carrier::HarmonicBalance,
         )?,
         "hbxf" => periodic::lower_spectre_hbxf(instance, symbols, &mut parameters, line)?,
+        "sp" => ports::lower_spectre_sp(instance, symbols, &mut parameters, line)?,
+        "stb" => ports::lower_spectre_stb(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            ports::LoopCarrier::OperatingPoint,
+        )?,
+        "hbstb" => ports::lower_spectre_stb(
+            instance,
+            symbols,
+            &mut parameters,
+            line,
+            ports::LoopCarrier::HarmonicBalance,
+        )?,
+        "qpss" => periodic::lower_spectre_qpss(instance, symbols, &mut parameters, line)?,
+        "qpac" => periodic::lower_spectre_qpac(instance, symbols, &mut parameters, line)?,
+        "qpnoise" => periodic::lower_spectre_qpnoise(instance, symbols, &mut parameters, line)?,
+        "qpxf" => periodic::lower_spectre_qpxf(instance, symbols, &mut parameters, line)?,
+        "qpsp" => periodic::lower_spectre_qpsp(instance, symbols, &mut parameters, line)?,
         _ => {
             return Err(unsupported_construct(
                 SpectreNamespace::Master,
@@ -2098,7 +2188,7 @@ const ANALYSIS_TOOL_CONTROLS: &[&str] = &["write", "writefinal", "annotate", "ti
 /// The Spectre analyses this adapter lowers to a canonical card.
 const LOWERED_ANALYSES: &[&str] = &[
     "tran", "dc", "ac", "noise", "sweep", "acmatch", "pss", "hb", "pac", "hbac", "pnoise",
-    "hbnoise", "hbxf",
+    "hbnoise", "hbxf", "sp", "stb", "hbstb", "qpss", "qpac", "qpnoise", "qpxf", "qpsp",
 ];
 
 fn lower_spectre_transient(
@@ -2267,6 +2357,11 @@ fn lower_spectre_acmatch(
             let source = symbols
                 .sources
                 .get(&probe.value.to_ascii_lowercase())
+                .or_else(|| {
+                    symbols
+                        .network
+                        .current_probe(&symbols.sources, &probe.value)
+                })
                 .ok_or_else(|| {
                     error(
                         line,
@@ -2570,53 +2665,7 @@ fn lower_independent_source(
             written: assignment.written.clone(),
         })
         .collect::<Vec<_>>();
-    let source_type = take_assignment(&mut parameters, "type")
-        .map(|value| value.value.trim_matches(['\'', '"']).to_ascii_lowercase())
-        .unwrap_or_else(|| "dc".to_owned());
-    let dc = take_assignment(&mut parameters, "dc").map(|value| value.value);
-    let waveform = match source_type.as_str() {
-        "dc" => dc.unwrap_or_else(|| "0".to_owned()),
-        "sine" | "sin" => {
-            let offset = take_assignment(&mut parameters, "sinedc")
-                .map(|value| value.value)
-                .or(dc)
-                .unwrap_or_else(|| "0".to_owned());
-            let amplitude = required_assignment(&mut parameters, "ampl", line, instance)?;
-            let frequency = required_assignment(&mut parameters, "freq", line, instance)?;
-            let delay = optional_assignment(&mut parameters, "delay", "0");
-            let damping = optional_assignment(&mut parameters, "damp", "0");
-            let phase = optional_assignment(&mut parameters, "sinephase", "0");
-            format!("SIN({offset} {amplitude} {frequency} {delay} {damping} {phase})")
-        }
-        "pulse" => {
-            let initial = required_assignment(&mut parameters, "val0", line, instance)?;
-            let pulsed = required_assignment(&mut parameters, "val1", line, instance)?;
-            let delay = optional_assignment(&mut parameters, "delay", "0");
-            let rise = required_assignment(&mut parameters, "rise", line, instance)?;
-            let fall = required_assignment(&mut parameters, "fall", line, instance)?;
-            let width = required_assignment(&mut parameters, "width", line, instance)?;
-            let period = required_assignment(&mut parameters, "period", line, instance)?;
-            format!("PULSE({initial} {pulsed} {delay} {rise} {fall} {width} {period})")
-        }
-        "exp" => {
-            let initial = required_assignment(&mut parameters, "val0", line, instance)?;
-            let pulsed = required_assignment(&mut parameters, "val1", line, instance)?;
-            let td1 = required_assignment(&mut parameters, "td1", line, instance)?;
-            let tau1 = required_assignment(&mut parameters, "tau1", line, instance)?;
-            let td2 = required_assignment(&mut parameters, "td2", line, instance)?;
-            let tau2 = required_assignment(&mut parameters, "tau2", line, instance)?;
-            format!("EXP({initial} {pulsed} {td1} {tau1} {td2} {tau2})")
-        }
-        _ => {
-            return Err(error(
-                line,
-                format!(
-                    "Spectre {} instance '{}' uses unsupported source type '{source_type}'",
-                    instance.master, instance.name
-                ),
-            ));
-        }
-    };
+    let waveform = source_waveform(instance, &mut parameters, line, &|level| level.to_owned())?;
 
     let ac_magnitude = take_assignment(&mut parameters, "mag").map(|value| value.value);
     let ac_phase = take_assignment(&mut parameters, "phase").map(|value| value.value);
@@ -2657,6 +2706,78 @@ fn lower_independent_source(
         ));
     }
     Ok(lowered)
+}
+
+/// The waveform a source's `type=` and the parameters of that type state,
+/// as the card writes it: a DC value, or `SIN(...)`, `PULSE(...)` or
+/// `EXP(...)`. Each level, as distinct from a time, a frequency or a phase,
+/// is written as `level` gives it: as it is for a `vsource` or an
+/// `isource`, and twice it for a `port`.
+fn source_waveform(
+    instance: &SpectreInstance,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+    level: &dyn Fn(&str) -> String,
+) -> Result<String, SpectreModelAdapterError> {
+    let source_type = take_assignment(parameters, "type")
+        .map(|value| value.value.trim_matches(['\'', '"']).to_ascii_lowercase())
+        .unwrap_or_else(|| "dc".to_owned());
+    let dc = take_assignment(parameters, "dc").map(|value| value.value);
+    Ok(match source_type.as_str() {
+        "dc" => level(dc.as_deref().unwrap_or("0")),
+        "sine" | "sin" => {
+            let offset = take_assignment(parameters, "sinedc")
+                .map(|value| value.value)
+                .or(dc)
+                .unwrap_or_else(|| "0".to_owned());
+            let amplitude = required_assignment(parameters, "ampl", line, instance)?;
+            let frequency = required_assignment(parameters, "freq", line, instance)?;
+            let delay = optional_assignment(parameters, "delay", "0");
+            let damping = optional_assignment(parameters, "damp", "0");
+            let phase = optional_assignment(parameters, "sinephase", "0");
+            format!(
+                "SIN({} {} {frequency} {delay} {damping} {phase})",
+                level(&offset),
+                level(&amplitude)
+            )
+        }
+        "pulse" => {
+            let initial = required_assignment(parameters, "val0", line, instance)?;
+            let pulsed = required_assignment(parameters, "val1", line, instance)?;
+            let delay = optional_assignment(parameters, "delay", "0");
+            let rise = required_assignment(parameters, "rise", line, instance)?;
+            let fall = required_assignment(parameters, "fall", line, instance)?;
+            let width = required_assignment(parameters, "width", line, instance)?;
+            let period = required_assignment(parameters, "period", line, instance)?;
+            format!(
+                "PULSE({} {} {delay} {rise} {fall} {width} {period})",
+                level(&initial),
+                level(&pulsed)
+            )
+        }
+        "exp" => {
+            let initial = required_assignment(parameters, "val0", line, instance)?;
+            let pulsed = required_assignment(parameters, "val1", line, instance)?;
+            let td1 = required_assignment(parameters, "td1", line, instance)?;
+            let tau1 = required_assignment(parameters, "tau1", line, instance)?;
+            let td2 = required_assignment(parameters, "td2", line, instance)?;
+            let tau2 = required_assignment(parameters, "tau2", line, instance)?;
+            format!(
+                "EXP({} {} {td1} {tau1} {td2} {tau2})",
+                level(&initial),
+                level(&pulsed)
+            )
+        }
+        _ => {
+            return Err(error(
+                line,
+                format!(
+                    "Spectre {} instance '{}' uses unsupported source type '{source_type}'",
+                    instance.master, instance.name
+                ),
+            ));
+        }
+    })
 }
 
 fn required_assignment(

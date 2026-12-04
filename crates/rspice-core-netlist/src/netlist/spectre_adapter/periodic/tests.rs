@@ -594,8 +594,8 @@ fn a_periodic_statement_rspice_cannot_honour_is_refused_by_name() {
         ),
         (
             "hb1 hb funds=[\"frf\"]\nhx1 hbxf start=1k stop=1M dec=5 probe=R1",
-            "reads its transfers into probe='R1', which is not a voltage source declared in this \
-             file",
+            "reads its transfers into probe='R1', which is not a voltage source or an iprobe \
+             declared in this file",
         ),
         (
             "hb1 hb funds=[\"frf\"]\nhx1 (out 0) hbxf start=1k stop=1M dec=5 probe=VDD",

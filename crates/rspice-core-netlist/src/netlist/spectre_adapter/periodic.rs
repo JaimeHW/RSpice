@@ -8,7 +8,9 @@
 //! the same way, and the `hbac` and `hbnoise` after it lower onto `.QPAC` and
 //! `.QPNOISE`. Those number a sideband as Spectre does there, as a vector of
 //! one harmonic per tone: the first tone's within `maxsideband`, and every
-//! other tone's within its `maxharms`.
+//! other tone's within its `maxharms`. Spectre's own quasi-periodic
+//! analyses, `qpss` and those after it, lower onto the same cards; the
+//! `quasi` module says how.
 //!
 //! Spectre states two things on its sources that the dot cards state on the
 //! analysis: which source a `pac` drives (`pacmag=`, `pacphase=`), and which
@@ -41,8 +43,14 @@
 
 use std::collections::BTreeMap;
 
+mod quasi;
 #[cfg(test)]
 mod tests;
+
+pub(super) use quasi::{
+    lower_spectre_qpac, lower_spectre_qpnoise, lower_spectre_qpsp, lower_spectre_qpss,
+    lower_spectre_qpxf,
+};
 
 use super::values::card_value;
 use super::{
@@ -79,6 +87,13 @@ const ONE_TONE_DEFAULT_HARMONICS: &str = "10";
 
 /// Harmonics each tone of a several-tone `hb` keeps when it does not say.
 const MULTI_TONE_DEFAULT_HARMONICS: &str = "1";
+
+/// Harmonics each tone of a `qpss` keeps when it does not say.
+const QUASI_PERIODIC_DEFAULT_HARMONICS: &str = "1";
+
+/// The first tone's sidebands a `qpac`, `qpnoise` or `qpxf` reads when it
+/// gives no `clockmaxharm=`.
+const DEFAULT_CLOCK_MAX_HARMONIC: &str = "7";
 
 /// A source carrying `pacmag=`: one a Spectre `pac` or `hbac` drives.
 #[derive(Debug)]
@@ -135,9 +150,32 @@ pub(super) struct PeriodicSymbols {
     harmonic_balance_sidebands: Vec<(usize, Option<String>)>,
     /// Each `pss` statement's line, and whether it solves an oscillator.
     shooting: Vec<(usize, bool)>,
+    /// Each `qpss` statement, with the harmonics each tone keeps as written
+    /// or by Spectre's default, in deck order.
+    quasi_periodic: Vec<HarmonicBalanceRecord>,
+    /// Each `qpac`, `qpnoise` or `qpxf` statement's line with the first
+    /// tone's sidebands it reads, its `clockmaxharm=`: what the `qpss`
+    /// before it must keep harmonics for.
+    quasi_periodic_sidebands: Vec<(usize, String)>,
 }
 
 impl PeriodicSymbols {
+    /// Record what a `port` declares for periodic analysis. Its levels are
+    /// what it puts across a load equal to its resistance, so the source
+    /// behind the resistance drives twice its `pacmag=`.
+    pub(super) fn record_port(
+        &mut self,
+        instance: &SpectreInstance,
+        canonical: &str,
+        subcircuit: Option<&str>,
+    ) {
+        let drives = self.drives.len();
+        self.record_source(instance, canonical, subcircuit);
+        for drive in &mut self.drives[drives..] {
+            drive.magnitude = super::ports::doubled(&drive.magnitude);
+        }
+    }
+
     /// Record what one independent source declares for periodic analysis.
     pub(super) fn record_source(
         &mut self,
@@ -217,6 +255,26 @@ impl PeriodicSymbols {
                 self.shooting.push((line, !instance.nodes.is_empty()));
                 return;
             }
+            "qpss" => {
+                let tones = parameter("funds").map_or(0, |tones| spectre_array(&tones).len());
+                let harmonics = parameter("maxharms").map_or_else(
+                    || vec![QUASI_PERIODIC_DEFAULT_HARMONICS.to_owned(); tones],
+                    |harmonics| spectre_array(&harmonics),
+                );
+                if !harmonics.is_empty() {
+                    self.quasi_periodic
+                        .push(HarmonicBalanceRecord { line, harmonics });
+                }
+                return;
+            }
+            "qpac" | "qpnoise" | "qpxf" => {
+                self.quasi_periodic_sidebands.push((
+                    line,
+                    parameter("clockmaxharm")
+                        .unwrap_or_else(|| DEFAULT_CLOCK_MAX_HARMONIC.to_owned()),
+                ));
+                return;
+            }
             _ => return,
         }
         let array = |name: &str| parameter(name).map(|value| spectre_array(&value));
@@ -283,7 +341,8 @@ impl PeriodicSymbols {
         instance: &SpectreInstance,
         line: usize,
     ) -> Result<&HarmonicBalanceRecord, SpectreModelAdapterError> {
-        self.harmonic_balance
+        let hb = self
+            .harmonic_balance
             .iter()
             .rev()
             .find(|hb| hb.line < line)
@@ -296,7 +355,121 @@ impl PeriodicSymbols {
                         describe(instance)
                     ),
                 )
-            })
+            })?;
+        // Both lower onto `.QPSS`, and RSpice reads a quasi-periodic analysis
+        // around the latest one.
+        if hb.quasi_periodic()
+            && let Some(qpss) = self
+                .quasi_periodic
+                .iter()
+                .find(|qpss| hb.line < qpss.line && qpss.line < line)
+        {
+            return Err(error(
+                line,
+                format!(
+                    "{} is solved around the several-tone hb at line {}, and the qpss at line {} \
+                     comes between them; RSpice reads a quasi-periodic analysis around the latest \
+                     quasi-periodic steady state, so move it before that qpss",
+                    describe(instance),
+                    hb.line,
+                    qpss.line
+                ),
+            ));
+        }
+        Ok(hb)
+    }
+
+    /// Check that the `hb` an `hbstb` at `line` follows solves one tone,
+    /// which `.STB FROM=HB` reads a loop gain around.
+    pub(super) fn require_one_tone_harmonic_balance(
+        &self,
+        instance: &SpectreInstance,
+        line: usize,
+    ) -> Result<(), SpectreModelAdapterError> {
+        let hb = self.preceding_harmonic_balance(instance, line)?;
+        if hb.quasi_periodic() {
+            return Err(error(
+                line,
+                format!(
+                    "{} follows an hb of {}; RSpice reads a loop gain around the steady state of \
+                     a one-tone hb, so give that hb one fundamental",
+                    describe(instance),
+                    counted(hb.harmonics.len(), "tone", "tones")
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The `qpss` a `qpac`, `qpnoise`, `qpxf` or `qpsp` at `line` follows,
+    /// keeping the harmonics `.QPSS` keeps for it: each tone's `maxharms`,
+    /// and for the first tone, at least the widest `clockmaxharm` of the
+    /// analyses that follow it. Spectre's `qpss` integrates its first tone
+    /// in time, so its small-signal analyses read that tone's sidebands to
+    /// any order, and `.QPSS` keeps them as harmonics.
+    fn preceding_quasi_periodic(
+        &self,
+        instance: &SpectreInstance,
+        line: usize,
+    ) -> Result<HarmonicBalanceRecord, SpectreModelAdapterError> {
+        let analysis = describe(instance);
+        let Some(qpss) = self.quasi_periodic.iter().rev().find(|qpss| qpss.line < line) else {
+            return Err(error(
+                line,
+                format!(
+                    "{analysis} follows no qpss analysis in this file; it is solved around the \
+                     quasi-periodic steady state of the qpss before it"
+                ),
+            ));
+        };
+        if let Some(hb) = self
+            .harmonic_balance
+            .iter()
+            .find(|hb| hb.quasi_periodic() && qpss.line < hb.line && hb.line < line)
+        {
+            return Err(error(
+                line,
+                format!(
+                    "{analysis} is solved around the qpss at line {}, and the several-tone hb at \
+                     line {} comes between them; RSpice reads a quasi-periodic analysis around the \
+                     latest quasi-periodic steady state, so move it before that hb",
+                    qpss.line, hb.line
+                ),
+            ));
+        }
+        Ok(HarmonicBalanceRecord {
+            line: qpss.line,
+            harmonics: self.kept_quasi_periodic_harmonics(qpss.line, &qpss.harmonics),
+        })
+    }
+
+    /// The harmonics `.QPSS` keeps for the `qpss` at `line`, which keeps
+    /// `harmonics` in Spectre: the first tone's raised to the widest
+    /// `clockmaxharm` of the analyses solved around it.
+    fn kept_quasi_periodic_harmonics(&self, line: usize, harmonics: &[String]) -> Vec<String> {
+        let next = self
+            .quasi_periodic
+            .iter()
+            .map(|other| other.line)
+            .chain(
+                self.harmonic_balance
+                    .iter()
+                    .filter(|hb| hb.quasi_periodic())
+                    .map(|hb| hb.line),
+            )
+            .filter(|other| *other > line)
+            .min()
+            .unwrap_or(usize::MAX);
+        let mut kept = harmonics.to_vec();
+        if let Some(first) = kept.first_mut() {
+            let bounds = self
+                .quasi_periodic_sidebands
+                .iter()
+                .filter(|(analysis_line, _)| (line + 1..next).contains(analysis_line))
+                .map(|(_, bound)| bound.as_str());
+            *first = widest(std::iter::once(first.as_str()).chain(bounds));
+        }
+        kept
     }
 
     /// Whether the `pss` a `pac` or `pnoise` at `line` follows solves an
@@ -369,6 +542,38 @@ impl PeriodicSymbols {
 /// `value` as a count, when it is written as one.
 fn integer(value: &str) -> Option<u64> {
     value.trim().parse().ok()
+}
+
+/// The largest of `counts`, as a number when each is written as one, else
+/// as an expression the card evaluates.
+fn widest<'a>(counts: impl Iterator<Item = &'a str>) -> String {
+    let counts = counts.collect::<Vec<_>>();
+    match counts
+        .iter()
+        .map(|count| integer(count))
+        .collect::<Option<Vec<_>>>()
+        .and_then(|counts| counts.into_iter().max())
+    {
+        Some(widest) => widest.to_string(),
+        None => {
+            let mut distinct = Vec::<&str>::new();
+            for count in counts {
+                if !distinct.iter().any(|seen| seen.trim() == count.trim()) {
+                    distinct.push(count);
+                }
+            }
+            match distinct.as_slice() {
+                [one] => (*one).to_owned(),
+                many => format!(
+                    "max({})",
+                    many.iter()
+                        .map(|count| operand(count))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
+            }
+        }
+    }
 }
 
 /// Take off a source the parameters only a periodic analysis reads. They
@@ -703,7 +908,8 @@ pub(super) fn lower_spectre_periodic_ac(
             .periodic
             .preceding_harmonic_balance(instance, line)?;
         if hb.quasi_periodic() {
-            return lower_quasi_periodic_ac(instance, hb, drive, parameters, &sweep, line);
+            let lattice = Lattice::around_harmonic_balance(hb, parameters);
+            return lower_quasi_periodic_ac(instance, &lattice, drive, parameters, &sweep, line);
         }
     }
     if let Some(phase) = drive
@@ -740,30 +946,63 @@ pub(super) fn lower_spectre_periodic_ac(
     Ok(card)
 }
 
-/// Lower an `hbac` around a several-tone `hb` to `.QPAC`.
+/// A several-tone steady state, as a small-signal analysis around it reads
+/// its sidebands: the first tone's within `first` of the analysis's center,
+/// and every other tone's within the harmonics the steady state keeps.
+struct Lattice {
+    /// The harmonics `.QPSS` keeps for each tone.
+    harmonics: Vec<String>,
+    /// The statement that solves it, as a refusal names it: `hb` or `qpss`.
+    master: &'static str,
+    /// The same with its article: `an hb` or `a qpss`.
+    named: &'static str,
+    /// How far from its center the analysis reads the first tone's harmonic.
+    first: String,
+    /// The parameter that bounds `first`: `maxsideband` or `clockmaxharm`.
+    bound: &'static str,
+}
+
+impl Lattice {
+    /// The lattice an `hbac`, `hbnoise` or `hbxf` reads around a
+    /// several-tone `hb`, bounding the first tone by its `maxsideband=`.
+    fn around_harmonic_balance(
+        hb: &HarmonicBalanceRecord,
+        parameters: &mut Vec<SpectreModelAssignment>,
+    ) -> Self {
+        Self {
+            harmonics: hb.harmonics.clone(),
+            master: "hb",
+            named: "an hb",
+            first: first_tone_sidebands(parameters, hb),
+            bound: "maxsideband",
+        }
+    }
+}
+
+/// Lower an `hbac` around a several-tone `hb`, or a `qpac` around a `qpss`,
+/// to `.QPAC`.
 ///
 /// The input is the source carrying `pacmag=`, at the swept frequency or at
 /// its offset from the harmonic vector a relative sweep names. Every node is
 /// reported at each sideband Spectre reports: the first tone's harmonic
-/// within `maxsideband` of the input's, and every other tone's within its
-/// `maxharms`.
+/// within the lattice's bound of the input's, and every other tone's within
+/// its harmonics.
 fn lower_quasi_periodic_ac(
     instance: &SpectreInstance,
-    hb: &HarmonicBalanceRecord,
+    lattice: &Lattice,
     drive: &PeriodicDrive,
     parameters: &mut Vec<SpectreModelAssignment>,
     sweep: &str,
     line: usize,
 ) -> Result<String, SpectreModelAdapterError> {
-    let input = relative_tuple(instance, parameters, hb, line)?;
-    let input = input.unwrap_or_else(|| vec!["0".to_owned(); hb.harmonics.len()]);
-    let first = first_tone_sidebands(parameters, hb);
+    let input = relative_tuple(instance, parameters, lattice, line)?;
+    let input = input.unwrap_or_else(|| vec!["0".to_owned(); lattice.harmonics.len()]);
     let mut card = format!(
         ".QPAC {sweep} SOURCE={} INLATTICE={}",
         drive.canonical,
         tuple_text(&input)
     );
-    if let Some((minimum, maximum)) = sideband_window(&input, &first, &hb.harmonics) {
+    if let Some((minimum, maximum)) = sideband_window(&input, &lattice.first, &lattice.harmonics) {
         card.push_str(&format!(
             " MINLATTICE={} MAXLATTICE={}",
             tuple_text(&minimum),
@@ -798,48 +1037,7 @@ pub(super) fn lower_spectre_periodic_noise(
     carrier: Carrier,
 ) -> Result<String, SpectreModelAdapterError> {
     let analysis = describe(instance);
-    let probe = take_assignment(parameters, "oprobe");
-    let output = match (instance.nodes.as_slice(), probe) {
-        // A pair referred to ground is the node's own voltage, the form
-        // the engine reads.
-        ([node], None) => format!("V({node})"),
-        ([node, reference], None) if reference == "0" => format!("V({node})"),
-        ([node, reference], None) => format!("V({node},{reference})"),
-        ([], Some(probe)) => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} measures the noise of oprobe='{}'; RSpice's .PNOISE measures a \
-                     node voltage, so name the output as '{} (p n) {} ...'",
-                    probe.value, instance.name, instance.master
-                ),
-            ));
-        }
-        ([], None) => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} names no output: give its node or node pair as '{} (p n) {} ...'",
-                    instance.name, instance.master
-                ),
-            ));
-        }
-        (_, Some(_)) => {
-            return Err(error(
-                line,
-                format!("{analysis} names both a node list and oprobe=; it measures one output"),
-            ));
-        }
-        (nodes, None) => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} names {} nodes; its output is one node or a node pair",
-                    nodes.len()
-                ),
-            ));
-        }
-    };
+    let output = noise_output(&analysis, instance, parameters, line)?;
     let sweep = frequency_sweep(instance, parameters, line)?;
     if let Some(kind) = take_assignment(parameters, "noisetype")
         .filter(|kind| !unquoted(&kind.value).eq_ignore_ascii_case("timeaverage"))
@@ -853,18 +1051,7 @@ pub(super) fn lower_spectre_periodic_noise(
             ),
         ));
     }
-    if let Some(option) = take_assignment(parameters, "refsidebandoption")
-        .filter(|option| !unquoted(&option.value).eq_ignore_ascii_case("individual"))
-    {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} gives refsidebandoption={}; RSpice reads refsideband= as one \
-                 sideband, which is Spectre's individual",
-                option.written
-            ),
-        ));
-    }
+    check_reference_option(&analysis, parameters, line)?;
     let oscillator = carrier == Carrier::Shooting && symbols.periodic.follows_an_oscillator(line);
     check_noise_parts(&analysis, parameters, oscillator, line)?;
     let input = take_assignment(parameters, "iprobe");
@@ -881,16 +1068,7 @@ pub(super) fn lower_spectre_periodic_noise(
     let input = input
         .map(|input| noise_input(&analysis, symbols, &input.value, line))
         .transpose()?;
-    let reference = take_assignment(parameters, "refsideband");
-    if input.is_none() && reference.is_some() {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} gives refsideband=, the input sideband of input-referred noise, \
-                 without iprobe= naming the input"
-            ),
-        ));
-    }
+    let reference = noise_reference(&analysis, parameters, input.is_some(), line)?;
     if carrier == Carrier::HarmonicBalance {
         let hb = symbols
             .periodic
@@ -901,7 +1079,8 @@ pub(super) fn lower_spectre_periodic_noise(
                 input,
                 reference,
             };
-            return lower_quasi_periodic_noise(instance, hb, parameters, &sweep, ends, line);
+            let lattice = Lattice::around_harmonic_balance(hb, parameters);
+            return lower_quasi_periodic_noise(instance, &lattice, parameters, &sweep, ends, line);
         }
     }
     let max_sideband = max_sideband(instance, symbols, parameters, line, carrier)?;
@@ -982,29 +1161,29 @@ struct NoiseEnds {
     reference: Option<SpectreModelAssignment>,
 }
 
-/// Lower an `hbnoise` around a several-tone `hb` to `.QPNOISE`.
+/// Lower an `hbnoise` around a several-tone `hb`, or a `qpnoise` around a
+/// `qpss`, to `.QPNOISE`.
 ///
 /// The output is read at the swept frequency, or at its offset from the
 /// harmonic vector a relative sweep names. Noise is folded in from each
-/// sideband Spectre folds it from: the first tone's harmonic within
-/// `maxsideband` of the output's, and every other tone's within its
-/// `maxharms`. `iprobe=` refers the noise to a source at the sideband vector
+/// sideband Spectre folds it from: the first tone's harmonic within the
+/// lattice's bound of the output's, and every other tone's within its
+/// harmonics. `iprobe=` refers the noise to a source at the sideband vector
 /// `refsideband=` names, counted from the output as Spectre counts it.
 fn lower_quasi_periodic_noise(
     instance: &SpectreInstance,
-    hb: &HarmonicBalanceRecord,
+    lattice: &Lattice,
     parameters: &mut Vec<SpectreModelAssignment>,
     sweep: &str,
     ends: NoiseEnds,
     line: usize,
 ) -> Result<String, SpectreModelAdapterError> {
     let analysis = describe(instance);
-    let tones = hb.harmonics.len();
-    let relative = relative_tuple(instance, parameters, hb, line)?;
+    let tones = lattice.harmonics.len();
+    let relative = relative_tuple(instance, parameters, lattice, line)?;
     let output = relative
         .clone()
         .unwrap_or_else(|| vec!["0".to_owned(); tones]);
-    let first = first_tone_sidebands(parameters, hb);
     let mut card = format!(
         ".QPNOISE {sweep} OUT={} OUTLATTICE={}",
         ends.output,
@@ -1024,10 +1203,11 @@ fn lower_quasi_periodic_noise(
                     return Err(error(
                         line,
                         format!(
-                            "{analysis} gives refsideband={}, {}; the hb before it solves {}, \
+                            "{analysis} gives refsideband={}, {}; the {} before it solves {}, \
                              so give one harmonic for each",
                             reference.written,
                             counted(sidebands.len(), "harmonic", "harmonics"),
+                            lattice.master,
                             counted(tones, "tone", "tones")
                         ),
                     ));
@@ -1046,7 +1226,8 @@ fn lower_quasi_periodic_noise(
             tuple_text(&input)
         ));
     }
-    if let Some((minimum, maximum)) = sideband_window(&output, &first, &hb.harmonics) {
+    if let Some((minimum, maximum)) = sideband_window(&output, &lattice.first, &lattice.harmonics)
+    {
         card.push_str(&format!(
             " MINLATTICE={} MAXLATTICE={}",
             tuple_text(&minimum),
@@ -1055,6 +1236,168 @@ fn lower_quasi_periodic_noise(
     }
     card.push_str(" FROM=QPSS");
     Ok(card)
+}
+
+/// The output a periodic noise analysis measures, as the cards write it:
+/// its node, or its node pair.
+fn noise_output(
+    analysis: &str,
+    instance: &SpectreInstance,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<String, SpectreModelAdapterError> {
+    let probe = take_assignment(parameters, "oprobe");
+    match (instance.nodes.as_slice(), probe) {
+        // A pair referred to ground is the node's own voltage, the form
+        // the engine reads.
+        ([node], None) => Ok(format!("V({node})")),
+        ([node, reference], None) if reference == "0" => Ok(format!("V({node})")),
+        ([node, reference], None) => Ok(format!("V({node},{reference})")),
+        ([], Some(probe)) => Err(error(
+            line,
+            format!(
+                "{analysis} measures the noise of oprobe='{}'; RSpice measures periodic noise at \
+                 a node voltage, so name the output as '{} (p n) {} ...'",
+                probe.value, instance.name, instance.master
+            ),
+        )),
+        ([], None) => Err(error(
+            line,
+            format!(
+                "{analysis} names no output: give its node or node pair as '{} (p n) {} ...'",
+                instance.name, instance.master
+            ),
+        )),
+        (_, Some(_)) => Err(error(
+            line,
+            format!("{analysis} names both a node list and oprobe=; it measures one output"),
+        )),
+        (nodes, None) => Err(error(
+            line,
+            format!(
+                "{analysis} names {} nodes; its output is one node or a node pair",
+                nodes.len()
+            ),
+        )),
+    }
+}
+
+/// Check that `refsidebandoption=` reads `refsideband=` as one sideband,
+/// Spectre's `individual` and its default.
+fn check_reference_option(
+    analysis: &str,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<(), SpectreModelAdapterError> {
+    match take_assignment(parameters, "refsidebandoption")
+        .filter(|option| !unquoted(&option.value).eq_ignore_ascii_case("individual"))
+    {
+        Some(option) => Err(error(
+            line,
+            format!(
+                "{analysis} gives refsidebandoption={}; RSpice reads refsideband= as one \
+                 sideband, which is Spectre's individual",
+                option.written
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `refsideband=`, which only input-referred noise reads.
+fn noise_reference(
+    analysis: &str,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    referred: bool,
+    line: usize,
+) -> Result<Option<SpectreModelAssignment>, SpectreModelAdapterError> {
+    let reference = take_assignment(parameters, "refsideband");
+    if !referred && reference.is_some() {
+        return Err(error(
+            line,
+            format!(
+                "{analysis} gives refsideband=, the input sideband of input-referred noise, \
+                 without iprobe= naming the input"
+            ),
+        ));
+    }
+    Ok(reference)
+}
+
+/// The output a transfer analysis reads into, as the cards write it: its
+/// node or node pair, or the current through the source `probe=` names.
+fn transfer_output(
+    analysis: &str,
+    instance: &SpectreInstance,
+    symbols: &SpectreSymbols,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<String, SpectreModelAdapterError> {
+    let probe = take_assignment(parameters, "probe");
+    match (instance.nodes.as_slice(), probe) {
+        ([node], None) => Ok(format!("V({node})")),
+        ([node, reference], None) if reference == "0" => Ok(format!("V({node})")),
+        ([node, reference], None) => Ok(format!("V({node},{reference})")),
+        ([], Some(probe)) => {
+            let source = symbols
+                .network
+                .current_probe(&symbols.sources, &probe.value);
+            let Some(source) = source else {
+                return Err(error(
+                    line,
+                    format!(
+                        "{analysis} reads its transfers into probe='{}', which is not a voltage \
+                         source or an iprobe declared in this file; RSpice reads an output \
+                         current through a voltage source, so name one, or give the output as a \
+                         node pair",
+                        probe.written
+                    ),
+                ));
+            };
+            Ok(format!("I({source})"))
+        }
+        ([], None) => Err(error(
+            line,
+            format!(
+                "{analysis} names no output: give its node or node pair as '{} (p n) {} ...', or \
+                 a voltage source to read the current through as probe=",
+                instance.name, instance.master
+            ),
+        )),
+        (_, Some(_)) => Err(error(
+            line,
+            format!("{analysis} names both a node list and probe=; it reads one output"),
+        )),
+        (nodes, None) => Err(error(
+            line,
+            format!(
+                "{analysis} names {} nodes; give its output as one node or a node pair",
+                nodes.len()
+            ),
+        )),
+    }
+}
+
+/// Check that `stimuli=` drives from every independent source, Spectre's
+/// `sources` and its default.
+fn check_stimuli(
+    analysis: &str,
+    parameters: &mut Vec<SpectreModelAssignment>,
+    line: usize,
+) -> Result<(), SpectreModelAdapterError> {
+    match take_assignment(parameters, "stimuli")
+        .filter(|stimuli| !unquoted(&stimuli.value).eq_ignore_ascii_case("sources"))
+    {
+        Some(stimuli) => Err(error(
+            line,
+            format!(
+                "{analysis} gives stimuli={}; RSpice reads the transfer from every independent \
+                 source, which is Spectre's stimuli=sources, so give sources or remove stimuli=",
+                stimuli.written
+            ),
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Lower `hbxf` to `.PXF` with `SOURCES=ALL` around a one-tone `hb`, or to
@@ -1072,75 +1415,17 @@ pub(super) fn lower_spectre_hbxf(
     line: usize,
 ) -> Result<String, SpectreModelAdapterError> {
     let analysis = describe(instance);
-    let probe = take_assignment(parameters, "probe");
-    let output = match (instance.nodes.as_slice(), probe) {
-        ([node], None) => format!("V({node})"),
-        ([node, reference], None) if reference == "0" => format!("V({node})"),
-        ([node, reference], None) => format!("V({node},{reference})"),
-        ([], Some(probe)) => {
-            let source = symbols
-                .sources
-                .get(&probe.value.to_ascii_lowercase())
-                .filter(|source| source.starts_with('V'));
-            let Some(source) = source else {
-                return Err(error(
-                    line,
-                    format!(
-                        "{analysis} reads its transfers into probe='{}', which is not a voltage \
-                         source declared in this file; RSpice reads an output current through \
-                         a voltage source, so name one, or give the output as a node pair",
-                        probe.written
-                    ),
-                ));
-            };
-            format!("I({source})")
-        }
-        ([], None) => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} names no output: give its node or node pair as '{} (p n) {} \
-                     ...', or a voltage source to read the current through as probe=",
-                    instance.name, instance.master
-                ),
-            ));
-        }
-        (_, Some(_)) => {
-            return Err(error(
-                line,
-                format!("{analysis} names both a node list and probe=; it reads one output"),
-            ));
-        }
-        (nodes, None) => {
-            return Err(error(
-                line,
-                format!(
-                    "{analysis} names {} nodes; give its output as one node or a node pair",
-                    nodes.len()
-                ),
-            ));
-        }
-    };
+    let output = transfer_output(&analysis, instance, symbols, parameters, line)?;
     let sweep = frequency_sweep(instance, parameters, line)?;
-    if let Some(stimuli) = take_assignment(parameters, "stimuli")
-        .filter(|stimuli| !unquoted(&stimuli.value).eq_ignore_ascii_case("sources"))
-    {
-        return Err(error(
-            line,
-            format!(
-                "{analysis} gives stimuli={}; RSpice reads the transfer from every independent \
-                 source, which is Spectre's stimuli=sources, so give sources or remove stimuli=",
-                stimuli.written
-            ),
-        ));
-    }
+    check_stimuli(&analysis, parameters, line)?;
     let axis = take_assignment(parameters, "freqaxis");
     let hb = symbols
         .periodic
         .preceding_harmonic_balance(instance, line)?;
     if hb.quasi_periodic() {
+        let lattice = Lattice::around_harmonic_balance(hb, parameters);
         return lower_quasi_periodic_transfer(
-            instance, hb, parameters, &sweep, &output, axis, line,
+            instance, &lattice, parameters, &sweep, &output, axis, line,
         );
     }
     let axis = match axis {
@@ -1232,16 +1517,17 @@ pub(super) fn lower_spectre_hbxf(
     Ok(card)
 }
 
-/// Lower an `hbxf` around a several-tone `hb` to `.QPXF`.
+/// Lower an `hbxf` around a several-tone `hb`, or a `qpxf` around a `qpss`,
+/// to `.QPXF`.
 ///
 /// The output is read at the swept frequency, or at its offset from the
 /// harmonic vector a relative sweep names. Every source is read at each input
-/// sideband Spectre reads: the first tone's harmonic within `maxsideband` of
-/// the output's, and every other tone's within its `maxharms`, among those
-/// the `hb` keeps.
+/// sideband Spectre reads: the first tone's harmonic within the lattice's
+/// bound of the output's, and every other tone's within its harmonics, among
+/// those the steady state keeps.
 fn lower_quasi_periodic_transfer(
     instance: &SpectreInstance,
-    hb: &HarmonicBalanceRecord,
+    lattice: &Lattice,
     parameters: &mut Vec<SpectreModelAssignment>,
     sweep: &str,
     output: &str,
@@ -1249,7 +1535,8 @@ fn lower_quasi_periodic_transfer(
     line: usize,
 ) -> Result<String, SpectreModelAdapterError> {
     let analysis = describe(instance);
-    let tones = hb.harmonics.len();
+    let (master, bound) = (lattice.master, lattice.bound);
+    let tones = lattice.harmonics.len();
     if let Some(axis) = axis.filter(|axis| !unquoted(&axis.value).eq_ignore_ascii_case("out")) {
         return Err(error(
             line,
@@ -1265,19 +1552,19 @@ fn lower_quasi_periodic_transfer(
         return Err(error(
             line,
             format!(
-                "{analysis} gives sidevec={}, sidebands of one tone, and the hb before it solves \
-                 {}; bound the first tone's sidebands with maxsideband=",
+                "{analysis} gives sidevec={}, sidebands of one tone, and the {master} before it \
+                 solves {}; bound the first tone's sidebands with {bound}=",
                 listed.written,
                 counted(tones, "tone", "tones")
             ),
         ));
     }
-    let relative = relative_tuple(instance, parameters, hb, line)?;
-    let first = first_tone_sidebands(parameters, hb);
+    let relative = relative_tuple(instance, parameters, lattice, line)?;
+    let (first, harmonics) = (&lattice.first, &lattice.harmonics);
     let center = relative
         .clone()
         .unwrap_or_else(|| vec!["0".to_owned(); tones]);
-    let inputs = match (&relative, sideband_window(&center, &first, &hb.harmonics)) {
+    let inputs = match (&relative, sideband_window(&center, first, harmonics)) {
         (_, None) => "INLATTICES=ALL".to_owned(),
         // Centred on the zero tuple, the window is a bound on each tone's
         // order.
@@ -1285,14 +1572,15 @@ fn lower_quasi_periodic_transfer(
         // Around another tuple, the cards list each input tuple the `hb`
         // keeps.
         (Some(_), Some(_)) => {
-            let tuples = window_tuples(&center, &first, &hb.harmonics).ok_or_else(|| {
+            let tuples = window_tuples(&center, first, harmonics).ok_or_else(|| {
                 error(
                     line,
                     format!(
-                        "{analysis} sweeps relative to a harmonic vector around an hb whose \
-                         counts are not numbers; RSpice lists the input sidebands of such a \
-                         transfer one by one, so give relharmvec=, maxsideband= and the hb's \
-                         maxharms= as numbers"
+                        "{analysis} sweeps relative to a harmonic vector around {} whose counts \
+                         are not numbers; RSpice lists the input sidebands of such a transfer one \
+                         by one, so give relharmvec=, {bound}= and the {master}'s maxharms= as \
+                         numbers",
+                        lattice.named
                     ),
                 )
             })?;
@@ -1300,8 +1588,8 @@ fn lower_quasi_periodic_transfer(
                 return Err(error(
                     line,
                     format!(
-                        "{analysis} reads no input sideband the hb before it keeps; bring \
-                         relharmvec= within that hb's maxharms="
+                        "{analysis} reads no input sideband the {master} before it keeps; bring \
+                         relharmvec= within that {master}'s maxharms="
                     ),
                 ));
             }
@@ -1458,7 +1746,7 @@ fn max_sideband(
 }
 
 /// The sweep a periodic small-signal card writes first: `DEC 5 1k 100k`.
-fn frequency_sweep(
+pub(super) fn frequency_sweep(
     instance: &SpectreInstance,
     parameters: &mut Vec<SpectreModelAssignment>,
     line: usize,
@@ -1487,24 +1775,25 @@ fn first_tone_sidebands(
     }
 }
 
-/// The harmonic vector a relative sweep around a several-tone `hb` counts
-/// from, or `None` for an absolute sweep, which is Spectre's default around
-/// a driven `hb`.
+/// The harmonic vector a relative sweep around a several-tone steady state
+/// counts from, or `None` for an absolute sweep, which is Spectre's default
+/// around a driven one.
 fn relative_tuple(
     instance: &SpectreInstance,
     parameters: &mut Vec<SpectreModelAssignment>,
-    hb: &HarmonicBalanceRecord,
+    lattice: &Lattice,
     line: usize,
 ) -> Result<Option<Vec<String>>, SpectreModelAdapterError> {
     let analysis = describe(instance);
-    let tones = hb.harmonics.len();
+    let master = lattice.master;
+    let tones = lattice.harmonics.len();
     let relative = sweep_is_relative(&analysis, parameters, false, line)?;
     if let Some(number) = take_assignment(parameters, "relharmnum") {
         return Err(error(
             line,
             format!(
-                "{analysis} gives relharmnum={}, a harmonic of one tone, and the hb before it \
-                 solves {}; name the harmonic of each as relharmvec=[...]",
+                "{analysis} gives relharmnum={}, a harmonic of one tone, and the {master} before \
+                 it solves {}; name the harmonic of each as relharmvec=[...]",
                 number.written,
                 counted(tones, "tone", "tones")
             ),
@@ -1535,8 +1824,8 @@ fn relative_tuple(
                 Err(error(
                     line,
                     format!(
-                        "{analysis} gives relharmvec={}, {}; the hb before it solves {}, so give \
-                         one harmonic for each",
+                        "{analysis} gives relharmvec={}, {}; the {master} before it solves {}, so \
+                         give one harmonic for each",
                         vector.written,
                         counted(harmonics.len(), "harmonic", "harmonics"),
                         counted(tones, "tone", "tones")
@@ -1743,14 +2032,14 @@ fn default_harmonics(tones: usize) -> Option<&'static str> {
 }
 
 /// How a refusal names the statement: `Spectre pac analysis 'pac1'`.
-fn describe(instance: &SpectreInstance) -> String {
+pub(super) fn describe(instance: &SpectreInstance) -> String {
     format!("Spectre {} analysis '{}'", instance.master, instance.name)
 }
 
 /// The elements of a Spectre array value, `[a b c]`, each without the
 /// parentheses a netlister may write around it (`fundfreqs=[(1G)]`). A
 /// value without brackets is one element.
-fn spectre_array(value: &str) -> Vec<String> {
+pub(super) fn spectre_array(value: &str) -> Vec<String> {
     let trimmed = value.trim();
     let inner = trimmed
         .strip_prefix('[')
@@ -1806,7 +2095,7 @@ fn spectre_array(value: &str) -> Vec<String> {
 }
 
 /// A Spectre string value without its quotes.
-fn unquoted(value: &str) -> &str {
+pub(super) fn unquoted(value: &str) -> &str {
     let value = value.trim();
     ['"', '\'']
         .iter()
