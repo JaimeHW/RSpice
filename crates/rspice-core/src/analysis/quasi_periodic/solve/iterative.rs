@@ -1,9 +1,107 @@
-//! Matrix-free Newton corrections with a bounded-memory inverse certificate.
+//! Matrix-free Newton corrections with a nonsingularity certificate.
 use super::evaluation::Evaluation;
 use super::preconditioner::FrequencyBlocks;
 use super::*;
 use crate::analysis::quasi_periodic::check_abort;
 use crate::numerics::krylov::{GmresError, GmresOutcome, try_gmres_with_abort};
+use crate::solver::{SolverError, StaticMatrix};
+use std::collections::BTreeMap;
+
+/// Equation and coordinate multipliers R and C, one per real coordinate:
+/// the certificate judges R J C.
+struct Scales {
+    rows: Vec<Value>,
+    columns: Vec<Value>,
+}
+
+/// `(x, transpose)` to A x, or to A^T x.
+pub(super) type Product<'a> = dyn FnMut(&[Value], bool) -> Result<Vec<Value>, Error> + 'a;
+
+/// Higham's 1-norm estimator, as LAPACK's xLACN2 runs it (Higham, ACM TOMS
+/// 14, 1988): a lower bound on ||A||_1 from a handful of products, with no
+/// column of A formed.
+pub(super) fn estimate_one_norm(size: usize, apply: &mut Product<'_>) -> Result<Value, Error> {
+    const ITERATIONS: usize = 5;
+    let norm = |values: &[Value]| values.iter().map(|value| value.abs()).sum::<Value>();
+    let signs = |values: &[Value]| -> Vec<Value> {
+        values
+            .iter()
+            .map(|value| if *value >= 0.0 { 1.0 } else { -1.0 })
+            .collect()
+    };
+    let largest = |values: &[Value]| {
+        values
+            .iter()
+            .enumerate()
+            .fold((0, -1.0), |best, (index, value)| {
+                if value.abs() > best.1 {
+                    (index, value.abs())
+                } else {
+                    best
+                }
+            })
+            .0
+    };
+    let product = apply(&vec![1.0 / size as Value; size], false)?;
+    if size == 1 {
+        return Ok(product[0].abs());
+    }
+    let mut estimate = norm(&product);
+    let mut sign = signs(&product);
+    let mut column = largest(&apply(&sign, true)?);
+    let mut unit = vec![0.0; size];
+    for _ in 1..ITERATIONS {
+        unit[column] = 1.0;
+        let product = apply(&unit, false)?;
+        unit[column] = 0.0;
+        let previous = estimate;
+        estimate = estimate.max(norm(&product));
+        let next = signs(&product);
+        // A repeated sign vector has converged; no growth is cycling.
+        if next == sign || estimate <= previous {
+            break;
+        }
+        sign = next;
+        let gradient = apply(&sign, true)?;
+        let last = column;
+        column = largest(&gradient);
+        if gradient[last].abs() >= gradient[column].abs() {
+            break;
+        }
+    }
+    // The alternating vector catches matrices whose growth the sign
+    // iteration cannot see.
+    let alternating: Vec<_> = (0..size)
+        .map(|index| {
+            let magnitude = 1.0 + index as Value / (size - 1) as Value;
+            if index % 2 == 0 {
+                magnitude
+            } else {
+                -magnitude
+            }
+        })
+        .collect();
+    let product = apply(&alternating, false)?;
+    Ok(estimate.max(2.0 * norm(&product) / (3 * size) as Value))
+}
+
+fn uncertified(reason: &str) -> Error {
+    Error::Numerical(format!(
+        "QPSS could not certify a nonsingular coupled Jacobian: {reason}"
+    ))
+}
+
+/// LAPACK's test for a matrix singular to working precision: a reciprocal
+/// 1-norm condition number below the machine epsilon.
+fn refuse_singular(norm: Value, inverse_norm: Value) -> Result<(), Error> {
+    let condition = norm * inverse_norm;
+    if norm <= 0.0 || !condition.is_finite() || condition * Value::EPSILON >= 1.0 {
+        return Err(uncertified(&format!(
+            "its estimated condition number is {condition:.3e}, past what double precision resolves; look for a floating node or a source loop"
+        )));
+    }
+    Ok(())
+}
 
 fn real(values: &[Complex64]) -> Result<Vec<Value>, Error> {
     if values
@@ -81,22 +179,56 @@ impl Workspace<'_> {
         Ok(result)
     }
 
+    /// The transpose of [`Self::equilibrated_action`]: the equation scaling
+    /// divides the direction before the transposed Jacobian.
+    fn equilibrated_transpose_action(
+        &mut self,
+        evaluation: &Evaluation,
+        direction: &[Value],
+        divisors: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, Error> {
+        let mut scaled = direction.to_vec();
+        for (row, values) in scaled.chunks_exact_mut(self.grid.len()).enumerate() {
+            for value in values {
+                *value /= divisors[row];
+            }
+        }
+        self.jacobian_transpose_action(evaluation, &scaled, abort)
+    }
+
+    /// GMRES on the equilibrated Jacobian, or on its transpose with the
+    /// transposed block preconditioner.
     fn iterative_candidate(
         &mut self,
         evaluation: &Evaluation,
         blocks: &mut FrequencyBlocks,
         divisors: &[Value],
         rhs: &[Value],
+        transpose: bool,
         abort: &dyn AbortSignal,
     ) -> Result<GmresOutcome, Error> {
         let settings = self.config.linear.clone();
         let rhs = complex(rhs.to_vec());
         try_gmres_with_abort(
             &mut |value| {
-                self.equilibrated_action(evaluation, &real(value)?, divisors, abort)
-                    .map(complex)
+                let value = real(value)?;
+                if transpose {
+                    self.equilibrated_transpose_action(evaluation, &value, divisors, abort)
+                } else {
+                    self.equilibrated_action(evaluation, &value, divisors, abort)
+                }
+                .map(complex)
             },
-            &mut |value| blocks.apply(&real(value)?, divisors, abort).map(complex),
+            &mut |value| {
+                let value = real(value)?;
+                if transpose {
+                    blocks.apply_transpose(&value, divisors, abort)
+                } else {
+                    blocks.apply(&value, divisors, abort)
+                }
+                .map(complex)
+            },
             &rhs,
             settings.restart,
             settings.max_cycles,
@@ -110,11 +242,16 @@ impl Workspace<'_> {
         })
     }
 
-    /// Certify ||D J B D^-1 - I||_infinity < 1/2. Columns are generated and
-    /// discarded one at a time, so neither J nor B is retained. This excludes
-    /// a singular operator even when the physical residual is exactly zero.
-    /// The first attempt uses the cheap block inverse; the second constructs
-    /// each inverse column with the authored Krylov settings.
+    /// The converged orbit must be an isolated solution: a zero residual on
+    /// a floating or unexcited circuit leaves a null direction undetermined
+    /// and is not a qualified solution. The direct backend proves this with
+    /// the factorization it solves through; here the coupled Jacobian is
+    /// refused when it is singular or singular to working precision.
+    ///
+    /// Constant derivatives make the factored frequency blocks the whole
+    /// Jacobian. Otherwise the sparse factor decides when it fits the
+    /// budget; past it, or when the factor loses accuracy, a 1-norm
+    /// condition estimate from a handful of Krylov solves does.
     fn certify_iterative_inverse(
         &mut self,
         evaluation: &Evaluation,
@@ -125,45 +262,258 @@ impl Workspace<'_> {
         if blocks.exact {
             return Ok(());
         }
-        let size = self.unknowns * self.grid.len();
-        for use_krylov in [false, true] {
-            let mut row_bounds = vec![0.0; size];
-            let mut rhs = vec![0.0; size];
-            let mut qualified = true;
-            for column in 0..size {
-                check_abort(abort)?;
-                rhs[column] = 1.0;
-                let inverse_column = if use_krylov {
-                    let candidate =
-                        self.iterative_candidate(evaluation, blocks, divisors, &rhs, abort)?;
-                    // These columns prove invertibility; they are not Newton
-                    // corrections. Even a finite unconverged candidate can
-                    // prove ||D J B D^-1-I|| < 1/2. Certify that bound below
-                    // instead of demanding needless inverse-column precision.
-                    real(&candidate.solution)?
-                } else {
-                    blocks.apply(&rhs, divisors, abort)?
-                };
-                let applied =
-                    self.equilibrated_action(evaluation, &inverse_column, divisors, abort)?;
-                rhs[column] = 0.0;
-                for (row, (bound, value)) in row_bounds.iter_mut().zip(applied).enumerate() {
-                    let target = if row == column { 1.0 } else { 0.0 };
-                    *bound +=
-                        (value - target).abs() + 1024.0 * Value::EPSILON * (1.0 + value.abs());
-                    if !bound.is_finite() || *bound >= 0.5 {
-                        qualified = false;
-                    }
-                }
-                if !qualified {
-                    break;
-                }
-            }
-            if qualified {
-                return Ok(());
+        let Some(scales) = self.two_sided_scales(evaluation, abort)? else {
+            return Err(uncertified(
+                "an equation or a coordinate holds no entry; look for a floating node or a source loop",
+            ));
+        };
+        if self.direct_fits(evaluation, abort)?
+            && self.certify_with_factor(evaluation, &scales, abort)?
+        {
+            return Ok(());
+        }
+        self.certify_with_estimate(evaluation, blocks, divisors, &scales, abort)
+    }
+
+    /// Column and row multipliers, one per real coordinate, that equilibrate
+    /// the Jacobian on both sides before its condition is judged, as LAPACK
+    /// equilibrates before its estimate. A condition number is not invariant
+    /// under scaling: a behavioral integral's equations grow with the tone
+    /// frequency, and the DC row of a nested integral scaled with its
+    /// highest harmonic reads as (omega)^2 times too ill-conditioned.
+    ///
+    /// No column is formed. Every projected entry of a pair is bounded by
+    /// its largest conductance plus the row tone's omega times its largest
+    /// capacitance over the orbit; a varying pair couples every tone pair of
+    /// its coordinates, a constant pair or linear entry only equal tones.
+    /// `None` when an equation or coordinate holds no entry at all.
+    fn two_sided_scales(
+        &self,
+        evaluation: &Evaluation,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Scales>, Error> {
+        let entries = self.grid.len();
+        let dc = entries / 2;
+        let omega: Vec<Value> = self
+            .grid
+            .frequencies_hz()
+            .iter()
+            .map(|f| std::f64::consts::TAU * f.abs())
+            .collect();
+        let (constant_g, constant_c) = super::operator::constant_slots(evaluation, abort)?;
+        let mut index: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        for sample in &evaluation.jacobian {
+            for &(row, col, _) in sample.conductance.iter().chain(&sample.capacitance) {
+                let next = index.len();
+                index.entry((row, col)).or_insert(next);
             }
         }
-        Err(Error::Numerical("QPSS could not certify a nonsingular coupled Jacobian; tighten the linear tolerance or revise the circuit".into()))
+        // Per pair: largest summed conductance, largest summed capacitance,
+        // and whether any slot varies over the orbit.
+        let mut bounds = vec![(0.0_f64, 0.0_f64, false); index.len()];
+        let mut sums = vec![(0.0_f64, 0.0_f64); index.len()];
+        for (time, sample) in evaluation.jacobian.iter().enumerate() {
+            if time.is_multiple_of(256) {
+                check_abort(abort)?;
+            }
+            sums.fill((0.0, 0.0));
+            for (charge, terms, fixed) in [
+                (false, &sample.conductance, &constant_g),
+                (true, &sample.capacitance, &constant_c),
+            ] {
+                for (slot, &(row, col, value)) in terms.iter().enumerate() {
+                    let pair = index[&(row, col)];
+                    if charge {
+                        sums[pair].1 += value.abs();
+                    } else {
+                        sums[pair].0 += value.abs();
+                    }
+                    bounds[pair].2 |= fixed.get(slot) != Some(&true);
+                }
+            }
+            for (bound, sum) in bounds.iter_mut().zip(&sums) {
+                bound.0 = bound.0.max(sum.0);
+                bound.1 = bound.1.max(sum.1);
+            }
+        }
+        let pairs: Vec<_> = index
+            .into_iter()
+            .map(|(pair, slot)| (pair, bounds[slot]))
+            .collect();
+        let tones = self.unknowns * entries;
+        let empty = |bounds: &[Value]| {
+            (0..self.unknowns).any(|unknown| {
+                bounds[unknown * entries + dc..(unknown + 1) * entries].contains(&0.0)
+            })
+        };
+        // Columns first: a nested integral's row maximum, omega^2 on the
+        // inner state, would otherwise hide the node voltage it sets.
+        let reach = omega[dc..].iter().copied().fold(0.0, Value::max);
+        let mut columns = vec![0.0_f64; tones];
+        for &((_, col), (g, c, varies)) in &pairs {
+            for l in dc..entries {
+                let bound = &mut columns[col * entries + l];
+                *bound = bound.max(g + if varies { reach } else { omega[l] } * c);
+            }
+        }
+        for k in dc..entries {
+            check_abort(abort)?;
+            for &(_, col, value) in &self.linear[k] {
+                let bound = &mut columns[col * entries + k];
+                *bound = bound.max(value.norm());
+            }
+        }
+        if empty(&columns) {
+            return Ok(None);
+        }
+        let mut rows = vec![0.0_f64; tones];
+        for &((row, col), (g, c, varies)) in &pairs {
+            // A varying pair reaches every tone of its column coordinate.
+            let smallest = columns[col * entries + dc..(col + 1) * entries]
+                .iter()
+                .fold(Value::INFINITY, |least, bound| least.min(*bound));
+            for k in dc..entries {
+                let column = if varies {
+                    smallest
+                } else {
+                    columns[col * entries + k]
+                };
+                let bound = &mut rows[row * entries + k];
+                *bound = bound.max((g + omega[k] * c) / column);
+            }
+        }
+        for k in dc..entries {
+            check_abort(abort)?;
+            for &(row, col, value) in &self.linear[k] {
+                let bound = &mut rows[row * entries + k];
+                *bound = bound.max(value.norm() / columns[col * entries + k]);
+            }
+        }
+        if empty(&rows) {
+            return Ok(None);
+        }
+        // Expand tone scales to real coordinates: DC, then the real and
+        // imaginary parts of each positive tone.
+        let expand = |bounds: &[Value]| -> Vec<Value> {
+            (0..tones)
+                .map(|coordinate| {
+                    let (unknown, offset) = (coordinate / entries, coordinate % entries);
+                    let k = if offset == 0 {
+                        dc
+                    } else {
+                        dc + 1 + (offset - 1) / 2
+                    };
+                    1.0 / bounds[unknown * entries + k]
+                })
+                .collect()
+        };
+        Ok(Some(Scales {
+            rows: expand(&rows),
+            columns: expand(&columns),
+        }))
+    }
+
+    /// Factor the equilibrated Jacobian once. A zero pivot refuses it; an
+    /// exact 1-norm and a factored estimate of its inverse's decide the
+    /// rest. `false` when the factor loses accuracy and cannot decide.
+    fn certify_with_factor(
+        &mut self,
+        evaluation: &Evaluation,
+        scales: &Scales,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool, Error> {
+        let size = self.unknowns * self.grid.len();
+        let mut triplets = self.jacobian_triplets(evaluation, abort)?;
+        let mut columns = vec![0.0_f64; size];
+        for (row, column, value) in &mut triplets {
+            *value *= scales.rows[*row] * scales.columns[*column];
+            columns[*column] += value.abs();
+        }
+        let norm = columns.into_iter().fold(0.0, Value::max);
+        let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
+        drop(triplets);
+        let inverse_norm = estimate_one_norm(size, &mut |x, transpose| {
+            check_abort(abort)?;
+            Ok(if transpose {
+                matrix.solve_transpose(x)?
+            } else {
+                matrix.solve(x)?
+            })
+        });
+        match inverse_norm {
+            Ok(inverse_norm) => refuse_singular(norm, inverse_norm).map(|()| true),
+            Err(Error::LinearSolve(SolverError::SingularMatrix)) => Err(uncertified(
+                "its sparse factorization meets a zero pivot; look for a floating node or a source loop",
+            )),
+            Err(Error::LinearSolve(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Estimate both 1-norms of the equilibrated Jacobian R J C without
+    /// forming a column: products with J and its transpose, then Krylov
+    /// solves with each. Every solve must meet the authored linear
+    /// tolerance, as every Newton correction of this backend did; a
+    /// singular operator leaves some right-hand side outside its range, and
+    /// that solve stalls.
+    fn certify_with_estimate(
+        &mut self,
+        evaluation: &Evaluation,
+        blocks: &mut FrequencyBlocks,
+        divisors: &[Value],
+        scales: &Scales,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), Error> {
+        let size = self.unknowns * self.grid.len();
+        let entries = self.grid.len();
+        let times = |a: &[Value], b: &[Value]| -> Vec<Value> {
+            a.iter().zip(b).map(|(a, b)| a * b).collect()
+        };
+        let norm = estimate_one_norm(size, &mut |x, transpose| {
+            Ok(if transpose {
+                let product =
+                    self.jacobian_transpose_action(evaluation, &times(x, &scales.rows), abort)?;
+                times(&product, &scales.columns)
+            } else {
+                let product =
+                    self.jacobian_action(evaluation, &times(x, &scales.columns), abort)?;
+                times(&product, &scales.rows)
+            })
+        })?;
+        // The Krylov operator is D^-1 J with the per-unknown equation
+        // divisors D: J^-1 z solves it for z / D, and J^-T z is its
+        // transpose's solution for z, divided by D.
+        let divisor = |coordinate: usize| divisors[coordinate / entries];
+        let inverse_norm = estimate_one_norm(size, &mut |x, transpose| {
+            let rhs: Vec<_> = (0..size)
+                .map(|i| {
+                    if transpose {
+                        x[i] / scales.columns[i]
+                    } else {
+                        x[i] / (scales.rows[i] * divisor(i))
+                    }
+                })
+                .collect();
+            let outcome =
+                self.iterative_candidate(evaluation, blocks, divisors, &rhs, transpose, abort)?;
+            if !outcome.converged {
+                return Err(uncertified(&format!(
+                    "a Krylov solve for its condition estimate stopped at relative residual {:e}; increase restart vectors or cycles, or use the direct solver",
+                    outcome.relative_residual
+                )));
+            }
+            let solution = real(&outcome.solution)?;
+            Ok((0..size)
+                .map(|i| {
+                    if transpose {
+                        solution[i] / (divisor(i) * scales.rows[i])
+                    } else {
+                        solution[i] / scales.columns[i]
+                    }
+                })
+                .collect())
+        })?;
+        refuse_singular(norm, inverse_norm)
     }
 
     pub(super) fn iterative_correction(
@@ -183,7 +533,8 @@ impl Workspace<'_> {
                 *value /= divisors[row];
             }
         }
-        let outcome = self.iterative_candidate(evaluation, &mut blocks, &divisors, &rhs, abort)?;
+        let outcome =
+            self.iterative_candidate(evaluation, &mut blocks, &divisors, &rhs, false, abort)?;
         if !outcome.converged {
             return Err(Error::Numerical(format!(
                 "QPSS Krylov correction did not converge after {} steps (relative residual {:e}); increase restart vectors or cycles, or use the direct solver for small systems",

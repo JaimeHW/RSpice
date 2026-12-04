@@ -1,7 +1,7 @@
 //! Real-coordinate Galerkin Newton solve on an independent-phase lattice.
 //!
 //! Small systems use a direct Jacobian factorization; larger systems use
-//! matrix-free Krylov updates and a bounded-memory inverse certificate. Both
+//! matrix-free Krylov updates and a final nonsingularity certificate. Both
 //! evaluate the same physical F/Q model on independent phases. Workspace is
 //! checked before allocating the selected backend.
 
@@ -40,6 +40,17 @@ const MAX_DENSE_UNKNOWNS: usize = 512;
 /// O(n^3) and certified against the same matrix, so it is bounded while
 /// covering moderate QP lattices.
 const MAX_EXTENDED_UNKNOWNS: usize = 256;
+/// LU nonzeros per structural nonzero of a coupled QP Jacobian, with margin:
+/// the sparse factors of the Gilbert mixer's .QPSS Jacobians held 3.5 times
+/// their nonzeros at HARMS=(7,2) and (15,2), and 4.3 times at (31,3).
+const DIRECT_FILL: usize = 5;
+
+/// Working values of a sparse direct solve with `nonzeros` structural
+/// entries: a value and a row index for each entry of the matrix and of its
+/// factor. The assembly triplets are released before the factor is built.
+pub(crate) fn direct_values(nonzeros: usize) -> usize {
+    nonzeros.saturating_mul(2 + 2 * DIRECT_FILL)
+}
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

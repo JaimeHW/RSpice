@@ -127,4 +127,50 @@ impl FrequencyBlocks {
         }
         Ok(coordinates::encode(&spectra))
     }
+
+    /// The transpose of [`Self::apply`] in the same real coordinates. Each
+    /// tone's block is solved in its conjugate-transposed form, then the
+    /// equations are rescaled: the one-half weight of a conjugate pair in
+    /// the real inner product is the same on both sides of a tone-diagonal
+    /// operator, so it cancels.
+    pub fn apply_transpose(
+        &mut self,
+        direction: &[Value],
+        divisors: &[Value],
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, Error> {
+        check_abort(abort)?;
+        if direction.len() != self.unknowns * self.entries {
+            return Err(Error::InvalidConfig(
+                "QPSS block vector has the wrong size".into(),
+            ));
+        }
+        let mut spectra = coordinates::decode(direction, self.entries);
+        let dc = self.entries / 2;
+        let mut rhs = vec![Complex64::ZERO; self.unknowns];
+        let mut solved = Vec::with_capacity(self.unknowns);
+        for (offset, matrix) in self.blocks.iter_mut().enumerate() {
+            check_abort(abort)?;
+            let k = dc + offset;
+            for row in 0..self.unknowns {
+                rhs[row] = spectra[row][k].conj();
+            }
+            // A^H y = v is A^T conj(y) = conj(v).
+            match matrix {
+                Some(matrix) => matrix.solve_transpose_into(&rhs, &mut solved)?,
+                None => solved.clone_from(&rhs),
+            }
+            for (row, value) in solved.iter().enumerate() {
+                let value = value.conj() * divisors[row];
+                if !finite(value) || (k == dc && value.im != 0.0) {
+                    return Err(Error::Numerical(
+                        "QPSS transposed block solve returned invalid real coordinates".into(),
+                    ));
+                }
+                spectra[row][k] = value;
+                spectra[row][self.entries - 1 - k] = value.conj();
+            }
+        }
+        Ok(coordinates::encode(&spectra))
+    }
 }

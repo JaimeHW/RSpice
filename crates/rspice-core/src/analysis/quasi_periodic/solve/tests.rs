@@ -306,13 +306,138 @@ fn qpss_krylov_refuses_singular_zero_residual_and_observes_cancellation() {
         .evaluate(&mut SingularVarying, &seed, &sources, true, &NoAbort)
         .unwrap();
     assert_eq!(evaluation.merit, 0.0);
-    assert!(work.iterative_correction(&evaluation, &NoAbort).is_err());
+    // The sparse factor refuses it, and so does the Krylov condition
+    // estimate taken when the factor does not fit the budget.
+    for value_limit in [work.value_limit, 0] {
+        work.value_limit = value_limit;
+        assert!(
+            matches!(
+                work.iterative_correction(&evaluation, &NoAbort),
+                Err(Error::Numerical(reason)) if reason.contains("could not certify a nonsingular")
+            ),
+            "value limit {value_limit}"
+        );
+    }
     let abort = crate::abort_signal::CountingAbort::new(15);
     assert!(matches!(
         work.iterative_correction(&evaluation, &abort),
         Err(Error::Aborted)
     ));
     assert_eq!(abort.polls_after_abort(), 0);
+}
+
+/// Varying and constant conductances and capacitances over the test
+/// lattice, beside a complex linear network, at a zero residual.
+fn coupled_evaluation(work: &mut Workspace<'_>) -> evaluation::Evaluation {
+    work.unknowns = 2;
+    work.voltage_rows = vec![false, true];
+    work.linear = work
+        .grid
+        .frequencies_hz()
+        .iter()
+        .map(|f| CoupledPolynomial.linear_entries(*f).unwrap())
+        .collect();
+    let jacobian = (0..work.grid.sample_count())
+        .map(|time| {
+            let phases = work.grid.phases(time).unwrap();
+            evaluation::JacobianSample {
+                conductance: vec![
+                    (0, 0, 1.0 + 0.2 * phases[0].cos()),
+                    (0, 1, 0.5),
+                    (1, 0, 0.3 * phases[1].sin()),
+                    (1, 1, -1.0),
+                ],
+                capacitance: vec![(1, 0, 2e-3), (0, 0, 0.1 * (1.0 + 0.5 * phases[1].cos()))],
+            }
+        })
+        .collect();
+    evaluation::Evaluation {
+        residual: vec![],
+        charge: vec![],
+        jacobian,
+        merit: 0.0,
+    }
+}
+
+#[test]
+fn qpss_transposed_jacobian_and_preconditioner_are_the_assembled_transposes() {
+    let config = QuasiPeriodicSolveConfig::default();
+    let mut work = workspace(&config);
+    let evaluation = coupled_evaluation(&mut work);
+    let size = 2 * work.grid.len();
+    let divisors = vec![2.0, 0.25];
+    let mut blocks = preconditioner::FrequencyBlocks::build(&work, &evaluation, &NoAbort).unwrap();
+    assert!(!blocks.exact);
+    let unit = |index: usize| {
+        let mut vector = vec![0.0; size];
+        vector[index] = 1.0;
+        vector
+    };
+    let mut jacobian = Vec::new();
+    let mut inverse = Vec::new();
+    for column in 0..size {
+        jacobian.push(work.jacobian_column(&evaluation, column, &NoAbort).unwrap());
+        inverse.push(blocks.apply(&unit(column), &divisors, &NoAbort).unwrap());
+    }
+    for row in 0..size {
+        let transposed = work
+            .jacobian_transpose_action(&evaluation, &unit(row), &NoAbort)
+            .unwrap();
+        let transposed_inverse = blocks
+            .apply_transpose(&unit(row), &divisors, &NoAbort)
+            .unwrap();
+        for column in 0..size {
+            let (actual, expected) = (transposed[column], jacobian[column][row]);
+            assert!(
+                (actual - expected).abs() < 1e-13,
+                "J^T[{column}][{row}] {actual:e} != {expected:e}"
+            );
+            let (actual, expected) = (transposed_inverse[column], inverse[column][row]);
+            assert!(
+                (actual - expected).abs() < 1e-13 * (1.0 + expected.abs()),
+                "B^T[{column}][{row}] {actual:e} != {expected:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qpss_condition_estimate_finds_the_largest_column() {
+    let matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 7.0], [0.0, -2.0, 1.0]];
+    let estimate = iterative::estimate_one_norm(3, &mut |x, transpose| {
+        Ok((0..3)
+            .map(|row| {
+                (0..3)
+                    .map(|column| {
+                        let entry = if transpose {
+                            matrix[column][row]
+                        } else {
+                            matrix[row][column]
+                        };
+                        entry * x[column]
+                    })
+                    .sum()
+            })
+            .collect())
+    })
+    .unwrap();
+    assert_eq!(estimate, 8.0);
+}
+
+#[test]
+fn qpss_krylov_certifies_a_nonsingular_varying_jacobian_by_factor_and_by_estimate() {
+    let mut config = QuasiPeriodicSolveConfig::default();
+    config.linear.method = QuasiPeriodicLinearMethod::Krylov;
+    let mut work = workspace(&config);
+    let evaluation = coupled_evaluation(&mut work);
+    let size = 2 * work.grid.len();
+    assert!(work.direct_fits(&evaluation, &NoAbort).unwrap());
+    let factored = work.iterative_correction(&evaluation, &NoAbort).unwrap();
+    assert_eq!(factored, vec![0.0; size]);
+    work.value_limit = 0;
+    assert!(!work.direct_fits(&evaluation, &NoAbort).unwrap());
+    let estimated = work.iterative_correction(&evaluation, &NoAbort).unwrap();
+    assert_eq!(estimated, vec![0.0; size]);
 }
 
 #[test]

@@ -2,17 +2,17 @@
 use super::*;
 use crate::analysis::quasi_periodic::check_abort;
 use crate::solver::{SolverError, StaticMatrix};
+use std::collections::BTreeMap;
 
 impl Workspace<'_> {
-    fn correction(
+    /// Every column of the coupled real-coordinate Jacobian, its diagonal
+    /// always stored.
+    pub(super) fn jacobian_triplets(
         &mut self,
         evaluation: &evaluation::Evaluation,
         abort: &dyn AbortSignal,
-    ) -> Result<Vec<Value>, Error> {
+    ) -> Result<Vec<JacobianEntry>, Error> {
         let size = self.unknowns * self.grid.len();
-        if self.config.linear.uses_krylov(size) {
-            return self.iterative_correction(evaluation, abort);
-        }
         let mut triplets = Vec::new();
         for column in 0..size {
             let values = self.jacobian_column(evaluation, column, abort)?;
@@ -23,6 +23,73 @@ impl Workspace<'_> {
             }
         }
         check_abort(abort)?;
+        Ok(triplets)
+    }
+
+    /// The assembled Jacobian's structural nonzeros, bounded from its
+    /// derivative pattern before any column is formed. A derivative that
+    /// varies over the orbit couples every tone of its column coordinate to
+    /// every tone of its row; a constant one, or a linear-network entry,
+    /// couples each tone only to itself and its conjugate, at most two real
+    /// entries per real row. The diagonal is always stored.
+    pub(super) fn structural_nonzeros(
+        &self,
+        evaluation: &evaluation::Evaluation,
+        abort: &dyn AbortSignal,
+    ) -> Result<usize, Error> {
+        let entries = self.grid.len();
+        let (constant_g, constant_c) = super::operator::constant_slots(evaluation, abort)?;
+        let mut pairs: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+        for (time, sample) in evaluation.jacobian.iter().enumerate() {
+            if time.is_multiple_of(256) {
+                check_abort(abort)?;
+            }
+            for (terms, fixed) in [
+                (&sample.conductance, &constant_g),
+                (&sample.capacitance, &constant_c),
+            ] {
+                for (index, &(row, col, _)) in terms.iter().enumerate() {
+                    *pairs.entry((row, col)).or_default() |= fixed.get(index) != Some(&true);
+                }
+            }
+        }
+        for matrix in &self.linear {
+            check_abort(abort)?;
+            for &(row, col, _) in matrix {
+                pairs.entry((row, col)).or_default();
+            }
+        }
+        let varying = pairs.values().filter(|varies| **varies).count();
+        Ok(varying
+            .saturating_mul(entries)
+            .saturating_mul(entries)
+            .saturating_add((pairs.len() - varying).saturating_mul(2 * entries))
+            .saturating_add(self.unknowns.saturating_mul(entries)))
+    }
+
+    /// Whether a sparse direct factor of this Jacobian fits the result-value
+    /// budget beside the workspace, and this machine can reserve it.
+    pub(super) fn direct_fits(
+        &self,
+        evaluation: &evaluation::Evaluation,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool, Error> {
+        let values = direct_values(self.structural_nonzeros(evaluation, abort)?);
+        Ok(self.budget(values).is_ok()
+            && crate::analysis::confirm_working_values("quasi-periodic sparse factor", values)
+                .is_ok())
+    }
+
+    fn correction(
+        &mut self,
+        evaluation: &evaluation::Evaluation,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, Error> {
+        let size = self.unknowns * self.grid.len();
+        if self.config.linear.uses_krylov(size) {
+            return self.iterative_correction(evaluation, abort);
+        }
+        let triplets = self.jacobian_triplets(evaluation, abort)?;
         let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
         drop(triplets);
         let rhs = coordinates::encode(&evaluation.residual);
