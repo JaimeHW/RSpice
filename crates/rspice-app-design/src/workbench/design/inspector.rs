@@ -771,14 +771,19 @@ fn note_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
         return;
     };
     object_title(ui, "Note", Some(note.kind.label()), None);
-    section_block_gap(ui);
-    property_row(ui, "Text", &note.text);
-    annotation::note_lettering_rows(ui, cx, &note);
-    property_row(ui, "Layer", note.layer.label());
-    sheet_row(ui, cx.model, id);
-    if let Some(review) = note.review.as_ref() {
-        property_row(ui, "Review state", review.state.keyword());
-    }
+    // Every panel's fields start on one line, a part's, a net's and the
+    // sheet's alike, so a change of selection moves no field.
+    let labels = inspector_label_width(ui, std::iter::empty());
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
+        section_block_gap(ui);
+        property_row(ui, "Text", &note.text);
+        annotation::note_lettering_rows(ui, cx, &note);
+        property_row(ui, "Layer", note.layer.label());
+        sheet_row(ui, cx.model, id);
+        if let Some(review) = note.review.as_ref() {
+            property_row(ui, "Review state", review.state.keyword());
+        }
+    });
 }
 
 fn shape_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
@@ -794,10 +799,13 @@ fn shape_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
         return;
     };
     object_title(ui, "Shape", Some(shape.kind().label()), None);
-    section_block_gap(ui);
-    annotation::shape_style_rows(ui, cx, &shape);
-    property_row(ui, "Layer", shape.layer.label());
-    sheet_row(ui, cx.model, id);
+    let labels = inspector_label_width(ui, std::iter::empty());
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
+        section_block_gap(ui);
+        annotation::shape_style_rows(ui, cx, &shape);
+        property_row(ui, "Layer", shape.layer.label());
+        sheet_row(ui, cx.model, id);
+    });
 }
 
 /// One bus: what it is declared as, how many bits it carries and how many
@@ -815,22 +823,25 @@ fn bus_panel(ui: &mut Ui, model: &Model, id: u64) {
         Some("Bus"),
         None,
     );
-    section_block_gap(ui);
-    property_row(
-        ui,
-        "Declaration",
-        &declaration.map_or_else(|| "Not declared".to_owned(), ToString::to_string),
-    );
-    if let Some(declaration) = declaration {
-        property_row(ui, "Width", &bit_count(declaration.width()));
-    }
     let taps = document
         .bus_taps
         .iter()
         .filter(|tap| tap.bus_id == id)
         .count();
-    property_row(ui, "Taps", &taps.to_string());
-    sheet_row(ui, model, id);
+    let labels = inspector_label_width(ui, std::iter::empty());
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
+        section_block_gap(ui);
+        property_row(
+            ui,
+            "Declaration",
+            &declaration.map_or_else(|| "Not declared".to_owned(), ToString::to_string),
+        );
+        if let Some(declaration) = declaration {
+            property_row(ui, "Width", &bit_count(declaration.width()));
+        }
+        property_row(ui, "Taps", &taps.to_string());
+        sheet_row(ui, model, id);
+    });
 }
 
 /// One bus tap: the bits it takes, the bus it takes them from, and which
@@ -842,18 +853,21 @@ fn bus_tap_panel(ui: &mut Ui, model: &Model, id: u64) {
     };
     let slice = tap.slice.to_string();
     object_title(ui, &slice, Some("Bus tap"), None);
-    section_block_gap(ui);
     let source = document
         .buses
         .iter()
         .find(|bus| bus.id == tap.bus_id)
         .and_then(|bus| bus.declaration.as_ref())
         .map_or_else(|| "Not declared".to_owned(), ToString::to_string);
-    property_row(ui, "Bus", &source);
-    property_row(ui, "Bits", &slice);
-    property_row(ui, "Width", &bit_count(tap.slice.width()));
-    property_row(ui, "Orientation", tap_orientation_label(tap.orientation));
-    sheet_row(ui, model, id);
+    let labels = inspector_label_width(ui, std::iter::empty());
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
+        section_block_gap(ui);
+        property_row(ui, "Bus", &source);
+        property_row(ui, "Bits", &slice);
+        property_row(ui, "Width", &bit_count(tap.slice.width()));
+        property_row(ui, "Orientation", tap_orientation_label(tap.orientation));
+        sheet_row(ui, model, id);
+    });
 }
 
 fn bit_count(width: usize) -> String {
@@ -891,16 +905,19 @@ pub fn probe_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
         Some(crate::state::DifferenceEnd::Minus) => "Two-net probe, minus end",
     };
     object_title(ui, &probe.reference, Some(kind), None);
-    section_block_gap(ui);
-    // A probe that names no signal saves nothing; that is the one thing about
-    // it to act on.
-    property_row_problem(
-        ui,
-        "Signal",
-        bound.unwrap_or("not bound"),
-        bound.is_none().then_some(Problem::Warning),
-    );
-    sheet_row(ui, cx.model, id);
+    let labels = inspector_label_width(ui, std::iter::empty());
+    crate::workbench::design_system::label_column(ui, labels, |ui| {
+        section_block_gap(ui);
+        // A probe that names no signal saves nothing; that is the one thing
+        // about it to act on.
+        property_row_problem(
+            ui,
+            "Signal",
+            bound.unwrap_or("not bound"),
+            bound.is_none().then_some(Problem::Warning),
+        );
+        sheet_row(ui, cx.model, id);
+    });
 
     let writable = !cx.model.schematic_edit_read_only();
     let mut enabled = probe.enabled;
