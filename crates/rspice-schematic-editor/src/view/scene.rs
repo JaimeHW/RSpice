@@ -322,6 +322,13 @@ pub fn draw_content(
         }
         let is_selected = view.editor.selection.components.contains(&component.id)
             || band_instances.is_some_and(|band| band.takes_bounds(min, max));
+        let excluded_palette;
+        let palette = if component.is_excluded_from_simulation() {
+            excluded_palette = super::drawing::excluded_from_simulation_palette(palette);
+            &excluded_palette
+        } else {
+            palette
+        };
         let stale_palette;
         let palette = if overlays.stale_instances.contains(&component.id) {
             stale_palette = stale_instance_palette(palette);

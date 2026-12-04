@@ -1442,6 +1442,25 @@ pub(crate) fn compute_label_layout(pos: Pos2, scale: f32, component: &Component)
     }
 }
 
+/// The palette a part left out of simulation is drawn in: its symbol, value
+/// and markings faded toward the canvas, as QSPICE fades a part it does not
+/// stuff, and its name kept at full strength, so the sheet still says which
+/// part it is. A selected one keeps the selection's colour.
+pub fn excluded_from_simulation_palette(palette: &Palette) -> Palette {
+    let faded = |colour: egui::Color32| colour.gamma_multiply(EXCLUDED_FROM_SIMULATION_FADE);
+    Palette {
+        symbol: faded(palette.symbol),
+        text_dim: faded(palette.text_dim),
+        text_faint: faded(palette.text_faint),
+        net_label: faded(palette.net_label),
+        warn: faded(palette.warn),
+        ..*palette
+    }
+}
+
+/// How much of its colour a part left out of simulation keeps.
+const EXCLUDED_FROM_SIMULATION_FADE: f32 = 0.35;
+
 fn draw_component_labels(
     painter: &Painter,
     pos: Pos2,
