@@ -1927,10 +1927,13 @@ pub fn terminals_section(
     if bindings.is_empty() {
         return;
     }
-    // A pin marked no-connect is open on purpose, and not one to count.
+    // A pin marked no-connect is open on purpose, and not one to count; nor
+    // is any pin of a part left out of simulation, which joins no net in a
+    // run.
+    let left_out = component.is_excluded_from_simulation();
     let unconnected = bindings
         .iter()
-        .filter(|(pin, net)| net.is_none() && !component.is_no_connect(pin))
+        .filter(|(pin, net)| net.is_none() && !component.is_no_connect(pin) && !left_out)
         .count();
     // The rows say which pins; the header counts the ones to fix.
     let count = (unconnected > 0).then(|| format!("{unconnected} unconnected"));
@@ -1952,6 +1955,9 @@ pub fn terminals_section(
                 None if component.is_no_connect(pin) => {
                     Cell::faint("no connect").hint("Marked no-connect, meant to stay open")
                 }
+                None if left_out => Cell::faint("excluded").hint(
+                    "The part is excluded from simulation, so this pin joins no net in a run",
+                ),
                 None => Cell::text("unconnected")
                     .toned(Tone::Caution)
                     .hint("Unconnected pin: wire it, or mark it no-connect"),
