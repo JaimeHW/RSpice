@@ -28,30 +28,27 @@ impl Component {
 
 impl SchematicDocument {
     /// Drop every part left out of simulation, with the connections that
-    /// attach it, from this execution copy of a drawing. Wires, labels and
-    /// the nets they make stay. Says whether anything was dropped.
-    pub fn drop_parts_excluded_from_simulation(&mut self) -> bool {
-        let excluded = self
+    /// attach it, from this execution copy of a drawing, and hand the parts
+    /// back. Wires, labels and the nets they make stay.
+    pub fn drop_parts_excluded_from_simulation(&mut self) -> Vec<Component> {
+        if !self
             .components
             .iter()
-            .filter(|component| component.is_excluded_from_simulation())
+            .any(Component::is_excluded_from_simulation)
+        {
+            return Vec::new();
+        }
+        let (left_out, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.components)
+            .into_iter()
+            .partition(Component::is_excluded_from_simulation);
+        self.components = kept;
+        let ids = left_out
+            .iter()
             .map(|component| component.id)
             .collect::<std::collections::HashSet<_>>();
-        if excluded.is_empty() {
-            return false;
-        }
-        self.components
-            .retain(|component| !excluded.contains(&component.id));
         self.connections
-            .retain(|connection| !excluded.contains(&connection.component_id));
-        true
-    }
-
-    /// The parts of this drawing left out of simulation.
-    pub fn parts_excluded_from_simulation(&self) -> impl Iterator<Item = &Component> {
-        self.components
-            .iter()
-            .filter(|component| component.is_excluded_from_simulation())
+            .retain(|connection| !ids.contains(&connection.component_id));
+        left_out
     }
 }
 
@@ -83,12 +80,19 @@ mod tests {
     #[test]
     fn an_excluded_part_and_its_connections_leave_the_execution_copy_and_the_wire_stays() {
         let mut document = drawing();
-        assert!(!document.drop_parts_excluded_from_simulation());
+        assert!(document.drop_parts_excluded_from_simulation().is_empty());
         assert_eq!(document.components, drawing().components);
         assert_eq!(document.connections, drawing().connections);
 
         document.components[1].set_excluded_from_simulation(true);
-        assert!(document.drop_parts_excluded_from_simulation());
+        let left_out = document.drop_parts_excluded_from_simulation();
+        assert_eq!(
+            left_out
+                .iter()
+                .map(|component| component.name.as_str())
+                .collect::<Vec<_>>(),
+            ["R2"]
+        );
         assert_eq!(
             document
                 .components

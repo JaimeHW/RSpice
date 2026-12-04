@@ -100,9 +100,10 @@ pub trait ProjectionSource: AsRef<SchematicDocument> {
             .materialize_design_management_schematic(design_management, cell_view_key)?;
         // A part left out of simulation reaches no run, check or netlist
         // view, and neither do its connections; the nets it touched stay.
-        document.drop_parts_excluded_from_simulation();
+        let left_out = document.drop_parts_excluded_from_simulation();
         Ok(ProjectedSchematic {
             document: Arc::new(document),
+            left_out: Arc::new(left_out),
             content_digest: Arc::default(),
             modified: source.modified,
             current_file: source.current_file.map(Path::to_path_buf),
@@ -118,6 +119,9 @@ pub trait ProjectionSource: AsRef<SchematicDocument> {
 #[derive(Debug, Clone)]
 pub struct ProjectedSchematic {
     document: Arc<SchematicDocument>,
+    /// The parts the author left out of simulation, which `document` no
+    /// longer holds: what an output naming one is told about.
+    left_out: Arc<Vec<crate::schematic::component::Component>>,
     /// The document's digest, taken on first demand and shared by every
     /// clone of this materialization, so a projection rebuilt around an
     /// unchanged cell view does not digest it again. A variant replacement
@@ -131,6 +135,12 @@ pub struct ProjectedSchematic {
 impl ProjectedSchematic {
     pub fn document(&self) -> &SchematicDocument {
         &self.document
+    }
+
+    /// The parts the author left out of simulation, which
+    /// [`Self::document`] no longer holds.
+    pub fn parts_left_out_of_simulation(&self) -> &[crate::schematic::component::Component] {
+        &self.left_out
     }
 
     /// The design-content digest of the document as projected — the drawing

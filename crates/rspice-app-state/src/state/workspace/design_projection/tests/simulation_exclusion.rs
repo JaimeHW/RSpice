@@ -235,3 +235,38 @@ fn undo_puts_an_excluded_part_back_in_the_netlist() {
             .all(|component| !component.is_excluded_from_simulation())
     );
 }
+
+#[test]
+fn an_output_naming_an_excluded_part_or_instance_says_it_is_excluded() {
+    use rspice_simulation::output_contract::selection::{
+        projection_occurrence_nets, unknown_signal,
+    };
+    use rspice_simulation_contract::saved_output::{SavedOutput, SavedOutputCompatibility};
+    let (workspace, libraries, reference, mut top) = divider();
+    let left_out = [part(&top, "R2"), part(&top, INSTANCE_NAME)];
+    top.set_excluded_from_simulation(&left_out, true);
+    let projection = workspace
+        .design_projection(&libraries, &reference, &top)
+        .expect("the fixture resolves");
+    let occurrences =
+        projection_occurrence_nets(libraries.catalog(), &projection, std::sync::Arc::default());
+    let reason = |expression: &str| {
+        let output = SavedOutput::new(
+            "probe",
+            expression,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
+        )
+        .expect("a valid output");
+        unknown_signal(&output, &occurrences, "top")
+    };
+
+    assert_eq!(
+        reason("I(R2)").as_deref(),
+        Some("Part R2 is excluded from simulation")
+    );
+    assert_eq!(
+        reason("V(x1.a)").as_deref(),
+        Some("Instance /x1 is excluded from simulation")
+    );
+    assert_eq!(reason("I(R1)"), None, "the part beside it is the run's");
+}

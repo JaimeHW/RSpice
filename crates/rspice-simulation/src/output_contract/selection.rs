@@ -41,6 +41,9 @@ pub struct OccurrenceNets {
     /// The parts its master draws that carry one current each, as the
     /// drawing names them and as the deck writes them.
     devices: Arc<Vec<OccurrenceDevice>>,
+    /// The parts its master draws that the author left out of simulation,
+    /// named as `devices` are: the deck writes nothing for them.
+    left_out: Arc<Vec<OccurrenceDevice>>,
 }
 
 /// A part that carries one current, `I(R1)`: the name the drawing gives it
@@ -79,6 +82,31 @@ fn current_carrying_devices(
     )
 }
 
+/// The parts of the cell view `cell_view_key` the author left out of
+/// simulation, which the projected drawing no longer holds.
+fn parts_left_out(
+    projection: &DesignProjection,
+    cell_view_key: &str,
+) -> Arc<Vec<OccurrenceDevice>> {
+    Arc::new(
+        projection
+            .schematic_buffers()
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(cell_view_key))
+            .map(|(_, schematic)| {
+                schematic
+                    .parts_left_out_of_simulation()
+                    .iter()
+                    .map(|component| OccurrenceDevice {
+                        drawn: component.spice_instance_name(),
+                        written: component.engine_element_name(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
 impl OccurrenceNets {
     /// The occurrence at `occurrence`, of a view of `cell`, owning `nets` and
     /// the current-carrying `devices`.
@@ -100,6 +128,7 @@ impl OccurrenceNets {
             cell: cell.into(),
             nets,
             devices,
+            left_out: Arc::default(),
         }
     }
 
@@ -158,12 +187,19 @@ pub fn projection_occurrence_nets(
         cell: projection.root().cell.clone(),
         nets: root_nets,
         devices: current_carrying_devices(projection, &projection.root().key()),
+        left_out: parts_left_out(projection, &projection.root().key()),
     }];
     // Every occurrence of one context shares its binding, so the binding's
     // address names the context.
     #[allow(clippy::type_complexity)]
-    let mut context_nets =
-        HashMap::<*const _, (Arc<Vec<DesignNet>>, Arc<Vec<OccurrenceDevice>>)>::new();
+    let mut context_nets = HashMap::<
+        *const _,
+        (
+            Arc<Vec<DesignNet>>,
+            Arc<Vec<OccurrenceDevice>>,
+            Arc<Vec<OccurrenceDevice>>,
+        ),
+    >::new();
     let mut below = projection
         .plan()
         .bindings_where(|binding| {
@@ -175,13 +211,14 @@ pub fn projection_occurrence_nets(
         .filter(|binding| !binding.instance_path().is_root())
         .filter_map(|binding| {
             let scope = binding.instance_path().to_engine_name().ok()?;
-            let (nets, devices) = context_nets
+            let (nets, devices, left_out) = context_nets
                 .entry(std::ptr::from_ref(binding.binding()))
                 .or_insert_with(|| {
                     let key = binding.resolved_reference().key();
                     (
                         projection_nets(libraries, projection, &key),
                         current_carrying_devices(projection, &key),
+                        parts_left_out(projection, &key),
                     )
                 });
             Some(OccurrenceNets {
@@ -190,6 +227,7 @@ pub fn projection_occurrence_nets(
                 cell: binding.resolved_reference().cell.clone(),
                 nets: Arc::clone(nets),
                 devices: Arc::clone(devices),
+                left_out: Arc::clone(left_out),
             })
         })
         .collect::<Vec<_>>();
@@ -514,9 +552,10 @@ fn plotted_design_nets(
 /// A node is looked for among the nets of the occurrence its path names,
 /// `V(x1.n1)` inside `x1`, and a current's part among the parts there that
 /// carry one, by the name the drawing gives it or the card the deck writes.
-/// Ground is every design's. A name the grammar cannot read is the
-/// expression's own finding and not this one, and with no design listed
-/// there is nothing to look a name up in.
+/// Ground is every design's. A part, or an instance on the path, that the
+/// author left out of simulation is said to be. A name the grammar cannot
+/// read is the expression's own finding and not this one, and with no design
+/// listed there is nothing to look a name up in.
 #[must_use]
 pub fn unknown_signal(
     output: &SavedOutput,
@@ -536,7 +575,10 @@ pub fn unknown_signal(
         let name = argument.name.trim();
         let target = rspice_vocabulary::hierarchy_path::ProbeTarget::parse(name).ok()?;
         let Some(index) = occurrence_at(occurrences, &target.scope) else {
-            return Some(format!("No instance {} in {design}", target.scope));
+            return Some(left_out_instance(occurrences, &target.scope).map_or_else(
+                || format!("No instance {} in {design}", target.scope),
+                |instance| format!("Instance {instance} is excluded from simulation"),
+            ));
         };
         let place = &occurrences[index];
         let held = if argument.voltage {
@@ -552,10 +594,36 @@ pub fn unknown_signal(
             })
         };
         (!held).then(|| {
+            if !argument.voltage && names_one_of(&place.left_out, &target.leaf) {
+                return format!("Part {name} is excluded from simulation");
+            }
             let kind = if argument.voltage { "net" } else { "part" };
             format!("No {kind} {name} in {design}")
         })
     })
+}
+
+/// Whether `name` is one of `parts`, by the name the drawing gives it or the
+/// card the deck would write.
+fn names_one_of(parts: &[OccurrenceDevice], name: &str) -> bool {
+    parts.iter().any(|part| {
+        part.drawn.eq_ignore_ascii_case(name) || part.written.eq_ignore_ascii_case(name)
+    })
+}
+
+/// The instance on the way to `scope` that the author left out of
+/// simulation, so no occurrence stands there: `/X1` for `/X1/X2` when X1 is
+/// out. `None` when nothing on the way was left out.
+fn left_out_instance(occurrences: &[OccurrenceNets], scope: &InstancePath) -> Option<InstancePath> {
+    let mut below = scope.clone();
+    while let Some(parent) = below.parent() {
+        if let Some(index) = occurrence_at(occurrences, &parent) {
+            let step = below.segments().last()?;
+            return names_one_of(&occurrences[index].left_out, step).then_some(below);
+        }
+        below = parent;
+    }
+    None
 }
 
 #[cfg(test)]

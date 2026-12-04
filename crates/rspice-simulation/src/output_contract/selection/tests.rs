@@ -27,6 +27,7 @@ fn root_occurrence(nets: Vec<DesignNet>) -> Vec<OccurrenceNets> {
         cell: "top".to_owned(),
         nets: std::sync::Arc::new(nets),
         devices: std::sync::Arc::default(),
+        left_out: std::sync::Arc::default(),
     }]
 }
 
@@ -39,6 +40,7 @@ fn instance_occurrence(path: &str, nets: Vec<DesignNet>) -> OccurrenceNets {
         cell: "block".to_owned(),
         nets: std::sync::Arc::new(nets),
         devices: std::sync::Arc::default(),
+        left_out: std::sync::Arc::default(),
     }
 }
 
@@ -435,4 +437,47 @@ fn a_name_the_design_lacks_is_said_and_one_it_holds_is_not() {
         unknown("V(x9.n1)").is_some_and(|reason| reason.starts_with("No instance ")),
         "an instance the design lacks is said"
     );
+}
+
+/// An output naming a part, or a node inside an instance, that the author
+/// left out of simulation says so rather than that the design lacks it.
+#[test]
+fn a_name_left_out_of_simulation_is_said_to_be() {
+    let device = |drawn: &str, written: &str| OccurrenceDevice {
+        drawn: drawn.to_owned(),
+        written: written.to_owned(),
+    };
+    let mut occurrences = root_occurrence(vec![
+        output_test_net("0", true, NetClass::Ground, None),
+        output_test_net("out", true, NetClass::Signal, None),
+    ]);
+    occurrences[0].left_out = std::sync::Arc::new(vec![
+        device("R2", "R2"),
+        device("C4", "RC4"),
+        device("X1", "X1"),
+    ]);
+    let unknown = |expression: &str| {
+        let output = SavedOutput::new(
+            "probe",
+            expression,
+            SavedOutputCompatibility::AllCompatibleAnalyses,
+        )
+        .expect("a valid output");
+        unknown_signal(&output, &occurrences, "top")
+    };
+
+    assert_eq!(
+        unknown("I(R2)").as_deref(),
+        Some("Part R2 is excluded from simulation")
+    );
+    assert_eq!(
+        unknown("I(RC4)").as_deref(),
+        Some("Part RC4 is excluded from simulation")
+    );
+    assert_eq!(
+        unknown("V(x1.n1)").as_deref(),
+        Some("Instance /x1 is excluded from simulation")
+    );
+    assert_eq!(unknown("I(R9)").as_deref(), Some("No part R9 in top"));
+    assert_eq!(unknown("V(out)"), None);
 }
