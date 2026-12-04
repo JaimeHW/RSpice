@@ -295,7 +295,7 @@ pub static ANALYSIS_KEYWORDS: &[AnalysisKeyword] = &[
         AnalysisHead::Pstb,
         &[".pstb"],
         "probe=<instance> [<key>=<value> …]",
-        "Periodic stability.",
+        "Floquet stability.",
     ),
     card(
         AnalysisHead::Envelope,

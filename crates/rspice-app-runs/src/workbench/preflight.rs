@@ -1586,7 +1586,7 @@ pub(crate) fn plan_issue_line(
     }
 }
 
-/// A setting an analysis refuses, as one sentence: "Periodic stability has
+/// A setting an analysis refuses, as one sentence: "Floquet stability has
 /// no probe; choose the loop's probe to run."
 pub(crate) fn field_line(name: &str, error: &str) -> String {
     match field_finding(name, error) {

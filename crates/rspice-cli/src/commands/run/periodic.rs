@@ -746,7 +746,7 @@ fn export_pstb(
     let table = ExportTable {
         scale_unit: None,
         analysis: "pstb".to_string(),
-        plot_name: "Periodic Stability".to_string(),
+        plot_name: "Floquet Stability".to_string(),
         scale_name: "mode".to_string(),
         scale_type: "index".to_string(),
         logarithmic: false,

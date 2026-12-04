@@ -267,7 +267,7 @@ impl AnalysisKind {
             Self::Pac => "Periodic AC",
             Self::Pnoise => "Periodic noise",
             Self::Pxf => "Periodic transfer",
-            Self::Pstb => "Periodic stability",
+            Self::Pstb => "Floquet stability",
             Self::TransferFunction => "Transfer function",
             Self::Envelope => "Envelope",
             Self::Fourier => "Fourier",
@@ -422,7 +422,7 @@ impl AnalysisKind {
             }
             Self::Pnoise => "Noise of a periodically driven circuit, with folding",
             Self::Pxf => "Gain from one input to one output, sideband to sideband, around a PSS",
-            Self::Pstb => "Stability of a periodically driven loop, broken at a probe",
+            Self::Pstb => "Floquet multipliers of a periodic steady state, read at a loop probe",
             Self::Psp => "Network parameters around a periodic steady state",
             Self::Qpac => "Small-signal response around a QPSS",
             Self::Qpnoise => "Noise around a quasi-periodic steady state",
