@@ -1518,7 +1518,16 @@ impl<'a> Dialog<'a> {
                 self.size.spec().max_height.min(viewport)
             };
             let height = height.clamp(1.0, maximum);
-            if measured_height.is_none_or(|previous| (previous - height).abs() > 0.5) {
+            // A change of one physical pixel is a change: at 2x a body half a
+            // point taller than its surface kept that surface, since the old
+            // half-point tolerance swallowed the difference, and the body
+            // scrolled under a bar though nothing on it was hidden. Less than
+            // half a pixel is rounding and is let go, or the surface would
+            // re-measure every frame.
+            let pixels_per_point = ctx.pixels_per_point();
+            if measured_height
+                .is_none_or(|previous| (previous - height).abs() * pixels_per_point >= 0.5)
+            {
                 ctx.data_mut(|data| data.insert_temp(measured_height_id, height));
                 ctx.request_repaint();
             }
