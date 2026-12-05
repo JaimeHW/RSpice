@@ -58,7 +58,7 @@ struct NullPorts;
 /// The commands a feature tested on its own reads: none is registered, so a
 /// command's label is its key. A test that needs the application's commands
 /// lends the shell's registry through [`FeatureHarness::commands`].
-static NO_COMMANDS: LazyLock<Registry> = LazyLock::new(|| Registry::new(&[], Vec::new(), &[]));
+static NO_COMMANDS: LazyLock<Registry> = LazyLock::new(|| Registry::new(&[], Vec::new()));
 
 /// The export IO a feature's own test runs with: its save picker is
 /// cancelled, and it writes no file.

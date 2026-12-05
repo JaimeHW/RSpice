@@ -218,7 +218,7 @@ pub(crate) fn canvas_facts(host: &DesignTestHost) -> CanvasFacts<'_> {
 /// application in feature_tests/design.
 fn no_commands() -> &'static Registry {
     static NONE: std::sync::LazyLock<Registry> =
-        std::sync::LazyLock::new(|| Registry::new(&[], Vec::new(), &[]));
+        std::sync::LazyLock::new(|| Registry::new(&[], Vec::new()));
     &NONE
 }
 

@@ -25,7 +25,7 @@ use crate::workbench::state::WorkbenchSession;
 use super::{ResultsParts, ResultsReads};
 
 /// The commands a new host reads: none is registered.
-static NO_COMMANDS: LazyLock<Registry> = LazyLock::new(|| Registry::new(&[], Vec::new(), &[]));
+static NO_COMMANDS: LazyLock<Registry> = LazyLock::new(|| Registry::new(&[], Vec::new()));
 
 /// The shared model, the session and the slots the results feature reads,
 /// under the names `AppState` gives them.

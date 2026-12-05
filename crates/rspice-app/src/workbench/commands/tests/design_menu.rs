@@ -84,8 +84,7 @@ fn design_menu_commands_explain_wrong_context_and_read_only_states() {
     );
 }
 
-/// The one check command became two, and a shortcut profile that bound the
-/// old one keeps checking the cellview in front of the reader.
+/// Two check commands, each named by its reach.
 #[test]
 fn the_check_commands_name_their_reach_and_keep_the_check_family_keys() {
     let cellview = DesignCommand::CheckCellview.declared_spec();
@@ -95,7 +94,6 @@ fn the_check_commands_name_their_reach_and_keep_the_check_family_keys() {
     assert_eq!(design.key.as_str(), "check-design");
     assert_eq!(design.label, "Check design");
     let registry = vocabulary::command_registry();
-    assert_eq!(registry.resolve("run-checks"), Some(cellview.key));
     for spec in [&cellview, &design] {
         assert_eq!(spec.group, "Design");
         assert!(

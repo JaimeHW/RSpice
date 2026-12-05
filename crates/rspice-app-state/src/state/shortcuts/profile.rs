@@ -21,41 +21,6 @@ use crate::state::command_catalog::{
     CommandCatalog, CommandKey, CommandPlatform, ShortcutContext, ShortcutKind,
 };
 
-/// The stable ids of commands an earlier build had and this one removed. A
-/// shortcut profile that build saved may still bind one; loading drops the
-/// entry without a word, since nothing the reader could do would bring the
-/// command back.
-pub const RETIRED_COMMAND_IDS: &[&str] = &[
-    // Wrote SVG, which File > Export > Image or PDF writes too.
-    "export-schematic-svg",
-    // Wrote the bytes Publish to web uploads; nothing read the file.
-    "export-publication-snapshot",
-    // Both wrote the SPICE netlist under another extension.
-    "export-netlist-hspice",
-    "export-netlist-xyce",
-    // Opened the project launcher on its Recent filter; File > Open recent
-    // lists the projects and ends in All projects.
-    "recent-projects",
-    // Opened the sheet size library, which Sheet defaults offers beside the
-    // sizes it picks from.
-    "sheet-preset-library",
-    // Opened a Help Center page of schema numbers and generic steps; a
-    // project of an older version is migrated when it opens.
-    "migration-guide",
-    // Cleared a different set of state in each workspace under one name, and
-    // in the Stimulus Library it discarded the drafts open behind the
-    // definition being read; the zooms, Fit and each filter's own clear
-    // button restore what a reader sees.
-    "reset-active-view",
-    // Opened the Specialist tool browser, a list of specialist workspaces
-    // that, but for the few the menus open, this build cannot open.
-    "specialist-tool-browser",
-    "specialist-tools-design",
-    // Opened a nine-tab dialog of language-service views that is deleted;
-    // Rename symbol, Go to definition and Find references act on their own.
-    "source-language-tools",
-];
-
 /// Persisted user shortcut profile. Command entries remain raw until they are
 /// requested so a malformed or future command cannot invalidate the complete
 /// preferences/session document. What a command ships with, and where its
@@ -137,8 +102,6 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
         let mut malformed_command_entries = BTreeMap::new();
         for (raw_id, value) in wire.commands {
             match CommandId::new(raw_id.clone()) {
-                // A command an earlier build removed: nothing to bind.
-                Ok(id) if RETIRED_COMMAND_IDS.contains(&id.as_str()) => {}
                 Ok(id) => {
                     command_entries.insert(id, value);
                 }

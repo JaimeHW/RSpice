@@ -66,9 +66,6 @@ fn the_registry_catalog_answers_for_every_command_as_the_command_does() {
             );
         }
     }
-    for &(alias, live) in super::rows::LEGACY_ALIASES {
-        assert_eq!(catalog.resolve(alias).map(CommandKey::as_str), Some(live));
-    }
     let unknown = CommandKey::new("future-command");
     assert_eq!(catalog.resolve(unknown.as_str()), None);
     assert_eq!(catalog.context(unknown), None);

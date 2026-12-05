@@ -825,28 +825,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     WorkbenchCommand::Cancel.key(),
 ];
 
-/// Ids older builds stored for commands that now answer to another, each with
-/// the key of the command it names now. Shortcut profiles those builds wrote
-/// keep their bindings; nothing else about resolution is fuzzy.
-const LEGACY_ALIASES: &[(&str, CommandKey)] = &[
-    ("fit-canvas", WorkbenchCommand::ZoomFit.key()),
-    ("export-waveforms", ResultsCommand::ExportWaveformsCsv.key()),
-    // The cursor manager's slots became the linked-cursors toggle, so a
-    // shortcut bound to it keeps doing what the slots now do.
-    ("cursor-manager", ResultsCommand::ToggleLinkedCursors.key()),
-    (
-        "visualization-cursor-manager",
-        ResultsCommand::ToggleLinkedCursors.key(),
-    ),
-    (
-        "visualization-document-properties",
-        ResultsCommand::VisualizationDocumentProperties.key(),
-    ),
-    // The one check command became two; a shortcut bound to it keeps
-    // checking the cellview in front of the reader.
-    ("run-checks", DesignCommand::CheckCellview.key()),
-];
-
 /// The registry of every command in [`COMMAND_ORDER`]: the shell's own in
 /// [`ShellCommand::ALL`] and the ones the features declare. Built on first use
 /// and checked as it is built.
@@ -869,7 +847,6 @@ pub(crate) fn command_registry() -> &'static Registry {
                 .chain(SourceCommand::ALL.map(SourceCommand::declared_spec))
                 .chain(DesignCommand::ALL.map(DesignCommand::declared_spec))
                 .collect(),
-            LEGACY_ALIASES,
         )
         .with_unlisted(
             HardcopyCommand::REPORT_TOOLBAR

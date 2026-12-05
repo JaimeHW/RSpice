@@ -6,7 +6,6 @@
 //! identity, label, group, every flag, shortcut context, default bindings,
 //! registry order, availability and check state.
 
-use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
 use super::*;
@@ -29,17 +28,6 @@ use rspice_app_workbench::workbench::framework::command_registry::{
     CommandFlags, CommandSpec, ids,
 };
 use rspice_app_workbench::workbench::framework::host::Host;
-
-/// The retired ids `from_stable_id` still answers, each with the live id it
-/// resolves to. Shortcut profiles written by older builds name them.
-pub(crate) const LEGACY_ALIASES: &[(&str, &str)] = &[
-    ("fit-canvas", "canvas-fit-sheet"),
-    ("export-waveforms", "export-results"),
-    ("cursor-manager", "toggle-linked-cursors"),
-    ("visualization-cursor-manager", "toggle-linked-cursors"),
-    ("visualization-document-properties", "plot-properties"),
-    ("run-checks", "check-cellview"),
-];
 
 /// A command's answer to [`RSpiceApp::command_availability`], in a form that
 /// does not name the type that produced it.
@@ -236,18 +224,6 @@ fn results_retained_app() -> RSpiceApp {
     app
 }
 
-/// The alias literals the command registry tests before its key lookup:
-/// every string literal in the alias table, whose targets are commands.
-fn aliases_answered_by_from_stable_id() -> BTreeSet<&'static str> {
-    const VOCABULARY: &str = include_str!("../vocabulary.rs");
-    let body = VOCABULARY
-        .split_once("const LEGACY_ALIASES: &[(&str, CommandKey)] = &[")
-        .and_then(|(_, rest)| rest.split_once("\n];"))
-        .map(|(body, _)| body)
-        .expect("the registry's aliases are one table in vocabulary.rs");
-    body.split('"').skip(1).step_by(2).collect()
-}
-
 #[test]
 fn rows_cover_the_registry_in_order() {
     let rows = command_rows();
@@ -264,35 +240,6 @@ fn rows_cover_the_registry_in_order() {
     };
     assert!(differing(|row| &row.no_project, |row| &row.project_open) > 0);
     assert!(differing(|row| &row.project_open, |row| &row.results_retained) > 0);
-}
-
-#[test]
-fn every_legacy_alias_resolves_to_a_registered_command_and_shadows_no_live_id() {
-    let registry = command_registry();
-    let live: HashSet<&str> = registry.order().iter().map(|key| key.as_str()).collect();
-    for &(alias, target) in LEGACY_ALIASES {
-        assert!(!live.contains(alias), "alias {alias} is also a live id");
-        let resolved = registry
-            .resolve(alias)
-            .unwrap_or_else(|| panic!("alias {alias} resolves to nothing"));
-        assert!(
-            registry.order().contains(&resolved),
-            "alias {alias} resolves to an unregistered {resolved:?}"
-        );
-        assert_eq!(resolved.as_str(), target, "alias {alias}");
-    }
-
-    let recorded: BTreeSet<&str> = LEGACY_ALIASES.iter().map(|(alias, _)| *alias).collect();
-    assert_eq!(
-        recorded.len(),
-        LEGACY_ALIASES.len(),
-        "an alias is listed twice"
-    );
-    assert_eq!(
-        aliases_answered_by_from_stable_id(),
-        recorded,
-        "LEGACY_ALIASES must list every alias from_stable_id answers"
-    );
 }
 
 #[test]

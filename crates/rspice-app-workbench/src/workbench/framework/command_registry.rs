@@ -5,9 +5,7 @@
 //! Each command's owner declares its spec; the registry holds them in one
 //! order and answers lookups by key or by a stored id. The order is part of
 //! the product: when two commands answer one chord in contexts of equal
-//! precedence, the shortcut resolver runs the one earlier in it. A stored id
-//! a retired command used to have is an alias, answered before any key, so a
-//! profile an older build wrote keeps its bindings.
+//! precedence, the shortcut resolver runs the one earlier in it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -117,8 +115,6 @@ pub struct Registry {
     specs: Vec<CommandSpec>,
     /// The first spec declaring each key.
     by_key: HashMap<&'static str, usize>,
-    /// Retired ids, each with the key it names now.
-    aliases: &'static [(&'static str, CommandKey)],
     /// Commands an owner declares that the registry leaves out: a container
     /// holds each by key, and no menu, shortcut profile, palette or Repeat
     /// reaches it.
@@ -126,14 +122,9 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// A registry of `specs`, listed in `order`, that also answers `aliases`.
-    /// It is taken as given; [`Self::validate`] says whether it holds
-    /// together.
-    pub fn new(
-        order: &'static [CommandKey],
-        specs: Vec<CommandSpec>,
-        aliases: &'static [(&'static str, CommandKey)],
-    ) -> Self {
+    /// A registry of `specs`, listed in `order`. It is taken as given;
+    /// [`Self::validate`] says whether it holds together.
+    pub fn new(order: &'static [CommandKey], specs: Vec<CommandSpec>) -> Self {
         let mut by_key = HashMap::with_capacity(specs.len());
         for (index, spec) in specs.iter().enumerate() {
             by_key.entry(spec.key.as_str()).or_insert(index);
@@ -142,7 +133,6 @@ impl Registry {
             order,
             specs,
             by_key,
-            aliases,
             unlisted: Vec::new(),
         }
     }
@@ -162,13 +152,9 @@ impl Registry {
         self.order
     }
 
-    /// The command a stored id names: an alias first, then a key. `None` for
-    /// an id no command answers to.
+    /// The command a stored id names. `None` for an id no command answers to.
     #[must_use]
     pub fn resolve(&self, id: &str) -> Option<CommandKey> {
-        if let Some(&(_, key)) = self.aliases.iter().find(|(alias, _)| *alias == id) {
-            return Some(key);
-        }
         self.by_key.get(id).map(|&index| self.specs[index].key)
     }
 
@@ -195,10 +181,9 @@ impl Registry {
 
     /// Whether the registry holds together: every key is declared by exactly
     /// one owner, the order lists each declared key once and nothing else,
-    /// every alias names a declared key without being one, every key in
-    /// `named` names a declared command, listed or left out, and every
-    /// command an owner leaves out is declared once, by no listed command's
-    /// key, and not ordered.
+    /// every key in `named` names a declared command, listed or left out, and
+    /// every command an owner leaves out is declared once, by no listed
+    /// command's key, and not ordered.
     /// `named` pairs each key a menu or framework code names a command by
     /// with what names it. The error lists every problem, one per line.
     pub fn validate(
@@ -233,17 +218,6 @@ impl Registry {
                     "`{}` is declared by {:?} but not ordered",
                     spec.key.as_str(),
                     spec.owner
-                ));
-            }
-        }
-        for (alias, target) in self.aliases {
-            if owners.contains_key(alias) {
-                problems.push(format!("alias `{alias}` is also a key"));
-            }
-            if !owners.contains_key(target.as_str()) {
-                problems.push(format!(
-                    "alias `{alias}` names `{}`, which no owner declares",
-                    target.as_str()
                 ));
             }
         }
@@ -761,25 +735,21 @@ mod tests {
     #[test]
     fn a_registry_that_holds_together_validates() {
         static ORDER: [CommandKey; 2] = [CommandKey::new("save"), CommandKey::new("open")];
-        static ALIASES: [(&str, CommandKey); 1] = [("save-file", CommandKey::new("save"))];
         let registry = Registry::new(
             &ORDER,
             vec![
                 spec("open", CommandOwner::Project),
                 spec("save", CommandOwner::Project),
             ],
-            &ALIASES,
         );
         assert_eq!(registry.validate([]), Ok(()));
         assert_eq!(registry.order(), ORDER);
         assert_eq!(registry.resolve("open"), Some(CommandKey::new("open")));
-        assert_eq!(registry.resolve("save-file"), Some(CommandKey::new("save")));
         assert_eq!(registry.resolve("close"), None);
         assert_eq!(
             registry.spec(CommandKey::new("save")).map(|spec| spec.key),
             Some(CommandKey::new("save"))
         );
-        assert!(registry.spec(CommandKey::new("save-file")).is_none());
     }
 
     #[test]
@@ -791,7 +761,6 @@ mod tests {
                 spec("undo", CommandOwner::Framework),
                 spec("undo", CommandOwner::Design),
             ],
-            &[],
         );
         assert_eq!(
             problems(&registry),
@@ -819,7 +788,6 @@ mod tests {
                 spec("open", CommandOwner::Project),
                 spec("save", CommandOwner::Project),
             ],
-            &[],
         );
         assert_eq!(
             problems(&registry),
@@ -832,35 +800,9 @@ mod tests {
     }
 
     #[test]
-    fn an_alias_must_name_a_declared_key_without_being_one() {
-        static ORDER: [CommandKey; 2] = [CommandKey::new("open"), CommandKey::new("save")];
-        static ALIASES: [(&str, CommandKey); 2] = [
-            ("open", CommandKey::new("save")),
-            ("export-old", CommandKey::new("export")),
-        ];
-        let registry = Registry::new(
-            &ORDER,
-            vec![
-                spec("open", CommandOwner::Project),
-                spec("save", CommandOwner::Project),
-            ],
-            &ALIASES,
-        );
-        assert_eq!(
-            problems(&registry),
-            [
-                "alias `open` is also a key",
-                "alias `export-old` names `export`, which no owner declares",
-            ]
-        );
-        // An alias is answered before the key it shadows.
-        assert_eq!(registry.resolve("open"), Some(CommandKey::new("save")));
-    }
-
-    #[test]
     fn a_key_a_menu_or_the_framework_names_must_be_declared() {
         static ORDER: [CommandKey; 1] = [CommandKey::new("open")];
-        let registry = Registry::new(&ORDER, vec![spec("open", CommandOwner::Project)], &[]);
+        let registry = Registry::new(&ORDER, vec![spec("open", CommandOwner::Project)]);
         assert_eq!(
             registry.validate([
                 ("the File menu", CommandKey::new("open")),
@@ -876,7 +818,7 @@ mod tests {
     #[test]
     fn a_command_left_out_is_declared_once_and_never_ordered() {
         static ORDER: [CommandKey; 2] = [CommandKey::new("open"), CommandKey::new("add-page")];
-        let registry = Registry::new(&ORDER, vec![spec("open", CommandOwner::Project)], &[])
+        let registry = Registry::new(&ORDER, vec![spec("open", CommandOwner::Project)])
             .with_unlisted(vec![
                 spec("save-page", CommandOwner::Hardcopy),
                 spec("open", CommandOwner::Hardcopy),
@@ -901,7 +843,7 @@ mod tests {
     #[test]
     fn a_command_left_out_may_be_named_by_its_key() {
         static ORDER: [CommandKey; 1] = [CommandKey::new("open")];
-        let registry = Registry::new(&ORDER, vec![spec("open", CommandOwner::Project)], &[])
+        let registry = Registry::new(&ORDER, vec![spec("open", CommandOwner::Project)])
             .with_unlisted(vec![spec("tune", CommandOwner::Simulate)]);
         assert_eq!(
             registry.validate([("framework code", CommandKey::new("tune"))]),

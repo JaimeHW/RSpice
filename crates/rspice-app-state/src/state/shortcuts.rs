@@ -13,8 +13,8 @@ mod types;
 pub use library::{ShortcutProfileLibrary, ShortcutProfileLibraryError};
 pub use profile::shortcut_contexts_overlap;
 pub use profile::{
-    RETIRED_COMMAND_IDS, ShortcutPreferences, ShortcutProfileAudit, ShortcutProfileIssue,
-    ShortcutProfileIssueCode, ShortcutProfileIssueSeverity, shortcut_context_precedence_rank,
+    ShortcutPreferences, ShortcutProfileAudit, ShortcutProfileIssue, ShortcutProfileIssueCode,
+    ShortcutProfileIssueSeverity, shortcut_context_precedence_rank,
 };
 pub use types::{
     ChordTimeoutPolicy, CommandShortcutOverride, ContextPrecedencePolicy,

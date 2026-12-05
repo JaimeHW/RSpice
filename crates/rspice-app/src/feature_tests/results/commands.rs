@@ -132,20 +132,15 @@ fn truthful_results_menu_routes_keep_their_stable_dispatch_identities() {
     }
 }
 
-/// The Studio's commands went with it. The cursor manager's slots became
-/// the linked-cursors toggle, so a shortcut saved against its id keeps
-/// working; the others resolve to nothing, and a profile keeps their
-/// bindings as unknown rather than refusing to load.
+/// The Studio's commands went with it: their ids resolve to nothing, and the
+/// result viewer's own commands answer to theirs.
 #[test]
 fn the_studio_commands_resolve_to_their_result_viewer_successors() {
     let registry = vocabulary::command_registry();
-    for id in ["cursor-manager", "visualization-cursor-manager"] {
-        assert_eq!(
-            registry.resolve(id),
-            Some(ResultsCommand::ToggleLinkedCursors.key())
-        );
-    }
     for id in [
+        "cursor-manager",
+        "visualization-cursor-manager",
+        "visualization-document-properties",
         "visualization-studio",
         "trace-manager",
         "visualization-trace-manager",
@@ -163,10 +158,6 @@ fn the_studio_commands_resolve_to_their_result_viewer_successors() {
         ("family-slicing", ResultsCommand::FamilySlicing),
         (
             "plot-properties",
-            ResultsCommand::VisualizationDocumentProperties,
-        ),
-        (
-            "visualization-document-properties",
             ResultsCommand::VisualizationDocumentProperties,
         ),
         ("compare-datasets", ResultsCommand::CompareResultDatasets),

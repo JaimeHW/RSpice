@@ -42,8 +42,7 @@ pub trait CommandCatalog {
     /// Every command, in registry order.
     fn commands(&self) -> &[CommandKey];
 
-    /// The command a stored id names, a retired id included; `None` for an
-    /// id this build has no command for.
+    /// The command a stored id names; `None` for an id no command has.
     fn resolve(&self, id: &str) -> Option<CommandKey>;
 
     /// The context the command's keys act in; `None` for a key the catalog
