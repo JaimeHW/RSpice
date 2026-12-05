@@ -220,23 +220,21 @@ fn a_junction_click_keeps_a_dot_the_wires_need() {
     ]);
 }
 
-/// Undoing the switch to Sheet 2 and then moving a part on Sheet 1 is a
-/// new edit after the undo: the switch can no longer be redone. Redo
-/// replayed it anyway.
+/// A move undone on Sheet 1 can no longer be redone once anything is drawn,
+/// on Sheet 1 or on Sheet 2: the drawing keeps one history whichever sheet
+/// is in view.
 #[test]
-fn an_edit_after_undo_leaves_nothing_to_redo_in_either_history() {
-    holds(&[
-        Sheet,
-        Undo,
-        Move(vec![Pick::Part(1)], p(40, 0), false),
-        Redo,
-    ]);
+fn an_edit_after_undo_on_either_sheet_cuts_redo() {
+    let moved = Move(vec![Pick::Part(1)], p(40, 0), false);
+    let drawn = Draw(vec![p(400, 300), p(500, 300)]);
+    holds(&[moved.clone(), Undo, drawn.clone(), Redo]);
+    holds(&[moved, Undo, Sheet, drawn, Redo]);
 }
 
-/// The other way round: opening Sheet 2 after undoing a move is a new step,
-/// and the move can no longer be redone.
+/// Opening Sheet 2 after undoing a move on Sheet 1 is navigation, not an
+/// edit: Redo still puts the move back, and shows Sheet 1 to do it.
 #[test]
-fn a_sheet_switch_after_undo_leaves_the_undone_edit_unredoable() {
+fn a_sheet_switch_after_undo_leaves_the_move_redoable() {
     holds(&[
         Move(vec![Pick::Part(1)], p(40, 0), false),
         Undo,
@@ -364,52 +362,53 @@ fn a_dot_pasted_alone_reads_only_the_open_sheets_wires_and_dots() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Opening Sheet 2 is a step in the one undo order. A part placed there
-/// gave the part its sheet, which moved the project's revision, and the
-/// switch could never be undone after that: undo stopped with "the latest
-/// project edit's document or references changed", stranding every step
-/// before it.
+/// Undo and Redo show the sheet each step changed. A part placed on
+/// Sheet 2 and then a wire drawn on Sheet 1: the first Undo takes the wire
+/// back with Sheet 1 in view, the second takes the part back on Sheet 2 and
+/// shows it, and Redo puts each back on its own sheet in turn, showing it.
 #[test]
-fn undo_steps_back_past_a_sheet_switch_once_the_new_sheet_is_edited() {
+fn undo_of_a_part_placed_on_sheet_2_then_a_wire_on_sheet_1_shows_each_sheet_in_turn() {
     let mut bench = Bench::new(&[]);
-    bench.draw_wire(&[Point::new(0, 0), Point::new(100, 0)]);
     bench.activate_sheet(1);
     bench.place(ComponentType::Resistor, Point::new(100, 100), Rotation::R0);
+    bench.activate_sheet(0);
+    bench.draw_wire(&[Point::new(0, 0), Point::new(100, 0)]);
+    let counts = |bench: &Bench| {
+        let document = bench.state().model.schematic.document();
+        (document.components.len(), document.wires.len())
+    };
+    assert_eq!(counts(&bench), (1, 1));
 
     bench.undo();
-    assert!(
-        bench
-            .state()
-            .model
-            .schematic
-            .document()
-            .components
-            .is_empty()
-    );
-    bench.undo();
+    assert_eq!(counts(&bench), (1, 0), "the wire is undone first");
     assert_eq!(
         bench.active_sheet(),
         0,
-        "the switch was not undone: {:?}",
-        bench.state().prompt_text()
+        "Sheet 1, where the wire was, stays in view"
     );
     bench.undo();
-    assert!(
-        bench.state().model.schematic.document().wires.is_empty(),
-        "the wire drawn before the switch was not undone: {:?}",
+    assert_eq!(counts(&bench), (0, 0), "then the part");
+    assert_eq!(
+        bench.active_sheet(),
+        1,
+        "the part's undo shows Sheet 2: {:?}",
         bench.state().prompt_text()
     );
 
     bench.redo();
-    bench.redo();
-    assert_eq!(bench.active_sheet(), 1, "{:?}", bench.state().prompt_text());
-    bench.redo();
-    let document = bench.state().model.schematic.document();
-    assert_eq!(document.wires.len(), 1);
-    assert_eq!(document.components.len(), 1);
-    let part = document.components[0].id;
-    let wire = document.wires[0].id;
+    assert_eq!(counts(&bench), (1, 0), "the part is redone first");
+    assert_eq!(bench.active_sheet(), 1, "on Sheet 2, in view");
+    let part = bench.state().model.schematic.document().components[0].id;
     assert_eq!(bench.sheet_of(part), 1, "the part is back on Sheet 2");
+    bench.redo();
+    assert_eq!(counts(&bench), (1, 1), "then the wire");
+    assert_eq!(
+        bench.active_sheet(),
+        0,
+        "the wire's redo shows Sheet 1: {:?}",
+        bench.state().prompt_text()
+    );
+    let wire = bench.state().model.schematic.document().wires[0].id;
     assert_eq!(bench.sheet_of(wire), 0, "the wire is back on Sheet 1");
 }
 

@@ -11,8 +11,10 @@
 //! - **Dots are junctions.** The dots painted are the points the junction
 //!   rule marks on the design a run reads, and each is where the netlister
 //!   joins three conductor ends or the crossing the dot itself joins.
-//! - **Undo is exact.** Undo puts back the objects, the active sheet and the
-//!   connectivity the edit found, to the bit; redo puts back what it left.
+//! - **Undo is exact.** Undo puts back the objects and the connectivity the
+//!   edit found, to the bit, and redo what it left, each showing the sheet
+//!   the edit was made on. Opening the other sheet is navigation: it changes
+//!   nothing else and leaves both histories as they were.
 //! - **No wire doubles back.** No wire reverses onto itself at a vertex or
 //!   holds a zero-length segment.
 //!
@@ -1057,11 +1059,12 @@ impl Failure {
     }
 }
 
-/// The undo model: what each undo and redo must put back.
+/// The undo model: what each undo and redo must put back, and the sheet
+/// its edit was made on, which it shows.
 #[derive(Default)]
 struct History {
-    undo: Vec<World>,
-    redo: Vec<World>,
+    undo: Vec<(World, usize)>,
+    redo: Vec<(World, usize)>,
 }
 
 /// The open sheet's wires and dots, with the other sheet's left out.
@@ -1169,14 +1172,27 @@ fn step_and_check(
             ));
         }
     }
+    // What undo or redo of an edit leaves: the world on one side of it,
+    // shown on the sheet it was made on.
+    let shown = |world: &World, sheet: usize| World {
+        active: sheet,
+        sheets: world.sheets.clone(),
+    };
     match step {
+        Step::Sheet if after.sheets != before.sheets || after.active == before.active => {
+            return Err(format!(
+                "navigation: opening the other sheet did more than open it\nbefore {before:?}\nafter  {after:?}"
+            ));
+        }
+        Step::Sheet => {}
         Step::Undo => match history.undo.pop() {
-            Some(expected) if after != expected => {
+            Some((world, sheet)) if after != shown(&world, sheet) => {
+                let expected = shown(&world, sheet);
                 return Err(format!(
-                    "undo: the world after undo differs from before the edit\nexpected {expected:?}\nfound    {after:?}"
+                    "undo: the world after undo differs from before the edit, on its sheet\nexpected {expected:?}\nfound    {after:?}"
                 ));
             }
-            Some(_) => history.redo.push(before.clone()),
+            Some((_, sheet)) => history.redo.push((before.clone(), sheet)),
             None if after != *before => {
                 return Err(format!(
                     "undo: with nothing to undo, undo changed the world\nbefore {before:?}\nafter  {after:?}"
@@ -1185,12 +1201,13 @@ fn step_and_check(
             None => {}
         },
         Step::Redo => match history.redo.pop() {
-            Some(expected) if after != expected => {
+            Some((world, sheet)) if after != shown(&world, sheet) => {
+                let expected = shown(&world, sheet);
                 return Err(format!(
-                    "undo: the world after redo differs from after the edit\nexpected {expected:?}\nfound    {after:?}"
+                    "undo: the world after redo differs from after the edit, on its sheet\nexpected {expected:?}\nfound    {after:?}"
                 ));
             }
-            Some(_) => history.undo.push(before.clone()),
+            Some((_, sheet)) => history.undo.push((before.clone(), sheet)),
             None if after != *before => {
                 return Err(format!(
                     "undo: with nothing to redo, redo changed the world\nbefore {before:?}\nafter  {after:?}"
@@ -1199,7 +1216,7 @@ fn step_and_check(
             None => {}
         },
         _ if after != *before => {
-            history.undo.push(before.clone());
+            history.undo.push((before.clone(), before.active));
             history.redo.clear();
         }
         _ => {}

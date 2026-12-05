@@ -14,7 +14,7 @@
 //! library is gone and a Verilog-A compile of a source no longer there, it
 //! raises as requests, answered as the command that took the step returns.
 
-use crate::state::{CellViewRef, UndoSequence, ViewType};
+use crate::state::{CellViewRef, SheetId, UndoSequence, ViewType};
 use crate::workbench::app::actions::stimulus;
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::{HistoryEffects, StagedProjectStep};
@@ -421,7 +421,8 @@ fn take_project_history_step(
 }
 
 /// Take the active document's step `direction`, the symbol editor's own or
-/// the schematic's; false when it holds none to take.
+/// the schematic's, a schematic's on the sheet it changes, brought forward
+/// first; false when it holds none to take.
 fn take_document_history_step(
     parts: &mut HistoryStepParts<'_>,
     direction: HistoryDirection,
@@ -450,6 +451,13 @@ fn take_document_history_step(
     if !can_step {
         return false;
     }
+    let history = parts.model.schematic.history();
+    let restores = match direction {
+        HistoryDirection::Undo => history.undo_snapshot(),
+        HistoryDirection::Redo => history.redo_snapshot(),
+    };
+    let sheet = restores.and_then(|drawing| parts.model.sheet_a_step_changes(drawing));
+    show_sheet_of_step(parts.model, parts.wb, sheet, direction.label());
     let stepped = match direction {
         HistoryDirection::Undo => parts.model.schematic.undo(),
         HistoryDirection::Redo => parts.model.schematic.redo(),
@@ -571,7 +579,8 @@ pub fn redo_project_design(
 
 /// Take the staged step: its document to the front, its record applied, the
 /// schematic it put back taken up and the requests it raises raised, even
-/// when applying it failed part way, and then the model finishes it.
+/// when applying it failed part way, then the model finishes it and the sheet
+/// it changed comes forward.
 fn take_project_step(
     design: SchematicRestoreParts<'_>,
     model: &mut Model,
@@ -584,6 +593,10 @@ fn take_project_step(
     if let Some(destination) = staged.destination().cloned() {
         activate_history_document(&mut *design.symbol, model, wb, &destination, operation);
     }
+    let in_view = model.drawing_on_its_sheets().map(|drawing| {
+        let key = model.workspace.content.active_schematic_reference().key();
+        (key, drawing)
+    });
     let mut effects = HistoryEffects::default();
     let applied = model.apply_project_step(staged, selected_model, &mut effects);
     let HistoryEffects {
@@ -601,7 +614,35 @@ fn take_project_step(
         restore_active_schematic_from_workspace(design, model, wb, runs);
     }
     let applied = applied?;
-    model.finish_project_step(applied)
+    let description = model.finish_project_step(applied)?;
+    if let Some((key, drawing)) = in_view
+        && model.workspace.content.active_schematic_reference().key() == key
+    {
+        let sheet = model.sheet_a_step_changes(&drawing);
+        show_sheet_of_step(model, wb, sheet, operation);
+    }
+    Ok(description)
+}
+
+/// Bring forward `sheet`, the one a history step `operation` changes out of
+/// view, as moving to it does, and say so: an undo never changes what the
+/// reader cannot see, as Virtuoso and KiCad keep the reader where the change
+/// is. Moving there is navigation, no step of its own.
+fn show_sheet_of_step(
+    model: &mut Model,
+    wb: &mut WorkbenchSession,
+    sheet: Option<SheetId>,
+    operation: &str,
+) {
+    let Some(sheet) = sheet else {
+        return;
+    };
+    let name = model.sheet_name(sheet);
+    if model.activate_sheet(sheet, |_| {}).is_ok() {
+        wb.prompt(format!(
+            "{operation} switched to sheet \u{201c}{name}\u{201d} to restore it."
+        ));
+    }
 }
 
 /// Bring the document a history step restores to the front: the editor

@@ -12,8 +12,8 @@
 
 use super::Model;
 use crate::state::{
-    DesignManagementCatalog, SchematicState, Selection, SheetCatalog, SheetDefinition,
-    SheetDeleteReceipt, SheetDeleteResolution, SheetId,
+    DesignManagementCatalog, SchematicSnapshot, SchematicState, Selection, SheetCatalog,
+    SheetDefinition, SheetDeleteReceipt, SheetDeleteResolution, SheetId,
 };
 use crate::workbench::app_state::design_history::DesignManagementHistoryEntry;
 use std::collections::{BTreeMap, HashSet};
@@ -134,6 +134,52 @@ impl Model {
         // ring.
         let index = (current as isize + delta).rem_euclid(count as isize) as usize;
         self.go_to_sheet(index, let_go)
+    }
+
+    /// The sheet a history step between the drawing in view and `other`
+    /// changes, where that is not the sheet in view: Undo and Redo take the
+    /// step there, so nothing changes out of sight. `None` where the step
+    /// changes the sheet in view, or nothing a sheet holds, or the open cell
+    /// view has one sheet.
+    ///
+    /// An object sits where the catalog puts it; one gone from the drawing,
+    /// where `other` saw it; one the catalog has still to place, on the sheet
+    /// in view, as the next sync places it. A step that changes several
+    /// sheets but not the one in view shows the first of them.
+    pub fn sheet_a_step_changes(&self, other: &SchematicSnapshot) -> Option<SheetId> {
+        let catalog = self.multi_sheet_catalog()?;
+        let active = catalog.active_sheet_id()?;
+        let changed = other
+            .objects_differing_from(self.schematic.document())
+            .into_iter()
+            .map(|id| {
+                catalog
+                    .sheet_for_object(id)
+                    .or_else(|| other.sheet_assignments.get(&id).copied())
+                    .unwrap_or(active)
+            })
+            .collect::<HashSet<_>>();
+        if changed.contains(&active) {
+            return None;
+        }
+        catalog
+            .sheets()
+            .iter()
+            .map(|sheet| sheet.id())
+            .find(|sheet| changed.contains(sheet))
+    }
+
+    /// The drawing in view with the sheet each object sits on, for
+    /// [`Self::sheet_a_step_changes`] to read once a step has been taken;
+    /// `None` where the open cell view has no sheet catalog. A catalog of one
+    /// sheet counts: undoing a sheet's deletion gives a second one back.
+    pub fn drawing_on_its_sheets(&self) -> Option<SchematicSnapshot> {
+        let catalog = self.active_sheet_catalog()?;
+        let mut drawing = SchematicSnapshot::capture(self.schematic.document());
+        drawing
+            .sheet_assignments
+            .clone_from(catalog.object_assignments());
+        Some(drawing)
     }
 
     /// Retire everything that named the sheet just left and frame the new one.

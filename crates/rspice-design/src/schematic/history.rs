@@ -1,6 +1,6 @@
 //! Undoable schematic snapshots, bounded committed history, and shared transaction order.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -214,6 +214,61 @@ impl SchematicSnapshot {
             && self.connections == state.connections
             && self.waivers == state.waivers
     }
+
+    /// The objects `document` holds otherwise than this snapshot does: each
+    /// object of any kind that one of the two holds alone or with another
+    /// value. Order alone is no difference, and the document's policy, grid,
+    /// connections and waivers belong to no one object.
+    pub fn objects_differing_from(
+        &self,
+        document: &super::document::SchematicDocument,
+    ) -> BTreeSet<u64> {
+        let mut differing = BTreeSet::new();
+        let out = &mut differing;
+        differing_objects(&self.components, &document.components, |o| o.id, out);
+        differing_objects(&self.wires, &document.wires, |o| o.id, out);
+        differing_objects(&self.buses, &document.buses, |o| o.id, out);
+        differing_objects(&self.bus_taps, &document.bus_taps, |o| o.id, out);
+        differing_objects(&self.junctions, &document.junctions, |o| o.id, out);
+        differing_objects(&self.net_labels, &document.net_labels, |o| o.id, out);
+        differing_objects(&self.design_notes, &document.design_notes, |o| o.id, out);
+        let shapes = &document.documentation_shapes;
+        differing_objects(&self.documentation_shapes, shapes, |o| o.id, out);
+        differing_objects(&self.probes, &document.probes, |o| o.id, out);
+        differing
+    }
+}
+
+/// Add to `differing` each object of one kind that `before` and `after`
+/// do not hold alike: one of them holds it alone, or each holds it with
+/// another value.
+fn differing_objects<T: PartialEq>(
+    before: &[T],
+    after: &[T],
+    id: impl Fn(&T) -> u64,
+    differing: &mut BTreeSet<u64>,
+) {
+    if before == after {
+        return;
+    }
+    let after_by_id = after
+        .iter()
+        .map(|object| (id(object), object))
+        .collect::<HashMap<_, _>>();
+    let mut held_before = HashSet::with_capacity(before.len());
+    for object in before {
+        let key = id(object);
+        held_before.insert(key);
+        if after_by_id.get(&key) != Some(&object) {
+            differing.insert(key);
+        }
+    }
+    differing.extend(
+        after
+            .iter()
+            .map(&id)
+            .filter(|key| !held_before.contains(key)),
+    );
 }
 
 /// A single entry in the undo/redo stack.
@@ -470,6 +525,18 @@ impl SchematicHistory {
     /// Where the next redo step sits in the global order.
     pub fn redo_sequence(&self) -> Option<UndoSequence> {
         self.redo_stack.last().map(|entry| entry.sequence)
+    }
+
+    /// The drawing the next undo puts back, with where each of its objects
+    /// sat.
+    pub fn undo_snapshot(&self) -> Option<&SchematicSnapshot> {
+        self.undo_stack.back().map(|entry| &*entry.before)
+    }
+
+    /// The drawing the next redo puts back, with where each of its objects
+    /// sat.
+    pub fn redo_snapshot(&self) -> Option<&SchematicSnapshot> {
+        self.redo_stack.last().map(|entry| &*entry.before)
     }
 
     /// Where the newest step committed here sits in the global order. A

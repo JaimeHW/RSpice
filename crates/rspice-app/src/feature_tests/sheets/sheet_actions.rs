@@ -524,7 +524,7 @@ fn deleting_an_empty_sheet_asks_nothing() {
 
 /// A sheet that holds objects asks what becomes of them, offering first to
 /// delete them with it. Confirmed so, the sheet and its objects go together
-/// and one undo gives both back.
+/// and one undo gives both back, showing the sheet.
 #[test]
 fn deleting_a_sheet_with_its_objects_is_one_undo_step() {
     let (mut state, first, second) = two_sheet_state();
@@ -564,6 +564,11 @@ fn deleting_a_sheet_with_its_objects_is_one_undo_step() {
     assert_eq!(catalog.sheets().len(), 2);
     assert_eq!(catalog.sheet_for_object(20), Some(second));
     assert_eq!(component_ids(&state), [10, 20]);
+    assert_eq!(
+        active_sheet_id(&state),
+        Some(second),
+        "Undo shows the sheet it gives back"
+    );
 }
 
 /// Moving the objects to a sheet the engineer picked keeps every one of them,

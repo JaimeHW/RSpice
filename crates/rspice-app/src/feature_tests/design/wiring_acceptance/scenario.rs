@@ -276,18 +276,8 @@ fn a_wiring_session_keeps_the_deck_and_the_dots_right_through_undo_and_redo() {
 
     // Sheet 2 draws R11 to R12 over the very coordinates of Sheet 1's T,
     // its paste and its part on the wire. They are another page: nothing on
-    // Sheet 1 splits, joins or gains a dot.
+    // Sheet 1 splits, joins or gains a dot. Opening it is no step.
     bench.activate_sheet(1);
-    done(
-        &bench,
-        "open the second sheet",
-        &[
-            &["R1.-", "R10.-", "R2.+", "R3.+", "R4.-", "R5.+", "R9.-"],
-            &["R6.-", "R7.+"],
-            &["R7.-", "R8.+"],
-        ],
-        &[(0, 200, 100), (0, 200, 140), (0, 230, 100), (0, 250, 100)],
-    );
     bench.place(ComponentType::Resistor, p(100, 100), Rotation::R0);
     done(
         &bench,
@@ -323,15 +313,27 @@ fn a_wiring_session_keeps_the_deck_and_the_dots_right_through_undo_and_redo() {
         &[(0, 200, 100), (0, 200, 140), (0, 230, 100), (0, 250, 100)],
     );
 
-    // Undo every step back to the start, then redo every step to the end.
+    // Undo every step back to the start, then redo every step to the end,
+    // each shown on the sheet it was drawn on: the last three on Sheet 2.
+    let sheet_of_step = |step: usize| usize::from(step >= expected.len() - 3);
     for index in (0..expected.len() - 1).rev() {
         bench.undo();
         check(&bench, &expected[index], "undo to");
+        let undone = &expected[index + 1].step;
+        assert_eq!(
+            bench.active_sheet(),
+            sheet_of_step(index + 1),
+            "undo of `{undone}`"
+        );
     }
-    assert_eq!(bench.active_sheet(), 0, "undo returns to the first sheet");
-    for next in &expected[1..] {
+    for (index, next) in expected.iter().enumerate().skip(1) {
         bench.redo();
         check(&bench, next, "redo of");
+        assert_eq!(
+            bench.active_sheet(),
+            sheet_of_step(index),
+            "redo of `{}`",
+            next.step
+        );
     }
-    assert_eq!(bench.active_sheet(), 1, "redo returns to the second sheet");
 }
