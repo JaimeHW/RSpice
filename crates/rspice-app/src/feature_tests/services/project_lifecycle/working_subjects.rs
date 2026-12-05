@@ -1,6 +1,8 @@
 //! Every subject a save writes moves the dirty answer held between frames:
-//! an edit in any of them reads unsaved, and taking it back reads saved. A
-//! held answer that missed an edit cannot let a close skip its review.
+//! an edit in any of them reads unsaved, and taking it back reads saved; a
+//! change to what a run keeps reads as waiting for the results' own write,
+//! and taking it back as written. A held answer that missed an edit cannot
+//! let a close skip its review.
 
 use super::*;
 use rspice_app_state::state::{
@@ -61,6 +63,41 @@ fn edited_then_undone(
     assert!(!has_unsaved_changes_fresh(&state), "{subject}");
 }
 
+/// `change` to what a run keeps waits for the results' own write and is no
+/// unsaved work, and `undo` reads as written again, from the answer held
+/// between frames, which compares the change once.
+#[cfg(not(target_arch = "wasm32"))]
+fn results_changed_then_undone(
+    subject: &str,
+    change: impl FnOnce(&mut AppState),
+    undo: impl FnOnce(&mut AppState),
+) {
+    let mut state = saved();
+    change(&mut state);
+    let before = comparisons();
+    assert!(
+        results_unsaved(&state),
+        "{subject}: the change reads as written"
+    );
+    assert!(results_unsaved(&state), "{subject}");
+    assert_eq!(
+        comparisons() - before,
+        1,
+        "{subject}: one comparison for the change"
+    );
+    assert!(
+        !has_unsaved_changes_fresh(&state),
+        "{subject}: the change is unsaved work"
+    );
+    undo(&mut state);
+    assert!(
+        !results_unsaved(&state),
+        "{subject}: taking the change back reads as waiting"
+    );
+    assert!(!has_unsaved_changes_fresh(&state), "{subject}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn completed_run() -> SimulationRun {
     let mut run = SimulationRun::new(1);
     run.add_analysis(
@@ -149,12 +186,17 @@ fn an_edit_in_each_saved_subject_reads_unsaved_until_it_is_taken_back() {
             );
         },
     );
-    edited_then_undone(
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_change_to_what_a_run_keeps_waits_for_its_write_until_it_is_taken_back() {
+    results_changed_then_undone(
         "the retained results",
         |state| state.model.simulation.retained.runs.push(completed_run()),
         |state| assert!(state.model.simulation.retained.runs.pop().is_some()),
     );
-    edited_then_undone(
+    results_changed_then_undone(
         "the Results presentation",
         |state| {
             state.results.results.signal_sets.push(SignalSet {

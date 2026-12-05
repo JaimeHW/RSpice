@@ -165,6 +165,7 @@ fn every_persisted_result_input_invalidates_the_snapshot_and_matches_fresh_captu
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn runtime_changes_and_clones_reuse_results_but_invalid_edits_do_not() {
     let (mut state, _) = super::durable_content::retained_results();
@@ -203,14 +204,14 @@ fn runtime_changes_and_clones_reuse_results_but_invalid_edits_do_not() {
     let elapsed = state.model.simulation.retained.runs[0].elapsed_time;
     state.model.simulation.retained.runs[0].elapsed_time = -1.0;
     assert!(snapshot(&state).is_err());
-    assert!(has_unsaved_changes(&state));
-    assert!(active_document_is_dirty(&state));
+    assert!(results_unsaved(&state));
+    assert!(!has_unsaved_changes(&state), "a run is no unsaved work");
     retained.validate().unwrap();
-    assert!(!has_unsaved_changes(&fork));
+    assert!(!results_unsaved(&fork));
     state.model.simulation.retained.runs[0].elapsed_time = elapsed;
     assert!(
-        !has_unsaved_changes(&state),
-        "returning to accepted content must be clean"
+        !results_unsaved(&state),
+        "returning to accepted content reads as written"
     );
 
     // A save checks every signal it writes, whatever the dirty check read.
@@ -251,19 +252,20 @@ fn wide_run(sequence: u64, signals: usize) -> rspice_app_state::state::Simulatio
     run
 }
 
-/// A run that ends is told apart by its identity: the project reads unsaved
-/// at once, and the dirty check neither copies, validates nor digests one
-/// signal of it. Pinning it, noting it or letting it go reads as the edit it
-/// is; going back reads clean.
+/// A run that ends is told apart by its identity: its results wait for their
+/// own write at once, never as unsaved work, and the check neither copies,
+/// validates nor digests one signal of it. Pinning it, noting it or letting
+/// it go reads as the change it is; going back reads as written.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_run_that_ends_reads_unsaved_without_copying_its_signals() {
+fn a_run_that_ends_waits_for_its_write_without_copying_its_signals() {
     let (mut state, _) = super::durable_content::retained_results();
     let baseline = snapshot(&state).unwrap();
     state
         .platform
         .project_lifecycle
         .accept_project(baseline, None);
-    assert!(!has_unsaved_changes(&state));
+    assert!(!results_unsaved(&state));
     let captures = || rspice_app_services::io::WHOLE_RESULT_CAPTURES.with(std::cell::Cell::get);
     let validations =
         || rspice_formats::project_results::RESULT_VALIDATIONS.with(std::cell::Cell::get);
@@ -277,16 +279,17 @@ fn a_run_that_ends_reads_unsaved_without_copying_its_signals() {
         .runs
         .insert(0, wide_run(2, 20_000));
     state.model.simulation.retained.next_run_id = 2;
-    assert!(has_unsaved_changes(&state));
-    assert!(dirty_documents(&state).contains(&ProjectDocumentId::ResultHistory));
+    assert!(results_unsaved(&state));
+    assert!(!has_unsaved_changes(&state), "a run is no unsaved work");
+    assert!(dirty_documents(&state).is_empty());
     let run_id = state.model.simulation.retained.runs[0].run_id;
     assert!(state.model.simulation.set_run_retention(
         run_id,
         rspice_app_state::state::RunRetention::GoldenBaseline,
     ));
-    assert!(has_unsaved_changes(&state));
+    assert!(results_unsaved(&state));
     state.model.simulation.retained.runs[0].note = "the wide one".to_owned();
-    assert!(has_unsaved_changes(&state));
+    assert!(results_unsaved(&state));
 
     assert_eq!(
         captures(),
@@ -299,8 +302,8 @@ fn a_run_that_ends_reads_unsaved_without_copying_its_signals() {
     state.model.simulation.retained.runs.remove(0);
     state.model.simulation.retained.next_run_id = 1;
     assert!(
-        !has_unsaved_changes(&state),
-        "the history as it was saved reads clean"
+        !results_unsaved(&state),
+        "the history as it was saved reads as written"
     );
 }
 

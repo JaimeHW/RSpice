@@ -13,6 +13,7 @@ use rspice_app_services::io::result_segments::{
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
     SaveScope, has_unsaved_changes_fresh,
 };
+use rspice_app_state::state::{ComponentType, Point};
 use rspice_formats::project_results::segment_folder;
 use rspice_project::lifecycle::SaveContinuationEvent;
 use rspice_results::store_reader::{
@@ -63,12 +64,16 @@ fn a_cancelled_save_copying_its_results_leaves_the_project_file_and_its_unsaved_
     std::fs::create_dir_all(&root).unwrap();
     let file = root.join("kept.rspiceproj");
 
-    // The project as it was saved before its run.
+    // The project as it was saved before its run, and a part placed since: the run alone is
+    // no unsaved work, which its results' own write keeps.
     let simulation = std::mem::take(&mut state.model.simulation);
     assert!(state.save_project_to_path(&file));
     state.model.simulation = simulation;
+    state.model.schematic.with_undo("Place", |schematic| {
+        schematic.add_component(ComponentType::Resistor, Point::new(4, 4));
+    });
     let before = std::fs::read(&file).unwrap();
-    assert!(has_unsaved_changes_fresh(&state), "the run is not saved");
+    assert!(has_unsaved_changes_fresh(&state), "the part is not saved");
 
     // Saved to a folder on another volume, the run's segment is copied first.
     place_by_copy_for_tests(true);

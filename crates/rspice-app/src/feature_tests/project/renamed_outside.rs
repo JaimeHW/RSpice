@@ -16,6 +16,7 @@ use rspice_app_services::workbench::lifecycle::project_lifecycle::{
     SaveScope, has_unsaved_changes_fresh,
 };
 use rspice_app_state::product::{DatasetId, ObjectRevision, ResultDocumentId};
+use rspice_app_state::state::{ComponentType, Point};
 use rspice_formats::project_results::segment_folder;
 use rspice_project::lifecycle::SaveContinuationEvent;
 use rspice_vocabulary::diagnostics::LogSeverity;
@@ -199,7 +200,8 @@ fn a_project_renamed_while_closed_opens_by_its_new_name_with_every_run_and_docum
 }
 
 /// Renamed or moved while open, the project's next save writes nothing where its file was and
-/// says why; the session keeps every run, unsaved, and Save As keeps them where the reader picks.
+/// says why; the session keeps every run and the edit the save was for, and Save As keeps them
+/// where the reader picks.
 #[test]
 fn a_project_renamed_while_open_is_not_written_at_its_old_name_and_loses_no_run() {
     let scratch = Scratch::new("renamed-open");
@@ -207,10 +209,13 @@ fn a_project_renamed_while_open_is_not_written_at_its_old_name_and_loses_no_run(
     std::fs::create_dir_all(&folder).unwrap();
     let file = folder.join("amp.rspiceproj");
     let mut state = saved_project(&file, "47n");
-    // A run made since the save, which only the session holds.
+    // A run made since the save, which only the session holds, and a part placed since.
     let _ = run_manual_deck_in(&mut state, &deck(3, "47n"));
     let runs = runs_read(&state);
     assert_eq!(runs.len(), 3);
+    state.model.schematic.with_undo("Place", |schematic| {
+        schematic.add_component(ComponentType::Resistor, Point::new(4, 4));
+    });
 
     for (gone, to) in [
         // Renamed in its folder.

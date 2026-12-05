@@ -498,6 +498,7 @@ fn exhausted_run_sequence_retains_the_import_draft_and_existing_dataset() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn imported_dataset_is_unattributed_stable_immutable_and_saveable() {
     let mut state = loaded_project_state();
@@ -547,8 +548,12 @@ fn imported_dataset_is_unattributed_stable_immutable_and_saveable() {
         Some(&rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId::ResultDataset(run.dataset_id))
     );
     assert!(
-        rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes(&state),
-        "retaining external evidence must dirty canonical result history"
+        rspice_app_services::workbench::lifecycle::project_lifecycle::results_unsaved(&state),
+        "retaining external evidence changes the canonical result history"
+    );
+    assert!(
+        !rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes(&state),
+        "which is written as a run's results are, never unsaved work"
     );
     let project =
         rspice_app_services::workbench::lifecycle::project_lifecycle::snapshot(&state).unwrap();

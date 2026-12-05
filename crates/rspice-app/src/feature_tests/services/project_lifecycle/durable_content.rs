@@ -6,9 +6,12 @@ use rspice_app_results::workbench::documents::result_document::{
     waves::source_waveform_anchor, working_view,
 };
 
+/// Clearing the runs is a change to the result history: it waits for the
+/// results' own write and is no unsaved work, and a save of the document in
+/// front keeps it as a save of every document does.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn cleared_run_sequence_is_dirty_and_survives_scoped_and_all_saves() {
+fn a_cleared_run_sequence_waits_for_its_write_and_any_save_keeps_it() {
     for scope in [SaveScope::ActiveDocument, SaveScope::AllDocuments] {
         let mut state = AppState::default();
         state
@@ -26,8 +29,13 @@ fn cleared_run_sequence_is_dirty_and_survives_scoped_and_all_saves() {
         assert_eq!(state.model.simulation.start_run().id, 1);
         state.model.simulation.clear_runs();
         assert!(state.model.simulation.retained.runs.is_empty());
-        assert!(active_document_is_dirty(&state));
-        assert_eq!(dirty_document_count(&state), 1);
+        assert!(
+            results_unsaved(&state),
+            "the cleared runs wait for their write"
+        );
+        assert!(!has_unsaved_changes(&state), "they are no unsaved work");
+        assert!(!active_document_is_dirty(&state));
+        assert_eq!(dirty_document_count(&state), 0);
         assert_eq!(
             generated_netlist_input_digest(&state).unwrap(),
             solver_input
@@ -152,8 +160,13 @@ fn annotations(project: &ProjectSnapshot) -> serde_json::Value {
     serde_json::to_value(&project.file.workspace.visualization_documents).unwrap()
 }
 
+/// What the reader makes of a run, a marker, a log axis or an expression,
+/// is kept with the run: it waits for the results' own write, is no unsaved
+/// work and no document a revert takes back, and leaves what the solver
+/// reads as it was.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn every_result_annotation_is_dirty_revertible_and_independent_of_solver_inputs() {
+fn every_result_annotation_is_kept_with_the_run_and_independent_of_solver_inputs() {
     for annotation in Annotation::ALL {
         let (mut state, key) = retained_results();
         quick_frame(&mut state);
@@ -164,9 +177,10 @@ fn every_result_annotation_is_dirty_revertible_and_independent_of_solver_inputs(
             .project_lifecycle
             .accept_project(baseline.clone(), None);
         annotation.add(&mut state, key);
-        assert!(has_unsaved_changes(&state), "{annotation:?}");
-        assert!(active_document_is_dirty(&state), "{annotation:?}");
-        assert_eq!(dirty_document_count(&state), 1);
+        assert!(results_unsaved(&state), "{annotation:?}");
+        assert!(!has_unsaved_changes(&state), "{annotation:?}");
+        assert!(!active_document_is_dirty(&state), "{annotation:?}");
+        assert_eq!(dirty_document_count(&state), 0);
         assert_eq!(
             generated_netlist_input_digest(&state).unwrap(),
             solver_input
@@ -178,29 +192,12 @@ fn every_result_annotation_is_dirty_revertible_and_independent_of_solver_inputs(
             serde_json::to_value(&edited.file.simulation_results).unwrap(),
             serde_json::to_value(&baseline.file.simulation_results).unwrap()
         );
-        let token = prepare_revert_active_document(&state).unwrap();
-        confirm_revert_active_document(&mut state, &token).unwrap();
-        assert_eq!(
-            snapshot(&state).unwrap().file.simulation_results,
-            baseline.file.simulation_results
-        );
+        assert!(revert_document(&mut state, ProjectDocumentId::ResultHistory).is_err());
         assert_eq!(
             annotations(&snapshot(&state).unwrap()),
-            annotations(&baseline)
+            annotations(&edited),
+            "{annotation:?}: a revert leaves what the reader made of the run"
         );
-        assert!(!has_unsaved_changes(&state));
-
-        // Revert also restores accepted annotations after they are removed.
-        state
-            .platform
-            .project_lifecycle
-            .accept_project(edited.clone(), None);
-        revert_document(&mut state, ProjectDocumentId::ResultHistory).unwrap();
-        assert_eq!(
-            annotations(&snapshot(&state).unwrap()),
-            annotations(&edited)
-        );
-        assert!(!has_unsaved_changes(&state));
     }
 }
 

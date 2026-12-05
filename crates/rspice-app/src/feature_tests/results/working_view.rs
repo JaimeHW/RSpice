@@ -700,15 +700,15 @@ fn an_edit_of_the_view_made_elsewhere_reaches_the_quick_view() {
     );
 }
 
-/// A tick is unsaved work, and so is its undo: the undo puts the view's
-/// traces back, but the view a save keeps moved on to a new revision, so the
-/// project still holds work the save did not. The frame reads each from the
+/// A tick waits for the results' own write, and so does its undo: the undo
+/// puts the view's traces back, but the view moved on to a new revision the
+/// file does not hold. Neither is unsaved work. The frame reads each from the
 /// view's revision, without capturing the project again.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_tick_and_its_undo_are_unsaved_work() {
+fn a_tick_and_its_undo_wait_for_the_results_write() {
     use rspice_app_services::workbench::lifecycle::project_lifecycle::{
-        has_unsaved_changes_fresh, snapshot, unsaved_work,
+        has_unsaved_changes_fresh, results_unsaved, snapshot, unsaved_work,
     };
     use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
     let host = state_with_current_clean_drc();
@@ -756,8 +756,7 @@ fn a_tick_and_its_undo_are_unsaved_work() {
         let captures = || rspice_project::registry::PROJECT_CAPTURES.with(std::cell::Cell::get);
         let before = captures();
         quick_frame(&mut app.state);
-        let (unsaved, _) = unsaved_work(&app.state);
-        (unsaved, captures() - before)
+        (results_unsaved(&app.state), captures() - before)
     };
 
     app.state.results.results.session.waveform_visibility.set(
@@ -767,30 +766,27 @@ fn a_tick_and_its_undo_are_unsaved_work() {
     assert_eq!(
         read_by_the_frame(&mut app),
         (true, 0),
-        "the tick reads unsaved from the view's revision, with no capture"
+        "the tick reads as waiting from the view's revision, with no capture"
     );
     assert_eq!(input_shown(&app.state, analysis), Some(false));
-    assert!(unsaved(&app), "the tick is unsaved work");
+    assert!(!unsaved(&app), "the tick is no unsaved work");
 
     app.execute_command_key(WorkbenchCommand::Undo.key());
     assert_eq!(
         read_by_the_frame(&mut app),
         (true, 0),
-        "the undo reads unsaved from the view's revision, with no capture"
+        "the undo leaves the view at a revision the file does not hold"
     );
     assert_eq!(input_shown(&app.state, analysis), None, "the undo is drawn");
-    assert!(
-        unsaved(&app),
-        "the undo leaves the view at a revision the save did not keep"
-    );
+    assert!(!unsaved(&app), "the undo is no unsaved work");
 }
 
-/// In a project never saved, a tick is unsaved work, and so is its undo, as
-/// they are against a save: the view moved on from the revision the project
-/// started with.
+/// In a project never saved, a tick is no unsaved work, nor is its undo, as
+/// against a save: the view a run keeps is written with its results, by the
+/// project's first save.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_tick_in_a_project_never_saved_and_its_undo_are_unsaved_work() {
+fn a_tick_in_a_project_never_saved_and_its_undo_are_no_unsaved_work() {
     use rspice_app_services::workbench::lifecycle::project_lifecycle::{
         has_unsaved_changes_fresh, mark_pristine, unsaved_work,
     };
@@ -837,13 +833,10 @@ fn a_tick_in_a_project_never_saved_and_its_undo_are_unsaved_work() {
     );
     quick_frame(&mut app.state);
     assert_eq!(input_shown(&app.state, analysis), Some(false));
-    assert!(unsaved(&app), "the tick is unsaved work");
+    assert!(!unsaved(&app), "the tick is no unsaved work");
 
     app.execute_command_key(WorkbenchCommand::Undo.key());
     quick_frame(&mut app.state);
     assert_eq!(input_shown(&app.state, analysis), None, "the undo is drawn");
-    assert!(
-        unsaved(&app),
-        "the undo leaves the view at a revision the project did not start with"
-    );
+    assert!(!unsaved(&app), "the undo is no unsaved work");
 }
