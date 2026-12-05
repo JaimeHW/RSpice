@@ -81,6 +81,8 @@ thread_local! {
 pub(crate) mod actions;
 #[cfg(target_arch = "wasm32")]
 mod browser_history;
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) mod browser_touch;
 pub(crate) mod code_adapters;
 pub(crate) mod dialogs;
 pub(crate) mod project_transactions;
@@ -992,6 +994,13 @@ impl RSpiceApp {
 }
 
 impl eframe::App for RSpiceApp {
+    /// The browser reports each finger twice; egui is told of one pointer,
+    /// driven by the first finger, as on the desktop.
+    #[cfg(target_arch = "wasm32")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        browser_touch::rewrite(ctx, &mut raw_input.events);
+    }
+
     /// Called on each frame
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.state.assert_project_open_fact();

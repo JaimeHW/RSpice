@@ -5,6 +5,7 @@
 mod armed_array_requests;
 mod armed_move_requests;
 mod armed_stretch_requests;
+mod browser_touch_drawn;
 mod bulk_edit;
 mod bus_tap_placement_drawn;
 mod canvas;
