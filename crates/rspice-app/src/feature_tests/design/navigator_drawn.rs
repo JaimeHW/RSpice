@@ -62,7 +62,6 @@ fn occurrence_rows(app: &RSpiceApp, tree: &NavigatorTreeState) -> Vec<DesignTree
     hierarchy_tree::occurrence_rows(
         &hierarchy_tree::TreeSource {
             projection: projection.as_ref(),
-            sheets: &app.state.model.workspace.content.design_management,
             libraries: &app.state.model.library_manager,
             query: "",
         },
@@ -90,7 +89,7 @@ fn occurrence_states(rows: &[DesignTreeRow]) -> Vec<(InstancePath, OccurrenceSta
     rows.iter()
         .filter_map(|row| match row {
             DesignTreeRow::Occurrence(row) => Some((row.path.clone(), row.state)),
-            DesignTreeRow::Sheet { .. } | DesignTreeRow::Truncated => None,
+            DesignTreeRow::Truncated => None,
         })
         .collect()
 }
@@ -403,46 +402,6 @@ fn a_built_in_device_master_is_inert_in_both_hierarchy_rails() {
             .clone_schematic_editor(&device.key())
             .is_none(),
         "no blank schematic is minted for a cell view the project does not have"
-    );
-}
-
-/// A cell view with one sheet *is* its sheet, so the tree offers a sheet node
-/// only where entering one means something.
-#[test]
-fn sheet_nodes_appear_only_above_one_sheet() {
-    let mut app = RSpiceApp::test_instance();
-    let project = &mut app.state.model.workspace.content;
-    let reference = project.active_view.clone();
-    let key = reference.key();
-    let first = project
-        .design_management
-        .bootstrap_for_cell_view(&key, "Sheet 1", [10])
-        .expect("the fixture cell view takes a sheet catalog");
-    assert!(hierarchy_tree::sheets_of(&project.design_management, &reference).is_empty());
-
-    let catalog = project
-        .design_management
-        .sheet_catalog_mut(&key)
-        .expect("the catalog was just bootstrapped");
-    catalog
-        .create_sheet(
-            rspice_app_state::state::SheetDefinition {
-                name: "Sheet 2".to_owned(),
-            },
-            None,
-        )
-        .expect("a second sheet");
-    catalog
-        .set_active(first)
-        .expect("the first sheet is active");
-
-    let sheets = hierarchy_tree::sheets_of(&project.design_management, &reference);
-    assert_eq!(
-        sheets
-            .iter()
-            .map(|(_, name)| name.as_str())
-            .collect::<Vec<_>>(),
-        ["Sheet 1", "Sheet 2"]
     );
 }
 
@@ -1114,19 +1073,30 @@ fn a_recursive_occurrence_says_why_it_cannot_be_opened() {
     );
 }
 
-/// A flat cell with several sheets lists them under its row, as a cell that
-/// places blocks does.
+/// The occurrence tree names occurrences only: a drawing's sheets are listed
+/// once, in the Sheets section, so a flat cell of two sheets lists none under
+/// its row, even where the reader asked for that row unfolded.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_flat_cell_with_several_sheets_lists_its_sheets() {
+fn a_flat_cell_with_several_sheets_lists_no_sheets_under_its_occurrence() {
     let mut app = two_sheet_named_signals();
     app.state.workbench.activate(Workspace::Design);
     expand_occurrences(&mut app, &[&InstancePath::root()]);
     let panel = NavigatorPanel::open(app);
 
     let rows = panel.rows_under("Occurrences");
-    assert!(rows.iter().any(|row| row == "Input stage"), "{rows:?}");
-    assert!(rows.iter().any(|row| row == "Output stage"), "{rows:?}");
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.contains("Input stage") || row.contains("Output stage")),
+        "{rows:?}"
+    );
+    let sheets = panel.rows_under("Sheets");
+    assert!(
+        sheets.iter().any(|row| row.contains("Input stage"))
+            && sheets.iter().any(|row| row.contains("Output stage")),
+        "{sheets:?}"
+    );
 }
 
 // ------------------------------------------------- a master cell's housekeeping

@@ -527,7 +527,7 @@ fn navigator_path(workspace: &crate::state::ProjectWorkspace) -> (String, String
 ///
 /// It sits under the location line because it narrows what that location
 /// means. The hierarchy above it is never scoped — masters, occurrences and
-/// sheet nodes describe the design's structure, which does not belong to one
+/// sheets describe the design's structure, which does not belong to one
 /// sheet — so only the object rails change when this moves.
 ///
 /// Returns the position chosen this frame, and nothing when it did not move.

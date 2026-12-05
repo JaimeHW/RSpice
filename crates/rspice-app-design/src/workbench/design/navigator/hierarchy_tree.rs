@@ -24,10 +24,7 @@ use crate::state::workspace::{
     ConfigurationExecutionBinding, ConfigurationExecutionPlan, DEFAULT_SCHEMATIC_VIEW,
     DesignProjection,
 };
-use crate::state::{
-    CellViewRef, ComponentType, DesignManagementCatalog, InstancePath, LibraryCellInstance,
-    LibraryManager, SheetId,
-};
+use crate::state::{CellViewRef, ComponentType, InstancePath, LibraryCellInstance, LibraryManager};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
 use crate::workbench::app_state::Model;
@@ -70,11 +67,10 @@ const DEVICE_MASTER_HINT: &str =
 // Model
 // -----------------------------------------------------------------------------
 
-/// What the tree reads: one frozen projection, the project's sheet catalogs,
-/// and the filter the navigator is holding.
+/// What the tree reads: one frozen projection and the filter the navigator is
+/// holding.
 pub struct TreeSource<'a> {
     pub projection: &'a DesignProjection,
-    pub sheets: &'a DesignManagementCatalog,
     /// The project's own libraries, asked only whether a master names a view
     /// they hold — which is what decides whether descending into it lands
     /// anywhere.
@@ -134,30 +130,14 @@ pub struct OccurrenceRow {
 }
 
 /// One row of the occurrence tree, in paint order.
+///
+/// The tree lists occurrences only. A drawing's sheets have their own home in
+/// the navigator's Sheets section and the canvas path chip; listing them here
+/// too would name each sheet twice in one column.
 pub enum DesignTreeRow {
     Occurrence(OccurrenceRow),
-    /// One sheet of the occurrence above it, offered only where its cell view
-    /// has more than one — a single-sheet cell view is its sheet.
-    Sheet {
-        occurrence: InstancePath,
-        id: SheetId,
-        name: String,
-        depth: usize,
-    },
     /// The walk reached [`TREE_ROW_BUDGET`] and stopped.
     Truncated,
-}
-
-impl DesignTreeRow {
-    /// The occurrence this row belongs to: itself for an occurrence, its owner
-    /// for a sheet.
-    fn occurrence(&self) -> Option<&InstancePath> {
-        match self {
-            Self::Occurrence(row) => Some(&row.path),
-            Self::Sheet { occurrence, .. } => Some(occurrence),
-            Self::Truncated => None,
-        }
-    }
 }
 
 /// The occurrence tree, from the design root down to whatever is unfolded.
@@ -207,12 +187,9 @@ impl Walk<'_> {
             .cloned()
             .unwrap_or_else(|| master.cell.clone());
         let authored = authored_view(self.source.libraries, &master);
-        // A cell view with several sheets lists them, whether or not it
-        // places a block, as a flat design's top cell does.
         let expandable = authored
             && !binding.stop_boundary()
-            && (places_instances(self.source.projection, &master)
-                || !sheets_of(self.source.sheets, &master).is_empty());
+            && places_instances(self.source.projection, &master);
         // A filter asks about the whole design, so it unfolds what it finds
         // instead of waiting to be unfolded.
         let unfold = expandable
@@ -251,8 +228,8 @@ impl Walk<'_> {
         Some(rows)
     }
 
-    /// The sheets and the instances one unfolded occurrence owns. Returns
-    /// whether anything below answered to the filter.
+    /// The instances one unfolded occurrence places. Returns whether anything
+    /// below answered to the filter.
     fn visit_children(
         &self,
         path: &InstancePath,
@@ -263,19 +240,6 @@ impl Walk<'_> {
     ) -> bool {
         let filtering = !self.source.query.is_empty();
         let mut matched = false;
-        for (id, name) in sheets_of(self.source.sheets, master) {
-            if filtering && !matches_query(self.source.query, &[name.as_str()]) {
-                continue;
-            }
-            matched = true;
-            *budget = budget.saturating_sub(1);
-            rows.push(DesignTreeRow::Sheet {
-                occurrence: path.clone(),
-                id,
-                name,
-                depth: path.depth() + 1,
-            });
-        }
         ancestry.push(identity(master));
         for placed in placed_instances(self.source.projection, master) {
             let Ok(child) = path.child(&placed.name) else {
@@ -404,26 +368,6 @@ fn materialized<'a>(
         .map(|(_, schematic)| schematic)
 }
 
-/// The sheets of one cell view, in page order, and only where there is more
-/// than one: a single-sheet cell view *is* its sheet, and a node offering to
-/// enter what is already on screen is a row that does nothing.
-pub fn sheets_of(
-    catalog: &DesignManagementCatalog,
-    master: &CellViewRef,
-) -> Vec<(SheetId, String)> {
-    let Some(sheets) = catalog.sheet_catalog(&master.key()) else {
-        return Vec::new();
-    };
-    if sheets.sheets().len() < 2 {
-        return Vec::new();
-    }
-    sheets
-        .sheets()
-        .iter()
-        .map(|sheet| (sheet.id(), sheet.name().to_owned()))
-        .collect()
-}
-
 /// What the resolver recorded against a master that did not resolve: the
 /// condition in its own spelling, and why, where it said why.
 pub struct MasterCondition {
@@ -536,8 +480,8 @@ pub(super) struct TreeRow<'a> {
     /// announce theirs.
     pub announce_meta: bool,
     pub selected: bool,
-    /// The row is where the canvas stands (the occurrence or the sheet in
-    /// front), which is told apart from what is selected.
+    /// The row is where the canvas stands (the occurrence in front), which is
+    /// told apart from what is selected.
     pub current: bool,
 }
 
@@ -980,7 +924,6 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
     let rows = occurrence_rows(
         &TreeSource {
             projection: projection.as_ref(),
-            sheets: &cx.model.workspace.content.design_management,
             libraries: &cx.model.library_manager,
             query: query.as_str(),
         },
@@ -1020,13 +963,11 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
             root.eq_ignore_ascii_case(&content.active_occurrence_or_root().root.key())
         })
         .then(|| content.occurrence_path());
-    let active_sheet = cx.model.active_sheet_id();
     let selected = canvas_selected_occurrence(cx.model);
     let scroll_to = tree.take_scroll_to();
     let mut descend = None;
     let mut locate = None;
     let mut refused = None;
-    let mut enter_sheet = None;
     for entry in &rows {
         let painted = match entry {
             DesignTreeRow::Occurrence(row) => {
@@ -1087,37 +1028,6 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
                 occurrence_context_menu(&response.row, cx, row);
                 Some(response.row)
             }
-            DesignTreeRow::Sheet {
-                occurrence,
-                id,
-                name,
-                depth,
-            } => {
-                let response = tree_row(
-                    ui,
-                    TreeRow {
-                        id: ui
-                            .id()
-                            .with(("navigator-sheet", occurrence.fold_key(), *id)),
-                        level: *depth,
-                        disclosure: None,
-                        icon: WorkbenchIcon::File,
-                        label: name.as_str(),
-                        mono: false,
-                        // The row's own file icon already says it is a
-                        // sheet, on every sheet row there is.
-                        meta: None,
-                        alert: false,
-                        announce_meta: false,
-                        selected: false,
-                        current: active.as_ref() == Some(occurrence) && active_sheet == Some(*id),
-                    },
-                );
-                if response.row.clicked() {
-                    enter_sheet = Some((occurrence.clone(), *id));
-                }
-                Some(response.row)
-            }
             DesignTreeRow::Truncated => {
                 empty_navigator_row(
                     ui,
@@ -1126,22 +1036,16 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
                 None
             }
         };
-        if let (Some(response), Some(target), Some(path)) =
-            (painted, scroll_to.as_ref(), entry.occurrence())
-            && target == path
+        if let (Some(response), Some(target), DesignTreeRow::Occurrence(row)) =
+            (painted, scroll_to.as_ref(), entry)
+            && *target == row.path
         {
             response.scroll_to_me(Some(Align::Center));
         }
     }
     *cx.wb.navigator_trees.for_workspace(workspace) = tree;
 
-    if let Some((occurrence, sheet)) = enter_sheet {
-        open_occurrence(cx.state, cx.model, cx.wb, cx.runs, &occurrence);
-        let outcome = cx
-            .model
-            .activate_sheet(sheet, cx.state.interaction.drag.let_go());
-        let _ = cx.wb.report(outcome);
-    } else if let Some(path) = descend {
+    if let Some(path) = descend {
         open_occurrence(cx.state, cx.model, cx.wb, cx.runs, &path);
     } else if let Some((path, instance)) = locate {
         locate_occurrence(cx, &path, &instance);
