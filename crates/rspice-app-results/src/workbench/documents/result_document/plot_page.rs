@@ -82,6 +82,8 @@ fn band(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PLOT_BAND_GAP;
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            #[cfg(not(target_arch = "wasm32"))]
+            move_plot(ui, state);
             open_in_results = crate::ui::widgets::Button::new("Open in Results")
                 .compact()
                 .show(ui)
@@ -136,6 +138,49 @@ fn band(
         });
     });
     open_in_results
+}
+
+/// The band's end: Pop out, which moves the plot from the dock into a window
+/// of its own for a second monitor, or, in that window, Dock, which puts it
+/// back. A browser shows one window, so the band there has neither.
+#[cfg(not(target_arch = "wasm32"))]
+fn move_plot(ui: &mut Ui, state: &mut ResultsParts<'_>) {
+    let in_window = state.workbench.plot_in_window();
+    let (icon, tooltip) = if in_window {
+        (
+            rspice_ui_kit::icons::Icon::Dock,
+            "Put the plot back in the dock",
+        )
+    } else {
+        (
+            rspice_ui_kit::icons::Icon::PopOut,
+            "Show the plot in its own window",
+        )
+    };
+    let side = ui.spacing().interact_size.y;
+    let pressed = rspice_ui_kit::widgets::IconButton::new(icon)
+        .side(side)
+        .tooltip(tooltip)
+        .show(ui)
+        .clicked();
+    if !pressed {
+        return;
+    }
+    if in_window {
+        state.workbench.dock_plot();
+    } else {
+        // The window first opens over the page it leaves, where the reader
+        // was looking, unless it has stood somewhere before.
+        let page = ui.max_rect().with_max_y(ui.ctx().content_rect().bottom());
+        let screen = ui.ctx().input(|input| input.viewport().inner_rect);
+        if let Some(screen) = screen {
+            state
+                .workbench
+                .plot_window
+                .open_over(page.translate(screen.min.to_vec2()));
+        }
+        state.workbench.pop_out_plot();
+    }
 }
 
 /// The gap between two items of the Plot page's band.

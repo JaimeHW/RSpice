@@ -1716,3 +1716,179 @@ fn a_failed_run_pressed_on_the_drawing_marks_what_it_names() {
     assert!(selection.has_wire(out), "the net the run named is marked");
     assert!(selection.has_component(r1), "so is the part");
 }
+
+/// Whether the plot draws in its own window: the window's band offers Dock.
+fn plot_window_shown(user: &User) -> bool {
+    user.find("Put the plot back in the dock").is_some()
+}
+
+/// The plot's band's Pop out, pressed as a hand does.
+fn pop_out_the_plot(user: &mut User) {
+    user.click("Show the plot in its own window");
+    user.settle();
+}
+
+/// The reader closes the plot's window from its title bar: the host says so
+/// for one frame.
+fn close_the_plot_window(user: &mut User) {
+    use rspice_app_workbench::workbench::state::workbench_session::PlotWindow;
+
+    user.windows.insert(
+        PlotWindow::viewport_id(),
+        egui::ViewportInfo {
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        },
+    );
+    user.frame(Vec::new());
+    user.windows.clear();
+    user.settle();
+}
+
+/// How many plots are drawn: each carries its band's Open in Results.
+fn plots_drawn(user: &User) -> usize {
+    user.named
+        .iter()
+        .filter(|(name, _)| name == "Open in Results")
+        .count()
+}
+
+/// Popping the plot out moves it from the dock into one window of its own
+/// beside the drawing, which stays the page in front and takes the stage
+/// the dock's plot held, as ViVA's graph window and ADS's Data Display stand
+/// beside the schematic.
+#[test]
+fn a_plot_popped_out_plots_in_its_own_window_and_the_drawing_takes_the_stage() {
+    use rspice_app_workbench::workbench::state::workbench_session::PlotPlacement;
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    let docked = user.expect("Schematic canvas");
+    let page = plot_page(&user);
+
+    pop_out_the_plot(&mut user);
+
+    let workbench = &user.app.state.workbench;
+    assert_eq!(workbench.plot_window.placement, PlotPlacement::Window);
+    assert_eq!(workbench.workspace, Workspace::Design);
+    assert!(!workbench.console_visible, "the dock gives up its plot");
+    let canvas = user.expect("Schematic canvas");
+    assert!(
+        canvas.height() >= docked.height() + page.height() - 1.0,
+        "the drawing takes the stage the plot held: {canvas:?} after {docked:?}"
+    );
+    assert!(plot_window_shown(&user), "the plot draws in its own window");
+    assert_eq!(plots_drawn(&user), 1, "one plot, in its window alone");
+}
+
+/// Run pressed on the drawing with the plot popped out plots the new run
+/// in the window where it stands and leaves the drawing in front, with the
+/// keyboard where the reader had it and nothing raised in the corner.
+#[test]
+fn a_run_with_the_plot_popped_out_updates_its_window_and_stays_on_the_drawing() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    let focused = user.focused.clone();
+
+    run_to_its_end(&mut user);
+
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+    assert_eq!(active_run(&user), Some(2), "the window plots the new run");
+    assert!(plot_window_shown(&user));
+    assert_eq!(plots_drawn(&user), 1, "and the dock does not");
+    assert!(
+        !user.app.state.workbench.plot_window_restore,
+        "a run never asks a minimized window back"
+    );
+    assert_eq!(user.focused, focused, "the keyboard stays where it was");
+    assert!(
+        !user
+            .named
+            .iter()
+            .any(|(name, _)| name.starts_with("Show plot:")),
+        "a plot on screen raises no notice"
+    );
+}
+
+/// Closing the plot's window puts the plot away, as collapsing the dock
+/// does: the next run leaves it closed, the status bar states the run and
+/// the window's corner offers Show plot, which opens the window again.
+#[test]
+fn a_closed_plot_window_stays_closed_and_the_corner_offers_the_plot() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+
+    close_the_plot_window(&mut user);
+    assert!(!plot_window_shown(&user), "closing the window closes it");
+    assert_eq!(plots_drawn(&user), 0, "and does not dock the plot");
+
+    run_to_its_end(&mut user);
+
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+    assert!(!plot_window_shown(&user), "a closed window stays closed");
+    assert!(
+        user.named
+            .iter()
+            .any(|(name, _)| name.contains("Run 2 complete")),
+        "the status bar states the run"
+    );
+    let offer = user
+        .named
+        .iter()
+        .find(|(name, _)| name.starts_with("Show plot:"))
+        .map(|(name, _)| name.clone())
+        .expect("the corner offers the run's plot");
+    user.click(&offer);
+    assert!(plot_window_shown(&user), "Show plot opens the window again");
+    assert_eq!(plots_drawn(&user), 1);
+    assert_eq!(active_run(&user), Some(2));
+}
+
+/// Probing a net with the plot in its own window shows the signal there,
+/// opening a closed window and asking a minimized one back, never the dock.
+#[test]
+fn probing_a_net_with_the_plot_popped_out_shows_it_in_the_window() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    close_the_plot_window(&mut user);
+
+    probe_out_wire(&mut user);
+
+    assert!(plot_window_shown(&user), "the probe opens the window");
+    assert_eq!(plots_drawn(&user), 1, "and not the dock");
+    assert!(plotted(&user, "V(out)"));
+    assert!(
+        !user.app.state.workbench.plot_window_restore,
+        "the window's frame took the probe's ask"
+    );
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+}
+
+/// Dock puts the plot back on the dock's Plot page under the drawing, and
+/// the window goes.
+#[test]
+fn dock_puts_the_plot_back_under_the_drawing() {
+    use rspice_app_workbench::workbench::state::workbench_session::PlotPlacement;
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+
+    user.click("Put the plot back in the dock");
+
+    assert_eq!(
+        user.app.state.workbench.plot_window.placement,
+        PlotPlacement::Docked
+    );
+    assert!(!plot_window_shown(&user));
+    assert!(plot_pane_shown(&user), "the dock opens on Plot");
+    assert_eq!(plots_drawn(&user), 1);
+}

@@ -16,7 +16,10 @@ use rspice_app_project::workbench::project::workspace_state::{LibraryCellviewPag
 use rspice_app_state::state::ModelsPage;
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::state::workbench_session::{ConsolePage, WorkspaceDocumentId};
+use rspice_app_workbench::workbench::lifecycle::window_session::ApplicationWindowBounds;
+use rspice_app_workbench::workbench::state::workbench_session::{
+    ConsolePage, PlotPlacement, PlotWindow, WorkspaceDocumentId,
+};
 
 /// A session in mid-work with every persisted field moved off its default:
 /// a closed project that left its documents, a run and an unsaved model edit
@@ -291,6 +294,16 @@ fn populate_workbench(
     workbench.console_maximized = true;
     workbench.focus_mode = true;
     workbench.plot_put_away = true;
+    // The plot popped out onto a second monitor, right of the main one.
+    workbench.plot_window = PlotWindow {
+        placement: PlotPlacement::Window,
+        bounds: ApplicationWindowBounds {
+            position: Some([2_100.0, 140.0]),
+            inner_size: [960.0, 420.0],
+            monitor_size: Some([2_560.0, 1_440.0]),
+            recovery_pending: false,
+        },
+    };
     workbench.navigator_width = 311.0;
     workbench.navigator_width_custom = true;
     workbench.inspector_width = 287.0;

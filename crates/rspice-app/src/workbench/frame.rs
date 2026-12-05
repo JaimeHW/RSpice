@@ -37,6 +37,8 @@ use rspice_app_workbench::workbench::layout::{LayoutSpec, SurfaceDocks};
 use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
 
 pub(in crate::workbench) mod dialog_order;
+#[cfg(not(target_arch = "wasm32"))]
+mod plot_window;
 
 /// Carry out a deck's run or the enabled tests' start that waits for a
 /// Verilog-A compile, once it has ended. Nothing is lent while nothing waits.

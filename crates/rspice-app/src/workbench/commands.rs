@@ -167,7 +167,7 @@ impl ShellCommand {
                     workbench.console_maximized = false;
                 }
                 // A dock opened back onto its plot brings runs back to it.
-                if workbench.dock_shows(ConsolePage::Plot) {
+                if workbench.dock_shows(ConsolePage::Plot) && !workbench.plot_in_window() {
                     workbench.plot_put_away = false;
                 }
             }

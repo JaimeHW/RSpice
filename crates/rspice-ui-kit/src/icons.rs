@@ -51,6 +51,12 @@ pub enum Icon {
     Maximize,
     /// Restore from maximized: two arrows pointing in from opposite corners.
     Restore,
+    /// Move a pane out into a window of its own: an arrow leaving a frame
+    /// through its open corner.
+    PopOut,
+    /// Put a pane back where it docks: an arrow entering a frame through its
+    /// open corner.
+    Dock,
     /// Box-zoom tool: drag a region to magnify it.
     BoxZoom,
     /// Pan tool: drag the viewport.
@@ -119,6 +125,8 @@ impl Icon {
             Self::ZoomFit => "Zoom to fit",
             Self::Maximize => "Maximize",
             Self::Restore => "Restore",
+            Self::PopOut => "Pop out",
+            Self::Dock => "Dock",
             Self::BoxZoom => "Box zoom",
             Self::Pan => "Pan viewport",
             Self::Grid => "Grid",
@@ -208,6 +216,32 @@ impl Icon {
                 Line(&[[13.5, 10.5], [20.0, 4.0]]),
                 Line(&[[10.5, 19.5], [10.5, 13.5], [4.5, 13.5]]),
                 Line(&[[10.5, 13.5], [4.0, 20.0]]),
+            ],
+            // A frame open at its top-right corner, the arrow leaving through
+            // the opening: the pane goes out to a window of its own.
+            Icon::PopOut => &[
+                Line(&[
+                    [11.0, 4.0],
+                    [4.0, 4.0],
+                    [4.0, 20.0],
+                    [20.0, 20.0],
+                    [20.0, 13.0],
+                ]),
+                Line(&[[11.5, 12.5], [20.0, 4.0]]),
+                Line(&[[14.0, 4.0], [20.0, 4.0], [20.0, 10.0]]),
+            ],
+            // The same frame, the arrow coming in through the opening: the
+            // pane goes back where it docks.
+            Icon::Dock => &[
+                Line(&[
+                    [11.0, 4.0],
+                    [4.0, 4.0],
+                    [4.0, 20.0],
+                    [20.0, 20.0],
+                    [20.0, 13.0],
+                ]),
+                Line(&[[20.0, 4.0], [11.5, 12.5]]),
+                Line(&[[11.5, 6.5], [11.5, 12.5], [17.5, 12.5]]),
             ],
             // A marquee holding the region it captured: the outline is the
             // rubber band, the solid block the span it magnifies to.

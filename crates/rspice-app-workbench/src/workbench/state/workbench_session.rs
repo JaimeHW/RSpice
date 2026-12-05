@@ -325,6 +325,112 @@ impl ConsolePage {
     }
 }
 
+/// Where the retained result's plot stands on the pages that plot under
+/// what they author: the dock's Plot page, or a window of its own beside
+/// the main window, for a second monitor, as ViVA's graph window and ADS's
+/// Data Display stand beside the schematic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PlotPlacement {
+    #[default]
+    Docked,
+    Window,
+}
+
+/// The plot's placement, and where its own window stood when it was last
+/// on screen: kept while the plot is docked, so popping it out again puts
+/// the window back on the monitor the reader moved it to.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlotWindow {
+    pub placement: PlotPlacement,
+    pub bounds: crate::workbench::lifecycle::window_session::ApplicationWindowBounds,
+}
+
+/// The plot window's least content: the band and one strip with its axes.
+const PLOT_WINDOW_MIN_SIZE: egui::Vec2 = egui::vec2(360.0, 200.0);
+/// How far inside the main window's corner a plot window found on no
+/// monitor is put back.
+const PLOT_WINDOW_RECOVERY_INSET: f32 = 32.0;
+
+/// Where the plot window's frame and content should be set this frame;
+/// `None` leaves the host's window as it stands, so the reader's own moves
+/// and resizes are never fought.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlotWindowPlacement {
+    pub position: Option<egui::Pos2>,
+    pub inner_size: Option<egui::Vec2>,
+    pub min_inner_size: egui::Vec2,
+}
+
+impl PlotWindow {
+    /// The plot window's own viewport. It is not an application window: it
+    /// takes no documents and is not one of Window's windows.
+    #[must_use]
+    pub fn viewport_id() -> egui::ViewportId {
+        egui::ViewportId::from_hash_of("rspice.plot-window")
+    }
+
+    /// Open the window over `rect`, in screen points, where the plot stood
+    /// in the dock: the first time only. Once the window has stood
+    /// somewhere, it opens there.
+    pub fn open_over(&mut self, rect: egui::Rect) {
+        if self.bounds.position.is_some() {
+            return;
+        }
+        self.bounds.position = Some([rect.min.x, rect.min.y]);
+        self.bounds.inner_size = [
+            rect.width().max(PLOT_WINDOW_MIN_SIZE.x),
+            rect.height().max(PLOT_WINDOW_MIN_SIZE.y),
+        ];
+    }
+
+    /// Keep where the window stands, as the host reports it: its frame's
+    /// corner and its content's size, which are what it opens at. A window
+    /// the host finds on no monitor, its monitor unplugged since the session
+    /// was kept, goes back onto the main window's monitor on its next frame.
+    /// A minimized window stands nowhere on screen and keeps its place.
+    pub fn observe(&mut self, info: &egui::ViewportInfo) {
+        let Some(inner) = info.inner_rect.filter(|_| info.minimized != Some(true)) else {
+            return;
+        };
+        let corner = info.outer_rect.unwrap_or(inner).min;
+        self.bounds.position = Some([corner.x, corner.y]);
+        self.bounds.inner_size = [inner.width(), inner.height()];
+        self.bounds.monitor_size = info.monitor_size.map(|size| [size.x, size.y]);
+        if info.monitor_size.is_none() {
+            self.bounds.recovery_pending = true;
+        }
+    }
+
+    /// Where to set the window this frame. `opening` when the host has no
+    /// such window yet: it opens where it last stood, at its last size. A
+    /// window found on no monitor moves inside the corner of `main`, the
+    /// main window's frame in screen points. Otherwise nothing is set.
+    pub fn placement(&mut self, opening: bool, main: Option<egui::Rect>) -> PlotWindowPlacement {
+        let recovered = if self.bounds.recovery_pending {
+            self.bounds.recovery_pending = false;
+            main.map(|main| main.min + egui::Vec2::splat(PLOT_WINDOW_RECOVERY_INSET))
+        } else {
+            None
+        };
+        let stored = opening
+            .then(|| {
+                self.bounds
+                    .position
+                    .map(|position| egui::pos2(position[0], position[1]))
+            })
+            .flatten();
+        PlotWindowPlacement {
+            position: recovered.or(stored),
+            inner_size: opening.then(|| {
+                egui::vec2(self.bounds.inner_size[0], self.bounds.inner_size[1])
+                    .max(PLOT_WINDOW_MIN_SIZE)
+            }),
+            min_inner_size: PLOT_WINDOW_MIN_SIZE,
+        }
+    }
+}
+
 /// One task of a retained run: the run, by its stable identity, and the
 /// task's place in the run's prepared order (or, for a run prepared with no
 /// task list, its result's place).
@@ -515,6 +621,12 @@ pub struct WorkbenchSession {
     /// the dock as it is; a probe, Show plot or a press of the Plot tab opens
     /// it on Plot again.
     pub plot_put_away: bool,
+    /// Where the plot stands, and where its own window was. With the plot
+    /// in its window, `plot_put_away` says the reader closed that window.
+    pub plot_window: PlotWindow,
+    /// A probe asked to see the plot while its window may stand minimized:
+    /// the window's next frame brings it back, never taking the keyboard.
+    pub plot_window_restore: bool,
     /// Current viewport full-screen intent. Runtime-owned because the host
     /// window, browser, or mobile shell decides whether the request can be
     /// honored and must never restore a stale platform window state.
@@ -681,6 +793,8 @@ impl Default for WorkbenchSession {
             run_press_route: None,
             focus_mode: false,
             plot_put_away: false,
+            plot_window: PlotWindow::default(),
+            plot_window_restore: false,
             full_screen: false,
             full_screen_presentation: false,
             coarse_pointer: false,
@@ -981,12 +1095,12 @@ impl WorkbenchSession {
         self.route_plots_in_dock(self.working_route().surface_id())
     }
 
-    /// Whether the dock's Plot page is in front of the page the reader
-    /// works on, the command palette over it included: a page that plots in
-    /// the dock, with the dock open on Plot.
+    /// Whether the plot is in front of the page the reader works on, the
+    /// command palette over it included: a page that plots in the dock, with
+    /// the dock open on Plot or the plot's own window open.
     #[must_use]
     pub fn plot_page_in_front(&self) -> bool {
-        self.dock_reads_plotted_run() && self.dock_shows(ConsolePage::Plot)
+        self.dock_reads_plotted_run() && self.plot_shown()
     }
 
     fn route_plots_in_dock(&self, surface: SurfaceId) -> bool {
@@ -998,12 +1112,75 @@ impl WorkbenchSession {
         )
     }
 
-    /// Whether the dock offers its Plot page: on a page that plots in the
-    /// dock, while a project is open and holds a result to plot. A page with
-    /// nothing to plot offers no tab for it.
+    /// Whether there is a plot to show: on a page that plots in the dock,
+    /// while a project is open and holds a result to plot.
+    #[must_use]
+    pub fn offers_plot(&self, project_open: bool, has_retained_result: bool) -> bool {
+        project_open && has_retained_result && self.plots_in_dock()
+    }
+
+    /// Whether the dock offers its Plot page: where there is a plot to show
+    /// and the plot is not in its own window. A page with nothing to plot
+    /// offers no tab for it.
     #[must_use]
     pub fn offers_plot_page(&self, project_open: bool, has_retained_result: bool) -> bool {
-        project_open && has_retained_result && self.plots_in_dock()
+        self.offers_plot(project_open, has_retained_result) && !self.plot_in_window()
+    }
+
+    /// Whether the plot stands in a window of its own.
+    #[must_use]
+    pub fn plot_in_window(&self) -> bool {
+        self.plot_window.placement == PlotPlacement::Window
+    }
+
+    /// Whether the plot's own window is open: the plot is in it and the
+    /// reader has not closed it. It draws only where there is a plot to show.
+    #[must_use]
+    pub fn plot_window_open(&self) -> bool {
+        self.plot_in_window() && !self.plot_put_away
+    }
+
+    /// Whether the plot is on screen, wherever it stands: the dock open on
+    /// its Plot page, or the plot's own window open.
+    #[must_use]
+    pub fn plot_shown(&self) -> bool {
+        if self.plot_in_window() {
+            self.plot_window_open()
+        } else {
+            self.dock_shows(ConsolePage::Plot)
+        }
+    }
+
+    /// Pop the plot out into a window of its own, for a second monitor. The
+    /// window opens where it last stood, without taking the keyboard from
+    /// the page, and the page takes the stage the dock's plot held: the dock
+    /// standing on Plot collapses, and leaves Plot for its console.
+    pub fn pop_out_plot(&mut self) {
+        if self.console_page == ConsolePage::Plot {
+            if self.dock_shows(ConsolePage::Plot) {
+                self.console_visible = false;
+                self.console_maximized = false;
+            }
+            self.console_page = ConsolePage::Console;
+        }
+        self.plot_window.placement = PlotPlacement::Window;
+        self.plot_put_away = false;
+    }
+
+    /// Put the plot back on the dock's Plot page, at the height it had
+    /// there. Where its window stood is kept for the next pop-out.
+    pub fn dock_plot(&mut self) {
+        self.plot_window.placement = PlotPlacement::Docked;
+        self.plot_window_restore = false;
+        self.show_plot_page();
+    }
+
+    /// The reader closed the plot's window: the plot is put away, as a
+    /// collapsed dock puts it away. A run then leaves it closed and offers
+    /// Show plot, which opens the window again where it stood.
+    pub fn close_plot_window(&mut self) {
+        self.plot_put_away = true;
+        self.plot_window_restore = false;
     }
 
     /// Whether the dock offers its Measurements page: while Results is in
@@ -1022,13 +1199,19 @@ impl WorkbenchSession {
             && self.console_page == page
     }
 
-    /// Open the dock on its Plot page, as a probe, Show plot and a press of
-    /// the Plot tab ask. Runs open it from now on, until the reader puts it
-    /// away again.
+    /// Show the plot, as a probe, Show plot and a press of the Plot tab ask:
+    /// open the dock on its Plot page, or, with the plot in its own window,
+    /// open that window, brought back if it stands minimized but never given
+    /// the keyboard. Runs show it from now on, until the reader puts it away
+    /// again.
     pub fn show_plot_page(&mut self) {
+        self.plot_put_away = false;
+        if self.plot_in_window() {
+            self.plot_window_restore = true;
+            return;
+        }
         self.open_console();
         self.console_page = ConsolePage::Plot;
-        self.plot_put_away = false;
     }
 
     /// Open the dock on its Calculator page over Results, the one place the
@@ -1056,11 +1239,11 @@ impl WorkbenchSession {
 
     /// Collapse the dock the reader asked to collapse. On a page that plots
     /// in the dock, a run then leaves it collapsed until the reader opens
-    /// the plot again.
+    /// the plot again; a plot in its own window stays as it is.
     pub fn collapse_dock(&mut self) {
         self.console_visible = false;
         self.console_maximized = false;
-        if self.plots_in_dock() {
+        if self.plots_in_dock() && !self.plot_in_window() {
             self.plot_put_away = true;
         }
     }
@@ -1078,10 +1261,10 @@ impl WorkbenchSession {
     }
 
     /// Whether the dock stands at its Plot page's height: Plot is the chosen
-    /// page, on a page that plots in the dock.
+    /// page, on a page that plots in the dock, with the plot docked.
     #[must_use]
     pub fn dock_on_plot(&self) -> bool {
-        self.console_page == ConsolePage::Plot && self.plots_in_dock()
+        self.console_page == ConsolePage::Plot && self.plots_in_dock() && !self.plot_in_window()
     }
 
     /// The height the dock asks for over a stage `stage_height` tall. On the
@@ -1109,9 +1292,9 @@ impl WorkbenchSession {
         }
     }
 
-    /// Whether a run that ends on this page opens the dock on its plot: the
-    /// first run does, and so does every run after it unless the reader put
-    /// the plot away.
+    /// Whether a run that ends on this page shows its plot, in the dock or
+    /// in the plot's own window: the first run does, and so does every run
+    /// after it unless the reader put the plot away.
     #[must_use]
     pub fn run_opens_plot_page(&self) -> bool {
         self.plots_in_dock() && !self.plot_put_away

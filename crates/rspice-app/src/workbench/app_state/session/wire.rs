@@ -40,7 +40,7 @@ use rspice_app_workbench::ui::Theme;
 use rspice_app_workbench::workbench::lifecycle::window_session::WindowSessionRegistry;
 use rspice_app_workbench::workbench::routing::navigation::SurfaceNavigation;
 use rspice_app_workbench::workbench::state::workbench_session::{
-    ConsolePage, WorkbenchSession, WorkspaceDocumentRegistry, WorkspaceLayoutState,
+    ConsolePage, PlotWindow, WorkbenchSession, WorkspaceDocumentRegistry, WorkspaceLayoutState,
     default_console_height, default_inspector_width, default_navigator_width,
 };
 
@@ -255,6 +255,8 @@ pub(crate) struct WorkbenchWire {
     focus_mode: bool,
     #[serde(default)]
     plot_put_away: bool,
+    #[serde(default)]
+    plot_window: PlotWindow,
     #[serde(default = "default_navigator_width")]
     navigator_width: f32,
     #[serde(default)]
@@ -345,6 +347,8 @@ pub(crate) struct WorkbenchWireRef<'a> {
     focus_mode: &'a bool,
     #[serde(default)]
     plot_put_away: &'a bool,
+    #[serde(default)]
+    plot_window: &'a PlotWindow,
     #[serde(default = "default_navigator_width")]
     navigator_width: &'a f32,
     #[serde(default)]
@@ -471,6 +475,8 @@ impl<'a> WorkbenchWireRef<'a> {
             console_maximized,
             focus_mode,
             plot_put_away,
+            plot_window,
+            plot_window_restore: _,
             full_screen: _,
             full_screen_presentation: _,
             coarse_pointer: _,
@@ -524,6 +530,7 @@ impl<'a> WorkbenchWireRef<'a> {
             console_maximized,
             focus_mode,
             plot_put_away,
+            plot_window,
             navigator_width,
             navigator_width_custom,
             inspector_width,
@@ -570,6 +577,7 @@ impl<'a> WorkbenchWireRef<'a> {
             console_maximized: *self.console_maximized,
             focus_mode: *self.focus_mode,
             plot_put_away: *self.plot_put_away,
+            plot_window: *self.plot_window,
             navigator_width: *self.navigator_width,
             navigator_width_custom: *self.navigator_width_custom,
             inspector_width: *self.inspector_width,
@@ -617,6 +625,7 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             console_maximized: &wire.console_maximized,
             focus_mode: &wire.focus_mode,
             plot_put_away: &wire.plot_put_away,
+            plot_window: &wire.plot_window,
             navigator_width: &wire.navigator_width,
             navigator_width_custom: &wire.navigator_width_custom,
             inspector_width: &wire.inspector_width,
@@ -693,6 +702,8 @@ impl WorkbenchWire {
             console_maximized,
             focus_mode,
             plot_put_away,
+            plot_window,
+            plot_window_restore: _,
             full_screen: _,
             full_screen_presentation: _,
             coarse_pointer: _,
@@ -745,6 +756,7 @@ impl WorkbenchWire {
         *console_maximized = self.console_maximized;
         *focus_mode = self.focus_mode;
         *plot_put_away = self.plot_put_away;
+        *plot_window = self.plot_window;
         *navigator_width = self.navigator_width;
         *navigator_width_custom = self.navigator_width_custom;
         *inspector_width = self.inspector_width;

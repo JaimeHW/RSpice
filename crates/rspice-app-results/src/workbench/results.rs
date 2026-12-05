@@ -103,17 +103,19 @@ impl ResultsFeature {
             settle_shown_analysis(&mut cx.state.results, &mut cx.model.simulation, index);
         }
         let viewer = cx.state.results.session.viewer;
-        let keep = cx.wb.dock_shows(crate::workbench::state::ConsolePage::Plot)
-            && viewer_is_available(cx.state.reads(cx.model, cx.wb), viewer);
+        let keep =
+            cx.wb.plot_shown() && viewer_is_available(cx.state.reads(cx.model, cx.wb), viewer);
         if !keep {
             let sheet =
                 opening_sheet(cx.state.reads(cx.model, cx.wb)).unwrap_or(ResultViewer::Waves);
             cx.state.results.session.viewer = sheet;
         }
-        if cx.wb.run_opens_plot_page() {
+        // A plot in its own window is updated where it stands, never
+        // brought back from the Dock's minimized windows by a run.
+        if cx.wb.run_opens_plot_page() && !cx.wb.plot_in_window() {
             cx.wb.show_plot_page();
         }
-        cx.wb.dock_shows(crate::workbench::state::ConsolePage::Plot)
+        cx.wb.plot_shown()
     }
 
     /// Take the navigation offer a notice carried: open Results on the run
@@ -904,7 +906,9 @@ impl CommandSet for ResultsCommand {
                 );
             }
             Self::ShowPlot => {
-                if cx.wb.dock_shows(crate::workbench::state::ConsolePage::Plot) {
+                if cx.wb.plot_window_open() {
+                    cx.wb.close_plot_window();
+                } else if cx.wb.dock_shows(crate::workbench::state::ConsolePage::Plot) {
                     cx.wb.collapse_dock();
                 } else {
                     // A run already shown stays shown; otherwise the plot
@@ -1114,11 +1118,7 @@ impl CommandSet for ResultsCommand {
 
     fn checked(self, reads: &Reads<'_, ResultsFeature>) -> Option<bool> {
         match self {
-            Self::ShowPlot => Some(
-                reads
-                    .wb
-                    .dock_shows(crate::workbench::state::ConsolePage::Plot),
-            ),
+            Self::ShowPlot => Some(reads.wb.plot_shown()),
             Self::ToggleLinkedCursors => Some(linked_cursors(results_reads(reads))),
             Self::ToggleCursorTool => Some(reads.state.results.session.cursor_tool.is_armed()),
             Self::ToggleMinorGrid => Some(reads.state.results.session.show_minor_grid),

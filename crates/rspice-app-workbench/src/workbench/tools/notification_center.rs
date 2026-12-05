@@ -125,16 +125,16 @@ struct PanelView {
     unread_only: bool,
 }
 
-/// The window with the keyboard, or the main window when none of the
-/// application's windows has it. Toasts are drawn there, and so is a panel
-/// that no bell opened.
+/// The application window with the keyboard, or the main window when none
+/// of them has it. Toasts are drawn there, and so is a panel that no bell
+/// opened. The plot's own window holds only the plot, so a reader working
+/// in it has the main window's corner hold them.
 pub fn focused_window(ctx: &egui::Context) -> ViewportId {
+    let plot = crate::workbench::state::workbench_session::PlotWindow::viewport_id();
     ctx.input(|input| {
-        input
-            .raw
-            .viewports
-            .iter()
-            .find_map(|(window, info)| (info.focused == Some(true)).then_some(*window))
+        input.raw.viewports.iter().find_map(|(window, info)| {
+            (info.focused == Some(true) && *window != plot).then_some(*window)
+        })
     })
     .unwrap_or(ViewportId::ROOT)
 }

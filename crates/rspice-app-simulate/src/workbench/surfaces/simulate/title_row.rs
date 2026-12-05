@@ -123,10 +123,7 @@ pub(super) fn page_bar(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, page: Simu
     let action = page_action(page);
     let plot = (page == SimulationPage::Analyses).then(|| {
         let availability = cx.foreign_availability(ids::SHOW_PLOT);
-        let label = if cx
-            .wb
-            .dock_shows(crate::workbench::state::workbench_session::ConsolePage::Plot)
-        {
+        let label = if cx.wb.plot_shown() {
             "Hide plot"
         } else {
             "Show plot"

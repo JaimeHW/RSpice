@@ -1056,6 +1056,8 @@ impl eframe::App for RSpiceApp {
         );
         self.render_frame_chrome(ui);
         self.render_secondary_application_windows(&ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.render_plot_window(&ctx);
         self.refresh_live_checks(&ctx);
         // Whatever raised a request for straight after its call had it
         // answered as that call returned, so the dialog walk starts with

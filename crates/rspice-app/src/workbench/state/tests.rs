@@ -122,6 +122,128 @@ fn a_plot_the_reader_put_away_stays_away_until_they_open_it() {
     assert!(state.run_opens_plot_page());
 }
 
+/// The plot popped out into its own window follows the dock's rules there:
+/// the dock stops offering it, collapsing the dock leaves the window alone,
+/// closing the window puts the plot away until a probe or Show plot opens
+/// it again, and only that probe or Show plot asks a minimized window back.
+/// Dock returns it to the dock's Plot page.
+#[test]
+fn a_plot_in_its_own_window_keeps_the_docks_rules_there() {
+    let mut state = WorkbenchSession::default();
+    state.activate(Workspace::Design);
+    state.show_plot_page();
+
+    state.pop_out_plot();
+    assert!(state.plot_window_open());
+    assert!(
+        !state.dock_shows(ConsolePage::Plot),
+        "the dock gives up its plot"
+    );
+    assert!(!state.offers_plot_page(true, true), "and its Plot tab");
+    assert!(state.offers_plot(true, true));
+    assert!(state.plot_shown() && state.run_opens_plot_page());
+    assert!(!state.plot_window_restore, "popping out asks nothing back");
+
+    state.open_console();
+    state.collapse_dock();
+    assert!(state.plot_window_open(), "the dock's chevron is the dock's");
+
+    state.close_plot_window();
+    assert!(!state.plot_shown());
+    assert!(!state.run_opens_plot_page(), "a closed window stays closed");
+    assert!(state.plot_in_window(), "and is still where the plot stands");
+
+    state.show_plot_page();
+    assert!(state.plot_window_open(), "Show plot opens it again");
+    assert!(state.plot_window_restore, "brought back if minimized");
+    assert!(!state.dock_shows(ConsolePage::Plot), "not in the dock");
+
+    state.dock_plot();
+    assert!(!state.plot_in_window());
+    assert!(state.dock_shows(ConsolePage::Plot), "Dock puts it on Plot");
+    assert!(!state.plot_window_restore);
+}
+
+/// The plot window opens where it last stood, at its last size, and after
+/// that is left where the reader puts it. One the host finds on no monitor,
+/// its monitor gone, goes back inside the main window's corner; one on a
+/// second monitor beside the main one stays there.
+#[test]
+fn the_plot_window_opens_where_it_stood_and_comes_back_from_a_monitor_that_is_gone() {
+    use rspice_app_workbench::workbench::state::workbench_session::PlotWindow;
+
+    let main = egui::Rect::from_min_size(egui::pos2(100.0, 80.0), egui::vec2(1400.0, 900.0));
+    let mut window = PlotWindow::default();
+    window.open_over(egui::Rect::from_min_size(
+        egui::pos2(400.0, 700.0),
+        egui::vec2(1000.0, 260.0),
+    ));
+    let opening = window.placement(true, Some(main));
+    assert_eq!(opening.position, Some(egui::pos2(400.0, 700.0)));
+    assert_eq!(opening.inner_size, Some(egui::vec2(1000.0, 260.0)));
+    window.open_over(egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::vec2(10.0, 10.0),
+    ));
+    assert_eq!(
+        window.placement(true, Some(main)).position,
+        Some(egui::pos2(400.0, 700.0)),
+        "a window that stood somewhere opens there"
+    );
+
+    // On a second monitor right of the main one: kept, and never set again
+    // while it stays open.
+    window.observe(&egui::ViewportInfo {
+        outer_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(2300.0, 140.0),
+            egui::vec2(900.0, 448.0),
+        )),
+        inner_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(2300.0, 168.0),
+            egui::vec2(900.0, 420.0),
+        )),
+        monitor_size: Some(egui::vec2(2560.0, 1440.0)),
+        ..Default::default()
+    });
+    let open = window.placement(false, Some(main));
+    assert_eq!((open.position, open.inner_size), (None, None));
+    let reopened = window.placement(true, Some(main));
+    assert_eq!(reopened.position, Some(egui::pos2(2300.0, 140.0)));
+    assert_eq!(reopened.inner_size, Some(egui::vec2(900.0, 420.0)));
+
+    // Minimized, it is on no monitor and keeps its place.
+    window.observe(&egui::ViewportInfo {
+        inner_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1.0, 1.0),
+        )),
+        minimized: Some(true),
+        monitor_size: None,
+        ..Default::default()
+    });
+    assert_eq!(window.placement(false, Some(main)).position, None);
+    assert_eq!(
+        window.placement(true, Some(main)).position,
+        Some(egui::pos2(2300.0, 140.0))
+    );
+
+    // Its monitor unplugged: the host finds it on none.
+    window.observe(&egui::ViewportInfo {
+        inner_rect: Some(egui::Rect::from_min_size(
+            egui::pos2(2300.0, 168.0),
+            egui::vec2(900.0, 420.0),
+        )),
+        monitor_size: None,
+        ..Default::default()
+    });
+    assert_eq!(
+        window.placement(false, Some(main)).position,
+        Some(egui::pos2(132.0, 112.0)),
+        "back inside the main window's corner"
+    );
+    assert_eq!(window.placement(false, Some(main)).position, None, "once");
+}
+
 #[test]
 fn multi_step_return_reconciles_manager_and_workspace_once_at_final_route() {
     let mut state = WorkbenchSession::default();

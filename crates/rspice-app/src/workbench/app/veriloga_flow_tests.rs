@@ -41,6 +41,9 @@ pub(crate) struct User {
     pub(crate) node_ids: Vec<(String, egui::accesskit::NodeId)>,
     /// The name of the node holding the keyboard in the last frame.
     pub(crate) focused: Option<String>,
+    /// What the host says of its windows beside the main one, on every
+    /// frame until it is changed.
+    pub(crate) windows: egui::ViewportIdMap<egui::ViewportInfo>,
 }
 
 impl User {
@@ -58,6 +61,7 @@ impl User {
             shapes: Vec::new(),
             node_ids: Vec::new(),
             focused: None,
+            windows: egui::ViewportIdMap::default(),
         };
         user.app.symbol_library =
             rspice_app_design::schematic::symbols::SymbolLibrary::load_embedded().ok();
@@ -81,24 +85,27 @@ impl User {
             shapes,
             node_ids,
             focused,
+            windows,
         } = self;
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
-                events,
-                ..Default::default()
-            },
-            |ui| {
-                let ctx = ui.ctx().clone();
-                let before = FrameSimulationInput::capture(&app.state);
-                app.prepare_frame(&ctx);
-                app.render_frame_chrome(ui);
-                app.render_secondary_application_windows(&ctx);
-                app.refresh_live_checks(&ctx);
-                app.render_frame_dialogs(&ctx);
-                app.end_frame(&before);
-            },
-        );
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+            events,
+            ..Default::default()
+        };
+        raw.viewports
+            .extend(windows.iter().map(|(id, info)| (*id, info.clone())));
+        let output = ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx().clone();
+            let before = FrameSimulationInput::capture(&app.state);
+            app.prepare_frame(&ctx);
+            app.render_frame_chrome(ui);
+            app.render_secondary_application_windows(&ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            app.render_plot_window(&ctx);
+            app.refresh_live_checks(&ctx);
+            app.render_frame_dialogs(&ctx);
+            app.end_frame(&before);
+        });
         *shapes = output.shapes;
         named.clear();
         toggled.clear();

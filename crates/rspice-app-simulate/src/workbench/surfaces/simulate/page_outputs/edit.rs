@@ -1116,10 +1116,7 @@ pub(super) fn plot_in_dock(
         visibility,
         selected: None,
     });
-    if !cx
-        .wb
-        .dock_shows(crate::workbench::state::workbench_session::ConsolePage::Plot)
-    {
+    if !cx.wb.plot_shown() {
         cx.execute(ids::SHOW_PLOT);
     }
 }

@@ -930,10 +930,7 @@ fn plot_in_dock(cx: &mut Cx<'_, SimulateFeature>, analysis_index: usize, wavefor
         visibility,
         selected: None,
     });
-    if !cx
-        .wb
-        .dock_shows(crate::workbench::state::workbench_session::ConsolePage::Plot)
-    {
+    if !cx.wb.plot_shown() {
         cx.execute(ids::SHOW_PLOT);
     }
 }
