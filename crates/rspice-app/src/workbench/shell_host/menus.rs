@@ -909,14 +909,14 @@ const WINDOW_MENU: &[MenuEntry] = &[
             Separator,
         ],
     ),
-    command(ShellCommand::NewApplicationWindow).access('N'),
-    MenuEntry::submenu("Move document to", MOVE_DOCUMENT_MENU).access('T'),
-    command(ShellCommand::ReattachDocument).access('R'),
-    // Gathering windows back and finding ones left off screen are a desktop
-    // application's: the browser and a tablet show one window.
+    // Windows beside the main one are a desktop application's: the browser
+    // and a tablet show one window, so they open, gather and recover none.
     MenuEntry::Only(
         MenuContext::DesktopApplication,
         &[
+            command(ShellCommand::NewApplicationWindow).access('N'),
+            MenuEntry::submenu("Move document to", MOVE_DOCUMENT_MENU).access('T'),
+            command(ShellCommand::ReattachDocument).access('R'),
             command(ShellCommand::ConsolidateWindows).access('M'),
             command(ShellCommand::MonitorRecovery).access('O'),
             command(ShellCommand::PopOutPlot).access('U'),
@@ -931,7 +931,10 @@ const WINDOW_MENU: &[MenuEntry] = &[
     command(ShellCommand::NextPane).access('X'),
     Separator,
     MenuEntry::submenu("Layout", LAYOUT_MENU).access('L'),
-    command_as(ShellCommand::WindowManager, "Windows\u{2026}").access('S'),
+    MenuEntry::Only(
+        MenuContext::DesktopApplication,
+        &[command_as(ShellCommand::WindowManager, "Windows\u{2026}").access('S')],
+    ),
 ];
 
 /// Where the document in front goes: a window of its own, or one of the

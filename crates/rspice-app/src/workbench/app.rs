@@ -916,17 +916,15 @@ impl RSpiceApp {
                 builder = builder.with_position(position);
             }
 
-            let title = presentation.title.clone();
-            let (viewport_class, viewport_info, reattach_requested) =
+            let (viewport_class, viewport_info) =
                 ctx.show_viewport_immediate(window.viewport_id(), builder, |ui, class| {
-                    let reattach_requested = if class == egui::ViewportClass::EmbeddedWindow {
-                        crate::workbench::show_embedded_secondary(ui, self, &title)
+                    if class == egui::ViewportClass::EmbeddedWindow {
+                        crate::workbench::show_embedded_secondary(ui, self);
                     } else {
                         crate::workbench::show_secondary(ui, self);
-                        false
-                    };
+                    }
                     let viewport_info = ui.ctx().input(|input| input.viewport().clone());
-                    (class, viewport_info, reattach_requested)
+                    (class, viewport_info)
                 });
 
             self.state.sync_active_schematic_to_workspace();
@@ -939,9 +937,8 @@ impl RSpiceApp {
                     window_state.bounds.recovery_pending = false;
                 }
             }
-            if (viewport_class != egui::ViewportClass::EmbeddedWindow
-                && viewport_info.close_requested())
-                || reattach_requested
+            if viewport_class != egui::ViewportClass::EmbeddedWindow
+                && viewport_info.close_requested()
             {
                 close_windows.push(window);
             }

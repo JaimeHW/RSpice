@@ -110,10 +110,10 @@ const NEXT_DOCUMENT: &[ShortcutBinding] = &[
 const NEXT_PANE: &[ShortcutBinding] = &[primary(chord(Key::F6, false, false, false, "F6"), ALL)];
 const PREVIOUS_PANE: &[ShortcutBinding] =
     &[primary(chord(Key::F6, false, false, true, "Shift+F6"), ALL)];
-const NEW_APPLICATION_WINDOW: &[ShortcutBinding] = &[
-    primary(chord(Key::N, true, true, true, "Ctrl+Shift+Alt+N"), DESKTOP),
-    alternate(chord(Key::W, true, true, true, "Ctrl+Shift+Alt+W"), HOST),
-];
+const NEW_APPLICATION_WINDOW: &[ShortcutBinding] = &[primary(
+    chord(Key::N, true, true, true, "Ctrl+Shift+Alt+N"),
+    DESKTOP,
+)];
 const HELP_CENTER: &[ShortcutBinding] = &[primary(chord(Key::F1, false, false, false, "F1"), ALL)];
 /// Each workspace's chord, by its place on the rail: Alt+1 for the first,
 /// down to Alt+8 for the last. A workspace's key is where the reader sees it.
@@ -154,10 +154,22 @@ impl ShellCommand {
         )
     }
 
-    /// Whether the command moves the plot into a window of its own or back:
-    /// a browser shows one window, so it offers neither.
+    /// Whether the command opens, fills, gathers or lists windows beside the
+    /// main one, or moves the plot into one or back: a browser shows one
+    /// window, so it offers none of them.
     pub(crate) const fn needs_desktop_windows(self) -> bool {
-        matches!(self, Self::PopOutPlot | Self::DockPlot)
+        matches!(
+            self,
+            Self::NewApplicationWindow
+                | Self::DetachDocument
+                | Self::MoveDocumentToWindow
+                | Self::ReattachDocument
+                | Self::ConsolidateWindows
+                | Self::MonitorRecovery
+                | Self::WindowManager
+                | Self::PopOutPlot
+                | Self::DockPlot
+        )
     }
 
     pub(crate) const fn mutates_window_session(self) -> bool {

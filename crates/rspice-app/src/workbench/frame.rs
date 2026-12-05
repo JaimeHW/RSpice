@@ -1196,26 +1196,13 @@ pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
     apply_platform_full_screen_request(ctx, app);
 }
 
-/// Truthful browser/backend fallback for a secondary logical window. The host
-/// embeds it in a movable egui window, so nested top-level panels would escape
-/// that frame; render the owned document surface directly instead.
-pub(crate) fn show_embedded_secondary(ui: &mut egui::Ui, app: &mut RSpiceApp, title: &str) -> bool {
+/// A secondary window drawn by a host that opens no window of its own, as
+/// the headless test host: its document alone, inside the frame egui gives
+/// it, whose input is the main window's. A browser opens no second window.
+pub(crate) fn show_embedded_secondary(ui: &mut egui::Ui, app: &mut RSpiceApp) {
     app.state.reconcile_schematic_drag(ui.ctx(), false);
-    let mut reattach = false;
-    ui.horizontal(|ui| {
-        ui.strong(title);
-        ui.label(format!(
-            "{} workspace \u{00b7} embedded single-host fallback",
-            app.state.workbench.workspace.label()
-        ));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            reattach = ui.button("Reattach to main window").clicked();
-        });
-    });
-    ui.separator();
     show_document(ui, app);
     app.state.reconcile_schematic_drag(ui.ctx(), true);
-    reattach
 }
 
 fn synchronize_activity_stream(ctx: &Context, app: &mut RSpiceApp) {

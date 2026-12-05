@@ -1014,20 +1014,28 @@ fn annotate_dc_operating_point_switches_the_schematic_annotation() {
     }
 }
 
-/// Merge all windows and Recover off-screen windows are a desktop
-/// application's: the browser and a tablet show one window, so Window
-/// leaves them out there. Workspace reaches all eight workspaces, each by
-/// its Alt digit, in the digits' order.
+/// Windows beside the main one are a desktop application's: the browser
+/// and a tablet show one window, so Window offers no way to open, fill,
+/// gather, recover or list them there. Workspace reaches all eight
+/// workspaces, each by its Alt digit, in the digits' order.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn window_gathers_windows_only_on_the_desktop_and_reaches_every_workspace() {
+fn window_opens_and_gathers_windows_only_on_the_desktop_and_reaches_every_workspace() {
     use rspice_app_state::state::command_catalog::CommandPlatform;
     let app = title_test_app();
     let window = application_menu_entries(ApplicationMenu::Window);
     let gathers = |rows: &[String]| {
         rows.iter().any(|row| {
-            row.starts_with("Merge all windows\u{2026} |")
-                || row.starts_with("Recover off-screen windows\u{2026} |")
+            [
+                "New window\u{2026} |",
+                "Move document to >",
+                "Reattach document |",
+                "Merge all windows\u{2026} |",
+                "Recover off-screen windows\u{2026} |",
+                "Windows\u{2026} |",
+            ]
+            .iter()
+            .any(|label| row.starts_with(label))
         })
     };
     let os = egui::os::OperatingSystem::Windows;
