@@ -483,8 +483,9 @@ fn build_cmos_inverter(doc: &mut SchematicDocument) {
     id += 1;
     doc.components.push(vdd);
 
-    // Input pulse — vertical at R0: + (120,220), − (120,260).
-    let mut vin = Component::new(id, ComponentType::VoltageSourcePulse, Point::new(120, 240))
+    // Input pulse — vertical at R0: + (80,220), − (80,260). Its waveform's
+    // lines stand to its right, clear of the wire that feeds both gates.
+    let mut vin = Component::new(id, ComponentType::VoltageSourcePulse, Point::new(80, 240))
         .with_name_value("VIN", "0");
     vin.params = "v2=3.3 td=0 tr=1n tf=1n pw=5n per=10n".to_owned();
     id += 1;
@@ -498,8 +499,8 @@ fn build_cmos_inverter(doc: &mut SchematicDocument) {
     add_wire(
         doc,
         vec![
-            Point::new(120, 220),
-            Point::new(120, 180),
+            Point::new(80, 220),
+            Point::new(80, 180),
             Point::new(160, 180),
         ],
     );
@@ -548,8 +549,8 @@ fn build_cmos_inverter(doc: &mut SchematicDocument) {
     );
     // Ground rail.
     add_wire(doc, vec![Point::new(260, 280), Point::new(260, 320)]);
-    add_wire(doc, vec![Point::new(120, 320), Point::new(360, 320)]);
-    add_wire(doc, vec![Point::new(120, 260), Point::new(120, 320)]);
+    add_wire(doc, vec![Point::new(80, 320), Point::new(360, 320)]);
+    add_wire(doc, vec![Point::new(80, 260), Point::new(80, 320)]);
     add_wire(doc, vec![Point::new(360, 100), Point::new(360, 320)]);
     add_label(doc, Point::new(160, 180), "in");
     add_label(doc, Point::new(330, 180), "out");
