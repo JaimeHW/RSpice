@@ -31,6 +31,7 @@ use super::{
     ForeignPoint, ForeignPortDirection, ForeignSchematic, ForeignShape, ForeignStyle,
     ForeignSymbol, ForeignSymbolDefinition, ForeignTextKind, ForeignTool, ForeignWindow,
 };
+use crate::schematic::bus::{Bus, BusDeclaration};
 use crate::schematic::component::{Component, LibraryCellInstance};
 use crate::schematic::component_display::ComponentDisplayMode;
 use crate::schematic::component_type::ComponentType;
@@ -366,6 +367,7 @@ pub fn import_foreign_schematic(
         markers: Vec::new(),
         device_ties: Vec::new(),
         behaviours: Vec::new(),
+        bus_labels: HashSet::new(),
     };
     for notice in &drawing.notices {
         builder.notice(notice.clone());
@@ -449,6 +451,8 @@ pub fn import_foreign_schematic(
         }
     }
     builder.tie_device_pins();
+    builder.mark_no_connects();
+    builder.place_buses();
     builder.place_flags();
     builder.place_texts();
     builder.place_shapes();
@@ -498,6 +502,8 @@ struct Builder<'a> {
     device_ties: Vec<DeviceTie>,
     /// The subcircuits written for QSPICE's behavioural devices.
     behaviours: Vec<String>,
+    /// Where a KiCad vector label declares the bus it stands on.
+    bus_labels: HashSet<Point>,
 }
 
 type Resolved = (
@@ -2286,6 +2292,10 @@ impl Builder<'_> {
         let mut ports = 0;
         for flag in &self.drawing.flags {
             let at = self.scale(flag.position);
+            // A vector label on a bus is that bus's declaration.
+            if self.bus_labels.contains(&at) && flag.name.contains("..") {
+                continue;
+            }
             self.anchors.insert(at);
             let id = self.id();
             if flag.is_ground() {
@@ -2739,6 +2749,73 @@ impl Builder<'_> {
         }
     }
 
+    /// Marks each pin a no-connect stands on as meant to stay open, as KiCad
+    /// marks it. One standing on no pin marks nothing, and says so.
+    fn mark_no_connects(&mut self) {
+        let mut stray = 0;
+        for point in &self.drawing.no_connects {
+            let at = self.scale(*point);
+            let marked = self
+                .terminals
+                .iter()
+                .filter(|(_, _, terminal)| *terminal == at)
+                .map(|(id, pin, _)| (*id, pin.clone()))
+                .collect::<Vec<_>>();
+            if marked.is_empty() {
+                stray += 1;
+            }
+            for (id, pin) in marked {
+                if let Some(part) = self
+                    .document
+                    .components
+                    .iter_mut()
+                    .find(|part| part.id == id)
+                {
+                    part.set_no_connect(&pin, true);
+                }
+            }
+        }
+        if stray > 0 {
+            self.notice(format!(
+                "{stray} no-connect mark(s) stand on no pin and mark nothing."
+            ));
+        }
+    }
+
+    /// KiCad's buses, drawn as RSpice's, each segment declared by the
+    /// vector label KiCad stands on it (`D[0..7]` declares `D[0:7]`), which
+    /// the bus letters in place of the label. A bus entry stays the wire it
+    /// is drawn as: KiCad joins a bus member by the label on its wire, and so
+    /// does RSpice.
+    fn place_buses(&mut self) {
+        let vectors = self
+            .drawing
+            .flags
+            .iter()
+            .filter_map(|flag| {
+                let (stem, range) = flag.name.split_once('[')?;
+                let (from, to) = range.strip_suffix(']')?.split_once("..")?;
+                let declared = BusDeclaration::parse(&format!("{stem}[{from}:{to}]")).ok()?;
+                Some((self.scale(flag.position), declared))
+            })
+            .collect::<Vec<_>>();
+        for (a, b) in &self.drawing.buses {
+            let (a, b) = (self.scale(*a), self.scale(*b));
+            let declaration =
+                vectors
+                    .iter()
+                    .find(|(at, _)| on_segment(a, b, *at))
+                    .map(|(at, declared)| {
+                        self.bus_labels.insert(*at);
+                        declared.clone()
+                    });
+            let id = self.id();
+            if let Ok(bus) = Bus::segment(id, a, b, declaration) {
+                self.document.buses.push(bus);
+            }
+        }
+    }
+
     fn place_wires(&mut self) {
         let mut segments = Vec::new();
         for (a, b) in &self.drawing.wires {
@@ -2753,7 +2830,7 @@ impl Builder<'_> {
             self.anchors.insert(b);
             segments.push((a, b));
         }
-        if !self.drawing.bus_taps.is_empty() {
+        if !self.drawing.bus_taps.is_empty() && self.drawing.tool != ForeignTool::Kicad {
             self.notice(format!(
                 "{} bus tap(s) became plain wires; RSpice buses are declared, not drawn.",
                 self.drawing.bus_taps.len()

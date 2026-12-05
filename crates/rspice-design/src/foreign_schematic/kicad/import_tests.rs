@@ -416,3 +416,63 @@ fn a_kicad_global_label_draws_kicad_s_outline_round_its_name() {
     // Both names reach every sheet and cell, as a rail's does.
     assert!(output.kind.supply_glyph().is_some());
 }
+
+/// A bus is drawn as an RSpice bus, declared by the vector label on it; its
+/// entries stay wires, and the member labels on them join what KiCad joins.
+/// A no-connect marks the pin it stands on as meant to stay open.
+#[test]
+fn a_bus_its_entries_and_a_no_connect_come_across_as_kicad_draws_them() {
+    let text = schematic(&[
+        placed("Device:R", "R1", "1k", "101.6 50.8 0"),
+        placed("Device:R", "R2", "1k", "127 50.8 0"),
+        r#"(bus (pts (xy 88.9 38.1) (xy 139.7 38.1)))"#.to_owned(),
+        r#"(label "D[0..7]" (at 91.44 38.1 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#
+            .to_owned(),
+        r#"(bus_entry (at 99.06 38.1) (size 2.54 2.54))"#.to_owned(),
+        r#"(bus_entry (at 124.46 38.1) (size 2.54 2.54))"#.to_owned(),
+        wire((101.6, 40.64), (101.6, 46.99)),
+        wire((127.0, 40.64), (127.0, 46.99)),
+        r#"(label "D0" (at 101.6 43.18 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#
+            .to_owned(),
+        r#"(label "D0" (at 127 43.18 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#
+            .to_owned(),
+        r#"(no_connect (at 101.6 54.61))"#.to_owned(),
+    ]);
+    let imported = import(&text);
+    let [bus] = imported.document.buses.as_slice() else {
+        panic!("one bus, not {:?}", imported.document.buses);
+    };
+    assert_eq!(
+        bus.declaration.as_ref().map(ToString::to_string).as_deref(),
+        Some("D[0:7]")
+    );
+    assert_eq!(
+        bus.points,
+        vec![sheet_point(88.9, 38.1), sheet_point(139.7, 38.1)]
+    );
+    assert!(
+        imported
+            .document
+            .net_labels
+            .iter()
+            .all(|label| label.name != "D[0..7]"),
+        "the bus letters its declaration in place of the label"
+    );
+    let nets = terminals(&imported);
+    let net = |part: &str, pin: &str| nets[&(part.to_owned(), pin.to_owned())].0.clone();
+    assert_eq!(net("R1", "+"), "D0");
+    assert_eq!(net("R2", "+"), "D0");
+    let marked = |name: &str| {
+        let part = imported
+            .document
+            .components
+            .iter()
+            .find(|part| part.name == name)
+            .expect("the part");
+        part.no_connect_pins()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marked("R1"), ["-"]);
+    assert!(marked("R2").is_empty());
+}
