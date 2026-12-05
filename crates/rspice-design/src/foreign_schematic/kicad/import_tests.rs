@@ -653,3 +653,56 @@ fn sheet_symbols_of_one_file_are_one_cell_whatever_their_boxes() {
     assert_eq!(at("amp2", "in"), sheet_point(101.6, 83.82));
     assert_eq!(at("amp2", "out"), sheet_point(127.0, 83.82));
 }
+
+/// A field KiCad shows beyond the reference and value is lettered as KiCad
+/// shows it, where and as it stands there; a hidden one RSpice keeps
+/// nowhere is left out and counted.
+#[test]
+fn a_shown_extra_field_is_lettered_where_kicad_shows_it_and_hidden_ones_are_counted() {
+    use crate::schematic::value_label::value_pieces;
+
+    let text = schematic(&[r#"(symbol (lib_id "Device:R") (at 101.6 50.8 0) (unit 1)
+			(property "Reference" "R1" (at 104.14 49.53 0) (effects (font (size 1.27 1.27)) (justify left)))
+			(property "Value" "1k" (at 104.14 52.07 0) (effects (font (size 1.27 1.27)) (justify left)))
+			(property "Tolerance" "5%" (at 104.14 54.61 0) (effects (font (size 1.27 1.27)) (justify left)))
+			(property "Rating" "0.25W" (at 99.06 54.61 0) (show_name yes) (effects (font (size 1.016 1.016)) (justify right)))
+			(property "Footprint" "R_0805" (at 101.6 50.8 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Datasheet" "" (at 101.6 50.8 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Sim.Device" "R" (at 101.6 50.8 0) (effects (font (size 1.27 1.27)) (hide yes))))"#
+        .to_owned()]);
+    let imported = import(&text);
+    let part = &imported.document.components[0];
+    let pieces = value_pieces(part).expect("the texts stand while the part is as it came");
+    let lettered = pieces
+        .iter()
+        .map(|piece| {
+            let LabelPosition::Placed {
+                offset, horizontal, ..
+            } = piece.position
+            else {
+                panic!("{} stands where KiCad put it", piece.text);
+            };
+            (piece.text.as_str(), part.pos + offset, horizontal)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lettered,
+        [
+            ("1k", sheet_point(104.14, 52.07), TextEdge::Start),
+            ("5%", sheet_point(104.14, 54.61), TextEdge::Start),
+            ("Rating: 0.25W", sheet_point(99.06, 54.61), TextEdge::End),
+        ]
+    );
+    assert!(pieces[2].size_percent < pieces[1].size_percent);
+    let notices = imported
+        .notices
+        .iter()
+        .map(|notice| notice.message.as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        notices.contains(
+            &"1 hidden part field(s) were left out (Footprint); RSpice keeps a part's name, value and simulation fields."
+        ),
+        "{notices:?}"
+    );
+}

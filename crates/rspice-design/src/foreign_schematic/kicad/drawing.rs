@@ -48,6 +48,9 @@ pub const SHEET_FILE_FIELD: &str = "Sheetfile";
 pub const SHEET_PATH_FIELD: &str = "Sheetpath";
 /// The field that keeps a part out of the simulation when it reads `0`.
 pub const SIM_ENABLE_FIELD: &str = "Sim.Enable";
+/// The window a field other than the reference and value is lettered in:
+/// LTspice's attribute numbers name none of KiCad's other fields.
+const OTHER_FIELD: u32 = u32::MAX;
 
 impl KicadSchematic {
     /// The drawing in the shared record set every importer reads, as the
@@ -90,7 +93,13 @@ impl KicadSchematic {
             ));
         }
         let mut missing = BTreeSet::new();
+        let mut dropped = BTreeSet::new();
+        let mut dropped_count = 0;
         for symbol in &self.symbols {
+            for field in dropped_fields(symbol) {
+                dropped.insert(field);
+                dropped_count += 1;
+            }
             let Some(library) = self.lib_symbol(symbol.library_symbol()) else {
                 missing.insert(symbol.library_symbol().to_owned());
                 continue;
@@ -196,6 +205,12 @@ impl KicadSchematic {
                 });
             }
             drawing.symbols.push(placed);
+        }
+        if dropped_count > 0 {
+            notices.push(format!(
+                "{dropped_count} hidden part field(s) were left out ({}); RSpice keeps a part's name, value and simulation fields.",
+                dropped.into_iter().collect::<Vec<_>>().join(", ")
+            ));
         }
         if !missing.is_empty() {
             notices.push(format!(
@@ -673,7 +688,7 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSy
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
-    let value_pieces = windows
+    let mut value_pieces = windows
         .iter()
         .find(|window| window.attribute == 3 && !window.hidden)
         .cloned()
@@ -684,7 +699,32 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSy
             window,
         })
         .into_iter()
-        .collect();
+        .collect::<Vec<_>>();
+    // Any other field KiCad shows on the sheet is lettered with the value,
+    // as KiCad shows it and where: text that stands while the part keeps
+    // the value and parameters it came with.
+    value_pieces.extend(
+        symbol
+            .properties
+            .iter()
+            .filter(|field| !field.effects.hidden && !names_the_part(&field.name))
+            .filter_map(|field| {
+                let value = attribute(&attributes, &field.name)?.trim();
+                if value.is_empty() || value == "~" {
+                    return None;
+                }
+                let window = field_window(symbol.at, orientation, field, OTHER_FIELD);
+                Some(ForeignValuePiece {
+                    text: if field.show_name {
+                        format!("{}: {value}", field.name)
+                    } else {
+                        value.to_owned()
+                    },
+                    size_percent: window.size_percent,
+                    window,
+                })
+            }),
+    );
     ForeignSymbol {
         symbol: symbol
             .lib_id
@@ -919,6 +959,29 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         number_hidden: pin.hidden || library.pin_numbers_hidden,
         electrical,
     }
+}
+
+/// Whether a field is the part's reference or value, which every part
+/// letters as its name and value.
+fn names_the_part(field: &str) -> bool {
+    field.eq_ignore_ascii_case("Reference") || field.eq_ignore_ascii_case("Value")
+}
+
+/// The fields a placed symbol hides that RSpice keeps nowhere: any but its
+/// reference, value and simulation fields, when they say anything.
+fn dropped_fields(symbol: &Symbol) -> impl Iterator<Item = &str> {
+    symbol
+        .properties
+        .iter()
+        .filter(|field| {
+            let value = field.value.trim();
+            field.effects.hidden
+                && !names_the_part(&field.name)
+                && !field.name.to_ascii_lowercase().starts_with("sim.")
+                && !value.is_empty()
+                && value != "~"
+        })
+        .map(|field| field.name.as_str())
 }
 
 /// Resolves `${FIELD}` in a field's text from the symbol's fields, as KiCad
