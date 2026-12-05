@@ -527,6 +527,9 @@ fn navigator_search(
 ) -> (PanelSearchKeys, Option<SheetScope>) {
     const ID: &str = "workbench.design.navigator.search";
     const PLACEHOLDER: &str = "Find instance, net or port…";
+    // Beside the scope the field is too narrow at the panel's default width
+    // for the whole hint, which would be cut to "Find instance, n…".
+    const SCOPED_PLACEHOLDER: &str = "Find…";
     let workspace = wb.workspace;
     let mut focus = search_focus_requested::<FocusNavigatorSearch>(ui, &mut wb.outbox);
     let query = wb.navigator_trees.filter_mut(workspace);
@@ -539,17 +542,18 @@ fn navigator_search(
     let options = SheetScope::OPTIONS.map(|option| option.label().to_owned());
     let width = rspice_ui_kit::widgets::select_width(ui, &options);
     let mut chosen = None;
-    let keys = panel_search_keys_beside(ui, query, ID, PLACEHOLDER, &mut focus, width, |ui| {
-        chosen = rspice_ui_kit::widgets::select(
-            ui,
-            "workbench.design.navigator.sheet-scope",
-            "Sheets listed",
-            scope.label(),
-            &options,
-            width,
-        )
-        .map(|index| SheetScope::OPTIONS[index]);
-    });
+    let keys =
+        panel_search_keys_beside(ui, query, ID, SCOPED_PLACEHOLDER, &mut focus, width, |ui| {
+            chosen = rspice_ui_kit::widgets::select(
+                ui,
+                "workbench.design.navigator.sheet-scope",
+                "Sheets listed",
+                scope.label(),
+                &options,
+                width,
+            )
+            .map(|index| SheetScope::OPTIONS[index]);
+        });
     (keys, chosen.filter(|picked| *picked != scope))
 }
 
