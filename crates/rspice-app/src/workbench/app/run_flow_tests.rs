@@ -1871,6 +1871,52 @@ fn probing_a_net_with_the_plot_popped_out_shows_it_in_the_window() {
     assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
 }
 
+/// A run that fails with the plot popped out leaves the window on the curves
+/// it showed rather than blanking it to the failed run's card, and the main
+/// window's Console tells the failure, as for any failed run.
+#[test]
+fn a_failed_run_leaves_the_plot_window_on_its_curves() {
+    use rspice_app_state::diagnostics::{LogAnchor, LogSeverity, LogSource};
+    use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    assert!(user.find("Toggle V(out) visibility").is_some());
+
+    user.app.state.workbench.run_press_route = Some(user.app.state.workbench.current_route());
+    let run = user.app.state.model.simulation.start_run();
+    run.lifecycle = Lifecycle::Running;
+    let failed = run.id;
+    user.frame(Vec::new());
+    let run = &mut user.app.state.model.simulation.retained.runs[0];
+    run.success = false;
+    run.finish_lifecycle(Lifecycle::Failed)
+        .expect("a running run can fail");
+    user.app.state.model.log_buffer.log_anchored(
+        LogSeverity::Error,
+        LogSource::Run,
+        "Run 2 failed: timestep too small",
+        Some(LogAnchor::ResultRun {
+            run_sequence: failed,
+        }),
+    );
+    user.settle();
+
+    assert!(plot_window_shown(&user));
+    assert!(
+        user.find("Toggle V(out) visibility").is_some(),
+        "the window still plots the last run's curve"
+    );
+    assert_eq!(active_run(&user), Some(1));
+    assert!(
+        user.app.state.workbench.console_visible,
+        "the Console tells it"
+    );
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+}
+
 /// Dock puts the plot back on the dock's Plot page under the drawing, and
 /// the window goes.
 #[test]

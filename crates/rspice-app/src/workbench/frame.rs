@@ -546,6 +546,7 @@ fn follow_pressed_run(
                 );
                 app.after_contribution();
             }
+            keep_the_plot_window_on_its_curves(app);
             mark_failure_on_the_drawing(app, sequence, stayed);
             true
         }
@@ -555,6 +556,31 @@ fn follow_pressed_run(
         stayed,
         shown,
         plot_hidden,
+    }
+}
+
+/// Leave the plot's own window on the curves it showed when a run fails, as
+/// ViVA keeps its waveforms when an ADE run fails: a run selects itself as it
+/// starts, and the window, which plots the selected run beside every page but
+/// Results, would otherwise blank to the failed run's card. It goes back to
+/// the newest run with something to plot; the failure is told in the Console,
+/// the status bar and Problems.
+fn keep_the_plot_window_on_its_curves(app: &mut RSpiceApp) {
+    let workbench = &app.state.workbench;
+    if !workbench.plot_window_open()
+        || workbench.workspace == rspice_app_state::workbench::workspace::Workspace::Results
+    {
+        return;
+    }
+    let simulation = &mut app.state.model.simulation;
+    if simulation
+        .active_run()
+        .is_some_and(|run| !run.analyses.is_empty())
+    {
+        return;
+    }
+    if let Some(index) = simulation.retained.newest_retained_result_run_index() {
+        simulation.select_run(index);
     }
 }
 
