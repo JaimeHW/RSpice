@@ -32,7 +32,7 @@ use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureRegistry, Reads, Session,
 };
-use crate::workbench::framework::requests::{PrintActiveView, RevealSheetSection};
+use crate::workbench::framework::requests::{PrintActiveView, RevealSheetSection, SheetRequest};
 use crate::workbench::layout::LayoutSpec;
 use crate::workbench::slots::SheetsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
@@ -89,6 +89,34 @@ impl SheetsFeature {
             },
             layout,
         );
+    }
+
+    /// Carry out what the design navigator's Sheets rail or the canvas path
+    /// chip asked of one sheet, through the actions Design > Sheet runs:
+    /// each states its own outcome, and a delete of a sheet that holds
+    /// objects waits for its confirmation.
+    pub fn answer_sheet_request(cx: &mut Cx<'_, Self>, request: SheetRequest) {
+        let _ = match request {
+            SheetRequest::Open(id) => {
+                sheet_actions::activate_sheet(cx.model, cx.wb, &mut cx.peers, id)
+            }
+            SheetRequest::NewAfter(id) => {
+                sheet_actions::new_sheet_after(cx.model, cx.wb, &mut cx.peers, Some(id))
+            }
+            SheetRequest::Rename { sheet, name } => {
+                sheet_actions::rename_sheet(cx.model, cx.wb, sheet, name)
+            }
+            SheetRequest::Move { sheet, to_index } => {
+                let last = sheet_count(cx.model).saturating_sub(1);
+                sheet_actions::move_sheet(cx.model, cx.wb, sheet, to_index.min(last))
+            }
+            SheetRequest::MoveSelectionTo(id) => {
+                sheet_actions::move_selection_to_sheet(cx.model, cx.wb, id)
+            }
+            SheetRequest::Delete(id) => {
+                sheet_actions::delete_sheet(&mut cx.state.delete_sheet, cx.model, cx.wb, id)
+            }
+        };
     }
 }
 

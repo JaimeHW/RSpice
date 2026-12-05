@@ -485,6 +485,36 @@ impl Request for RevealSheetSection {
     const DRAIN: Drain = Drain::SheetSection;
 }
 
+/// What the design navigator's Sheets rail or the canvas's path chip asks of
+/// one sheet of the open drawing. The sheets feature carries it out through
+/// the same actions as Design > Sheet, once the part that raised it has
+/// drawn, so each states its outcome on the status bar as a command does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SheetRequest {
+    /// Show the sheet on the canvas.
+    Open(crate::state::SheetId),
+    /// Add a sheet directly after this one and show it.
+    NewAfter(crate::state::SheetId),
+    /// Name the sheet `name`.
+    Rename {
+        sheet: crate::state::SheetId,
+        name: String,
+    },
+    /// Put the sheet at `to_index` of the drawing's page order.
+    Move {
+        sheet: crate::state::SheetId,
+        to_index: usize,
+    },
+    /// Move what the canvas has selected onto the sheet.
+    MoveSelectionTo(crate::state::SheetId),
+    /// Delete the sheet; one that holds objects asks what becomes of them.
+    Delete(crate::state::SheetId),
+}
+
+impl Request for SheetRequest {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Put this text on the platform clipboard.
 #[derive(Clone, Debug)]
 pub struct ClipboardText(pub String);

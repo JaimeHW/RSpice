@@ -49,6 +49,7 @@ use crate::workbench::state::Workspace;
 
 mod find_matches;
 pub mod hierarchy_tree;
+pub(in crate::workbench) mod sheets;
 pub mod shelf;
 pub mod stimulus;
 pub mod symbol;
@@ -241,6 +242,9 @@ pub enum DesignNavigatorSection {
     Find,
     Masters,
     Occurrences,
+    /// Drawn only for a drawing of more than one sheet; see
+    /// [`sheets::sheets_section`].
+    Sheets,
     Ports,
     /// Drawn only by a design that places one; see [`rf_port_section`].
     RfPorts,
@@ -261,6 +265,7 @@ impl DesignNavigatorSection {
             Self::Find => "Find",
             Self::Masters => "Masters",
             Self::Occurrences => "Occurrences",
+            Self::Sheets => "Sheets",
             Self::Ports => "Ports",
             Self::RfPorts => "RF ports",
             Self::Nets => "Nets",
@@ -270,9 +275,10 @@ impl DesignNavigatorSection {
     }
 }
 
-pub const DESIGN_NAVIGATOR_SECTION_ORDER: [DesignNavigatorSection; 7] = [
+pub const DESIGN_NAVIGATOR_SECTION_ORDER: [DesignNavigatorSection; 8] = [
     DesignNavigatorSection::Masters,
     DesignNavigatorSection::Occurrences,
+    DesignNavigatorSection::Sheets,
     DesignNavigatorSection::Ports,
     DesignNavigatorSection::RfPorts,
     DesignNavigatorSection::Nets,
@@ -470,6 +476,7 @@ pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                     DesignNavigatorSection::Occurrences => {
                         hierarchy_tree::occurrences_section(ui, cx)
                     }
+                    DesignNavigatorSection::Sheets => sheets::sheets_section(ui, cx),
                     DesignNavigatorSection::Ports => port_section(ui, cx),
                     DesignNavigatorSection::RfPorts => rf_port_section(ui, cx),
                     DesignNavigatorSection::Nets => net_section(ui, cx),

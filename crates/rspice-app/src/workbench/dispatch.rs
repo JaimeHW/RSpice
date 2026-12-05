@@ -59,6 +59,7 @@ use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::commands::ProjectRequest;
 use rspice_app_results::workbench::commands::schematic_cross_probe::ShowSignalOnSchematic;
 use rspice_app_results::workbench::results::ResultsFeature;
+use rspice_app_sheets::workbench::sheets::SheetsFeature;
 use rspice_app_simulate::workbench::simulate::SimulateFeature;
 use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::workbench::workspace::Workspace;
@@ -73,8 +74,8 @@ use rspice_app_workbench::workbench::framework::requests::{
     ExportDataset, FollowSchematicGrid, MarkFailureSites, OpenInDesign, OpenInVerify,
     OpenPropertyEditor, OpenRunSetup, OpenStimulusDefinition, OpenSymbolAuthoring, OpenTestAt,
     PrintActiveView, ProjectFileAction, PromptAfterCommands, RevealExecutedDeck, RevealModel,
-    RunPlanAnyway, SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations,
-    ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
+    RunPlanAnyway, SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowProjectDeck,
+    ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -362,7 +363,8 @@ impl RSpiceApp {
     /// press had done the source feature's part (the updated symbol to open,
     /// the offered device to arm), which the shell once did as the page
     /// returned; then the axis the canvas's Sweep value set on the run set,
-    /// and the run it asked for; then the commands it ran next and what it said once they
+    /// and the run it asked for; then what the design navigator's Sheets
+    /// rail or the canvas path chip asked of a sheet; then the commands it ran next and what it said once they
     /// had run, the print workflow it asked for, the snap that follows a new schematic grid, the
     /// shortcut resolver's reset when a shortcut library was put in use, the
     /// open waveform view starting again from changed defaults, the dataset
@@ -452,6 +454,13 @@ impl RSpiceApp {
                 if taken && sweep.run {
                     app.state.workbench.outbox.push(RunSweep);
                 }
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, request: SheetRequest| {
+                SheetsFeature::answer_sheet_request(&mut features::cx(app), request);
             },
         );
         requests::drain(

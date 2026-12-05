@@ -15,6 +15,7 @@ mod sheet_edit;
 // the browser runner runs no plain test.
 #[cfg(not(target_arch = "wasm32"))]
 mod sheet_inspector;
+mod sheet_navigation;
 mod sheet_strip;
 mod sheet_variables;
 mod sheet_view;
