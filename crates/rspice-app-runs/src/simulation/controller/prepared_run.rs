@@ -437,10 +437,34 @@ pub struct ExportedDesignDeck {
     pub model_library_veriloga: Vec<rspice_simulation::veriloga::ModelLibraryVerilogAFiles>,
     /// What the netlist generator raised while writing the design.
     pub warnings: Vec<String>,
-    /// Why Run refuses the design the deck holds, in Run's words, when it
-    /// does: the deck is written all the same, as a netlister writes one and
-    /// leaves the models to the simulator.
-    pub run_refusal: Option<String>,
+    /// The check of the models the deck names, as Run judges them, for the
+    /// export to make away from the frame once the deck is written. `None`
+    /// in the browser when a library the deck reads has not been imported.
+    pub model_check: Option<ExportModelCheck>,
+}
+
+/// The deck an export writes with its libraries read into it, to be judged
+/// as Run judges the models it names. The deck is written all the same, as
+/// a netlister writes one and leaves the models to the simulator; the check
+/// says what Run will refuse in it.
+#[derive(Debug, Clone)]
+pub struct ExportModelCheck {
+    expanded: String,
+    technology_in_effect: bool,
+}
+
+impl ExportModelCheck {
+    /// Why Run refuses the deck, in Run's words, when a device in it names
+    /// a model nothing defines. It flattens the deck, which on a large
+    /// design takes seconds: made away from the frame.
+    #[must_use]
+    pub fn run_refusal(&self) -> Option<String> {
+        rspice_simulation::execution::preparation::unresolved_models_refusal(
+            &self.expanded,
+            self.technology_in_effect,
+        )
+        .map(|refusal| refusal.message().to_owned())
+    }
 }
 
 /// The design deck a run executes before its includes are read, with the
@@ -673,12 +697,9 @@ impl SimulationController {
         let (design, expanded) = (deck.source.clone(), expanded.ok().map(|(text, _)| text));
         // The models the design names are judged as Run judges them, over
         // the deck with its libraries read in.
-        let run_refusal = expanded.and_then(|expanded| {
-            rspice_simulation::execution::preparation::unresolved_models_refusal(
-                &expanded,
-                model.technology_inputs().project_technology_in_effect(),
-            )
-            .map(|refusal| refusal.message().to_owned())
+        let model_check = expanded.map(|expanded| ExportModelCheck {
+            expanded,
+            technology_in_effect: model.technology_inputs().project_technology_in_effect(),
         });
         let mut source = Self::append_plan_measurements_to_generated_netlist(model, &design)?;
         // A plan nobody has edited runs what its first Run chooses from the
@@ -742,7 +763,7 @@ impl SimulationController {
             netlist: source,
             model_library_veriloga,
             warnings: deck.warnings,
-            run_refusal,
+            model_check,
         })
     }
 

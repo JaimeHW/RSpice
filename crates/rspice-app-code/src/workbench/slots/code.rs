@@ -42,6 +42,9 @@ pub struct SourceState {
     /// The deck's files being read away from the frame to tell whether
     /// their text changed on disk, until the frame loop takes each answer in.
     pub disk_looks: crate::workbench::documents::deck_files::DiskLooks,
+    /// The checks of exported netlists against the models Run reads, made
+    /// away from the frame, until the frame loop records what each found.
+    pub export_checks: crate::workbench::menu_bar::netlist_actions::ExportModelChecks,
 }
 
 impl SourceState {

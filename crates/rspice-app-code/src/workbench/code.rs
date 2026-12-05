@@ -742,7 +742,8 @@ impl SourceFeature {
     /// source editing over, a deck read away from the frame opens, the
     /// Verilog-A import and compile that finished
     /// are taken, the compile a request asked for starts, where the open
-    /// module's symbol stands is measured, and the verdict on a deck's run
+    /// module's symbol stands is measured, what the checks of exported
+    /// netlists found is recorded, and the verdict on a deck's run
     /// prepared away from the frame is taken, before the frame dispatches
     /// runs.
     pub fn poll(cx: &mut Cx<'_, Self>, ctx: &Context) {
@@ -778,6 +779,14 @@ impl SourceFeature {
             &cx.model.workspace.content.active_view,
             cx.model.workspace.content.active_view_type(),
         );
+        crate::workbench::menu_bar::netlist_actions::land_export_model_checks(
+            cx.model,
+            &mut cx.state.export_checks,
+            cx.wb.messages(),
+        );
+        if !cx.state.export_checks.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         deck_run::poll_deck_run(cx);
     }
 

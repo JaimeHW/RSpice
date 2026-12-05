@@ -41,6 +41,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
             crate::workbench::menu_bar::netlist_actions::action_export_netlist_with_io(
                 cx.model,
                 cx.wb,
+                &mut cx.state.export_checks,
                 cx.handles.export_io,
             );
         }

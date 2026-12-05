@@ -36,6 +36,7 @@ pub(crate) fn export_spice(app: &mut crate::RSpiceApp, path: &std::path::Path) {
     action_export_netlist_with_io(
         &mut app.state.model,
         &mut app.state.workbench,
+        &mut app.state.code.export_checks,
         &SavesTo(path.to_path_buf()),
     );
     if !path.exists() {
@@ -333,7 +334,12 @@ fn a_netlist_exported_from_inside_a_block_is_named_after_its_design() {
         path: folder.join("design.spice"),
         suggested: std::cell::RefCell::new(None),
     };
-    action_export_netlist_with_io(&mut app.state.model, &mut app.state.workbench, &io);
+    action_export_netlist_with_io(
+        &mut app.state.model,
+        &mut app.state.workbench,
+        &mut app.state.code.export_checks,
+        &io,
+    );
     let deck = std::fs::read_to_string(folder.join("design.spice")).expect("the deck is written");
     let _ = std::fs::remove_dir_all(&folder);
     assert!(
@@ -381,11 +387,32 @@ fn console_from(
         .collect()
 }
 
+/// The Console lines of severity `severity` recorded from `from` on, once
+/// the checks of the exports made since have ended, frames drawn meanwhile.
+fn console_after_checks(
+    user: &mut crate::workbench::app::veriloga_flow_tests::User,
+    from: usize,
+    severity: rspice_app_state::diagnostics::LogSeverity,
+) -> Vec<String> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(300);
+    while !user.app.state.code.export_checks.is_empty() {
+        assert!(Instant::now() < deadline, "the export's check ends");
+        std::thread::sleep(Duration::from_millis(5));
+        user.frame(Vec::new());
+    }
+    console_from(&user.app, from)
+        .into_iter()
+        .filter(|(said, _)| *said == severity)
+        .map(|(_, line)| line)
+        .collect()
+}
+
 /// A design Run refuses is exported as a netlister exports one: the deck is
 /// written, models left to the simulator, and the Console says in Run's own
-/// words what Run refuses in it. A transient whose stop time does not read
-/// has no card to write, so that export is refused, in the sentence Run
-/// gives.
+/// words what Run refuses in it, from a check that flattens the deck once,
+/// away from the frame. A transient whose stop time does not read has no
+/// card to write, so that export is refused, in the sentence Run gives.
 #[test]
 fn an_export_of_a_design_run_refuses_says_what_run_refuses() {
     use crate::workbench::app::veriloga_flow_tests::User;
@@ -414,17 +441,19 @@ fn an_export_of_a_design_run_refuses_says_what_run_refuses() {
     let mut user = User::new(app);
     let from = user.app.state.model.log_buffer.entries().count();
     let path = folder.join("inverter.spice");
+    let checks = rspice_simulation::execution::preparation::model_checks_on_this_thread();
     export_spice(&mut user.app, &path);
     let deck = std::fs::read_to_string(&path).expect("the deck is written");
     assert!(
         deck.to_ascii_lowercase().contains("nosuchmodel"),
         "the deck names the model as drawn:\n{deck}"
     );
-    let warnings = console_from(&user.app, from)
-        .into_iter()
-        .filter(|(severity, _)| *severity == LogSeverity::Warning)
-        .map(|(_, line)| line)
-        .collect::<Vec<_>>();
+    let warnings = console_after_checks(&mut user, from, LogSeverity::Warning);
+    assert_eq!(
+        rspice_simulation::execution::preparation::model_checks_on_this_thread(),
+        checks,
+        "neither the export nor a frame flattens the deck to check it"
+    );
     let refusal = run_refusals(&mut user)
         .into_iter()
         .find(|blocker| blocker.observed.contains("unknown model"))
@@ -462,17 +491,14 @@ fn an_export_of_a_design_run_refuses_says_what_run_refuses() {
     action_export_netlist_with_io(
         &mut user.app.state.model,
         &mut user.app.state.workbench,
+        &mut user.app.state.code.export_checks,
         &SavesTo(path.clone()),
     );
     assert!(
         !path.exists(),
         "a deck with no transient card is not written"
     );
-    let errors = console_from(&user.app, from)
-        .into_iter()
-        .filter(|(severity, _)| *severity == LogSeverity::Error)
-        .map(|(_, line)| line)
-        .collect::<Vec<_>>();
+    let errors = console_after_checks(&mut user, from, LogSeverity::Error);
     let refusal = run_refusals(&mut user)
         .into_iter()
         .find(|blocker| blocker.check == "Analyses")

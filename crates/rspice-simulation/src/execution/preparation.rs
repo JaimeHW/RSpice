@@ -1526,6 +1526,19 @@ pub(crate) fn reject_unresolved_models_in(
     ))
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static MODEL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many decks this thread has flattened to judge the models they name
+/// ([`unresolved_models_refusal`]), so a test can hold a frame to none.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn model_checks_on_this_thread() -> usize {
+    MODEL_CHECKS.with(std::cell::Cell::get)
+}
+
 /// What Run refuses in `executable_netlist`, a design's deck with its
 /// includes read into it, when a device names a model nothing defines: the
 /// refusal Run's preparation makes, in its words. `None` when every model is
@@ -1545,6 +1558,8 @@ pub fn unresolved_models_refusal(
     // As Run flattens it: the statistical draws restarted, so the devices
     // read are the ones its model bins resolve.
     parsed.params.restart_statistical_stream();
+    #[cfg(any(test, feature = "test-support"))]
+    MODEL_CHECKS.with(|count| count.set(count.get() + 1));
     let flattened = rspice_core::netlist::flatten_netlist_with_models_config_with_abort(
         &parsed,
         rspice_core::netlist::FlattenerConfig {
@@ -1800,6 +1815,31 @@ mod tests {
             "{read:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The models an exported deck names are judged over one flattening of
+    /// it, as Run's preparation judges them over its own.
+    #[test]
+    fn judging_a_decks_models_flattens_it_once() {
+        let deck = "judged\n.subckt cell a b\nD1 a b nosuch\n.ends\n\
+                    X1 in 0 cell\nX2 in 0 cell\nV1 in 0 1\n.op\n.end\n";
+        let (flattenings, checks) = (
+            rspice_core::netlist::flattenings_on_this_thread(),
+            model_checks_on_this_thread(),
+        );
+        let refusal = unresolved_models_refusal(deck, false).expect("Run refuses the diodes");
+        assert!(
+            refusal
+                .message()
+                .contains("X2.D1 (Diode) references unknown model 'NOSUCH'"),
+            "{}",
+            refusal.message()
+        );
+        assert_eq!(
+            rspice_core::netlist::flattenings_on_this_thread() - flattenings,
+            1
+        );
+        assert_eq!(model_checks_on_this_thread() - checks, 1);
     }
 
     /// A deck of `fanout`^`levels` resistors placed through `levels`

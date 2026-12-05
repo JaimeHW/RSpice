@@ -4,11 +4,75 @@
 //! workspace it writes a copy of that deck instead. It records in the
 //! model's Console, and a refusal is prompted on the session's status bar.
 
+use std::sync::{Arc, Mutex, mpsc};
+
 use super::netlist_export::record_netlist_warnings_in;
 use crate::diagnostics::{LogSeverity, LogSource};
+use crate::simulation::controller::prepared_run::ExportModelCheck;
 use crate::workbench::app_state::Model;
 use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
 use crate::workbench::{MessageCatalog, MessageId, WorkbenchSession};
+
+/// The checks of exported netlists against the models Run reads, each made
+/// away from the frame, until the frame loop records what it found
+/// ([`land_export_model_checks`]).
+#[derive(Debug, Clone, Default)]
+pub struct ExportModelChecks(Vec<Arc<Mutex<mpsc::Receiver<Option<String>>>>>);
+
+impl ExportModelChecks {
+    /// Whether no check is being made.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Make `check` away from the frame: it flattens the deck, which on a
+    /// large design takes seconds. Where there are no threads, in the
+    /// browser, it is made now.
+    fn start(&mut self, check: ExportModelCheck) {
+        let (sender, refusal) = mpsc::channel();
+        self.0.push(Arc::new(Mutex::new(refusal)));
+        rspice_app_services::workbench::platform::spawn_or_inline(move || {
+            let _ = sender.send(check.run_refusal());
+        });
+    }
+
+    /// What the checks that ended since the last call found, in the order
+    /// their exports were made: what Run refuses in each deck, if anything.
+    fn take_landed(&mut self) -> Vec<Option<String>> {
+        let mut landed = Vec::new();
+        self.0.retain(|check| {
+            let Ok(check) = check.lock() else {
+                return false;
+            };
+            match check.try_recv() {
+                Ok(refusal) => {
+                    landed.push(refusal);
+                    false
+                }
+                Err(mpsc::TryRecvError::Empty) => true,
+                Err(mpsc::TryRecvError::Disconnected) => false,
+            }
+        });
+        landed
+    }
+}
+
+/// Record in the Console what the checks of exported netlists that have
+/// ended found: what Run refuses in a deck, in Run's words.
+pub fn land_export_model_checks(
+    model: &mut Model,
+    checks: &mut ExportModelChecks,
+    messages: MessageCatalog,
+) {
+    for reason in checks.take_landed().into_iter().flatten() {
+        model.record(
+            LogSeverity::Warning,
+            LogSource::Studio,
+            messages.format(MessageId::NetlistExportRunRefuses, &[("reason", &reason)]),
+        );
+    }
+}
 
 /// Export a copy of `deck` as it is in the editor, edits not yet saved
 /// included, to the file the reader picks: in the deck's own encoding and
@@ -73,6 +137,7 @@ pub fn action_export_deck_with_io(
 pub fn action_export_netlist_with_io(
     model: &mut Model,
     wb: &mut WorkbenchSession,
+    checks: &mut ExportModelChecks,
     io: &(impl ExportWorkflowIo + ?Sized),
 ) {
     // The deck the run executes, with every enabled analysis's card, so the
@@ -158,14 +223,10 @@ pub fn action_export_netlist_with_io(
                         ),
                     );
                     // Written as a netlister writes one, models left to the
-                    // simulator; what Run refuses in it is said in Run's words.
-                    if let Some(reason) = &exported.run_refusal {
-                        model.record(
-                            LogSeverity::Warning,
-                            LogSource::Studio,
-                            messages
-                                .format(MessageId::NetlistExportRunRefuses, &[("reason", reason)]),
-                        );
+                    // simulator; what Run refuses in it is said in Run's
+                    // words once the check, away from the frame, has ended.
+                    if let Some(check) = exported.model_check {
+                        checks.start(check);
                     }
                 }
                 Err(e) => model.report_failure(failed, e.to_string()),
