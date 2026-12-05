@@ -6317,3 +6317,27 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
         }
     }
 }
+
+/// vbic_1p3.va's NPN, PNP and TYPE override the card's polarity. Xyce 7.10
+/// agrees on PNP=1 (I(VC) -2.757366245442133e-1 at Vc=5, Vb=0.75); its
+/// ADMS TYPE handling negates the value (N_DEV_ADMSvbic13.C:8886), so TYPE
+/// follows the Verilog-A source instead: TYPE=-1 is PNP=1.
+#[test]
+fn vbic13_polarity_selectors_override_the_card_type() {
+    let deck = |kind: &str, extra: &str| {
+        format!(
+            "VBIC13 polarity\nvc c 0 5\nvb b 0 0.75\nq1 c b 0 qm\n\
+             .model qm {kind} (LEVEL=11 IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 \
+             RBI=3 RE=1 CJE=1p CJC=1p TNOM=27 {extra})\n.op\n.end\n"
+        )
+    };
+    let pnp = branch_current(&deck("NPN", "PNP=1"), "vc");
+    assert_rel_close("PNP=1 I(VC)", pnp, -2.757366245442133e-1, 1e-6);
+    assert_eq!(branch_current(&deck("NPN", "TYPE=-1"), "vc"), pnp);
+    assert_eq!(branch_current(&deck("PNP", ""), "vc"), pnp);
+    let npn = branch_current(&deck("NPN", ""), "vc");
+    assert_eq!(branch_current(&deck("PNP", "NPN=0"), "vc"), npn);
+    assert_eq!(branch_current(&deck("PNP", "TYPE=1"), "vc"), npn);
+    let message = run(&deck("NPN", "TYPE=0")).expect_err("TYPE must be 1 or -1");
+    assert!(message.contains("TYPE"), "{message}");
+}

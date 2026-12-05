@@ -1312,6 +1312,10 @@ pub struct Bjt {
     /// VBIC 1.3 exponential temperature-limit parameters (Celsius).
     tminclip: Value,
     tmaxclip: Value,
+    /// VBIC 1.3 ambient-temperature range (Celsius), outside which the
+    /// model warns without changing its result.
+    tmin: Value,
+    tmax: Value,
     /// Nominal thermal capacitance before multiplicity scaling.
     cth_nominal: Value,
     /// Optional per-instance absolute temperature override (K)
@@ -2297,6 +2301,8 @@ impl Bjt {
             tcrth: 0.0,
             tminclip: -100.0,
             tmaxclip: 500.0,
+            tmin: -100.0,
+            tmax: 500.0,
             cth_nominal: 0.0,
             instance_temp: None,
             instance_dtemp: 0.0,

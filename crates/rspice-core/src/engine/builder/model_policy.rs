@@ -933,12 +933,15 @@ pub(super) fn validate_bjt_model_level(
         }
     }
 
-    // VBIC 1.3 reach-through, quasi-neutral recombination, SiGe kink and
-    // shared resistance exponents. Older VBIC levels keep ignoring them, as
-    // ngspice's VBIC 1.2 parses VRT and ART but never reads them.
+    // VBIC 1.3 reach-through, quasi-neutral recombination, SiGe kink,
+    // shared resistance exponents, temperature range, polarity selectors and
+    // the geometry factors vbic_1p3.va declares but never applies. Older VBIC
+    // levels keep ignoring them, as ngspice's VBIC 1.2 parses VRT and ART but
+    // never reads them.
     if level.is_some_and(|value| value == 11.0 || value == 12.0) {
         for name in [
-            "VRT", "ART", "QNIBEIR", "VPTE", "IBK0", "ABK", "BBK", "XRB", "XRC",
+            "VRT", "ART", "QNIBEIR", "VPTE", "IBK0", "ABK", "BBK", "XRB", "XRC", "TMIN", "TMAX",
+            "NPN", "PNP", "TYPE", "SCALE", "SHRINK",
         ] {
             let authored = params.contains_key(name)
                 || expr_params
@@ -954,6 +957,11 @@ pub(super) fn validate_bjt_model_level(
                         "VRT" | "VPTE" | "IBK0" | "BBK" => *value >= 0.0,
                         "ART" | "ABK" => *value > 0.0,
                         "QNIBEIR" => (0.0..=1.0).contains(value),
+                        "TMIN" => (-250.0..=27.0).contains(value),
+                        "TMAX" => (27.0..=1000.0).contains(value),
+                        "TYPE" => *value == 1.0 || *value == -1.0,
+                        "SCALE" => *value > 0.0 && *value <= 1.0,
+                        "SHRINK" => (0.0..100.0).contains(value),
                         _ => true,
                     }
             });
@@ -964,6 +972,11 @@ pub(super) fn validate_bjt_model_level(
                         "VRT" | "VPTE" | "IBK0" | "BBK" => " greater than or equal to zero",
                         "ART" | "ABK" => " greater than zero",
                         "QNIBEIR" => " in [0, 1]",
+                        "TMIN" => " in [-250, 27] Celsius",
+                        "TMAX" => " in [27, 1000] Celsius",
+                        "TYPE" => " equal to 1 or -1",
+                        "SCALE" => " in (0, 1]",
+                        "SHRINK" => " in [0, 100) percent",
                         _ => "",
                     }
                 )));

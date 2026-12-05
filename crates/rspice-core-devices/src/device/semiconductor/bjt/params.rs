@@ -307,6 +307,8 @@ impl Bjt {
         self.tcrth = 0.0;
         self.tminclip = -100.0;
         self.tmaxclip = 500.0;
+        self.tmin = -100.0;
+        self.tmax = 500.0;
         self.cth_nominal = 0.0;
         self.rth = 0.0;
         self.cth = 0.0;
@@ -486,6 +488,8 @@ impl Bjt {
         self.tcrth = 0.0;
         self.tminclip = -100.0;
         self.tmaxclip = 500.0;
+        self.tmin = -100.0;
+        self.tmax = 500.0;
         self.cth_nominal = 0.0;
         self.rth = 0.0;
         self.cth = 0.0;
@@ -1607,7 +1611,28 @@ impl Bjt {
         if temp_k.is_finite() && temp_k > 0.0 {
             self.ambient_temperature = temp_k;
             self.refresh_operating_scaling();
+            self.warn_outside_vbic_temperature_range();
         }
+    }
+
+    /// vbic_1p3.va warns, and computes on, when the instance temperature
+    /// before self-heating lies outside TMIN..TMAX.
+    fn warn_outside_vbic_temperature_range(&self) {
+        if !self.vbic_13 {
+            return;
+        }
+        let celsius = self.requested_temperature() - 273.15;
+        let (side, limit, name) = if celsius < self.tmin {
+            ("below", self.tmin, "TMIN")
+        } else if celsius > self.tmax {
+            ("above", self.tmax, "TMAX")
+        } else {
+            return;
+        };
+        log::warn!(
+            "BJT '{}': temperature {celsius} C is {side} the model's {name} of {limit} C",
+            self.name
+        );
     }
 
     /// Select Xyce's legacy GP compatibility contract, including its physical
@@ -1757,6 +1782,21 @@ impl Bjt {
             });
         if self.vbic_three_terminal {
             self.node_substrate = 0;
+        }
+        if self.vbic_13 {
+            // vbic_1p3.va lets NPN, then PNP, then TYPE (+1 or -1) override
+            // the card's polarity; naming NPN or PNP selects it at any value.
+            if params.contains_key("NPN") {
+                self.bjt_type = BjtType::Npn;
+            } else if params.contains_key("PNP") {
+                self.bjt_type = BjtType::Pnp;
+            } else if let Some(&kind) = params.get("TYPE").filter(|kind| **kind != 0.0) {
+                self.bjt_type = if kind < 0.0 {
+                    BjtType::Pnp
+                } else {
+                    BjtType::Npn
+                };
+            }
         }
         match self.charge_model {
             BjtChargeModel::LegacyGummelPoon => self.apply_legacy_spice_model_defaults(),
@@ -2399,6 +2439,12 @@ impl Bjt {
                 .filter(|v| (27.0..=1000.0).contains(*v))
             {
                 self.tmaxclip = v;
+            }
+            if let Some(&v) = params.get("TMIN").filter(|v| (-250.0..=27.0).contains(*v)) {
+                self.tmin = v;
+            }
+            if let Some(&v) = params.get("TMAX").filter(|v| (27.0..=1000.0).contains(*v)) {
+                self.tmax = v;
             }
         }
         if let Some(&v) = params.get("RTH")
