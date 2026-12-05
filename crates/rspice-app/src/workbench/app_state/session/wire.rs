@@ -61,12 +61,8 @@ use rspice_app_workbench::workbench::state::workbench_session::{
 pub(in crate::workbench) struct UiSessionWire {
     #[serde(default)]
     theme: Theme,
-    /// Legacy on/off flag, still written so older builds keep their
-    /// setting; `grid_style` wins when present.
-    #[serde(default = "default_true")]
-    show_grid: bool,
     #[serde(default)]
-    grid_style: Option<GridStyle>,
+    grid_style: GridStyle,
     #[serde(default)]
     grid_restore_style: Option<GridStyle>,
     #[serde(default)]
@@ -187,8 +183,7 @@ impl UiSessionWire {
     ) -> Self {
         Self {
             theme: workbench.theme,
-            show_grid: design.grid.visible(),
-            grid_style: Some(design.grid),
+            grid_style: design.grid,
             grid_restore_style: Some(if design.grid_restore_style.visible() {
                 design.grid_restore_style
             } else if design.grid.visible() {
@@ -224,11 +219,7 @@ impl UiSessionWire {
     /// hold keeps what `state` holds.
     pub(in crate::workbench) fn scatter(self, state: &mut AppState) {
         let ser = self;
-        let grid = ser.grid_style.unwrap_or(if ser.show_grid {
-            GridStyle::Dots
-        } else {
-            GridStyle::Off
-        });
+        let grid = ser.grid_style;
         let grid_restore_style = ser
             .grid_restore_style
             .filter(|style| style.visible())
