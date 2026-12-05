@@ -164,12 +164,22 @@ pub struct WorkspaceDocument {
 
 impl WorkspaceDocument {
     /// What the tab shows when it is too narrow for its label: a cell view's
-    /// cell alone, since the tab's icon already names the view.
-    pub fn short_label(&self) -> Option<&str> {
-        match &self.id {
-            WorkspaceDocumentId::CellView(reference) => Some(reference.cell.as_str()),
-            _ => None,
-        }
+    /// cell alone, since the tab's icon already names the view, and its
+    /// library too where a cell of another library among `open` has the
+    /// same name, so no two cells read alike.
+    pub fn short_label(&self, open: &[Self]) -> Option<String> {
+        let WorkspaceDocumentId::CellView(reference) = &self.id else {
+            return None;
+        };
+        let clashes = open.iter().any(|other| {
+            matches!(&other.id, WorkspaceDocumentId::CellView(other)
+                if other.cell == reference.cell && other.library != reference.library)
+        });
+        Some(if clashes {
+            format!("{}/{}", reference.library, reference.cell)
+        } else {
+            reference.cell.clone()
+        })
     }
 }
 

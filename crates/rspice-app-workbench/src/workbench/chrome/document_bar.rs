@@ -96,7 +96,9 @@ pub fn show(root: &mut Ui, app: &mut impl WorkbenchHost, layout: LayoutSpec) {
             let widths = documents
                 .iter()
                 .zip(&closable)
-                .map(|(document, closable)| TabWidth::of(ui.painter(), document, *closable))
+                .map(|(document, closable)| {
+                    TabWidth::of(ui.painter(), document, &documents, *closable)
+                })
                 .collect::<Vec<_>>();
             // "+N" is as wide as the most tabs it can count, so the tabs
             // before it stay put as the count changes, and never narrower
@@ -365,11 +367,16 @@ pub struct TabWidth {
 }
 
 impl TabWidth {
-    fn of(painter: &egui::Painter, document: &WorkspaceDocument, closable: bool) -> Self {
+    fn of(
+        painter: &egui::Painter,
+        document: &WorkspaceDocument,
+        open: &[WorkspaceDocument],
+        closable: bool,
+    ) -> Self {
         let width = |label: &str| natural_tab_width(painter, label, document.dirty, closable);
         Self {
             full: width(&document.label),
-            short: document.short_label().map(width),
+            short: document.short_label(open).as_deref().map(width),
         }
     }
 }
@@ -1086,6 +1093,7 @@ fn document_tabs(
             tab_rects.push(rect);
             continue;
         }
+        let short = fit.short.then(|| document.short_label(documents)).flatten();
         let tab = ui
             .push_id(("document", &document.id), |ui| {
                 document_tab(
@@ -1093,10 +1101,7 @@ fn document_tabs(
                     DocumentTabPresentation {
                         icon: document.icon,
                         label: &document.label,
-                        shown: match document.short_label() {
-                            Some(short) if fit.short => short,
-                            _ => &document.label,
-                        },
+                        shown: short.as_deref().unwrap_or(&document.label),
                         selected,
                         dirty: document.dirty,
                         closable: closable[index],

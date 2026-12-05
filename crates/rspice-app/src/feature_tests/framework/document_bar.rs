@@ -22,8 +22,11 @@ fn multi_document_netlist_state() -> AppState {
 
 /// Two open views that would read alike, one cell's name in two
 /// libraries, name their library on their tabs; a tab no other reads like
-/// keeps its short name. The title bar and the window name the one in front
-/// as its tab does.
+/// keeps its short name. A narrow strip's short names do the same: the two
+/// filters read "user/filter" and "vendor/filter", where both read
+/// "filter", and the cell open in two views of one library stays bare, its
+/// tabs' icons telling them apart. The title bar and the window name the one
+/// in front as its tab does.
 #[test]
 fn tabs_that_would_read_alike_name_their_library() {
     use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
@@ -37,15 +40,22 @@ fn tabs_that_would_read_alike_name_their_library() {
         ("user", "filter", "schematic"),
         ("vendor", "filter", "schematic"),
         ("user", "amp", "schematic"),
+        ("user", "amp", "symbol"),
     ]
     .into_iter()
     .map(|(library, cell, view)| {
-        OpenCellView::new(CellViewRef::new(library, cell, view), ViewType::Schematic)
+        let view_type = if view == "symbol" {
+            ViewType::Symbol
+        } else {
+            ViewType::Schematic
+        };
+        OpenCellView::new(CellViewRef::new(library, cell, view), view_type)
     })
     .collect();
-    let labels = design_documents(&state.model)
-        .into_iter()
-        .map(|document| document.label)
+    let documents = design_documents(&state.model);
+    let labels = documents
+        .iter()
+        .map(|document| document.label.as_str())
         .collect::<Vec<_>>();
     assert_eq!(
         labels,
@@ -53,7 +63,16 @@ fn tabs_that_would_read_alike_name_their_library() {
             "user/filter \u{b7} schematic",
             "vendor/filter \u{b7} schematic",
             "amp \u{b7} schematic",
+            "amp \u{b7} symbol",
         ]
+    );
+    let short = documents
+        .iter()
+        .map(|document| document.short_label(&documents))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        short,
+        ["user/filter", "vendor/filter", "amp", "amp"].map(|name| Some(name.to_owned()))
     );
     state.model.workspace.content.active_view = CellViewRef::new("vendor", "filter", "schematic");
     assert_eq!(
