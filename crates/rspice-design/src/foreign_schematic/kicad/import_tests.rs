@@ -706,3 +706,62 @@ fn a_shown_extra_field_is_lettered_where_kicad_shows_it_and_hidden_ones_are_coun
         "{notices:?}"
     );
 }
+
+/// A KiCad text box comes across as a note in its box, its text in from
+/// the box's edges by KiCad's margins; a box of SPICE directives is a
+/// directive, and a box KiCad draws no outline for draws none.
+#[test]
+fn a_kicad_text_box_is_a_note_in_its_box() {
+    use crate::schematic::documentation_shape::DocumentationShapeGeometry;
+
+    let text = schematic(&[
+        r#"(text_box "boxed note" (at 101.6 50.8 0) (size 20.32 10.16) (margins 1.27 1.27 1.27 1.27)
+			(stroke (width 0) (type default)) (fill (type none))
+			(effects (font (size 1.27 1.27)) (justify left top)))"#
+            .to_owned(),
+        r#"(text_box ".param r=1k" (at 101.6 76.2 0) (size 20.32 10.16) (margins 1.27 1.27 1.27 1.27)
+			(stroke (width -0.0001) (type default)) (fill (type none))
+			(effects (font (size 1.27 1.27)) (justify left top)))"#
+            .to_owned(),
+    ]);
+    let imported = import(&text);
+    let notes = imported
+        .document
+        .design_notes
+        .iter()
+        .map(|note| (note.text.as_str(), note.pos))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        notes,
+        [
+            ("boxed note", sheet_point(102.87, 52.07)),
+            (".param r=1k", sheet_point(102.87, 77.47))
+        ]
+    );
+    let lettering = imported.document.design_notes[0]
+        .lettering
+        .expect("lettered as KiCad letters it");
+    assert_eq!(
+        (lettering.along, lettering.across),
+        (TextEdge::Start, TextEdge::Start)
+    );
+    let directives = imported
+        .directives
+        .iter()
+        .map(|directive| directive.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(directives, [".param r=1k"]);
+    let boxes = imported
+        .document
+        .documentation_shapes
+        .iter()
+        .map(|shape| shape.geometry.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        boxes,
+        [DocumentationShapeGeometry::Rectangle {
+            first: sheet_point(101.6, 50.8),
+            opposite: sheet_point(121.92, 60.96),
+        }]
+    );
+}

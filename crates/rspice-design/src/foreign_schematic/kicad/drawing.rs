@@ -13,7 +13,7 @@ use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
 use super::{
     Across, Dash, Down, Effects, Fill, Graphic, KicadSchematic, Label, LabelKind, LabelShape,
-    LibSymbol, Mirror, Pin, PinShape, PinType, Property, Sheet, SheetPin, Stroke, Symbol,
+    LibSymbol, Mirror, Pin, PinShape, PinType, Property, Sheet, SheetPin, Stroke, Symbol, TextBox,
 };
 use crate::foreign_schematic::{
     ForeignAttribute, ForeignFlag, ForeignFlagKind, ForeignImage, ForeignLabelShape,
@@ -232,17 +232,28 @@ impl KicadSchematic {
                 lettering: lettering(&text.effects, text.angle),
             });
         }
+        // A text box is a note in its box: SPICE directives when its text
+        // is, as KiCad's netlist reads a box's text as it reads a text's.
         for boxed in &self.text_boxes {
+            let directive = boxed.text.trim_start().starts_with('.') && !boxed.exclude_from_sim;
             drawing.texts.push(ForeignText {
-                position: boxed.at,
-                kind: ForeignTextKind::Comment,
+                position: text_box_point(boxed),
+                kind: if directive {
+                    ForeignTextKind::Directive
+                } else {
+                    ForeignTextKind::Comment
+                },
                 text: boxed.text.clone(),
                 line: boxed.line,
-                lettering: ForeignLettering {
-                    justification: (TextEdge::Start, TextEdge::Start),
-                    ..lettering(&boxed.effects, boxed.angle)
-                },
+                lettering: lettering(&boxed.effects, boxed.angle),
             });
+            if boxed.border {
+                drawing.shapes.push(ForeignShape::Rectangle(
+                    boxed.at,
+                    boxed.at.offset(boxed.size),
+                    style(boxed.stroke, Fill::None),
+                ));
+            }
         }
         drawing
             .shapes
@@ -959,6 +970,42 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         number_hidden: pin.hidden || library.pin_numbers_hidden,
         electrical,
     }
+}
+
+/// Where KiCad stands a text box's text: in from the edges its
+/// justification names by the box's margins, or on the box's middle
+/// (`SCH_TEXTBOX::GetDrawPos`).
+fn text_box_point(boxed: &TextBox) -> ForeignPoint {
+    let [left, top, right, bottom] = boxed.margins;
+    let corner = boxed.at.offset(boxed.size);
+    let (x0, x1) = (boxed.at.x.min(corner.x), boxed.at.x.max(corner.x));
+    let (y0, y1) = (boxed.at.y.min(corner.y), boxed.at.y.max(corner.y));
+    let (across, down) = (boxed.effects.across, boxed.effects.down);
+    // A box turned a quarter reads up its left edge.
+    if boxed.angle.rem_euclid(180) == 90 {
+        let y = match across {
+            Across::Left => y1 - bottom,
+            Across::Center => (y0 + y1) / 2,
+            Across::Right => y0 + top,
+        };
+        let x = match down {
+            Down::Top => x0 + left,
+            Down::Center => (x0 + x1) / 2,
+            Down::Bottom => x1 - right,
+        };
+        return ForeignPoint::new(x, y);
+    }
+    let x = match across {
+        Across::Left => x0 + left,
+        Across::Center => (x0 + x1) / 2,
+        Across::Right => x1 - right,
+    };
+    let y = match down {
+        Down::Top => y0 + top,
+        Down::Center => (y0 + y1) / 2,
+        Down::Bottom => y1 - bottom,
+    };
+    ForeignPoint::new(x, y)
 }
 
 /// Whether a field is the part's reference or value, which every part

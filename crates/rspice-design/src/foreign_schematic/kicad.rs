@@ -419,6 +419,11 @@ pub struct TextBox {
     pub size: ForeignPoint,
     pub angle: i32,
     pub stroke: Stroke,
+    /// The box draws its outline: KiCad strokes none of a negative width.
+    pub border: bool,
+    /// How far in from its left, top, right and bottom edges the text
+    /// stands.
+    pub margins: [i32; 4],
     pub fill: Fill,
     pub effects: Effects,
     /// How many columns and rows a table cell spans.
@@ -759,7 +764,6 @@ const PASSED_OVER: &[&str] = &[
     "private",
     "hyperlink",
     "href",
-    "margins",
     "do_not_autoplace",
     "show_name",
     "length",
@@ -1133,14 +1137,35 @@ impl Reader {
                 span.number(1).map_or(1, |n| n.max(1.0) as u32),
             )
         });
+        let (stroke, effects) = (stroke(node), effects(node));
+        // A box saved before KiCad stated margins stands its text in by
+        // half its outline and three quarters of its text's height.
+        let margins = node
+            .child("margins")
+            .and_then(|margins| {
+                Some([
+                    margins.length(0)?,
+                    margins.length(1)?,
+                    margins.length(2)?,
+                    margins.length(3)?,
+                ])
+            })
+            .unwrap_or([(stroke.width + 1) / 2 + (effects.size.0 * 3 + 2) / 4; 4]);
+        let border = node
+            .child("stroke")
+            .and_then(|stroke| stroke.child("width"))
+            .and_then(|width| width.length(0))
+            .is_none_or(|width| width >= 0);
         Some(TextBox {
             text: node.arg(0).unwrap_or_default().to_owned(),
             at,
             size,
             angle: text_angle(node),
-            stroke: stroke(node),
+            stroke,
+            border,
+            margins,
             fill: fill(node),
-            effects: effects(node),
+            effects,
             span,
             exclude_from_sim: node.child("exclude_from_sim").is_some_and(yes),
             line: node.line,
