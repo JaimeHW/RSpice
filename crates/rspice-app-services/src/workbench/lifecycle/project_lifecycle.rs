@@ -1032,6 +1032,7 @@ pub fn save_native(
         require_open_project(state.platform)?;
         require_destination_writable(state.model, state.platform, path, authority)?;
         require_file_in_place(path, authority)?;
+        require_file_not_marked_read_only(path)?;
         let destination = NativeSaveDestination::new(
             &persistence::NativeStorage,
             path,
@@ -1285,6 +1286,7 @@ pub fn begin_results_save(
     };
     require_destination_writable(state.model, state.platform, path, authority)?;
     require_file_in_place(path, authority)?;
+    require_file_not_marked_read_only(path)?;
     let results = state
         .platform
         .project_lifecycle
@@ -1415,6 +1417,7 @@ pub fn save_project_copy_native(
         path,
         DestinationAuthority::UserSelected,
     )?;
+    require_file_not_marked_read_only(path)?;
     let destination = NativeCopyDestination::new(
         &persistence::NativeStorage,
         path,
@@ -2565,6 +2568,18 @@ fn require_file_in_place(
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(ProjectLifecycleError::FileGone(path.to_path_buf()))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// A save never writes over a file marked read-only: one the project was opened from is opened
+/// read-only, and this refuses one marked so since, or one a Save As picked.
+#[cfg(not(target_arch = "wasm32"))]
+fn require_file_not_marked_read_only(path: &Path) -> Result<(), ProjectLifecycleError> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() && metadata.permissions().readonly() => {
+            Err(ProjectLifecycleError::FileReadOnly(path.to_path_buf()))
         }
         _ => Ok(()),
     }

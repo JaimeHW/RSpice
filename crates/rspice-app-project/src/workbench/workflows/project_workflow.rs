@@ -2261,7 +2261,9 @@ pub fn report_lifecycle_error(
             model.report_failure(context, error.to_string());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        ProjectLifecycleError::FileGone(_) => model.report_failure(context, error.to_string()),
+        ProjectLifecycleError::FileGone(_) | ProjectLifecycleError::FileReadOnly(_) => {
+            model.report_failure(context, error.to_string());
+        }
         _ => workbench.prompt(format!("{context}: {error}")),
     }
 }

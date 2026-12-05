@@ -63,6 +63,15 @@ pub enum ProjectLifecycleError {
         .0.display()
     )]
     FileGone(std::path::PathBuf),
+    /// The file a save would replace is marked read-only, as the reader may mark it while the
+    /// project is open. A save never writes over it. Named by the file's name, so the reason
+    /// is not lost behind a long folder path where the text is cut short.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error(
+        "\u{201c}{}\u{201d} is marked read-only. Nothing was saved; Save As keeps this work in another file",
+        file_name(.0)
+    )]
+    FileReadOnly(std::path::PathBuf),
     #[error(
         "the browser is still reconnecting this project to its saved copy; wait for it to finish before saving"
     )]
@@ -83,6 +92,13 @@ pub enum ProjectLifecycleError {
     LibraryFiles(String),
     #[error(transparent)]
     Persistence(#[from] crate::persistence::PersistenceError),
+}
+
+/// The name of the file at `path`, or the whole path when it has none.
+#[cfg(not(target_arch = "wasm32"))]
+fn file_name(path: &std::path::Path) -> std::borrow::Cow<'_, str> {
+    path.file_name()
+        .map_or_else(|| path.to_string_lossy(), std::ffi::OsStr::to_string_lossy)
 }
 
 impl ProjectLifecycleError {
