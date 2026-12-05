@@ -14,6 +14,10 @@ struct GeneratedTarget {
     consumes_geometry_bin_metadata: bool,
     consumes_version_metadata: bool,
     optional_internal_nodes: &'static [&'static str],
+    /// Model parameters the route gives the module where the card is silent,
+    /// before the card's own: the defaults of the simulator whose LEVEL the
+    /// card selects, where they differ from the module's.
+    card_defaults: &'static [(&'static str, f64)],
 }
 
 impl GeneratedTarget {
@@ -24,27 +28,27 @@ impl GeneratedTarget {
             consumes_geometry_bin_metadata: false,
             consumes_version_metadata: false,
             optional_internal_nodes: &[],
+            card_defaults: &[],
         }
     }
 
     const fn with_level_parameter(model_name: &'static str) -> Self {
         Self {
-            model_name,
             pass_level_parameter: true,
-            consumes_geometry_bin_metadata: false,
-            consumes_version_metadata: false,
-            optional_internal_nodes: &[],
+            ..Self::new(model_name)
         }
     }
 
     const fn consuming_geometry_bin_metadata(model_name: &'static str) -> Self {
         Self {
-            model_name,
-            pass_level_parameter: false,
             consumes_geometry_bin_metadata: true,
-            consumes_version_metadata: false,
-            optional_internal_nodes: &[],
+            ..Self::new(model_name)
         }
+    }
+
+    const fn with_card_defaults(mut self, defaults: &'static [(&'static str, f64)]) -> Self {
+        self.card_defaults = defaults;
+        self
     }
 
     /// The card's VERSION chose this module and is not one of its parameters.
@@ -704,6 +708,9 @@ fn generated_mos_target(
         // release.
         Some(level @ (107 | 108 | 110 | 111)) => bsimcmg_release_target(model, level),
         Some(260) => Some(GeneratedTarget::new("ekv_va")),
+        // LEVEL=301 is Xyce's number for EKV3, so a card that uses it was
+        // written for Xyce and takes Xyce's defaults where it is silent.
+        Some(301) => Some(GeneratedTarget::new("ekv3_rf").with_card_defaults(XYCE_EKV3_DEFAULTS)),
         Some(70470) => Some(GeneratedTarget::new("bsimsoi__18c250bc")),
         Some(1000) => Some(GeneratedTarget::with_level_parameter("mosvar")),
         // Xyce's LEVEL=2002 is MVSG 1.1.0 (mvsg_cmc_1.1.0.va, VERSION 1.00
@@ -714,6 +721,54 @@ fn generated_mos_target(
         _ => None,
     })
 }
+
+/// Xyce 7.10's EKV3 (MOS LEVEL=301) model defaults wherever they differ from
+/// EKV3 302.00's, as `Xyce -param` lists them under "EKV3 MOSFET". Every other
+/// shared parameter has the same default in both. Xyce turns the reverse
+/// short-channel PHIF tuning (FLR) off, and the junction diodes too: no
+/// saturation, tunnelling or capacitance unless the card gives it. 302.00 has
+/// FLR 1, CJ* 5e-4/5e-10, JS* 1e-4, XTS* 0.02, VTS* 10, NJTS* 20, PB* 1 and
+/// MJ* 0.5/0.33 (its gate-edge sidewall PB and MJ default to the sidewall
+/// ones; Xyce's are fixed).
+const XYCE_EKV3_DEFAULTS: &[(&str, f64)] = &[
+    ("FLR", 0.0),
+    ("CJS", 0.0),
+    ("CJSWS", 0.0),
+    ("CJD", 0.0),
+    ("CJSWD", 0.0),
+    ("JSS", 0.0),
+    ("JSD", 0.0),
+    ("XTSS", 0.0),
+    ("XTSSWS", 0.0),
+    ("XTSSWGS", 0.0),
+    ("XTSD", 0.0),
+    ("XTSSWD", 0.0),
+    ("XTSSWGD", 0.0),
+    ("VTSS", 0.0),
+    ("VTSSWS", 0.0),
+    ("VTSSWGS", 0.0),
+    ("VTSD", 0.0),
+    ("VTSSWD", 0.0),
+    ("VTSSWGD", 0.0),
+    ("NJTSS", 1.0),
+    ("NJTSSWS", 1.0),
+    ("NJTSSWGS", 1.0),
+    ("NJTSD", 1.0),
+    ("NJTSSWD", 1.0),
+    ("NJTSSWGD", 1.0),
+    ("PBS", 0.8),
+    ("PBSWS", 0.6),
+    ("PBSWGS", 0.6),
+    ("PBD", 0.8),
+    ("PBSWD", 0.6),
+    ("PBSWGD", 0.6),
+    ("MJS", 0.9),
+    ("MJSWS", 0.7),
+    ("MJSWGS", 0.7),
+    ("MJD", 0.9),
+    ("MJSWD", 0.7),
+    ("MJSWGD", 0.7),
+];
 
 /// Whether the card's own VERSION falls in `releases`: the card asks for the
 /// release a built-in is, rather than for the one its LEVEL names.
@@ -860,11 +915,9 @@ fn generated_mos_target_by_type(model_type: &str) -> Option<GeneratedTarget> {
             match_normalized(model_type, &["EKV", "EKV26", "EKV26VA", "EKV_VA"])
                 .then_some(GeneratedTarget::new("ekv_va"))
         })
-        // EKV3 302.00. Deliberately a type spelling and not a LEVEL: LEVEL=301
-        // stays on the native 150 nm slice, which is what the VA-Models/Xyce
-        // cards in the wild select. Without an entry here the generated model
-        // would be reachable only by bare `X` instantiation, which refuses
-        // model-scope parameters -- that is, only at its 262 defaults.
+        // EKV3 302.00 by its own name, at the source's defaults. A LEVEL=301
+        // card reaches the same module with Xyce's defaults
+        // ([`XYCE_EKV3_DEFAULTS`]).
         .or_else(|| {
             match_normalized(model_type, &["EKV3", "EKV3_RF"])
                 .then_some(GeneratedTarget::new("ekv3_rf"))
@@ -1414,8 +1467,13 @@ fn generated_params(
     let model_count = model_def
         .map(|model| model.params.len() + model.expr_params.len() + model.string_params.len())
         .unwrap_or(0);
-    let mut params =
-        Vec::with_capacity(model_count + instance_params.len() + deferred_params.len());
+    let mut params = Vec::with_capacity(
+        target.card_defaults.len() + model_count + instance_params.len() + deferred_params.len(),
+    );
+    // First, so that anything the card or the instance gives wins.
+    params.extend(target.card_defaults.iter().map(|&(name, value)| {
+        BuiltinParameterAssignment::model_card(name, ParametricValue::Resolved(value))
+    }));
     if let Some(model) = model_def {
         for (name, value) in &model.params {
             if should_pass_model_param(target, name)
@@ -1473,7 +1531,37 @@ fn generated_params(
     append_generated_mos_polarity_param(target, model_def, &mut params);
     append_generated_bjt_polarity_param(target, model_def, &mut params);
     append_generated_instance_params(target, &mut params, instance_params, deferred_params)?;
+    refuse_ekv3_gate_type_zero(target, model_def, &params)?;
     Ok(params)
+}
+
+/// EKV3 302.00 declares TG, the gate type, as -1 or 1 and excludes 0. Xyce
+/// accepts TG=0 and runs it as a gate without polysilicon depletion, so a
+/// LEVEL=301 card may carry it; the module refuses it, and this names the
+/// values it takes.
+fn refuse_ekv3_gate_type_zero(
+    target: GeneratedTarget,
+    model_def: Option<&ModelDef>,
+    params: &[BuiltinParameterAssignment],
+) -> Result<(), SimulationError> {
+    if !target.model_name.eq_ignore_ascii_case("ekv3_rf") {
+        return Ok(());
+    }
+    let gate_type = params
+        .iter()
+        .rev()
+        .find(|assignment| assignment.name.eq_ignore_ascii_case("TG"));
+    match gate_type.map(|assignment| &assignment.value) {
+        Some(ParametricValue::Resolved(value)) if *value == 0.0 => {
+            Err(SimulationError::Circuit(format!(
+                "EKV3 model '{}' sets TG=0. EKV3 302.00 takes TG=-1 (enhancement-type gate) \
+                 or TG=1 (depletion-type gate); Xyce runs TG=0 as a gate without polysilicon \
+                 depletion, which this model does not define.",
+                model_def.map_or("", |model| model.name.as_str())
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn generated_model_card_assignment(
@@ -1635,6 +1723,15 @@ fn generated_mos_polarity(model_name: &str) -> Option<GeneratedMosPolarity> {
             nmos: 1.0,
             pmos: 0.0,
             stated_by: &["TYPE", "DEVTYPE"],
+        });
+    }
+    // EKV3 reads SIGN, 1 NMOS and -1 PMOS.
+    if match_normalized(model_name, &["EKV3_RF"]) {
+        return Some(GeneratedMosPolarity {
+            parameter: "SIGN",
+            nmos: 1.0,
+            pmos: -1.0,
+            stated_by: &["SIGN"],
         });
     }
     needs_inferred_generated_mos_type(model_name).then_some(GeneratedMosPolarity {
@@ -2765,5 +2862,101 @@ mod release_routing_tests {
         assert_eq!(params.len(), 1);
         assert!(params[0].name.eq_ignore_ascii_case("type"));
         assert!(matches!(params[0].value, ParametricValue::Resolved(value) if value == -1.0));
+    }
+}
+
+#[cfg(all(test, feature = "veriloga-model-ekv3-rf"))]
+mod ekv3_level_tests {
+    use super::*;
+    use crate::config::SpiceDialect;
+
+    /// The value the module is finally handed for `name`: the last assignment.
+    fn assigned(params: &[BuiltinParameterAssignment], name: &str) -> Option<f64> {
+        params
+            .iter()
+            .rev()
+            .find(|assignment| assignment.name.eq_ignore_ascii_case(name))
+            .and_then(|assignment| match assignment.value {
+                ParametricValue::Resolved(value) => Some(value),
+                _ => None,
+            })
+    }
+
+    fn card_params(card: &str) -> (GeneratedTarget, Vec<BuiltinParameterAssignment>) {
+        let netlist = Netlist::parse(&format!(
+            "EKV3 LEVEL routing\nM1 d g s b model W=1u L=1u\n.MODEL model {card}\n.END\n"
+        ))
+        .expect("EKV3 routing fixture parses");
+        let model = find_model_def(&netlist, "model").expect("fixture model exists");
+        let target = generated_mos_target("model", Some(model), SpiceDialect::BestAvailable)
+            .expect("level classification succeeds")
+            .unwrap_or_else(|| panic!("`{card}` selects a generated module"));
+        let params = generated_params(target, Some(model), &[], &[], SpiceDialect::BestAvailable)
+            .expect("the card's parameters route");
+        (target, params)
+    }
+
+    /// LEVEL=301 is Xyce's EKV3: the card runs on `ekv3_rf` with its channel
+    /// as SIGN, and where it is silent on a junction parameter it takes
+    /// Xyce's default, not 302.00's.
+    #[test]
+    fn a_level_301_card_runs_ekv3_with_its_polarity_and_xyce_defaults() {
+        for (polarity, sign) in [("NMOS", 1.0), ("PMOS", -1.0)] {
+            let (target, params) = card_params(&format!("{polarity} LEVEL=301 CJD=1e-3"));
+            assert_eq!(target.model_name, "ekv3_rf", "{polarity}");
+            assert_eq!(assigned(&params, "SIGN"), Some(sign), "{polarity}");
+            assert_eq!(
+                assigned(&params, "CJD"),
+                Some(1.0e-3),
+                "the card's own value wins"
+            );
+            for (name, xyce) in [("CJS", 0.0), ("JSD", 0.0), ("MJD", 0.9), ("PBSWGS", 0.6)] {
+                assert_eq!(assigned(&params, name), Some(xyce), "{polarity} {name}");
+            }
+            assert_eq!(
+                assigned(&params, "LEVEL"),
+                None,
+                "LEVEL selects, it is no parameter"
+            );
+        }
+    }
+
+    /// A card that states its channel by SIGN keeps it.
+    #[test]
+    fn a_level_301_card_that_sets_sign_keeps_it() {
+        let (_, params) = card_params("NMOS LEVEL=301 SIGN=-1");
+        assert_eq!(assigned(&params, "SIGN"), Some(-1.0));
+    }
+
+    /// Xyce's TG=0 is refused by the values EKV3 302.00 takes.
+    #[test]
+    fn a_level_301_card_with_tg_zero_is_refused_naming_the_gate_types() {
+        let netlist = Netlist::parse(
+            "EKV3 TG=0\nM1 d g s b model W=1u L=1u\n.MODEL model NMOS LEVEL=301 TG=0\n.END\n",
+        )
+        .expect("EKV3 TG fixture parses");
+        let model = find_model_def(&netlist, "model").expect("fixture model exists");
+        let target = generated_mos_target("model", Some(model), SpiceDialect::Xyce)
+            .expect("level classification succeeds")
+            .expect("LEVEL=301 selects EKV3");
+        let message = generated_params(target, Some(model), &[], &[], SpiceDialect::Xyce)
+            .err()
+            .expect("TG=0 is refused")
+            .to_string();
+        assert!(
+            message.contains("TG=-1")
+                && message.contains("TG=1")
+                && message.to_ascii_lowercase().contains("'model'"),
+            "{message}"
+        );
+    }
+
+    /// EKV3 by its own name is the model as written, at 302.00's defaults.
+    #[test]
+    fn an_ekv3_card_by_name_keeps_the_source_defaults() {
+        let (target, params) = card_params("EKV3 VTO=0.4");
+        assert_eq!(target.model_name, "ekv3_rf");
+        assert_eq!(assigned(&params, "CJS"), None);
+        assert_eq!(assigned(&params, "VTO"), Some(0.4));
     }
 }
