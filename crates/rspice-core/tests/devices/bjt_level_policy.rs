@@ -6171,7 +6171,15 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
     const BARE: &str = "IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RBX=5";
     // (label, base card, added parameters, Vb, Celsius, Xyce I(VC) and I(VB)
     // at LEVEL=11, then at LEVEL=12).
-    let rows: [(&str, &str, &str, f64, f64, [[f64; 2]; 2]); 11] = [
+    type OracleRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        f64,
+        f64,
+        [[f64; 2]; 2],
+    );
+    let rows: [OracleRow; 11] = [
         (
             "VRT regional",
             CARD,
@@ -6179,7 +6187,7 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
             0.75,
             27.0,
             [
-                [-5.101330784206330e-4, -3.836341703325915e-6],
+                [-5.10133078420633e-4, -3.836341703325915e-6],
                 [-5.101330834112069e-4, -3.836341703326571e-6],
             ],
         ),
@@ -6190,7 +6198,7 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
             0.75,
             27.0,
             [
-                [-5.125979194691320e-4, -3.835965500652266e-6],
+                [-5.12597919469132e-4, -3.835965500652266e-6],
                 [-5.125979244596959e-4, -3.835965500652909e-6],
             ],
         ),
@@ -6202,7 +6210,7 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
             27.0,
             [
                 [-5.098640246743607e-4, -3.836382770573963e-6],
-                [-5.098640296649440e-4, -3.836382770574617e-6],
+                [-5.09864029664944e-4, -3.836382770574617e-6],
             ],
         ),
         (
@@ -6224,7 +6232,7 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
             27.0,
             [
                 [-2.447293866091362e-3, -2.200463916590954e-5],
-                [-2.447293871066890e-3, -2.200463916590954e-5],
+                [-2.44729387106689e-3, -2.200463916590954e-5],
             ],
         ),
         (
@@ -6245,7 +6253,7 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
             0.9,
             125.0,
             [
-                [-9.764781535531150e-2, -9.764781494785504e-4],
+                [-9.76478153553115e-2, -9.764781494785504e-4],
                 [-9.764781535859332e-2, -9.764781494785508e-4],
             ],
         ),
