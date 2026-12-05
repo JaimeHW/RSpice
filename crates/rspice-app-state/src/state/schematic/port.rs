@@ -60,7 +60,7 @@ impl std::fmt::Display for PortPlacementError {
             Self::InvalidName(reason) => write!(formatter, "port name: {reason}"),
             Self::DeclaredRange(error) => write!(formatter, "{error}"),
             Self::ReservedGroundName { name, reason } => {
-                write!(formatter, "port name `{name}` is {reason}")
+                write!(formatter, "port name \u{201c}{name}\u{201d} is {reason}")
             }
             Self::DuplicateName(name) => {
                 write!(formatter, "an interface port named '{name}' already exists")

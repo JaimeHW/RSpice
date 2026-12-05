@@ -290,7 +290,7 @@ fn ports_of_every_kind_make_a_tidy_symbol() {
         .map(|(name, reason)| (name.as_str(), reason.to_string()))
         .collect::<Vec<_>>();
     assert!(
-        matches!(refused.as_slice(), [("GND", reason)] if reason.starts_with("port name `GND` is ")),
+        matches!(refused.as_slice(), [("GND", reason)] if reason.starts_with("port name \u{201c}GND\u{201d} is ")),
         "{refused:?}"
     );
     declare(

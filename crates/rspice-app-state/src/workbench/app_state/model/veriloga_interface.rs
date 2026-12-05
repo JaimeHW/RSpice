@@ -90,7 +90,7 @@ fn compiled_interface(report: &RuntimeCompileReport) -> Result<Vec<SourceViewPor
             .map(|port| port.name.as_str())
             .ok_or_else(|| {
                 format!(
-                    "module `{}` names terminal {lane}, which it does not bind",
+                    "module \u{201c}{}\u{201d} names terminal {lane}, which it does not bind",
                     abi.module_name
                 )
             })
@@ -105,7 +105,7 @@ fn compiled_interface(report: &RuntimeCompileReport) -> Result<Vec<SourceViewPor
             .eq(next_lane..next_lane + port.lanes.len())
         {
             return Err(format!(
-                "port `{}` of module `{}` does not bind its terminals in declaration order",
+                "port \u{201c}{}\u{201d} of module \u{201c}{}\u{201d} does not bind its terminals in declaration order",
                 port.name, abi.module_name
             ));
         }
@@ -126,7 +126,7 @@ fn compiled_interface(report: &RuntimeCompileReport) -> Result<Vec<SourceViewPor
                 })
                 .ok_or_else(|| {
                     format!(
-                        "port `{}[{}:{}]` cannot be a bus pin: a pin's range runs from 0 to {}",
+                        "port \u{201c}{}[{}:{}]\u{201d} cannot be a bus pin: a pin's range runs from 0 to {}",
                         port.name,
                         range.msb,
                         range.lsb,
@@ -153,7 +153,7 @@ fn compiled_interface(report: &RuntimeCompileReport) -> Result<Vec<SourceViewPor
                         .any(|(member, terminal)| !member.eq_ignore_ascii_case(terminal))
                 {
                     return Err(format!(
-                        "bus pin `{}[{}:{}]` would expand to {} where module `{}` binds {}",
+                        "bus pin \u{201c}{}[{}:{}]\u{201d} would expand to {} where module \u{201c}{}\u{201d} binds {}",
                         port.name,
                         range.msb,
                         range.lsb,
@@ -175,7 +175,7 @@ fn compiled_interface(report: &RuntimeCompileReport) -> Result<Vec<SourceViewPor
                 let conductors = boundary.map_or(1, |boundary| boundary.conductors);
                 if declaration.members().len() != conductors {
                     return Err(format!(
-                        "bus pin `{}[{}:{}]` would draw {} conductors where module `{}` \
+                        "bus pin \u{201c}{}[{}:{}]\u{201d} would draw {} conductors where module \u{201c}{}\u{201d} \
                          binds {conductors} nets",
                         port.name,
                         range.msb,
@@ -189,7 +189,7 @@ fn compiled_interface(report: &RuntimeCompileReport) -> Result<Vec<SourceViewPor
             (PortCarrier::Logic | PortCarrier::Real, _, [_]) => port.name.to_string(),
             _ => {
                 return Err(format!(
-                    "port `{}` of module `{}` binds {} terminals, which no pin can carry",
+                    "port \u{201c}{}\u{201d} of module \u{201c}{}\u{201d} binds {} terminals, which no pin can carry",
                     port.name,
                     abi.module_name,
                     terminals.len()
@@ -209,7 +209,7 @@ fn compiled_interface(report: &RuntimeCompileReport) -> Result<Vec<SourceViewPor
     }
     if next_lane != abi.analog_ports.len() {
         return Err(format!(
-            "module `{}` binds {} terminals, but its ports name {next_lane}",
+            "module \u{201c}{}\u{201d} binds {} terminals, but its ports name {next_lane}",
             abi.module_name,
             abi.analog_ports.len()
         ));
