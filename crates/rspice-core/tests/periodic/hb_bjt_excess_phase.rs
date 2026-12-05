@@ -57,13 +57,19 @@ fn at(coefficients: &[Complex64], f0: f64, time: f64) -> f64 {
         .sum()
 }
 
-/// The largest gap between the HB output and the transient's over the
-/// transient's last period, at the transient's own time points.
-fn transient_gap(netlist: &Netlist, hb: &HbAnalysisResult, f0: f64) -> f64 {
+/// The largest gap between the HB output and the transient's over the last
+/// of `periods` periods, at the transient's own time points.
+fn transient_gap(
+    netlist: &Netlist,
+    hb: &HbAnalysisResult,
+    f0: f64,
+    periods: f64,
+    steps_per_period: f64,
+) -> f64 {
     let period = f0.recip();
-    let tstop = 20.0 * period;
+    let tstop = periods * period;
     let tran = Engine::default()
-        .run_tran(netlist, tstop, period / 2000.0)
+        .run_tran(netlist, tstop, period / steps_per_period)
         .expect("the transient runs");
     let wave = tran.try_voltage_waveform_named("out").unwrap();
     let coefficients = spectrum(hb, "out");
@@ -77,19 +83,23 @@ fn transient_gap(netlist: &Netlist, hb: &HbAnalysisResult, f0: f64) -> f64 {
 
 /// The transient delays the whole nonlinear forward current by TF*PTF*pi/180
 /// on its own time grid; HB delays each harmonic by its phase. Their steady
-/// states agree to the transient's own time resolution, both for a delay of
-/// a twentieth of a period and for one longer than the period, where each
-/// harmonic's phase wraps. Leaving the delay out moves the output by far
-/// more than that.
+/// states agree to 1e-5 of the fundamental, both for a delay of a twentieth
+/// of a period (measured 2.2e-7) and for one longer than the period, where
+/// each harmonic's phase wraps (measured 2.5e-6). At 1 GHz the transient
+/// runs 50 periods: after 20 it is still settling, 5e-3 away. Leaving the
+/// delay out moves the output by far more than either gap.
 #[test]
 fn hb_carries_the_ptf_delay_the_transient_carries() {
-    for (f0, ptf) in [(1.0e8, " PTF=30"), (1.0e9, " PTF=90")] {
+    for (f0, ptf, periods, steps) in [
+        (1.0e8, " PTF=30", 20.0, 2000.0),
+        (1.0e9, " PTF=90", 50.0, 500.0),
+    ] {
         let delayed = stage(f0, ptf, " RC=2");
         let hb = steady_state(&delayed, f0);
         let amplitude = spectrum(&hb, "out")[1].norm();
-        let gap = transient_gap(&delayed, &hb, f0);
+        let gap = transient_gap(&delayed, &hb, f0, periods, steps);
         assert!(
-            gap <= 2e-4 * amplitude,
+            gap <= 1e-5 * amplitude,
             "f0={f0:e}{ptf}: HB and the transient differ by {gap:e} V on {amplitude:e} V"
         );
         let undelayed = steady_state(&stage(f0, "", " RC=2"), f0);
@@ -129,7 +139,10 @@ fn the_delayed_transport_current_reaches_the_leads() {
                 ic[k]
             );
             let sum = (ic[k] + ib[k] + ie[k]).norm();
-            assert!(sum <= 1e-8 * bias, "f0={f0:e} harmonic {k}: leads sum to {sum:e}");
+            assert!(
+                sum <= 1e-8 * bias,
+                "f0={f0:e} harmonic {k}: leads sum to {sum:e}"
+            );
         }
     }
 }
@@ -289,7 +302,9 @@ fn hb_and_qpss_refuse_a_negative_ptf_as_the_transient_does() {
         .to_string();
     for message in [&hb, &qpss, &tran] {
         assert!(
-            message.contains("BJT 'Q1': GP PTF and nominal TF must define a finite, nonnegative causal delay"),
+            message.contains(
+                "BJT 'Q1': GP PTF and nominal TF must define a finite, nonnegative causal delay"
+            ),
             "{message}"
         );
     }

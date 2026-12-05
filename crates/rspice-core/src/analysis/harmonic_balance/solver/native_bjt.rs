@@ -228,7 +228,12 @@ fn stamp_bjt_transport_row(
     let internal = bjt.mna_internal_state();
     let branch = bjt
         .legacy_forward_transport_branch(&internal)
-        .filter(|branch| branch.d_external.iter().all(|&derivative| derivative == 0.0))
+        .filter(|branch| {
+            branch
+                .d_external
+                .iter()
+                .all(|&derivative| derivative == 0.0)
+        })
         .ok_or_else(|| {
             HbError::InvalidCircuit(format!(
                 "BJT '{}' has no internal GP forward transport to delay",

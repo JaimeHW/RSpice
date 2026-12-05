@@ -1977,7 +1977,8 @@ mod tests {
             ("NPN RB=100 RBM=20 CJE=1n", true),
             ("PNP RB=100 RBM=20 CJE=1n", true),
             ("NPN TD=1n", true),
-            ("NPN LEVEL=1 TD=1n", false),
+            ("NPN LEVEL=1 TD=1n", true),
+            ("NPN LEVEL=1 TF=1n PTF=21", false),
             ("NPN LEVEL=4 TD=1n", true),
             ("NPN LEVEL=4 SELFT=1 RTH=100 CTH=1n", true),
         ] {
@@ -1989,8 +1990,10 @@ mod tests {
         }
     }
 
+    /// A nonzero PTF delay has no finite descriptor and no PSS state, while
+    /// HB carries it exactly; HB refuses a negative delay when it runs.
     #[test]
-    fn gp_ptf_descriptor_and_periodic_state_admission_requires_zero_delay() {
+    fn gp_ptf_descriptor_and_pss_admission_requires_zero_delay_and_hb_admits_it() {
         for (parameters, supported) in [
             ("TF=1n PTF=0", true),
             ("TF=0 PTF=21", true),
@@ -2005,11 +2008,14 @@ mod tests {
                 .unwrap();
             for (name, gaps) in [
                 ("PZ", dynamic_state_descriptor_gaps(&circuit)),
-                ("HB", periodic_residual_gaps(&circuit)),
                 ("PSS", pss_state_gaps(&circuit)),
             ] {
                 assert_eq!(gaps.is_empty(), supported, "{name}: {parameters}");
             }
+            assert!(
+                periodic_residual_gaps(&circuit).is_empty(),
+                "HB: {parameters}"
+            );
         }
     }
 
