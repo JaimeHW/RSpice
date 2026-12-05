@@ -757,13 +757,9 @@ fn undo_from(ctx: &egui::Context, id: egui::Id, held: &str) {
     state.store(ctx, id);
 }
 
-/// What a net's off-sheet connectors declare, for the identity section.
-///
-/// The canvas paints a connector's direction but never says where its partner
-/// is. It cannot: the sheet catalog is not reachable from the painter, and a
-/// name whose painted width varied with the catalog would break the one
-/// intrinsic bounds function that marquee selection and fit-to-content share.
-/// The inspector reads the model, so the partner sheets are stated here.
+/// What a net's off-sheet connectors declare, for the identity section: the
+/// direction, and the pages its partners stand on, as the canvas letters
+/// them beside each connector.
 pub(super) struct OffSheetDeclaration {
     pub(super) direction: String,
     pub(super) partners: String,
