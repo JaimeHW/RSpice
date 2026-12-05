@@ -2,8 +2,8 @@
 
 use super::{
     DocumentFingerprints, ProjectDocumentId, ResultFingerprintCache, SchematicDocumentContent,
-    ViewDocumentContent, cell_view_digest, configuration_digest, digest, library_catalog_digest,
-    project_descriptor_digest, reference_from_key, result_fingerprint,
+    ViewDocumentContent, cell_view_digest, configuration_digest, design_management_digest, digest,
+    library_catalog_digest, project_descriptor_digest, reference_from_key, result_fingerprint,
 };
 use crate::{ProjectExecutionContext, ProjectFile, ProjectWorkspace};
 use rspice_design::deck::DeckText;
@@ -106,7 +106,7 @@ fn document_digests_with_results_cache(
             project_descriptor_digest(&workspace.project)?,
             library_catalog_digest(&project.libraries)?,
             digest(&workspace.configuration_sets)?,
-            digest(&workspace.design_management)?,
+            design_management_digest(&*workspace.design_management)?,
         ),
     );
     insert(

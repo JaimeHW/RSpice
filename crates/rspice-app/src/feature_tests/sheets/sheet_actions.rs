@@ -153,6 +153,60 @@ fn re_activating_the_current_sheet_publishes_nothing() {
     );
 }
 
+/// Moving between sheets is navigation, not an edit: activating a sheet,
+/// Next sheet and a jump to an object on another sheet leave the project
+/// unmodified, as its title says, and give Undo nothing to take back.
+#[test]
+fn moving_between_sheets_leaves_the_project_unmodified_with_nothing_to_undo() {
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+        has_unsaved_changes_fresh, mark_pristine,
+    };
+    use rspice_app_workbench::workbench::framework::requests::ShowOnSchematic;
+
+    let mut state = AppState::default();
+    state.open_project_session();
+    let (first, second) = two_sheets_on(&mut state);
+    mark_pristine(&mut state);
+    state.model.schematic.init_undo_history();
+    let unedited = |state: &AppState| {
+        !has_unsaved_changes_fresh(state)
+            && !state.model.can_undo_project_design()
+            && !state.model.schematic.can_undo()
+    };
+    assert!(unedited(&state), "the project starts unmodified");
+
+    activate_sheet(
+        &mut state.model,
+        &mut state.workbench,
+        &mut *state.design,
+        second,
+    )
+    .expect("the sheet comes forward");
+    assert_eq!(active_sheet_id(&state), Some(second));
+    assert!(unedited(&state), "activating a sheet is no edit");
+
+    next_sheet(&mut state.model, &mut state.workbench, &mut *state.design).expect("Next sheet");
+    assert_eq!(active_sheet_id(&state), Some(first));
+    assert!(unedited(&state), "Next sheet is no edit");
+
+    let cell_view = state.model.workspace.content.active_schematic_reference();
+    let shown = state
+        .design
+        .navigation_parts(&mut state.model, &mut state.workbench, &state.runs)
+        .show_on_schematic(ShowOnSchematic {
+            cell_view,
+            sheet: Some(second),
+            point: Point::new(40, 10),
+            selection: Default::default(),
+        });
+    assert!(shown);
+    assert_eq!(active_sheet_id(&state), Some(second));
+    assert!(
+        unedited(&state),
+        "showing an object on another sheet is no edit"
+    );
+}
+
 #[test]
 fn page_navigation_wraps_around_both_ends() {
     let (mut state, first, second) = two_sheet_state();

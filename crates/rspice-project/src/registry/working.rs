@@ -47,8 +47,9 @@ use super::fingerprints::{
     stimulus_library_digest, view_digest,
 };
 use super::{
-    DocumentFingerprints, ProjectDocumentId, cell_view_digest, configuration_digest, digest,
-    library_catalog_digest, project_descriptor_digest, reference_from_key,
+    DocumentFingerprints, ProjectDocumentId, cell_view_digest, configuration_digest,
+    design_management_digest, digest, library_catalog_digest, project_descriptor_digest,
+    reference_from_key,
 };
 use crate::{ProjectExecutionContext, ProjectLibraries, ProjectWorkspace};
 
@@ -443,7 +444,7 @@ impl WorkingDocuments {
         let design_management = kept_or_digested(
             held.map(|held| held.design_management),
             workspace.design_management.stamp(),
-            || digest(&workspace.design_management),
+            || design_management_digest(&*workspace.design_management),
         )?;
         let kept = |id: &ProjectDocumentId| self.documents.get(id).copied();
         let configuration = ProjectDocumentId::ProjectConfiguration;

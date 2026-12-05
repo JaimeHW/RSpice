@@ -408,6 +408,27 @@ pub(crate) fn library_catalog_digest(libraries: &impl Serialize) -> Result<Conte
     digest(&value)
 }
 
+/// Design management's share of the configuration document. Which sheet of
+/// each cell view is in view is where the reader stands, not what the project
+/// holds: it is saved with the project, as the library browser's selection
+/// is, but moving between sheets leaves the project unmodified.
+pub(crate) fn design_management_digest(
+    design_management: &impl Serialize,
+) -> Result<ContentDigest, String> {
+    let mut value = serde_json::to_value(design_management).map_err(|error| error.to_string())?;
+    if let Some(catalogs) = value
+        .pointer_mut("/sheet_catalogs")
+        .and_then(|v| v.as_object_mut())
+    {
+        for catalog in catalogs.values_mut() {
+            if let Some(catalog) = catalog.as_object_mut() {
+                catalog.remove("active_sheet_id");
+            }
+        }
+    }
+    digest(&value)
+}
+
 /// The configuration document from its four shares: the project
 /// descriptor, the library catalog, the configuration sets and design
 /// management. Each share is digested on its own, so a change to one leaves

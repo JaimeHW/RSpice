@@ -59,10 +59,11 @@ impl Model {
     /// Make one sheet the canvas the session is editing, answering what the
     /// status bar says of it either way.
     ///
-    /// Re-activating the sheet already active is inert: it publishes nothing,
-    /// so a chip redrawn every frame cannot advance the project revision.
-    /// Otherwise `let_go` first lets go of any gesture still under way on the
-    /// sheet being left; the caller holds it.
+    /// Moving between sheets is navigation, not an edit: it advances no
+    /// revision, leaves the project unmodified and adds no undo step, as
+    /// changing sheets does in Virtuoso and KiCad. Re-activating the sheet
+    /// already active is inert. Otherwise `let_go` first lets go of any
+    /// gesture still under way on the sheet being left; the caller holds it.
     pub fn activate_sheet(
         &mut self,
         id: SheetId,
@@ -77,9 +78,14 @@ impl Model {
         // The outcome the caller states replaces anything the sync would say.
         let_go(self);
         let _ = self.sync_active_schematic_to_workspace();
-        self.edit_sheet_catalog("activate sheet", |catalog| {
-            catalog.set_active(id).map_err(|error| error.to_string())
-        })?;
+        let key = self.workspace.content.active_schematic_reference().key();
+        self.workspace
+            .content
+            .design_management
+            .sheet_catalog_mut(&key)
+            .ok_or_else(|| Self::NO_SHEET_CATALOG.to_owned())?
+            .set_active(id)
+            .map_err(|error| error.to_string())?;
         self.enter_active_sheet();
         Ok(format!("Sheet `{name}` is active."))
     }

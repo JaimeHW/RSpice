@@ -591,17 +591,21 @@ fn probe_visual_statuses(state: &CanvasFacts<'_>) -> ProbeMaterializationStatuse
 /// do not advance the schematic topology version.
 pub(super) type OffSheetReferences = std::sync::Arc<HashMap<u64, String>>;
 
+/// What [`off_sheet_references`] are kept against.
+type OffSheetKey = (u64, String, Option<crate::state::SheetId>, u64);
+
 /// [`Model::off_sheet_partner_references`], kept while the design
-/// management and the drawing stand still.
+/// management, the sheet in view and the drawing stand still.
 pub(super) fn off_sheet_references(ctx: &egui::Context, model: &Model) -> OffSheetReferences {
-    let key = (
+    let key: OffSheetKey = (
         model.workspace.content.design_management.revision(),
         model.workspace.content.active_schematic_reference().key(),
+        model.active_sheet_id(),
         model.schematic.content_version(),
     );
     let id = egui::Id::new("rspice.schematic.off_sheet_references");
     if let Some((cached, references)) =
-        ctx.data(|data| data.get_temp::<((u64, String, u64), OffSheetReferences)>(id))
+        ctx.data(|data| data.get_temp::<(OffSheetKey, OffSheetReferences)>(id))
         && cached == key
     {
         return references;
