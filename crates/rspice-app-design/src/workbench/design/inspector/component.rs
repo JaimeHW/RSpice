@@ -1484,9 +1484,15 @@ fn choice_row(
         .cloned()
         .unwrap_or_else(|| current.trim().to_owned());
     let skins = is_symbol_choice(component, &row.key);
+    // A drawing and a switch's initial state are named in words, as the
+    // Properties dialog names them; any other option is the netlist's token.
     let named = |option: &str| {
         if skins {
             rspice_schematic_editor::part_kind_name(component.kind, Some(option)).into_owned()
+        } else if row.key == "state" {
+            rspice_schematic_editor::property_values::initial_state_word(option)
+                .unwrap_or(option)
+                .to_owned()
         } else {
             option.to_owned()
         }

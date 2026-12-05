@@ -557,8 +557,8 @@ fn render_enum_editor(
 
 /// A switch's initial state in a word: what the deck's `ON` and `OFF` after
 /// the model say, and Auto where nothing is written and the controlling
-/// value decides.
-fn initial_state_word(option: &str) -> Option<&'static str> {
+/// value decides. The inspector's Initial state row names them the same.
+pub fn initial_state_word(option: &str) -> Option<&'static str> {
     match option {
         "auto" => Some("Auto"),
         "on" => Some("On"),
