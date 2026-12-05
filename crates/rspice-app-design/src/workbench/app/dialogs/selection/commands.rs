@@ -68,8 +68,9 @@ pub(in crate::workbench) fn select_schematic_objects_of_kind(
 
 /// Delete what is selected on the active sheet.
 ///
-/// The impact report is built before the objects are gone, because that is the
-/// only moment the design still knows which nets they were on.
+/// What the deletion could take away is read before the objects are gone,
+/// the only moment the design still knows which nets they were on; what it
+/// did take away, and what still names it, is read once it has landed.
 pub fn delete_schematic_selection(model: &mut Model, wb: &mut WorkbenchSession) -> bool {
     if refuse_read_only(model) {
         return false;
@@ -82,7 +83,7 @@ pub fn delete_schematic_selection(model: &mut Model, wb: &mut WorkbenchSession) 
         return false;
     }
 
-    let impact = delete_dependency_impact(model, &target);
+    let candidates = delete_candidates(model, &target);
     let previous_selection =
         std::mem::replace(&mut model.schematic.session.editor.selection, target);
     if !delete_on_active_sheet(model, "delete selection") {
@@ -91,6 +92,7 @@ pub fn delete_schematic_selection(model: &mut Model, wb: &mut WorkbenchSession) 
         return false;
     }
     sync_active_schematic(model, wb);
+    let impact = delete_dependency_impact(model, candidates);
 
     let headline = format!("Deleted {}.", object_count(count));
     wb.prompt(match impact.detail() {
@@ -734,7 +736,7 @@ impl DeleteDependencyImpact {
     fn detail(&self) -> Option<String> {
         let mut parts = Vec::new();
         if !self.nets.is_empty() {
-            parts.push(format!("Nets affected: {}.", name_list(&self.nets)));
+            parts.push(format!("Nets removed: {}.", name_list(&self.nets)));
         }
         let dependents = [
             (self.saved_outputs, "saved output", "saved outputs"),
@@ -792,38 +794,52 @@ fn design_nets(model: &Model) -> Result<std::sync::Arc<Vec<DesignNet>>, String> 
     ))
 }
 
-/// What the deletion of `selection` would touch beyond the objects in it.
+/// A net a deletion touches, as it stood before the deletion.
+#[derive(Debug, Clone)]
+struct TouchedNet {
+    name: String,
+    /// A label or a port gives the net its name, so references to that name
+    /// outlast the deletion exactly when the name does.
+    authored: bool,
+    /// Some wire or pin of the net is not deleted, so the net itself
+    /// outlasts the deletion, whatever the netlist then numbers it.
+    outlasts: bool,
+}
+
+/// What a deletion could take away, read before the objects go: the nets it
+/// touches and the names its objects carry.
+#[derive(Debug, Clone, Default)]
+struct DeleteCandidates {
+    nets: Vec<TouchedNet>,
+    component_names: BTreeSet<String>,
+    label_names: BTreeSet<String>,
+    bus_names: BTreeSet<String>,
+    tap_names: BTreeSet<String>,
+    /// Probes standing on a wire the deletion takes.
+    probes_on_deleted_wires: BTreeSet<u64>,
+}
+
+/// What deleting `selection` could take away beyond the objects in it.
 ///
 /// A design whose hierarchy does not resolve cannot name its nets; the
-/// identities the drawing itself carries — instance names, label names, bus
-/// declarations and tap slices — are still enough to find the saved outputs,
-/// probes, specifications and review comments that name them, so those are
-/// reported either way.
-fn delete_dependency_impact(model: &Model, selection: &Selection) -> DeleteDependencyImpact {
+/// identities the drawing itself carries — instance names, bus
+/// declarations and tap slices — are still enough to find the saved
+/// outputs, probes, specifications and review comments that name them.
+fn delete_candidates(model: &Model, selection: &Selection) -> DeleteCandidates {
+    let document = model.schematic.document();
     let resolved_nets = design_nets(model).ok();
     let selected_junctions = selection
         .junctions
         .iter()
         .map(|junction| junction.pos)
         .collect::<HashSet<_>>();
-    let selected_component_names = model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .filter(|component| selection.has_component(component.id))
-        .map(|component| component.name.clone())
-        .collect::<BTreeSet<_>>();
-    let selected_label_names = model
-        .schematic
-        .document()
+    let label_names = document
         .net_labels
         .iter()
         .filter(|label| selection.has_net_label(label.id))
         .map(|label| label.name.clone())
         .collect::<BTreeSet<_>>();
-
-    let mut affected_nets = resolved_nets
+    let nets = resolved_nets
         .iter()
         .flat_map(|nets| nets.iter())
         .filter(|net| {
@@ -834,72 +850,154 @@ fn delete_dependency_impact(model: &Model, selection: &Selection) -> DeleteDepen
                     .wire_ids
                     .iter()
                     .any(|wire_id| selection.wires.contains(wire_id))
-                || model.schematic.document().wires.iter().any(|wire| {
+                || document.wires.iter().any(|wire| {
                     net.wire_ids.contains(&wire.id)
                         && selected_junctions
                             .iter()
                             .any(|position| wire.contains_point(*position))
                 })
-                || selected_label_names
+                || label_names
                     .iter()
                     .any(|name| name.eq_ignore_ascii_case(&net.name))
         })
+        .map(|net| TouchedNet {
+            name: net.name.clone(),
+            authored: net.authored_name,
+            outlasts: net
+                .wire_ids
+                .iter()
+                .any(|wire_id| !selection.wires.contains(wire_id))
+                || net
+                    .terminals
+                    .iter()
+                    .any(|terminal| !selection.components.contains(&terminal.component_id)),
+        })
+        .collect();
+    let deleted_wires = document
+        .wires
+        .iter()
+        .filter(|wire| selection.wires.contains(&wire.id))
         .collect::<Vec<_>>();
-    affected_nets.sort_by(|left, right| {
-        left.name
-            .to_ascii_lowercase()
-            .cmp(&right.name.to_ascii_lowercase())
+    DeleteCandidates {
+        nets,
+        component_names: document
+            .components
+            .iter()
+            .filter(|component| selection.has_component(component.id))
+            .map(|component| component.name.clone())
+            .collect(),
+        label_names,
+        bus_names: document
+            .buses
+            .iter()
+            .filter(|bus| selection.has_bus(bus.id))
+            .filter_map(|bus| bus.declaration.as_ref().map(ToString::to_string))
+            .collect(),
+        tap_names: document
+            .bus_taps
+            .iter()
+            .filter(|tap| selection.has_bus_tap(tap.id))
+            .map(|tap| tap.slice.to_string())
+            .collect(),
+        probes_on_deleted_wires: document
+            .probes
+            .iter()
+            .filter(|probe| {
+                deleted_wires
+                    .iter()
+                    .any(|wire| wire.contains_point(probe.position))
+            })
+            .map(|probe| probe.id)
+            .collect(),
+    }
+}
+
+/// What a deletion took away that something still names, read after it
+/// landed: the nets that are gone (every wire and pin deleted, or the label
+/// that named them), and the saved outputs, probes, specifications and
+/// review comments that still name what went. A net the deletion only
+/// touched, which outlasts it under the same name, is not reported, and
+/// neither is anything that names it.
+fn delete_dependency_impact(model: &Model, candidates: DeleteCandidates) -> DeleteDependencyImpact {
+    let document = model.schematic.document();
+    let surviving_names = design_nets(model).ok().map(|nets| {
+        nets.iter()
+            .map(|net| net.name.to_ascii_lowercase())
+            .collect::<HashSet<_>>()
     });
-    affected_nets.dedup_by(|left, right| left.name.eq_ignore_ascii_case(&right.name));
-
-    let selected_bus_names = model
-        .schematic
-        .document()
-        .buses
-        .iter()
-        .filter(|bus| selection.has_bus(bus.id))
-        .filter_map(|bus| bus.declaration.as_ref().map(ToString::to_string))
-        .collect::<Vec<_>>();
-    let selected_tap_names = model
-        .schematic
-        .document()
-        .bus_taps
-        .iter()
-        .filter(|tap| selection.has_bus_tap(tap.id))
-        .map(|tap| tap.slice.to_string())
-        .collect::<Vec<_>>();
-
-    let affected_symbols = affected_nets
-        .iter()
-        .map(|net| net.name.clone())
-        .chain(selected_component_names)
-        .chain(selected_label_names)
-        .chain(selected_bus_names.iter().cloned())
-        .chain(selected_tap_names.iter().cloned())
-        .collect::<BTreeSet<_>>();
-
-    let affected_wire_ids = affected_nets
-        .iter()
-        .flat_map(|net| net.wire_ids.iter().copied())
-        .collect::<HashSet<_>>();
-    let mut affected_probes = BTreeSet::new();
-    for probe in &model.schematic.document().probes {
-        let references_symbol = probe
-            .source_expression
-            .as_deref()
-            .is_some_and(|expression| references_any_symbol(expression, &affected_symbols));
-        let lies_on_affected_wire = model.schematic.document().wires.iter().any(|wire| {
-            affected_wire_ids.contains(&wire.id) && wire.contains_point(probe.position)
-        });
-        if references_symbol || lies_on_affected_wire {
-            affected_probes.insert(probe.reference.clone());
+    let mut gone = BTreeSet::new();
+    for net in candidates.nets {
+        let outlasts = match &surviving_names {
+            Some(names) if net.authored => names.contains(&net.name.to_ascii_lowercase()),
+            _ => net.outlasts,
+        };
+        if !outlasts {
+            gone.insert(net.name);
         }
     }
+    let gone_buses = candidates
+        .bus_names
+        .into_iter()
+        .filter(|name| {
+            !document.buses.iter().any(|bus| {
+                bus.declaration
+                    .as_ref()
+                    .is_some_and(|declaration| declaration.to_string() == *name)
+            })
+        })
+        .collect::<Vec<_>>();
+    let gone_taps = candidates
+        .tap_names
+        .into_iter()
+        .filter(|name| {
+            !document
+                .bus_taps
+                .iter()
+                .any(|tap| tap.slice.to_string() == *name)
+        })
+        .collect::<Vec<_>>();
+    // A label's name went when neither a net nor another label carries it
+    // now, whether or not it named a net before.
+    let gone_labels = candidates.label_names.into_iter().filter(|name| {
+        !surviving_names
+            .as_ref()
+            .is_some_and(|names| names.contains(&name.to_ascii_lowercase()))
+            && !document
+                .net_labels
+                .iter()
+                .any(|label| label.name.eq_ignore_ascii_case(name))
+    });
+
+    let gone_symbols = gone
+        .iter()
+        .cloned()
+        .chain(candidates.component_names)
+        .chain(gone_labels)
+        .chain(gone_buses.iter().cloned())
+        .chain(gone_taps.iter().cloned())
+        .collect::<BTreeSet<_>>();
+
+    let probes = document
+        .probes
+        .iter()
+        .filter(|probe| {
+            let names_what_went = probe
+                .source_expression
+                .as_deref()
+                .is_some_and(|expression| references_any_symbol(expression, &gone_symbols));
+            let lost_its_wire = candidates.probes_on_deleted_wires.contains(&probe.id)
+                && !document
+                    .wires
+                    .iter()
+                    .any(|wire| wire.contains_point(probe.position));
+            names_what_went || lost_its_wire
+        })
+        .count();
 
     let mut affected_output_names = BTreeSet::new();
     for record in &model.workspace.content.simulation_plan_payloads {
         for output in &record.payload.saved_outputs {
-            if references_any_symbol(&output.source_expression, &affected_symbols) {
+            if references_any_symbol(&output.source_expression, &gone_symbols) {
                 affected_output_names.insert(output.name.clone());
             }
         }
@@ -924,48 +1022,37 @@ fn delete_dependency_impact(model: &Model, selection: &Selection) -> DeleteDepen
         }
     }
 
-    let mut affected_comments = BTreeSet::new();
-    for note in model
-        .schematic
-        .document()
+    let review_comments = document
         .design_notes
         .iter()
-        .filter(|note| note.review.is_some())
-    {
-        let selected = selection.has_design_note(note.id);
-        let references_symbol = references_any_symbol(&note.text, &affected_symbols)
-            || note.review.as_ref().is_some_and(|review| {
-                review
+        .filter_map(|note| note.review.as_ref().map(|review| (note, review)))
+        .filter(|(note, review)| {
+            references_any_symbol(&note.text, &gone_symbols)
+                || review
                     .messages
                     .iter()
-                    .any(|message| references_any_symbol(&message.body, &affected_symbols))
-                    || review.evidence.iter().any(|evidence| {
-                        references_any_symbol(&evidence.label, &affected_symbols)
-                            || references_any_symbol(&evidence.source_identity, &affected_symbols)
-                    })
-            });
-        if selected || references_symbol {
-            let identity = note.review.as_ref().map_or_else(
-                || format!("review note #{}", note.id),
-                |review| review.record_id.clone(),
-            );
-            affected_comments.insert(identity);
-        }
-    }
+                    .any(|message| references_any_symbol(&message.body, &gone_symbols))
+                || review.evidence.iter().any(|evidence| {
+                    references_any_symbol(&evidence.label, &gone_symbols)
+                        || references_any_symbol(&evidence.source_identity, &gone_symbols)
+                })
+        })
+        .map(|(_, review)| review.record_id.clone())
+        .collect::<BTreeSet<_>>()
+        .len();
 
-    let nets = affected_nets
-        .iter()
-        .map(|net| net.name.clone())
-        .chain(selected_bus_names)
-        .chain(selected_tap_names)
+    let nets = gone
+        .into_iter()
+        .chain(gone_buses)
+        .chain(gone_taps)
         .collect::<BTreeSet<_>>();
 
     DeleteDependencyImpact {
         nets: nets.into_iter().collect(),
         saved_outputs: affected_output_names.len(),
-        probes: affected_probes.len(),
+        probes,
         specifications: affected_specifications.len(),
-        review_comments: affected_comments.len(),
+        review_comments,
     }
 }
 

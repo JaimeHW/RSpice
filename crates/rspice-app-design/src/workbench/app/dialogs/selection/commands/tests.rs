@@ -80,7 +80,7 @@ fn delete_removes_the_selection_immediately_as_one_undo_entry() {
     // The current topology resolver includes the two unlabelled terminal nets.
     assert_eq!(
         last_prompt(&state),
-        "Deleted 1 object. Nets affected: net1, net2."
+        "Deleted 1 object. Nets removed: net1, net2."
     );
     assert!(state.model.schematic.undo());
     assert_eq!(state.model.schematic.document().components.len(), 2);
@@ -122,10 +122,7 @@ fn delete_promotes_a_wire_handle_to_its_whole_conductor() {
     ));
 
     assert!(state.model.schematic.document().wires.is_empty());
-    assert_eq!(
-        last_prompt(&state),
-        "Deleted 1 object. Nets affected: net1."
-    );
+    assert_eq!(last_prompt(&state), "Deleted 1 object. Nets removed: net1.");
     assert_eq!(
         state.model.schematic.undo_description(),
         Some("delete selection")
@@ -200,7 +197,7 @@ fn delete_names_the_nets_it_took_away() {
 
     assert_eq!(
         last_prompt(&state),
-        "Deleted 1 object. Nets affected: DATA[3:0]."
+        "Deleted 1 object. Nets removed: DATA[3:0]."
     );
 }
 
@@ -242,6 +239,43 @@ fn delete_counts_the_records_that_still_reference_what_went() {
     );
 }
 
+/// Deleting one of two wires on vout leaves vout, its probe and its saved
+/// output as valid as before, so the deletion reports none of them.
+#[test]
+fn delete_says_nothing_of_a_net_that_outlasts_it() {
+    let mut state = state_with_two_resistors();
+    let document = state.model.schematic.document_mut_for_test();
+    document
+        .wires
+        .push(Wire::new(51, vec![Point::new(0, 100), Point::new(50, 100)]));
+    document.wires.push(Wire::new(
+        52,
+        vec![Point::new(50, 100), Point::new(100, 100)],
+    ));
+    document
+        .net_labels
+        .push(NetLabel::new(70, Point::new(100, 100), "vout"));
+    document
+        .probes
+        .push(probe(9, Point::new(80, 100), "P1", Some("v(vout)")));
+    state.sync_active_schematic_to_workspace();
+    state.model.schematic.init_undo_history();
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_wire(51);
+
+    assert!(delete_schematic_selection(
+        &mut state.model,
+        &mut state.workbench
+    ));
+
+    assert_eq!(last_prompt(&state), "Deleted 1 object.");
+}
+
 #[test]
 fn the_impact_sentence_is_plural_correct_and_omits_empty_classes() {
     assert_eq!(DeleteDependencyImpact::default().detail(), None);
@@ -254,7 +288,7 @@ fn the_impact_sentence_is_plural_correct_and_omits_empty_classes() {
         }
         .detail()
         .as_deref(),
-        Some("Nets affected: vout, n7. Still referenced by 2 saved outputs and 1 probe.")
+        Some("Nets removed: vout, n7. Still referenced by 2 saved outputs and 1 probe.")
     );
     assert_eq!(
         DeleteDependencyImpact {
