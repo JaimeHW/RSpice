@@ -724,8 +724,11 @@ impl RSpiceApp {
     }
 
     /// Keep the OS window title (or browser tab title) in sync with the
-    /// active document: `cell* — project — RSpice`, or `cell in place on
-    /// X1* — project — RSpice` while a symbol is edited in place.
+    /// active document: `cell — project* — RSpice`, or `cell in place on
+    /// X1 — project* — RSpice` while a symbol is edited in place, and plain
+    /// `RSpice` with no project open. The `*` is the project's, as the title
+    /// the window paints marks it: it follows the project's name, since the
+    /// document in front may be saved while another is not.
     ///
     /// `project_has_unsaved_changes` is the answer held for the working
     /// state, made again whenever its stamp moves. The browser's
@@ -753,19 +756,23 @@ impl RSpiceApp {
         } else {
             ""
         };
-        let cell = rspice_app_design::workbench::chrome::title_bar::design::window_title_cell(
-            &self.state.model,
-        );
-        // A symbol edited in place is named with the instance it stands at.
-        let document = in_place_session(&self.state.design.symbol.in_place, &self.state.model)
-            .map_or_else(
-                || cell.clone(),
-                |session| format!("{cell} in place on {}", session.instance_name),
+        let title = if self.state.platform.project_lifecycle.is_open() {
+            let cell = rspice_app_design::workbench::chrome::title_bar::design::window_title_cell(
+                &self.state.model,
             );
-        let title = format!(
-            "{document}{dirty} — {} — RSpice",
-            self.state.model.workspace.content.project.display_name()
-        );
+            // A symbol edited in place is named with the instance it stands at.
+            let document = in_place_session(&self.state.design.symbol.in_place, &self.state.model)
+                .map_or_else(
+                    || cell.clone(),
+                    |session| format!("{cell} in place on {}", session.instance_name),
+                );
+            format!(
+                "{document} — {}{dirty} — RSpice",
+                self.state.model.workspace.content.project.display_name()
+            )
+        } else {
+            "RSpice".to_owned()
+        };
         if self.last_window_title != title {
             #[cfg(not(target_arch = "wasm32"))]
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

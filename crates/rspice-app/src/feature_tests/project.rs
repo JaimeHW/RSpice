@@ -58,6 +58,8 @@ mod steps;
 mod subject_status;
 mod surface;
 mod technology_dialog;
+#[cfg(not(target_arch = "wasm32"))]
+mod unsaved_work;
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::commands::vocabulary::command_registry;

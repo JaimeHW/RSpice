@@ -262,9 +262,9 @@ fn the_shell_says_the_symbol_is_edited_in_place_and_where() {
         "the status bar says where: {status:?}"
     );
     let title = fixture.replay.app.last_window_title.clone();
-    assert!(title.starts_with("amp in place on X1"), "{title}");
+    assert!(title.starts_with("amp in place on X1 \u{2014} "), "{title}");
     assert!(
-        title.ends_with(&format!(" \u{2014} {project} \u{2014} RSpice")),
+        title.ends_with(&format!(" \u{2014} {project}* \u{2014} RSpice")),
         "{title}"
     );
     let canvas = entered
