@@ -4,8 +4,11 @@
 //! whole and by whole grid steps, into the middle of the sheet's drawing
 //! area clear of the title block. The project's sheet holds it when it fits
 //! there; otherwise the drawing gets its own sheet, the smallest standard size
-//! of the project sheet's series that holds it.
+//! of the project sheet's series that holds it. A drawing that states its
+//! own paper (KiCad's) is drawn on that paper where the source program put
+//! it, in RSpice's ISO title block carrying the drawing's title.
 
+use rspice_design::foreign_schematic::{ForeignPaper, ForeignTitleBlock};
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_design_model::design_management::{
@@ -13,7 +16,9 @@ use rspice_design_model::design_management::{
     DrawingSheetTitleBlockTemplate, SchematicSheetFormat,
 };
 use rspice_design_model::{Point, SchematicPageOrientation};
-use rspice_schematic_editor::view::drawing_sheet::{DrawingSheetGeometry, WorldRect};
+use rspice_schematic_editor::view::drawing_sheet::{
+    DRAWING_SHEET_ORIGIN, DrawingSheetGeometry, WorldRect,
+};
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
 use rspice_app_state::workbench::app_state::model::Model;
@@ -23,6 +28,97 @@ use rspice_app_state::workbench::app_state::model::Model;
 pub(super) struct OwnSheet {
     pub format: SchematicSheetFormat,
     pub objects: Vec<u64>,
+    /// The title the source drawing gives the sheet when it states its own
+    /// paper, empty when it gives none; `None` when RSpice chose the sheet.
+    pub stated_title: Option<String>,
+}
+
+/// The paper and title block a source drawing states for itself: KiCad's
+/// do, LTspice's and QSPICE's do not.
+#[derive(Debug, Clone, Default)]
+pub(super) struct StatedSheet {
+    pub paper: Option<ForeignPaper>,
+    pub title_block: Option<ForeignTitleBlock>,
+}
+
+/// Puts `document` on the paper its drawing states, where the source
+/// program put it on that paper, or, when it states none RSpice has, as
+/// [`place_on_sheet`] does.
+pub(super) fn sheet_for(
+    model: &Model,
+    document: &mut SchematicDocument,
+    stated: &StatedSheet,
+) -> Option<OwnSheet> {
+    let Some(format) = stated.paper.as_ref().and_then(stated_format) else {
+        return place_on_sheet(model, document);
+    };
+    // The source program measures from the paper's top left corner, which
+    // stands on a whole grid step of the world.
+    document.translate(Point::new(
+        DRAWING_SHEET_ORIGIN.0 as i32,
+        DRAWING_SHEET_ORIGIN.1 as i32,
+    ));
+    Some(OwnSheet {
+        format,
+        objects: object_ids(document),
+        stated_title: Some(
+            stated
+                .title_block
+                .as_ref()
+                .map(|block| block.title.clone())
+                .unwrap_or_default(),
+        ),
+    })
+}
+
+/// The sheet of KiCad's paper `paper`, in RSpice's ISO 7200 block; `None`
+/// for a paper RSpice has no size for.
+fn stated_format(paper: &ForeignPaper) -> Option<SchematicSheetFormat> {
+    let orientation = if paper.portrait {
+        SchematicPageOrientation::Portrait
+    } else {
+        SchematicPageOrientation::Landscape
+    };
+    let standard = match paper.name.as_str() {
+        "A5" => Some(DrawingSheetStandard::IsoA5),
+        "A4" => Some(DrawingSheetStandard::IsoA4),
+        "A3" => Some(DrawingSheetStandard::IsoA3),
+        "A2" => Some(DrawingSheetStandard::IsoA2),
+        "A1" => Some(DrawingSheetStandard::IsoA1),
+        "A0" => Some(DrawingSheetStandard::IsoA0),
+        "A" | "USLetter" => Some(DrawingSheetStandard::AnsiA),
+        "B" | "USLedger" => Some(DrawingSheetStandard::AnsiB),
+        "C" => Some(DrawingSheetStandard::AnsiC),
+        "D" => Some(DrawingSheetStandard::AnsiD),
+        "E" => Some(DrawingSheetStandard::AnsiE),
+        _ => None,
+    };
+    let mut format = match standard {
+        Some(standard) => SchematicSheetFormat::from_standard(standard, orientation),
+        None => {
+            // KiCad states a sheet of its own size in 100 nm units.
+            let (width, height) = match paper.name.as_str() {
+                "USLegal" => (215_900, 355_600),
+                "User" => {
+                    let size = paper.size?;
+                    (
+                        u64::try_from(size.x / 10).ok()?,
+                        u64::try_from(size.y / 10).ok()?,
+                    )
+                }
+                _ => return None,
+            };
+            let orientation = if width > height {
+                SchematicPageOrientation::Landscape
+            } else {
+                orientation
+            };
+            SchematicSheetFormat::try_custom(&paper.name, width, height, orientation).ok()?
+        }
+    };
+    format.title_block.template = DrawingSheetTitleBlockTemplate::Standard;
+    format.validate().ok()?;
+    Some(format)
 }
 
 /// Moves `document` onto the project's sheet, or onto the smallest larger
@@ -53,6 +149,7 @@ pub(super) fn place_on_sheet(model: &Model, document: &mut SchematicDocument) ->
             return (index > 0).then(|| OwnSheet {
                 format,
                 objects: object_ids(document),
+                stated_title: None,
             });
         }
         if format.orientation == project.orientation {
@@ -64,6 +161,7 @@ pub(super) fn place_on_sheet(model: &Model, document: &mut SchematicDocument) ->
     (format != *project).then(|| OwnSheet {
         format,
         objects: object_ids(document),
+        stated_title: None,
     })
 }
 

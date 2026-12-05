@@ -22,12 +22,14 @@ mod tests;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use rspice_design::foreign_schematic::ForeignTitleBlock;
 use rspice_design::foreign_schematic::{
     ForeignCard, ForeignCardRole, ForeignLibrary, ForeignNoticeSeverity, ForeignSymbolCell,
     ForeignTool, InstalledForeignLibrary, bind_instances_to_sources, decode_foreign_text,
     foreign_directive_cards, import_foreign_schematic, parse_asc, parse_kicad_sch, parse_qsch,
 };
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_design_model::design_management::{DesignManagementCatalog, DrawingSheetTitleFieldId};
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 use rspice_simulation_contract::run_set::RunSetState;
@@ -42,7 +44,7 @@ use rspice_app_state::state::{Cell, CellViewRef, SchematicState, View, ViewType}
 use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
 
 use plan::{ForeignPlan, plan_from_cards};
-use sheet::{OwnSheet, drawing_centre, place_on_sheet};
+use sheet::{OwnSheet, StatedSheet, drawing_centre, sheet_for};
 
 /// The file-picker filter and the gesture's name, per source program.
 const fn picker(tool: ForeignTool) -> (&'static str, &'static str, &'static str) {
@@ -141,8 +143,10 @@ fn object_place(
 /// A drawing and everything under it, imported.
 struct ImportedTree {
     document: SchematicDocument,
-    /// Symbol cells, with the schematic of each block.
-    cells: Vec<(ForeignSymbolCell, Option<SchematicDocument>)>,
+    /// The paper and title block the drawing states.
+    stated: StatedSheet,
+    /// Symbol cells, with the schematic of each block and what it states.
+    cells: Vec<(ForeignSymbolCell, Option<(SchematicDocument, StatedSheet)>)>,
     cards: Vec<ForeignCard>,
     model_cards: Vec<String>,
     notices: Vec<(ForeignNoticeSeverity, String)>,
@@ -237,7 +241,7 @@ pub(crate) fn import_foreign_schematic_file(
     note_cards_with_no_place(&plan, &mut notices);
 
     let mut own_sheets = add_symbol_cells(&mut app.state, &library, &mut tree.cells)?;
-    let top_sheet = place_on_sheet(&app.state.model, &mut tree.document);
+    let top_sheet = sheet_for(&app.state.model, &mut tree.document, &tree.stated);
     let parts = tree.document.components.len();
     let centre = drawing_centre(&app.state.model, &tree.document);
     // Where each of the drawing's own notices leads: the part it names, or
@@ -253,7 +257,12 @@ pub(crate) fn import_foreign_schematic_file(
     )?;
     own_sheets.extend(top_sheet.map(|sheet| (reference.clone(), sheet)));
     add_added_lines(&mut app.state, &reference, &plan, &mut notices);
-    give_own_sheets(&mut app.state, own_sheets, &mut notices);
+    give_own_sheets(
+        &mut app.state,
+        own_sheets,
+        tree.stated.title_block.as_ref(),
+        &mut notices,
+    );
     let adopted = adopt_as_top_cell(&mut app.state, &reference);
     let model_bindings = add_model_libraries(
         &mut app.state,
@@ -390,6 +399,10 @@ fn import_tree(
 ) -> Result<ImportedTree, String> {
     let drawing = read_drawing(tool, path)?;
     let imported = import_foreign_schematic(&drawing, library, access);
+    let stated = StatedSheet {
+        paper: drawing.paper,
+        title_block: drawing.title_block,
+    };
     let mut cards = foreign_directive_cards(&imported.directives);
     if !top {
         cards.retain(|card| {
@@ -419,6 +432,7 @@ fn import_tree(
     };
     let mut tree = ImportedTree {
         document: imported.document,
+        stated,
         cells: Vec::new(),
         cards,
         directive_blocks,
@@ -451,7 +465,7 @@ fn import_tree(
                 tree.cells.extend(child.cells);
                 let mut document = child.document;
                 cell.order_block_ports(&mut document);
-                Some(document)
+                Some((document, child.stated))
             }
             _ => None,
         };
@@ -505,7 +519,7 @@ fn rename_taken_cells(state: &AppState, library: &str, tree: &mut ImportedTree) 
     };
     rebind(&mut tree.document);
     for (_, schematic) in &mut unique {
-        if let Some(document) = schematic.as_mut() {
+        if let Some((document, _)) = schematic.as_mut() {
             rebind(document);
         }
     }
@@ -550,10 +564,10 @@ fn bind_model_files(
         .map(|(cell, _)| cell.clone())
         .collect::<Vec<_>>();
     bind_instances_to_sources(&mut tree.document, library, &cells);
-    for document in tree
+    for (document, _) in tree
         .cells
         .iter_mut()
-        .filter_map(|(_, document)| document.as_mut())
+        .filter_map(|(_, block)| block.as_mut())
     {
         bind_instances_to_sources(document, library, &cells);
     }
@@ -739,7 +753,7 @@ fn add_added_lines(
 fn add_symbol_cells(
     state: &mut AppState,
     library: &str,
-    cells: &mut Vec<(ForeignSymbolCell, Option<SchematicDocument>)>,
+    cells: &mut Vec<(ForeignSymbolCell, Option<(SchematicDocument, StatedSheet)>)>,
 ) -> Result<Vec<(CellViewRef, OwnSheet)>, String> {
     let Some((first, _)) = cells.first() else {
         return Ok(Vec::new());
@@ -758,9 +772,13 @@ fn add_symbol_cells(
         if let (Some(source), Some(model)) = (&cell.source, &cell.model) {
             entry.add_view(spice_view(&cell, source, model)?);
         }
-        if let Some(document) = schematic {
+        if let Some((document, stated)) = schematic {
             entry.add_view(View::new("schematic", ViewType::Schematic));
-            blocks.push((CellViewRef::new(library, &cell.cell, "schematic"), document));
+            blocks.push((
+                CellViewRef::new(library, &cell.cell, "schematic"),
+                document,
+                stated,
+            ));
         }
         edit.add_cell(entry);
     }
@@ -772,8 +790,8 @@ fn add_symbol_cells(
     )?;
     state.model.library_manager = candidate;
     let mut own_sheets = Vec::new();
-    for (reference, mut document) in blocks {
-        if let Some(sheet) = place_on_sheet(&state.model, &mut document) {
+    for (reference, mut document, stated) in blocks {
+        if let Some(sheet) = sheet_for(&state.model, &mut document, &stated) {
             own_sheets.push((reference.clone(), sheet));
         }
         let mut schematic = SchematicState::from_document(document);
@@ -789,11 +807,14 @@ fn add_symbol_cells(
     Ok(own_sheets)
 }
 
-/// Gives each schematic too large for the project's sheet its own, as one
-/// project transaction.
+/// Gives each schematic too large for the project's sheet its own, and each
+/// that states its paper that paper and its title, as one project
+/// transaction. The revision, date and organization of `title_block` are the
+/// project's, which take them where it has none of its own.
 fn give_own_sheets(
     state: &mut AppState,
     sheets: Vec<(CellViewRef, OwnSheet)>,
+    title_block: Option<&ForeignTitleBlock>,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) {
     if sheets.is_empty() {
@@ -801,8 +822,19 @@ fn give_own_sheets(
     }
     let before = (*state.model.workspace.content.design_management).clone();
     let mut candidate = before.clone();
+    if let Some(block) = title_block {
+        take_title_block_values(&mut candidate, block, notices);
+    }
     let mut given = Vec::new();
-    for (reference, OwnSheet { format, objects }) in sheets {
+    for (
+        reference,
+        OwnSheet {
+            format,
+            objects,
+            stated_title,
+        },
+    ) in sheets
+    {
         let key = reference.key();
         let label = format!(
             "{} {}",
@@ -818,16 +850,30 @@ fn give_own_sheets(
                         identity: key.clone(),
                     }
                 })?;
-                // The new size keeps the sheet's own title fields.
-                let (revision, format) = catalog.find(sheet).map_or((0, format.clone()), |held| {
-                    (
-                        held.revision(),
-                        format.with_target_sheet_title_fields(held.page_format()),
-                    )
-                });
+                // The new size keeps the sheet's own title fields, and the
+                // title the drawing states.
+                let (revision, mut format) =
+                    catalog.find(sheet).map_or((0, format.clone()), |held| {
+                        (
+                            held.revision(),
+                            format.with_target_sheet_title_fields(held.page_format()),
+                        )
+                    });
+                if let Some(title) = stated_title.as_ref().filter(|title| !title.is_empty())
+                    && let Some(field) = format
+                        .title_block
+                        .fields
+                        .get_mut(&DrawingSheetTitleFieldId::SheetTitle)
+                {
+                    field.value.clone_from(title);
+                }
                 catalog.update_sheet_page_format(sheet, revision, format)
             });
         match outcome {
+            Ok(_) if stated_title.is_some() => given.push(format!(
+                "{} is drawn on {label}, the paper its drawing states.",
+                reference.display_path()
+            )),
             Ok(_) => given.push(format!(
                 "{} is drawn on {label}: the project's sheet does not hold it.",
                 reference.display_path()
@@ -857,6 +903,121 @@ fn give_own_sheets(
             ),
         )),
     }
+}
+
+/// Gives the project the revision, date and organization a source drawing's
+/// title block states where it has none of its own. A value the project's
+/// own stands in for, a date RSpice cannot read and the block's comments,
+/// which RSpice's block has no lines for, did not come across.
+fn take_title_block_values(
+    candidate: &mut DesignManagementCatalog,
+    block: &ForeignTitleBlock,
+    notices: &mut Vec<(ForeignNoticeSeverity, String)>,
+) {
+    let mut settings = candidate.drawing_sheet_settings().clone();
+    let mut kept = Vec::new();
+    let mut refuse = |message: String| notices.push((ForeignNoticeSeverity::Refusal, message));
+    let revision = block.revision.trim();
+    if !revision.is_empty() && revision != settings.document_control.revision {
+        let mut control = settings.document_control.clone();
+        control.revision = revision.to_owned();
+        if !settings.document_control.revision.is_empty() {
+            kept.push(format!("revision {revision}"));
+        } else if control.validate().is_ok() {
+            settings.document_control = control;
+        } else {
+            refuse(format!(
+                "The title block's revision {revision} did not come across: it is longer than a revision index."
+            ));
+        }
+    }
+    let date = block.date.trim();
+    if !date.is_empty() {
+        let mut control = settings.document_control.clone();
+        control.revision_date_utc = iso_date(date).unwrap_or_default();
+        if control.revision_date_utc.is_empty() || control.validate().is_err() {
+            refuse(format!(
+                "The title block's date \u{201c}{date}\u{201d} did not come across: RSpice dates a document YYYY-MM-DD."
+            ));
+        } else if settings.document_control.revision_date_utc.is_empty() {
+            settings.document_control = control;
+        } else if settings.document_control.revision_date_utc != control.revision_date_utc {
+            kept.push(format!("date {date}"));
+        }
+    }
+    let company = block.company.trim();
+    if !company.is_empty() {
+        let held = settings
+            .title_block_field_values
+            .entry(DrawingSheetTitleFieldId::Organization)
+            .or_default();
+        if held.trim().is_empty() {
+            company.clone_into(held);
+        } else if held != company {
+            kept.push(format!("company {company}"));
+        }
+    }
+    if !kept.is_empty() {
+        refuse(format!(
+            "The title block's {} did not come across: the project keeps its own.",
+            kept.join(", ")
+        ));
+    }
+    if block
+        .comments
+        .iter()
+        .any(|(_, text)| !text.trim().is_empty())
+    {
+        refuse(
+            "The title block's comments did not come across: RSpice's title block has no comment lines."
+                .to_owned(),
+        );
+    }
+    if settings != *candidate.drawing_sheet_settings() {
+        let revision = candidate.revision();
+        if let Err(error) = candidate.update_drawing_sheet_settings(revision, settings) {
+            refuse(format!(
+                "The title block's revision, date and company did not come across: {error}."
+            ));
+        }
+    }
+}
+
+/// A date as RSpice writes one, `YYYY-MM-DD`, from KiCad's: already so, or
+/// lettered with the month's name, as `Sun 22 Mar 2015`.
+fn iso_date(text: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    let words = text
+        .split(|c: char| c.is_whitespace() || c == ',' || c == '.')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    if let [word] = words.as_slice()
+        && let [year, month, day] = word.split('-').collect::<Vec<_>>()[..]
+    {
+        let number = |text: &str| text.parse::<u32>().ok();
+        return Some(format!(
+            "{:04}-{:02}-{:02}",
+            number(year)?,
+            number(month)?,
+            number(day)?
+        ));
+    }
+    let month = words.iter().find_map(|word| {
+        let word = word.to_ascii_lowercase();
+        MONTHS
+            .iter()
+            .position(|month| word.starts_with(month))
+            .map(|index| index + 1)
+    })?;
+    let numbers = words
+        .iter()
+        .filter_map(|word| word.parse::<u32>().ok())
+        .collect::<Vec<_>>();
+    let year = numbers.iter().find(|number| **number >= 1000)?;
+    let day = numbers.iter().find(|number| (1..=31).contains(*number))?;
+    Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
 /// The executable view of a cell whose model a file defines: the file, the

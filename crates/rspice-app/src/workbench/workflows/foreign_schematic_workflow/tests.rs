@@ -1856,3 +1856,86 @@ fn a_kicad_schematic_imports_as_a_cell_and_a_plan_run_as_ngspice_runs_it() {
         rspice_simulation_contract::options::SimulationCompatibility::Ngspice
     );
 }
+
+/// A KiCad drawing is drawn on the paper it states, where KiCad put it on
+/// that paper, in RSpice's ISO block lettering its title; the project takes
+/// its revision, date and company, and its comments are listed as not come
+/// across.
+#[test]
+fn a_kicad_schematic_keeps_its_paper_place_and_title_block() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+    use rspice_design_model::design_management::DrawingSheetTitleBlockTemplate;
+
+    let folder = drawing_folder();
+    let file = folder.join("titled.kicad_sch");
+    std::fs::write(
+        &file,
+        r##"(kicad_sch (version 20250114) (generator "eeschema") (paper "A3")
+	(title_block (title "Divider") (date "Sun 22 Mar 2015") (rev "2") (company "Acme")
+		(comment 1 "Simulation demo"))
+	(lib_symbols
+		(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))
+			(symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "R_1_1"
+				(pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+				(pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))
+	(symbol (lib_id "Device:R") (at 101.6 50.8 0) (unit 1)
+		(property "Reference" "R1" (at 104 50 0) (effects (font (size 1.27 1.27))))
+		(property "Value" "1k" (at 104 52 0) (effects (font (size 1.27 1.27)))))
+	(label "top" (at 101.6 46.99 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+	(label "bottom" (at 101.6 54.61 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+)"##,
+    )
+    .expect("schematic");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
+        .expect("the schematic imports");
+    std::fs::remove_dir_all(&folder).ok();
+    let model = &mut app.state.model;
+    let sheet = model.active_drawing_sheet();
+    assert_eq!(sheet.format.authored_size.label(), "ISO A3");
+    assert_eq!(sheet.format.orientation.label(), "landscape");
+    assert_eq!(
+        sheet.format.title_block.template,
+        DrawingSheetTitleBlockTemplate::Standard
+    );
+    assert_eq!(
+        sheet.format.title_block.fields[&DrawingSheetTitleFieldId::SheetTitle].value,
+        "Divider"
+    );
+    // KiCad's 101.6 mm, 46.99 mm from the paper's corner, 1.6 % nearer it.
+    let top = model
+        .schematic
+        .document()
+        .net_labels
+        .iter()
+        .find(|label| label.name == "top")
+        .expect("the label");
+    let (x, y) = sheet
+        .geometry
+        .world_to_sheet_mm(f64::from(top.pos.x), f64::from(top.pos.y));
+    assert_eq!((x, y), (100.0, 46.25));
+    let settings = model
+        .workspace
+        .content
+        .design_management
+        .drawing_sheet_settings();
+    assert_eq!(settings.document_control.revision, "2");
+    assert_eq!(settings.document_control.revision_date_utc, "2015-03-22");
+    assert_eq!(
+        settings.title_block_field_values[&DrawingSheetTitleFieldId::Organization],
+        "Acme"
+    );
+    let listed = listing(&app.state);
+    let rows = (0..listed.len())
+        .filter_map(|index| listed.row(index))
+        .map(|row| row.message)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        [
+            "The title block's comments did not come across: RSpice's title block has no comment lines."
+        ]
+    );
+}
