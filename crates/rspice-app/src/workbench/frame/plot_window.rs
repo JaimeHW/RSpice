@@ -10,7 +10,7 @@
 //! sheet in Results, and Run and the application's other keys act from it
 //! as from the main window; the drawing's own keys act only from there.
 
-use egui::{Context, ViewportBuilder, ViewportCommand};
+use egui::{Context, ViewportBuilder, ViewportCommand, WindowLevel};
 use rspice_app_results::workbench::documents::result_document::note_plot_window_focus;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::ui::tokens::Tokens;
@@ -60,9 +60,12 @@ impl RSpiceApp {
         if let Some(size) = placement.inner_size {
             builder = builder.with_inner_size(size);
         }
-        // A probe brings a minimized window back; a run updates it where it
-        // stands. Neither gives it the keyboard.
+        // A probe brings a minimized window back and lifts it in front of
+        // the main window for one frame, as Virtuoso's Direct Plot raises its
+        // waveform window; a run updates it where it stands. Neither gives it
+        // the keyboard.
         let restore = std::mem::take(&mut self.state.workbench.plot_window_restore);
+        let lifted = std::mem::replace(&mut self.state.workbench.plot_window_raised, restore);
         let run_plan = self.command_availability(ids::RUN_SIMULATION);
         let results_sheet = self.enter_plot_window_view();
         self.state.workbench.drawing_plot_window = true;
@@ -78,6 +81,15 @@ impl RSpiceApp {
                 ui.ctx()
                     .send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
             }
+            if restore {
+                ui.ctx().send_viewport_cmd_to(
+                    id,
+                    ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop),
+                );
+            } else if lifted {
+                ui.ctx()
+                    .send_viewport_cmd_to(id, ViewportCommand::WindowLevel(WindowLevel::Normal));
+            }
             // A native window has keys of its own, read before the plot
             // draws as the main window reads its keys before its page.
             if class != egui::ViewportClass::EmbeddedWindow {
@@ -91,6 +103,9 @@ impl RSpiceApp {
         });
         self.state.workbench.drawing_plot_window = false;
         self.leave_plot_window_view(results_sheet);
+        if restore {
+            ctx.request_repaint();
+        }
         let Some(info) = info else {
             return;
         };

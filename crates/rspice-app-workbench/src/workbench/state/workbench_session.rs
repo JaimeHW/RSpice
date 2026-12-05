@@ -621,9 +621,13 @@ pub struct WorkbenchSession {
     /// Where the plot stands, and where its own window was. With the plot
     /// in its window, `plot_put_away` says the reader closed that window.
     pub plot_window: PlotWindow,
-    /// A probe asked to see the plot while its window may stand minimized:
-    /// the window's next frame brings it back, never taking the keyboard.
+    /// A probe asked to see the plot while its window may stand minimized
+    /// or behind the main window: the window's next frame brings it back and
+    /// in front, never taking the keyboard.
     pub plot_window_restore: bool,
+    /// The plot's window was lifted above every window on its last frame;
+    /// its next frame sets it back among them, in front where it was lifted.
+    pub plot_window_raised: bool,
     /// The reader's last press in the main window landed on the dock's Plot
     /// page: while the page stays in front, the window's keys are the plot's.
     pub plot_page_pressed: bool,
@@ -803,6 +807,7 @@ impl Default for WorkbenchSession {
             plot_put_away: false,
             plot_window: PlotWindow::default(),
             plot_window_restore: false,
+            plot_window_raised: false,
             plot_page_pressed: false,
             drawing_plot_window: false,
             plot_window_results: None,
@@ -1240,9 +1245,9 @@ impl WorkbenchSession {
 
     /// Show the plot, as a probe, Show plot and a press of the Plot tab ask:
     /// open the dock on its Plot page, or, with the plot in its own window,
-    /// open that window, brought back if it stands minimized but never given
-    /// the keyboard. Runs show it from now on, until the reader puts it away
-    /// again.
+    /// open that window, brought back if it stands minimized and in front of
+    /// the main window, but never given the keyboard. Runs show it from now
+    /// on, until the reader puts it away again.
     pub fn show_plot_page(&mut self) {
         self.plot_put_away = false;
         if self.plot_in_window() {

@@ -1871,6 +1871,62 @@ fn probing_a_net_with_the_plot_popped_out_shows_it_in_the_window() {
     assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
 }
 
+/// The levels the frames set the plot's window to, oldest first, and
+/// whether any of them asked to focus a window; both taken.
+fn plot_window_levels(user: &mut User) -> (Vec<egui::WindowLevel>, bool) {
+    use rspice_app_workbench::workbench::state::workbench_session::PlotWindow;
+
+    let commands = std::mem::take(&mut user.commands);
+    let focus = commands
+        .iter()
+        .any(|(_, command)| matches!(command, egui::ViewportCommand::Focus));
+    let levels = commands
+        .into_iter()
+        .filter_map(|(id, command)| match command {
+            egui::ViewportCommand::WindowLevel(level) if id == PlotWindow::viewport_id() => {
+                Some(level)
+            }
+            _ => None,
+        })
+        .collect();
+    (levels, focus)
+}
+
+/// A probe with the plot in its own window lifts the window in front of the
+/// main window for a frame and then sets it back among the others, as
+/// Virtuoso's Direct Plot raises its waveform window, and the keyboard stays
+/// on the drawing; a run updates the window where it stands.
+#[test]
+fn a_probe_brings_the_plot_window_in_front_and_a_run_does_not() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    let _typed = host_the_plot_window_natively(&mut user);
+    plot_window_levels(&mut user);
+
+    run_to_its_end(&mut user);
+    assert_eq!(
+        plot_window_levels(&mut user),
+        (Vec::new(), false),
+        "a run raises nothing"
+    );
+
+    let focused = user.focused.clone();
+    probe_out_wire(&mut user);
+
+    assert_eq!(
+        plot_window_levels(&mut user),
+        (
+            vec![egui::WindowLevel::AlwaysOnTop, egui::WindowLevel::Normal],
+            false
+        ),
+        "the probe lifts the window in front, then sets it back, and focuses nothing"
+    );
+    assert_eq!(user.focused, focused, "the keyboard stays where it was");
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+}
+
 /// A run that fails with the plot popped out leaves the window on the curves
 /// it showed rather than blanking it to the failed run's card, and the main
 /// window's Console tells the failure, as for any failed run.

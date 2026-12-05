@@ -44,6 +44,9 @@ pub(crate) struct User {
     /// What the host says of its windows beside the main one, on every
     /// frame until it is changed.
     pub(crate) windows: egui::ViewportIdMap<egui::ViewportInfo>,
+    /// What the frames asked of the host's windows, oldest first, until a
+    /// test takes it.
+    pub(crate) commands: Vec<(egui::ViewportId, egui::ViewportCommand)>,
 }
 
 impl User {
@@ -62,6 +65,7 @@ impl User {
             node_ids: Vec::new(),
             focused: None,
             windows: egui::ViewportIdMap::default(),
+            commands: Vec::new(),
         };
         user.app.symbol_library =
             rspice_app_design::schematic::symbols::SymbolLibrary::load_embedded().ok();
@@ -86,6 +90,7 @@ impl User {
             node_ids,
             focused,
             windows,
+            commands,
         } = self;
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
@@ -107,6 +112,9 @@ impl User {
             app.end_frame(&before);
         });
         *shapes = output.shapes;
+        for (id, viewport) in output.viewport_output {
+            commands.extend(viewport.commands.into_iter().map(|command| (id, command)));
+        }
         named.clear();
         toggled.clear();
         described.clear();
