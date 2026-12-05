@@ -58,6 +58,27 @@ impl ExportModelChecks {
     }
 }
 
+/// Check the deck an export wrote against the models Run reads, away from
+/// the frame; or, where the check cannot be made, say in the Console why
+/// the export did not check them.
+fn check_exported_models(
+    model: &mut Model,
+    checks: &mut ExportModelChecks,
+    check: Result<ExportModelCheck, String>,
+    messages: MessageCatalog,
+) {
+    match check {
+        Ok(check) => checks.start(check),
+        Err(why) => {
+            model.record(
+                LogSeverity::Warning,
+                LogSource::Studio,
+                messages.format(MessageId::NetlistExportNotChecked, &[("reason", &why)]),
+            );
+        }
+    }
+}
+
 /// Record in the Console what the checks of exported netlists that have
 /// ended found: what Run refuses in a deck, in Run's words.
 pub fn land_export_model_checks(
@@ -225,9 +246,7 @@ pub fn action_export_netlist_with_io(
                     // Written as a netlister writes one, models left to the
                     // simulator; what Run refuses in it is said in Run's
                     // words once the check, away from the frame, has ended.
-                    if let Some(check) = exported.model_check {
-                        checks.start(check);
-                    }
+                    check_exported_models(model, checks, exported.model_check, messages);
                 }
                 Err(e) => model.report_failure(failed, e.to_string()),
             }
@@ -236,5 +255,45 @@ pub fn action_export_netlist_with_io(
             // User cancelled - no message needed
         }
         Err(e) => model.report_failure(failed, e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where the deck's libraries cannot be read, as in the browser, the
+    /// export says in the Console that it did not check the deck against the
+    /// models Run reads, and why, and makes no check.
+    #[test]
+    fn an_export_that_cannot_check_its_models_says_why() {
+        let mut model = Model::session_start(
+            crate::state::pdk_config::PdkConfig::default(),
+            None,
+            rspice_app_state::workbench::workspace::restore_model_library_manager,
+        );
+        let mut checks = ExportModelChecks::default();
+        let why = "In the browser, the files this deck reads have not been imported";
+        let from = model.log_buffer.entries().count();
+        check_exported_models(
+            &mut model,
+            &mut checks,
+            Err(why.to_owned()),
+            MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
+        );
+        assert!(checks.is_empty(), "no check is made");
+        let said = model
+            .log_buffer
+            .entries()
+            .skip(from)
+            .map(|entry| (entry.severity, entry.message.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            said,
+            [(
+                LogSeverity::Warning,
+                format!("Not checked against Run: {why}")
+            )]
+        );
     }
 }

@@ -438,9 +438,10 @@ pub struct ExportedDesignDeck {
     /// What the netlist generator raised while writing the design.
     pub warnings: Vec<String>,
     /// The check of the models the deck names, as Run judges them, for the
-    /// export to make away from the frame once the deck is written. `None`
-    /// in the browser when a library the deck reads has not been imported.
-    pub model_check: Option<ExportModelCheck>,
+    /// export to make away from the frame once the deck is written; or why
+    /// it cannot be made here: in the browser, a library the deck reads
+    /// that has not been imported.
+    pub model_check: Result<ExportModelCheck, String>,
 }
 
 /// The deck an export writes with its libraries read into it, to be judged
@@ -690,11 +691,16 @@ impl SimulationController {
                     &deck.source,
                     &dependencies,
                 ),
-                Some(expanded),
+                Ok(expanded),
             )
         };
         #[cfg(target_arch = "wasm32")]
-        let (design, expanded) = (deck.source.clone(), expanded.ok().map(|(text, _)| text));
+        let (design, expanded) = (
+            deck.source.clone(),
+            expanded
+                .map(|(text, _)| text)
+                .map_err(|error| error.message().to_owned()),
+        );
         // The models the design names are judged as Run judges them, over
         // the deck with its libraries read in.
         let model_check = expanded.map(|expanded| ExportModelCheck {
