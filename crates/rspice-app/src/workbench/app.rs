@@ -995,10 +995,13 @@ impl RSpiceApp {
 
 impl eframe::App for RSpiceApp {
     /// The browser reports each finger twice; egui is told of one pointer,
-    /// driven by the first finger, as on the desktop.
-    #[cfg(target_arch = "wasm32")]
+    /// driven by the first finger, as on the desktop. Then, on every
+    /// platform, a second finger landing ends any tap or press-and-hold the
+    /// first was making, so a pinch opens no surface's menu.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(target_arch = "wasm32")]
         browser_touch::rewrite(ctx, &mut raw_input.events);
+        rspice_ui_kit::input::pinch::guard(ctx, &mut raw_input.events);
     }
 
     /// Called on each frame

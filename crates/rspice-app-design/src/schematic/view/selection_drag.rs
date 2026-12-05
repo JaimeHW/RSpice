@@ -37,7 +37,7 @@ fn view<'a>(state: &'a CanvasParts<'_>, ctx: &egui::Context) -> SelectionDragVie
 /// started and its selection box goes, and none of the gesture reaches the
 /// tools, its lift included. The symbol canvas guards its pinch the same way.
 pub(super) fn pinch_holds_canvas(ctx: &egui::Context, state: &mut CanvasParts<'_>) -> bool {
-    let id = pinch_id();
+    let id = egui::Id::new("rspice.schematic-canvas.pinch");
     let (pinching, pressed) = ctx.input(|input| {
         (
             input.multi_touch().is_some(),
@@ -60,16 +60,6 @@ pub(super) fn pinch_holds_canvas(ctx: &egui::Context, state: &mut CanvasParts<'_
         return false;
     }
     held || pinching
-}
-
-/// Whether a pinch holds the canvas: from the frame its second finger
-/// landed until its first lifts.
-pub(super) fn pinch_held(ctx: &egui::Context) -> bool {
-    ctx.data(|data| data.get_temp::<bool>(pinch_id())) == Some(true)
-}
-
-fn pinch_id() -> egui::Id {
-    egui::Id::new("rspice.schematic-canvas.pinch")
 }
 
 pub(super) fn handle_select_dragging(

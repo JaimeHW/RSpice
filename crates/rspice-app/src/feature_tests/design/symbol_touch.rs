@@ -83,25 +83,25 @@ impl Finger {
             named,
             typing,
         } = self;
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *size)),
-                events,
-                focused: true,
-                time: Some(*time),
-                ..Default::default()
-            },
-            |ui| {
-                let ctx = ui.ctx().clone();
-                let before = FrameSimulationInput::capture(&app.state);
-                app.prepare_frame(&ctx);
-                app.render_frame_chrome(ui);
-                app.render_secondary_application_windows(&ctx);
-                app.refresh_live_checks(&ctx);
-                app.render_frame_dialogs(&ctx);
-                app.end_frame(&before);
-            },
-        );
+        // The application's input hook first, as the platform loop runs it.
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *size)),
+            events,
+            focused: true,
+            time: Some(*time),
+            ..Default::default()
+        };
+        eframe::App::raw_input_hook(app, ctx, &mut input);
+        let output = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            let before = FrameSimulationInput::capture(&app.state);
+            app.prepare_frame(&ctx);
+            app.render_frame_chrome(ui);
+            app.render_secondary_application_windows(&ctx);
+            app.refresh_live_checks(&ctx);
+            app.render_frame_dialogs(&ctx);
+            app.end_frame(&before);
+        });
         // A browser shows its on-screen keyboard while egui reports a text
         // field under the caret.
         *typing = output.platform_output.ime.is_some();
@@ -573,6 +573,40 @@ fn a_pinch_on_the_symbol_canvas_draws_and_moves_nothing() {
         (edge - egui::vec2(30.0, 0.0), edge + egui::vec2(150.0, 0.0)),
     );
     assert_eq!(finger.document().body, vec![square()], "the square stayed");
+}
+
+/// A pinch made with one finger resting still, as a thumb rests, zooms and
+/// nothing else: held past the long-press time, that finger opens no menu.
+#[test]
+fn a_pinch_with_one_finger_still_opens_no_symbol_menu() {
+    let mut finger = Finger::with_body(vec![square()]);
+    let still = finger.screen(Point::new(60, -60));
+    let moving = still + egui::vec2(120.0, 80.0);
+    let zoom = finger.app.state.design.symbol.editor.zoom;
+    finger.settle();
+    finger.down(still);
+    finger.frame(vec![Finger::touch_id(2, TouchPhase::Start, moving)]);
+    let mut to = moving;
+    for _ in 0..10 {
+        to += egui::vec2(8.0, 0.0);
+        finger.frame_after(
+            0.1,
+            vec![
+                Finger::touch(TouchPhase::Move, still),
+                Finger::touch_id(2, TouchPhase::Move, to),
+            ],
+        );
+        assert!(
+            finger.find("Draw rectangle").is_none(),
+            "no menu opened during the pinch"
+        );
+    }
+    finger.frame(vec![Finger::touch_id(2, TouchPhase::End, to)]);
+    finger.up(still);
+    finger.frame(Vec::new());
+
+    assert!(finger.find("Draw rectangle").is_none());
+    assert!(finger.app.state.design.symbol.editor.zoom > zoom * 1.2);
 }
 
 /// What lies between the fingers stays between them as they spread.

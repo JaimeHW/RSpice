@@ -2,6 +2,8 @@
 
 use egui::{Context, Event, Id, InputState, Key, KeyboardShortcut, Modifiers};
 
+pub mod pinch;
+
 /// Input on either side of an activating command, excluding its key strokes.
 pub struct InputTransition {
     before: Vec<Event>,

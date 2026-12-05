@@ -86,31 +86,31 @@ impl Finger {
             modal,
             painted,
         } = self;
-        let output = ctx.run_ui(
-            RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *size)),
-                events,
-                focused: true,
-                time: Some(*time),
-                ..Default::default()
-            },
-            |ui| {
-                app.state.reconcile_schematic_drag(ui.ctx(), false);
-                *canvas = ui.available_rect_before_wrap();
-                rspice_app_design::schematic::view::render_schematic_view(
-                    ui,
-                    &mut app.state.canvas_frame(),
-                    app.symbol_library.as_ref(),
-                );
-                if *modal {
-                    egui::Modal::new(egui::Id::new("dialog-over-the-strip"))
-                        .show(ui.ctx(), |ui| ui.label("A dialog"));
-                }
-                show(&ui.ctx().clone(), &mut strip_cx(app), *canvas);
-                app.after_contribution();
-                app.state.reconcile_schematic_drag(ui.ctx(), true);
-            },
-        );
+        // The application's input hook first, as the platform loop runs it.
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, *size)),
+            events,
+            focused: true,
+            time: Some(*time),
+            ..Default::default()
+        };
+        eframe::App::raw_input_hook(app, ctx, &mut input);
+        let output = ctx.run_ui(input, |ui| {
+            app.state.reconcile_schematic_drag(ui.ctx(), false);
+            *canvas = ui.available_rect_before_wrap();
+            rspice_app_design::schematic::view::render_schematic_view(
+                ui,
+                &mut app.state.canvas_frame(),
+                app.symbol_library.as_ref(),
+            );
+            if *modal {
+                egui::Modal::new(egui::Id::new("dialog-over-the-strip"))
+                    .show(ui.ctx(), |ui| ui.label("A dialog"));
+            }
+            show(&ui.ctx().clone(), &mut strip_cx(app), *canvas);
+            app.after_contribution();
+            app.state.reconcile_schematic_drag(ui.ctx(), true);
+        });
         *painted = output.shapes;
         named.clear();
         for (_, node) in output

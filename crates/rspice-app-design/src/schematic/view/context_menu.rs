@@ -821,12 +821,7 @@ pub(super) fn handle_context_menu(
         crate::workbench::browser::accessibility::take_schematic_context_menu_request();
     #[cfg(not(target_arch = "wasm32"))]
     let browser_keyboard_open = false;
-    let mut opening = context_surface::opening(response, browser_keyboard_open);
-    // A finger kept still while a second one pinches is holding the
-    // drawing, not asking for its menu.
-    if response.long_touched() && super::selection_drag::pinch_held(&response.ctx) {
-        opening.secondary_clicked = false;
-    }
+    let opening = context_surface::opening(response, browser_keyboard_open);
     if !opening.needs_contents() {
         context_surface::close::<ContextMenuBinding>(response);
         forget_choices(&response.ctx);

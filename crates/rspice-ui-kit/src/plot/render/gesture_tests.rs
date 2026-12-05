@@ -22,6 +22,9 @@ const CTRL: egui::Modifiers = egui::Modifiers {
 /// What one frame of the plot reported.
 struct Frame {
     cursor_drag: Option<(CursorId, f64)>,
+    /// Where the plot asked for its menu, and where a tap set a cursor.
+    context_at: Option<(f64, f64)>,
+    clicked_x: Option<f64>,
     plot_rect: Rect,
     id: egui::Id,
     shapes: Vec<egui::epaint::ClippedShape>,
@@ -61,7 +64,19 @@ impl Host {
     }
 
     fn frame_with(&mut self, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Frame {
-        self.time += 1.0 / 60.0;
+        self.frame_after(1.0 / 60.0, events, modifiers)
+    }
+
+    /// A frame `seconds` after the last, its events put through the input
+    /// hook the application puts every pass through.
+    fn frame_after(
+        &mut self,
+        seconds: f64,
+        mut events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) -> Frame {
+        self.time += seconds;
+        crate::input::pinch::guard(&self.ctx, &mut events);
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
             time: Some(self.time),
@@ -84,12 +99,19 @@ impl Host {
         let mut reported = None;
         let output = self.ctx.run_ui(input, |ui| {
             let out = show(ui, &spec, &mut self.cache, cursors.as_ref(), None);
-            reported = Some((out.view, out.cursor_drag, out.plot_rect, out.response.id));
+            reported = Some((
+                out.view,
+                out.cursor_drag,
+                out.plot_rect,
+                out.response.id,
+                (out.context_at, out.clicked_x),
+            ));
             // A widget below the plot, for the focus to move to if the
             // plot let it.
             let _ = ui.button("next");
         });
-        let (view, cursor_drag, plot_rect, id) = reported.expect("the plot was drawn");
+        let (view, cursor_drag, plot_rect, id, (context_at, clicked_x)) =
+            reported.expect("the plot was drawn");
         if view.reset {
             (self.x, self.y) = (X0, Y0);
         }
@@ -97,6 +119,8 @@ impl Host {
         self.y = view.y.unwrap_or(self.y);
         Frame {
             cursor_drag,
+            context_at,
+            clicked_x,
             plot_rect,
             id,
             shapes: output.shapes,
@@ -285,6 +309,80 @@ fn a_pinch_zooms_x_on_a_waveform_and_both_axes_where_asked() {
     chart.frame(vec![egui::Event::Zoom(1.25)]);
     assert!(close(span(chart.x), span(X0) / 1.25));
     assert!(close(span(chart.y), span(Y0) / 1.25));
+}
+
+fn finger(id: u64, phase: egui::TouchPhase, pos: Pos2) -> egui::Event {
+    egui::Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(id),
+        phase,
+        pos,
+        force: None,
+    }
+}
+
+/// A pinch made with one finger resting still, as a thumb rests, opens no
+/// menu however long that finger stays, and its lift sets no cursor; one
+/// finger held as long opens the menu.
+#[test]
+fn a_pinch_with_one_finger_still_opens_no_menu_and_sets_no_cursor() {
+    let mut host = Host::new();
+    let plot = host.plot_rect();
+    let still = plot.center() - egui::vec2(60.0, 0.0);
+    let moving = plot.center() + egui::vec2(20.0, 0.0);
+    let land = |at: Pos2| {
+        vec![
+            finger(1, egui::TouchPhase::Start, at),
+            egui::Event::PointerMoved(at),
+            button(at, true, egui::Modifiers::NONE),
+        ]
+    };
+    let lift = |at: Pos2| {
+        vec![
+            finger(1, egui::TouchPhase::End, at),
+            button(at, false, egui::Modifiers::NONE),
+            egui::Event::PointerGone,
+        ]
+    };
+
+    let mut asked = host
+        .frame_after(0.02, land(still), egui::Modifiers::NONE)
+        .context_at;
+    host.frame(vec![finger(2, egui::TouchPhase::Start, moving)]);
+    let mut to = moving;
+    for _ in 0..10 {
+        to += egui::vec2(6.0, 0.0);
+        let frame = host.frame_after(
+            0.1,
+            vec![
+                finger(1, egui::TouchPhase::Move, still),
+                finger(2, egui::TouchPhase::Move, to),
+            ],
+            egui::Modifiers::NONE,
+        );
+        asked = asked.or(frame.context_at);
+    }
+    host.frame(vec![finger(2, egui::TouchPhase::End, to)]);
+    let lifted = host.frame(lift(still));
+    assert_eq!(asked, None, "the pinch asked for the plot's menu");
+    assert_eq!(lifted.clicked_x, None, "the pinch's lift set a cursor");
+
+    for _ in 0..30 {
+        host.frame(Vec::new());
+    }
+    let mut asked = host
+        .frame_after(0.02, land(still), egui::Modifiers::NONE)
+        .context_at;
+    for _ in 0..10 {
+        let frame = host.frame_after(
+            0.1,
+            vec![finger(1, egui::TouchPhase::Move, still)],
+            egui::Modifiers::NONE,
+        );
+        asked = asked.or(frame.context_at);
+    }
+    host.frame(lift(still));
+    assert!(asked.is_some(), "one finger held still asks for the menu");
 }
 
 /// Over the Y gutter the wheel zooms that axis, and a drag there pans it
