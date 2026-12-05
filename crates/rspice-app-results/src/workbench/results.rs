@@ -616,8 +616,11 @@ impl CommandSet for ResultsCommand {
                     available_or(retained.has_results(), "no result dataset is available")
                 }
             }
+            // The plot's own window stands beside every page, so it opens
+            // and closes from every page; the dock's plot only under the
+            // pages that plot in the dock.
             Self::ShowPlot => {
-                if !workbench.plots_in_dock() {
+                if !workbench.plots_in_dock() && !workbench.plot_in_window() {
                     CommandAvailability::Disabled("open Design, Netlist, or Simulate")
                 } else {
                     available_or(

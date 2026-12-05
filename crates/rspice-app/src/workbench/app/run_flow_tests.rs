@@ -1994,6 +1994,39 @@ fn window_dock_plot_docks_the_plot_from_a_closed_window() {
     assert!(!user.app.command_key_enabled(dock_plot));
 }
 
+/// With the plot in its own window, Show plot closes and opens that window
+/// beside a page that has no plot in its dock, as the window stands beside
+/// every page; Results keeps its own dock as it was.
+#[test]
+fn show_plot_beside_results_closes_and_opens_the_plot_window() {
+    use rspice_app_results::workbench::results::commands::ResultsCommand;
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    user.app.state.workbench.activate(Workspace::Results);
+    user.settle();
+    let results_dock = user.app.state.workbench.console_visible;
+    let show_plot = ResultsCommand::ShowPlot.key();
+    assert!(user.app.command_key_enabled(show_plot));
+
+    user.app.execute_command_key(show_plot);
+    user.settle();
+    assert!(!plot_window_shown(&user), "Show plot closes the window");
+    assert!(
+        user.app.command_key_enabled(show_plot),
+        "and stays on with the window closed"
+    );
+
+    user.app.execute_command_key(show_plot);
+    user.settle();
+    assert!(plot_window_shown(&user), "Show plot opens it again");
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Results);
+    assert_eq!(user.app.state.workbench.console_visible, results_dock);
+    assert_eq!(plots_drawn(&user), 1, "the one plot, in its window");
+}
+
 /// What is typed into the plot's window, on the frames it is drawn.
 type Typed = std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>;
 
