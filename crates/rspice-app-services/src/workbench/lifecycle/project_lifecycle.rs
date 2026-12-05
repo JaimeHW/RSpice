@@ -2258,22 +2258,12 @@ fn report_design_checks_after_save(state: &mut dyn LifecycleHost) {
             return;
         }
     };
-    let summary = result.summary();
-    let counts = format!(
-        "Design checks on save: {} critical, {} errors, {} warnings.",
-        summary.critical, summary.errors, summary.warnings
-    );
-    let line = if result.passed() {
-        counts
-    } else {
-        format!("{counts} See Problems.")
-    };
     // The rule Check Design states its outcome by, so a check reads the same
     // whether the reader ran it or a save did.
     state
         .lifecycle_parts()
         .model
-        .record_check_outcome(&result, line);
+        .record_check_outcome("Design checks on save", &result);
 }
 
 #[cfg(target_arch = "wasm32")]

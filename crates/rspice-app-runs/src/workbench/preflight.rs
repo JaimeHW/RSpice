@@ -78,17 +78,7 @@ pub fn record_design_check(
             return false;
         }
     };
-    let summary = result.summary();
-    let errors = summary.critical + summary.errors;
-    let advisories = summary.warnings + summary.info;
-    model.record_check_outcome(
-        &result,
-        format!(
-            "{check}: {errors} error{}, {advisories} advisor{}. See Problems.",
-            if errors == 1 { "" } else { "s" },
-            if advisories == 1 { "y" } else { "ies" },
-        ),
-    );
+    model.record_check_outcome(check, &result);
     !result.passed()
 }
 

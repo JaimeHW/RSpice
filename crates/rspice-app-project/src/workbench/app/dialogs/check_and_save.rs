@@ -119,19 +119,16 @@ fn check_and_save_status(status: CheckAndSaveStatus<'_>) -> Result<Option<&str>,
     Ok(None)
 }
 
-/// The checks' verdict in words: "No blockers or advisories", or the two
-/// counts.
+/// The checks' verdict in the words the status bar and the Problems page
+/// count findings in: a finding that blocks the save is an error, any other
+/// a warning.
 fn checks_summary(report: &CheckAndSaveValidationReport) -> String {
     let blockers = report.blockers().len();
     let advisories = report.advisories().len();
     if blockers == 0 && advisories == 0 {
-        return "No blockers or advisories".to_owned();
+        return "No errors or warnings".to_owned();
     }
-    format!(
-        "{blockers} blocker{}, {advisories} advisor{}",
-        if blockers == 1 { "" } else { "s" },
-        if advisories == 1 { "y" } else { "ies" }
-    )
+    crate::ui::accessibility::finding_counts(blockers, advisories)
 }
 
 /// What Check and save reads and writes: its dialog, the model and the
@@ -171,20 +168,14 @@ pub fn open_check_and_save_dialog(parts: &mut CheckAndSaveParts<'_>) {
         Ok(report) => {
             // One line for the check. The dialog lists every finding, and
             // Problems lists the design-check ones where they can be visited.
-            let blockers = report.blockers().len();
-            let advisories = report.advisories().len();
             parts.model.record(
-                if blockers == 0 {
+                if report.blockers().is_empty() {
                     LogSeverity::Info
                 } else {
                     LogSeverity::Warning
                 },
                 LogSource::Studio,
-                format!(
-                    "Check and save: {blockers} blocker{}, {advisories} advisor{}.",
-                    if blockers == 1 { "" } else { "s" },
-                    if advisories == 1 { "y" } else { "ies" }
-                ),
+                format!("Check and save: {}.", checks_summary(&report)),
             );
             parts.dialog.open(report);
         }

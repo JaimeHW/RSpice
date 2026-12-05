@@ -42,7 +42,7 @@ fn a_check_that_finds_errors_warns_and_opens_problems() {
     assert_eq!(line.severity, LogSeverity::Warning);
     assert!(
         line.message
-            .starts_with("Design checks: 1 error, 0 advisories.")
+            .starts_with("Design checks: 1 error \u{b7} 0 warnings.")
     );
     assert!(state.workbench.console_visible);
     assert_eq!(

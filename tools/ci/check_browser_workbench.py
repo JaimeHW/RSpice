@@ -197,7 +197,7 @@ def validated_save_clock(browser, review_intervals):
     browser.click("Collapse console", "button")
     choose_command(browser, "Check and save", keyboard=((note, ()),))
     snapshot = browser.capture("validated-save-preconditions")
-    if not any(control["label"] == "Checks" and control["value"] == "No blockers or advisories"
+    if not any(control["label"] == "Checks" and control["value"] == "No errors or warnings"
                for control in controls(snapshot)):
         raise AssertionError("The authored circuit did not pass schematic validation")
     before = canonical_projects(browser)

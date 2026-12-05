@@ -278,18 +278,30 @@ impl DesignCheckRuntime {
 }
 
 impl Model {
-    /// Record how a finished design check came out: Warning when it found
-    /// errors, Info when it is clean. Every check the reader can run, by hand
-    /// or on save, states its outcome by this one rule.
-    pub fn record_check_outcome(&mut self, result: &DrcResult, line: String) {
+    /// Record how a finished design check came out, as one line naming
+    /// `check` and counting its findings as the status bar and the Problems
+    /// page count them: Warning when it found errors, Info when it is clean.
+    /// Every check the reader can run, by hand or on save, states its outcome
+    /// by this one rule. Gives the line.
+    pub fn record_check_outcome(&mut self, check: &str, result: &DrcResult) -> String {
         use crate::diagnostics::{LogSeverity, LogSource};
 
+        let summary = result.summary();
+        let line = format!(
+            "{check}: {}.",
+            rspice_ui_kit::accessibility::finding_counts_and_notes(
+                summary.critical + summary.errors,
+                summary.warnings,
+                summary.info,
+            )
+        );
         let severity = if result.passed() {
             LogSeverity::Info
         } else {
             LogSeverity::Warning
         };
-        self.record(severity, LogSource::Studio, line);
+        self.record(severity, LogSource::Studio, line.clone());
+        line
     }
 
     /// The findings of the check of `subject` that reached as far as
