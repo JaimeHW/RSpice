@@ -1412,8 +1412,9 @@ fn a_printed_port_shows_which_way_its_signal_goes() {
 }
 
 /// A ground imported from another tool prints that tool's triangle, where and
-/// as the canvas draws it, each corner on the printed unit grid: LTspice's
-/// open triangle, its top edge on the terminal, 45 wide and 22.5 deep.
+/// as the canvas draws it: LTspice's open triangle, its top edge on the
+/// terminal, 45 wide and 22.5 deep, each corner exactly where the glyph puts
+/// it rather than on the nearest whole unit.
 #[test]
 fn a_printed_imported_ground_is_its_tools_triangle() {
     use rspice_design::schematic::ground_glyph::GroundGlyph;
@@ -1445,7 +1446,7 @@ fn a_printed_imported_ground_is_its_tools_triangle() {
         .try_into()
         .expect("a triangle");
     let triangle = [left, right, apex]
-        .map(|(x, y)| compiled.at(40.0 + f64::from(x).round(), 30.0 + f64::from(y).round()))
+        .map(|(x, y)| compiled.at(40.0 + f64::from(x), 30.0 + f64::from(y)))
         .to_vec();
     assert_eq!(outlines, [triangle]);
 }

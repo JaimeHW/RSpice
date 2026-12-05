@@ -981,8 +981,22 @@ impl<'a> SemanticSceneCompiler<'a> {
         let (cx, cy) = symbol.center();
         let scale_x = f64::from(target_width / symbol.width().max(0.001));
         let scale_y = f64::from(target_height / symbol.height().max(0.001));
-        let radians = f64::from(rotation).to_radians();
-        let (cosine, sine) = (radians.cos(), radians.sin());
+        // A quarter turn is exact: the sine of a half turn in floating point
+        // is not zero, and would tilt a level line.
+        let (cosine, sine) = match rotation.rem_euclid(360) {
+            0 => (1.0, 0.0),
+            90 => (0.0, 1.0),
+            180 => (-1.0, 0.0),
+            270 => (0.0, -1.0),
+            degrees => {
+                let radians = f64::from(degrees).to_radians();
+                (radians.cos(), radians.sin())
+            }
+        };
+        // The artwork lands in micrometres, as the canvas draws it, not on
+        // the schematic's whole units: a circle stays round and a curve
+        // smooth instead of stepping a quarter millimetre at a time.
+        let unit = SCHEMATIC_UNIT_UM as f64;
         let transform = |x: f32, y: f32| {
             let mut x = (f64::from(x) - f64::from(cx)) * scale_x;
             let mut y = (f64::from(y) - f64::from(cy)) * scale_y;
@@ -994,16 +1008,16 @@ impl<'a> SemanticSceneCompiler<'a> {
             }
             let rotated_x = x * cosine - y * sine;
             let rotated_y = x * sine + y * cosine;
-            SchematicPoint::new(
-                component.pos.x.saturating_add(rotated_x.round() as i32),
-                component.pos.y.saturating_add(rotated_y.round() as i32),
+            (
+                ((f64::from(component.pos.x) + rotated_x) * unit).round() as i64,
+                ((f64::from(component.pos.y) + rotated_y) * unit).round() as i64,
             )
         };
         for path in &symbol.paths {
-            let mut points = Vec::<SchematicPoint>::new();
+            let mut points = Vec::<(i64, i64)>::new();
             let mut current = (0.0_f32, 0.0_f32);
             let flush = |this: &mut Self,
-                         points: &mut Vec<SchematicPoint>|
+                         points: &mut Vec<(i64, i64)>|
              -> Result<(), HardcopyRenderError> {
                 if points.len() >= 2 {
                     let closed = points.first() == points.last() && points.len() >= 4;
@@ -1013,7 +1027,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                     this.primitives.push(ScenePrimitive::Polyline {
                         points: points
                             .drain(..)
-                            .map(|point| this.schematic_point(point))
+                            .map(|(x, y)| this.signed_micrometre_point(x, y))
                             .collect::<Result<_, _>>()?,
                         closed,
                         stroke,
