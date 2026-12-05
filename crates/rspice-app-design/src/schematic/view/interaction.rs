@@ -3630,8 +3630,7 @@ fn show_conductor_net(state: &mut CanvasParts<'_>, target: PointerTarget) {
     editor
         .net_highlight
         .highlight_named_wires(&net.name, net.wire_ids.iter().copied().collect());
-    state.workbench.inspector_visible = true;
-    state.workbench.drawer = Some(crate::workbench::state::Drawer::Inspector);
+    state.workbench.bring_inspector_forward();
     state.prompt(format!("Net {} is in the inspector.", net.name));
 }
 

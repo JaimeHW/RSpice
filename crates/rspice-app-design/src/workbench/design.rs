@@ -1087,24 +1087,20 @@ impl CommandSet for DesignCommand {
             // A symbol in front shows its one selected pin or shape in the
             // Inspector.
             Self::ObjectProperties if routed::symbol_editor(cx.wb.workspace, cx.model) => {
-                cx.wb.inspector_visible = true;
-                cx.wb.drawer = Some(Drawer::Inspector);
+                cx.wb.bring_inspector_forward();
             }
-            // Several instances: one form for what they share.
+            // Several instances: the inspector edits what they share, with
+            // its own editors and units, as KiCad's and Altium's Properties
+            // panel edits a selection's common fields; bring it forward on
+            // them.
             Self::ObjectProperties
                 if shared_properties::shared_properties_available(
                     &cx.state.property_registry,
                     cx.model,
                 ) =>
             {
-                let modal_open = cx.dialog_modal_open();
-                shared_properties::open_shared_properties(
-                    &mut cx.state.shared_properties,
-                    &cx.state.property_registry,
-                    modal_open,
-                    cx.model,
-                    cx.wb,
-                );
+                cx.wb.bring_inspector_forward();
+                cx.state.reveal_shared_parameters = true;
             }
             Self::ObjectProperties => {
                 open_selected_object_properties_in(
@@ -1595,11 +1591,6 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_renumber_dialog,
     },
     FeatureDialog {
-        key: DialogKey("design.shared_properties"),
-        is_open: |design| design.shared_properties.open,
-        render: DesignFeature::render_shared_properties_dialog,
-    },
-    FeatureDialog {
         key: DialogKey("design.selection_model"),
         is_open: |design| design.selection_model.browser.open,
         render: DesignFeature::render_selection_model_browser,
@@ -1869,17 +1860,6 @@ impl DesignFeature {
     /// Renumber parts.
     fn render_renumber_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
         renumber::render_renumber_dialog(&mut cx.state.renumber_parts, cx.model, cx.wb, ctx);
-    }
-
-    /// Properties, for the instances selected together.
-    fn render_shared_properties_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        shared_properties::render_shared_properties_dialog(
-            &mut cx.state.shared_properties,
-            &cx.state.property_registry,
-            cx.model,
-            cx.wb,
-            ctx,
-        );
     }
 
     /// The model browser over several selected instances.

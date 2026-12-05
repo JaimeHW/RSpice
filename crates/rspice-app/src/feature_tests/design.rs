@@ -74,7 +74,6 @@ mod selection_after_undo;
 mod selection_drag;
 mod selection_move;
 mod selection_rename_drawn;
-mod selection_shared_properties;
 mod selection_stretch;
 mod sheet_membership;
 mod shelf;
@@ -440,17 +439,30 @@ fn find_and_replace_is_offered_on_a_read_only_view() {
     assert!(app.command_key_enabled(DesignCommand::FindReplace.key()));
 }
 
+/// Properties over several instances opens no second form: it brings the
+/// inspector forward, whose panel for the selection edits what they share.
 #[test]
-fn shared_properties_open_and_draw_in_the_frame() {
+fn properties_on_several_instances_brings_the_inspector_forward() {
     let mut app = design_app();
     let first = resistor(&mut app, Point::new(0, 0));
     let second = resistor(&mut app, Point::new(100, 0));
     let selection = &mut app.state.model.schematic.session.editor.selection;
     selection.select_component(first);
     selection.select_component(second);
+    app.state.workbench.inspector_visible = false;
+    // The window lays out once, wide enough to dock the inspector.
+    assert!(labelled(&mut app, "2 selected") == 0);
     app.execute_command_key(DesignCommand::ObjectProperties.key());
-    assert!(draws_dialog(&mut app, "Properties"));
-    assert!(app.state.design.shared_properties.open);
+    assert!(app.state.workbench.inspector_visible);
+    assert_eq!(
+        app.state.workbench.drawer, None,
+        "the docked inspector opens no drawer over itself"
+    );
+    assert!(!draws_dialog(&mut app, "Properties"));
+    assert!(
+        labelled(&mut app, "2 selected") > 0,
+        "the inspector shows the set"
+    );
 }
 
 #[test]

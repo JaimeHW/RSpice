@@ -709,9 +709,10 @@ fn multi_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             if selected.len() == 1 { "" } else { "s" }
         )
     });
-    // The set's own action, the form Q opens for what its instances share,
-    // stands in the title band; the toolbar, the context menu and the keys
-    // act on the set too. Refused, it says why on hover.
+    // The set's own action, Properties, brings the Parameters its instances
+    // share into view with the caret in the first, as Q does; the toolbar,
+    // the context menu and the keys act on the set too. Refused, it says why
+    // on hover.
     let availability = crate::workbench::design::own_command_availability(
         cx,
         crate::workbench::design::commands::DesignCommand::ObjectProperties,

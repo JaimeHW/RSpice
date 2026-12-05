@@ -81,8 +81,7 @@ pub fn reveal_sheet_properties_on(
     }
     model.schematic.session.editor.selection.clear();
     model.schematic.session.editor.net_highlight.clear();
-    workbench.inspector_visible = true;
-    workbench.drawer = Some(crate::workbench::state::Drawer::Inspector);
+    workbench.bring_inspector_forward();
     *reveal_sheet_section = true;
 }
 

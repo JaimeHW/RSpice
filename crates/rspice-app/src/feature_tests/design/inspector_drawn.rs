@@ -121,37 +121,79 @@ fn model_choices_stay_inside_the_bound_library_and_device_family() {
     );
 }
 
-/// Two parts selected: the "Properties…" on the inspector's set opens the
-/// form for what they share, through the command Q runs.
+/// Two parts selected: Properties puts the caret in the first field they
+/// share, and what is typed there goes to both, in place of a value they
+/// share rather than after it. It opened a second, plainer form of the same
+/// fields. In a wide window it is the docked inspector's own "Properties…"
+/// on the set; in a narrower one, where the inspector is a drawer over the
+/// canvas, the command Q runs opens the drawer on that field rather than on
+/// its Close button.
 #[test]
-fn the_set_properties_action_opens_the_shared_form() {
+fn the_set_properties_action_puts_the_caret_in_the_shared_fields() {
     use crate::feature_tests::replay::Replay;
     use egui::accesskit::Role;
+    use rspice_app_design::workbench::design::commands::DesignCommand;
     use rspice_app_state::state::{Component, ComponentType};
     use rspice_app_state::workbench::workspace::Workspace;
 
-    let mut replay = Replay::new();
-    let state = &mut replay.app.state;
-    state.workbench.activate(Workspace::Design);
-    state.workbench.inspector_visible = true;
-    let document = state.model.schematic.document_mut_for_test();
-    document.components.clear();
-    for (id, x) in [(41, 0), (42, 120)] {
-        document.components.push(Component::new(
-            id,
-            ComponentType::Resistor,
-            Point::new(x, 0),
-        ));
+    for (window, docked, second) in [
+        (egui::vec2(1440.0, 1000.0), true, "2k"),
+        (egui::vec2(1440.0, 1000.0), true, "1k"),
+        (egui::vec2(1000.0, 900.0), false, "2k"),
+    ] {
+        let mut replay = Replay::new().sized(window);
+        let state = &mut replay.app.state;
+        state.workbench.activate(Workspace::Design);
+        state.workbench.inspector_visible = true;
+        let document = state.model.schematic.document_mut_for_test();
+        document.components.clear();
+        for (id, x, name, value) in [(41, 0, "R1", "1k"), (42, 120, "R2", second)] {
+            let mut part = Component::new(id, ComponentType::Resistor, Point::new(x, 0));
+            name.clone_into(&mut part.name);
+            part.value = value.to_owned();
+            document.components.push(part);
+        }
+        state.sync_active_schematic_to_workspace();
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_only_component(41);
+        selection.select_component(42);
+
+        if docked {
+            replay.click("Properties\u{2026}", Role::Button);
+        } else {
+            replay.frames(Vec::new());
+            replay
+                .app
+                .execute_command_key(DesignCommand::ObjectProperties.key());
+        }
+        replay.app.after_contribution();
+        // The inspector draws once with the caret placed before the reader
+        // types.
+        replay.frames(Vec::new());
+        assert_eq!(
+            replay.app.state.workbench.drawer.is_some(),
+            !docked,
+            "only a window too narrow to dock the inspector opens its drawer"
+        );
+        replay.type_text("4.7k\n");
+
+        let values = replay
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .map(|part| part.value.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            values,
+            ["4.7k", "4.7k"],
+            "both parts take the typed value in a {}-point window, the second at {second}",
+            window.x
+        );
     }
-    state.sync_active_schematic_to_workspace();
-    let selection = &mut state.model.schematic.session.editor.selection;
-    selection.select_only_component(41);
-    selection.select_component(42);
-
-    replay.click("Properties\u{2026}", Role::Button);
-    replay.app.after_contribution();
-
-    assert!(replay.app.state.design.shared_properties.open);
 }
 
 /// Two labels on one wire name one net, and the net goes by one of them.

@@ -1,15 +1,17 @@
-//! Q on several selected instances: one form for the properties they share,
-//! as Virtuoso's Edit Properties applies to all selected.
+//! The properties several selected instances share, which the inspector's
+//! panel for the selection edits in place, as Virtuoso's Edit Properties
+//! applies to all selected and KiCad's and Altium's Properties panel edits
+//! a selection's common fields.
 //!
 //! Only a property every selected instance's kind owns is offered. A field
 //! whose value agrees across the selection shows it; one that differs shows
-//! "Mixed" in its empty box, and is left as each instance has it unless
-//! something is typed there. Apply is one undo step, and nothing changes
-//! unless every instance accepts its new values.
+//! "Mixed", and is left as each instance has it until something is set
+//! there. A change is one undo step, and nothing changes unless every
+//! instance accepts its new value.
 
 use std::collections::HashMap;
 
-use egui::{Context, Id};
+use egui::Context;
 
 use crate::properties::PropertyEditorSchema;
 use crate::properties::property_bridge::{
@@ -17,23 +19,17 @@ use crate::properties::property_bridge::{
     property_value_to_string, validate_component_properties,
 };
 use crate::state::{Component, ComponentType, PropertyValue};
-use crate::ui::widgets::{CommandForm, DialogChoice};
-use crate::workbench::app::actions::workspace::{deny_read_only_edit, sync_active_schematic};
+use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
-const TITLE: &str = "Properties";
-const PRIMARY: &str = "Apply";
-const DESCRIPTION: &str = "Edit the properties the selected instances share.";
-/// What a field shows when the selected instances disagree, here and in the
-/// inspector's shared form.
+/// What a field shows when the selected instances disagree.
 pub(crate) const MIXED: &str = "Mixed";
 
 /// One property every selected instance's kind owns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedField {
     pub key: String,
-    pub(crate) label: String,
     /// The value every instance holds (empty when none sets it), or `None`
     /// when they differ.
     pub common: Option<String>,
@@ -41,8 +37,8 @@ pub struct SharedField {
 }
 
 impl SharedField {
-    /// Whether the reader changed the field: typed into a mixed one, or
-    /// changed an agreed one.
+    /// Whether the reader changed the field: set a mixed one, or changed an
+    /// agreed one.
     pub(crate) fn edited(&self) -> bool {
         match &self.common {
             Some(common) => self.text != *common,
@@ -51,19 +47,9 @@ impl SharedField {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SharedPropertiesDialogState {
-    pub open: bool,
-    pub(crate) ids: Vec<u64>,
-    pub fields: Vec<SharedField>,
-    /// The drawing the form was opened on; an edit since refuses Apply.
-    pub(crate) content_version: u64,
-    pub(crate) error: Option<String>,
-}
-
-/// The selected instances, when there are several the form can edit: every
-/// selected object an instance, and every one of a kind with a property
-/// schema.
+/// The selected instances, when there are several the inspector can edit
+/// together: every selected object an instance, and every one of a kind
+/// with a property schema.
 pub(crate) fn selected_instances(
     registry: &PropertyEditorSchema,
     model: &Model,
@@ -83,37 +69,11 @@ pub(crate) fn selected_instances(
     (ids.len() >= 2 && ids.len() == selection.components.len()).then_some(ids)
 }
 
-/// Whether the form can open: the schematic is editable and the selection
-/// is several instances it can edit, read through the property schema.
+/// Whether Properties can take the reader to what the selection shares:
+/// the schematic is editable and the selection is several instances the
+/// inspector edits together, read through the property schema.
 pub(crate) fn shared_properties_available(registry: &PropertyEditorSchema, model: &Model) -> bool {
     !model.schematic_edit_read_only() && selected_instances(registry, model).is_some()
-}
-
-/// Open the form on the selection, unless a dialog holds the workbench
-/// (`modal_open`) or the schematic refuses the edit. Returns whether it
-/// opened.
-pub fn open_shared_properties(
-    dialog: &mut SharedPropertiesDialogState,
-    registry: &PropertyEditorSchema,
-    modal_open: bool,
-    model: &Model,
-    wb: &mut WorkbenchSession,
-) -> bool {
-    if modal_open || deny_read_only_edit(model, wb) {
-        return false;
-    }
-    let Some(ids) = selected_instances(registry, model) else {
-        return false;
-    };
-    let fields = shared_fields(registry, model, &ids);
-    *dialog = SharedPropertiesDialogState {
-        open: true,
-        ids,
-        fields,
-        content_version: model.schematic.content_version(),
-        error: None,
-    };
-    true
 }
 
 fn instances<'a>(model: &'a Model, ids: &[u64]) -> Vec<&'a Component> {
@@ -187,11 +147,6 @@ pub(crate) fn shared_fields(
                 .then(|| texts[0].clone());
             SharedField {
                 key: definition.name.clone(),
-                label: if definition.display_name.is_empty() {
-                    definition.name.clone()
-                } else {
-                    definition.display_name.clone()
-                },
                 text: common.clone().unwrap_or_default(),
                 common,
             }
@@ -220,26 +175,22 @@ fn retyped(current: &PropertyValue, text: &str) -> PropertyValue {
     }
 }
 
-/// Write every edited field to every instance, as one undo step. Returns
-/// how many instances changed, or which one refused and why.
-pub fn apply_shared_properties(
-    form: &SharedPropertiesDialogState,
+/// Write every edited field of `fields` to every instance in `ids`, as one
+/// undo step. Returns how many instances changed, or which one refused and
+/// why.
+pub(crate) fn apply_shared_properties(
+    ids: &[u64],
+    fields: &[SharedField],
     registry: &PropertyEditorSchema,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
 ) -> Result<usize, String> {
-    let form = form.clone();
-    if form.content_version != model.schematic.content_version() {
-        return Err(
-            "The drawing changed while the form was open. Close it and press Q again.".to_owned(),
-        );
-    }
-    let edited: Vec<&SharedField> = form.fields.iter().filter(|field| field.edited()).collect();
+    let edited: Vec<&SharedField> = fields.iter().filter(|field| field.edited()).collect();
     if edited.is_empty() {
         return Ok(0);
     }
     let mut edits = Vec::new();
-    for expected in instances(model, &form.ids) {
+    for expected in instances(model, ids) {
         let sheet = registry.get(expected.kind);
         let mut properties = collect_properties_from_component(expected, registry);
         for field in &edited {
@@ -263,7 +214,7 @@ pub fn apply_shared_properties(
         }
         edits.push((expected.clone(), candidate));
     }
-    if edits.len() != form.ids.len() {
+    if edits.len() != ids.len() {
         return Err("A selected instance no longer exists.".to_owned());
     }
     let changed = crate::state::bulk_edit::replace_components(
@@ -407,88 +358,13 @@ pub fn apply_model_to_instances(
     Ok(changed)
 }
 
-/// Draw the shared-properties form over its draft, the property sheets it
-/// reads, and the model it edits.
-pub(in crate::workbench) fn render_shared_properties_dialog(
-    dialog: &mut SharedPropertiesDialogState,
-    registry: &PropertyEditorSchema,
-    model: &mut Model,
-    workbench: &mut WorkbenchSession,
-    ctx: &Context,
-) {
-    if !dialog.open {
-        return;
-    }
-    let names: Vec<String> = instances(model, &dialog.ids)
-        .into_iter()
-        .map(|component| component.name.clone())
-        .collect();
-    let instances = names.join(", ");
-    let form = &mut *dialog;
-    let any_edited = form.fields.iter().any(SharedField::edited);
-    let status = match (&form.error, form.fields.is_empty()) {
-        (Some(error), _) => Err(error.as_str()),
-        (None, true) => Ok(Some("The selected instances share no property.")),
-        (None, false) => Ok(None),
-    };
-    let mut typed = false;
-    let choice = CommandForm::new(TITLE, PRIMARY)
-        .describe(DESCRIPTION)
-        .primary_enabled(any_edited)
-        .status(status)
-        .show(ctx, |rows| {
-            rows.value("Instances", &instances);
-            let mut first = None;
-            for field in &mut form.fields {
-                let id = Id::new(("shared-property", field.key.as_str()));
-                // An empty box no instance sets stays empty: a default
-                // drawn as a hint reads as a value someone set.
-                let hint = if field.common.is_none() { MIXED } else { "" };
-                typed |= rows.text(&field.label, id, &mut field.text, hint).changed();
-                first.get_or_insert(id);
-            }
-            first
-        });
-    // A refused Apply's reason describes the text it refused; once the reader
-    // edits a field it no longer does, and the footer stops repeating it.
-    if typed {
-        dialog.error = None;
-    }
-    match choice {
-        DialogChoice::Primary => {
-            match apply_shared_properties(dialog, registry, model, workbench) {
-                Ok(changed) => {
-                    dialog.open = false;
-                    workbench.prompt(match changed {
-                        0 => "Nothing changed.".to_owned(),
-                        1 => "Changed 1 instance.".to_owned(),
-                        count => format!("Changed {count} instances."),
-                    });
-                }
-                Err(error) => dialog.error = Some(error),
-            }
-        }
-        DialogChoice::Ghost | DialogChoice::Cancelled => {
-            dialog.open = false;
-        }
-        DialogChoice::None | DialogChoice::Secondary => {}
-    }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests {
+#[cfg(test)]
+mod tests {
     use super::*;
     use crate::state::Point;
-    #[cfg(test)]
     use crate::workbench::design::test_host::DesignTestHost;
 
-    /// Whether the form can open, over the parts it reads.
-    #[cfg(test)]
-    fn shared_properties_available(state: &DesignTestHost) -> bool {
-        super::shared_properties_available(&state.design.property_registry, &state.model)
-    }
-
-    pub fn resistor(id: u64, name: &str, value: &str) -> Component {
+    fn resistor(id: u64, name: &str, value: &str) -> Component {
         let mut component =
             Component::new(id, ComponentType::Resistor, Point::new(id as i32 * 100, 0));
         component.name = name.to_owned();
@@ -496,7 +372,6 @@ pub mod tests {
         component
     }
 
-    #[cfg(test)]
     fn two_resistors() -> DesignTestHost {
         let mut state = DesignTestHost::default();
         let document = state.model.schematic.document_mut_for_test();
@@ -509,13 +384,56 @@ pub mod tests {
         state
     }
 
-    /// The keys the form offers for the parts with these ids, selected.
-    #[cfg(test)]
+    /// The selected instances and the fields they share.
+    fn shared(state: &DesignTestHost) -> (Vec<u64>, Vec<SharedField>) {
+        let registry = &state.design.property_registry;
+        let ids = selected_instances(registry, &state.model).expect("several instances");
+        let fields = shared_fields(registry, &state.model, &ids);
+        (ids, fields)
+    }
+
+    fn field<'a>(fields: &'a mut [SharedField], key: &str) -> &'a mut SharedField {
+        fields
+            .iter_mut()
+            .find(|field| field.key == key)
+            .unwrap_or_else(|| panic!("the selection shares {key}"))
+    }
+
+    /// Write the fields to the instances, as the inspector does.
+    fn apply(
+        state: &mut DesignTestHost,
+        ids: &[u64],
+        fields: &[SharedField],
+    ) -> Result<usize, String> {
+        apply_shared_properties(
+            ids,
+            fields,
+            &state.design.property_registry,
+            &mut state.model,
+            &mut state.workbench,
+        )
+    }
+
+    fn property(state: &DesignTestHost, id: u64, key: &str) -> Option<String> {
+        let component = state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == id)
+            .expect("the instance");
+        collect_properties_from_component(component, &state.design.property_registry)
+            .get(key)
+            .map(property_value_to_string)
+    }
+
+    /// The keys shared by the parts with these ids, selected.
     fn offered_keys(parts: Vec<Component>) -> Vec<String> {
         let mut state = DesignTestHost::default();
         let ids: Vec<u64> = parts.iter().map(|part| part.id).collect();
         state.model.schematic.document_mut_for_test().components = parts;
-        super::shared_fields(&state.design.property_registry, &state.model, &ids)
+        shared_fields(&state.design.property_registry, &state.model, &ids)
             .into_iter()
             .map(|field| field.key)
             .collect()
@@ -552,74 +470,59 @@ pub mod tests {
         assert!(two_resistors.contains(&"l".to_owned()));
     }
 
-    /// A refused Apply's reason stays in the footer until the reader edits a
-    /// field, and goes as soon as they do.
+    /// The resistances differ, so the field reads "mixed" and stays as each
+    /// instance has it; the multiplier, set on neither, is written to both;
+    /// one undo takes it back.
     #[test]
-    fn editing_a_field_clears_a_refused_apply() {
+    fn a_mixed_field_stays_and_an_edited_one_is_written_in_one_undo_step() {
         let mut state = two_resistors();
-        assert!(open_shared_properties(
-            &mut state.design.shared_properties,
-            &state.design.property_registry,
-            false,
-            &state.model,
-            &mut state.workbench,
-        ));
-        let refusal = "R2 Resistance: must be at least 0";
-        state.design.shared_properties.error = Some(refusal.to_owned());
-        let ctx = egui::Context::default();
-        crate::ui::Theme::default().apply(&ctx);
-        let frame = |state: &mut DesignTestHost, events: Vec<egui::Event>| {
-            let input = egui::RawInput {
-                events,
-                ..Default::default()
-            };
-            let output = ctx.run_ui(input, |ctx| {
-                render_shared_properties_dialog(
-                    &mut state.design.shared_properties,
-                    &state.design.property_registry,
-                    &mut state.model,
-                    &mut state.workbench,
-                    ctx,
-                );
-            });
-            painted_text(&output)
-        };
-        // A dialog's first pass only measures it.
-        frame(&mut state, Vec::new());
-        let painted = frame(&mut state, Vec::new());
-        assert!(painted.contains(refusal), "{painted}");
-        let field = Id::new(("shared-property", "r"));
-        ctx.memory_mut(|memory| memory.request_focus(field));
-        assert!(frame(&mut state, Vec::new()).contains(refusal));
-        frame(&mut state, vec![egui::Event::Text("5".to_owned())]);
-        assert!(state.design.shared_properties.error.is_none());
-        let painted = frame(&mut state, Vec::new());
-        assert!(!painted.contains(refusal), "{painted}");
-        assert!(state.design.shared_properties.open);
+        let (ids, mut fields) = shared(&state);
+        assert_eq!(field(&mut fields, "r").common, None, "1k and 2k are mixed");
+        assert_eq!(field(&mut fields, "r").text, "");
+        assert_eq!(field(&mut fields, "m").common.as_deref(), Some(""));
+        assert!(
+            !fields.iter().any(|field| field.key == "name"),
+            "two instances never share one name"
+        );
+        field(&mut fields, "m").text = "2".to_owned();
+
+        assert_eq!(apply(&mut state, &ids, &fields), Ok(2));
+        assert_eq!(state.model.schematic.document().components[0].value, "1k");
+        assert_eq!(state.model.schematic.document().components[1].value, "2k");
+        assert_eq!(property(&state, 1, "m").as_deref(), Some("2"));
+        assert_eq!(property(&state, 2, "m").as_deref(), Some("2"));
+        assert!(state.model.schematic.undo(), "the change is one undo step");
+        assert_eq!(property(&state, 1, "m"), None);
+        assert_eq!(property(&state, 2, "m"), None);
+        assert!(!state.model.schematic.can_undo());
     }
 
-    #[cfg(test)]
-    fn painted_text(output: &egui::FullOutput) -> String {
-        fn walk(shape: &egui::epaint::Shape, into: &mut String) {
-            match shape {
-                egui::epaint::Shape::Text(painted) => {
-                    into.push_str(&painted.galley.job.text);
-                    into.push('\n');
-                }
-                egui::epaint::Shape::Vec(shapes) => {
-                    shapes.iter().for_each(|shape| walk(shape, into))
-                }
-                _ => {}
-            }
-        }
-        let mut text = String::new();
-        for clipped in &output.shapes {
-            walk(&clipped.shape, &mut text);
-        }
-        text
+    /// A value set in the mixed field goes to every instance.
+    #[test]
+    fn setting_a_mixed_field_sets_every_instance() {
+        let mut state = two_resistors();
+        let (ids, mut fields) = shared(&state);
+        field(&mut fields, "r").text = "4.7k".to_owned();
+        assert_eq!(apply(&mut state, &ids, &fields), Ok(2));
+        assert_eq!(state.model.schematic.document().components[0].value, "4.7k");
+        assert_eq!(state.model.schematic.document().components[1].value, "4.7k");
     }
 
-    /// One instance is not this form's: Q there opens the single form.
+    /// A resistor and a capacitor share only what both kinds own: neither
+    /// the resistance nor the capacitance is offered.
+    #[test]
+    fn only_what_every_kind_owns_is_offered() {
+        let mut state = two_resistors();
+        let document = state.model.schematic.document_mut_for_test();
+        document.components[1].kind = ComponentType::Capacitor;
+        let (_, fields) = shared(&state);
+        let keys: Vec<&str> = fields.iter().map(|field| field.key.as_str()).collect();
+        assert!(!keys.contains(&"r") && !keys.contains(&"c"), "{keys:?}");
+        assert!(keys.contains(&"m"), "{keys:?}");
+    }
+
+    /// One instance is not the selection's: Properties there opens the
+    /// single form.
     #[test]
     fn one_instance_is_not_offered() {
         let mut state = two_resistors();
@@ -631,6 +534,9 @@ pub mod tests {
             .editor
             .selection
             .select_component(1);
-        assert!(!shared_properties_available(&state));
+        assert!(!shared_properties_available(
+            &state.design.property_registry,
+            &state.model
+        ));
     }
 }

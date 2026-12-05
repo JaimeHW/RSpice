@@ -462,9 +462,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("rename_selection", |dialogs| {
         dialogs.design.rename_selection.open = true
     }),
-    ("shared_properties", |dialogs| {
-        dialogs.design.shared_properties.open = true;
-    }),
     ("technology_attachment", |dialogs| {
         dialogs.project.technology_attachment.open = true;
     }),

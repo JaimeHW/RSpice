@@ -1492,11 +1492,11 @@ fn align_and_distribute_name_what_the_selection_lacks_on_both_routes() {
     );
 }
 
-/// Right-click > Properties on two selected parts opens the form for what
-/// they share, as Q and Edit > Properties do. The row was greyed, asking for
-/// one object, while Q on the same selection opened the form.
+/// Right-click > Properties on two selected parts brings the inspector
+/// forward on what they share, as Q and Edit > Properties do. The row was
+/// greyed, asking for one object, while Q on the same selection acted.
 #[test]
-fn the_properties_row_opens_the_shared_form_for_several_parts() {
+fn the_properties_row_shows_what_several_parts_share() {
     let mut app = design_app();
     let document = app.state.model.schematic.document_mut_for_test();
     document.components.clear();
@@ -1524,7 +1524,10 @@ fn the_properties_row_opens_the_shared_form_for_several_parts() {
         &symbol_context,
     );
 
-    assert!(app.state.design.shared_properties.open);
+    assert!(
+        app.state.workbench.inspector_visible,
+        "the inspector edits what the parts share"
+    );
     assert!(!app.state.design.object_properties.open);
 }
 

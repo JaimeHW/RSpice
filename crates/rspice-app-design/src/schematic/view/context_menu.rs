@@ -2092,8 +2092,7 @@ pub(super) fn show_sheet_properties(
     }
     state.model.schematic.session.editor.selection.clear();
     state.model.schematic.session.editor.net_highlight.clear();
-    state.workbench.inspector_visible = true;
-    state.workbench.drawer = Some(crate::workbench::state::Drawer::Inspector);
+    state.workbench.bring_inspector_forward();
     state.workbench.outbox.push(RevealSheetSection { focus });
 }
 

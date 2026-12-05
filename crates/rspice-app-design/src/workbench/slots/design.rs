@@ -145,9 +145,10 @@ pub struct DesignState {
     /// Find over the whole design, and its Replace row.
     pub find_replace: crate::workbench::app::dialogs::find_replace::FindState,
 
-    /// One property form over several selected instances.
-    pub shared_properties:
-        crate::workbench::app::dialogs::selection::shared_properties::SharedPropertiesDialogState,
+    /// A one-frame request that the inspector's panel for several selected
+    /// instances bring its Parameters section into view, with the caret in
+    /// its first field, the next time it shows.
+    pub reveal_shared_parameters: bool,
 
     /// The model browser the inspector's Model row opens over several
     /// selected instances, which gives them all the model chosen there.

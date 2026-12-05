@@ -1316,10 +1316,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/app/dialogs/selection/bulk_edit.rs", "tests"),
             ("workbench/app/dialogs/selection/commands.rs", "floating"),
             ("workbench/app/dialogs/selection/rename.rs", "tests"),
-            (
-                "workbench/app/dialogs/selection/shared_properties.rs",
-                "tests",
-            ),
             ("workbench/app/dialogs/stimulus_link.rs", "adopt"),
             (
                 "workbench/app/dialogs/symbol_definition.rs",

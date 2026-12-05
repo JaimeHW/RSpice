@@ -9,8 +9,7 @@
 
 use super::*;
 use crate::workbench::app::dialogs::selection::shared_properties::{
-    MIXED, SharedField, SharedPropertiesDialogState, apply_shared_properties, selected_instances,
-    shared_fields,
+    MIXED, SharedField, apply_shared_properties, selected_instances, shared_fields,
 };
 
 /// The selected instances as a table: each one's name, kind and value. A
@@ -114,6 +113,10 @@ pub(super) fn instance_value(
 /// drawn unless every selected object is an instance the form can edit and
 /// they share a property.
 pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+    // Properties asks for this section: bring it to the top once, with the
+    // caret in its first field to type into. A drawer's measuring pass is
+    // not the one the reader sees.
+    let mut caret = ui.is_visible() && std::mem::take(&mut cx.state.reveal_shared_parameters);
     let Some(ids) = selected_instances(&cx.state.property_registry, cx.model) else {
         return;
     };
@@ -152,6 +155,9 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     }
     let same_kind = parts.iter().all(|part| part.kind == first.kind);
     let editable = !cx.model.schematic_edit_read_only();
+    if caret {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
     section_header_words(
         ui,
         "Parameters",
@@ -190,7 +196,7 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         }
         for row in rows {
             if let Some(field) = field_of(&row.name) {
-                shared_row(ui, cx, &ids, field, row, editable);
+                shared_row(ui, cx, &ids, field, row, editable, &mut caret);
             }
         }
     }
@@ -222,7 +228,7 @@ pub(super) fn shared_form(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 }
                 for row in &group.rows {
                     if let Some(field) = field_of(&row.name) {
-                        shared_row(ui, cx, &ids, field, row, editable);
+                        shared_row(ui, cx, &ids, field, row, editable, &mut caret);
                     }
                 }
             }
@@ -264,6 +270,7 @@ fn shared_row(
     field: &SharedField,
     definition: &PropertyDefinition,
     editable: bool,
+    caret: &mut bool,
 ) {
     let label = if definition.display_name.is_empty() {
         definition.name.as_str()
@@ -282,7 +289,7 @@ fn shared_row(
     let refused_id = id.with("refused");
     let refused = ui.data(|data| data.get_temp::<String>(refused_id));
     if let Some(parts) = model_card_parts(cx.model, ids, &field.key) {
-        shared_model_row(ui, cx, ids, field, label, &parts);
+        shared_model_row(ui, cx, ids, field, label, &parts, caret);
         let refused = ui.data(|data| data.get_temp::<String>(refused_id));
         crate::workbench::design_system::field_refusal(ui, refused.as_deref());
         return;
@@ -361,6 +368,9 @@ fn shared_row(
                     )
                 })
                 .inner;
+            if std::mem::take(caret) {
+                take_caret(ui, &response, &text);
+            }
             if response.changed() {
                 ui.data_mut(|data| data.insert_temp(id, text.clone()));
             }
@@ -384,6 +394,22 @@ fn shared_row(
     }
     let refused = ui.data(|data| data.get_temp::<String>(refused_id));
     crate::workbench::design_system::field_refusal(ui, refused.as_deref());
+}
+
+/// Give the field `response` the keyboard with what it holds selected, so
+/// its caret shows before anything is typed and typing replaces the value.
+/// A field handed the keyboard by a command has no caret of its own until a
+/// key reaches it.
+fn take_caret(ui: &Ui, response: &egui::Response, text: &str) {
+    response.request_focus();
+    let mut state = egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        )));
+    egui::TextEdit::store_state(ui.ctx(), response.id, state);
 }
 
 /// The parts in `ids`, where `key` is the model card every one of them names
@@ -420,6 +446,7 @@ fn shared_model_row(
     field: &SharedField,
     label: &str,
     parts: &[Component],
+    caret: &mut bool,
 ) {
     use rspice_design::schematic::component::UnchosenModel;
     let id = ui.id().with(("design-inspector-shared", &field.key, ids));
@@ -501,6 +528,9 @@ fn shared_model_row(
             }
         })
         .inner;
+    if std::mem::take(caret) {
+        take_caret(ui, &response, &text);
+    }
     if response.changed() {
         ui.data_mut(|data| data.insert_temp(id, text.clone()));
     }
@@ -551,17 +581,11 @@ fn apply_to_all(
     if !commit_pending_inspector_edit(cx.model, cx.wb) {
         return false;
     }
-    let form = SharedPropertiesDialogState {
-        open: false,
-        ids: ids.to_vec(),
-        fields: vec![SharedField {
-            text: text.to_owned(),
-            ..field.clone()
-        }],
-        content_version: cx.model.schematic.content_version(),
-        error: None,
+    let edited = SharedField {
+        text: text.to_owned(),
+        ..field.clone()
     };
-    match apply_shared_properties(&form, &cx.state.property_registry, cx.model, cx.wb) {
+    match apply_shared_properties(ids, &[edited], &cx.state.property_registry, cx.model, cx.wb) {
         Ok(changed) => {
             ui.data_mut(|data| data.remove::<String>(refused_id));
             if changed > 0 {

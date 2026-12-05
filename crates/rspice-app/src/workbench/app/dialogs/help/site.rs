@@ -128,7 +128,6 @@ const DIALOG_TOPICS: &[(&str, DocsTopic)] = &[
     ("design.object_properties", DocsTopic::SchematicEntry),
     ("design.rename_selection", DocsTopic::SchematicEntry),
     ("design.renumber_parts", DocsTopic::SchematicEntry),
-    ("design.shared_properties", DocsTopic::SchematicEntry),
     ("design.selection_model", DocsTopic::SchematicEntry),
     ("design.stimulus_link", DocsTopic::SimulationSetup),
     ("simulate.workflow_dialogs", DocsTopic::SimulationSetup),

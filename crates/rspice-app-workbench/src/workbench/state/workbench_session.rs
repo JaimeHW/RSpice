@@ -594,6 +594,11 @@ pub struct WorkbenchSession {
     /// vocabulary above it.
     pub last_repeatable_command: Option<String>,
     pub drawer: Option<Drawer>,
+    /// Whether the window's layout shows the inspector as a drawer over the
+    /// canvas rather than a docked panel. Each frame sets it before any
+    /// command runs, so a command that brings the inspector forward opens
+    /// the drawer only where there is one.
+    pub inspector_is_drawer: bool,
     /// Session activity center. Its records live in `UiSessionState::toasts`;
     /// only this transient presentation state belongs to the workbench.
     pub notification_center_open: bool,
@@ -709,6 +714,7 @@ impl Default for WorkbenchSession {
             inline_edit: InlineEdit::default(),
             last_repeatable_command: None,
             drawer: None,
+            inspector_is_drawer: false,
             notification_center_open: false,
             notification_filter: NotificationFilter::default(),
             notification_unread_only: false,
@@ -1452,6 +1458,17 @@ impl WorkbenchSession {
         }
     }
 
+    /// Bring the inspector forward: the docked panel shows, and where the
+    /// layout has no room to dock it, its drawer opens over the canvas. A
+    /// docked layout never opens the drawer, which would draw over the
+    /// panel for a frame and take the keyboard focus to its close button.
+    pub fn bring_inspector_forward(&mut self) {
+        self.inspector_visible = true;
+        if self.inspector_is_drawer {
+            self.drawer = Some(Drawer::Inspector);
+        }
+    }
+
     /// Clear a transient drawer as soon as the current responsive composition
     /// cannot present it. Navigator and inspector intentionally have distinct
     /// 821-1260 px behavior in the mockup.
@@ -1461,6 +1478,7 @@ impl WorkbenchSession {
         inspector_uses_drawer: bool,
         workspaces_uses_drawer: bool,
     ) {
+        self.inspector_is_drawer = inspector_uses_drawer;
         let supported = match self.drawer {
             Some(Drawer::Navigator) => navigator_uses_drawer,
             Some(Drawer::Inspector) => inspector_uses_drawer,
