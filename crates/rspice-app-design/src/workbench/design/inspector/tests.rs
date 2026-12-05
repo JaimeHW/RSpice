@@ -191,7 +191,7 @@ fn one_bus_and_one_tap_have_inspectors_of_their_own() {
     let painted = painted_panel(|ui| bus_panel(ui, &state.model, 5));
     // The title is one line: the bus's name, then its kind.
     assert_eq!(painted.lines().next(), Some("DATABus"), "{painted}");
-    for shown in ["Declaration", "DATA[3:0]", "Width", "4 bits", "Taps", "1"] {
+    for shown in ["Name", "DATA[3:0]", "Width", "4 bits", "Taps", "1"] {
         assert!(
             painted.lines().any(|line| line == shown),
             "{shown}: {painted}"

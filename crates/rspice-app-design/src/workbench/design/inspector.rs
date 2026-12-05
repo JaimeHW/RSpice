@@ -843,7 +843,7 @@ fn bus_panel(ui: &mut Ui, model: &Model, id: u64) {
         section_block_gap(ui);
         property_row(
             ui,
-            "Declaration",
+            "Name",
             &declaration.map_or_else(|| "Not declared".to_owned(), ToString::to_string),
         );
         if let Some(declaration) = declaration {

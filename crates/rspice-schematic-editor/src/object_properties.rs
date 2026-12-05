@@ -442,7 +442,7 @@ pub fn show(
         ObjectPropertiesDraft::Bus(draft) => {
             let id = field_id(BUS_DECLARATION_FIELD);
             let response = rows.text(
-                "Bus",
+                "Name",
                 id,
                 &mut draft.declaration,
                 crate::bus_tap_placement::BUS_SHAPE,
