@@ -667,6 +667,61 @@ fn real_cellview_records_are_searchable_and_open_the_workspace_document() {
     );
 }
 
+/// The open palette lists the libraries' cell views once and keeps the list
+/// while they stand, and a cell view a library gains is listed on the next
+/// frame.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_open_palette_lists_a_cell_view_a_library_gains() {
+    fn library(name: &str, cell: &str) -> rspice_app_state::state::Library {
+        let mut library = rspice_app_state::state::Library::new(name);
+        let mut cell = rspice_app_state::state::Cell::new(cell);
+        cell.add_view(rspice_app_state::state::View::new(
+            "schematic",
+            rspice_app_state::state::ViewType::Schematic,
+        ));
+        library.add_cell(cell);
+        library
+    }
+    fn listed(ctx: &Context, app: &mut RSpiceApp) -> Vec<String> {
+        let mut rows = ctx
+            .run_ui(raw_input(Vec::new()), |ctx| {
+                render_command_palette(app, ctx);
+            })
+            .platform_output
+            .accesskit_update
+            .expect("AccessKit tree update")
+            .nodes
+            .into_iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .filter(|label| label.ends_with("_stage / schematic"))
+            .collect::<Vec<_>>();
+        rows.sort();
+        rows
+    }
+    let ctx = Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = test_app();
+    app.state
+        .model
+        .library_manager
+        .add_library(library("precision_analog", "gain_stage"));
+    app.state.workbench.command_palette.open();
+    app.state.workbench.command_palette.query = "stage".to_owned();
+    assert_eq!(listed(&ctx, &mut app), ["Open gain_stage / schematic"]);
+    assert_eq!(listed(&ctx, &mut app), ["Open gain_stage / schematic"]);
+
+    app.state
+        .model
+        .library_manager
+        .add_library(library("trim", "trim_stage"));
+    assert_eq!(
+        listed(&ctx, &mut app),
+        ["Open gain_stage / schematic", "Open trim_stage / schematic"]
+    );
+}
+
 /// New view… was reachable only from the project library's row menu, and a
 /// Verilog-A device only by way of New Cell and New View. Both are palette
 /// rows now, enabled where their dialogs could create something, and each

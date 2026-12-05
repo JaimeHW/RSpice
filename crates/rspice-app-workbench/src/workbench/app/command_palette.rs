@@ -11,6 +11,7 @@
 //! row resolves back to its authoritative object before it executes.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use egui::{
     Align, Context, FocusDirection, Id, Key, Margin, Modifiers, Order, Rect, Sense, Stroke, Ui,
@@ -49,7 +50,13 @@ pub struct CommandPaletteState {
     /// route. Contextual test and embedded hosts may still render the palette
     /// without changing application navigation.
     pub route_owned: bool,
+    /// Every cell view and model the palette offers, with the stamps of the
+    /// design and model libraries they were listed from.
+    libraries: Option<(LibraryStamps, Arc<[PaletteEntry]>)>,
 }
+
+/// The stamps of the design libraries and of the model libraries.
+type LibraryStamps = (u64, [u64; 3]);
 
 impl CommandPaletteState {
     /// Open fresh (empty query, first row selected, focus requested).
@@ -719,7 +726,15 @@ fn palette_entries(app: &impl WorkbenchHost) -> Vec<PaletteEntry> {
     let mut entries = palette_commands(app)
         .map(PaletteEntry::Command)
         .collect::<Vec<_>>();
+    entries.extend(library_entries(app));
+    entries.extend(signal_entries(app));
+    entries
+}
 
+/// Every cell view of the design libraries and every model of the model
+/// libraries, by name.
+fn library_entries(app: &impl WorkbenchHost) -> Vec<PaletteEntry> {
+    let mut entries = Vec::new();
     let mut design_libraries = app
         .model()
         .library_manager
@@ -756,7 +771,12 @@ fn palette_entries(app: &impl WorkbenchHost) -> Vec<PaletteEntry> {
             }));
         }
     }
+    entries
+}
 
+/// Every signal of the run in front.
+fn signal_entries(app: &impl WorkbenchHost) -> Vec<PaletteEntry> {
+    let mut entries = Vec::new();
     if let Some(run) = app.model().simulation.active_run() {
         for analysis in &run.analyses {
             for (waveform_index, waveform) in analysis.waveforms.iter().enumerate() {
@@ -772,7 +792,23 @@ fn palette_entries(app: &impl WorkbenchHost) -> Vec<PaletteEntry> {
             }
         }
     }
+    entries
+}
 
+/// The palette's cell views and models, listed again only once a design or
+/// model library changes: the palette draws every frame while it is open.
+fn listed_libraries(app: &mut impl WorkbenchHost) -> Arc<[PaletteEntry]> {
+    let stamps = (
+        app.model().library_manager.catalog().stamp(),
+        app.model().model_library_manager.content_stamp(),
+    );
+    if let Some((listed, entries)) = &app.workbench().command_palette.libraries
+        && *listed == stamps
+    {
+        return Arc::clone(entries);
+    }
+    let entries: Arc<[PaletteEntry]> = library_entries(app).into();
+    app.workbench_mut().command_palette.libraries = Some((stamps, Arc::clone(&entries)));
     entries
 }
 
@@ -783,7 +819,28 @@ pub fn palette_rows(
     platform: CommandPlatform,
     operating_system: egui::os::OperatingSystem,
 ) -> Vec<PaletteRow> {
-    let row = |entry: PaletteEntry, marks: Vec<usize>| {
+    let entries = palette_entries(app);
+    rows_of(
+        app,
+        entries.iter(),
+        query,
+        scope,
+        platform,
+        operating_system,
+    )
+}
+
+/// The rows `entries` give for `query` under `scope`, each entry copied only
+/// once it is a row.
+fn rows_of<'e>(
+    app: &impl WorkbenchHost,
+    entries: impl Iterator<Item = &'e PaletteEntry>,
+    query: &str,
+    scope: PaletteScope,
+    platform: CommandPlatform,
+    operating_system: egui::os::OperatingSystem,
+) -> Vec<PaletteRow> {
+    let row = |entry: &PaletteEntry, marks: Vec<usize>| {
         let blocked = match entry.availability(app) {
             CommandAvailability::Available => None,
             CommandAvailability::Disabled(reason) => Some(reason),
@@ -793,17 +850,15 @@ pub fn palette_rows(
         };
         Some(PaletteRow {
             shortcut: entry.shortcut_label(app, platform, operating_system),
-            entry,
+            entry: entry.clone(),
             marks,
             blocked,
         })
     };
-    let entries = palette_entries(app);
 
     if query.trim().is_empty() {
         if scope != PaletteScope::All {
             return entries
-                .into_iter()
                 .filter(|entry| entry.scope() == scope)
                 .filter_map(|entry| row(entry, Vec::new()))
                 .collect();
@@ -823,7 +878,6 @@ pub fn palette_rows(
             | crate::workbench::state::Workspace::Netlist => PaletteScope::Tools,
         };
         let mut suggestions = entries
-            .into_iter()
             .enumerate()
             .filter_map(|(registry_index, entry)| {
                 let recent_index = entry
@@ -831,7 +885,7 @@ pub fn palette_rows(
                     .and_then(|command| recents.iter().position(|candidate| *candidate == command));
                 let in_context = entry.scope() == workspace_scope;
                 let navigates =
-                    matches!(&entry, PaletteEntry::Command(command) if command.navigates());
+                    matches!(entry, PaletteEntry::Command(command) if command.navigates());
                 let has_shortcut = !entry
                     .shortcut_label(app, platform, operating_system)
                     .is_empty();
@@ -870,10 +924,9 @@ pub fn palette_rows(
     }
 
     let mut ranked = entries
-        .into_iter()
         .filter(|entry| scope == PaletteScope::All || entry.scope() == scope)
         .filter_map(|entry| {
-            let (rank, marks) = match_entry(&entry, query)?;
+            let (rank, marks) = match_entry(entry, query)?;
             row(entry, marks).map(|row| (rank, row))
         })
         .collect::<Vec<_>>();
@@ -961,10 +1014,19 @@ pub fn render_command_palette(app: &mut impl WorkbenchHost, ctx: &Context) {
     let mut activate_handled = focused_scope.is_some() && keys.activate;
     let mut search_response_id = None;
     let mut active_result_id = None;
-    let local_index_count = palette_entries(app)
-        .into_iter()
+    // One list a frame: the libraries' part is kept while they stand, and
+    // only commands can be hidden.
+    let commands = palette_commands(app)
+        .map(PaletteEntry::Command)
+        .collect::<Vec<_>>();
+    let libraries = listed_libraries(app);
+    let signals = signal_entries(app);
+    let local_index_count = commands
+        .iter()
         .filter(|entry| entry.availability(app) != CommandAvailability::Hidden)
-        .count();
+        .count()
+        + libraries.len()
+        + signals.len();
     let area_response = area.show(ctx, |ui| {
         // A pointer-only scrim blocks the workbench without polluting the
         // keyboard or assistive-technology focus order.
@@ -1020,8 +1082,12 @@ pub fn render_command_palette(app: &mut impl WorkbenchHost, ctx: &Context) {
             app.workbench_mut().command_palette.selected = 0;
         }
 
-        let rows = palette_rows(
+        let rows = rows_of(
             app,
+            commands
+                .iter()
+                .chain(libraries.iter())
+                .chain(signals.iter()),
             &app.workbench().command_palette.query,
             scope,
             crate::workbench::app_state::session::shortcuts::runtime_command_platform(ctx),
