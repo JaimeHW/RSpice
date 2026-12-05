@@ -12,10 +12,8 @@ use rspice_app_state::product::ContentDigest;
 use rspice_hardcopy::render::HardcopyRenderer;
 use rspice_hardcopy::render::HardcopySceneMetadata;
 use rspice_hardcopy_contract::DuplexMode;
-use rspice_hardcopy_contract::HardcopyFailureCode;
 use rspice_hardcopy_contract::HardcopyOutcome;
 use rspice_hardcopy_contract::HardcopyPlan;
-use rspice_hardcopy_contract::HardcopyReceipt;
 use rspice_hardcopy_contract::PrinterJobSettings;
 use rspice_hardcopy_contract::PrinterMediaSource;
 
@@ -170,7 +168,7 @@ fn publication_reuses_only_the_exact_sealed_preview_plan() {
 fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
     use rspice_app_state::state::{Point, Wire};
     use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
-    use rspice_hardcopy_contract::{HardcopyOutcome, PrinterRasterGeometry};
+    use rspice_hardcopy_contract::PrinterRasterGeometry;
 
     let mut app = RSpiceApp::test_instance();
     app.state
@@ -230,19 +228,6 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
         )
         .unwrap(),
     );
-    app.state.hardcopy.hardcopy.last_receipt = Some(
-        HardcopyReceipt::record(
-            &plan,
-            HardcopyOutcome::Failed {
-                code: HardcopyFailureCode::InternalFailure,
-                message: "test failure".to_owned(),
-                pages_completed: 0,
-                retryable: false,
-            },
-            Vec::new(),
-        )
-        .expect("receipt"),
-    );
     app.state.hardcopy.hardcopy.busy = true;
     app.state.hardcopy.hardcopy.error = Some("test error".to_owned());
 
@@ -257,7 +242,6 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
     assert_eq!(hardcopy.source_resolution_generation, 0);
     assert!(hardcopy.printer_report.is_none());
     assert!(hardcopy.printer_job.is_none());
-    assert!(hardcopy.last_receipt.is_none());
     assert!(!hardcopy.busy);
     assert!(hardcopy.error.is_none());
 }
@@ -557,10 +541,11 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
     );
     let receipt = app
         .state
-        .hardcopy
-        .hardcopy
-        .last_receipt
-        .as_ref()
+        .model
+        .workspace
+        .content
+        .hardcopy_receipts
+        .latest()
         .expect("the export recorded a receipt");
     assert!(matches!(
         receipt.outcome(),

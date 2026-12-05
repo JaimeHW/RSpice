@@ -55,9 +55,8 @@ fn retain_hardcopy_receipt(
         .model
         .workspace
         .content
-        .record_hardcopy_receipt(receipt.clone())
+        .record_hardcopy_receipt(receipt)
         .map_err(|error| error.to_string())?;
-    parts.dialog.last_receipt = Some(receipt);
     Ok(())
 }
 
@@ -1721,11 +1720,6 @@ pub fn conclude_native_finalization(
     parts.dialog.busy = false;
     match completion {
         Ok(message) => {
-            let message = if parts.dialog.last_receipt.is_some() {
-                format!("{message} It is recorded in the project history.")
-            } else {
-                message
-            };
             parts
                 .model
                 .record(LogSeverity::Info, LogSource::Studio, message);

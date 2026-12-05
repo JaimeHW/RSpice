@@ -198,11 +198,6 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
     parts.dialog.busy = false;
     match completion {
         Ok(message) => {
-            let message = if parts.dialog.last_receipt.is_some() {
-                format!("{message} It is recorded in the project history.")
-            } else {
-                message
-            };
             parts
                 .model
                 .record(LogSeverity::Info, LogSource::Studio, message);

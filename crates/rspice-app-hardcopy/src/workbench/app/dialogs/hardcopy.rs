@@ -8,11 +8,11 @@ use crate::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_hardcopy::render::HardcopyRenderError;
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, AuthoredSheetMedia, BackgroundMode, Bleed, ColorMapping, ContentExtent,
-    CustomPaper, DecorationSetup, FontPolicy, HardcopyError, HardcopyPlan, HardcopyReceipt,
-    HardcopySetup, Length, LengthUnit, Orientation, OutputFormat, OutsideSheetContentPolicy,
-    PageMargins, PaperSize, PhysicalPageSetup, PrintMappingSaveScope, PrintMappingTable,
-    PrinterJobSettings, RenderSetup, RenderTarget, ScaleMode, SchematicHardcopyExtent,
-    SchematicHardcopySetup, StandardPaper, TilingMode, TilingSetup, Watermark,
+    CustomPaper, DecorationSetup, FontPolicy, HardcopyError, HardcopyPlan, HardcopySetup, Length,
+    LengthUnit, Orientation, OutputFormat, OutsideSheetContentPolicy, PageMargins, PaperSize,
+    PhysicalPageSetup, PrintMappingSaveScope, PrintMappingTable, PrinterJobSettings, RenderSetup,
+    RenderTarget, ScaleMode, SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper,
+    TilingMode, TilingSetup, Watermark,
 };
 #[cfg(test)]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource, PrinterRasterGeometry};
@@ -515,7 +515,6 @@ pub struct HardcopyDialogState {
     pub(crate) body_scroll_offset: f32,
     pub busy: bool,
     pub(crate) cancellation: crate::workbench::hardcopy_adapters::print::HardcopyCancellationToken,
-    pub last_receipt: Option<HardcopyReceipt>,
     pub error: Option<String>,
     /// The rail entry [`Self::error`] belongs to, where the contract named one.
     /// Written only where the draft is validated, so a section is never marked
@@ -675,7 +674,6 @@ impl HardcopyDialogState {
             busy: false,
             cancellation:
                 crate::workbench::hardcopy_adapters::print::HardcopyCancellationToken::default(),
-            last_receipt: None,
             error: None,
             error_section: None,
         }
@@ -1504,8 +1502,8 @@ mod tests {
     use super::*;
     use crate::product::{ContentDigest, ObjectRevision};
     use rspice_hardcopy_contract::{
-        HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope, HardcopySetupStore,
-        SetupSaveDisposition,
+        HardcopyDocumentId, HardcopyDocumentKind, HardcopyReceipt, HardcopyScope,
+        HardcopySetupStore, SetupSaveDisposition,
     };
 
     fn source() -> ActiveHardcopySource {
