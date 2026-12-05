@@ -1134,7 +1134,6 @@ fn voltage_badges(
     // annotates the conductor the drawing shows, so it quotes the drawing's
     // own spelling of it.
     let notations = bus_notations(&state.model.workspace, &state.model.schematic);
-    let in_block = !state.model.workspace.content.occurrence_path().is_root();
     // After an edit the run's points need not lie on the drawing any more: a
     // badge then stands on the net of its name as drawn now, provided that
     // net still holds a point the run read it at, else it goes.
@@ -1198,16 +1197,12 @@ fn voltage_badges(
             }
         };
         // A named net's value sits right after its own label, so it reads
-        // `OUT 912.4 mV`; an unnamed net's badge carries its name. Inside a
-        // block that is the name the block's drawing gives the net, as its
-        // label spells it, not the path the engine flattened it to.
+        // `OUT 912.4 mV`; an unnamed net's badge carries its name as the
+        // drawing names it, `net1` as the navigator lists it, never the
+        // engine's folded `NET1`, nor, inside a block, the path the engine
+        // flattened it to. A bus bit reads in its bus's own notation.
         let label = labels.get(&leaf.to_ascii_lowercase()).copied();
-        let display = notations.display(&voltage.name);
-        let shown = if in_block {
-            leaf
-        } else {
-            wrapped_signal_name(&display, 'V').unwrap_or(net_name)
-        };
+        let shown = notations.display(leaf);
         let value = badge_quantity(voltage.value, &voltage.unit);
         let highlighted = editor_net_is_highlighted(state, net_name);
         badges.push(OperatingPointCanvasAnnotation {
@@ -1661,8 +1656,8 @@ pub mod tests {
             .push(Junction::new(2, point));
         state.model.simulation.source.cross_probe.update(
             state.model.workspace.content.active_view.clone(),
-            HashMap::from([(point, "OUT".to_owned())]),
-            HashMap::from([("OUT".to_owned(), vec![Point::new(30, 10), point])]),
+            HashMap::from([(point, "out".to_owned())]),
+            HashMap::from([("out".to_owned(), vec![Point::new(30, 10), point])]),
             HashMap::new(),
             state.model.schematic.topology_version(),
         );
@@ -1745,6 +1740,31 @@ pub mod tests {
         );
         assert_eq!(annotations[0].lines, vec!["1.25 V".to_owned()]);
         assert_eq!(annotations[0].class, 1);
+    }
+
+    /// An unnamed net's badge names it as the drawing does, `net1` as the
+    /// navigator and a probe flag spell it, not as the engine folds it.
+    #[test]
+    fn an_unnamed_net_badge_names_the_net_as_the_drawing_does() {
+        let mut state = state_with_operating_point();
+        let point = Point::new(20, 10);
+        state.model.simulation.source.cross_probe.update(
+            state.model.workspace.content.active_view.clone(),
+            HashMap::from([(point, "net1".to_owned())]),
+            HashMap::from([("net1".to_owned(), vec![point])]),
+            HashMap::new(),
+            state.model.schematic.topology_version(),
+        );
+        let voltage = &mut state.model.simulation.retained.runs[0].analyses[0]
+            .dc_op
+            .as_mut()
+            .expect("fixture dc op")
+            .node_voltages[0];
+        voltage.name = "V(NET1)".to_owned();
+        voltage.value = 5.0;
+
+        let annotations = operating_point_annotations(&canvas_facts(&state));
+        assert_eq!(annotations[0].lines, ["net1 5 V"], "{annotations:?}");
     }
 
     /// The canvas renders a solved name through the same boundary every other
