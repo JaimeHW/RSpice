@@ -6,7 +6,6 @@
 
 use super::*;
 use rspice_app_design::workbench::design::commands::DesignCommand;
-use rspice_app_project::workbench::project::commands::ProjectCommand;
 
 #[test]
 fn design_menu_commands_explain_wrong_context_and_read_only_states() {
@@ -50,10 +49,6 @@ fn design_menu_commands_explain_wrong_context_and_read_only_states() {
         CommandAvailability::Disabled("open a schematic or testbench")
     );
     assert_eq!(
-        app.command_availability(ProjectCommand::CheckAndSave.key()),
-        CommandAvailability::Disabled("open an editable schematic, testbench or symbol")
-    );
-    assert_eq!(
         app.command_availability(DesignCommand::PlaceProbe.key()),
         CommandAvailability::Disabled("open an editable schematic or testbench")
     );
@@ -67,10 +62,6 @@ fn design_menu_commands_explain_wrong_context_and_read_only_states() {
             "{command:?}"
         );
     }
-    assert_eq!(
-        app.command_availability(ProjectCommand::CheckAndSave.key()),
-        CommandAvailability::Disabled("the active schematic is read-only")
-    );
     // Probing changes no design, so it stays available on a read-only view.
     assert_eq!(
         app.command_availability(DesignCommand::PlaceProbe.key()),
@@ -105,16 +96,10 @@ fn the_check_commands_name_their_reach_and_keep_the_check_family_keys() {
         );
         assert!(registry.order().contains(&spec.key), "{}", spec.label);
     }
-    // The cellview check keeps the key the one check had, beside Check and
-    // Save's; the design check takes no chord the family has left, because
-    // Ctrl+Alt+E is AltGr+E on most European layouts.
+    // The cellview check keeps the key the one check had; the design check
+    // takes no chord the family has left, because Ctrl+Alt+E is AltGr+E on
+    // most European layouts.
     assert_eq!(cellview.bindings[0].chord.label, "Ctrl+E");
-    assert_eq!(
-        ProjectCommand::CheckAndSave.declared_spec().bindings[0]
-            .chord
-            .label,
-        "Ctrl+Shift+E"
-    );
     assert!(design.bindings.is_empty());
 }
 
@@ -135,31 +120,6 @@ fn check_design_is_offered_wherever_a_project_is_open() {
 
     app.state.close_project_session();
     assert!(!app.command_key_enabled(check_design));
-}
-
-#[test]
-fn check_and_save_obeys_write_authority_and_opens_its_real_workflow() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.workbench.workspace = Workspace::Design;
-    assert!(app.command_key_enabled(ProjectCommand::CheckAndSave.key()));
-
-    app.execute_command_key(ProjectCommand::CheckAndSave.key());
-    assert!(app.state.project.check_and_save.open);
-    assert!(app.state.project.check_and_save.report.is_some());
-
-    app.state.project.check_and_save.close();
-    app.state.model.schematic.session.read_only = true;
-    assert!(!app.command_key_enabled(ProjectCommand::CheckAndSave.key()));
-
-    app.state.model.schematic.session.read_only = false;
-    app.state.model.safe_mode.activate(
-        rspice_app_state::state::write_policy::LocalSafeModeOptions {
-            open_project_read_only: true,
-            ..rspice_app_state::state::write_policy::LocalSafeModeOptions::default()
-        },
-        "test session".to_owned(),
-    );
-    assert!(!app.command_key_enabled(ProjectCommand::CheckAndSave.key()));
 }
 
 #[test]

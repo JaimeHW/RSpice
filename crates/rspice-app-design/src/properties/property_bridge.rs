@@ -50,8 +50,6 @@ pub fn apply_properties_to_component(
 
 /// Run the same complete schema, expression, numeric-draft, and PWL checks
 /// used by the interactive property editor without mutating application state.
-/// Keeping this adapter at the property boundary prevents save validation from
-/// drifting into a weaker duplicate of the production editor contract.
 /// The caller supplies this instance's authoritative sheet; a dynamic sheet
 /// retained by another component's open dialog is not validation authority.
 pub fn validate_component_properties(

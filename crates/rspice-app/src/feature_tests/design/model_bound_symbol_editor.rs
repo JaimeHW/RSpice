@@ -479,11 +479,11 @@ fn saving_a_new_parameter_form_keeps_the_bound_symbols_drawing() {
     );
 }
 
-/// Check and save checks a bound symbol against its model and saves it: a
-/// pin pushed off the grid is a finding on the Problems page whose route
-/// lands on that pin in the symbol editor.
+/// Save checks a bound symbol against its model and saves it: a pin pushed
+/// off the grid is a finding on the Problems page whose route lands on that
+/// pin in the symbol editor.
 #[test]
-fn check_and_save_routes_a_bound_symbols_finding_to_its_pin() {
+fn saving_routes_a_bound_symbols_finding_to_its_pin() {
     let mut fixture = Fixture::new("check");
     let gate = fixture.pin("G").and_then(|pin| pin.position).expect("G");
     fixture.edit("Move pin", |document| {
@@ -495,9 +495,7 @@ fn check_and_save_routes_a_bound_symbols_finding_to_its_pin() {
         pin.position = Some(gate + Point::new(3, 0));
     });
 
-    fixture
-        .app
-        .execute_command_key(ProjectCommand::CheckAndSave.key());
+    fixture.app.execute_command_key(ProjectCommand::Save.key());
 
     assert!(
         !has_unsaved_changes(&fixture.app.state),

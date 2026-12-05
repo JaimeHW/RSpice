@@ -21,14 +21,12 @@ use rspice_app_state::veriloga_library::builtin_veriloga_model;
 
 use crate::state::ViewType;
 use crate::state::command_catalog::CommandKey;
-use crate::workbench::app::dialogs::check_and_save::CheckAndSaveParts;
 use crate::workbench::app::dialogs::project::configuration::{
     ConfigurationTransaction, commit_configuration,
 };
 use crate::workbench::app::dialogs::project::configuration_dialogs::{
     ConfigurationDialogParts, render_configuration_dialog,
 };
-use crate::workbench::app::open_check_and_save_dialog;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::docks::inspector::project::{ProjectInspector, ProjectInspectorAction};
 use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
@@ -82,8 +80,8 @@ impl Feature for ProjectFeature {
 }
 
 /// The dialog steps the feature draws, under the keys the shell's dialog
-/// order lists them by, in that order: New project, Check and save, the
-/// History page's questions, the configuration dialogs, New Cell, New
+/// order lists them by, in that order: New project, the History page's
+/// questions, the configuration dialogs, New Cell, New
 /// View, Copy Cell, Rename Cell, the deletion review and the staged
 /// deletion. Then the library and view membership dialogs the Library
 /// surface draws, which hold a modal gate while open. Each is open while its
@@ -96,11 +94,6 @@ const DIALOGS: &[FeatureDialog<ProjectFeature>] = &[
         key: DialogKey("project.new_project"),
         is_open: |project| project.new_project.open,
         render: ProjectFeature::render_new_project_dialog,
-    },
-    FeatureDialog {
-        key: DialogKey("project.check_and_save"),
-        is_open: |project| project.check_and_save.open,
-        render: ProjectFeature::render_check_and_save_dialog,
     },
     FeatureDialog {
         key: DialogKey("project.history"),
@@ -266,34 +259,6 @@ impl ProjectFeature {
             },
             ctx,
         );
-    }
-
-    /// Draw Check and save over what the feature's context lends it. Saving
-    /// the validated revision is asked of the shell, which carries it out as
-    /// the dialog returns.
-    pub(in crate::workbench) fn render_check_and_save_dialog(
-        cx: &mut Cx<'_, Self>,
-        ctx: &egui::Context,
-    ) {
-        check_and_save_parts(cx).render_check_and_save_dialog(ctx);
-    }
-}
-
-/// What Check and save is lent of the project feature's context: its dialog,
-/// the model, the session and the platform state, what the design checks
-/// read of the run tier and design, and what its report reads of the results
-/// workspace, design and code.
-fn check_and_save_parts<'c>(cx: &'c mut Cx<'_, ProjectFeature>) -> CheckAndSaveParts<'c> {
-    CheckAndSaveParts {
-        dialog: &mut cx.state.check_and_save,
-        model: &mut *cx.model,
-        platform: &*cx.platform,
-        wb: &mut *cx.wb,
-        facts: cx.runs.slot_facts(cx.peers.design().review_markers()),
-        presentation: cx.peers.results().saved_presentation(),
-        design: cx.peers.design(),
-        code: cx.peers.code(),
-        commands: cx.commands,
     }
 }
 
@@ -557,12 +522,6 @@ fn schematic_in_front(reads: &Reads<'_, ProjectFeature>) -> bool {
         && !reads.model.is_netlist_first_without_schematic()
 }
 
-/// Whether a symbol is the drawing in front.
-fn symbol_in_front(reads: &Reads<'_, ProjectFeature>) -> bool {
-    reads.wb.workspace == Workspace::Design
-        && reads.model.workspace.content.active_view_type() == Some(ViewType::Symbol)
-}
-
 /// Whether the open project holds work a save would write, read as the
 /// project lifecycle reads the application.
 fn project_has_unsaved_changes(reads: &Reads<'_, ProjectFeature>) -> bool {
@@ -617,23 +576,6 @@ impl CommandSet for ProjectCommand {
                 "open a schematic or testbench",
             ),
             Self::RevisionHistory | Self::Properties => (open, "open a project"),
-            // A symbol in front is checked and saved with the project: its
-            // checks are advice, so they never stand between it and the save.
-            Self::CheckAndSave if symbol_in_front(reads) => (
-                open && !reads.model.active_view_read_only(),
-                if open {
-                    "the symbol is read-only"
-                } else {
-                    "no project is open"
-                },
-            ),
-            Self::CheckAndSave if !schematic_in_front(reads) => {
-                (false, "open an editable schematic, testbench or symbol")
-            }
-            Self::CheckAndSave => (
-                !reads.model.schematic_edit_read_only(),
-                "the active schematic is read-only",
-            ),
             Self::Library(command) => {
                 use crate::workbench::surfaces::project::library;
                 let in_front = library::library_page_in_front(reads.wb.workspace, reads.state);
@@ -657,8 +599,7 @@ impl CommandSet for ProjectCommand {
     }
 
     /// The file commands are the shell's file workflow's, each raised for
-    /// the shell to take as soon as the command returns. Check and save opens
-    /// in the feature's context, over what the other features show.
+    /// the shell to take as soon as the command returns.
     fn execute(self, cx: &mut Cx<'_, ProjectFeature>) {
         match self {
             Self::ProjectLauncher => open_all_projects(cx.state, cx.wb, cx.platform),
@@ -701,15 +642,6 @@ impl CommandSet for ProjectCommand {
                 cx.wb.inspector_visible = true;
                 cx.state.focus_project_name = true;
             }
-            // Saving a symbol in front runs its checks, so Check and save
-            // there is the save itself.
-            Self::CheckAndSave
-                if cx.wb.workspace == Workspace::Design
-                    && cx.model.workspace.content.active_view_type() == Some(ViewType::Symbol) =>
-            {
-                cx.wb.outbox.push(ProjectFileAction::Save);
-            }
-            Self::CheckAndSave => open_check_and_save_dialog(&mut check_and_save_parts(cx)),
             Self::Library(command) => {
                 crate::workbench::surfaces::project::library::run_command(cx, command);
             }

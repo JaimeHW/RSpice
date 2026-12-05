@@ -100,16 +100,6 @@ impl DesignPort for NullPorts {
     fn canvas_hover(&self) -> Option<(f64, f64)> {
         None
     }
-
-    /// A feature's own test states no property contract: the registry is
-    /// design's.
-    fn component_property_findings(
-        &self,
-        _model: &Model,
-        _component: &crate::state::Component,
-    ) -> Vec<(String, String)> {
-        Vec::new()
-    }
 }
 
 /// A fresh session holds no canvas gesture to let go of.

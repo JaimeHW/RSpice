@@ -207,12 +207,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.create_hierarchy")),
     },
     DialogSpec {
-        key: DialogKey("project.check_and_save"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| features::dialog_open(state, DialogKey("project.check_and_save"))),
-        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("project.check_and_save")),
-    },
-    DialogSpec {
         key: DialogKey("sheets.delete_sheet"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("sheets.delete_sheet"))),

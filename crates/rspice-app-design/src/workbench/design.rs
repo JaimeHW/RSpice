@@ -540,8 +540,8 @@ impl CommandSet for DesignCommand {
                 ))
                 .then_some("select one instance whose master interface changed after it was placed")
             }
-            // The same staleness answer the deck and Check and save give, for
-            // every instance of the drawing at once.
+            // The same staleness answer the deck gives, for every instance of
+            // the drawing at once.
             Self::UpdateAllInstanceInterfaces => reads
                 .model
                 .schematic

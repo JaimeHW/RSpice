@@ -1405,8 +1405,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
         "rspice-app-project",
         &[
             ("lib.rs", "app"),
-            ("lib.rs", "check_and_save"),
-            ("lib.rs", "check_and_save_validation"),
             ("lib.rs", "chrome"),
             ("lib.rs", "dialogs"),
             ("lib.rs", "docks"),
@@ -2975,7 +2973,7 @@ const PAINTED_UI_CRATES: &[&str] = &[
 ///
 /// It began at 62 entries because the class was 62 sites wide and fixing
 /// them is a program rather than a change. It was measured, not estimated: the two
-/// known-worst sites were repaired first — Check and save's rows, and
+/// known-worst sites were repaired first — a save dialog's rows, and
 /// `models/manager/paint.rs::property`, which painted all three columns of
 /// every property of every card in that workspace and published nothing at
 /// all — and this is what was left.
@@ -3165,7 +3163,7 @@ fn paints_text(window: &str) -> bool {
 ///    with neither is `Role::Unknown` at no position: unreachable by any
 ///    assistive technology, and dropped outright by
 ///    `tools/ci/browser_workbench.py::controls()`, which appends a node only
-///    `if bounds:`. This is how the whole body of the Check and save dialog —
+///    `if bounds:`. This is how the whole body of a save dialog —
 ///    every fact row and the entire change preview — rendered correctly and
 ///    was read as empty.
 ///

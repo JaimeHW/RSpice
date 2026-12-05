@@ -83,7 +83,6 @@ fn project_operation_gate_covers_every_mutating_project_command() {
         ProjectCommand::CloseProject,
         ProjectCommand::NewCell,
         ProjectCommand::OpenSchematic,
-        ProjectCommand::CheckAndSave,
     ] {
         assert!(
             command
@@ -253,7 +252,6 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
     // boundary, through the dispatcher by key.
     for command in [
         ProjectCommand::NewCell,
-        ProjectCommand::CheckAndSave,
         ProjectCommand::Page(ProjectPage::Overview),
         ProjectCommand::Page(ProjectPage::Library),
         ProjectCommand::Page(ProjectPage::Configuration),

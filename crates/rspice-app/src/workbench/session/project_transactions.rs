@@ -60,7 +60,6 @@ use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs:
 use rspice_app_services::services::recent_files::RecentKind;
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
-pub(crate) mod check_and_save;
 #[cfg(not(target_arch = "wasm32"))]
 mod project_pack;
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -175,24 +175,6 @@ pub fn authoritative_component_property_sheet(
     }
 }
 
-/// Resolve dynamic contracts without replacing the active editor's sheet.
-pub(crate) fn component_property_findings(
-    registry: &crate::properties::PropertyEditorSchema,
-    model: &Model,
-    component: &Component,
-) -> Vec<(String, String)> {
-    use crate::properties::property_bridge::validate_component_properties;
-
-    if component.kind != ComponentType::CellInstance {
-        return validate_component_properties(component, registry.get(component.kind));
-    }
-    let sheet = match authoritative_cell_instance_sheet(model, component) {
-        Ok(sheet) => sheet.unwrap_or_else(cell_instance_identity_sheet),
-        Err(error) => return vec![("schema".to_owned(), error)],
-    };
-    validate_component_properties(component, Some(&sheet))
-}
-
 fn builtin_xspice_property_sheet(
     binding: &crate::state::LibraryCellInstance,
 ) -> Result<PropertySheet, String> {

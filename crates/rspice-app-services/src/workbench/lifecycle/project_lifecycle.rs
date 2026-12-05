@@ -186,11 +186,9 @@ impl ProjectLifecycleState {
     }
 }
 
-/// Resolve the actual publication scope before validation starts. The first
-/// canonical save has no accepted baseline that can safely receive a
-/// document-only overlay, so it necessarily publishes the complete project.
-/// Workflows such as Check and save use this same decision before presenting
-/// their document scope and before freezing validation evidence.
+/// Resolve the actual publication scope of a save. The first canonical save
+/// has no accepted baseline that can safely receive a document-only overlay,
+/// so it necessarily publishes the complete project.
 pub fn effective_save_scope(platform: &PlatformState, requested: SaveScope) -> SaveScope {
     platform
         .project_lifecycle

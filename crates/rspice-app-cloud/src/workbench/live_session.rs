@@ -1902,14 +1902,6 @@ mod tests {
         fn canvas_hover(&self) -> Option<(f64, f64)> {
             None
         }
-
-        fn component_property_findings(
-            &self,
-            _model: &Model,
-            _component: &crate::state::Component,
-        ) -> Vec<(String, String)> {
-            Vec::new()
-        }
     }
 
     impl SignalSetSource for NoReads {

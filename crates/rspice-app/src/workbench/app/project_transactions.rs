@@ -1,14 +1,10 @@
 //! The project transactions over the whole application that the
 //! application root's own code calls: the File menu's New project opener
-//! and its hold for unapplied configuration edits, Check and save's
-//! whole-state validation, and the tests' project apply. They sit in the
-//! root's layer, below the workflows; the rest sit in
+//! and its hold for unapplied configuration edits, and the tests' project
+//! apply. They sit in the root's layer, below the workflows; the rest sit in
 //! `session::project_transactions`, above them.
 
 use crate::workbench::app_state::AppState;
-use rspice_app_project::workbench::app::dialogs::check_and_save_validation::{
-    CheckAndSaveValidationReport, ValidationReads, run_design_checks,
-};
 use rspice_app_project::workbench::app::dialogs::project::configuration_dialogs::Leaving;
 use rspice_app_project::workbench::app::dialogs::project::new_project::NewProjectDialogState;
 use rspice_app_project::workbench::surfaces::project::attachable_technologies;
@@ -19,7 +15,6 @@ use rspice_app_project::workbench::workflows::project_workflow::report_lifecycle
 #[cfg(test)]
 use rspice_app_services::io::ProjectSnapshot;
 use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
-use rspice_app_services::workbench::lifecycle::project_lifecycle::LifecycleSource;
 use rspice_app_state::state::workspace::{DEFAULT_PROJECT_LIBRARY, DEFAULT_TOP_CELL};
 use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
@@ -133,61 +128,4 @@ pub(crate) fn apply_loaded_project(
             }
         };
     state.apply_loaded_project_authorized(project, origin, None, transaction)
-}
-
-/// [`run_design_checks`] in the whole application state.
-pub(crate) fn run_design_checks_in(state: &mut AppState) {
-    let facts = state.slot_facts();
-    run_design_checks(
-        &mut state.model,
-        &state.platform,
-        facts,
-        &mut state.workbench,
-    );
-}
-
-/// Check and save's report, collected or validated over the whole
-/// application state. It lives in the shell because it reads AppState.
-pub(crate) trait WholeStateValidation: Sized {
-    fn collect_in(state: &AppState) -> Result<Self, String>;
-    #[cfg(test)]
-    fn validate(state: &AppState) -> Result<Self, String>;
-}
-
-impl WholeStateValidation for CheckAndSaveValidationReport {
-    /// [`Self::collect`] in the whole application state.
-    fn collect_in(state: &AppState) -> Result<Self, String> {
-        Self::collect(&ValidationReads::of(state))
-    }
-
-    /// The report the dialog opens on, its checks run first in a copy of
-    /// `state`, so the state a test built is left as it was.
-    #[cfg(test)]
-    fn validate(state: &AppState) -> Result<Self, String> {
-        let mut state = state.clone();
-        run_design_checks_in(&mut state);
-        Self::collect_in(&state)
-    }
-}
-
-/// What a Check and save report reads, taken from the whole application
-/// state. It lives in the shell because it reads AppState.
-pub(crate) trait WholeStateValidationReads<'a> {
-    fn of(state: &'a AppState) -> Self;
-}
-
-impl<'a> WholeStateValidationReads<'a> for ValidationReads<'a> {
-    /// What a report reads, from the whole application state.
-    fn of(state: &'a AppState) -> Self {
-        let lifecycle = state.lifecycle_view();
-        Self {
-            model: lifecycle.model,
-            platform: lifecycle.platform,
-            facts: state.slot_facts(),
-            workspace: lifecycle.workspace,
-            presentation: lifecycle.presentation,
-            design: &*state.design,
-            code: &*state.code,
-        }
-    }
 }

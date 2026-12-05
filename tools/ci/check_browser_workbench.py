@@ -130,21 +130,6 @@ def checkpoint_row(browser):
     return rows[0]
 
 
-def verify_revision_time(browser, record, note):
-    """The history states when a revision was made as a date and time that no
-    clock fault moves or hides, in the row that names the revision's note."""
-    stamp = time.strftime("%Y-%m-%d %H:%M", time.localtime(record["created_unix_ms"] // 1000))
-    now_ms = time.time_ns() // 1_000_000
-    for value, suffix in ((now_ms - 86_400_000, "rollback"),
-                          (now_ms + 86_400_000, "forward"),
-                          ("nonfinite", "unavailable")):
-        with wall_clock(browser, value):
-            snapshot = browser.capture(f"revision-time-{suffix}")
-            if not any(f"When: {stamp}" in control["label"] and f"Change: {note}" in control["label"]
-                       for control in controls(snapshot)):
-                raise AssertionError(f"The revision did not state {stamp!r} after a clock adjustment")
-
-
 def canonical_projects(browser):
     result = browser.call("POST", "/execute/async", {"args": [], "script": """
         const done = arguments[arguments.length - 1];
@@ -167,7 +152,7 @@ def canonical_projects(browser):
     return result["files"]
 
 
-def validated_save_clock(browser, review_intervals):
+def saved_project_round_trip(browser, review_intervals):
     browser.click("Schematic", "button")
     # A fresh schematic opens framed on its sheet; Zoom 100% puts one canvas
     # point on one schematic unit, so the offsets below keep their spacing.
@@ -175,7 +160,7 @@ def validated_save_clock(browser, review_intervals):
     # At 100% zoom, construct a closed 5 V / 1 kohm circuit through normal
     # placement and routing. Ground's terminal is 10 units above its origin;
     # the resistor and source terminals are 20 apart from their origins. The
-    # validation dialog must confirm this actual circuit.
+    # runs further down simulate this circuit.
     for command, offset in (("Place ground", (120, 100)),
                             ("Place resistor", (140, 90)),
                             ("Place voltage source", (120, 70))):
@@ -189,82 +174,38 @@ def validated_save_clock(browser, review_intervals):
     browser.snapshot()  # Observe route completion before leaving the tool.
     browser.keys("\ue00c")
 
-    note = "Validated browser clock revision"
-    # A landed save closes its form and says so only in the session log, so
-    # the log is emptied while nothing modal covers the Console.
-    browser.click("Expand console", "button")
-    clear_console(browser)
-    browser.click("Collapse console", "button")
-    choose_command(browser, "Check and save", keyboard=((note, ()),))
-    snapshot = browser.capture("validated-save-preconditions")
-    if not any(control["label"] == "Checks" and control["value"] == "No errors or warnings"
-               for control in controls(snapshot)):
-        raise AssertionError("The authored circuit did not pass schematic validation")
     before = canonical_projects(browser)
     if before:
         raise AssertionError("A first-save fixture already contains a canonical project")
-    for fault in CLOCK_FAULTS:
-        with wall_clock(browser, fault):
-            browser.click("Save", "button")
-            verify_clock_rejection(browser.capture(f"validated-save-clock-{fault}"),
-                                   "validated revision", note)
-            if canonical_projects(browser) != before:
-                raise AssertionError("A failed revision clock published a canonical project")
 
     # Exercise the real OPFS fallback without invoking an OS-owned save picker
     # in headless Chrome. No file handles, permissions or application state are
     # supplied: the normal save action creates and verifies its own project.
     browser.record_input("file_picker_unavailable")
     browser.script("window.__rspiceOriginalSavePicker = window.showSaveFilePicker; window.showSaveFilePicker = undefined;")
-    started_ms = time.time_ns() // 1_000_000
     try:
-        browser.click("Save", "button")
-        # A refused save keeps the form open on its note; a landed one closes it.
-        wait_for(lambda: not any(control["label"] == "Revision note" and control["role"] == "textInput"
-                                 for control in controls(browser.snapshot())),
-                 "the canonical validated save")
+        choose_command(browser, "Save", group="File")
+        files = wait_for(lambda: canonical_projects(browser) or None, "the first canonical save")
+        wait_for(lambda: not unsaved(browser.snapshot()), "the saved project")
     finally:
         browser.script("window.showSaveFilePicker = window.__rspiceOriginalSavePicker; delete window.__rspiceOriginalSavePicker;")
         browser.record_input("file_picker_restored")
-    finished_ms = time.time_ns() // 1_000_000
-    # The completed save states its verdict as a session-log line. It is read,
-    # not inferred from the form closing: an observable that disappears is a
-    # failure, never a pass.
-    browser.click("Expand console", "button")
-    wait_for(lambda: reports(controls(browser.snapshot()), "Saved a validated revision"),
-             "the validated save's session-log record")
-    browser.capture("validated-save-complete")
-    browser.click("Collapse console", "button")
-    files = canonical_projects(browser)
+    browser.capture("first-save-complete")
     if len(files) != 1:
-        raise AssertionError("Validated save did not publish exactly one canonical project")
+        raise AssertionError("Save did not publish exactly one canonical project")
     filename, raw = next(iter(files.items()))
     project = json.loads(raw)
     verify_review(project, review_intervals)
-    records = project["workspace"]["schematic_buffers"]["user/top/schematic"]["validated_revisions"]["records"]
-    saved = [record for record in records if record["kind"] == "validated_save"]
-    if len(saved) != 1 or saved[0]["revision_note"] != note:
-        raise AssertionError("The canonical project lost or duplicated its validated revision")
-    if any(not started_ms <= record["created_unix_ms"] <= finished_ms for record in records):
-        raise AssertionError("The canonical project retained a fabricated revision timestamp")
-    (browser.output / "validated-project.rspiceproj").write_bytes(raw.encode("utf-8"))
-    choose_command(browser, "Revision history")
-    verify_revision_time(browser, saved[0], note)
+    (browser.output / "saved-project.rspiceproj").write_bytes(raw.encode("utf-8"))
     # The page reloads on the schematic, whose canvas takes the keyboard.
     browser.click("Schematic", "button")
     browser.call("POST", "/refresh", {})
     wait_until_ready(browser)
     browser.click("Schematic canvas", "canvas")
-    choose_command(browser, "Revision history")
-    reloaded = browser.capture("validated-history-reloaded")
-    if not any(f"Change: {note}" in control["label"] for control in controls(reloaded)):
-        raise AssertionError("Reload did not restore the validated revision history")
     if canonical_projects(browser) != files:
         raise AssertionError("Reload changed the canonical project bytes")
-    return {"clock_failures": {fault: "passed" for fault in CLOCK_FAULTS},
-            "save_and_reload": "passed", "opfs_file": filename,
-            "sha256": hashlib.sha256(raw.encode()).hexdigest(),
-            "interval_ms": [started_ms, finished_ms]}
+    return {"save_and_reload": "passed", "opfs_file": filename,
+            "sha256": hashlib.sha256(raw.encode()).hexdigest()}
 
 
 def model_validation_clock(browser):
@@ -1548,7 +1489,7 @@ def run(browser):
     wait_for(lambda: any(control["label"] == "Create checkpoint"
                         for control in controls(browser.snapshot())), "the History page")
     browser.capture("revision-history")
-    validated_save = validated_save_clock(browser, review_intervals)
+    saved_project = saved_project_round_trip(browser, review_intervals)
     model_validation = model_validation_clock(browser)
     provider_decision = provider_decision_clock(browser)
     results_reload = results_survive_reload(browser)
@@ -1562,7 +1503,7 @@ def run(browser):
             "revision_history": "opened",
             "configuration_opening_input": "passed",
             "review_and_checkpoint_clock_failures": {fault: "passed" for fault in CLOCK_FAULTS},
-            "validated_save": validated_save,
+            "saved_project": saved_project,
             "model_validation": model_validation,
             "provider_decision": provider_decision,
             "results_survive_reload": results_reload, "results_store_second_tab": second_tab,

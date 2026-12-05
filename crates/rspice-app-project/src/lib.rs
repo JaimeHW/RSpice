@@ -57,13 +57,10 @@ pub mod workbench {
         pub(crate) use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
         pub mod dialogs {
-            pub mod check_and_save;
-            pub mod check_and_save_validation;
             pub mod library;
             pub mod project;
         }
 
-        pub(crate) use dialogs::check_and_save::open_check_and_save_dialog;
         pub(crate) use dialogs::project::TechnologyAttachmentDialogState;
     }
     mod app_state {

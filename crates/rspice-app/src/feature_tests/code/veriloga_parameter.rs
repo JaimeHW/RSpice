@@ -8,7 +8,6 @@ use super::veriloga_interface::{
     add_module_cell, compile_and_publish, configured_deck, ensure_veriloga_configuration, view,
 };
 use crate::workbench::RSpiceApp;
-use crate::workbench::app::project_transactions::WholeStateValidation;
 use crate::workbench::app::veriloga_design_tests::{open_in_design, open_project_app};
 use crate::workbench::app::veriloga_interface_tests::edit_source;
 use crate::workbench::app_state::AppState;
@@ -497,9 +496,8 @@ fn a_bound_instance_names_its_card_and_an_array_reaches_the_deck_as_a_list() {
     );
 }
 
-/// A value an instance sets for a parameter its module has since dropped is a
-/// design-check finding and never reaches the deck; removing it lets the run
-/// netlist. A module that drops its last parameter accepts none.
+/// A value an instance sets for a parameter its module has since dropped is
+/// found and never reaches the deck; removing it lets the run netlist. A module that drops its last parameter accepts none.
 #[test]
 fn a_parameter_the_module_dropped_is_found_refused_and_removable() {
     let mut app = open_project_app();
@@ -528,19 +526,6 @@ fn a_parameter_the_module_dropped_is_found_refused_and_removable() {
             .model
             .undeclared_instance_parameters(&placed(&app.state, id)),
         [("offset".to_owned(), "1m".to_owned())]
-    );
-    let report = rspice_app_project::workbench::app::dialogs::check_and_save_validation::CheckAndSaveValidationReport::validate(
-        &app.state,
-    )
-    .expect("the design check runs");
-    assert!(
-        report.blockers().iter().any(|finding| {
-            finding.message.contains("offset=1m")
-                && finding.message.contains("does not declare")
-                && finding.message.contains("Remove")
-        }),
-        "{:?}",
-        report.blockers()
     );
     let refusal = configured_deck(&app).expect_err("the stale value is never emitted");
     assert!(

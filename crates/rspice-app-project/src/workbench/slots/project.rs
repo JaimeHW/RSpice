@@ -171,9 +171,6 @@ pub struct ProjectState {
     /// Reviewed identity for the project File > New is about to create.
     pub new_project: crate::workbench::app::dialogs::project::new_project::NewProjectDialogState,
 
-    /// Validated active-document save revision transaction.
-    pub check_and_save: crate::workbench::app::dialogs::check_and_save::CheckAndSaveDialogState,
-
     /// Project-owned technology attachment transaction.
     pub technology_attachment:
         crate::workbench::app::dialogs::project::TechnologyAttachmentDialogState,
@@ -236,12 +233,10 @@ impl ProjectState {
         self.examples_selection = Some(0);
     }
 
-    /// The open project is being replaced or closed: a Check and save review,
-    /// the Library page's filter and built-in library, the Configuration and
-    /// Dependencies pages' selections and the Overview's tables belong to the
-    /// project going away.
+    /// The open project is being replaced or closed: the Library page's
+    /// filter and built-in library, the Configuration and Dependencies pages'
+    /// selections and the Overview's tables belong to the project going away.
     pub fn on_project_changed(&mut self) {
-        self.check_and_save.close();
         self.project_library_filter.clear();
         self.builtin_models.open = false;
         self.builtin_models.source = None;

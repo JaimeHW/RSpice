@@ -587,7 +587,6 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
                 &mut app.state.workbench,
             );
         }
-        ProjectRequest::CommitCheckAndSave => app.commit_check_and_save(),
         ProjectRequest::OpenAnyway => {
             crate::workbench::app_state::services_access::open_anyway(&mut app.state);
         }

@@ -176,9 +176,6 @@ impl RSpiceApp {
         &mut self,
         event: rspice_project::lifecycle::SaveContinuationEvent,
     ) {
-        if self.handle_check_and_save_continuation(&event) {
-            return;
-        }
         let Some(pending) = self
             .state
             .workbench

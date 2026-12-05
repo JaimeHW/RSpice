@@ -849,18 +849,7 @@ impl Host for RSpiceApp {
         ) {
             return label.into();
         }
-        let label = self.label(key);
-        // Check and save with a symbol in front is the save itself: no
-        // dialog follows it, so its row promises none.
-        if key
-            == rspice_app_project::workbench::project::commands::ProjectCommand::CheckAndSave.key()
-            && self.state.workbench.workspace == Workspace::Design
-            && self.state.model.workspace.content.active_view_type() == Some(ViewType::Symbol)
-        {
-            label.trim_end_matches('\u{2026}').into()
-        } else {
-            label.into()
-        }
+        self.label(key).into()
     }
 
     fn shortcut_label(

@@ -822,12 +822,6 @@ fn upgraded_design_menu_commands_remain_palette_discoverable() {
             .flags
             .contains(CommandFlags::PALETTE_VISIBLE)
     );
-    assert!(
-        ProjectCommand::CheckAndSave
-            .declared_spec()
-            .flags
-            .contains(CommandFlags::PALETTE_VISIBLE)
-    );
 }
 
 /// Every Verify row is a command the palette finds too.

@@ -17,7 +17,7 @@
 use std::collections::HashSet;
 
 use crate::state::command_catalog::CommandKey;
-use crate::state::{CellViewRef, Component, DeckId, LibraryManager, ProjectSourceRegistry};
+use crate::state::{CellViewRef, DeckId, LibraryManager, ProjectSourceRegistry};
 use crate::ui::panels::WorkbenchIcon;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::layout::LayoutSpec;
@@ -101,14 +101,6 @@ pub trait DesignPort {
     /// Where the pointer rests on the canvas, in the sheet's coordinates,
     /// while it rests there.
     fn canvas_hover(&self) -> Option<(f64, f64)>;
-    /// What is wrong with `component`'s property values under its exact
-    /// property contract, the one its library master states and not the
-    /// generic sheet of its kind: each property's name, and why.
-    fn component_property_findings(
-        &self,
-        model: &Model,
-        component: &Component,
-    ) -> Vec<(String, String)>;
 }
 
 /// Which netlist document the netlist editor shows, as a key: two reads are

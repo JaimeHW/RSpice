@@ -388,9 +388,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("create_hierarchy", |dialogs| {
         dialogs.design.create_hierarchy.open = true
     }),
-    ("check_and_save", |dialogs| {
-        dialogs.project.check_and_save.open = true
-    }),
     ("delete_sheet", |dialogs| {
         dialogs.sheets.delete_sheet = Some(
             rspice_app_sheets::workbench::app::dialogs::delete_sheet::PendingSheetDelete {

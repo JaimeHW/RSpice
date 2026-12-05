@@ -376,25 +376,16 @@ fn symbol_edits_are_unsaved_project_work_until_the_project_is_saved() {
     );
 }
 
-/// Check and save with the symbol in front checks it, then saves it with the
-/// project: what the checks find stands on the Problems page, and none of it
-/// stops the save. A pin off the grid is found, and saved.
+/// Save with the symbol in front checks it, then saves it with the project:
+/// what the checks find stands on the Problems page, and none of it stops the
+/// save. A pin off the grid is found, and saved.
 #[test]
-fn check_and_save_checks_the_symbol_and_never_refuses_the_save() {
+fn saving_the_symbol_checks_it_and_never_refuses_the_save() {
     let mut fixture = Fixture::new("findings", Some(&["IN", "OUT"]), &["IN", "OUT"]);
     fixture.move_pin("OUT", Point::new(3, 0));
     let off_grid = fixture.pin("OUT");
-    assert!(
-        fixture
-            .app
-            .command_availability(ProjectCommand::CheckAndSave.key())
-            .is_available(),
-        "Check and save is offered with the symbol in front"
-    );
 
-    fixture
-        .app
-        .execute_command_key(ProjectCommand::CheckAndSave.key());
+    fixture.app.execute_command_key(ProjectCommand::Save.key());
 
     assert!(
         fixture
@@ -404,10 +395,6 @@ fn check_and_save_checks_the_symbol_and_never_refuses_the_save() {
             .is_some_and(|found| found > 0),
         "the symbol's checks ran and published what they found"
     );
-    assert!(
-        !fixture.app.state.project.check_and_save.open,
-        "the schematic's validated save is not asked of a symbol"
-    );
     assert_eq!(
         fixture.saved().0.pin("OUT").and_then(|pin| pin.position),
         off_grid,
@@ -416,11 +403,10 @@ fn check_and_save_checks_the_symbol_and_never_refuses_the_save() {
     assert!(!has_unsaved_changes(&fixture.app.state));
 }
 
-/// Check and save finds a pin moved onto another pin's terminal, as a
-/// warning naming both and routed to the pin that moved, and saves the
-/// symbol as drawn.
+/// Save finds a pin moved onto another pin's terminal, as a warning naming
+/// both and routed to the pin that moved, and saves the symbol as drawn.
 #[test]
-fn check_and_save_finds_a_pin_sitting_on_another() {
+fn saving_the_symbol_finds_a_pin_sitting_on_another() {
     use rspice_app_state::workbench::app_state::diagnostic_store::{
         DiagnosticInputs, DiagnosticLevel,
     };
@@ -436,9 +422,7 @@ fn check_and_save_finds_a_pin_sitting_on_another() {
     let onto = terminal(&fixture, "IN") - terminal(&fixture, "OUT");
     fixture.move_pin("OUT", onto);
 
-    fixture
-        .app
-        .execute_command_key(ProjectCommand::CheckAndSave.key());
+    fixture.app.execute_command_key(ProjectCommand::Save.key());
 
     let subject = fixture.symbol.clone();
     let overlap = fixture

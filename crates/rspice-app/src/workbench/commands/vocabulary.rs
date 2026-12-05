@@ -587,7 +587,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::ShowInNetlist.key(),
     DesignCommand::CheckCellview.key(),
     DesignCommand::CheckDesign.key(),
-    ProjectCommand::CheckAndSave.key(),
     DesignCommand::ClearChecks.key(),
     DesignCommand::NextViolation.key(),
     DesignCommand::PreviousViolation.key(),

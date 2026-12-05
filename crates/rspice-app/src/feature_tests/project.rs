@@ -3,8 +3,6 @@
 mod browser_autosave;
 mod builtin_models;
 mod cellview_manager;
-mod check_and_save;
-mod check_and_save_validation;
 mod checkpoint_restore;
 mod checkpoint_store;
 mod configuration_binding;

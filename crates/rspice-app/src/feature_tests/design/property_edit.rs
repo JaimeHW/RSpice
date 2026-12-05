@@ -1,7 +1,6 @@
 //! Opening and saving a placed instance's property editor through the whole application:
-//! open_property_editor and the validated save answer over AppState.
+//! open_property_editor over AppState.
 
-use crate::workbench::app::project_transactions::WholeStateValidation;
 use crate::workbench::app_state::AppState;
 use rspice_app_design::workbench::app::actions::property_edit::selected_object_properties_available_in;
 use rspice_app_state::state::{
@@ -125,87 +124,6 @@ fn install_definition(
         .then(|| definition.netlist.device_prefix.clone());
     binding.parameter_order = definition.netlist.parameter_order.clone();
     binding
-}
-
-#[test]
-fn validated_save_uses_each_masters_schema_without_borrowing_the_open_dialog() {
-    use rspice_app_project::workbench::app::dialogs::check_and_save_validation::CheckAndSaveValidationReport;
-
-    let mut state = AppState::default();
-    let first = model_bound_definition();
-    let first_binding = install_definition(&mut state, &first);
-    let mut second = model_bound_definition();
-    second.identity.library = "large_geometry".to_owned();
-    second.identity.binding_id = "large-geometry-v1".to_owned();
-    let width = &mut second.parameter_form.sections[0].fields[0];
-    width.default = SymbolParameterDefault::Number {
-        engineering: "2m".to_owned(),
-        unit: Some("m".to_owned()),
-    };
-    width.constraints.minimum = Some("1m".to_owned());
-    width.constraints.maximum = Some("1".to_owned());
-    let second_binding = install_definition(&mut state, &second);
-    state.model.schematic.document_mut_for_test().components = vec![
-        Component::new(1, ComponentType::CellInstance, Point::new(0, 0))
-            .with_library_cell(first_binding)
-            .with_name_value("M1", "nmos_core"),
-        Component::new(2, ComponentType::CellInstance, Point::new(100, 0))
-            .with_library_cell(second_binding)
-            .with_name_value("M2", "nmos_core"),
-    ];
-    state.model.schematic.document_mut_for_test().components[0].params = "w=2u l=180n".to_owned();
-
-    for (width, invalid) in [("2m", false), ("2u", true)] {
-        state.model.schematic.document_mut_for_test().components[1].params =
-            format!("w={width} l=180n");
-        for owner in [None, Some(1), Some(2)] {
-            state.design.tabbed_property_dialog.close();
-            state.design.property_registry.clear_cell_instance_sheet();
-            if let Some(owner) = owner {
-                state.open_property_editor(owner);
-                assert!(state.design.tabbed_property_dialog.open);
-            }
-            let original = state.model.schematic.document().components.clone();
-            let draft = state.design.tabbed_property_dialog.draft.values.clone();
-            let report = CheckAndSaveValidationReport::validate(&state).unwrap();
-            let errors = report
-                .blockers()
-                .iter()
-                .filter(|finding| finding.source == "parameters")
-                .map(|finding| finding.message.as_str())
-                .collect::<Vec<_>>();
-            if invalid {
-                assert_eq!(errors.len(), 1, "owner {owner:?}: {errors:?}");
-                assert!(errors[0].contains("M2 property w:"), "{errors:?}");
-            } else {
-                assert!(errors.is_empty(), "owner {owner:?}: {errors:?}");
-            }
-            assert_eq!(state.model.schematic.document().components, original);
-            assert_eq!(state.design.tabbed_property_dialog.draft.values, draft);
-        }
-    }
-
-    // Invalid published metadata must not fall back to the other master's
-    // retained form or to an identity-only schema.
-    state.model.schematic.document_mut_for_test().components[1].params = "w=2m l=180n".to_owned();
-    state
-        .model
-        .library_manager
-        .get_library_mut(&first.identity.library)
-        .unwrap()
-        .get_cell_mut(&first.identity.cell)
-        .unwrap()
-        .metadata
-        .insert(MODEL_BOUND_SYMBOL_METADATA_KEY.to_owned(), "{".to_owned());
-    let report = CheckAndSaveValidationReport::validate(&state).unwrap();
-    let errors = report
-        .blockers()
-        .iter()
-        .filter(|finding| finding.source == "parameters")
-        .map(|finding| finding.message.as_str())
-        .collect::<Vec<_>>();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("M1 property schema:"), "{errors:?}");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The commands the project feature declares, as the registry lists them:
 //! the project launcher, the project's file commands, its cells and views,
 //! the Project workspace's pages, the Library page's operations, and the
-//! design's sheets, revision history and check-and-save.
+//! design's sheets and revision history.
 //!
 //! What each command does is the feature's own; what it declares here is all
 //! the shell's order, menus, palette and shortcut profile read of it.
@@ -54,7 +54,6 @@ pub enum ProjectCommand {
     RevisionHistory,
     /// The open project's name, description, top cell and include paths.
     Properties,
-    CheckAndSave,
     /// One of the Library page's operations.
     Library(LibraryCommand),
 }
@@ -184,14 +183,10 @@ const NEW_CELL: &[ShortcutBinding] = &[primary(
     chord(Key::N, true, false, false, "Ctrl+N"),
     DESKTOP,
 )];
-const CHECK_AND_SAVE: &[ShortcutBinding] = &[primary(
-    chord(Key::E, true, false, true, "Ctrl+Shift+E"),
-    ALL,
-)];
 
 impl ProjectCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 41] = [
         Self::ProjectLauncher,
         Self::OpenProject,
         Self::NewProject,
@@ -212,7 +207,6 @@ impl ProjectCommand {
         Self::CreateSymbol,
         Self::RevisionHistory,
         Self::Properties,
-        Self::CheckAndSave,
         Self::Library(LibraryCommand::Rename),
         Self::Library(LibraryCommand::CopyCell),
         Self::Library(LibraryCommand::CopyLibrary),
@@ -262,7 +256,6 @@ impl ProjectCommand {
             Self::CreateSymbol => CommandKey::new("create-symbol-from-schematic"),
             Self::RevisionHistory => CommandKey::new("revision-history"),
             Self::Properties => CommandKey::new("project-properties"),
-            Self::CheckAndSave => CommandKey::new("check-and-save"),
             Self::Library(LibraryCommand::Rename) => CommandKey::new("library-rename"),
             Self::Library(LibraryCommand::CopyCell) => CommandKey::new("library-copy-cell"),
             Self::Library(LibraryCommand::CopyLibrary) => CommandKey::new("library-copy-library"),
@@ -323,9 +316,6 @@ impl ProjectCommand {
         let page = CommandFlags::PALETTE_VISIBLE
             .with(CommandFlags::REQUIRES_OPEN_PROJECT, true)
             .with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
-        let edits = open
-            .with(CommandFlags::COMMITS_INSPECTOR_EDIT, true)
-            .with(CommandFlags::EDITS_ACTIVE_DOCUMENT, true);
         let global = ShortcutContext::Global;
         let design = ShortcutContext::DesignWorkspace;
         let (label, group, flags, context, bindings) = match self {
@@ -360,13 +350,6 @@ impl ProjectCommand {
             ),
             Self::RevisionHistory => ("Revision history\u{2026}", "File", open, global, NONE),
             Self::Properties => ("Project properties\u{2026}", "File", open, global, NONE),
-            Self::CheckAndSave => (
-                "Check and save\u{2026}",
-                "Design",
-                edits,
-                design,
-                CHECK_AND_SAVE,
-            ),
             Self::Library(command) => (
                 match command {
                     LibraryCommand::Rename => "Rename library, cell or view\u{2026}",
@@ -484,8 +467,6 @@ pub enum ProjectRequest {
     /// Open Create hierarchy, which design owns, over the selection Design
     /// management handed on when a move asked for a new child cell.
     OpenCreateHierarchy,
-    /// Save the validated revision the open Check and save dialog reviewed.
-    CommitCheckAndSave,
     /// Take the project another window holds for writing all the same, as
     /// the read-only notice offers.
     OpenAnyway,

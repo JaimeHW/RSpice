@@ -78,7 +78,6 @@ pub(super) fn feature_palette_icon(key: CommandKey) -> Option<Icon> {
     }
     if let Some(command) = ProjectCommand::from_key(key) {
         return match command {
-            ProjectCommand::CheckAndSave => Some(Icon::Check),
             ProjectCommand::OpenProject
             | ProjectCommand::ProjectLauncher
             | ProjectCommand::OpenSchematic => Some(Icon::Folder),

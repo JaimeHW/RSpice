@@ -4,7 +4,6 @@
 //! These pins compile real modules and publish them through the frame loop's
 //! own poll, then read what the library, the schematic and the deck say.
 
-use crate::workbench::app::project_transactions::WholeStateValidation;
 use std::sync::mpsc;
 
 use crate::workbench::RSpiceApp;
@@ -621,8 +620,8 @@ fn a_discrete_vector_is_one_logic_bus_pin_with_a_conductor_per_bit() {
 }
 
 /// A cell's schematic defines its ports. A module that compiles to different
-/// ones is a finding of that compile, the editor's and the design check's,
-/// and never rewrites the interface the schematic owns.
+/// ones is a finding of that compile, shown in the editor, and never rewrites
+/// the interface the schematic owns.
 #[test]
 fn a_module_that_differs_from_its_cells_schematic_is_refused_and_writes_nothing() {
     let mut app = open_project_app();
@@ -695,18 +694,6 @@ fn a_module_that_differs_from_its_cells_schematic_is_refused_and_writes_nothing(
         before
     );
     assert!(view(&app, &reference, GENERATED_SYMBOL_VIEW).is_none());
-
-    let report = rspice_app_project::workbench::app::dialogs::check_and_save_validation::CheckAndSaveValidationReport::validate(
-        &app.state,
-    )
-    .expect("the design check runs");
-    assert!(
-        report.advisories().iter().any(|advisory| advisory
-            .message
-            .contains("differ from its cell's schematic")),
-        "{:?}",
-        report.advisories()
-    );
 }
 
 /// A symbol its author edited is never rewritten by a compile. Its drift
