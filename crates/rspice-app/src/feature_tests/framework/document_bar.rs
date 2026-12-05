@@ -20,11 +20,12 @@ fn multi_document_netlist_state() -> AppState {
     state
 }
 
-/// A cell whose name is open from two libraries names its library on every
-/// view's tab, the schematic of one and the symbol of the other alike, so
-/// the two never read the same however far a narrow strip cuts them; a cell
-/// open in two views of one library stays bare, each tab naming its view.
-/// The title bar and the window name the one in front as its tab does.
+/// A schematic's tab names its cell alone and any other view's names its
+/// kind too. A cell whose name is open from two libraries names its library
+/// on every view's tab, the schematic of one and the symbol of the other
+/// alike, and two schematics of one cell, which would read the same, each
+/// name their view. The title bar names the one in front with its view, and
+/// the window its cell, each with the library where the tab has it.
 #[test]
 fn tabs_that_would_read_alike_name_their_library() {
     use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
@@ -39,6 +40,8 @@ fn tabs_that_would_read_alike_name_their_library() {
         ("vendor", "filter", "symbol"),
         ("user", "amp", "schematic"),
         ("user", "amp", "symbol"),
+        ("user", "osc", "schematic"),
+        ("user", "osc", "schematic_lvs"),
     ]
     .into_iter()
     .map(|(library, cell, view)| {
@@ -58,10 +61,12 @@ fn tabs_that_would_read_alike_name_their_library() {
     assert_eq!(
         labels,
         [
-            "user/filter \u{b7} schematic",
+            "user/filter",
             "vendor/filter \u{b7} symbol",
-            "amp \u{b7} schematic",
+            "amp",
             "amp \u{b7} symbol",
+            "osc \u{b7} schematic",
+            "osc \u{b7} schematic_lvs",
         ]
     );
     state.model.workspace.content.active_view = CellViewRef::new("vendor", "filter", "symbol");
@@ -351,7 +356,7 @@ fn a_pressed_tab_activates_without_taking_keyboard_focus() {
     strip_frame(&ctx, &mut app, Vec::new());
 
     // The top schematic is the first tab, at the strip's left edge.
-    let at = egui::pos2(40.0, 15.0);
+    let at = egui::pos2(12.0, 15.0);
     strip_frame(
         &ctx,
         &mut app,
@@ -390,7 +395,7 @@ fn an_active_tab_past_the_strips_edge_is_scrolled_into_view() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let mut app = design_session(14);
+    let mut app = design_session(30);
 
     let nodes = settled_strip(&ctx, &mut app);
     let active = nodes
@@ -470,11 +475,11 @@ fn tabs_shrink_to_stay_in_view_before_the_strip_scrolls() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let mut app = design_session(8);
+    let mut app = design_session(20);
 
     let nodes = settled_strip(&ctx, &mut app);
     let tabs = tab_nodes(&nodes);
-    assert_eq!(tabs.len(), 10);
+    assert_eq!(tabs.len(), 22);
     let widest = tabs
         .iter()
         .filter_map(|tab| tab.bounds())
@@ -549,18 +554,25 @@ fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
     assert_eq!(tabs.len(), 15);
     let button = hidden_button(&nodes).expect("fifteen tabs overflow 981 pt");
     let track_end = button.bounds().expect("the button has bounds").x0;
-    let whole = tabs
+    let in_view = tabs
         .iter()
         .filter_map(|tab| tab.bounds())
         .filter(|bounds| bounds.x0 >= -0.5 && bounds.x1 <= track_end + 0.5)
-        .count();
+        .collect::<Vec<_>>();
+    let whole = in_view.len();
     assert!(whole > 6, "{whole} whole tabs in view");
+    // The tabs in view reach "+N": no band of empty strip stands before it.
+    let end = in_view.iter().map(|bounds| bounds.x1).fold(0.0, f64::max);
+    assert!(
+        (track_end - end).abs() < 1.0,
+        "the tabs end at {end}, \"+N\" starts at {track_end}"
+    );
     assert_eq!(
         name(button),
         Some(format!("{} more open documents", 15 - whole).as_str())
     );
-    // The symbol tab of a block whose name is short is its name's width,
-    // narrower than the floor.
+    // The symbol tab of a block whose name is too short to cut is its
+    // name's width.
     let painter = egui::Painter::new(
         ctx.clone(),
         egui::LayerId::background(),
@@ -572,7 +584,6 @@ fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
         .find(|tab| name(tab) == Some("ldo \u{b7} symbol"))
         .and_then(|tab| tab.bounds())
         .expect("the ldo symbol's tab");
-    assert!(named < TAB_MIN_WIDTH, "a short name is {named} pt wide");
     assert!(
         (symbol.x1 - symbol.x0 - f64::from(named)).abs() < 0.5,
         "the ldo symbol's tab is {} pt, its name {named} pt",
@@ -580,18 +591,13 @@ fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
     );
 }
 
-/// Crowded, a tab is cut in its name and keeps its kind whole, so the
-/// schematic and the symbol of one block still read apart: "class… ·
-/// schematic" and "class… · symbol", each name keeping its first
-/// characters. Cut from its end, the two read "class_ab · sc…" and
-/// "class_ab · s…", or less. With the block's symbol open from a vendor
-/// library too, every view of it names its library, and the library gives
-/// way before the block's name: the tabs still read "class… · schematic",
-/// not the library's first characters.
+/// At the floor a tab keeps its kind whole and the start of its cell
+/// name, and its library goes first: a block open from two libraries reads
+/// "band…" and "band… · symbol" twice, not the library's first characters
+/// or a kind cut short.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_crowded_strip_cuts_a_tabs_name_and_keeps_its_kind_whole() {
-    use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
     use rspice_app_state::state::CellViewRef;
 
     fn painted(shape: &egui::epaint::Shape, texts: &mut Vec<String>) {
@@ -603,53 +609,147 @@ fn a_crowded_strip_cuts_a_tabs_name_and_keeps_its_kind_whole() {
             _ => {}
         }
     }
-    for from_two_libraries in [false, true] {
-        let ctx = egui::Context::default();
-        rspice_app_workbench::ui::Theme::default().apply(&ctx);
-        let mut app = block_session();
-        if from_two_libraries {
-            let top = app.state.model.workspace.content.active_view.clone();
-            app.state.model.workspace.open_view(
-                CellViewRef::new("vendor", "class_ab", "symbol"),
-                ViewType::Symbol,
-            );
-            app.state.model.workspace.content.active_view = top;
-            let library = &app.state.model.workspace.content.project.root_library;
-            let qualified = format!("{library}/class_ab \u{b7} schematic");
-            assert!(
-                design_documents(&app.state.model)
-                    .iter()
-                    .any(|document| document.label() == qualified),
-                "the block's schematic names its library"
-            );
-        }
-        let mut output = strip_frame_across(&ctx, &mut app, Vec::new(), 981.0);
-        for _ in 0..60 {
-            output = strip_frame_across(&ctx, &mut app, Vec::new(), 981.0);
-        }
-        let mut texts = Vec::new();
-        for clipped in &output.shapes {
-            painted(&clipped.shape, &mut texts);
-        }
-        for kind in ["schematic", "symbol"] {
-            let suffix = format!(" \u{b7} {kind}");
-            let name = texts
-                .iter()
-                .find_map(|text| {
-                    text.strip_suffix(&suffix)
-                        .filter(|name| name.starts_with("clas"))
-                })
-                .unwrap_or_else(|| {
-                    panic!("no tab reads class_ab's {kind} whole ({from_two_libraries}): {texts:?}")
-                });
-            let kept = name
-                .strip_suffix('\u{2026}')
-                .unwrap_or_else(|| panic!("the {kind} tab is cut in its name: {name}"));
-            assert!(
-                kept.chars().count() >= 4,
-                "the {kind} tab keeps its name's first characters: {name}"
-            );
-        }
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    let library = app
+        .state
+        .model
+        .workspace
+        .content
+        .project
+        .root_library
+        .clone();
+    let top = app.state.model.workspace.content.active_view.clone();
+    for (from, view, view_type) in [
+        (library.as_str(), "schematic", ViewType::Schematic),
+        (library.as_str(), "symbol", ViewType::Symbol),
+        ("vendor", "symbol", ViewType::Symbol),
+    ] {
+        app.state
+            .model
+            .workspace
+            .open_view(CellViewRef::new(from, "bandgap_reference", view), view_type);
+    }
+    app.state.model.workspace.content.active_view = top;
+    strip_frame_across(&ctx, &mut app, Vec::new(), 1440.0);
+
+    // A strip as wide as the tabs at their floors.
+    let painter = egui::Painter::new(
+        ctx.clone(),
+        egui::LayerId::background(),
+        egui::Rect::EVERYTHING,
+    );
+    let documents = visible_documents(&app.state);
+    assert_eq!(documents.len(), 4);
+    let width = documents
+        .iter()
+        .enumerate()
+        .map(|(index, document)| TabWidth::of(&painter, document, index > 0).floor)
+        .sum::<f32>()
+        + 1.0;
+    let mut output = strip_frame_across(&ctx, &mut app, Vec::new(), width);
+    for _ in 0..60 {
+        output = strip_frame_across(&ctx, &mut app, Vec::new(), width);
+    }
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        painted(&clipped.shape, &mut texts);
+    }
+    let cut = texts
+        .iter()
+        .filter(|text| text.contains('\u{2026}'))
+        .collect::<Vec<_>>();
+    assert_eq!(cut.len(), 3, "the block's three tabs are cut: {texts:?}");
+    for text in &cut {
+        let (kept, rest) = text.split_once('\u{2026}').expect("an ellipsis");
+        assert!(
+            kept.chars().count() >= 4 && "bandgap_reference".starts_with(kept),
+            "{text} keeps the cell name's start, not its library's"
+        );
+        assert!(
+            rest.is_empty() || rest == " \u{b7} symbol",
+            "{text} keeps its kind whole"
+        );
+    }
+    assert_eq!(
+        cut.iter()
+            .filter(|text| text.ends_with(" \u{b7} symbol"))
+            .count(),
+        2,
+        "{cut:?}"
+    );
+}
+
+/// The narrow strip of a design whose tabs named their kind with an icon
+/// showed eight tabs across 821 pt before "+3". Named in words, a schematic
+/// by its cell alone, at least as many show, and where some go to "+N" the
+/// tabs in view reach it, with no band of empty strip before it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_narrow_strip_shows_as_many_tabs_as_it_did_with_icons() {
+    use rspice_app_state::state::CellViewRef;
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    let library = app
+        .state
+        .model
+        .workspace
+        .content
+        .project
+        .root_library
+        .clone();
+    let top = app.state.model.workspace.content.active_view.clone();
+    for (from, cell, view) in [
+        (library.as_str(), "filter", "schematic"),
+        ("vendor", "filter", "symbol"),
+        (library.as_str(), "amp", "schematic"),
+        (library.as_str(), "amp", "symbol"),
+        (library.as_str(), "bandgap", "schematic"),
+        (library.as_str(), "ldo", "schematic"),
+        (library.as_str(), "refbuf", "schematic"),
+        (library.as_str(), "class_ab", "schematic"),
+        (library.as_str(), "slice", "schematic"),
+        (library.as_str(), "trim", "symbol"),
+    ] {
+        let view_type = if view == "symbol" {
+            ViewType::Symbol
+        } else {
+            ViewType::Schematic
+        };
+        app.state
+            .model
+            .workspace
+            .open_view(CellViewRef::new(from, cell, view), view_type);
+    }
+    app.state.model.workspace.content.active_view = top;
+
+    let nodes = settled_strip_across(&ctx, &mut app, 821.0);
+    let tabs = tab_nodes(&nodes);
+    assert_eq!(tabs.len(), 11);
+    let button = hidden_button(&nodes);
+    let track_end = button.map_or(821.0, |button| {
+        button.bounds().expect("the button has bounds").x0
+    });
+    let whole = tabs
+        .iter()
+        .filter_map(|tab| tab.bounds())
+        .filter(|bounds| bounds.x0 >= -0.5 && bounds.x1 <= track_end + 0.5)
+        .collect::<Vec<_>>();
+    assert!(whole.len() >= 8, "{} whole tabs in view", whole.len());
+    if button.is_some() {
+        let end = whole.iter().map(|bounds| bounds.x1).fold(0.0, f64::max);
+        assert!(
+            (track_end - end).abs() < 1.0,
+            "the tabs end at {end}, \"+N\" starts at {track_end}"
+        );
     }
 }
 
@@ -688,13 +788,13 @@ fn the_hidden_tabs_button_lists_the_tabs_out_of_view_and_opens_one() {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let mut app = design_session(14);
+    let mut app = design_session(30);
     let top = app.state.model.workspace.content.open_views[0]
         .reference
         .clone();
 
     let nodes = settled_strip(&ctx, &mut app);
-    let button = hidden_button(&nodes).expect("sixteen tabs overflow 1440 pt");
+    let button = hidden_button(&nodes).expect("thirty-two tabs overflow 1440 pt");
     let track_end = button.bounds().expect("the button has bounds").x0;
     let out_of_view = tab_nodes(&nodes)
         .into_iter()
@@ -747,9 +847,7 @@ fn the_hidden_tabs_button_lists_the_tabs_out_of_view_and_opens_one() {
         .nodes
         .into_iter()
         .map(|(_, node)| node)
-        .find(|node| {
-            node.role() != egui::accesskit::Role::Tab && name(node) == Some("top · schematic")
-        })
+        .find(|node| node.role() != egui::accesskit::Role::Tab && name(node) == Some("top"))
         .expect("the scrolled-out first tab is in the menu");
     let bounds = row.bounds().expect("the menu row has bounds");
     let at = egui::pos2(
@@ -762,7 +860,7 @@ fn the_hidden_tabs_button_lists_the_tabs_out_of_view_and_opens_one() {
     let nodes = settled_strip(&ctx, &mut app);
     let first = tab_nodes(&nodes)
         .into_iter()
-        .find(|tab| name(tab) == Some("top · schematic"))
+        .find(|tab| name(tab) == Some("top"))
         .and_then(egui::accesskit::Node::bounds)
         .expect("the opened document has a tab");
     assert!(
@@ -835,13 +933,14 @@ fn a_strip_of_two_hundred_tabs_lists_its_documents_once_and_draws_only_what_it_s
         Workspace::ALL.len() + 4,
         "documents listed in one frame"
     );
-    // No tab is narrower than one named "stage_", its name and its close.
+    // No tab is narrower than its floor: four characters of its name, the
+    // ellipsis and its close.
     let painter = egui::Painter::new(
         ctx.clone(),
         egui::LayerId::background(),
         egui::Rect::EVERYTHING,
     );
-    let narrowest = natural_tab_width(&painter, "stage_", false, true);
+    let narrowest = natural_tab_width(&painter, "stag\u{2026}", false, true);
     let in_view = (1440.0 / narrowest).ceil() as usize + 1;
     assert!(
         (1..=in_view).contains(&laid_out),

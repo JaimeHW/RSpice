@@ -1,17 +1,20 @@
 //! The document bar's Design tabs: one per open cell view, each named by its
-//! cell and the kind of view it is.
+//! cell, and by the kind of view it is when that is not a schematic.
 
-use crate::state::{CellViewRef, ViewType};
+use crate::state::{CellViewRef, OpenCellView, ViewType};
 use crate::workbench::app::actions::workspace::NavigationParts;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkspaceDocumentId;
 
 use crate::workbench::state::workbench_session::WorkspaceDocument;
 
-/// One tab per cell view open in Design, named by its cell and view. A cell
-/// whose name is open from two libraries names its library too, on every
-/// view of it, so no two tabs read alike however far a narrow strip cuts
-/// them, and each says where it comes from as the window's title does. A
+/// One tab per cell view open in Design, named by its cell alone, "amp":
+/// a schematic is the view a cell is opened in, so its tab spends no room
+/// on saying so. Any other view names its kind, "amp · symbol", and so
+/// does a schematic whose tab would read as another's. A cell whose name
+/// is open from two libraries names its library too, on every view of it,
+/// "user/filter" beside "vendor/filter · symbol", as the window's title
+/// does. The tab's tooltip names the library, cell and view whole. A
 /// project whose simulation is its deck and that has no schematic has no
 /// schematic tab: the empty top cell it keeps is not a document anyone drew.
 pub fn design_documents(model: &Model) -> Vec<WorkspaceDocument> {
@@ -29,7 +32,14 @@ pub fn design_documents(model: &Model) -> Vec<WorkspaceDocument> {
                 ))
         })
         .collect::<Vec<_>>();
-    open.iter()
+    let kind = |document: &OpenCellView| {
+        document
+            .view_type
+            .caption_for(&document.reference.view)
+            .to_owned()
+    };
+    let mut documents = open
+        .iter()
         .map(|document| {
             let reference = &document.reference;
             let elsewhere = open.iter().any(|other| {
@@ -40,11 +50,25 @@ pub fn design_documents(model: &Model) -> Vec<WorkspaceDocument> {
                 id: WorkspaceDocumentId::CellView(reference.clone()),
                 library: elsewhere.then(|| reference.library.clone()),
                 name: reference.cell.clone(),
-                kind: Some(document.view_type.caption_for(&reference.view).to_owned()),
+                kind: (document.view_type != ViewType::Schematic).then(|| kind(document)),
                 dirty: document.dirty,
             }
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let labels = documents
+        .iter()
+        .map(WorkspaceDocument::label)
+        .collect::<Vec<_>>();
+    for (index, (document, view)) in documents.iter_mut().zip(&open).enumerate() {
+        let alike = labels
+            .iter()
+            .enumerate()
+            .any(|(other, label)| other != index && *label == labels[index]);
+        if alike && document.kind.is_none() {
+            document.kind = Some(kind(view));
+        }
+    }
+    documents
 }
 
 /// Show a cell view that is open in Design.

@@ -1,32 +1,19 @@
 //! The title bar's Design cell and the window's title: the open cell and its
-//! view, named as its tab names them.
+//! view.
 
 use crate::workbench::app_state::Model;
-use crate::workbench::chrome::document_bar::design::design_documents;
-use crate::workbench::state::WorkspaceDocumentId;
 
-/// Design's title cell: the open cell and its view, as its tab reads, so a
-/// cell whose name another open library shares names its library here too.
+/// Design's title cell: the open cell and its view, "amp · schematic", with
+/// its library where another open library has a cell of that name, as the
+/// window's title has. The title names the view even where the cell's tab
+/// leaves a schematic's unsaid.
 pub fn design_title_cell(model: &Model) -> String {
     let content = &model.workspace.content;
-    let active = WorkspaceDocumentId::CellView(content.active_view.clone());
-    design_documents(model)
-        .into_iter()
-        .find(|document| document.id == active)
-        .map_or_else(
-            || {
-                format!(
-                    "{} · {}",
-                    content.active_view.cell,
-                    content
-                        .active_view_type()
-                        .map_or(content.active_view.view.as_str(), |view_type| {
-                            view_type.caption_for(&content.active_view.view)
-                        })
-                )
-            },
-            |document| document.label(),
-        )
+    let view = &content.active_view.view;
+    let kind = content
+        .active_view_type()
+        .map_or(view.as_str(), |view_type| view_type.caption_for(view));
+    format!("{} \u{b7} {kind}", window_title_cell(model))
 }
 
 /// The open cell as the window's title names it: with its library where an
