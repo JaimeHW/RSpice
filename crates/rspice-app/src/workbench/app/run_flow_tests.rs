@@ -1939,6 +1939,34 @@ fn dock_puts_the_plot_back_under_the_drawing() {
     assert_eq!(plots_drawn(&user), 1);
 }
 
+/// Dock pressed while Results is in front, the plot's window beside it,
+/// leaves Results' dock as it was and puts the plot back under the drawing,
+/// where it shows when the drawing is next in front.
+#[test]
+fn dock_beside_results_puts_the_plot_back_under_the_drawing() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    user.app.state.workbench.activate(Workspace::Results);
+    user.settle();
+    assert!(plot_window_shown(&user));
+    let results_dock = user.app.state.workbench.console_visible;
+
+    user.click("Put the plot back in the dock");
+
+    assert!(!plot_window_shown(&user), "the window goes");
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Results);
+    assert_eq!(
+        user.app.state.workbench.console_visible, results_dock,
+        "Results' dock stays as it was"
+    );
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    assert!(plot_pane_shown(&user), "the drawing's dock shows the plot");
+    assert_eq!(plots_drawn(&user), 1);
+}
+
 /// Window ▸ Dock plot docks the plot from a window the reader closed, so the
 /// way back needs no trip through the window; with the plot docked it is
 /// off.

@@ -346,6 +346,11 @@ pub struct PlotWindow {
     pub bounds: crate::workbench::lifecycle::window_session::ApplicationWindowBounds,
 }
 
+/// The workspaces whose own page plots in the dock: the drawing, the netlist
+/// and the plan.
+const PLOTTING_WORKSPACES: [Workspace; 3] =
+    [Workspace::Design, Workspace::Netlist, Workspace::Simulate];
+
 /// The plot window's least content: the band and one strip with its axes.
 const PLOT_WINDOW_MIN_SIZE: egui::Vec2 = egui::vec2(360.0, 200.0);
 /// How far inside the main window's corner a plot window found on no
@@ -1130,12 +1135,8 @@ impl WorkbenchSession {
     }
 
     fn route_plots_in_dock(&self, surface: SurfaceId) -> bool {
-        matches!(
-            (self.workspace, surface),
-            (Workspace::Design, SurfaceId::Design)
-                | (Workspace::Netlist, SurfaceId::Netlist)
-                | (Workspace::Simulate, SurfaceId::Simulate)
-        )
+        PLOTTING_WORKSPACES.contains(&self.workspace)
+            && surface == SurfaceId::from_workspace(self.workspace)
     }
 
     /// Whether there is a plot to show: on a page that plots in the dock,
@@ -1194,11 +1195,23 @@ impl WorkbenchSession {
     }
 
     /// Put the plot back on the dock's Plot page, at the height it had
-    /// there. Where its window stood is kept for the next pop-out.
+    /// there. Where its window stood is kept for the next pop-out. Docked
+    /// beside a page that does not plot, such as Results, that page's dock
+    /// stays as it is and the pages that plot open theirs on the plot.
     pub fn dock_plot(&mut self) {
         self.plot_window.placement = PlotPlacement::Docked;
         self.plot_window_restore = false;
-        self.show_plot_page();
+        if self.plots_in_dock() {
+            self.show_plot_page();
+            return;
+        }
+        self.plot_put_away = false;
+        self.console_page = ConsolePage::Plot;
+        for workspace in PLOTTING_WORKSPACES {
+            let mut layout = self.retained_or_preset_layout(workspace);
+            layout.console_visible = true;
+            self.workspace_layouts.insert(workspace, layout);
+        }
     }
 
     /// The reader closed the plot's window: the plot is put away, as a
