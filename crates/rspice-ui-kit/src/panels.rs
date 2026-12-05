@@ -41,9 +41,6 @@ use crate::tokens::{self, Tokens};
 // status 25, phone nav 54, touch target 44) had no reader — a second, silently
 // diverging copy of numbers `workbench::chrome` already owns.
 pub const ACTIVITY_RAIL_W: f32 = 51.0;
-/// Desktop panel tabs use the upgraded mockup's compact 25 px track.
-/// Coarse-pointer layouts still raise this to the shared touch target.
-pub const PANEL_TABS_H: f32 = 25.0;
 /// A section header's height: one line, and taller only when its title and
 /// metadata genuinely need a second.
 pub const PANEL_SECTION_H: f32 = 24.0;

@@ -345,7 +345,7 @@ impl ChromeMetrics {
             document: 34.0,
             sheet: 0.0,
             status: 25.0,
-            console_tab: 31.0,
+            console_tab: rspice_ui_kit::widgets::TAB_STRIP_H,
         };
 
         if width <= 820.0 {
@@ -393,13 +393,14 @@ impl ChromeMetrics {
         }
 
         // The sheet strip is the secondary navigation row beneath the document
-        // row, so it reads one step shorter than the row it hangs from. A
-        // coarse pointer has no shorter step available: every chrome track it
+        // row: its sheets are page tabs, as tall as every strip of them, so
+        // its rule meets the side panel's page tabs beside it. A coarse
+        // pointer has no shorter step available: every chrome track it
         // touches is already at the minimum target.
         metrics.sheet = if coarse_pointer {
             metrics.document
         } else {
-            metrics.document - 4.0
+            rspice_ui_kit::widgets::TAB_STRIP_H
         };
         metrics
     }

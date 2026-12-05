@@ -18,8 +18,10 @@ use crate::panels::WorkbenchIcon;
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
-/// A strip's height under a fine pointer.
-const STRIP_HEIGHT: f32 = 31.0;
+/// Every strip of page tabs stands this tall under a fine pointer: a dock's
+/// pages, a side panel's, a result's views. One height, so the strips beside
+/// and below one another read as one kind of row and their rules meet.
+pub const TAB_STRIP_H: f32 = 31.0;
 /// The open tab's underline.
 const UNDERLINE: f32 = 2.0;
 /// From a tab's edge to its words, and from its words or pill to its other
@@ -42,14 +44,14 @@ const ACTION_SIDE: f32 = 27.0;
 const ACTION_ICON: f32 = 16.0;
 const ACTION_GAP: f32 = 3.0;
 
-/// A dock strip's height: a touch target under a finger.
+/// A strip of page tabs' height: [`TAB_STRIP_H`], or a touch target under
+/// a finger.
 #[must_use]
-pub fn dock_strip_height(ui: &Ui) -> f32 {
-    let metrics = Tokens::get(ui.ctx()).metrics;
-    if metrics.is_touch() {
-        metrics.touch_target()
+pub fn tab_strip_height(tokens: &Tokens) -> f32 {
+    if tokens.metrics.is_touch() {
+        tokens.metrics.touch_target()
     } else {
-        STRIP_HEIGHT
+        TAB_STRIP_H
     }
 }
 
@@ -249,7 +251,7 @@ impl<'a> DockStrip<'a> {
     /// Lay the strip across the available width.
     pub fn show(self, ui: &mut Ui) -> DockStripResponse {
         let t = Tokens::get(ui.ctx());
-        let height = self.height.unwrap_or_else(|| dock_strip_height(ui));
+        let height = self.height.unwrap_or_else(|| tab_strip_height(&t));
         let (strip, strip_response) =
             ui.allocate_exact_size(vec2(ui.available_width().max(1.0), height), Sense::hover());
         let name = self.name;

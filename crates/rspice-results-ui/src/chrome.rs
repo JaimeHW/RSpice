@@ -57,14 +57,11 @@ pub struct ResultBarMetrics {
     pub instrument_control: f32,
 }
 
-/// Space a row keeps beyond a touch target: for the tab strip the 41 − 30
-/// its words keep at the mockup's fine-pointer sizes, and for the
-/// instrument bar 4 px above its control, 4 px below it and the bar's 1 px
-/// rule under that.
-const RESULT_TAB_STRIP_CHROME: f32 = 11.0;
 /// The tab strip's rule, under its tabs: each tab stands the strip's whole
 /// height above it, so the open tab's underline sits on the rule.
 const RESULT_TAB_STRIP_RULE: f32 = 1.0;
+/// Space the instrument bar keeps beyond its control: 4 px above it, 4 px
+/// below it and the bar's 1 px rule under that.
 const RESULT_CONTROL_ROW_CHROME: f32 = 9.0;
 /// The height every control of the instrument bar stands at under a fine
 /// pointer: the kit's standard button in a row shorter than the theme's
@@ -75,9 +72,11 @@ const RESULT_BAR_CONTROL: f32 = 22.0;
 
 impl ResultBarMetrics {
     pub fn resolve(tokens: &Tokens) -> Self {
+        // The view tabs are a strip of page tabs, as tall as every other.
+        let viewer_tabs = rspice_ui_kit::widgets::tab_strip_height(tokens);
         let fine = Self {
-            viewer_tabs: 41.0,
-            viewer_tab: 41.0 - RESULT_TAB_STRIP_RULE,
+            viewer_tabs,
+            viewer_tab: viewer_tabs - RESULT_TAB_STRIP_RULE,
             sheet_bar: RESULT_BAR_CONTROL + RESULT_CONTROL_ROW_CHROME,
             instrument_control: RESULT_BAR_CONTROL,
         };
@@ -85,12 +84,10 @@ impl ResultBarMetrics {
             return fine;
         }
         let target = tokens.metrics.ctl_h;
-        let viewer_tabs = fine.viewer_tabs.max(target + RESULT_TAB_STRIP_CHROME);
         Self {
-            viewer_tabs,
-            viewer_tab: viewer_tabs - RESULT_TAB_STRIP_RULE,
             sheet_bar: fine.sheet_bar.max(target + RESULT_CONTROL_ROW_CHROME),
             instrument_control: fine.instrument_control.max(target),
+            ..fine
         }
     }
 

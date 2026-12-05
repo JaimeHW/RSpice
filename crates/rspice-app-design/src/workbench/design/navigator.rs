@@ -36,7 +36,7 @@ use rspice_design::connectivity::summary::DesignNet;
 use rspice_design::schematic::selection::Selection;
 
 use crate::workbench::design::commands::DesignCommand;
-use crate::workbench::design_system::{PANEL_SECTION_H, PANEL_TABS_H, WorkbenchIcon, elide_text};
+use crate::workbench::design_system::{PANEL_SECTION_H, WorkbenchIcon, elide_text};
 use crate::workbench::docks::navigator::rail::{self, RailDisclosure, RailFold};
 use crate::workbench::docks::navigator::{
     PanelSearchKeys, SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_META_SIZE, SCHEMATIC_NAV_ROW_HEIGHT,
@@ -289,7 +289,7 @@ pub(in crate::workbench) fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
 
 fn tabs(ui: &mut Ui, design: &mut DesignState) {
     let t = Tokens::get(ui.ctx());
-    let height = PANEL_TABS_H.max(if t.metrics.ctl_h >= 44.0 { 44.0 } else { 0.0 });
+    let height = rspice_ui_kit::widgets::tab_strip_height(&t);
     let (rect, tablist_response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), height),
         egui::Sense::hover(),

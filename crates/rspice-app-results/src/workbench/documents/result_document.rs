@@ -1,9 +1,10 @@
 //! The Results workspace.
 //!
-//! A 41 px dataset-viewer tab strip, a distinct 31 px plot instrument or
-//! purpose strip, a fill-height document well carrying the active viewer
-//! (waveform strips, Bode, FFT, eye, histogram, and the
-//! Nyquist/Smith/pole-zero diagnostics), and a content-fit readout strip.
+//! A dataset-viewer tab strip as tall as every strip of page tabs, a
+//! distinct 31 px plot instrument or purpose strip, a fill-height document
+//! well carrying the active viewer (waveform strips, Bode, FFT, eye,
+//! histogram, and the Nyquist/Smith/pole-zero diagnostics), and a
+//! content-fit readout strip.
 
 pub(crate) mod axis_range;
 mod bars;

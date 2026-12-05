@@ -2136,8 +2136,11 @@ fn results_browser_tab_band(ui: &mut Ui, counts: [usize; 3]) -> ResultsBrowserTa
         (ResultsBrowserTab::Datasets, "Datasets", counts[1]),
         (ResultsBrowserTab::Expressions, "Expressions", counts[2]),
     ];
-    let (band, _) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::hover());
+    let height = rspice_ui_kit::widgets::tab_strip_height(&t);
+    let (band, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), height),
+        egui::Sense::hover(),
+    );
     let painter = ui.painter_at(band);
     let column_width = band.width() / tabs.len() as f32;
     for (index, (candidate, label, count)) in tabs.into_iter().enumerate() {

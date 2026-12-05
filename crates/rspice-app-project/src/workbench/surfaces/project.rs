@@ -186,7 +186,8 @@ pub fn chrome(cx: &mut Cx<'_, ProjectFeature>, ui: &mut Ui) {
                     .auto_shrink([false, true])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .show(ui, |ui| {
-                        let height = rspice_ui_kit::widgets::dock_strip_height(ui);
+                        let height =
+                            rspice_ui_kit::widgets::tab_strip_height(&Tokens::get(ui.ctx()));
                         ui.allocate_ui(vec2(wanted, height), |ui| strip.show(ui).tab)
                             .inner
                     })

@@ -7,11 +7,11 @@ use crate::tokens::Tokens;
 
 /// Render a document bar with a surface-specific height.
 ///
-/// Every caller supplies its own height — Results uses the mockup's 41 px
-/// desktop / 39 px phone strip — so the fixed-height `docbar` wrapper and its
-/// `DOCBAR_HEIGHT`/`COMPACT_DOCBAR_INSET` constants are gone. Keeping
-/// allocation and painting here guarantees the border remains part of the
-/// exact owned height.
+/// Every caller supplies its own height — Results gives its view tabs the
+/// height every strip of page tabs has — so the fixed-height `docbar`
+/// wrapper and its `DOCBAR_HEIGHT`/`COMPACT_DOCBAR_INSET` constants are
+/// gone. Keeping allocation and painting here guarantees the border remains
+/// part of the exact owned height.
 ///
 /// The contents reach the bar's left and right edges, so a strip of tabs
 /// meets the edges of the view it heads, as a panel's page tabs do; anything
