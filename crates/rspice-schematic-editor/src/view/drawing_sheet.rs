@@ -1830,10 +1830,13 @@ fn draw_dimensions(
         ),
         palette.zone_ink,
     );
-    painter.text(
+    // The height reads upward along the paper's left edge, as a drawing
+    // letters a vertical dimension, so a fitted sheet never clips it.
+    super::drawing::paint_upward_text(
+        painter,
         paper.left_center() - vec2(7.0, 0.0),
-        Align2::RIGHT_CENTER,
-        format!("{} {}", unit.format_um(height), unit.suffix()),
+        Align2::CENTER_BOTTOM,
+        &format!("{} {}", unit.format_um(height), unit.suffix()),
         theme::mono(
             drawing_sheet_font_size(zoom, authored_lettering(lettering.data_um)),
             theme::FontWeight::Regular,
