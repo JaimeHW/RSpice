@@ -3888,49 +3888,6 @@ impl XyceTestRunner {
             || normalized.contains("must not run through")
     }
 
-    pub(super) fn netlist_uses_unsupported_ekv3_level301_branch_current_model(
-        netlist: &Netlist,
-    ) -> bool {
-        if Self::elements_use_unsupported_ekv3_level301_branch_current_model(
-            &netlist.elements,
-            &netlist.models,
-            &[],
-        ) {
-            return true;
-        }
-
-        rspice_core::netlist::flatten_netlist_with_models(netlist).is_ok_and(|flattened| {
-            Self::elements_use_unsupported_ekv3_level301_branch_current_model(
-                &flattened.elements,
-                &netlist.models,
-                &flattened.scoped_models,
-            )
-        })
-    }
-
-    pub(super) fn elements_use_unsupported_ekv3_level301_branch_current_model(
-        elements: &[rspice_core::netlist::Element],
-        models: &[rspice_core::netlist::ModelDef],
-        scoped_models: &[rspice_core::netlist::ModelDef],
-    ) -> bool {
-        elements.iter().any(|element| {
-            let ElementKind::Mosfet {
-                model,
-                instance_params,
-                ..
-            } = &element.kind
-            else {
-                return false;
-            };
-            Self::find_model_or_binned(scoped_models, model, instance_params)
-                .or_else(|| Self::find_model_or_binned(models, model, instance_params))
-                .is_some_and(|model| {
-                    Self::model_is_ekv3_level301(model)
-                        && !Self::model_is_ekv3_level301_native_150nm_branch_current(model)
-                })
-        })
-    }
-
     pub(super) fn validate_print_output_format_compatible(
         existing: Option<&str>,
         incoming: Option<&str>,

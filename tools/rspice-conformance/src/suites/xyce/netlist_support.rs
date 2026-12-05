@@ -1745,20 +1745,6 @@ impl XyceTestRunner {
         log_bound.is_finite() && log_bound <= f64::MAX.ln() && bound.is_finite() && bound > 0.0
     }
 
-    pub(super) fn netlist_uses_ekv3_level301_mosfet(netlist: &Netlist) -> bool {
-        if Self::elements_use_ekv3_level301_mosfet(&netlist.elements, &netlist.models, &[]) {
-            return true;
-        }
-
-        rspice_core::netlist::flatten_netlist_with_models(netlist).is_ok_and(|flattened| {
-            Self::elements_use_ekv3_level301_mosfet(
-                &flattened.elements,
-                &netlist.models,
-                &flattened.scoped_models,
-            )
-        })
-    }
-
     pub(super) fn netlist_uses_native_vbic_bjt(netlist: &Netlist) -> bool {
         if Self::elements_use_native_vbic_bjt(&netlist.elements, &netlist.models, &[]) {
             return true;
@@ -1771,72 +1757,6 @@ impl XyceTestRunner {
                 &flattened.scoped_models,
             )
         })
-    }
-
-    pub(super) fn model_matches_geometry_bin(
-        model: &rspice_core::netlist::ModelDef,
-        instance_params: &[(String, Value)],
-    ) -> bool {
-        let lmin = Self::numeric_param_value(&model.params, "LMIN");
-        let lmax = Self::numeric_param_value(&model.params, "LMAX");
-        let wmin = Self::numeric_param_value(&model.params, "WMIN");
-        let wmax = Self::numeric_param_value(&model.params, "WMAX");
-        let nfinmin = Self::numeric_param_value(&model.params, "NFINMIN");
-        let nfinmax = Self::numeric_param_value(&model.params, "NFINMAX");
-
-        if lmin.is_none()
-            && lmax.is_none()
-            && wmin.is_none()
-            && wmax.is_none()
-            && nfinmin.is_none()
-            && nfinmax.is_none()
-        {
-            return false;
-        }
-
-        let length = Self::numeric_param_value(instance_params, "L")
-            .or_else(|| Self::numeric_param_value(instance_params, "LENGTH"));
-        let width = Self::numeric_param_value(instance_params, "W")
-            .or_else(|| Self::numeric_param_value(instance_params, "WIDTH"));
-        let nfin = Self::numeric_param_value(instance_params, "NFIN");
-
-        Self::bin_range_contains(length, lmin, lmax)
-            && Self::bin_range_contains(width, wmin, wmax)
-            && Self::bin_range_contains(nfin, nfinmin, nfinmax)
-    }
-
-    pub(super) fn model_geometry_bin_range_size(model: &rspice_core::netlist::ModelDef) -> Value {
-        Self::bin_range_size(
-            Self::numeric_param_value(&model.params, "LMIN"),
-            Self::numeric_param_value(&model.params, "LMAX"),
-        ) + Self::bin_range_size(
-            Self::numeric_param_value(&model.params, "WMIN"),
-            Self::numeric_param_value(&model.params, "WMAX"),
-        ) + Self::bin_range_size(
-            Self::numeric_param_value(&model.params, "NFINMIN"),
-            Self::numeric_param_value(&model.params, "NFINMAX"),
-        )
-    }
-
-    pub(super) fn model_is_ekv3_level301(model: &rspice_core::netlist::ModelDef) -> bool {
-        matches!(
-            model.model_type.to_ascii_uppercase().as_str(),
-            "NMOS" | "PMOS"
-        ) && model
-            .params
-            .iter()
-            .rev()
-            .find(|(name, _)| name.eq_ignore_ascii_case("LEVEL"))
-            .is_some_and(|(_, value)| (*value - 301.0).abs() <= 1.0e-9)
-    }
-
-    pub(super) fn model_is_ekv3_level301_native_150nm_branch_current(
-        model: &rspice_core::netlist::ModelDef,
-    ) -> bool {
-        matches!(
-            model.model_type.to_ascii_uppercase().as_str(),
-            "NMOS" | "PMOS"
-        ) && Self::model_is_ekv3_level301(model)
     }
 
     pub(super) fn model_is_native_vbic_bjt(model: &rspice_core::netlist::ModelDef) -> bool {

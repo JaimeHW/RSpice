@@ -2699,34 +2699,6 @@ impl XyceTestRunner {
         Ok(ast)
     }
 
-    pub(super) fn dc_probe_references_voltage_source_current(
-        probe: &str,
-        netlist: &Netlist,
-    ) -> Result<bool, String> {
-        let normalized = Self::normalize_probe(probe);
-        if let Some(source_name) = Self::parse_current_probe(&normalized) {
-            return Ok(Self::source_is_voltage_source(netlist, &source_name));
-        }
-
-        let Some(expression) = Self::print_expression_inner(&normalized) else {
-            return Ok(false);
-        };
-        if !Self::print_expression_contains_probe_call(expression) {
-            return Ok(false);
-        }
-
-        let mut references_voltage_source_current = false;
-        Self::rewrite_print_expression_calls(expression, netlist.params.clone(), |call| {
-            if let Some(source_name) = Self::parse_current_probe(call)
-                && Self::source_is_voltage_source(netlist, &source_name)
-            {
-                references_voltage_source_current = true;
-            }
-            Ok(0.0)
-        })?;
-        Ok(references_voltage_source_current)
-    }
-
     pub(super) fn dc_probe_references_current_source_current(
         probe: &str,
         netlist: &Netlist,

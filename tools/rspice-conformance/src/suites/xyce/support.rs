@@ -4466,26 +4466,6 @@ impl XyceTestRunner {
         }
     }
 
-    pub(super) fn elements_use_ekv3_level301_mosfet(
-        elements: &[rspice_core::netlist::Element],
-        models: &[rspice_core::netlist::ModelDef],
-        scoped_models: &[rspice_core::netlist::ModelDef],
-    ) -> bool {
-        elements.iter().any(|element| {
-            let ElementKind::Mosfet {
-                model,
-                instance_params,
-                ..
-            } = &element.kind
-            else {
-                return false;
-            };
-            Self::find_model_or_binned(scoped_models, model, instance_params)
-                .or_else(|| Self::find_model_or_binned(models, model, instance_params))
-                .is_some_and(Self::model_is_ekv3_level301)
-        })
-    }
-
     pub(super) fn elements_use_native_vbic_bjt(
         elements: &[rspice_core::netlist::Element],
         models: &[rspice_core::netlist::ModelDef],
@@ -4499,28 +4479,6 @@ impl XyceTestRunner {
                 .or_else(|| Self::find_model(models, model))
                 .is_some_and(Self::model_is_native_vbic_bjt)
         })
-    }
-
-    pub(super) fn bin_range_contains(
-        value: Option<Value>,
-        min: Option<Value>,
-        max: Option<Value>,
-    ) -> bool {
-        if min.is_none() && max.is_none() {
-            return true;
-        }
-        let Some(value) = value else {
-            return false;
-        };
-        min.is_none_or(|min| value >= min) && max.is_none_or(|max| value <= max)
-    }
-
-    pub(super) fn bin_range_size(min: Option<Value>, max: Option<Value>) -> Value {
-        match (min, max) {
-            (Some(min), Some(max)) => max - min,
-            (Some(_), None) | (None, Some(_)) => Value::MAX / 4.0,
-            (None, None) => 0.0,
-        }
     }
 
     pub(super) fn probe_names_live_measurement(

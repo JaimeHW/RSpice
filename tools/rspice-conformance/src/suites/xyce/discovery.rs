@@ -1366,35 +1366,6 @@ impl XyceTestRunner {
             .find(|model| model.name.eq_ignore_ascii_case(name))
     }
 
-    pub(super) fn find_model_or_binned<'a>(
-        models: &'a [rspice_core::netlist::ModelDef],
-        name: &str,
-        instance_params: &[(String, Value)],
-    ) -> Option<&'a rspice_core::netlist::ModelDef> {
-        Self::find_model(models, name)
-            .or_else(|| Self::find_binned_model(models, name, instance_params))
-    }
-
-    pub(super) fn find_binned_model<'a>(
-        models: &'a [rspice_core::netlist::ModelDef],
-        name: &str,
-        instance_params: &[(String, Value)],
-    ) -> Option<&'a rspice_core::netlist::ModelDef> {
-        let prefix = format!("{name}.");
-        models
-            .iter()
-            .filter(|model| {
-                model.name.len() > prefix.len()
-                    && model.name[..prefix.len()].eq_ignore_ascii_case(&prefix)
-                    && Self::model_matches_geometry_bin(model, instance_params)
-            })
-            .min_by(|left, right| {
-                Self::model_geometry_bin_range_size(left)
-                    .partial_cmp(&Self::model_geometry_bin_range_size(right))
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
-    }
-
     pub(super) fn find_unique_model_in<'a>(
         models: impl IntoIterator<Item = &'a rspice_core::netlist::ModelDef>,
         name: &str,

@@ -1138,7 +1138,6 @@ impl XyceTestRunner {
             Self::validate_dc_probe_with_index(probe, netlist, &mut probe_index)?;
         }
 
-        Self::reject_unsupported_static_dc_model_observables(netlist, print)?;
         Self::reject_unsupported_vbic_nested_current_source_sweeps(netlist, dc, print)?;
 
         Ok(())
@@ -1157,7 +1156,6 @@ impl XyceTestRunner {
         for probe in &print.probes {
             Self::validate_dc_probe_with_index(probe, netlist, &mut probe_index)?;
         }
-        Self::reject_unsupported_static_dc_model_observables(netlist, print)?;
 
         Ok(())
     }
@@ -1392,35 +1390,6 @@ impl XyceTestRunner {
                     "native VBIC nested DC sweep with {bias_points} bias points and current-source branch-current probes exceeds the current Xyce harness execution envelope; keep this named unsupported until VBIC nested-sweep continuation/performance is production-ready"
                 ));
             }
-        }
-
-        Ok(())
-    }
-
-    pub(super) fn reject_unsupported_static_dc_model_observables(
-        netlist: &Netlist,
-        print: &XycePrintRequest,
-    ) -> Result<(), String> {
-        if !Self::netlist_uses_ekv3_level301_mosfet(netlist) {
-            return Ok(());
-        }
-
-        let mut has_voltage_source_current_probe = false;
-        for probe in &print.probes {
-            if Self::dc_probe_references_voltage_source_current(probe, netlist)? {
-                has_voltage_source_current_probe = true;
-                break;
-            }
-        }
-        if !has_voltage_source_current_probe {
-            return Ok(());
-        }
-
-        if Self::netlist_uses_unsupported_ekv3_level301_branch_current_model(netlist) {
-            return Err(
-                "EKV3 LEVEL=301 static .PRINT DC voltage-source branch-current probes require a native validated EKV3 150 nm model; unsupported EKV3 LEVEL=301 cards remain fail-closed"
-                    .to_string(),
-            );
         }
 
         Ok(())
