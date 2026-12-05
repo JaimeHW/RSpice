@@ -742,6 +742,47 @@ fn an_imported_schematic_is_project_content_a_run_reads() {
     std::fs::remove_dir_all(&folder).ok();
 }
 
+/// A file the drawing includes that also holds a part's subcircuit is bound
+/// once. Binding it again for the part changed nothing, and the import
+/// listed "buffers.lib could not be bound as a model library: The
+/// model-library transaction has no changes to publish." among what did not
+/// come across, though the library was bound and the part ran from it.
+#[test]
+fn a_model_file_a_part_reads_is_bound_once_and_nothing_is_said_against_it() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+
+    let folder = drawing_folder();
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    let summary = import_foreign_schematic_file(
+        &mut app,
+        &folder.join("filter.asc"),
+        ForeignTool::Ltspice,
+        &mut replace,
+    )
+    .expect("the schematic imports");
+    std::fs::remove_dir_all(&folder).ok();
+    assert!(!summary.contains("did not come across"), "{summary}");
+    let listed = listing(&app.state);
+    let rows = (0..listed.len())
+        .filter_map(|index| listed.row(index))
+        .map(|row| row.message)
+        .collect::<Vec<_>>();
+    assert!(
+        !rows.iter().any(|row| row.contains("buffers.lib")),
+        "{rows:?}"
+    );
+    let bound = app
+        .state
+        .model
+        .model_library_manager
+        .libraries_sorted()
+        .into_iter()
+        .filter(|library| library.name == "buffers")
+        .count();
+    assert_eq!(bound, 1);
+}
+
 /// A part runs the model its drawing defines: the card reaches the deck of
 /// the plan the drawing imported with. A second drawing holding the same card
 /// reads that library, since a second provider of the name refuses every run

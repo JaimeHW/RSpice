@@ -607,6 +607,15 @@ fn bind_model_files(
     library: &str,
     includes: &mut Vec<(PathBuf, Option<String>)>,
 ) {
+    // Each file is bound once, however many cards and parts name it: a
+    // second binding of it changes nothing and is refused as such.
+    for (path, _) in includes.iter_mut() {
+        if let Ok(canonical) = std::fs::canonicalize(&*path) {
+            *path = canonical;
+        }
+    }
+    let mut seen = HashSet::new();
+    includes.retain(|file| seen.insert(file.clone()));
     let files = includes
         .iter()
         .filter_map(|(path, section)| {
@@ -624,7 +633,10 @@ fn bind_model_files(
             if let Ok(path) = std::fs::canonicalize(&source.path) {
                 source.path = path;
             }
-            includes.push((source.path.clone(), source.section.clone()));
+            let file = (source.path.clone(), source.section.clone());
+            if seen.insert(file.clone()) {
+                includes.push(file);
+            }
         }
     }
     let cells = tree
