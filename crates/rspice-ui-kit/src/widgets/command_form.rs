@@ -807,14 +807,27 @@ impl<'u> FormRows<'u> {
         };
         let galley = self.ui.fonts_mut(|fonts| fonts.layout_job(job));
         let height = galley.size().y.max(DERIVED_LINE_H);
-        let (rect, _) = self
+        let (rect, response) = self
             .ui
             .allocate_exact_size(vec2(full_width, height), egui::Sense::hover());
-        self.ui.painter().galley(
-            egui::pos2(rect.left() + indent, rect.top()),
-            galley,
-            t.color.text_faint,
-        );
+        let text_rect =
+            egui::Rect::from_min_size(egui::pos2(rect.left() + indent, rect.top()), galley.size());
+        self.ui
+            .painter()
+            .galley(text_rect.min, galley, t.color.text_faint);
+        // Painted text alone is silent: the line is read as the label it
+        // shows, where it shows it.
+        let label = text.to_owned();
+        self.ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::Label);
+            node.set_label(label);
+            node.set_bounds(egui::accesskit::Rect {
+                x0: text_rect.min.x.into(),
+                y0: text_rect.min.y.into(),
+                x1: text_rect.max.x.into(),
+                y1: text_rect.max.y.into(),
+            });
+        });
     }
 
     /// The one-line slot under the field `field` names: blank, what the
@@ -2260,6 +2273,53 @@ mod tests {
             .expect("the fact is published as its label and value");
         let bounds = node.bounds().expect("the fact is published with bounds");
         assert!(bounds.x1 > bounds.x0 && bounds.y1 > bounds.y0);
+    }
+
+    /// A line derived under a row reaches assistive technology as the label
+    /// it paints, with the bounds it is painted in, in each of its faces: a
+    /// line under a control was painted and never read.
+    #[test]
+    fn a_derived_line_is_published_as_its_label_with_its_bounds() {
+        let ctx = Context::default();
+        crate::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1024.0, 640.0),
+            )),
+            ..Default::default()
+        };
+        let lines = [
+            "Only Free applies here: this view cannot change the document pitch.",
+            "bus<3> bus<2> bus<1> bus<0>",
+        ];
+        let mut nodes = Vec::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(input(), |ui| {
+                let _ = CommandForm::new("Bus tap", "Place").show(ui, |rows| {
+                    rows.value("Bus", "bus<3:0>");
+                    rows.derived(lines[0]);
+                    rows.derived_mono(lines[1]);
+                    None
+                });
+            });
+            nodes = output
+                .platform_output
+                .accesskit_update
+                .expect("AccessKit tree update")
+                .nodes;
+        }
+        for line in lines {
+            let node = nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.label() == Some(line))
+                .unwrap_or_else(|| panic!("{line:?} is published as its label"));
+            assert_eq!(node.role(), egui::accesskit::Role::Label);
+            let bounds = node.bounds().expect("the line is published with bounds");
+            assert!(bounds.x1 > bounds.x0 && bounds.y1 > bounds.y0);
+        }
     }
 
     /// A consequence is stated behind the warning mark in dim text, and a
