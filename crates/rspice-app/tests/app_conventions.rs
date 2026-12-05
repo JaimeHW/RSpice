@@ -1767,6 +1767,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "edit_authority"),
             ("lib.rs", "examples"),
             ("lib.rs", "fixture_root"),
+            ("lib.rs", "import_report"),
             ("lib.rs", "model"),
             ("lib.rs", "placed_sources"),
             ("lib.rs", "placement"),
