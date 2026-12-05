@@ -21,7 +21,10 @@ pub(super) fn preview_column(ui: &mut Ui, draft: &mut HardcopyDialogState, heigh
         let bar_height = t.metrics.ctl_h + 2.0 * f32::from(PAGE_BAR_INSET_Y);
         let desk_height = (height - bar_height).max(160.0);
         preview_desk(ui, draft, width, desk_height);
-        page_bar(ui, draft, width, bar_height);
+        // The desk takes more or fewer ids as the page comes and goes; the
+        // bar under it keeps its own.
+        let bar = egui::UiBuilder::new().id(ui.id().with("hardcopy-page-bar"));
+        ui.scope_builder(bar, |ui| page_bar(ui, draft, width, bar_height));
     });
 }
 
@@ -131,7 +134,12 @@ fn page_bar(ui: &mut Ui, draft: &mut HardcopyDialogState, width: f32, height: f3
                 {
                     page += 1;
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Its own id, so the zoom keeps its buttons' ids whether or
+                // not the page arrows stand before it.
+                let zoom_bar = egui::UiBuilder::new()
+                    .id(ui.id().with("hardcopy-preview-zoom"))
+                    .layout(Layout::right_to_left(Align::Center));
+                ui.scope_builder(zoom_bar, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     if IconButton::new(Icon::ZoomFit)
                         .tooltip("Fit page")

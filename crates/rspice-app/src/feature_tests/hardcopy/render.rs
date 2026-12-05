@@ -100,10 +100,11 @@ fn no_widget_changes_its_id_as_the_studio_changes() {
     );
     record(&render_studio(&ctx, &mut app, viewport));
     // The custom margins open their four fields in a row of their own, and
-    // the rows below them move without being renamed. `None` is the choice
-    // the margins the studio opened with read as.
-    for choice in [Some(MarginsChoice::Custom), None] {
-        app.state.hardcopy.hardcopy.margins_choice = choice;
+    // the rows below them move without being renamed. Normal lays the page
+    // out afresh, which can change how many pages it takes; Custom stays
+    // chosen for the margins typed below.
+    for choice in [MarginsChoice::Normal, MarginsChoice::Custom] {
+        app.state.hardcopy.hardcopy.margins_choice = Some(choice);
         record(&render_studio(&ctx, &mut app, viewport));
         record(&render_studio(&ctx, &mut app, viewport));
     }

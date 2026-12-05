@@ -752,7 +752,7 @@ fn main_body(ui: &mut Ui, draft: &mut HardcopyDialogState) -> BodyAction {
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             let mut page = ui.new_child(
                 egui::UiBuilder::new()
-                    .id_salt("hardcopy-preview-column")
+                    .id(ui.id().with("hardcopy-preview-column"))
                     .max_rect(rect)
                     .layout(Layout::top_down(Align::Min)),
             );
