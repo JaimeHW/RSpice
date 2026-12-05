@@ -101,7 +101,7 @@ fn an_open_popup_cannot_retarget_its_action_when_the_source_or_selection_changes
                         let (_, response) =
                             ui.allocate_exact_size(vec2(600.0, 500.0), Sense::click());
                         let opening = opening(&response, frame == 0);
-                        let output = show(&response, opening, None, &view);
+                        let output = show(&response, opening, None, None, &view);
                         if output.request.is_some() {
                             requested = output.request;
                         }
@@ -120,4 +120,51 @@ fn an_open_popup_cannot_retarget_its_action_when_the_source_or_selection_changes
             assert_eq!(request.action, ContextAction::Delete);
         }
     }
+}
+
+/// A menu a long press opens stands beside the press, clear of the finger
+/// and of what was pressed: to the right where it fits, to the left at the
+/// screen's right edge, and below or above on a screen too narrow for
+/// either.
+#[test]
+fn a_touch_menu_stands_beside_the_press_clear_of_the_finger_and_the_part() {
+    let size = vec2(300.0, 400.0);
+    let menu_at = |screen: Rect, press: egui::Pos2, part: Rect| {
+        Rect::from_min_size(touch_surface_origin(screen, press, Some(part), size), size)
+    };
+    let clear = |menu: Rect, press: egui::Pos2, part: Rect, screen: Rect| {
+        let finger = Rect::from_center_size(press, egui::Vec2::splat(FINGERTIP));
+        assert!(
+            !menu.intersects(finger),
+            "{menu:?} covers the finger at {press:?}"
+        );
+        assert!(!menu.intersects(part), "{menu:?} covers the part {part:?}");
+        assert!(screen.contains_rect(menu), "{menu:?} leaves {screen:?}");
+    };
+    let tablet = Rect::from_min_size(egui::Pos2::ZERO, vec2(1180.0, 820.0));
+
+    let press = pos2(500.0, 400.0);
+    let part = Rect::from_center_size(press, vec2(80.0, 30.0));
+    let menu = menu_at(tablet, press, part);
+    clear(menu, press, part, tablet);
+    assert!(menu.left() > part.right(), "to the right: {menu:?}");
+
+    let press = pos2(1000.0, 400.0);
+    let part = Rect::from_center_size(press, vec2(80.0, 30.0));
+    let menu = menu_at(tablet, press, part);
+    clear(menu, press, part, tablet);
+    assert!(menu.right() < part.left(), "to the left: {menu:?}");
+
+    let phone = Rect::from_min_size(egui::Pos2::ZERO, vec2(375.0, 812.0));
+    let press = pos2(180.0, 200.0);
+    let part = Rect::from_center_size(press, vec2(80.0, 30.0));
+    let menu = menu_at(phone, press, part);
+    clear(menu, press, part, phone);
+    assert!(menu.top() > part.bottom(), "below: {menu:?}");
+
+    let press = pos2(180.0, 650.0);
+    let part = Rect::from_center_size(press, vec2(80.0, 30.0));
+    let menu = menu_at(phone, press, part);
+    clear(menu, press, part, phone);
+    assert!(menu.bottom() < part.top(), "above: {menu:?}");
 }

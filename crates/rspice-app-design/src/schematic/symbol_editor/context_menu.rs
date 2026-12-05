@@ -248,7 +248,23 @@ pub(super) fn handle_context_menu(
         state.design.symbol.editor.menu = None;
         return;
     };
-    let output = context_surface::show(response, opening, anchor, &view);
+    // What a long press landed on, now the selection, which its menu
+    // keeps clear of.
+    let pressed = (opening.secondary_clicked && response.long_touched())
+        .then(|| {
+            rspice_schematic_editor::symbol_editor::arrange::selection_bounds(
+                document,
+                metadata,
+                &state.design.symbol.editor.selection,
+            )
+            .into_iter()
+            .map(|(_, a, b)| {
+                egui::Rect::from_two_pos(viewport.world_to_screen(a), viewport.world_to_screen(b))
+            })
+            .reduce(|all, one| all.union(one))
+        })
+        .flatten();
+    let output = context_surface::show(response, opening, anchor, pressed, &view);
     if let Some(request) = output.request {
         apply_menu_request(state, document, metadata, viewport, request);
     }

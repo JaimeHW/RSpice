@@ -854,7 +854,23 @@ pub(super) fn handle_context_menu(
         context_surface::close::<ContextMenuBinding>(response);
         return;
     };
-    let output = context_surface::show(response, opening, anchor, &view);
+    // What a long press landed on, now the selection, which its menu
+    // keeps clear of.
+    let pressed = (opening.secondary_clicked && response.long_touched())
+        .then(|| {
+            symbol_context.selection_bounds(
+                state.model.schematic.document(),
+                &state.model.schematic.session.editor.selection,
+            )
+        })
+        .flatten()
+        .map(|(min_x, min_y, max_x, max_y)| {
+            egui::Rect::from_two_pos(
+                viewport.schematic_to_screen(Point::new(min_x, min_y)),
+                viewport.schematic_to_screen(Point::new(max_x, max_y)),
+            )
+        });
+    let output = context_surface::show(response, opening, anchor, pressed, &view);
     match output.request {
         Some(ContextMenuRequest {
             binding,

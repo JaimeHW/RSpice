@@ -583,6 +583,68 @@ fn a_pinch_with_one_finger_still_opens_no_menu() {
     assert!(finger.app.state.model.schematic.session.editor.zoom > zoom * 1.2);
 }
 
+/// A long press opens the part's menu beside it, clear of the finger and of
+/// the part, so both stay in sight while a row is chosen.
+#[test]
+fn a_long_press_opens_the_menu_beside_the_part() {
+    let mut finger = Finger::new(Vec2::new(1180.0, 820.0));
+    finger.resistor(Point::new(300, 200));
+    let at = finger.screen(Point::new(300, 200));
+    finger.long_press(at);
+
+    let menu = finger
+        .find("Schematic selection")
+        .expect("the part's menu is open");
+    let state = &finger.app.state;
+    let (x0, y0, x1, y1) = rspice_app_design::schematic::view::schematic_symbol_context(state)
+        .selection_bounds(
+            state.model.schematic.document(),
+            &state.model.schematic.session.editor.selection,
+        )
+        .expect("the pressed part is selected");
+    let part = Rect::from_two_pos(
+        finger.screen(Point::new(x0, y0)),
+        finger.screen(Point::new(x1, y1)),
+    );
+    assert!(!menu.intersects(part), "{menu:?} covers the part {part:?}");
+    let fingertip = Rect::from_center_size(at, Vec2::splat(44.0));
+    assert!(
+        !menu.intersects(fingertip),
+        "{menu:?} lies under the finger at {at:?}"
+    );
+    // As wide as its rows need, up to about the width iPadOS gives a
+    // context menu, and inside the window.
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1180.0, 820.0));
+    assert!(
+        menu.width() <= 280.0,
+        "{menu:?} is wider than a context menu"
+    );
+    assert!(window.contains_rect(menu), "{menu:?} leaves the window");
+
+    // Pressed low on the canvas, the menu is taller than the room below the
+    // press, and still stands inside the window, scrolling its rows.
+    let mut finger = Finger::new(Vec2::new(1180.0, 820.0));
+    let editor = &finger.app.state.model.schematic.session.editor;
+    let low_y = (f64::from(finger.canvas.bottom() - 60.0 - finger.canvas.top()) - editor.pan.1)
+        / editor.zoom;
+    let low = Point::new(300, low_y as i32);
+    finger.resistor(low);
+    let at = finger.screen(low);
+    finger.long_press(at);
+    let menu = finger
+        .find("Schematic selection")
+        .expect("the part's menu is open");
+    assert!(
+        window.bottom() - at.y < menu.height(),
+        "the menu {menu:?} fits below the press at {at:?}"
+    );
+    assert!(window.contains_rect(menu), "{menu:?} leaves the window");
+    assert!(
+        !menu.intersects(Rect::from_center_size(at, Vec2::splat(44.0))),
+        "{menu:?} lies under the finger at {at:?}"
+    );
+}
+
 /// The add latch stands in for Shift: a tap takes an object into the
 /// selection or out of it.
 #[test]

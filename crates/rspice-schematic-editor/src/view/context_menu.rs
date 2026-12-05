@@ -26,13 +26,22 @@ const DESKTOP_VIEWPORT_INSET: f32 = 6.0;
 /// Every menu's row under a fine pointer.
 const DESKTOP_ROW_HEIGHT: f32 = tokens::MENU_ROW_HEIGHT;
 const DESKTOP_RADIUS: u8 = 3;
-const TOUCH_MAX_WIDTH: f32 = 420.0;
+/// The widest a menu a long press opens grows, about the width iPadOS gives
+/// a context menu; one whose rows need less is as wide as they need.
+const TOUCH_MAX_WIDTH: f32 = 280.0;
 const TOUCH_VIEWPORT_INSET: f32 = 8.0;
 const TOUCH_MAX_HEIGHT: f32 = 560.0;
 const TOUCH_VIEWPORT_FRACTION: f32 = 0.70;
 const TOUCH_ROW_HEIGHT: f32 = 44.0;
 const TOUCH_RADIUS: u8 = 7;
+/// A fingertip's breadth. A menu a long press opens keeps this much of the
+/// screen around the press clear, so the finger hides none of it.
+const FINGERTIP: f32 = 44.0;
+/// The air between a touch menu and the finger and object it stays clear of.
+const TOUCH_MENU_GAP: f32 = 8.0;
 const HEADER_HEIGHT: f32 = 47.0;
+/// From the header's sides to its words.
+const HEADER_INSET: f32 = 10.0;
 const SEPARATOR_HEIGHT: f32 = tokens::MENU_SEPARATOR_HEIGHT;
 const ICON_SIDE: f32 = 17.0;
 const ROW_HORIZONTAL_PADDING: f32 = 7.0;
@@ -44,7 +53,7 @@ const KEYBOARD_ANCHOR_OFFSET: f32 = 24.0;
 enum ContextInvocation {
     Pointer,
     Keyboard,
-    TouchSheet,
+    Touch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,22 +412,28 @@ pub fn close<B: MenuBinding>(response: &Response) {
     response.ctx.data_mut(|data| {
         data.remove::<ContextInvocation>(popup_id.with("invocation"));
         data.remove::<egui::Pos2>(popup_id.with("surface-anchor"));
+        data.remove::<Rect>(popup_id.with("pressed"));
         data.remove::<B>(popup_id.with("source"));
         data.remove::<usize>(page_id());
         data.remove::<bool>(page_id().with("focus"));
     });
 }
 
+/// Open, draw and answer the menu `response` opens. `anchor` is where the
+/// pointer opened it; `pressed` is the screen bounds of what a long press
+/// landed on, which a menu opened by touch keeps clear of.
 pub fn show<B: MenuBinding, A: MenuAction>(
     response: &Response,
     opening: ContextMenuOpening,
     anchor: Option<egui::Pos2>,
+    pressed: Option<Rect>,
     view: &ContextMenuView<B, A>,
 ) -> ContextMenuOutput<B, A> {
     let ctx = &response.ctx;
     let popup_id = Popup::default_response_id(response);
     let invocation_id = popup_id.with("invocation");
     let surface_anchor_id = popup_id.with("surface-anchor");
+    let pressed_id = popup_id.with("pressed");
     let source_id = popup_id.with("source");
     let opened_this_frame = opening.secondary_clicked || opening.keyboard_open;
     if opened_this_frame {
@@ -429,13 +444,19 @@ pub fn show<B: MenuBinding, A: MenuAction>(
         if opening.secondary_clicked {
             if let Some(anchor) = anchor {
                 let invocation = if response.long_touched() {
-                    ContextInvocation::TouchSheet
+                    ContextInvocation::Touch
                 } else {
                     ContextInvocation::Pointer
                 };
                 ctx.data_mut(|data| {
                     data.insert_temp(invocation_id, invocation);
                     data.insert_temp(surface_anchor_id, anchor);
+                    match pressed {
+                        Some(pressed) => {
+                            data.insert_temp(pressed_id, pressed);
+                        }
+                        None => data.remove::<Rect>(pressed_id),
+                    }
                 });
             }
         } else {
@@ -453,7 +474,7 @@ pub fn show<B: MenuBinding, A: MenuAction>(
         .data(|data| data.get_temp::<ContextInvocation>(invocation_id))
         .unwrap_or(ContextInvocation::Pointer);
     let page = open_page(ctx, view);
-    let geometry = SurfaceGeometry {
+    let mut geometry = SurfaceGeometry {
         header: if view.summary.is_some() {
             HEADER_HEIGHT
         } else {
@@ -461,6 +482,11 @@ pub fn show<B: MenuBinding, A: MenuAction>(
         },
         ..SurfaceGeometry::resolve(ctx, invocation, &view.shape(page))
     };
+    // A menu a long press opens is as wide as its rows need, up to its
+    // cap, as iPadOS sizes a context menu; a pointer's keeps its width.
+    if invocation == ContextInvocation::Touch {
+        geometry.width = geometry.width.min(touch_menu_width(ctx, view, page));
+    }
     let t = Tokens::get(ctx);
     let frame = Frame::new()
         .fill(t.color.bg_elevated)
@@ -490,13 +516,19 @@ pub fn show<B: MenuBinding, A: MenuAction>(
                     .align_alternatives(&[]);
             }
         }
-        ContextInvocation::TouchSheet => {
-            let screen = ctx.content_rect();
-            let anchor = pos2(screen.center().x, screen.bottom() - TOUCH_VIEWPORT_INSET);
-            popup = popup
-                .at_position(anchor)
-                .align(RectAlign::TOP)
-                .align_alternatives(&[]);
+        ContextInvocation::Touch => {
+            if let Some(press) = ctx.data(|data| data.get_temp::<egui::Pos2>(surface_anchor_id)) {
+                let origin = touch_surface_origin(
+                    ctx.content_rect(),
+                    press,
+                    ctx.data(|data| data.get_temp::<Rect>(pressed_id)),
+                    vec2(geometry.width, geometry.outer_height()),
+                );
+                popup = popup
+                    .at_position(origin)
+                    .align(RectAlign::BOTTOM_START)
+                    .align_alternatives(&[]);
+            }
         }
     }
 
@@ -695,6 +727,61 @@ fn clamp_desktop_surface_origin(
     )
 }
 
+/// Where a menu a long press opened goes: beside the press, clear of the
+/// finger and of `pressed`, what the press landed on, as iPadOS places a
+/// context menu off the finger. The right is tried first, then the left,
+/// below and above; where no side has room, the side with the most.
+fn touch_surface_origin(
+    screen: Rect,
+    press: egui::Pos2,
+    pressed: Option<Rect>,
+    size: egui::Vec2,
+) -> egui::Pos2 {
+    let finger = Rect::from_center_size(press, egui::Vec2::splat(FINGERTIP));
+    let clear = pressed
+        .map_or(finger, |pressed| pressed.union(finger))
+        .expand(TOUCH_MENU_GAP);
+    let room = screen.shrink(TOUCH_VIEWPORT_INSET);
+    let x_max = (room.right() - size.x).max(room.left());
+    let y_max = (room.bottom() - size.y).max(room.top());
+    let beside = clear.top().clamp(room.top(), y_max);
+    let across = (press.x - size.x * 0.5).clamp(room.left(), x_max);
+    // Each side's origin, and the room left over once the menu is there.
+    let sides = [
+        (
+            pos2(clear.right(), beside),
+            room.right() - clear.right() - size.x,
+        ),
+        (
+            pos2(clear.left() - size.x, beside),
+            clear.left() - size.x - room.left(),
+        ),
+        (
+            pos2(across, clear.bottom()),
+            room.bottom() - clear.bottom() - size.y,
+        ),
+        (
+            pos2(across, clear.top() - size.y),
+            clear.top() - size.y - room.top(),
+        ),
+    ];
+    let (origin, _) = sides
+        .iter()
+        .copied()
+        .find(|(_, spare)| *spare >= 0.0)
+        .unwrap_or_else(|| {
+            sides
+                .iter()
+                .copied()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap_or((room.min, 0.0))
+        });
+    pos2(
+        origin.x.clamp(room.left(), x_max),
+        origin.y.clamp(room.top(), y_max),
+    )
+}
+
 fn menu_row_keyboard_activated(ui: &Ui, response: &Response) -> bool {
     response.has_focus()
         && ui.input_mut(|input| {
@@ -718,7 +805,7 @@ fn menu_header(ui: &mut Ui, title: &str, summary: &str) {
         Stroke::new(1.0, t.color.border_strong),
     );
     painter.text(
-        pos2(rect.left() + 10.0, rect.top() + 8.0),
+        pos2(rect.left() + HEADER_INSET, rect.top() + 8.0),
         Align2::LEFT_TOP,
         title,
         theme::sans(tokens::FS_0, FontWeight::SemiBold),
@@ -729,16 +816,96 @@ fn menu_header(ui: &mut Ui, title: &str, summary: &str) {
         painter,
         summary,
         &summary_font,
-        (rect.width() - 20.0).max(1.0),
+        (rect.width() - 2.0 * HEADER_INSET).max(1.0),
         t.color.text_faint,
     );
     painter.text(
-        pos2(rect.left() + 10.0, rect.top() + 25.0),
+        pos2(rect.left() + HEADER_INSET, rect.top() + 25.0),
         Align2::LEFT_TOP,
         summary,
         summary_font,
         t.color.text_faint,
     );
+}
+
+/// The width a menu a long press opens needs to show `page` whole: its
+/// widest row or header, laid out as [`paint_row`] and [`menu_header`]
+/// paint them, and its border.
+fn touch_menu_width<B: MenuBinding, A: MenuAction>(
+    ctx: &Context,
+    view: &ContextMenuView<B, A>,
+    page: Option<usize>,
+) -> f32 {
+    let width = |text: &str, font: egui::FontId| {
+        ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+                .size()
+                .x
+        })
+    };
+    let label_font = theme::sans(tokens::FS_0, FontWeight::Regular);
+    let end_font = theme::mono(tokens::FS_0, FontWeight::Regular);
+    // A row: its icon, its label and, `end` wide, what stands at its end.
+    let row = |label: &str, end: f32| {
+        let end = if end > 0.0 { ICON_LABEL_GAP + end } else { 0.0 };
+        2.0 * ROW_HORIZONTAL_PADDING
+            + ICON_SIDE
+            + ICON_LABEL_GAP
+            + width(label, label_font.clone())
+            + end
+    };
+    let header = view.summary.as_deref().map_or(0.0, |summary| {
+        2.0 * HEADER_INSET
+            + width(
+                view.binding.title(),
+                theme::sans(tokens::FS_0, FontWeight::SemiBold),
+            )
+            .max(width(
+                summary,
+                theme::mono(tokens::FS_0, FontWeight::Medium),
+            ))
+    });
+    let (heading, entries) = match page.and_then(|page| view.pages.get(page)) {
+        Some((_, entries)) => (vec![row("Back", 0.0)], entries),
+        None => (
+            view.choices
+                .iter()
+                .take(MAX_ROWS)
+                .map(|choice| {
+                    row(
+                        &choice.identity,
+                        width(kind_label(choice.target), end_font.clone()),
+                    )
+                })
+                .collect(),
+            &view.entries,
+        ),
+    };
+    let commands = entries.iter().filter_map(|entry| match entry {
+        ContextEntry::Command(command) => {
+            let shortcut = if command.shortcut.is_empty() {
+                0.0
+            } else {
+                width(&command.shortcut, end_font.clone())
+            };
+            let chevron = if command.action.turns_page() {
+                ICON_SIDE * 0.8
+            } else {
+                0.0
+            };
+            Some(row(command.label, shortcut.max(chevron)))
+        }
+        ContextEntry::Separator => None,
+    });
+    // A point to spare, so the widest row's words are not clipped.
+    heading
+        .into_iter()
+        .chain(commands)
+        .fold(header, f32::max)
+        .ceil()
+        + 1.0
+        + SURFACE_BORDER_WIDTH
 }
 
 /// What one command row shows.
@@ -1109,7 +1276,7 @@ impl SurfaceGeometry {
                 ContextEntry::Separator => (commands, separators + 1),
             },
         );
-        if invocation == ContextInvocation::TouchSheet {
+        if invocation == ContextInvocation::Touch {
             Self {
                 width: (viewport.x - 2.0 * TOUCH_VIEWPORT_INSET).clamp(1.0, TOUCH_MAX_WIDTH),
                 max_height: (viewport.y * TOUCH_VIEWPORT_FRACTION).min(TOUCH_MAX_HEIGHT),
