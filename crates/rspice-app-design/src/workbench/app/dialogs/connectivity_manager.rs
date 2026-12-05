@@ -1427,6 +1427,8 @@ pub fn reveal_connectivity_target(mut navigation: NavigationParts<'_>, target: R
                 .active_schematic_reference()
                 .key(),
         );
+    // A finding at a bare point names its sheet by the stride it lies on.
+    let mut point_sheet = None;
     let target = match target {
         RevealTarget::Violation(DrcLocation::Terminal {
             component_id,
@@ -1445,11 +1447,11 @@ pub fn reveal_connectivity_target(mut navigation: NavigationParts<'_>, target: R
         }),
         RevealTarget::Violation(DrcLocation::Point { x, y }) => {
             let projected = Point::new(x as i32, y as i32);
-            let point = sheets
-                .and_then(|sheets| {
-                    rspice_design::schematic::owned::projected_point_sheet(sheets, projected)
-                })
-                .map_or(projected, |(_, point)| point);
+            let on_sheet = sheets.and_then(|sheets| {
+                rspice_design::schematic::owned::projected_point_sheet(sheets, projected)
+            });
+            point_sheet = on_sheet.map(|(sheet, _)| sheet);
+            let point = on_sheet.map_or(projected, |(_, point)| point);
             RevealTarget::Violation(DrcLocation::Point {
                 x: f64::from(point.x),
                 y: f64::from(point.y),
@@ -1469,6 +1471,20 @@ pub fn reveal_connectivity_target(mut navigation: NavigationParts<'_>, target: R
         && let Some(reference) = CellViewRef::from_key(view_key)
     {
         navigation.open_workspace_view(reference);
+    }
+    // The object's sheet comes forward first: the canvas keeps no selection
+    // off the sheet in view, and centres nowhere on a sheet it does not draw.
+    let sheet = point_sheet.or_else(|| {
+        let catalog = navigation.model.multi_sheet_catalog()?;
+        catalog.sheet_for_object(reveal_object_id(&target)?)
+    });
+    let view = navigation
+        .model
+        .workspace
+        .content
+        .active_schematic_reference();
+    if !navigation.show_sheet(&view, sheet) {
+        return;
     }
     let schematic = &mut navigation.model.schematic;
     schematic.session.editor.selection.clear();
@@ -1520,6 +1536,28 @@ pub fn reveal_connectivity_target(mut navigation: NavigationParts<'_>, target: R
         RevealTarget::Violation(location) => {
             reveal_drc_location(schematic, &location);
         }
+    }
+}
+
+/// The drawn object `target` names, by whose sheet the reveal is shown: a
+/// net by its first wire or part, a finding by the object it sits on.
+fn reveal_object_id(target: &RevealTarget) -> Option<u64> {
+    match target {
+        RevealTarget::Net {
+            wire_ids,
+            component_ids,
+        } => wire_ids.first().or(component_ids.first()).copied(),
+        RevealTarget::Bus { id, .. }
+        | RevealTarget::BusTap { id, .. }
+        | RevealTarget::Label { id, .. } => Some(*id),
+        RevealTarget::Violation(
+            DrcLocation::Component { id, .. }
+            | DrcLocation::Wire { id }
+            | DrcLocation::Bus { id }
+            | DrcLocation::BusTap { id },
+        ) => Some(*id),
+        RevealTarget::Violation(DrcLocation::Terminal { component_id, .. }) => Some(*component_id),
+        RevealTarget::Violation(_) => None,
     }
 }
 

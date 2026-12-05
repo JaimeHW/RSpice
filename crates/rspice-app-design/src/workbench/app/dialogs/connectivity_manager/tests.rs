@@ -995,3 +995,53 @@ fn the_bus_report_pairs_touching_buses_only_on_one_sheet() {
         .collect();
     assert_eq!(located, vec![(Some(3), Point::new(400, 0))]);
 }
+
+/// Reveal on a net, a label or a finding drawn on another sheet brings that
+/// sheet forward and selects the object there; it used to select it on the
+/// sheet in view, where nothing showed.
+#[test]
+fn reveal_brings_the_sheet_that_draws_the_object_forward() {
+    for target in ["net", "label", "wire finding"] {
+        let mut state = DesignTestHost::default();
+        let document = state.model.schematic.document_mut_for_test();
+        document
+            .wires
+            .push(Wire::new(10, vec![Point::new(0, 0), Point::new(40, 0)]));
+        document
+            .wires
+            .push(Wire::new(20, vec![Point::new(0, 80), Point::new(40, 80)]));
+        document
+            .net_labels
+            .push(NetLabel::new(21, Point::new(40, 80), "far"));
+        state.sync_active_schematic_to_workspace();
+        crate::schematic::view::sheet_visibility::seed_two_sheets(
+            &mut state.model,
+            &[10],
+            &[20, 21],
+        );
+        let first = state.model.active_sheet_id();
+        let view_key = state
+            .model
+            .workspace
+            .content
+            .active_schematic_reference()
+            .key();
+        let reveal = match target {
+            "net" => RevealTarget::Net {
+                wire_ids: vec![20],
+                component_ids: Vec::new(),
+            },
+            "label" => RevealTarget::Label { view_key, id: 21 },
+            _ => RevealTarget::Violation(DrcLocation::Wire { id: 20 }),
+        };
+
+        reveal_connectivity_target(state.navigation(), reveal);
+
+        assert_ne!(state.model.active_sheet_id(), first, "{target}");
+        let selection = &state.model.schematic.session.editor.selection;
+        assert!(
+            selection.wires.contains(&20) || selection.net_labels.contains(&21),
+            "{target}: {selection:?}"
+        );
+    }
+}
