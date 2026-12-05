@@ -71,6 +71,41 @@ fn a_check_that_finds_errors_warns_and_opens_problems() {
     assert!(state.workbench.toasts.activity().is_empty());
 }
 
+/// A check says what it found on the status line, as a run states its
+/// outcome there: a clean check, or one finding only what the live pass
+/// already marked, used to change nothing on screen at all.
+#[test]
+fn a_check_says_what_it_found_on_the_status_line() {
+    let mut state = AppState::default();
+    report(
+        &mut state.model,
+        &mut state.workbench,
+        "Cellview checks",
+        Ok(DrcResult::new()),
+    );
+    let said = |state: &AppState| {
+        state
+            .workbench
+            .prompt
+            .as_ref()
+            .map(|prompt| prompt.text.clone())
+    };
+    assert_eq!(
+        said(&state).as_deref(),
+        Some("Cellview checks: 0 errors \u{b7} 0 warnings.")
+    );
+    report(
+        &mut state.model,
+        &mut state.workbench,
+        "Design checks",
+        Ok(finding(DrcSeverity::Warning)),
+    );
+    assert_eq!(
+        said(&state).as_deref(),
+        Some("Design checks: 0 errors \u{b7} 1 warning.")
+    );
+}
+
 /// The finding badges painted on the canvas: three-cornered fills in a
 /// severity's colour, inside the drawing.
 fn badges(user: &crate::workbench::app::veriloga_flow_tests::User) -> usize {

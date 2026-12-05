@@ -59,27 +59,32 @@ pub fn check_design(host: &mut impl RunHost) -> Result<rspice_design::drc::DrcRe
 /// and say what it found, as the design feature's Check design does.
 pub fn check_design_and_record(host: &mut impl RunHost) {
     let checked = check_design(host);
-    if record_design_check(host.model_mut(), "Design checks", checked) {
-        host.show_problem_findings();
+    if let Some((line, errors)) = record_design_check(host.model_mut(), "Design checks", checked) {
+        host.prompt(line);
+        if errors {
+            host.show_problem_findings();
+        }
     }
 }
 
-/// Record what `check` found as one Console line, or why it could not run,
-/// and say whether it found errors the reader is to be taken to.
+/// Record what `check` found as one Console line, or why it could not run.
+/// Gives the line, for the status line to say too, and whether the check
+/// found errors the reader is to be taken to; nothing when it could not
+/// run, which is reported as a failure.
 pub fn record_design_check(
     model: &mut Model,
     check: &str,
     checked: Result<rspice_design::drc::DrcResult, String>,
-) -> bool {
+) -> Option<(String, bool)> {
     let result = match checked {
         Ok(result) => result,
         Err(error) => {
             model.report_failure(format!("{check} could not run"), error);
-            return false;
+            return None;
         }
     };
-    model.record_check_outcome(check, &result);
-    !result.passed()
+    let line = model.record_check_outcome(check, &result);
+    Some((line, !result.passed()))
 }
 
 /// Check `subject` as far as `scope` reaches with the slots' facts, stating
