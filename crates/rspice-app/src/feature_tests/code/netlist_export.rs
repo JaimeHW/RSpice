@@ -237,3 +237,109 @@ fn an_export_before_the_first_run_runs_the_analysis_run_chooses() {
         );
     }
 }
+
+/// A save dialog that keeps the name it was asked to suggest, and answers
+/// with `self.path`.
+struct SuggestsName {
+    path: std::path::PathBuf,
+    suggested: std::cell::RefCell<Option<String>>,
+}
+
+impl ExportWorkflowIo for SuggestsName {
+    fn show_save_dialog(
+        &self,
+        config: rspice_app_services::workbench::workflows::export_workflow::SaveDialogConfig<'_>,
+    ) -> Result<Option<std::path::PathBuf>, String> {
+        self.suggested.replace(Some(config.default_name.to_owned()));
+        Ok(Some(self.path.clone()))
+    }
+
+    fn write_text_file(&self, path: &std::path::Path, contents: &str) -> Result<(), String> {
+        SavesTo(path.to_path_buf()).write_text_file(path, contents)
+    }
+
+    fn write_waveform_csv(
+        &self,
+        _dataset: &rspice_app_services::io::WaveformDataset,
+        _path: &std::path::Path,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Exported from inside a block, the netlist is still the design the test
+/// runs, and the save dialog suggests that design's name, not the block's.
+#[test]
+fn a_netlist_exported_from_inside_a_block_is_named_after_its_design() {
+    use rspice_app_design::workbench::app::dialogs::hierarchy::create::{
+        commit_create_hierarchy, open_create_hierarchy_dialog,
+    };
+    let mut app = crate::RSpiceApp::test_instance();
+    app.state.open_project_session();
+    rspice_app_state::workbench::examples::load_example(
+        "RC Lowpass Filter",
+        &mut app.state.model.schematic,
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let top = app
+        .state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference();
+    let block = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter(|component| component.name == "R1" || component.name == "C1")
+        .map(|component| component.id)
+        .collect::<Vec<_>>();
+    for id in block {
+        app.state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_component(id);
+    }
+    open_create_hierarchy_dialog(
+        &mut app.state.design.create_hierarchy,
+        &app.state.model,
+        &mut app.state.workbench,
+    );
+    app.state.design.create_hierarchy.descend = true;
+    commit_create_hierarchy(
+        &mut app.state.design.create_hierarchy,
+        &mut app.state.design.symbol,
+        &mut app.state.model,
+        &app.state.workbench,
+    )
+    .expect("the block is created");
+    let inside = app
+        .state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference();
+    assert_ne!(inside.cell, top.cell, "the reader stands inside the block");
+
+    let folder = std::env::temp_dir().join(format!("rspice_block_export_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let io = SuggestsName {
+        path: folder.join("design.spice"),
+        suggested: std::cell::RefCell::new(None),
+    };
+    action_export_netlist_with_io(&mut app.state.model, &mut app.state.workbench, &io);
+    let deck = std::fs::read_to_string(folder.join("design.spice")).expect("the deck is written");
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(
+        deck.lines()
+            .any(|line| line.to_ascii_lowercase().starts_with(".subckt")),
+        "the deck holds the block as a cell of the design:\n{deck}"
+    );
+    assert_eq!(io.suggested.take(), Some(format!("{}.spice", top.cell)));
+}
