@@ -340,14 +340,10 @@ pub(crate) struct WorkbenchWire {
     netlist_outline_collapsed: BTreeSet<rspice_app_state::state::OutlineSectionKind>,
     #[serde(default)]
     command_query: String,
-    // A `specialist_tool_browser` block from older sessions is ignored: the
-    // browser and the workspaces it listed are retired.
     #[serde(default)]
     report_authoring: ReportAuthoringState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_editor_recovery: Option<ModelEditorRecoveryDraft>,
-    // A `pdk_technology_authoring` block from older sessions is ignored: it
-    // recovered the retired PDK technology administrator's unsaved draft.
 }
 
 /// What a session keeps of [`WorkbenchSession`], as it is written: borrowed, so
