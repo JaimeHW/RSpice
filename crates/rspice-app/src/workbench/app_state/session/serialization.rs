@@ -333,8 +333,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
             native_project_binding_receipt: Option<serde_json::Value>,
             #[serde(default)]
             browser_project_binding_receipt: Option<serde_json::Value>,
-            // Sessions written before this field always had a project open.
-            #[serde(default)]
             no_project_open: bool,
         }
 
@@ -787,20 +785,6 @@ mod tests {
         let restored = relaunch(saved_session(&mut closed));
         assert!(!restored.platform.project_lifecycle.is_open());
         restored.assert_project_open_fact();
-
-        let mut session = serde_json::to_value(AppState::default()).expect("session serializes");
-        let field = session
-            .as_object_mut()
-            .expect("session object")
-            .remove("no_project_open");
-        assert_eq!(field, Some(serde_json::Value::Bool(false)));
-        let older: AppState =
-            serde_json::from_value(session).expect("a session without the field restores");
-        assert!(
-            older.platform.project_lifecycle.is_open(),
-            "sessions written before the field always had a project open"
-        );
-        older.assert_project_open_fact();
     }
 
     /// The probe map of the shown run comes back with the drawing it was
