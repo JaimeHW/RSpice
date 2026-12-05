@@ -13,14 +13,13 @@ use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
 use super::{
     Across, Dash, Down, Effects, Fill, Graphic, KicadSchematic, Label, LabelKind, LabelShape,
-    LibSymbol, Mirror, Pin, PinShape, PinType, Property, Stroke, Symbol,
+    LibSymbol, Mirror, Pin, PinShape, PinType, Property, Sheet, Stroke, Symbol,
 };
 use crate::foreign_schematic::{
     ForeignAttribute, ForeignFlag, ForeignFlagKind, ForeignImage, ForeignLabelShape,
     ForeignLettering, ForeignOrientation, ForeignPaper, ForeignPin, ForeignPoint, ForeignSchematic,
-    ForeignShape, ForeignSheet, ForeignSheetPin, ForeignStyle, ForeignSymbol,
-    ForeignSymbolDefinition, ForeignTable, ForeignText, ForeignTextKind, ForeignTitleBlock,
-    ForeignTool, ForeignValuePiece, ForeignWindow,
+    ForeignShape, ForeignStyle, ForeignSymbol, ForeignSymbolDefinition, ForeignTable, ForeignText,
+    ForeignTextKind, ForeignTitleBlock, ForeignTool, ForeignValuePiece, ForeignWindow,
 };
 use crate::schematic::label_layout::{CAP_HEIGHT_EM, IMPORTED_TEXT_WORLD, TextEdge};
 
@@ -43,9 +42,22 @@ const STANDARD_TEXT: i32 = 12_700;
 /// The net names KiCad's SPICE netlist writes as node 0.
 const GROUND_NETS: [&str; 2] = ["GND", "0"];
 
+/// The field a sheet symbol carries its child's file in.
+pub const SHEET_FILE_FIELD: &str = "Sheetfile";
+/// The field a sheet symbol carries the hierarchical path inside it in.
+pub const SHEET_PATH_FIELD: &str = "Sheetpath";
+
 impl KicadSchematic {
-    /// The drawing in the shared record set every importer reads.
+    /// The drawing in the shared record set every importer reads, as the
+    /// root of its hierarchy.
     pub fn into_foreign(self) -> ForeignSchematic {
+        let path = format!("/{}", self.uuid);
+        self.into_foreign_at(&path)
+    }
+
+    /// The drawing as the sheet at hierarchical path `path` shows it: each
+    /// part with the designator KiCad's instance data gives it there.
+    pub fn into_foreign_at(self, path: &str) -> ForeignSchematic {
         let mut drawing = ForeignSchematic::new(ForeignTool::Kicad);
         let mut notices = self.notices.clone();
         drawing.wires.clone_from(&self.wires);
@@ -82,7 +94,7 @@ impl KicadSchematic {
                 continue;
             };
             let resolved = self.inherited(library);
-            let mut placed = foreign_symbol(symbol, &resolved);
+            let mut placed = foreign_symbol(symbol, &resolved, path);
             // A power symbol is a net's flag and simulates as nothing.
             if resolved.power.is_none() {
                 let simulated = super::simulation::simulate(&mut placed);
@@ -218,26 +230,9 @@ impl KicadSchematic {
         drawing
             .shapes
             .extend(self.graphics.iter().filter_map(foreign_shape));
-        drawing.sheets = self
-            .sheets
-            .iter()
-            .map(|sheet| ForeignSheet {
-                name: sheet.name.clone(),
-                file: sheet.file.clone(),
-                position: sheet.at,
-                size: sheet.size,
-                pins: sheet
-                    .pins
-                    .iter()
-                    .map(|pin| ForeignSheetPin {
-                        name: pin.name.clone(),
-                        position: pin.at,
-                        shape: label_shape(pin.shape),
-                    })
-                    .collect(),
-                line: sheet.line,
-            })
-            .collect();
+        drawing
+            .symbols
+            .extend(self.sheets.iter().map(|sheet| sheet_symbol(sheet, path)));
         drawing.images = self
             .images
             .iter()
@@ -406,7 +401,96 @@ pub(super) fn orientation(angle: i32, mirror: Option<Mirror>) -> ForeignOrientat
     }
 }
 
-fn foreign_symbol(symbol: &Symbol, library: &LibSymbol) -> ForeignSymbol {
+/// A sheet symbol as the block it places: its box, a pin at each sheet pin
+/// named as the child's hierarchical label is, and its name and file
+/// lettered where KiCad letters them. Its fields carry the child's file and
+/// the hierarchical path inside this copy of it.
+fn sheet_symbol(sheet: &Sheet, path: &str) -> ForeignSymbol {
+    let local = |point: ForeignPoint| ForeignPoint::new(point.x - sheet.at.x, point.y - sheet.at.y);
+    let pins = sheet
+        .pins
+        .iter()
+        .enumerate()
+        .map(|(index, pin)| ForeignPin {
+            name: pin.name.clone(),
+            spice_order: index + 1,
+            position: local(pin.at),
+            // KiCad letters a sheet pin's name inside the box, past its
+            // label's outline: a glyph and its text offset in.
+            name_offset: Some(pin.effects.size.1 * 23 / 20),
+            ..ForeignPin::default()
+        })
+        .collect();
+    let texts = sheet
+        .properties
+        .iter()
+        .filter(|field| !field.effects.hidden)
+        .filter_map(|field| {
+            let text = if field.name.eq_ignore_ascii_case(SHEET_FILE_FIELD)
+                || field.name.eq_ignore_ascii_case("Sheet file")
+            {
+                format!("File: {}", field.value)
+            } else if field.name.eq_ignore_ascii_case("Sheetname")
+                || field.name.eq_ignore_ascii_case("Sheet name")
+            {
+                field.value.clone()
+            } else {
+                return None;
+            };
+            Some(ForeignText {
+                position: local(field.at),
+                kind: ForeignTextKind::Comment,
+                text,
+                line: sheet.line,
+                lettering: lettering(&field.effects, field.angle),
+            })
+        })
+        .collect();
+    let stem = sheet.file.rsplit(['/', '\\']).next().unwrap_or(&sheet.file);
+    let stem = stem.strip_suffix(".kicad_sch").unwrap_or(stem);
+    // A sheet's name may hold anything; an instance name is one word.
+    let name = sheet
+        .name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect::<String>();
+    ForeignSymbol {
+        symbol: stem.to_owned(),
+        position: sheet.at,
+        orientation: ForeignOrientation::default(),
+        attributes: vec![
+            ForeignAttribute {
+                name: "InstName".to_owned(),
+                value: name,
+            },
+            ForeignAttribute {
+                name: SHEET_FILE_FIELD.to_owned(),
+                value: sheet.file.clone(),
+            },
+            ForeignAttribute {
+                name: SHEET_PATH_FIELD.to_owned(),
+                value: format!("{path}/{}", sheet.uuid),
+            },
+        ],
+        windows: Vec::new(),
+        value_pieces: Vec::new(),
+        embedded: Some(ForeignSymbolDefinition {
+            symbol_type: String::new(),
+            pins,
+            shapes: vec![ForeignShape::Rectangle(
+                ForeignPoint::default(),
+                sheet.size,
+                style(sheet.stroke, sheet.fill),
+            )],
+            attributes: Vec::new(),
+            windows: Vec::new(),
+            texts,
+        }),
+        line: sheet.line,
+    }
+}
+
+fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSymbol {
     let in_unit = |unit: u32, style: u32| {
         (unit == 0 || unit == symbol.unit) && (style == 0 || style == symbol.body_style)
     };
@@ -464,9 +548,13 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol) -> ForeignSymbol {
             None => fields.push((property.name.clone(), property.value.clone())),
         }
     }
-    // The designator a path states wins over the field's own, which KiCad
-    // keeps only as the last one shown.
-    if let Some(instance) = symbol.instances.first()
+    // The designator the sheet's path states wins over the field's own,
+    // which KiCad keeps only as the last one shown.
+    if let Some(instance) = symbol
+        .instances
+        .iter()
+        .find(|instance| instance.path == path)
+        .or_else(|| symbol.instances.first())
         && !instance.reference.is_empty()
         && let Some((_, value)) = fields
             .iter_mut()

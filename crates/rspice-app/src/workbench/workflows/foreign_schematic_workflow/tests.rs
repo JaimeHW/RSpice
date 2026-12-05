@@ -1939,3 +1939,123 @@ fn a_kicad_schematic_keeps_its_paper_place_and_title_block() {
         ]
     );
 }
+
+/// A KiCad sheet used twice is one cell, its ports named by its
+/// hierarchical labels, placed once per sheet and named by KiCad's sheet
+/// name. Its parts take the designators KiCad gives them in the first copy;
+/// the other copy's parts are named by its path, and the log says which
+/// designator KiCad gives each.
+#[test]
+fn a_kicad_sheet_used_twice_is_one_cell_placed_per_sheet() {
+    let folder = drawing_folder();
+    let resistor = r##"(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))
+			(symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "R_1_1"
+				(pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+				(pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2"))))"##;
+    let sheet = |name: &str, uuid: &str, y: f64| {
+        format!(
+            r##"(sheet (at 100 {y}) (size 15 10) (stroke (width 0.1524) (type solid)) (fill (color 0 0 0 0))
+		(uuid "{uuid}")
+		(property "Sheetname" "{name}" (at 100 {top} 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+		(property "Sheetfile" "amp.kicad_sch" (at 100 {bottom} 0) (effects (font (size 1.27 1.27)) (justify left top)))
+		(pin "in" input (at 100 {pin} 180) (effects (font (size 1.27 1.27)) (justify left)))
+		(pin "out" output (at 115 {pin} 0) (effects (font (size 1.27 1.27)) (justify right))))"##,
+            top = y - 0.7,
+            bottom = y + 10.6,
+            pin = y + 5.08,
+        )
+    };
+    std::fs::write(
+        folder.join("top.kicad_sch"),
+        format!(
+            r##"(kicad_sch (version 20250114) (generator "eeschema") (uuid "root") (paper "A4")
+	(lib_symbols)
+	{}
+	{}
+	(label "a" (at 100 55.08 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+	(label "b" (at 115 55.08 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+	(label "b" (at 100 85.08 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+	(label "c" (at 115 85.08 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+)"##,
+            sheet("amp1", "one", 50.0),
+            sheet("amp2", "two", 80.0)
+        ),
+    )
+    .expect("top sheet");
+    std::fs::write(
+        folder.join("amp.kicad_sch"),
+        format!(
+            r##"(kicad_sch (version 20250114) (generator "eeschema") (uuid "child") (paper "A4")
+	(lib_symbols {resistor})
+	(symbol (lib_id "Device:R") (at 50.8 50.8 0) (unit 1)
+		(property "Reference" "R?" (at 53 50 0) (effects (font (size 1.27 1.27))))
+		(property "Value" "1k" (at 53 52 0) (effects (font (size 1.27 1.27))))
+		(instances (project "top"
+			(path "/root/one" (reference "R101") (unit 1))
+			(path "/root/two" (reference "R201") (unit 1)))))
+	(hierarchical_label "in" (shape input) (at 50.8 46.99 180) (effects (font (size 1.27 1.27)) (justify right)))
+	(hierarchical_label "out" (shape output) (at 50.8 54.61 0) (effects (font (size 1.27 1.27)) (justify left)))
+)"##
+        ),
+    )
+    .expect("child sheet");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    import_foreign_schematic_file(
+        &mut app,
+        &folder.join("top.kicad_sch"),
+        ForeignTool::Kicad,
+        &mut replace,
+    )
+    .expect("the schematic imports");
+    std::fs::remove_dir_all(&folder).ok();
+    let model = &app.state.model;
+    let library = model.workspace.content.active_view.library.clone();
+    let blocks = model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .filter_map(|part| {
+            let cell = part.library_cell.as_ref()?;
+            Some((part.name.clone(), cell.cell.clone()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        blocks,
+        [
+            ("amp1".to_owned(), "amp".to_owned()),
+            ("amp2".to_owned(), "amp".to_owned())
+        ]
+    );
+    let child = model
+        .workspace
+        .schematic_editor(&CellViewRef::new(&library, "amp", "schematic").key())
+        .expect("the sheet's schematic");
+    let mut parts = child
+        .document()
+        .components
+        .iter()
+        .map(|part| (part.name.clone(), part.value.clone()))
+        .collect::<Vec<_>>();
+    parts.sort();
+    assert_eq!(
+        parts,
+        [
+            ("P1".to_owned(), "in".to_owned()),
+            ("P2".to_owned(), "out".to_owned()),
+            ("R101".to_owned(), "1k".to_owned())
+        ]
+    );
+    let log = model
+        .log_buffer
+        .entries()
+        .map(|entry| entry.message.clone())
+        .collect::<Vec<_>>();
+    assert!(
+        log.iter().any(|message| message
+            == "Sheet amp2 places amp.kicad_sch again, so RSpice names its parts amp2/R101, where KiCad letters R201."),
+        "{log:#?}"
+    );
+}

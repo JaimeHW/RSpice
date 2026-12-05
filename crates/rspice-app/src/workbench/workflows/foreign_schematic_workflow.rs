@@ -26,7 +26,8 @@ use rspice_design::foreign_schematic::ForeignTitleBlock;
 use rspice_design::foreign_schematic::{
     ForeignCard, ForeignCardRole, ForeignLibrary, ForeignNoticeSeverity, ForeignSymbolCell,
     ForeignTool, InstalledForeignLibrary, bind_instances_to_sources, decode_foreign_text,
-    foreign_directive_cards, import_foreign_schematic, parse_asc, parse_kicad_sch, parse_qsch,
+    foreign_directive_cards, import_foreign_schematic, parse_asc, parse_kicad_sch,
+    parse_kicad_sch_at, parse_qsch,
 };
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design_model::design_management::{DesignManagementCatalog, DrawingSheetTitleFieldId};
@@ -183,7 +184,7 @@ pub(crate) fn import_foreign_schematic_file(
         // As a netlist opened with no project open is: a project named after
         // the file, made only once the file reads as a drawing, so a file
         // that does not leaves the landing as it was.
-        read_drawing(tool, path)?;
+        read_drawing(tool, path, None)?;
         app.state
             .create_imported_schematic_project(&source)
             .map_err(|refusal| format!("The schematic cannot be imported: {refusal}"))?;
@@ -197,8 +198,8 @@ pub(crate) fn import_foreign_schematic_file(
         .library
         .clone();
     let access = InstalledForeignLibrary::for_drawing(tool, path);
-    let mut seen = HashSet::from([path.to_path_buf()]);
-    let mut tree = import_tree(tool, path, &access, &library, &mut seen, true)?;
+    let mut within = HashSet::from([path.to_path_buf()]);
+    let mut tree = import_tree(tool, path, None, &access, &library, &mut within, true)?;
     rename_taken_cells(&app.state, &library, &mut tree);
     let mut plan = plan_from_cards(
         std::mem::take(&mut tree.cards),
@@ -366,16 +367,22 @@ fn import_summary(
     summary
 }
 
+/// Reads the drawing at `path`; a KiCad sheet as the copy at hierarchical
+/// path `sheet_path` shows it, when it is one.
 fn read_drawing(
     tool: ForeignTool,
     path: &Path,
+    sheet_path: Option<&str>,
 ) -> Result<rspice_design::foreign_schematic::ForeignSchematic, String> {
     let bytes = std::fs::read(path)
         .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
-    match tool {
-        ForeignTool::Ltspice => parse_asc(&decode_foreign_text(&bytes)),
-        ForeignTool::Qspice => parse_qsch(&bytes),
-        ForeignTool::Kicad => parse_kicad_sch(&decode_foreign_text(&bytes)),
+    match (tool, sheet_path) {
+        (ForeignTool::Ltspice, _) => parse_asc(&decode_foreign_text(&bytes)),
+        (ForeignTool::Qspice, _) => parse_qsch(&bytes),
+        (ForeignTool::Kicad, None) => parse_kicad_sch(&decode_foreign_text(&bytes)),
+        (ForeignTool::Kicad, Some(sheet)) => {
+            parse_kicad_sch_at(&decode_foreign_text(&bytes), sheet)
+        }
     }
     .map_err(|error| {
         format!(
@@ -387,17 +394,20 @@ fn read_drawing(
 }
 
 /// Imports a drawing and, depth first, the schematic of every block it
-/// places. A block's own model text, parameters and includes come with it;
-/// its analyses do not, as the source program ignores them too.
+/// places, `within` holding the drawings it is inside, which it does not
+/// place again. A block's own model text, parameters and includes come with
+/// it; its analyses do not, as the source program ignores them too. A
+/// KiCad sheet is read as its first copy, at `sheet_path`, shows it.
 fn import_tree(
     tool: ForeignTool,
     path: &Path,
+    sheet_path: Option<&str>,
     access: &InstalledForeignLibrary,
     library: &str,
-    seen: &mut HashSet<PathBuf>,
+    within: &mut HashSet<PathBuf>,
     top: bool,
 ) -> Result<ImportedTree, String> {
-    let drawing = read_drawing(tool, path)?;
+    let drawing = read_drawing(tool, path, sheet_path)?;
     let imported = import_foreign_schematic(&drawing, library, access);
     let stated = StatedSheet {
         paper: drawing.paper,
@@ -450,15 +460,20 @@ fn import_tree(
     };
     for cell in imported.cells {
         let schematic = match &cell.schematic {
-            Some(block) if seen.insert(block.clone()) => {
+            Some(block) if within.insert(block.clone()) => {
                 let child = import_tree(
                     tool,
                     block,
+                    cell.sheet_paths.first().map(|(_, path)| path.as_str()),
                     &access.for_another_drawing(block),
                     library,
-                    seen,
+                    within,
                     false,
-                )?;
+                );
+                within.remove(block);
+                let child = child?;
+                tree.notices
+                    .extend(copies_named_by_path(tool, block, &cell));
                 tree.cards.extend(child.cards);
                 tree.model_cards.extend(child.model_cards);
                 tree.notices.extend(child.notices);
@@ -472,6 +487,56 @@ fn import_tree(
         tree.cells.push((cell, schematic));
     }
     Ok(tree)
+}
+
+/// What RSpice calls the parts of each further copy of a KiCad sheet that
+/// KiCad letters otherwise: one cell holds the sheet, lettered as its first
+/// copy is, and a part of another copy is named by that copy's path, as a
+/// part inside any block placed twice is.
+fn copies_named_by_path(
+    tool: ForeignTool,
+    block: &Path,
+    cell: &ForeignSymbolCell,
+) -> Vec<(ForeignNoticeSeverity, String)> {
+    let designators = |path: &str| {
+        read_drawing(tool, block, Some(path))
+            .map(|drawing| {
+                drawing
+                    .symbols
+                    .iter()
+                    .map(|symbol| symbol.attribute("InstName").unwrap_or_default().to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+    let Some(((_, first), others)) = cell.sheet_paths.split_first() else {
+        return Vec::new();
+    };
+    let lettered = designators(first);
+    let file = block
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    others
+        .iter()
+        .filter_map(|(copy, path)| {
+            let (ours, theirs): (Vec<_>, Vec<_>) = lettered
+                .iter()
+                .zip(designators(path))
+                .filter(|(ours, theirs)| **ours != *theirs && !ours.starts_with('#'))
+                .map(|(ours, theirs)| (format!("{copy}/{ours}"), theirs))
+                .unzip();
+            (!ours.is_empty()).then(|| {
+                (
+                    ForeignNoticeSeverity::Notice,
+                    format!(
+                        "Sheet {copy} places {file} again, so RSpice names its parts {}, where KiCad letters {}.",
+                        ours.join(", "),
+                        theirs.join(", ")
+                    ),
+                )
+            })
+        })
+        .collect()
 }
 
 /// Gives each imported cell a name its library does not hold yet, and

@@ -1123,7 +1123,7 @@ fn a_qspice_block_names_the_schematic_its_value_names() {
     let mut source = library();
     source
         .blocks
-        .insert("buck".to_owned(), PathBuf::from("Buck.qsch"));
+        .insert("buck.qsch".to_owned(), PathBuf::from("Buck.qsch"));
     let imported = import_foreign_schematic(&drawing, "work", &source);
     let [cell] = imported.cells.as_slice() else {
         panic!("{:?}", imported.cells);
@@ -1158,7 +1158,7 @@ fn a_block_schematic_numbers_its_ports_in_the_order_of_the_symbol_pins() {
     let mut source = library();
     source
         .blocks
-        .insert("buck".to_owned(), PathBuf::from("Buck.qsch"));
+        .insert("buck.qsch".to_owned(), PathBuf::from("Buck.qsch"));
     let drawing = parse_qsch(&qsch_bytes(DRAWING)).unwrap();
     let imported = import_foreign_schematic(&drawing, "work", &source);
     let cell = imported.cells.first().expect("the block's cell");

@@ -20,6 +20,7 @@ use rspice_design_model::symbol_pin::SymbolPinSide;
 use super::behaviour::qspice_behaviour;
 use super::directives::{defined_model_names, foreign_directive_cards, text_block_cards};
 use super::functional::{Functional, FunctionalPlan, SourceNets, ltspice_gate, ltspice_opamp};
+use super::kicad::drawing::{SHEET_FILE_FIELD, SHEET_PATH_FIELD};
 use super::mapping::{
     LTSPICE_AWAITING_NATIVE_PARTS, NativeKind, NativeMapping, ltspice_builtin_definition,
     native_mapping, qspice_refusal, source_value, spice_text, spice_tokens,
@@ -105,9 +106,9 @@ pub trait ForeignLibrary {
     /// without the drawing defining it (LTspice's `standard.dio`, QSPICE's
     /// `Diode.txt`).
     fn model_card(&self, name: &str) -> Option<String>;
-    /// The schematic beside the drawing that a QSPICE block of this name
-    /// draws the insides of.
-    fn block_schematic(&self, _name: &str) -> Option<PathBuf> {
+    /// The schematic file, named relative to the drawing's folder, that a
+    /// block draws the insides of, when it is there.
+    fn block_schematic(&self, _file: &str) -> Option<PathBuf> {
         None
     }
     /// The ports of subcircuit `name` in the model file `file`, in the
@@ -210,6 +211,10 @@ pub struct ForeignSymbolCell {
     pub location: Option<String>,
     /// The schematic that defines a hierarchical block's insides.
     pub schematic: Option<PathBuf>,
+    /// Each copy of a KiCad sheet the cell places, by its instance name,
+    /// with the hierarchical path inside it, which picks the designators
+    /// its parts letter; the first copy's are the cell's.
+    pub sheet_paths: Vec<(String, String)>,
     /// The model or subcircuit its instances write; `None` for a
     /// hierarchical block.
     pub model: Option<String>,
@@ -577,7 +582,7 @@ impl Builder<'_> {
             Some(definition) => (
                 Some(definition.clone()),
                 None,
-                self.qspice_block_schematic(symbol, definition),
+                self.block_schematic(symbol, definition),
             ),
             None => match self.access.symbol(&symbol.symbol) {
                 Some(source) => (
@@ -592,11 +597,17 @@ impl Builder<'_> {
 
     /// The schematic a QSPICE symbol with no device or library of its own
     /// is a block of: the one its value names, beside the drawing.
-    fn qspice_block_schematic(
+    fn block_schematic(
         &self,
         symbol: &ForeignSymbol,
         definition: &ForeignSymbolDefinition,
     ) -> Option<PathBuf> {
+        // A KiCad sheet names its child's file.
+        if self.drawing.tool == ForeignTool::Kicad {
+            return symbol
+                .attribute(SHEET_FILE_FIELD)
+                .and_then(|file| self.access.block_schematic(file));
+        }
         if self.drawing.tool != ForeignTool::Qspice
             || !definition.symbol_type.trim().is_empty()
             || attribute(&definition.attributes, QSPICE_LIBRARY_FILE).is_some()
@@ -605,7 +616,7 @@ impl Builder<'_> {
         }
         let value = symbol.attribute("Value")?.trim();
         (!value.is_empty() && !value.contains(char::is_whitespace))
-            .then(|| self.access.block_schematic(value))
+            .then(|| self.access.block_schematic(&format!("{value}.qsch")))
             .flatten()
     }
 
@@ -1759,8 +1770,15 @@ impl Builder<'_> {
             definition.pins,
             model.unwrap_or_default().to_ascii_lowercase()
         );
-        if let Some(index) = self.cell_index.get(&key) {
-            return *index;
+        let sheet_path = symbol.attribute(SHEET_PATH_FIELD).map(|path| {
+            (
+                symbol.attribute("InstName").unwrap_or_default().to_owned(),
+                path.to_owned(),
+            )
+        });
+        if let Some(index) = self.cell_index.get(&key).copied() {
+            self.cells[index].sheet_paths.extend(sheet_path);
+            return index;
         }
         // A QSPICE block's symbol has no name; its schematic does.
         let stem = schematic
@@ -1916,6 +1934,7 @@ impl Builder<'_> {
             source_symbol: symbol.symbol.clone(),
             location,
             schematic,
+            sheet_paths: sheet_path.into_iter().collect(),
             model: model.map(str::to_owned),
             template: None,
             source: None,

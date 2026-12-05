@@ -183,8 +183,8 @@ impl ForeignLibrary for InstalledForeignLibrary {
         super::import::subcircuit_ports_in(&decode_foreign_text(&bytes), name)
     }
 
-    fn block_schematic(&self, name: &str) -> Option<PathBuf> {
-        Some(self.beside.join(format!("{name}.qsch"))).filter(|path| path.is_file())
+    fn block_schematic(&self, file: &str) -> Option<PathBuf> {
+        Some(self.beside.join(file)).filter(|path| path.is_file())
     }
 }
 

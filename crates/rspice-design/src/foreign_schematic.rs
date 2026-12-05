@@ -32,7 +32,7 @@ pub use import::{
     bind_instances_to_sources, import_foreign_schematic,
 };
 pub use installed::{InstalledForeignLibrary, is_encrypted};
-pub use kicad::parse_kicad_sch;
+pub use kicad::{parse_kicad_sch, parse_kicad_sch_at};
 pub use ltspice::{parse_asc, parse_asy};
 pub use qspice::parse_qsch;
 
@@ -451,29 +451,6 @@ pub struct ForeignDataFlag {
     pub expression: String,
 }
 
-/// A pin on a sheet symbol's edge (KiCad), joining the child schematic's
-/// hierarchical label of the same name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForeignSheetPin {
-    pub name: String,
-    pub position: ForeignPoint,
-    pub shape: ForeignLabelShape,
-}
-
-/// A box standing for a child schematic (KiCad's sheet symbol).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForeignSheet {
-    /// The name lettered over the box.
-    pub name: String,
-    /// The child schematic's file, relative to this drawing's folder.
-    pub file: String,
-    /// The box's top-left corner and its width and height.
-    pub position: ForeignPoint,
-    pub size: ForeignPoint,
-    pub pins: Vec<ForeignSheetPin>,
-    pub line: usize,
-}
-
 /// A bitmap placed on the drawing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeignImage {
@@ -533,7 +510,6 @@ pub struct ForeignSchematic {
     pub buses: Vec<(ForeignPoint, ForeignPoint)>,
     /// Points the drawing marks as meant to join nothing.
     pub no_connects: Vec<ForeignPoint>,
-    pub sheets: Vec<ForeignSheet>,
     pub images: Vec<ForeignImage>,
     pub tables: Vec<ForeignTable>,
     pub title_block: Option<ForeignTitleBlock>,
@@ -560,7 +536,6 @@ impl ForeignSchematic {
             bus_taps: Vec::new(),
             buses: Vec::new(),
             no_connects: Vec::new(),
-            sheets: Vec::new(),
             images: Vec::new(),
             tables: Vec::new(),
             title_block: None,

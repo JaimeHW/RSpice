@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use super::{ForeignParseError, ForeignPoint, ForeignSchematic};
 
-mod drawing;
+pub(super) mod drawing;
 #[cfg(test)]
 mod import_tests;
 mod simulation;
@@ -31,6 +31,13 @@ pub(super) fn standard_text_percent() -> u16 {
 /// Reads a `.kicad_sch` file as a foreign drawing.
 pub fn parse_kicad_sch(text: &str) -> Result<ForeignSchematic, ForeignParseError> {
     Ok(read_kicad_schematic(text)?.into_foreign())
+}
+
+/// Reads a `.kicad_sch` file as the sheet at hierarchical path `path` shows
+/// it: a child schematic, each of its parts lettered with the designator
+/// KiCad gives it in that copy.
+pub fn parse_kicad_sch_at(text: &str, path: &str) -> Result<ForeignSchematic, ForeignParseError> {
+    Ok(read_kicad_schematic(text)?.into_foreign_at(path))
 }
 
 /// KiCad's internal units in a millimetre: one unit is 100 nm.
@@ -633,6 +640,9 @@ pub struct Sheet {
     pub properties: Vec<Property>,
     pub pins: Vec<SheetPin>,
     pub exclude_from_sim: bool,
+    /// The step this sheet adds to the hierarchical path of everything
+    /// inside it.
+    pub uuid: String,
     pub line: usize,
 }
 
@@ -690,6 +700,9 @@ pub struct BusEntry {
 pub struct KicadSchematic {
     pub version: u32,
     pub generator: String,
+    /// The file's own identity: the first step of every hierarchical path
+    /// when it is the root sheet.
+    pub uuid: String,
     pub paper: Option<Paper>,
     pub title_block: Option<TitleBlock>,
     pub lib_symbols: Vec<LibSymbol>,
@@ -790,6 +803,7 @@ pub fn read_kicad_schematic(text: &str) -> Result<KicadSchematic, ForeignParseEr
         match node.head.as_str() {
             "version" => {}
             "generator" => schematic.generator = node.arg(0).unwrap_or_default().to_owned(),
+            "uuid" => schematic.uuid = node.arg(0).unwrap_or_default().to_owned(),
             "paper" => schematic.paper = Some(paper(node)),
             "title_block" => schematic.title_block = Some(title_block(node)),
             "lib_symbols" => {
@@ -1257,6 +1271,7 @@ impl Reader {
             properties,
             pins,
             exclude_from_sim: node.child("exclude_from_sim").is_some_and(yes),
+            uuid: node.child_text("uuid").unwrap_or_default().to_owned(),
             line: node.line,
         })
     }
