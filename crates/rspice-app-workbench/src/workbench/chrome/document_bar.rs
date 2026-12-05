@@ -464,7 +464,7 @@ impl TabWidth {
         let floor = TAB_PADDING_X
             + text_width(painter, kept, &font)
             + kind
-            + mark_width(document.dirty, closable)
+            + mark_width(painter.ctx(), document.dirty, closable)
             + 1.0;
         Self {
             whole,
@@ -533,7 +533,7 @@ fn hug_cut_tabs(
     let font = theme::sans(tokens::FS_1, FontWeight::Regular);
     // Half a point to spare, so the tab paints the same cut in that room.
     let hugged = |index: usize, width: f32| {
-        let around = TAB_PADDING_X + mark_width(documents[index].dirty, closable[index]);
+        let around = TAB_PADDING_X + mark_width(ui.ctx(), documents[index].dirty, closable[index]);
         let text = cut_label(ui, &documents[index], &font, width - around);
         (around + text_width(ui.painter(), text, &font) + 0.5).min(width)
     };
@@ -1591,7 +1591,7 @@ pub fn natural_tab_width(painter: &egui::Painter, label: &str, dirty: bool, clos
         label.to_owned(),
         &theme::sans(tokens::FS_1, FontWeight::Regular),
     );
-    (TAB_PADDING_X + label_width + mark_width(dirty, closable)).min(TAB_MAX_WIDTH)
+    (TAB_PADDING_X + label_width + mark_width(painter.ctx(), dirty, closable)).min(TAB_MAX_WIDTH)
 }
 
 fn text_width(painter: &egui::Painter, text: String, font: &egui::FontId) -> f32 {
@@ -1718,7 +1718,7 @@ fn document_tab(
         t.color.text_dim
     };
     let label_left = rect.left() + TAB_PADDING_X;
-    let label_right = rect.right() - mark_width(dirty, closable);
+    let label_right = rect.right() - mark_width(ui.ctx(), dirty, closable);
     let label_clip = egui::Rect::from_min_max(
         egui::pos2(label_left, rect.top()),
         egui::pos2(label_right.max(label_left), rect.bottom()),
@@ -1745,8 +1745,18 @@ fn document_tab(
         Vec2::splat(TAB_MARK_SIZE),
     );
     let paint_dirty = || paint_unsaved_dot(ui, mark.center());
+    let dot_before_close = dot_beside_close(ui.ctx(), dirty, closable);
     if dirty && !closable {
         paint_dirty();
+    }
+    if dot_before_close {
+        paint_unsaved_dot(
+            ui,
+            egui::pos2(
+                mark.left() - TAB_MARK_GAP - TAB_DIRTY_SIZE * 0.5,
+                mark.center().y,
+            ),
+        );
     }
     let mut close_clicked = false;
     if closable {
@@ -1759,8 +1769,13 @@ fn document_tab(
         );
         // An unsaved tab's marker holds the close's place and turns into
         // the close while the pointer is over the tab, as an editor's tab
-        // does, so a tab never shows both.
-        if dirty && !response.contains_pointer() && !close_response.contains_pointer() {
+        // does, so a tab never shows both. A finger hovers nowhere, so on
+        // touch the close stands at all times with the dot before it.
+        if dirty
+            && !dot_before_close
+            && !response.contains_pointer()
+            && !close_response.contains_pointer()
+        {
             paint_dirty();
         } else {
             if close_response.hovered() {
@@ -1802,12 +1817,27 @@ fn document_tab(
 
 /// The room a tab keeps after its name: the gap, the box for its dot or
 /// close and the room after it, or just its padding when it shows neither.
-fn mark_width(dirty: bool, closable: bool) -> f32 {
+/// A tab whose dot stands before its close keeps room for the dot too,
+/// with as much air on its name's side as the close's glyph leaves on the
+/// other.
+fn mark_width(ctx: &egui::Context, dirty: bool, closable: bool) -> f32 {
+    let dot = if dot_beside_close(ctx, dirty, closable) {
+        TAB_DIRTY_SIZE + 3.0 * TAB_MARK_GAP
+    } else {
+        0.0
+    };
     if dirty || closable {
-        TAB_MARK_GAP + TAB_MARK_SIZE + TAB_MARK_PADDING
+        TAB_MARK_GAP + dot + TAB_MARK_SIZE + TAB_MARK_PADDING
     } else {
         TAB_PADDING_X
     }
+}
+
+/// Whether an unsaved tab with a close shows its dot before the close
+/// rather than in its place: on touch, where no pointer hovers to turn the
+/// dot into the close, so a tap on the dot never closes the tab blind.
+fn dot_beside_close(ctx: &egui::Context, dirty: bool, closable: bool) -> bool {
+    dirty && closable && Tokens::get(ctx).metrics.is_touch()
 }
 
 #[cfg(test)]

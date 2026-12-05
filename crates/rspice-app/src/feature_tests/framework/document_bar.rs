@@ -415,6 +415,138 @@ fn an_active_tab_past_the_strips_edge_is_scrolled_into_view() {
     );
 }
 
+/// A finger hovers nowhere, so on touch an unsaved tab shows its close at
+/// all times with its dot just before it, where a mouse sees the dot alone
+/// until it points at the tab. A tap on the dot opens the tab and closes
+/// nothing; a tap on the close closes it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn on_touch_an_unsaved_tab_shows_its_close_beside_its_dot() {
+    use egui::epaint::Shape;
+
+    /// The closes and dots `shape` paints inside `tab`.
+    fn marks(
+        shape: &Shape,
+        tab: egui::Rect,
+        closes: &mut Vec<egui::Rect>,
+        dots: &mut Vec<egui::Pos2>,
+    ) {
+        match shape {
+            Shape::Text(text) if text.galley.text() == "\u{d7}" => {
+                let bounds = text.visual_bounding_rect();
+                if tab.contains(bounds.center()) {
+                    closes.push(bounds);
+                }
+            }
+            Shape::Circle(circle) if tab.contains(circle.center) => dots.push(circle.center),
+            Shape::Vec(shapes) => {
+                for shape in shapes {
+                    marks(shape, tab, closes, dots);
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Settle the strip and return the unsaved tab's bounds and the closes
+    /// and dots painted inside it.
+    fn unsaved_tab(
+        ctx: &egui::Context,
+        app: &mut RSpiceApp,
+    ) -> (egui::Rect, Vec<egui::Rect>, Vec<egui::Pos2>) {
+        let nodes = settled_strip(ctx, app);
+        let bounds = tab_nodes(&nodes)
+            .into_iter()
+            .find(|node| node.description() == Some("Unsaved changes. Press Delete to close."))
+            .and_then(egui::accesskit::Node::bounds)
+            .expect("the unsaved tab is in view");
+        let tab = egui::Rect::from_min_max(
+            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+        );
+        let output = strip_frame(ctx, app, Vec::new());
+        let (mut closes, mut dots) = (Vec::new(), Vec::new());
+        for clipped in &output.shapes {
+            marks(&clipped.shape, tab, &mut closes, &mut dots);
+        }
+        (tab, closes, dots)
+    }
+    fn tap(ctx: &egui::Context, app: &mut RSpiceApp, at: egui::Pos2) {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        strip_frame(ctx, app, vec![egui::Event::PointerMoved(at), press(true)]);
+        strip_frame(ctx, app, vec![press(false), egui::Event::PointerGone]);
+        strip_frame(ctx, app, Vec::new());
+    }
+
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    ctx.enable_accesskit();
+    // A schematic holds unsaved changes, behind the top one.
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    let top = app.state.model.workspace.content.active_view.clone();
+    let mut cell = rspice_app_state::state::Cell::new("stage");
+    cell.add_view(rspice_app_state::state::View::new(
+        "schematic",
+        ViewType::Schematic,
+    ));
+    app.state
+        .model
+        .library_manager
+        .get_library_mut(&top.library)
+        .expect("the project's library")
+        .add_cell(cell);
+    let unsaved = rspice_app_state::state::CellViewRef::new(&top.library, "stage", "schematic");
+    app.state.open_workspace_view(unsaved.clone());
+    app.state.model.mark_active_drawing(true);
+    assert!(activate_document(
+        &mut app.state,
+        &WorkspaceDocumentId::CellView(top)
+    ));
+    let unsaved_id = WorkspaceDocumentId::CellView(unsaved.clone());
+    let is_open = |app: &RSpiceApp| {
+        visible_documents(&app.state)
+            .iter()
+            .any(|document| document.id == unsaved_id)
+    };
+
+    // A mouse that points nowhere sees the dot alone.
+    let (_, closes, dots) = unsaved_tab(&ctx, &mut app);
+    assert!(
+        closes.is_empty(),
+        "under a mouse the close waits for the pointer: {closes:?}"
+    );
+    assert_eq!(dots.len(), 1, "the tab is marked unsaved");
+
+    // A finger sees the close, and the dot before it.
+    rspice_app_workbench::ui::Theme::default()
+        .apply_responsive_metrics_with_target(&ctx, Some(44.0));
+    let (tab, closes, dots) = unsaved_tab(&ctx, &mut app);
+    let ([close], [dot]) = (closes.as_slice(), dots.as_slice()) else {
+        panic!("on touch the tab shows one close and one dot: {closes:?}, {dots:?}");
+    };
+    assert!(
+        dot.x < close.left(),
+        "the dot {dot:?} stands before the close {close:?}"
+    );
+
+    tap(&ctx, &mut app, *dot);
+    assert!(is_open(&app), "a tap on the dot closed the tab {tab:?}");
+    assert_eq!(
+        app.state.model.workspace.content.active_view, unsaved,
+        "a tap on the dot opens the tab"
+    );
+
+    let (_, closes, _) = unsaved_tab(&ctx, &mut app);
+    tap(&ctx, &mut app, closes[0].center());
+    assert!(!is_open(&app), "a tap on the close closes the tab");
+}
+
 /// Frame the strip until its scroll has settled, and return what the last
 /// frame named for a screen reader.
 #[cfg(not(target_arch = "wasm32"))]
