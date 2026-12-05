@@ -437,6 +437,10 @@ pub struct ExportedDesignDeck {
     pub model_library_veriloga: Vec<rspice_simulation::veriloga::ModelLibraryVerilogAFiles>,
     /// What the netlist generator raised while writing the design.
     pub warnings: Vec<String>,
+    /// Why Run refuses the design the deck holds, in Run's words, when it
+    /// does: the deck is written all the same, as a netlister writes one and
+    /// leaves the models to the simulator.
+    pub run_refusal: Option<String>,
 }
 
 /// The design deck a run executes before its includes are read, with the
@@ -648,21 +652,34 @@ impl SimulationController {
         let deck = Self::design_run_deck(model)?;
         // The browser reads libraries from the sealed bundle, by names no
         // host folder holds, so its deck keeps them as written.
+        let expanded = expand_generated_dependencies_with_sealed_sources(
+            &deck.source,
+            deck.origin.as_deref(),
+            &model.include_search_chain(),
+            Some(&deck.sealed_models),
+        );
         #[cfg(not(target_arch = "wasm32"))]
-        let design = {
-            let (_, dependencies) = expand_generated_dependencies_with_sealed_sources(
-                &deck.source,
-                deck.origin.as_deref(),
-                &model.include_search_chain(),
-                Some(&deck.sealed_models),
-            )?;
-            rspice_simulation::netlist_preparation::dependencies::name_resolved_includes(
-                &deck.source,
-                &dependencies,
+        let (design, expanded) = {
+            let (expanded, dependencies) = expanded?;
+            (
+                rspice_simulation::netlist_preparation::dependencies::name_resolved_includes(
+                    &deck.source,
+                    &dependencies,
+                ),
+                Some(expanded),
             )
         };
         #[cfg(target_arch = "wasm32")]
-        let design = deck.source.clone();
+        let (design, expanded) = (deck.source.clone(), expanded.ok().map(|(text, _)| text));
+        // The models the design names are judged as Run judges them, over
+        // the deck with its libraries read in.
+        let run_refusal = expanded.and_then(|expanded| {
+            rspice_simulation::execution::preparation::unresolved_models_refusal(
+                &expanded,
+                model.technology_inputs().project_technology_in_effect(),
+            )
+            .map(|refusal| refusal.message().to_owned())
+        });
         let mut source = Self::append_plan_measurements_to_generated_netlist(model, &design)?;
         // A plan nobody has edited runs what its first Run chooses from the
         // drawing's sources, so the deck carries that choice, not the
@@ -683,6 +700,14 @@ impl SimulationController {
             .filter(|instance| instance.enabled())
         {
             let draft = instance.draft();
+            // A setting Run refuses writes no card: the export refuses it in
+            // the sentence Run gives.
+            if let Some(refusal) = model.sim_setup.analysis_draft_refusals(draft).first() {
+                return Err(PreparationError::new(
+                    PreparationStage::AnalysisPlan,
+                    crate::workbench::preflight::field_line(instance.display_name(), refusal),
+                ));
+            }
             let card = rspice_simulation::analysis_preparation::analysis_draft_spec(&inputs, draft)
                 .and_then(|spec| {
                     rspice_simulation::analysis_preparation::analysis_spec_to_spice_line(
@@ -717,6 +742,7 @@ impl SimulationController {
             netlist: source,
             model_library_veriloga,
             warnings: deck.warnings,
+            run_refusal,
         })
     }
 

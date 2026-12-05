@@ -343,3 +343,150 @@ fn a_netlist_exported_from_inside_a_block_is_named_after_its_design() {
     );
     assert_eq!(io.suggested.take(), Some(format!("{}.spice", top.cell)));
 }
+
+/// What Run refuses in the design `user` holds: Run pressed, and the check
+/// it makes before solving waited out.
+fn run_refusals(
+    user: &mut crate::workbench::app::veriloga_flow_tests::User,
+) -> Vec<rspice_app_state::state::PreflightIssue> {
+    use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+    use std::time::{Duration, Instant};
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        user.frame(Vec::new());
+        let preflight = &user.app.state.runs.preflight;
+        if preflight.checking.is_none()
+            && let Some(report) = &preflight.report
+            && !report.blockers.is_empty()
+        {
+            return report.blockers.clone();
+        }
+        assert!(Instant::now() < deadline, "Run refuses the design");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The Console lines recorded from `from` on, with their severity.
+fn console_from(
+    app: &crate::RSpiceApp,
+    from: usize,
+) -> Vec<(rspice_app_state::diagnostics::LogSeverity, String)> {
+    app.state
+        .model
+        .log_buffer
+        .entries()
+        .skip(from)
+        .map(|entry| (entry.severity, entry.message.clone()))
+        .collect()
+}
+
+/// A design Run refuses is exported as a netlister exports one: the deck is
+/// written, models left to the simulator, and the Console says in Run's own
+/// words what Run refuses in it. A transient whose stop time does not read
+/// has no card to write, so that export is refused, in the sentence Run
+/// gives.
+#[test]
+fn an_export_of_a_design_run_refuses_says_what_run_refuses() {
+    use crate::workbench::app::veriloga_flow_tests::User;
+    use rspice_app_state::diagnostics::LogSeverity;
+    let folder = std::env::temp_dir().join(format!("rspice_refused_export_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+
+    // A transistor naming a model nothing defines.
+    let mut app = crate::RSpiceApp::test_instance();
+    app.state.open_project_session();
+    rspice_app_state::workbench::examples::load_example(
+        "CMOS Inverter",
+        &mut app.state.model.schematic,
+    );
+    let transistor = app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components
+        .iter_mut()
+        .find(|component| component.name.starts_with('M'))
+        .expect("the inverter has a transistor");
+    "nosuchmodel".clone_into(&mut transistor.value);
+    app.state.sync_active_schematic_to_workspace();
+    let mut user = User::new(app);
+    let from = user.app.state.model.log_buffer.entries().count();
+    let path = folder.join("inverter.spice");
+    export_spice(&mut user.app, &path);
+    let deck = std::fs::read_to_string(&path).expect("the deck is written");
+    assert!(
+        deck.to_ascii_lowercase().contains("nosuchmodel"),
+        "the deck names the model as drawn:\n{deck}"
+    );
+    let warnings = console_from(&user.app, from)
+        .into_iter()
+        .filter(|(severity, _)| *severity == LogSeverity::Warning)
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
+    let refusal = run_refusals(&mut user)
+        .into_iter()
+        .find(|blocker| blocker.observed.contains("unknown model"))
+        .expect("Run refuses the model");
+    assert_eq!(
+        warnings,
+        [format!("Run refuses this netlist: {}", refusal.observed)],
+        "the export says what Run refuses, in Run's words"
+    );
+
+    // A transient whose stop time is not a time.
+    let mut app = crate::RSpiceApp::test_instance();
+    app.state.open_project_session();
+    rspice_app_state::workbench::examples::load_example(
+        "Opamp Inverting Amplifier",
+        &mut app.state.model.schematic,
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .unwrap();
+    let transient = plan.instances()[0].id();
+    plan.edit(transient, |draft| {
+        if let rspice_simulation_contract::analysis_draft::AnalysisDraft::Transient(setup) = draft {
+            "abc".clone_into(&mut setup.stop);
+        }
+    })
+    .unwrap();
+    let mut user = User::new(app);
+    let from = user.app.state.model.log_buffer.entries().count();
+    let path = folder.join("opamp.spice");
+    action_export_netlist_with_io(
+        &mut user.app.state.model,
+        &mut user.app.state.workbench,
+        &SavesTo(path.clone()),
+    );
+    assert!(
+        !path.exists(),
+        "a deck with no transient card is not written"
+    );
+    let errors = console_from(&user.app, from)
+        .into_iter()
+        .filter(|(severity, _)| *severity == LogSeverity::Error)
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>();
+    let refusal = run_refusals(&mut user)
+        .into_iter()
+        .find(|blocker| blocker.check == "Analyses")
+        .expect("Run refuses the stop time");
+    let headline = refusal.headline.expect("Run heads the refusal");
+    let mut required = refusal.required.chars();
+    let required = required
+        .next()
+        .map(|first| first.to_lowercase().chain(required).collect::<String>())
+        .unwrap_or_default();
+    assert_eq!(
+        errors,
+        [format!("Netlist export failed: {headline}; {required}.")],
+        "the export is refused in Run's sentence"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}

@@ -962,6 +962,7 @@ define_messages! {
     NetlistExportedNetlistAndIncludes => "netlist and includes",
     NetlistExportVerilogABesideSingular => "1 Verilog-A source file beside it",
     NetlistExportVerilogABeside => "{count} Verilog-A source files beside it",
+    NetlistExportRunRefuses => "Run refuses this netlist: {reason}",
     NetlistGenerationNoSchematic => "{cell} has no schematic to write the deck from",
     NetlistGenerationNoPlan => "The design has no active test to write the deck from",
     NetlistGenerationNoPlanSettings => "The active test has no settings of its own to write the deck from",

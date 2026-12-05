@@ -157,6 +157,16 @@ pub fn action_export_netlist_with_io(
                             io,
                         ),
                     );
+                    // Written as a netlister writes one, models left to the
+                    // simulator; what Run refuses in it is said in Run's words.
+                    if let Some(reason) = &exported.run_refusal {
+                        model.record(
+                            LogSeverity::Warning,
+                            LogSource::Studio,
+                            messages
+                                .format(MessageId::NetlistExportRunRefuses, &[("reason", reason)]),
+                        );
+                    }
                 }
                 Err(e) => model.report_failure(failed, e.to_string()),
             }

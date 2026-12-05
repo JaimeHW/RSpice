@@ -1526,6 +1526,38 @@ pub(crate) fn reject_unresolved_models_in(
     ))
 }
 
+/// What Run refuses in `executable_netlist`, a design's deck with its
+/// includes read into it, when a device names a model nothing defines: the
+/// refusal Run's preparation makes, in its words. `None` when every model is
+/// defined, and when the deck does not parse or flatten, which Run reports
+/// on its own.
+pub fn unresolved_models_refusal(
+    executable_netlist: &str,
+    technology_in_effect: bool,
+) -> Option<PreparationError> {
+    let limits = rspice_core::ResourceLimits::default();
+    let parsed = crate::netlist_preparation::parse_executable(
+        executable_netlist,
+        limits,
+        &rspice_core::NoAbort,
+    )
+    .ok()?;
+    // As Run flattens it: the statistical draws restarted, so the devices
+    // read are the ones its model bins resolve.
+    parsed.params.restart_statistical_stream();
+    let flattened = rspice_core::netlist::flatten_netlist_with_models_config_with_abort(
+        &parsed,
+        rspice_core::netlist::FlattenerConfig {
+            max_depth: limits.max_hierarchy_depth,
+            max_elements: limits.max_flattened_elements,
+            ..Default::default()
+        },
+        &rspice_core::NoAbort,
+    )
+    .ok()?;
+    reject_unresolved_models_in(&parsed, &flattened, technology_in_effect).err()
+}
+
 fn append_pdk_model_identity(
     sealed_sources: &crate::model_sources::SealedModelExecutionSources,
     identities: &mut Vec<ModelSourceIdentity>,
