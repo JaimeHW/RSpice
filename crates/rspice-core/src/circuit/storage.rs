@@ -6,7 +6,7 @@
 
 use super::{NodeId, TwoTerminalStamp, project_two_terminal_voltage};
 use crate::device::{
-    Bjt, Diode, Ekv3Device, EkvMosfet, MatrixStamper, Mosfet, NonlinearConvergenceCriteria,
+    Bjt, Diode, EkvMosfet, MatrixStamper, Mosfet, NonlinearConvergenceCriteria,
     SolutionDependentCapacitor, SolutionDependentCapacitorLinearization, Vdmos,
 };
 use crate::numerics::integration::{CompanionCoefficients, IntegrationMethod};
@@ -22,8 +22,7 @@ pub(crate) use inductors::DC_LOOP_RESISTANCE;
 pub use inductors::{InductorIcMode, Inductors};
 pub use nonlinear::Diodes;
 pub(crate) use nonlinear::{
-    B3SoiDds, B3SoiFds, B3SoiPds, Bjts, Bsim3v3s, Bsim4v8s, Ekv3Mosfets, EkvMosfets, Mosfets,
-    Vdmoses,
+    B3SoiDds, B3SoiFds, B3SoiPds, Bjts, Bsim3v3s, Bsim4v8s, EkvMosfets, Mosfets, Vdmoses,
 };
 pub(crate) use passive::SolutionDependentCapacitorSpec;
 pub(crate) use passive::SolutionDependentCapacitorState;

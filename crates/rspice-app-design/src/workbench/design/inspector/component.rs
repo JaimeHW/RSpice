@@ -2111,7 +2111,7 @@ const DIODE_OP_SET: OpQuantitySet = &[
 fn op_quantity_set(device_kind: &str) -> Option<OpQuantitySet> {
     match device_kind {
         "MOSFET" | "MOS9" | "BSIM3" | "BSIM4" | "B3SOIFD" | "B3SOIDD" | "B3SOIPD" | "EKV26"
-        | "EKV3" | "VDMOS" | "JFET" | "JFET2" | "JFET2_XYCE" | "MESFET" | "HFET1" | "HFET2" => {
+        | "VDMOS" | "JFET" | "JFET2" | "JFET2_XYCE" | "MESFET" | "HFET1" | "HFET2" => {
             Some(MOS_OP_SET)
         }
         "BJT" => Some(BJT_OP_SET),

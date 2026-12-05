@@ -1281,58 +1281,6 @@ impl Engine {
         circuit.ekv26s.add(device);
         Ok(())
     }
-
-    pub(super) fn build_ekv3(
-        circuit: &mut CircuitData,
-        element: &crate::netlist::Element,
-        mos_type: crate::netlist::MosType,
-        model_key: &str,
-        params_map: &HashMap<String, f64>,
-        instance_params: &[(String, f64)],
-        temperature_kelvin: f64,
-    ) -> Result<(), SimulationError> {
-        if element.nodes.len() != 4 {
-            return Err(SimulationError::Circuit(format!(
-                "MOSFET '{}': EKV3 LEVEL=301 native NMOS150 slice requires exactly four terminals (drain, gate, source, bulk)",
-                element.name
-            )));
-        }
-
-        let device_mos_type = match mos_type {
-            crate::netlist::MosType::Nmos => crate::device::MosType::Nmos,
-            crate::netlist::MosType::Pmos => crate::device::MosType::Pmos,
-        };
-        let drain = circuit.get_or_create_node(&element.nodes[0]);
-        let gate = circuit.get_or_create_node(&element.nodes[1]);
-        let source = circuit.get_or_create_node(&element.nodes[2]);
-        let bulk = circuit.get_or_create_node(&element.nodes[3]);
-        let instance_params = accepted_instance_params(
-            &element.name,
-            instance_params,
-            crate::device::Ekv3Device::INSTANCE_PARAMS,
-        );
-        let device = crate::device::Ekv3Device::from_params(
-            element.name.clone(),
-            MosTerminals {
-                drain,
-                gate,
-                source,
-                bulk,
-            },
-            device_mos_type,
-            params_map,
-            &instance_params,
-            temperature_kelvin,
-        )
-        .map_err(|error| {
-            SimulationError::Circuit(format!(
-                "MOSFET '{}': model '{}' {}",
-                element.name, model_key, error
-            ))
-        })?;
-        circuit.ekv3s.add(device);
-        Ok(())
-    }
 }
 
 /// The weak-inversion slope in volts that LTspice 26.1.1 takes from a VDMOS

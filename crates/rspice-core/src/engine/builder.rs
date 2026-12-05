@@ -9432,39 +9432,6 @@ impl Engine {
                         continue;
                     }
 
-                    // EKV3 LEVEL=301. The native support is deliberately
-                    // narrow: VA-Models NMOS150 ekv3_rf DC plus the Xyce
-                    // VANOISE regression slice. Unsupported EKV3 surfaces fail
-                    // closed rather than using simplified MOS.
-                    if native_ekv3_level(level)
-                        && let Some(params_map) = params_map.as_ref()
-                    {
-                        require_voltage_limiting(
-                            self.config.device_voltage_limiting,
-                            &element.name,
-                            "EKV3 MOSFET",
-                        )?;
-                        let model_key = native_model_key.clone();
-                        reject_deferred_native_mos_model_params(
-                            &element.name,
-                            &model_key,
-                            "EKV3",
-                            params_map,
-                            native_expr_params,
-                            native_string_params,
-                        )?;
-                        Self::build_ekv3(
-                            &mut circuit,
-                            element,
-                            resolved_mos_type,
-                            &model_key,
-                            params_map,
-                            instance_params,
-                            self.config.temperature,
-                        )?;
-                        continue;
-                    }
-
                     // Native VDMOS accepts both compatibility fronts:
                     // Xyce MOS LEVEL=18 (`.model ... NMOS/PMOS level=18`)
                     // and ngspice VDMOS (`.model ... VDMOS nchan/pchan`).
@@ -9525,8 +9492,7 @@ impl Engine {
                             MOS1/MOS2/MOS3/MOS6), 4/5 (legacy BSIM1/BSIM2), \
                              9 (ngspice MOS9), 8/49 plus Xyce-style 9 \
                              (BSIM3v3.3), 14/54 (BSIM4 v4.8), 10/55/56/57 \
-                             (native BSIMSOI), 18 (native VDMOS), 260 (EKV26), \
-                             and 301 (EKV3). \
+                             (native BSIMSOI), 18 (native VDMOS) and 260 (EKV26). \
                             Unsupported MOS levels must fail closed until native support \
                             and reference-backed validation are added.",
                             element.name, model, descriptor

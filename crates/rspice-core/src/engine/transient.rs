@@ -4374,10 +4374,6 @@ impl Engine {
                 circuit.ekv26s.devices.first().map(|d| d.name.clone()),
             ),
             (
-                "EKV3 accepted limiter and bypass state is not checkpointed",
-                circuit.ekv3s.devices.first().map(|d| d.name.clone()),
-            ),
-            (
                 "thermal resistor accepted temperature state is not checkpointed",
                 thermal_resistor,
             ),

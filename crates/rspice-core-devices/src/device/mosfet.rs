@@ -134,7 +134,6 @@ pub mod bsim4v8;
 mod classic;
 mod dual;
 mod ekv;
-mod ekv3;
 mod jfet;
 mod legacy_bsim;
 #[cfg(any(test, feature = "test-support"))]
@@ -160,7 +159,6 @@ pub use classic::{
 };
 pub use classic::{MosType, Mosfet};
 pub use ekv::EkvMosfet;
-pub use ekv3::{Ekv3Device, Ekv3Op};
 #[doc(hidden)]
 pub use jfet::{AcceptedJfetNonlinearCheckpoint, JFET_CHECKPOINT_RUNTIME_TAGS};
 pub use jfet::{Jfet, JfetChannelModel, JfetParams, JfetType};

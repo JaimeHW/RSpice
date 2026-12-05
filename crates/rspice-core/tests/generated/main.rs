@@ -1,6 +1,8 @@
 //! Generated Verilog-A models: feature shards, routing and runtime.
 
 mod compact_model_routing;
+#[cfg(feature = "veriloga-model-ekv3-rf")]
+mod ekv3_level301;
 #[cfg(feature = "veriloga-model-bsimsoi-va")]
 mod generated_bsimsoi461_routing;
 mod generated_bundle_manifest_eol;

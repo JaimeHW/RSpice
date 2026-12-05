@@ -878,33 +878,12 @@ impl Engine {
         Ok(())
     }
 
-    pub(crate) fn ensure_supported_ekv3_dynamic_charges(
-        circuit: &crate::CircuitData,
-        analysis: &str,
-    ) -> Result<(), SimulationError> {
-        for dev in &circuit.ekv3s.devices {
-            if analysis.eq_ignore_ascii_case("Noise") {
-                continue;
-            }
-            return Err(SimulationError::Circuit(format!(
-                "{analysis} analysis requires native EKV3 dynamic charge/stability equations; \
-                 EKV3 '{}' is supported for the VA-Models source-backed LEVEL=301 \
-                 NMOS150 DC operating-point/DC sweep slice and the Xyce-validated LEVEL=301 \
-                 NMOS150 VANOISE small-signal/noise slice. AC, transient, STB, and pole-zero \
-                 remain fail-closed until validated against Xyce dynamic oracles",
-                dev.name
-            )));
-        }
-        Ok(())
-    }
-
     pub(crate) fn ensure_supported_dynamic_charges(
         circuit: &crate::CircuitData,
         analysis: &str,
     ) -> Result<(), SimulationError> {
         Self::ensure_supported_bsim4_dynamic_charges(circuit, analysis)?;
         Self::ensure_supported_b3soi_dynamic_charges(circuit, analysis)?;
-        Self::ensure_supported_ekv3_dynamic_charges(circuit, analysis)?;
         Self::ensure_supported_xyce_memristor_small_signal(circuit, analysis)
     }
 
@@ -913,7 +892,6 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         Self::ensure_supported_bsim4_dynamic_charges(circuit, "AC")?;
         Self::ensure_supported_b3soi_dynamic_charges(circuit, "AC")?;
-        Self::ensure_supported_ekv3_dynamic_charges(circuit, "AC")?;
         Self::ensure_supported_xyce_memristor_small_signal(circuit, "AC")
     }
 
@@ -921,8 +899,7 @@ impl Engine {
         circuit: &crate::CircuitData,
     ) -> Result<(), SimulationError> {
         Self::ensure_supported_bsim4_dynamic_charges(circuit, "Transient")?;
-        Self::ensure_supported_b3soi_dynamic_charges(circuit, "Transient")?;
-        Self::ensure_supported_ekv3_dynamic_charges(circuit, "Transient")
+        Self::ensure_supported_b3soi_dynamic_charges(circuit, "Transient")
     }
 
     pub(in crate::engine) fn ensure_supported_xyce_memristor_small_signal(

@@ -49,7 +49,6 @@ impl CircuitData {
         bulk!(&self.bsim3v3.devices);
         bulk!(&self.bsim4v8.devices);
         bulk!(&self.ekv26s.devices);
-        bulk!(&self.ekv3s.devices);
         macro_rules! soi {
             ($devices:expr) => {
                 for dev in $devices {

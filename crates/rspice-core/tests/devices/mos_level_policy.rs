@@ -8,9 +8,9 @@
 //! LEVEL=3 routes natively as Berkeley MOS3; LEVEL=9 routes either
 //! to ngspice MOS9 or Xyce BSIM3 by dialect/parameter surface; LEVEL=8/49
 //! route to the native BSIM3v3.3 port, LEVEL=14/54 to the native BSIM4 v4.8
-//! port, LEVEL=260 to EKV 2.6, LEVEL=301 to the native EKV3 NMOS150 slice,
-//! and CMC/HiSIM levels are named fail-closed advanced families until
-//! Verilog-A-to-Rust codegen lands.
+//! port, LEVEL=260 to EKV 2.6, and LEVEL=301 (EKV3) and the CMC/HiSIM levels
+//! run on their generated Verilog-A modules or are refused by name where the
+//! build does not carry them.
 
 use rspice_core::circuit::DeviceOpReport;
 use rspice_core::engine::{Engine, SimulationConfig};
@@ -1324,54 +1324,29 @@ fn unsupported_mos_levels_reject_even_with_simplified_mos_opt_in() {
     }
 }
 
+/// LEVEL=301 is EKV3, which only the generated `ekv3_rf` module carries. A
+/// build with it runs the card; one without refuses it by name. Neither runs
+/// it on the simplified MOS approximation, whatever the options say.
 #[test]
-fn unsupported_ekv3_cards_ignore_simplified_mos_escape_hatch() {
-    let (level, family) = (301, "EKV3");
-    let deck = op_deck(
-        &format!(".model nmod NMOS (LEVEL={level} VTH0=0.5 TOXE=1.4n NDEP=3e18)"),
-        ".options allow_simplified_mos=1",
-    );
-    let message = match run(&deck) {
-        Ok(()) => panic!("{family} LEVEL={level} unsupported card must remain fail-closed"),
-        Err(message) => message,
-    };
-
-    assert!(
-        message.contains(&format!("LEVEL={level}")) || message.contains(family),
-        "{family} error should identify the known advanced level: {message}"
-    );
-    assert!(
-        message.contains("unsupported EKV3")
-            || message.contains("does not support model parameter")
-            || message.contains("remain fail-closed"),
-        "{family} error should describe unsupported native slice coverage: {message}"
-    );
-    assert!(
-        !message.contains("allow_simplified_mos"),
-        "{family} must not suggest or use the simplified MOS escape hatch: {message}"
-    );
-}
-
-#[test]
-fn xyce_ekv3_level301_incomplete_card_fails_closed_outside_native_slice() {
+fn a_level_301_card_never_runs_on_the_simplified_mos_approximation() {
     let deck = op_deck(
         ".model nmod NMOS (LEVEL=301 VTO=0.4 COX=8.58m KP=390u)",
         ".options allow_simplified_mos=1",
     );
-    let message = run(&deck).expect_err("incomplete Xyce EKV3 LEVEL=301 card must reject");
-
-    assert!(
-        message.contains("EKV3") && message.contains("NMOS150 slice"),
-        "EKV3 LEVEL=301 error should identify the native slice boundary: {message}"
-    );
-    assert!(
-        message.contains("requires model parameter") || message.contains("remain fail-closed"),
-        "EKV3 LEVEL=301 error should describe unsupported native slice coverage: {message}"
-    );
-    assert!(
-        !message.contains("allow_simplified_mos"),
-        "EKV3 LEVEL=301 must not suggest or use the simplified MOS escape hatch: {message}"
-    );
+    let outcome = run(&deck);
+    if cfg!(feature = "veriloga-model-ekv3-rf") {
+        outcome.expect("a LEVEL=301 card runs on the generated EKV3");
+    } else {
+        let message = outcome.expect_err("a build without EKV3 must refuse a LEVEL=301 card");
+        assert!(
+            message.contains("LEVEL=301 (EKV3)"),
+            "the refusal names the family: {message}"
+        );
+        assert!(
+            !message.contains("allow_simplified_mos"),
+            "the refusal must not offer the simplified MOS escape hatch: {message}"
+        );
+    }
 }
 
 #[test]
@@ -2142,16 +2117,6 @@ fn mos1_transient_weak_inversion_charge_uses_the_continued_body_threshold() {
     }
 }
 
-const EKV3_CARD: &str = ".MODEL m NMOS LEVEL=301 SIGN=1 TG=-1 SCALE=1 XL=0 XW=0 COX=8.58E-3 \
-GAMMAG=18.4 AQMA=0 AQMI=0 ETAQM=0.75 VTO=400E-3 PHIF=450E-3 GAMMA=300E-3 XJ=30E-9 N0=1.025 \
-KP=390E-6 E0=438E+6 E1=159E+6 ETA=0.57 ZC=1E-6 THC=0 PDITS=2.58E-6 PDITSD=0.91 PDITSL=0 \
-FPROUT=1.85E+6 DDITS=0.1 AVTO=0 AKP=0 AGAMMA=0 UCRIT=5E+6 DELTA=1.5 LAMBDA=0.5 ACLM=0.85 \
-DL=-16.7E-9 DLC=-23E-9 WDL=0 LL=0 LLN=1 DW=-45.3E-9 DWC=0 LDW=0 LETA0=1E+6 LETA=1.3 LETA2=0 \
-WETA=1 NCS=0.5 ETAD=0.75 SIGMAD=1 LR=100E-9 QLR=580E-6 NLR=100E-3 FLR=2 WR=80E-9 QWR=500E-6 \
-NWR=12E-3 RLX=170E-6 LOV=25E-9 GAMMAOV=5 VFBOV=0 KJF=150E-12 CJF=300E-3 KG=50E-6 XB=5.5 \
-EB=21E+9 LOVIG=40E-12 TNOM=30 TCV=600E-6 BEX=-1.6 TE0EX=-4.15 TE1EX=0 TETA=2E-3 UCEX=1.2 \
-TLAMBDA=0.15 TCVL=0 TCVW=0 TCVWL=0";
-
 /// QSPICE runs a BSIM4 card with `WW=2` and says `Ignoring unknown instance
 /// parameter "WW" of device M1.` Every native MOS family reports a name its
 /// build does not read and builds on without it, and says nothing of a name
@@ -2163,18 +2128,12 @@ fn every_native_mos_family_names_an_unknown_instance_parameter_and_builds() {
         ("BSIM4", ".model m nmos level=54", "nrs=2"),
         ("B3SOI", ".model m nmos level=55", "nrb=2"),
         ("EKV26", ".model m nmos level=260 tnom=27", "ns=1"),
-        ("EKV3", EKV3_CARD, "nf=1"),
         ("VDMOS", ".model m vdmos vto=2 kp=1", "as=1p"),
     ];
     for (family, card, known) in families {
-        let geometry = if family == "EKV3" {
-            "w=150n l=150n"
-        } else {
-            "w=1u l=1u"
-        };
         let device = format!("{family}x");
         let deck = format!(
-            "* {family}\nvd d 0 1\nvg g 0 1\nm{device} d g 0 0 m {geometry} {known} wwq=2\n{card}\n.end\n"
+            "* {family}\nvd d 0 1\nvg g 0 1\nm{device} d g 0 0 m w=1u l=1u {known} wwq=2\n{card}\n.end\n"
         );
         let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{family}: {error}"));
         let (built, warnings) = log_capture::lines_logged(log::LevelFilter::Warn, || {

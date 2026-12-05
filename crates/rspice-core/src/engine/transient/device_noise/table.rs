@@ -1,9 +1,9 @@
 //! Unit trains for tabulated noise densities.
 //!
-//! Verilog-A `noise_table` and `noise_table_log`, and the native EKV3 VANOISE
-//! export, state a density as a table of `(f, S)` points. A table is neither
-//! flat nor a power law, so it is rendered by shaping unit white noise with a
-//! filter whose magnitude follows the table.
+//! Verilog-A `noise_table` and `noise_table_log` state a density as a table
+//! of `(f, S)` points. A table is neither flat nor a power law, so it is
+//! rendered by shaping unit white noise with a filter whose magnitude follows
+//! the table.
 //!
 //! # The filter
 //!

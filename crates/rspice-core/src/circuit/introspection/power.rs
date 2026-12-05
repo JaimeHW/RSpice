@@ -386,7 +386,6 @@ impl CircuitData {
             soi_exclusions(d.node_temp, d.instance_ic())
         );
         sample!(&self.ekv26s.devices, d, []);
-        sample!(&self.ekv3s.devices, d, []);
         sample!(&self.vdmoses.devices, d, []);
         sample!(&self.bjts.devices, d, [d.node_rth, d.node_xf1, d.node_xf2]);
         sample!(&self.jfets, d, []);

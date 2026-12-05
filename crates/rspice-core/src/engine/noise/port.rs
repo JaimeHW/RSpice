@@ -206,12 +206,6 @@ impl Engine {
             "SP noise",
             "intrinsic XSPICE device-noise sources are not collected because ngspice MIF code models expose DEVnoise = NULL",
         );
-        if !circuit.ekv3s.is_empty() {
-            return Err(SimulationError::unsupported_capability(
-                "analysis.noise.device.ekv3_vanoise",
-                "SP noise does not support the restricted EKV3 LEVEL=301 VANOISE oracle slice",
-            ));
-        }
         Self::ensure_device_noise_implemented(&circuit, crate::engine::CapabilityAnalysis::Sp)?;
 
         let crate::engine::small_signal_bias::SmallSignalBias {

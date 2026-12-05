@@ -132,7 +132,6 @@ mod tests {
         "B3SOIDD",
         "B3SOIPD",
         "EKV26",
-        "EKV3",
         "VDMOS",
         "BJT",
         "DIODE",

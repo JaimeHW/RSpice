@@ -94,7 +94,6 @@ pub(crate) enum PeriodicDeviceFamily {
     B3SoiFd,
     B3SoiPd,
     Ekv26,
-    Ekv3,
     Vdmos,
     Jfet,
     XyceMemristor,
@@ -116,7 +115,7 @@ pub(crate) enum PeriodicDeviceFamily {
 }
 
 impl PeriodicDeviceFamily {
-    pub(crate) const ALL: [Self; 38] = [
+    pub(crate) const ALL: [Self; 37] = [
         Self::Resistor,
         Self::ResistorBranch,
         Self::Capacitor,
@@ -136,7 +135,6 @@ impl PeriodicDeviceFamily {
         Self::B3SoiFd,
         Self::B3SoiPd,
         Self::Ekv26,
-        Self::Ekv3,
         Self::Vdmos,
         Self::Jfet,
         Self::XyceMemristor,
@@ -179,7 +177,6 @@ impl PeriodicDeviceFamily {
             Self::B3SoiFd => "native B3SOI FD devices",
             Self::B3SoiPd => "native B3SOI PD devices",
             Self::Ekv26 => "native EKV 2.6 devices",
-            Self::Ekv3 => "native EKV3 devices",
             Self::Vdmos => "native VDMOS devices",
             Self::Jfet => "JFET devices",
             Self::XyceMemristor => "native Xyce memristors",
@@ -226,7 +223,6 @@ impl PeriodicDeviceFamily {
             Self::B3SoiFd => circuit.b3soi_fd.len(),
             Self::B3SoiPd => circuit.b3soi_pd.len(),
             Self::Ekv26 => circuit.ekv26s.len(),
-            Self::Ekv3 => circuit.ekv3s.len(),
             Self::Vdmos => circuit.vdmoses.len(),
             Self::Jfet => circuit.jfets.len(),
             Self::XyceMemristor => circuit.xyce_memristors.len(),
@@ -567,14 +563,6 @@ pub(crate) const fn periodic_capability_descriptor(
             small_signal: Absent("unstamped advanced semiconductor models"),
             noise: Absent("periodic EKV 2.6 noise sources need an exact periodic residual"),
             pss_state: Absent("EKV 2.6 charge history"),
-            envelope: Absent(ENVELOPE_LINEAR_SUBSET),
-        },
-        F::Ekv3 => PeriodicCapabilityDescriptor {
-            residual_jacobian: Inapplicable,
-            dynamic_state: Complete,
-            small_signal: Absent("unstamped advanced semiconductor models"),
-            noise: Absent("periodic EKV3 noise sources need an exact periodic residual"),
-            pss_state: Absent("EKV3 charge history"),
             envelope: Absent(ENVELOPE_LINEAR_SUBSET),
         },
         F::Vdmos => PeriodicCapabilityDescriptor {

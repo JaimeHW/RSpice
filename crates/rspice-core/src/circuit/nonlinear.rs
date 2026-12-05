@@ -123,7 +123,6 @@ pub(crate) struct NonlinearDeviceStateSnapshot {
     bsim3v3: Bsim3v3s,
     bsim4v8: Bsim4v8s,
     ekv26s: EkvMosfets,
-    ekv3s: Ekv3Mosfets,
     vdmoses: Vdmoses,
     jfets: Vec<crate::device::Jfet>,
     xyce_memristors: Vec<XyceMemristorBinding>,
@@ -417,7 +416,6 @@ impl CircuitData {
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
             && self.ekv26s.is_empty()
-            && self.ekv3s.is_empty()
             && self.vdmoses.is_empty()
             && self.jfets.is_empty()
             && self.xyce_memristors.is_empty()
@@ -458,7 +456,6 @@ impl CircuitData {
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
             && self.ekv26s.is_empty()
-            && self.ekv3s.is_empty()
             && self.vdmoses.is_empty()
             && self.xyce_memristors.is_empty()
             && self.vswitches.is_empty()
@@ -558,7 +555,6 @@ impl CircuitData {
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
             && self.ekv26s.is_empty()
-            && self.ekv3s.is_empty()
             && self.vdmoses.is_empty()
             && self.jfets.is_empty()
             && self.xyce_memristors.is_empty()
@@ -590,7 +586,6 @@ impl CircuitData {
             || !self.bsim3v3.is_empty()
             || !self.bsim4v8.is_empty()
             || !self.ekv26s.is_empty()
-            || !self.ekv3s.is_empty()
             || !self.vdmoses.is_empty()
             || !self.jfets.is_empty()
             || !self.xyce_memristors.is_empty()
@@ -638,12 +633,11 @@ impl CircuitData {
     /// device whose state is a coordinate of its own or that the start leaves
     /// as the image held it does not: a Verilog-A or code model's integrator
     /// and event state, a core's magnetization, a memristor's internal state,
-    /// a thermal resistor's temperature, and the B3SOI FD/PD and EKV3 models,
+    /// a thermal resistor's temperature, and the B3SOI FD/PD models,
     /// which keep their charges and limiter state inside the device.
     pub(crate) fn segment_takes_every_charge_from_its_start(&self) -> bool {
         let semiconductors = self.b3soi_fd.is_empty()
             && self.b3soi_pd.is_empty()
-            && self.ekv3s.is_empty()
             && self.resistors.thermal.iter().all(Option::is_none);
         let models = self.xyce_memristors.is_empty()
             && self.jiles_atherton_inductors.is_empty()
@@ -672,7 +666,6 @@ impl CircuitData {
             && self.bsim3v3.is_empty()
             && self.bsim4v8.is_empty()
             && self.ekv26s.is_empty()
-            && self.ekv3s.is_empty()
             && self.vdmoses.is_empty()
             && self.jfets.is_empty();
         let models = self.xyce_memristors.is_empty()
@@ -777,7 +770,6 @@ impl CircuitData {
         reopen(&mut self.bsim3v3.devices);
         reopen(&mut self.bsim4v8.devices);
         reopen(&mut self.ekv26s.devices);
-        reopen(&mut self.ekv3s.devices);
         reopen(&mut self.vdmoses.devices);
         reopen(&mut self.jfets);
     }
@@ -927,7 +919,6 @@ impl CircuitData {
             || !self.bsim3v3.is_empty()
             || !self.bsim4v8.is_empty()
             || !self.ekv26s.is_empty()
-            || !self.ekv3s.is_empty()
             || !self.vdmoses.is_empty()
             || !self.jfets.is_empty()
             || !self.xyce_memristors.is_empty()
@@ -988,7 +979,6 @@ impl CircuitData {
             || !self.bsim3v3.is_empty()
             || !self.bsim4v8.is_empty()
             || !self.ekv26s.is_empty()
-            || !self.ekv3s.is_empty()
             || !self.vdmoses.is_empty()
             || !self.xyce_memristors.is_empty()
             || self
@@ -1160,7 +1150,6 @@ impl CircuitData {
             bsim3v3: self.bsim3v3.clone(),
             bsim4v8: self.bsim4v8.clone(),
             ekv26s: self.ekv26s.clone(),
-            ekv3s: self.ekv3s.clone(),
             vdmoses: self.vdmoses.clone(),
             jfets: self.jfets.clone(),
             xyce_memristors: self.xyce_memristors.clone(),
@@ -1245,7 +1234,6 @@ impl CircuitData {
         snapshot.bsim3v3.clone_from(&self.bsim3v3);
         snapshot.bsim4v8.clone_from(&self.bsim4v8);
         snapshot.ekv26s.clone_from(&self.ekv26s);
-        snapshot.ekv3s.clone_from(&self.ekv3s);
         snapshot.vdmoses.clone_from(&self.vdmoses);
         snapshot.jfets.clone_from(&self.jfets);
         snapshot.xyce_memristors.clone_from(&self.xyce_memristors);
@@ -1383,7 +1371,6 @@ impl CircuitData {
         self.bsim3v3 = snapshot.bsim3v3;
         self.bsim4v8 = snapshot.bsim4v8;
         self.ekv26s = snapshot.ekv26s;
-        self.ekv3s = snapshot.ekv3s;
         self.vdmoses = snapshot.vdmoses;
         self.jfets = snapshot.jfets;
         self.xyce_memristors = snapshot.xyce_memristors;
@@ -1569,7 +1556,6 @@ impl CircuitData {
             self.bsim4v8.update_all(voltages);
         }
         self.ekv26s.update_all(voltages);
-        self.ekv3s.update_all(voltages);
         self.vdmoses.update_all(voltages);
         let mut order: Vec<usize> = (0..self.jfets.len()).collect();
         order.sort_by_key(|&idx| (self.jfets[idx].model_order(), std::cmp::Reverse(idx)));
@@ -1875,7 +1861,6 @@ impl CircuitData {
             }
         }
         self.ekv26s.stamp_all(&mut stamper, &mut [], voltages);
-        self.ekv3s.stamp_all(&mut stamper, &mut [], voltages);
         self.vdmoses.stamp_all(&mut stamper, &mut [], voltages);
         for vswitch in &self.vswitches {
             vswitch.stamp_nonlinear(voltages, &mut stamper, &mut []);
@@ -2270,7 +2255,6 @@ impl CircuitData {
             && self.bsim3v3.all_converged(criteria)
             && self.bsim4v8.all_converged(criteria)
             && self.ekv26s.all_converged(criteria)
-            && self.ekv3s.all_converged(criteria)
             && self.vdmoses.all_converged(criteria)
             && self.jfets.iter().all(|jfet| jfet.is_converged(criteria))
             && self.vswitches.iter().all(|sw| sw.is_converged(criteria))

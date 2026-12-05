@@ -2546,21 +2546,6 @@ impl Engine {
             }
         }
 
-        // EKV3's restricted VANOISE slice exports one tabulated PSD covering the
-        // whole card, so the device is the instance and there is no mechanism
-        // to name -- the resistor's shape, not the multi-mechanism one. Naming
-        // it `m1:ekv3-vanoise` made it a device no netlist contains.
-        for device in &circuit.ekv3s.devices {
-            noise_sources.push(NoiseSource::tabulated(
-                device.name.clone(),
-                device.node_drain,
-                device.node_source,
-                1.0,
-                device.noise_current_psd_points(),
-                true,
-            ));
-        }
-
         noise_sources.extend(Self::try_collect_veriloga_noise_sources(
             circuit,
             dc_solution,
@@ -3342,155 +3327,6 @@ impl Engine {
         )
     }
 
-    fn ensure_ekv3_vanoise_noise_fixture(
-        circuit: &CircuitData,
-        output_pos: usize,
-        output_neg: Option<usize>,
-        input_source: Option<&str>,
-        frequencies: &[Value],
-        temperature: Value,
-    ) -> Result<(), SimulationError> {
-        if circuit.ekv3s.is_empty() {
-            return Ok(());
-        }
-
-        fn reject(detail: impl std::fmt::Display) -> SimulationError {
-            SimulationError::unsupported_capability(
-                "analysis.noise.device.ekv3_vanoise",
-                format!(
-                    "unsupported EKV3 LEVEL=301 NOISE contract: the native VANOISE slice is validated only for the Xyce NMOS150 VANOISE fixture; {detail}"
-                ),
-            )
-        }
-
-        fn close(actual: Value, expected: Value) -> bool {
-            let tol = 1.0e-12_f64.max(expected.abs() * 1.0e-9);
-            actual.is_finite() && (actual - expected).abs() <= tol
-        }
-
-        fn node(circuit: &CircuitData, name: &str) -> Result<usize, SimulationError> {
-            circuit
-                .get_node_by_name(name)
-                .ok_or_else(|| reject(format!("fixture node '{name}' is missing")))
-        }
-
-        fn vsource_matches(
-            circuit: &CircuitData,
-            name: &str,
-            pos: usize,
-            neg: usize,
-            dc: Value,
-            ac: Value,
-        ) -> bool {
-            circuit
-                .voltage_sources
-                .names
-                .iter()
-                .position(|candidate| candidate.eq_ignore_ascii_case(name))
-                .is_some_and(|idx| {
-                    circuit.voltage_sources.node_pos[idx] == pos
-                        && circuit.voltage_sources.node_neg[idx] == neg
-                        && close(circuit.voltage_sources.dc_values[idx], dc)
-                        && close(circuit.voltage_sources.ac_magnitudes[idx], ac)
-                        && close(circuit.voltage_sources.ac_phases[idx], 0.0)
-                })
-        }
-
-        const ORACLE_FREQUENCIES: &[Value] = &[1.0e3, 1.0e6, 1.0e8, 1.0e9, 1.0e11];
-
-        if circuit.ekv3s.len() != 1 {
-            return Err(reject(format!(
-                "expected exactly one EKV3 device, found {}",
-                circuit.ekv3s.len()
-            )));
-        }
-        if circuit.device_count() != 11 {
-            return Err(reject(format!(
-                "expected only M1 plus the VANOISE drain LC fixture and bias/probe sources, found {} devices",
-                circuit.device_count()
-            )));
-        }
-        if output_neg.is_some() {
-            return Err(reject("fixture uses single-ended output V(D)"));
-        }
-        if !input_source.is_some_and(|source| source.eq_ignore_ascii_case("vg")) {
-            return Err(reject("fixture input source must be 'vg'"));
-        }
-        if !close(temperature, 298.15) {
-            return Err(reject(format!(
-                "fixture noise temperature must be 298.15 K, got {temperature}"
-            )));
-        }
-        if frequencies.is_empty()
-            || frequencies.iter().any(|freq| {
-                !ORACLE_FREQUENCIES
-                    .iter()
-                    .any(|oracle| close(*freq, *oracle))
-            })
-        {
-            return Err(reject(
-                "fixture frequencies must be selected rows from the Xyce VANOISE oracle",
-            ));
-        }
-
-        let d = node(circuit, "d")?;
-        let g = node(circuit, "g")?;
-        let s = node(circuit, "s")?;
-        let b = node(circuit, "b")?;
-        let ga = node(circuit, "ga")?;
-        let da = node(circuit, "da")?;
-        let sa = node(circuit, "sa")?;
-        let ba = node(circuit, "ba")?;
-        let one = node(circuit, "1")?;
-
-        let device = &circuit.ekv3s.devices[0];
-        if !device.is_validated_nmos150() {
-            return Err(reject("fixture requires the validated NMOS150 EKV3 card"));
-        }
-        if device.node_drain != d
-            || device.node_gate != g
-            || device.node_source != s
-            || device.node_bulk != b
-        {
-            return Err(reject("EKV3 instance must connect as M1 D G S B"));
-        }
-        if output_pos != d {
-            return Err(reject("fixture output must be node D"));
-        }
-        if circuit.voltage_sources.len() != 8
-            || !vsource_matches(circuit, "vg", g, ga, 0.5, 1.0)
-            || !vsource_matches(circuit, "vgprobe", 0, ga, 0.0, 0.0)
-            || !vsource_matches(circuit, "vd", one, da, 1.0, 0.0)
-            || !vsource_matches(circuit, "vdprobe", 0, da, 0.0, 0.0)
-            || !vsource_matches(circuit, "vs", s, sa, 0.0, 0.0)
-            || !vsource_matches(circuit, "vsprobe", 0, sa, 0.0, 0.0)
-            || !vsource_matches(circuit, "vb", b, ba, 0.0, 0.0)
-            || !vsource_matches(circuit, "vbprobe", 0, ba, 0.0, 0.0)
-        {
-            return Err(reject(
-                "fixture voltage-source bias/probe network does not match the Xyce VANOISE deck",
-            ));
-        }
-        if circuit.inductors.len() != 1
-            || !circuit.inductors.names[0].eq_ignore_ascii_case("ldrain")
-            || circuit.inductors.node_pos[0] != one
-            || circuit.inductors.node_neg[0] != d
-            || !close(circuit.inductors.inductances[0], 1.0e-3)
-        {
-            return Err(reject("fixture requires Ldrain 1 D 1m"));
-        }
-        if circuit.capacitors.len() != 1
-            || !circuit.capacitors.names[0].eq_ignore_ascii_case("cdrain")
-            || circuit.capacitors.stamps[0].pp.row != d
-            || circuit.capacitors.stamps[0].nn.row != 0
-            || !close(circuit.capacitors.capacitances[0], 1.0e-3)
-        {
-            return Err(reject("fixture requires Cdrain D 0 1m"));
-        }
-
-        Ok(())
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn run_noise_internal(
         &self,
@@ -3687,14 +3523,6 @@ impl Engine {
                 ));
             }
         }
-        Self::ensure_ekv3_vanoise_noise_fixture(
-            &circuit,
-            output_pos,
-            output_neg,
-            input_source,
-            frequencies,
-            temperature,
-        )?;
 
         let input_reference = input_source
             .map(|name| NoiseInputReference::resolve(&circuit, name))

@@ -382,7 +382,7 @@ fn leading_quantities(family: &str) -> &'static [&'static str] {
     ];
     match family {
         "MOSFET" | "MOS9" | "BSIM3" | "BSIM4" | "B3SOIFD" | "B3SOIDD" | "B3SOIPD" | "EKV26"
-        | "EKV3" | "VDMOS" => MOSFET,
+        | "VDMOS" => MOSFET,
         "BJT" => BJT,
         _ => &[],
     }

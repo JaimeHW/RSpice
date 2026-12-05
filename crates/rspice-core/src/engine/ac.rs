@@ -2133,12 +2133,6 @@ impl Engine {
         circuit
             .ekv26s
             .stamp_all(&mut stamper, &mut rhs_dummy, op_voltages);
-        // EKV3 uses its ekv3_rf external DC derivatives as the low-frequency
-        // real small-signal term; the VANOISE fixture applies cancellation and
-        // frequency shaping in `stamp_nonlinear_capacitances`.
-        circuit
-            .ekv3s
-            .stamp_all(&mut stamper, &mut rhs_dummy, op_voltages);
         circuit
             .vdmoses
             .stamp_all(&mut stamper, &mut rhs_dummy, op_voltages);
@@ -2684,8 +2678,7 @@ impl Engine {
                 || !circuit.b3soi_pd.is_empty()
                 || !circuit.bsim3v3.is_empty()
                 || !circuit.bsim4v8.is_empty()
-                || !circuit.ekv26s.is_empty()
-                || !circuit.ekv3s.is_empty())
+                || !circuit.ekv26s.is_empty())
         {
             let mut stamper = AcImagStamper { matrix: ac_matrix };
             for dev in &circuit.b3soi.devices {
@@ -2766,14 +2759,6 @@ impl Engine {
             }
             for dev in &circuit.ekv26s.devices {
                 dev.stamp_ac_quasi_static_charge_matrix(op_voltages, omega, &mut stamper);
-            }
-        }
-        if omega != 0.0 && !circuit.ekv3s.is_empty() {
-            let frequency_hz = omega / (2.0 * PI);
-            for dev in &circuit.ekv3s.devices {
-                dev.stamp_ac_transadmittance_delta(frequency_hz, |row, col, value| {
-                    ac_matrix.add_real(row - 1, col - 1, value);
-                });
             }
         }
         if include_reduced_dynamic_stamps {

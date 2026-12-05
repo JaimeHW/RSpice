@@ -61,10 +61,10 @@
 //!   interpolates raw amplitudes — so there is no ngspice normalization to
 //!   agree with; only the generator is shared.
 //!
-//! * **Tabulated** — Verilog-A `noise_table`/`noise_table_log` and the native
-//!   EKV3 VANOISE export. Unit white noise is shaped by a zero-phase filter
-//!   whose magnitude follows the table on a grid of `fmax/fmin` bins
-//!   ([`table`]), and `a_k = sqrt(scale)` with the table's own scale.
+//! * **Tabulated** — Verilog-A `noise_table`/`noise_table_log`. Unit white
+//!   noise is shaped by a zero-phase filter whose magnitude follows the table
+//!   on a grid of `fmax/fmin` bins ([`table`]), and `a_k = sqrt(scale)` with
+//!   the table's own scale.
 //!
 //! A train is drawn once from the run seed and a key naming the mechanism,
 //! so its samples depend only on that key and the sample index. The spectral
