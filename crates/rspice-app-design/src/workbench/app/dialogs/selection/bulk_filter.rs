@@ -33,11 +33,8 @@ impl SelectionBulkHierarchyScope {
 }
 
 /// The parts Bulk edit lists: device-local, kept for the session.
-///
-/// Unknown fields are ignored, so a session written before a field was
-/// dropped still restores.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SelectionBulkFilter {
     pub hierarchy_scope: SelectionBulkHierarchyScope,
     /// The kind of part, by its palette name; empty for any kind.
@@ -60,7 +57,7 @@ impl Default for SelectionBulkFilter {
 /// The last filter Bulk edit used, which it opens with next time. User and
 /// session state, never project-owned design data.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SelectionBulkFilterSession {
     pub active: SelectionBulkFilter,
 }
