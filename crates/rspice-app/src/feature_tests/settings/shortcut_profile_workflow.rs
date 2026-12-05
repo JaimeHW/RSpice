@@ -1,10 +1,10 @@
-//! Importing a legacy shortcut profile, in the case that binds the product's
-//! own commands.
+//! Staging a shortcut profile for import, in the case that binds the
+//! product's own commands.
 
 use rspice_app_settings::workbench::shortcuts::profile_workflow::*;
 
 #[test]
-fn legacy_import_never_trusts_transferred_protected_acknowledgements() {
+fn staged_import_never_trusts_transferred_protected_acknowledgements() {
     let staged = stage_shortcut_profile_json(
         r#"{
             "format":"rspice.shortcuts/1",

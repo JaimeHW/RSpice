@@ -2,8 +2,7 @@
 //! bind the product's own commands.
 
 use crate::feature_tests::settings::shortcut_merge_rollback::{
-    artifact_from, artifact_value_with_coverage, artifact_with_coverage, set, set_key,
-    with_command_extra,
+    artifact_from, artifact_with_coverage, set, set_key,
 };
 use crate::workbench::commands::vocabulary::CommandRegistry;
 use crate::workbench::commands::vocabulary::command_registry;
@@ -180,7 +179,7 @@ fn prefix_collision_moves_a_multistroke_sequence_atomically() {
 }
 
 #[test]
-fn partial_context_replace_does_not_leak_uncovered_records_or_extras() {
+fn partial_context_replace_does_not_leak_uncovered_records() {
     let mut base_profile = ShortcutPreferences::default();
     set(
         &mut base_profile,
@@ -196,18 +195,8 @@ fn partial_context_replace_does_not_leak_uncovered_records_or_extras() {
         CommandPlatform::Desktop,
         Key::F7,
     );
-    let base_profile = with_command_extra(
-        &base_profile,
-        ResultsCommand::ToggleLinkedCursors.key(),
-        "future-field",
-        serde_json::json!({"source":"base"}),
-    );
-    let mut base_raw = serde_json::to_value(base_profile).unwrap();
-    base_raw["commands"]["future-routing-command"] =
-        serde_json::json!({"bindings":[], "source":"base"});
     let mut base = ShortcutProfileLibrary::default();
-    base.replace_active(serde_json::from_value(base_raw).unwrap())
-        .unwrap();
+    base.replace_active(base_profile).unwrap();
 
     let mut imported = ShortcutPreferences::default();
     set(
@@ -224,19 +213,10 @@ fn partial_context_replace_does_not_leak_uncovered_records_or_extras() {
         CommandPlatform::Desktop,
         Key::F9,
     );
-    let imported = with_command_extra(
-        &imported,
-        ResultsCommand::ToggleLinkedCursors.key(),
-        "future-field",
-        serde_json::json!({"source":"imported"}),
-    );
-    let mut imported_raw = serde_json::to_value(imported).unwrap();
-    imported_raw["commands"]["future-routing-command"] =
-        serde_json::json!({"bindings":[], "source":"imported"});
     let plan = plan_shortcut_import(
         &base,
-        &artifact_value_with_coverage(
-            imported_raw,
+        &artifact_with_coverage(
+            &imported,
             &[WorkbenchCommand::ZoomFit.declared_spec().context.label()],
             &[CommandPlatform::Desktop],
             false,

@@ -23,7 +23,6 @@ use rspice_app_state::state::shortcuts::ShortcutProfileLibraryError;
 use rspice_app_state::state::shortcuts::ShortcutSequence;
 use rspice_app_state::state::shortcuts::ShortcutStroke;
 use rspice_app_workbench::workbench::framework::command_registry::{WorkbenchCommand, ids};
-use serde_json::Value;
 
 pub(crate) fn artifact_from(profile: &ShortcutPreferences) -> DecodedShortcutArtifact {
     let model = build_shortcut_reference_model(
@@ -47,20 +46,6 @@ pub(crate) fn artifact_from(profile: &ShortcutPreferences) -> DecodedShortcutArt
 
 pub(crate) fn artifact_with_coverage(
     profile: &ShortcutPreferences,
-    contexts: &[&str],
-    platforms: &[CommandPlatform],
-    policies_included: bool,
-) -> DecodedShortcutArtifact {
-    artifact_value_with_coverage(
-        serde_json::to_value(profile).unwrap(),
-        contexts,
-        platforms,
-        policies_included,
-    )
-}
-
-pub(crate) fn artifact_value_with_coverage(
-    profile: Value,
     contexts: &[&str],
     platforms: &[CommandPlatform],
     policies_included: bool,
@@ -112,17 +97,6 @@ pub(crate) fn set_key(
             ))),
         )
         .unwrap();
-}
-
-pub(crate) fn with_command_extra(
-    profile: &ShortcutPreferences,
-    command: CommandKey,
-    key: &str,
-    value: Value,
-) -> ShortcutPreferences {
-    let mut raw = serde_json::to_value(profile).unwrap();
-    raw["commands"][command.as_str()][key] = value;
-    serde_json::from_value(raw).unwrap()
 }
 
 #[test]
@@ -371,7 +345,7 @@ fn covered_unbind_only_removes_the_covered_platform_slice() {
 }
 
 #[test]
-fn full_replace_resets_omitted_known_and_unknown_command_overrides() {
+fn full_replace_resets_omitted_command_overrides() {
     let mut profile = ShortcutPreferences::default();
     set(
         &mut profile,
@@ -380,14 +354,8 @@ fn full_replace_resets_omitted_known_and_unknown_command_overrides() {
         CommandPlatform::Desktop,
         Key::F13,
     );
-    let mut raw = serde_json::to_value(profile).unwrap();
-    raw["commands"]["future-routing-command"] = serde_json::json!({
-        "bindings": [],
-        "future": 7
-    });
     let mut base = ShortcutProfileLibrary::default();
-    base.replace_active(serde_json::from_value(raw).unwrap())
-        .unwrap();
+    base.replace_active(profile).unwrap();
     let plan = plan_shortcut_import(
         &base,
         &artifact_from(&ShortcutPreferences::default()),
@@ -398,7 +366,6 @@ fn full_replace_resets_omitted_known_and_unknown_command_overrides() {
         command_registry(),
     )
     .unwrap();
-    let candidate = serde_json::to_value(plan.candidate_library().active()).unwrap();
 
     assert_eq!(
         plan.candidate_library().active().resolved_label(
@@ -409,57 +376,6 @@ fn full_replace_resets_omitted_known_and_unknown_command_overrides() {
         ),
         "F"
     );
-    assert!(
-        candidate["commands"]
-            .get("future-routing-command")
-            .is_none()
-    );
-}
-
-#[test]
-fn unknown_envelope_metadata_is_reported_as_intentionally_omitted() {
-    let envelope = serde_json::json!({
-        "format": "rspice.shortcuts/1",
-        "artifact": {
-            "schemaVersion": 1,
-            "scope": "user-overrides",
-            "coverage": {
-                "contexts": ["all"],
-                "platforms": CommandPlatform::ALL,
-                "policiesIncluded": true
-            },
-            "platformMappingsIncluded": true
-        },
-        "profile": ShortcutPreferences::default(),
-        "vendor-metadata": {"schema": 7}
-    });
-    let artifact =
-        decode_shortcut_artifact_json("import.json", &serde_json::to_string(&envelope).unwrap())
-            .unwrap();
-    let plan = plan_shortcut_import(
-        &ShortcutProfileLibrary::default(),
-        &artifact,
-        &ShortcutImportOptions::default(),
-        command_registry(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        plan.summaries()
-            .iter()
-            .find(|summary| summary.binding_class.is_none())
-            .unwrap()
-            .omitted,
-        1
-    );
-    assert!(
-        serde_json::to_value(plan.candidate_library())
-            .unwrap()
-            .get("vendor-metadata")
-            .is_none()
-    );
-    let mut library = ShortcutProfileLibrary::default();
-    apply_shortcut_import(&mut library, &plan, |_| Ok(())).unwrap();
 }
 
 #[test]

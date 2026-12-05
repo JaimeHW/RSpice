@@ -130,24 +130,14 @@ impl PartialEq for ShortcutProfileLibrary {
 
 impl Eq for ShortcutProfileLibrary {}
 
+/// Every field is written, so a library missing one is damaged.
 #[derive(Deserialize)]
-#[serde(default, rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 struct ShortcutProfileLibraryWire {
     library_version: u16,
     active: ShortcutPreferences,
     named_presets: BTreeMap<String, Value>,
     revision: u64,
-}
-
-impl Default for ShortcutProfileLibraryWire {
-    fn default() -> Self {
-        Self {
-            library_version: SHORTCUT_PROFILE_LIBRARY_VERSION,
-            active: ShortcutPreferences::default(),
-            named_presets: BTreeMap::new(),
-            revision: 0,
-        }
-    }
 }
 
 /// Written as a map of names, so the RON session stores the same text the
@@ -528,6 +518,12 @@ mod tests {
             });
             assert!(serde_json::from_value::<ShortcutProfileLibrary>(source).is_err());
         }
+        let unversioned = serde_json::json!({
+            "active": {"commands": {}},
+            "named-presets": {},
+            "revision": 0,
+        });
+        assert!(serde_json::from_value::<ShortcutProfileLibrary>(unversioned).is_err());
     }
 
     #[test]

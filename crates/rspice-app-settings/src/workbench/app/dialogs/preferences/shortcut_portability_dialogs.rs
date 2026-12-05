@@ -764,12 +764,6 @@ pub fn render_import_body(
         );
         validation_message(ui, &message, report.has_errors());
     }
-    if state.error.is_none()
-        && let Some(artifact) = state.artifact.as_ref()
-        && !artifact.warnings().is_empty()
-    {
-        validation_message(ui, &artifact.warnings().join(" "), false);
-    }
 
     if options_changed {
         state.discard_confirmation = false;

@@ -12,6 +12,12 @@ use std::path::{Path, PathBuf};
 const NATIVE_JSONC: &[u8] = br#"{
     // original source comment must survive as provenance
     "format": "rspice.shortcuts/1",
+    "artifact": {
+        "schemaVersion": 1,
+        "scope": "user-overrides",
+        "coverage": {"contexts": ["all"], "platforms": ["desktop"], "policiesIncluded": true},
+        "platformMappingsIncluded": false,
+    },
     "profile": { "commands": {}, },
 }"#;
 

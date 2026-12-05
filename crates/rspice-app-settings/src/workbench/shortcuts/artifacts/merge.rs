@@ -90,7 +90,6 @@ pub struct ImportClassSummary {
     pub kept: usize,
     pub replaced: usize,
     pub unbound: usize,
-    pub omitted: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +98,6 @@ pub enum ShortcutImportConflictKind {
     ExactCollision,
     PrefixCollision,
     Policy,
-    UnknownCommand,
     ProtectedBinding,
 }
 
@@ -303,16 +301,6 @@ pub fn plan_shortcut_import(
     let mut imported_keys = BTreeSet::new();
     let mut conflicts = Vec::new();
     let mut summaries = summary_map();
-    let omitted_envelope_fields = artifact
-        .unknown_fields()
-        .keys()
-        .cloned()
-        .collect::<BTreeSet<_>>();
-    if !omitted_envelope_fields.is_empty() {
-        increment_summary(&mut summaries, None, |summary| {
-            summary.omitted += omitted_envelope_fields.len();
-        });
-    }
 
     if options.merge_policy == ShortcutMergePolicy::ReplaceCurrentUserBindings {
         for command in registry.ordered() {
@@ -343,8 +331,7 @@ pub fn plan_shortcut_import(
 
     let imported_command_ids = imported_command_ids(artifact);
     // Known records outside the declared context coverage are not part of
-    // this transaction. In particular, their forward-compatible extra fields
-    // must not leak into an unrelated partial-context Replace.
+    // this transaction.
     let mut commands_to_apply = registry
         .ordered()
         .filter(|command| imported_command_ids.contains(command.key.as_str()))
@@ -442,13 +429,6 @@ pub fn plan_shortcut_import(
         &commands_to_apply,
         registry,
     )?;
-    restore_known_command_extras(
-        &mut working_profile,
-        &baseline_profile,
-        artifact,
-        &commands_to_apply,
-        &imported_keys,
-    )?;
 
     if artifact.manifest().coverage.policies_included
         && working_profile.policies() != artifact.profile().policies()
@@ -490,26 +470,6 @@ pub fn plan_shortcut_import(
             );
         }
     }
-
-    merge_unknown_commands(
-        &mut working_profile,
-        &baseline_profile,
-        artifact,
-        options.merge_policy,
-        options.conflict_policy,
-        &mut conflicts,
-        &mut summaries,
-        registry,
-    )?;
-    merge_unknown_profile_fields(
-        &mut working_profile,
-        &baseline_profile,
-        artifact,
-        options.merge_policy,
-        options.conflict_policy,
-        &mut conflicts,
-        &mut summaries,
-    )?;
 
     working_slices = profile_slices(&working_profile, registry);
     let mut unresolved_internal_conflict = false;
@@ -613,13 +573,6 @@ pub fn plan_shortcut_import(
             &default_slices,
             &affected_commands,
             registry,
-        )?;
-        restore_known_command_extras(
-            &mut working_profile,
-            &baseline_profile,
-            artifact,
-            &affected_commands,
-            &imported_keys,
         )?;
         if decision == ShortcutImportDecision::RequiresReview {
             break;
@@ -787,392 +740,6 @@ fn apply_slice_map(
             .set_command_override(command, command_override)
             .map_err(|error| ShortcutImportPlanError::Profile(error.to_string()))?;
     }
-    Ok(())
-}
-
-fn restore_known_command_extras(
-    working: &mut ShortcutPreferences,
-    baseline: &ShortcutPreferences,
-    artifact: &DecodedShortcutArtifact,
-    command_ids: &BTreeSet<String>,
-    imported_keys: &BTreeSet<SliceKey>,
-) -> Result<(), ShortcutImportPlanError> {
-    let mut working_value = serde_json::to_value(&*working)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    let baseline_value = serde_json::to_value(baseline)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    let baseline_commands = baseline_value.get("commands").and_then(Value::as_object);
-    let imported_commands = artifact
-        .portable_profile()
-        .get("commands")
-        .and_then(Value::as_object);
-    let working_commands = working_value
-        .as_object_mut()
-        .and_then(|profile| profile.get_mut("commands"))
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| {
-            ShortcutImportPlanError::Serialization(
-                "shortcut profile has no command object".to_owned(),
-            )
-        })?;
-
-    for id in command_ids {
-        let Some(target) = working_commands.get_mut(id).and_then(Value::as_object_mut) else {
-            continue;
-        };
-        for source in [baseline_commands, imported_commands]
-            .into_iter()
-            .flatten()
-            .filter_map(|commands| commands.get(id))
-            .filter_map(Value::as_object)
-        {
-            for (key, value) in source {
-                if key != "bindings" {
-                    target.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        restore_binding_extras(
-            id,
-            target,
-            baseline_commands.and_then(|commands| commands.get(id)),
-            imported_commands.and_then(|commands| commands.get(id)),
-            imported_keys,
-        );
-    }
-    *working = serde_json::from_value(working_value)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    Ok(())
-}
-
-fn restore_binding_extras(
-    command_id: &str,
-    target: &mut serde_json::Map<String, Value>,
-    baseline: Option<&Value>,
-    imported: Option<&Value>,
-    imported_keys: &BTreeSet<SliceKey>,
-) {
-    let Some(bindings) = target.get_mut("bindings").and_then(Value::as_array_mut) else {
-        return;
-    };
-    let baseline_bindings = baseline
-        .and_then(|command| command.get("bindings"))
-        .and_then(Value::as_array);
-    let imported_bindings = imported
-        .and_then(|command| command.get("bindings"))
-        .and_then(Value::as_array);
-    let mut restored = Vec::new();
-    for binding in std::mem::take(bindings) {
-        let Some(binding_object) = binding.as_object() else {
-            restored.push(binding);
-            continue;
-        };
-        let Some(platforms) = binding_object.get("platforms").and_then(Value::as_array) else {
-            restored.push(binding);
-            continue;
-        };
-        let mut groups = Vec::<(BTreeMap<String, Value>, Vec<Value>)>::new();
-        for platform in platforms {
-            let Some(platform_id) = platform.as_str() else {
-                continue;
-            };
-            let Ok(platform) = serde_json::from_value::<CommandPlatform>(platform.clone()) else {
-                continue;
-            };
-            let Some(slot) = binding_object
-                .get("slot")
-                .cloned()
-                .and_then(|slot| serde_json::from_value::<ShortcutBindingSlot>(slot).ok())
-            else {
-                continue;
-            };
-            let key = SliceKey {
-                command_id: command_id.to_owned(),
-                slot,
-                platform,
-            };
-            let source = if imported_keys.contains(&key) {
-                imported_bindings
-            } else {
-                baseline_bindings
-            };
-            let extras = source
-                .and_then(|source| source_binding_extras(source, binding_object, platform_id))
-                .unwrap_or_default();
-            if let Some((_, grouped_platforms)) = groups
-                .iter_mut()
-                .find(|(candidate, _)| *candidate == extras)
-            {
-                grouped_platforms.push(Value::String(platform_id.to_owned()));
-            } else {
-                groups.push((extras, vec![Value::String(platform_id.to_owned())]));
-            }
-        }
-        if groups.is_empty() {
-            restored.push(binding);
-            continue;
-        }
-        for (extras, platforms) in groups {
-            let mut split = binding_object
-                .iter()
-                .filter(|(key, _)| matches!(key.as_str(), "slot" | "platforms" | "sequence"))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect::<serde_json::Map<_, _>>();
-            split.insert("platforms".to_owned(), Value::Array(platforms));
-            split.extend(extras);
-            restored.push(Value::Object(split));
-        }
-    }
-    *bindings = restored;
-}
-
-fn source_binding_extras(
-    bindings: &[Value],
-    target: &serde_json::Map<String, Value>,
-    platform: &str,
-) -> Option<BTreeMap<String, Value>> {
-    bindings.iter().find_map(|binding| {
-        let binding = binding.as_object()?;
-        if binding.get("slot") != target.get("slot")
-            || binding.get("sequence") != target.get("sequence")
-            || !binding
-                .get("platforms")?
-                .as_array()?
-                .iter()
-                .any(|candidate| candidate.as_str() == Some(platform))
-        {
-            return None;
-        }
-        Some(
-            binding
-                .iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "slot" | "platforms" | "sequence"))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
-    })
-}
-
-fn merge_unknown_commands(
-    working: &mut ShortcutPreferences,
-    baseline: &ShortcutPreferences,
-    artifact: &DecodedShortcutArtifact,
-    merge_policy: ShortcutMergePolicy,
-    conflict_policy: ShortcutConflictPolicy,
-    conflicts: &mut Vec<ShortcutImportConflict>,
-    summaries: &mut BTreeMap<Option<ImportBindingClass>, ImportClassSummary>,
-    registry: &Registry,
-) -> Result<(), ShortcutImportPlanError> {
-    let imported_commands = artifact
-        .portable_profile()
-        .get("commands")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let known = registry
-        .commands()
-        .iter()
-        .map(|command| command.as_str())
-        .collect::<BTreeSet<_>>();
-    let mut working_value = serde_json::to_value(&*working)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    let baseline_value = serde_json::to_value(baseline)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    let working_commands = working_value
-        .as_object_mut()
-        .and_then(|profile| profile.get_mut("commands"))
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| {
-            ShortcutImportPlanError::Serialization(
-                "shortcut profile has no command object".to_owned(),
-            )
-        })?;
-    let baseline_commands = baseline_value
-        .get("commands")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let full_context_coverage = artifact
-        .manifest()
-        .coverage
-        .contexts
-        .iter()
-        .any(|context| context == "all");
-    let full_platform_coverage = CommandPlatform::ALL
-        .into_iter()
-        .all(|platform| artifact.manifest().coverage.covers_platform(platform));
-
-    if merge_policy == ShortcutMergePolicy::ReplaceCurrentUserBindings
-        && full_context_coverage
-        && full_platform_coverage
-    {
-        for id in baseline_commands.keys() {
-            if !known.contains(id.as_str()) && !imported_commands.contains_key(id) {
-                working_commands.remove(id);
-                increment_summary(summaries, None, |summary| summary.replaced += 1);
-            }
-        }
-    }
-    for (id, imported) in imported_commands {
-        if known.contains(id.as_str()) {
-            continue;
-        }
-        // This build cannot safely project an unknown record by platform or
-        // context. Only a complete artifact may replace it atomically.
-        if !full_context_coverage || !full_platform_coverage {
-            increment_summary(summaries, None, |summary| summary.omitted += 1);
-            continue;
-        }
-        let current = baseline_commands.get(&id);
-        let differs = merge_policy == ShortcutMergePolicy::MergeNonConflicting
-            && current.is_some_and(|current| current != &imported);
-        if differs {
-            let decision = match conflict_policy {
-                ShortcutConflictPolicy::KeepCurrentAndReport => ShortcutImportDecision::KeptCurrent,
-                ShortcutConflictPolicy::UseImportedBinding => {
-                    working_commands.insert(id.clone(), imported.clone());
-                    ShortcutImportDecision::ReplacedCurrent
-                }
-                ShortcutConflictPolicy::LeaveBothUnbound => {
-                    working_commands.remove(&id);
-                    ShortcutImportDecision::UnboundBoth
-                }
-            };
-            conflicts.push(ShortcutImportConflict {
-                kind: ShortcutImportConflictKind::UnknownCommand,
-                command_id: id,
-                conflicting_command_id: None,
-                slot: None,
-                platform: None,
-                current: Some("retained future command record".to_owned()),
-                imported: Some("imported future command record".to_owned()),
-                decision,
-            });
-            increment_summary(summaries, None, |summary| {
-                summary.conflicts += 1;
-                match decision {
-                    ShortcutImportDecision::KeptCurrent => summary.kept += 1,
-                    ShortcutImportDecision::ReplacedCurrent => summary.replaced += 1,
-                    ShortcutImportDecision::UnboundBoth => summary.unbound += 1,
-                    _ => {}
-                }
-            });
-        } else {
-            working_commands.insert(id, imported);
-            increment_summary(summaries, None, |summary| summary.imported += 1);
-        }
-    }
-    *working = serde_json::from_value(working_value)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    Ok(())
-}
-
-fn merge_unknown_profile_fields(
-    working: &mut ShortcutPreferences,
-    baseline: &ShortcutPreferences,
-    artifact: &DecodedShortcutArtifact,
-    merge_policy: ShortcutMergePolicy,
-    conflict_policy: ShortcutConflictPolicy,
-    conflicts: &mut Vec<ShortcutImportConflict>,
-    summaries: &mut BTreeMap<Option<ImportBindingClass>, ImportClassSummary>,
-) -> Result<(), ShortcutImportPlanError> {
-    const KNOWN_PROFILE_FIELDS: [&str; 3] = [
-        "policies",
-        "commands",
-        "protected-override-acknowledgements",
-    ];
-    let mut working_value = serde_json::to_value(&*working)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    let baseline_value = serde_json::to_value(baseline)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
-    let working_object = working_value.as_object_mut().ok_or_else(|| {
-        ShortcutImportPlanError::Serialization("shortcut profile is not an object".to_owned())
-    })?;
-    let baseline_object = baseline_value.as_object().ok_or_else(|| {
-        ShortcutImportPlanError::Serialization("base shortcut profile is not an object".to_owned())
-    })?;
-    let imported_object = artifact.portable_profile().as_object().ok_or_else(|| {
-        ShortcutImportPlanError::Serialization(
-            "imported shortcut profile is not an object".to_owned(),
-        )
-    })?;
-    let known = KNOWN_PROFILE_FIELDS.into_iter().collect::<BTreeSet<_>>();
-    let imported_extras = imported_object
-        .iter()
-        .filter(|(key, _)| !known.contains(key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let baseline_extras = baseline_object
-        .iter()
-        .filter(|(key, _)| !known.contains(key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<BTreeMap<_, _>>();
-    let full_coverage = artifact
-        .manifest()
-        .coverage
-        .contexts
-        .iter()
-        .any(|context| context == "all")
-        && CommandPlatform::ALL
-            .into_iter()
-            .all(|platform| artifact.manifest().coverage.covers_platform(platform));
-    if !full_coverage {
-        increment_summary(summaries, None, |summary| {
-            summary.omitted += imported_extras.len();
-        });
-        return Ok(());
-    }
-
-    if merge_policy == ShortcutMergePolicy::ReplaceCurrentUserBindings {
-        for key in baseline_extras.keys() {
-            if !imported_extras.contains_key(key) {
-                working_object.remove(key);
-                increment_summary(summaries, None, |summary| summary.replaced += 1);
-            }
-        }
-    }
-    for (key, imported) in imported_extras {
-        let current = baseline_extras.get(&key);
-        if merge_policy == ShortcutMergePolicy::MergeNonConflicting
-            && current.is_some_and(|current| current != &imported)
-        {
-            let decision = match conflict_policy {
-                ShortcutConflictPolicy::KeepCurrentAndReport => ShortcutImportDecision::KeptCurrent,
-                ShortcutConflictPolicy::UseImportedBinding => {
-                    working_object.insert(key.clone(), imported);
-                    ShortcutImportDecision::ReplacedCurrent
-                }
-                ShortcutConflictPolicy::LeaveBothUnbound => {
-                    working_object.remove(&key);
-                    ShortcutImportDecision::UnboundBoth
-                }
-            };
-            conflicts.push(ShortcutImportConflict {
-                kind: ShortcutImportConflictKind::UnknownCommand,
-                command_id: format!("profile.{key}"),
-                conflicting_command_id: None,
-                slot: None,
-                platform: None,
-                current: Some("retained future profile field".to_owned()),
-                imported: Some("imported future profile field".to_owned()),
-                decision,
-            });
-            increment_summary(summaries, None, |summary| {
-                summary.conflicts += 1;
-                match decision {
-                    ShortcutImportDecision::KeptCurrent => summary.kept += 1,
-                    ShortcutImportDecision::ReplacedCurrent => summary.replaced += 1,
-                    ShortcutImportDecision::UnboundBoth => summary.unbound += 1,
-                    _ => {}
-                }
-            });
-        } else {
-            working_object.insert(key, imported);
-            increment_summary(summaries, None, |summary| summary.imported += 1);
-        }
-    }
-    *working = serde_json::from_value(working_value)
-        .map_err(|error| ShortcutImportPlanError::Serialization(error.to_string()))?;
     Ok(())
 }
 

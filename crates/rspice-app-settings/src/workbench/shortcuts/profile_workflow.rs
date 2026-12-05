@@ -1,4 +1,4 @@
-//! Staging a legacy `rspice.shortcuts/1` document for import.
+//! Staging a `rspice.shortcuts/1` profile document for import.
 //!
 //! Parsing is deliberately separated from application state mutation. An
 //! import produces a staged candidate; the caller owns the explicit decision
@@ -135,9 +135,8 @@ pub fn stage_shortcut_profile_json(
     strip_local_shortcut_state(&mut profile);
     validate_profile_limits(&profile, "$.profile")?;
 
-    // ShortcutPreferences intentionally retains unknown and malformed raw
-    // records, so `candidate.audit()` reports anything this build cannot
-    // safely execute while the source survives for a newer build.
+    // ShortcutPreferences keeps unknown and malformed records as found, so
+    // `candidate.audit()` names anything this build cannot execute.
     let candidate: ShortcutPreferences = serde_json::from_value(profile).map_err(|error| {
         ShortcutProfileWorkflowError::new(
             "shortcut-profile.invalid-profile",
@@ -149,8 +148,8 @@ pub fn stage_shortcut_profile_json(
 }
 
 /// Protected-override acknowledgement is a device-local security decision,
-/// never portable profile data. Keep this scrub at the legacy boundary even
-/// after richer artifact workflows are added so dormant callers stay safe.
+/// never portable profile data. The scrub sits at the profile boundary so
+/// every caller is safe.
 fn strip_local_shortcut_state(profile: &mut Value) {
     if let Some(profile) = profile.as_object_mut() {
         profile.remove("protected-override-acknowledgements");

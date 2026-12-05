@@ -4,7 +4,7 @@
 //! coverage it claims — so an importer can tell a partial profile from a
 //! complete one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -99,20 +99,6 @@ impl ShortcutArtifactManifest {
         }
         self.coverage.validate(self.platform_mappings_included)
     }
-
-    fn legacy() -> Self {
-        Self {
-            schema_version: SHORTCUT_ARTIFACT_SCHEMA_VERSION,
-            scope: ShortcutArtifactScope::UserOverrides,
-            coverage: ShortcutArtifactCoverage {
-                contexts: vec!["all".to_owned()],
-                platforms: CommandPlatform::ALL.to_vec(),
-                policies_included: true,
-            },
-            platform_mappings_included: true,
-            unknown_commands_omitted: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,8 +108,6 @@ pub struct DecodedShortcutArtifact {
     manifest: ShortcutArtifactManifest,
     profile: ShortcutPreferences,
     portable_profile: Value,
-    warnings: Vec<String>,
-    unknown_fields: BTreeMap<String, Value>,
 }
 
 impl DecodedShortcutArtifact {
@@ -151,16 +135,6 @@ impl DecodedShortcutArtifact {
     #[must_use]
     pub const fn portable_profile(&self) -> &Value {
         &self.portable_profile
-    }
-
-    #[must_use]
-    pub fn warnings(&self) -> &[String] {
-        &self.warnings
-    }
-
-    #[must_use]
-    pub const fn unknown_fields(&self) -> &BTreeMap<String, Value> {
-        &self.unknown_fields
     }
 }
 
@@ -251,32 +225,25 @@ pub(crate) fn decode_shortcut_artifact_json_with_provenance(
         )
     })?;
 
-    let (manifest, warnings) = match object.get("artifact") {
-        Some(value) => {
-            let manifest: ShortcutArtifactManifest = serde_json::from_value(value.clone())
-                .map_err(|error| {
-                    ShortcutArtifactSchemaError::new(
-                        "shortcut-artifact.invalid-manifest",
-                        format!("invalid shortcut artifact manifest: {error}"),
-                    )
-                })?;
-            manifest.validate().map_err(|error| {
-                ShortcutArtifactSchemaError::new("shortcut-artifact.invalid-coverage", error)
-            })?;
-            (manifest, Vec::new())
-        }
-        None => (
-            ShortcutArtifactManifest::legacy(),
-            vec![
-                "Legacy shortcut artifact has no coverage manifest; treating it as full user-override coverage across all known contexts and platforms."
-                    .to_owned(),
-            ],
-        ),
-    };
+    let manifest = object.get("artifact").cloned().ok_or_else(|| {
+        ShortcutArtifactSchemaError::new(
+            "shortcut-artifact.missing-manifest",
+            "shortcut artifact has no coverage manifest",
+        )
+    })?;
+    let manifest: ShortcutArtifactManifest = serde_json::from_value(manifest).map_err(|error| {
+        ShortcutArtifactSchemaError::new(
+            "shortcut-artifact.invalid-manifest",
+            format!("invalid shortcut artifact manifest: {error}"),
+        )
+    })?;
+    manifest.validate().map_err(|error| {
+        ShortcutArtifactSchemaError::new("shortcut-artifact.invalid-coverage", error)
+    })?;
 
-    // Route through the hardened legacy decoder so limits, malformed-record
+    // Route through the profile decoder so limits, malformed-record
     // isolation, and acknowledgement stripping have one security boundary.
-    let legacy = canonical_json_bytes(serde_json::json!({
+    let profile_document = canonical_json_bytes(serde_json::json!({
         "format": SHORTCUT_ARTIFACT_FORMAT,
         "profile": raw_profile,
     }))
@@ -286,9 +253,9 @@ pub(crate) fn decode_shortcut_artifact_json_with_provenance(
             format!("could not stage shortcut artifact: {error}"),
         )
     })?;
-    let legacy = String::from_utf8(legacy).expect("canonical JSON is UTF-8");
+    let profile_document = String::from_utf8(profile_document).expect("canonical JSON is UTF-8");
     let source_name = normalized_source_name(source_name.into());
-    let staged = stage_shortcut_profile_json(&legacy)
+    let staged = stage_shortcut_profile_json(&profile_document)
         .map_err(|error| ShortcutArtifactSchemaError::new(error.code(), error.to_string()))?;
     let portable_profile = portable_profile_value(staged.candidate()).map_err(|error| {
         ShortcutArtifactSchemaError::new(
@@ -297,20 +264,12 @@ pub(crate) fn decode_shortcut_artifact_json_with_provenance(
         )
     })?;
 
-    let unknown_fields = object
-        .iter()
-        .filter(|(key, _)| !matches!(key.as_str(), "format" | "artifact" | "profile"))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-
     Ok(DecodedShortcutArtifact {
         source_name,
         source_digest: sha256(provenance_bytes),
         manifest,
         profile: staged.into_candidate(),
         portable_profile,
-        warnings,
-        unknown_fields,
     })
 }
 
@@ -362,19 +321,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_artifact_migrates_to_explicit_full_coverage() {
-        let decoded = decode_shortcut_artifact_json(
-            "legacy.json",
+    fn an_artifact_without_a_manifest_does_not_read() {
+        let error = decode_shortcut_artifact_json(
+            "profile.json",
             r#"{"format":"rspice.shortcuts/1","profile":{"commands":{}}}"#,
         )
-        .unwrap();
-        assert_eq!(
-            decoded.manifest().scope,
-            ShortcutArtifactScope::UserOverrides
-        );
-        assert_eq!(decoded.manifest().coverage.contexts, ["all"]);
-        assert_eq!(decoded.manifest().coverage.platforms, CommandPlatform::ALL);
-        assert_eq!(decoded.warnings().len(), 1);
+        .unwrap_err();
+        assert_eq!(error.code(), "shortcut-artifact.missing-manifest");
     }
 
     #[test]
