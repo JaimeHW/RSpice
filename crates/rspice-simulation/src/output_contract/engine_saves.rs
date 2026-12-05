@@ -61,7 +61,7 @@ pub fn engine_save_list<'a>(
         None => level_patterns(policy.levels),
     };
     let everything = levels.len() == 1 && levels[0] == "**";
-    if !selected && everything && !policy.narrows_signals() {
+    if !selected && everything && !policy.narrows_signals() && !reads_terminal_current(outputs) {
         return None;
     }
     let mut list = EngineSaveList::default();
@@ -73,6 +73,18 @@ pub fn engine_save_list<'a>(
         list.add_reader(analysis).ok()?;
     }
     (!list.signals.is_empty()).then_some(list)
+}
+
+/// Whether an output reads a device's terminal current (`@q1[ic]`, as a probe
+/// on a pin asks for), which the engine keeps only when a save list names
+/// it: with no list it keeps every node voltage and branch current, and no
+/// device's reports. An output that cannot be read might read one.
+fn reads_terminal_current(outputs: &[SavedOutput]) -> bool {
+    let mut reads = EngineSaveList::default();
+    outputs.iter().any(|output| {
+        reads.add_output(output, outputs, &mut Vec::new()).is_err()
+            || reads.signals.iter().any(|signal| signal.starts_with('@'))
+    })
 }
 
 /// The name patterns of the levels a plan keeps: `*` for the top level, then
@@ -304,6 +316,14 @@ impl EngineSaveList {
         ) {
             // Read from analyses that keep their own results whole: a noise
             // summary, a network, an operating point.
+            return Ok(());
+        }
+        // A terminal current is a name the engine reports, which the
+        // calculator does not read: the list names it as the deck spells it.
+        if let Some((device, quantity)) =
+            rspice_results::saved_output::device_current_probe(&output.source_expression)
+        {
+            self.push(format!("@{}[{quantity}]", engine_name(device)));
             return Ok(());
         }
         let key = output.name.to_ascii_lowercase();

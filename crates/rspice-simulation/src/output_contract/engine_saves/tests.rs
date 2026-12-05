@@ -47,6 +47,20 @@ fn a_plan_saving_everything_writes_no_save_statement() {
     );
 }
 
+/// "Save all" with no list keeps every node voltage and branch current but
+/// no device's terminal currents, so a plan whose output reads one, as a
+/// probe on a pin does, lists everything and that current.
+#[test]
+fn save_all_lists_a_terminal_current_an_output_reads() {
+    let outputs = [output("swing", "V(out)"), output("collector", "@q1[ic]")];
+    assert_eq!(
+        engine_save_list(&policy(OutputSelectionMode::SaveAll), None, &outputs, &[])
+            .map(|list| list.card())
+            .as_deref(),
+        Some(".SAVE ALL V(out) @q1[ic]")
+    );
+}
+
 #[test]
 fn selected_only_saves_every_signal_an_output_reads_saved_or_not() {
     let mut on_demand = output("ripple", "ymax(V(x1.n3)) - ymin(V(/X1/n3))");

@@ -330,6 +330,7 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         DesignCommand::PlaceProbe,
         Some(ContextIcon::Probe),
     ),
+    named_row(ContextAction::ProbeVoltage, "Probe voltage", None),
     named_row(
         ContextAction::OperatingPoint,
         "Operating-point table",
@@ -598,6 +599,8 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         ContextAction::HighlightNet => matches!(subject, S::Wire | S::NetLabel),
         // A probe goes on a part or a wire; the canvas's own probe is the tool.
         ContextAction::Probe => part || matches!(subject, S::Wire | S::Pin),
+        // A pin's click probes the current into it; its voltage is here.
+        ContextAction::ProbeVoltage => subject == S::Pin,
         ContextAction::OperatingPoint => part || subject == S::Canvas,
         ContextAction::ArrangeCommand(_)
         | ContextAction::Choose(_)
@@ -1749,7 +1752,7 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
             )
         }
         // A probe plots what a run holds, so a read-only view offers it too.
-        ContextAction::Probe => (true, ""),
+        ContextAction::Probe | ContextAction::ProbeVoltage => (true, ""),
         ContextAction::SnapToStandardValue => {
             let blocked = super::standard_value_snap::snap_block_reason(state.model);
             (blocked.is_none(), blocked.unwrap_or_default())
@@ -1938,6 +1941,9 @@ pub fn execute_context_action(
                 .context_target
                 .map_or(ContextTarget::Canvas, |(target, _)| target);
             super::interaction::probe_context_target(state, target, click_pos, symbol_context);
+        }
+        ContextAction::ProbeVoltage => {
+            super::interaction::probe_pin_voltage(state, click_pos, symbol_context);
         }
         ContextAction::OperatingPoint => open_operating_point(state),
         // A row its command runs, raised above, or a choice, which

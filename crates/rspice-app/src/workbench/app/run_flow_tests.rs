@@ -682,6 +682,88 @@ fn a_net_probed_before_any_run_keeps_its_flag_and_the_run_plots_it() {
     assert_eq!(flags(&user), placed, "the flag stays after the run");
 }
 
+/// A probe on a transistor's collector pin before any run flags the current
+/// into that pin, `I(Q1:c)`, saved as the engine's own terminal current;
+/// the run then keeps it and plots it.
+#[test]
+fn a_pin_probe_plots_the_current_into_the_pin_after_the_run() {
+    use rspice_app_design::schematic::view::context_menu::execute_context_action;
+    use rspice_app_design::schematic::view::schematic_symbol_context;
+    use rspice_app_design::workbench::app_state::interaction_state::ContextTarget;
+    use rspice_schematic_editor::view::context_menu::ContextAction;
+
+    let mut app = RSpiceApp::test_instance();
+    let common_emitter = EXAMPLES
+        .iter()
+        .find(|example| example.name == "Common Emitter Amplifier")
+        .expect("the common-emitter example");
+    create_example_project(&mut app.state, *common_emitter).expect("the example opens");
+    let mut user = User::new(app);
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    let q1 = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "Q1")
+        .expect("Q1")
+        .id;
+    // Q1's collector pin end.
+    let collector = rspice_app_state::state::Point::new(280, 140);
+    let state = &mut user.app.state;
+    state.design.interaction.context_target =
+        Some((ContextTarget::Pin(q1), (collector.x, collector.y)));
+    let symbol_context = schematic_symbol_context(state);
+    execute_context_action(
+        ContextAction::Probe,
+        &mut state.canvas_parts(),
+        collector,
+        &symbol_context,
+    );
+    user.settle();
+    let flags = user
+        .app
+        .state
+        .model
+        .schematic
+        .document()
+        .probes
+        .iter()
+        .map(|probe| (probe.reference.clone(), probe.source_expression.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        flags,
+        [("I(Q1:c)".to_owned(), Some("@q1[ic]".to_owned()))],
+        "{:?}",
+        user.app.state.prompt_text()
+    );
+
+    run_to_its_end(&mut user);
+    let run = user
+        .app
+        .state
+        .model
+        .simulation
+        .active_run()
+        .expect("a run is open");
+    let names = run
+        .analyses
+        .iter()
+        .flat_map(|analysis| &analysis.waveforms)
+        .map(|waveform| waveform.name.clone())
+        .collect::<Vec<_>>();
+    let current = names
+        .iter()
+        .find(|name| name.as_str() == "I(Q1:c)")
+        .unwrap_or_else(|| panic!("the run keeps the collector current: {names:?}"))
+        .clone();
+    assert!(plotted(&user, &current), "the run plots the probed current");
+}
+
 /// A result the design moved on from says so where the reader looks for the
 /// run, never in the bar over its sheet: on Design the Plot tab carries the
 /// state's glyph and its sentence, and the band leads with its mark; in

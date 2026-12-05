@@ -87,8 +87,13 @@ pub(super) fn picked_name(
             .or_else(|| super::retained_probe_net_name(state, at))
             .ok_or_else(|| "Nothing picked: this wire does not resolve to one net.".to_owned())
     };
-    let part_signal =
-        |part: u64| super::component_probe_expression(state, part, at, symbol_context);
+    // A pick names a pin's net, as it always has; the Probe tool's click on
+    // a pin is the current into it, which a pick does not name.
+    let part_signal = |part: u64| {
+        super::pin_voltage(state, part, at, symbol_context)
+            .map(ComponentProbe::Voltage)
+            .or_else(|| super::component_probe_expression(state, part, at, symbol_context))
+    };
     match (kind, subject) {
         (PickKind::Net, ProbeSubject::Wire(wire)) => address(&wire_net(wire)?),
         (PickKind::Net, ProbeSubject::Part(part)) => match part_signal(part) {
@@ -101,7 +106,7 @@ pub(super) fn picked_name(
         (PickKind::Signal, ProbeSubject::Part(part)) => match part_signal(part) {
             Some(ComponentProbe::Voltage(net)) => Ok(format!("V({})", address(&net)?)),
             Some(ComponentProbe::Current { engine, .. }) => Ok(format!("I({})", address(&engine)?)),
-            None => Err(
+            Some(ComponentProbe::PinCurrent { .. }) | None => Err(
                 "Nothing picked: this part has no single current. Click a wire or a pin."
                     .to_owned(),
             ),
@@ -147,5 +152,6 @@ pub(super) fn picked_name(
                 )),
             }
         }
+        (_, ProbeSubject::PinVoltage(_)) => Err(nothing_there(kind)),
     }
 }

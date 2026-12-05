@@ -71,18 +71,30 @@ pub(super) fn canvas_hover(
             viewport,
             || state.model.sheet_text_variables(),
         ),
-        ToolPointerAction::Probe(grid) => state
-            .design_view()
-            .active_wire_at(grid)
-            .map(PointerTarget::Wire)
-            .or_else(|| {
-                let components = view
-                    .design
-                    .visible_objects(&state.model.schematic.document().components, |item| item.id);
-                symbol_context
-                    .component_at_resolved_symbol(&components, grid)
-                    .map(PointerTarget::Component)
-            }),
+        // What a probe click takes: a part's pin end before the wire ending
+        // there, then a wire, then a part's body.
+        ToolPointerAction::Probe(grid) => {
+            let components = view
+                .design
+                .visible_objects(&state.model.schematic.document().components, |item| item.id);
+            components
+                .iter()
+                .find(|component| {
+                    super::interaction::exact_pin(component, grid, symbol_context).is_some()
+                })
+                .map(|component| PointerTarget::Component(component.id))
+                .or_else(|| {
+                    state
+                        .design_view()
+                        .active_wire_at(grid)
+                        .map(PointerTarget::Wire)
+                })
+                .or_else(|| {
+                    symbol_context
+                        .component_at_resolved_symbol(&components, grid)
+                        .map(PointerTarget::Component)
+                })
+        }
         _ => None,
     }
 }

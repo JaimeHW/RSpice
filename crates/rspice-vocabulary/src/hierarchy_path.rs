@@ -590,6 +590,37 @@ impl OccurrenceProbeSpelling {
         })
     }
 
+    /// The current into pin `pin` of the element drawn `drawn`, which the
+    /// deck writes under `written` and whose `quantity` the engine reads for
+    /// that pin (`id` for a MOS drain), at `occurrence`: shown `I(M1:d)` in
+    /// Spectre's terminal spelling, asked for as `@m1[id]`. The shown
+    /// spelling is for the reader only and is never parsed back. `None` as
+    /// for [`Self::for_leaf`].
+    pub fn for_terminal(
+        occurrence: &InstancePath,
+        drawn: &str,
+        written: &str,
+        pin: &str,
+        quantity: &str,
+    ) -> Option<Self> {
+        let pin = pin.to_ascii_lowercase();
+        if occurrence.is_root() {
+            return Some(Self {
+                display: format!("I({drawn}:{pin})"),
+                engine: format!("@{}[{quantity}]", written.to_ascii_lowercase()),
+            });
+        }
+        let engine = occurrence.engine_name_for(written).ok()?;
+        let shown = ProbeTarget {
+            scope: occurrence.clone(),
+            leaf: drawn.to_owned(),
+        };
+        Some(Self {
+            display: format!("I({shown}:{pin})"),
+            engine: format!("@{engine}[{quantity}]"),
+        })
+    }
+
     /// An expression that already names exactly the quantity it means, so both
     /// spellings are that expression.
     pub fn verbatim(expression: impl Into<String>) -> Self {
@@ -1329,6 +1360,22 @@ mod tests {
 
         let unnameable = InstancePath::parse("/Xé").expect("a Unicode instance name is legal");
         assert!(OccurrenceProbeSpelling::for_element(&unnameable, 'I', "R1", "R1").is_none());
+    }
+
+    #[test]
+    fn a_pin_current_is_shown_with_its_pin_and_asked_for_as_the_terminal_current() {
+        let root =
+            OccurrenceProbeSpelling::for_terminal(&InstancePath::root(), "M1", "M1", "D", "id")
+                .expect("the root spells");
+        assert_eq!(root.display(), "I(M1:d)");
+        assert_eq!(root.engine(), "@m1[id]");
+
+        let amp = InstancePath::parse("/amp").expect("drawn occurrence");
+        let inside = OccurrenceProbeSpelling::for_terminal(&amp, "Q1", "Q1", "C", "ic")
+            .expect("an ASCII occurrence spells");
+        assert_eq!(inside.display(), "I(/amp/Q1:c)");
+        assert_eq!(inside.engine(), "@xamp.q1[ic]");
+        crate::raw_probe::validate_raw_probe(inside.engine()).expect("the engine reads it");
     }
 
     #[test]

@@ -1834,6 +1834,37 @@ fn commit_element_current(
     }
 }
 
+/// Commit the current into pin `pin` of the element drawn `drawn` through
+/// `request`, at the active occurrence.
+fn commit_pin_current(
+    state: &mut CanvasParts<'_>,
+    drawn: &str,
+    engine: &str,
+    pin: &str,
+    quantity: &str,
+    request: ProbeRequest,
+    plot: ProbePlot,
+) -> (OccurrenceProbeSpelling, ProbeSignalOutcome) {
+    let shown =
+        || OccurrenceProbeSpelling::verbatim(format!("I({drawn}:{})", pin.to_ascii_lowercase()));
+    if let Some(reason) = outside_the_simulated_design(state.model) {
+        return (shown(), ProbeSignalOutcome::Rejected { reason });
+    }
+    let occurrence = state.model.workspace.content.occurrence_path();
+    match OccurrenceProbeSpelling::for_terminal(&occurrence, drawn, engine, pin, quantity) {
+        Some(spelling) => {
+            let outcome = request(state, &spelling, plot);
+            (spelling, outcome)
+        }
+        None => (
+            shown(),
+            ProbeSignalOutcome::Rejected {
+                reason: unspellable_occurrence(&occurrence),
+            },
+        ),
+    }
+}
+
 /// Resolve a probe at the active occurrence and commit it through `request`.
 ///
 /// The spelling comes back with the outcome because every caller reports the
@@ -2388,15 +2419,88 @@ fn retained_probe_net_name(state: &CanvasParts<'_>, position: Point) -> Option<S
         .cloned()
 }
 
-/// What a probe measures, unscoped: a click on a wire or a pin asks for a
-/// net's voltage, a click on a part's body for its current.
+/// What a probe measures, unscoped: a click on a wire asks for a net's
+/// voltage, a click on a pin for the current into it, a click on a part's
+/// body for its current.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ComponentProbe {
-    /// The voltage of the net under an exact pin.
+    /// The voltage of a net.
     Voltage(String),
     /// The current of the element itself, shown by the name the drawing
     /// gives it and asked for by the name the engine knows it by.
     Current { drawn: String, engine: String },
+    /// The current into one pin of a part whose pins each carry their own:
+    /// shown `I(M1:d)`, asked for as the engine's `@m1[id]`.
+    PinCurrent {
+        drawn: String,
+        engine: String,
+        pin: String,
+        quantity: &'static str,
+    },
+}
+
+/// The engine's name for the current into pin `pin` of a part of `kind`,
+/// for the families whose every terminal current the engine reports: a MOS
+/// transistor's `d g s b`, a JFET's or MESFET's `d g s`, a bipolar
+/// transistor's `c b e s`. Each is the current flowing into its pin, so a
+/// part's pin currents sum to zero.
+fn pin_current_quantity(kind: ComponentType, pin: &str) -> Option<&'static str> {
+    let pins: &[(&str, &'static str)] = match kind {
+        ComponentType::Nmos | ComponentType::Pmos => {
+            &[("D", "id"), ("G", "ig"), ("S", "is"), ("B", "ib")]
+        }
+        ComponentType::Njfet
+        | ComponentType::Pjfet
+        | ComponentType::Nmesfet
+        | ComponentType::Pmesfet => &[("D", "id"), ("G", "ig"), ("S", "is")],
+        ComponentType::NpnBjt
+        | ComponentType::PnpBjt
+        | ComponentType::NpnBjt4
+        | ComponentType::PnpBjt4 => &[("C", "ic"), ("B", "ib"), ("E", "ie"), ("S", "is")],
+        _ => return None,
+    };
+    pins.iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(pin))
+        .map(|(_, quantity)| *quantity)
+}
+
+/// The pin of `component` that ends exactly at `grid_pos`, by the name and
+/// position its resolved symbol gives it. A cell instance without a
+/// resolved symbol has no authoritative pin identity, so none.
+pub(super) fn exact_pin(
+    component: &crate::state::Component,
+    grid_pos: Point,
+    symbol_context: &SchematicSymbolContext,
+) -> Option<String> {
+    let resolved_symbol = symbol_context.resolved_symbol(component);
+    if component.kind == ComponentType::CellInstance && resolved_symbol.is_none() {
+        return None;
+    }
+    component
+        .terminal_positions_resolved(resolved_symbol)
+        .into_iter()
+        .find(|(_, terminal)| *terminal == grid_pos)
+        .map(|(pin, _)| pin)
+}
+
+/// The voltage at the pin of `component_id` that ends exactly at `grid_pos`:
+/// the net it is on, as the design names it.
+fn pin_voltage(
+    state: &CanvasParts<'_>,
+    component_id: u64,
+    grid_pos: Point,
+    symbol_context: &SchematicSymbolContext,
+) -> Option<String> {
+    let component = state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == component_id)?;
+    let pin = exact_pin(component, grid_pos, symbol_context)?;
+    live_terminal_probe_net_name(state, component.id, &pin, grid_pos)
+        .or_else(|| retained_probe_net_name(state, grid_pos))
 }
 
 /// The quantity and the local leaf a click on a component probes, unscoped.
@@ -2416,27 +2520,35 @@ fn component_probe_expression(
         .components
         .iter()
         .find(|component| component.id == component_id)?;
-    let resolved_symbol = symbol_context.resolved_symbol(component);
     // A cell instance without an authored/resolved symbol has no authoritative
     // pin identity. Its generic two-pin placeholder geometry must never be
     // treated as an electrical source contract for a retained probe.
-    if component.kind == ComponentType::CellInstance && resolved_symbol.is_none() {
+    if component.kind == ComponentType::CellInstance
+        && symbol_context.resolved_symbol(component).is_none()
+    {
         return None;
     }
-    let terminals = component.terminal_positions_resolved(resolved_symbol);
 
-    // A snapped click on an exact pin is a node-voltage gesture. This matters
-    // for unwired/dangling pins too: connectivity can still give that node an
-    // authoritative generated name. A body click must never silently turn
-    // into the voltage at whichever terminal happened to be nearest.
-    if let Some((pin, terminal_position)) = terminals
-        .iter()
-        .find(|(_, terminal_position)| *terminal_position == grid_pos)
-        .map(|(pin, terminal_position)| (pin.as_str(), *terminal_position))
-    {
-        let net_name = live_terminal_probe_net_name(state, component.id, pin, terminal_position)
-            .or_else(|| retained_probe_net_name(state, terminal_position))?;
-        return Some(ComponentProbe::Voltage(net_name));
+    // A snapped click on an exact pin asks for the current into that pin, as
+    // KiCad's and Altium's probes do; the voltage there is the wire's, or the
+    // pin menu's Probe voltage. A part whose pins each carry their own current
+    // is asked for that pin's; a two-pin part carries one current, the one
+    // into its first pin, which either pin shows, as KiCad shows it. A body
+    // click must never silently turn into whichever pin is nearest.
+    if let Some(pin) = exact_pin(component, grid_pos, symbol_context) {
+        if let Some(quantity) = pin_current_quantity(component.kind, &pin) {
+            return Some(ComponentProbe::PinCurrent {
+                drawn: component.spice_instance_name(),
+                engine: component.engine_element_name(),
+                pin,
+                quantity,
+            });
+        }
+        let two_pins = component.terminal_positions_resolved(None).len() == 2;
+        return (two_pins && component.carries_one_current()).then(|| ComponentProbe::Current {
+            drawn: component.spice_instance_name(),
+            engine: component.engine_element_name(),
+        });
     }
 
     // Structural objects and synthesized/multi-port blocks do not own one
@@ -2458,11 +2570,13 @@ fn component_probe_expression(
     })
 }
 
-/// What a probe measures: the wire or the part a click or a menu named.
+/// What a probe measures: the wire or the part a click or a menu named, or
+/// the voltage at a part's pin, which the pin menu names.
 #[derive(Debug, Clone, Copy)]
 enum ProbeSubject {
     Wire(u64),
     Part(u64),
+    PinVoltage(u64),
 }
 
 pub(super) fn handle_probe_click(
@@ -2590,6 +2704,9 @@ pub(super) fn paint_probe_tag(
                         .map_or(display, |spelling| spelling.display().to_owned())
                 }
                 ComponentProbe::Current { drawn, .. } => format!("I({drawn})"),
+                ComponentProbe::PinCurrent { drawn, pin, .. } => {
+                    format!("I({drawn}:{})", pin.to_ascii_lowercase())
+                }
             });
         let tag = ProbeTag {
             at,
@@ -2775,11 +2892,7 @@ fn probe_difference_steps(
 ) -> Option<Vec<u64>> {
     use crate::state::DifferenceEnd;
 
-    let net_at =
-        |state: &CanvasParts<'_>, at: Point| match probe_signal_at(state, at, symbol_context) {
-            Some(ComponentProbe::Voltage(net)) => Some(net),
-            _ => None,
-        };
+    let net_at = |state: &CanvasParts<'_>, at: Point| probe_voltage_at(state, at, symbol_context);
     let (Some(plus_net), Some(minus_net)) = (net_at(state, plus_at), net_at(state, minus_at))
     else {
         state.prompt("Nothing probed: a two-net probe goes from one wire to another.");
@@ -3014,20 +3127,67 @@ pub(super) fn probe_context_target(
     );
 }
 
+/// What a Probe-tool click at `grid_pos` lands on: a part's pin end first,
+/// though a wire ends there too, then a wire, then a part's body.
+/// The pin menu's Probe voltage: the voltage of the net the pin of the
+/// part right-clicked at `at` is on, saved and flagged as a wire's probe is.
+pub(super) fn probe_pin_voltage(
+    state: &mut CanvasParts<'_>,
+    at: Point,
+    symbol_context: &SchematicSymbolContext,
+) {
+    use crate::workbench::app_state::ContextTarget;
+    let Some((ContextTarget::Pin(part), _)) = state.design.interaction.context_target else {
+        return;
+    };
+    probe_subject(
+        state,
+        at,
+        Some(ProbeSubject::PinVoltage(part)),
+        symbol_context,
+        ProbePlot::Show,
+    );
+}
+
 fn probe_subject_at(
     state: &CanvasParts<'_>,
     grid_pos: Point,
     symbol_context: &SchematicSymbolContext,
 ) -> Option<ProbeSubject> {
+    let components = state
+        .design_view()
+        .objects_on_active_sheet(&state.model.schematic.document().components, |item| item.id);
+    if let Some(component) = components
+        .iter()
+        .find(|component| exact_pin(component, grid_pos, symbol_context).is_some())
+    {
+        return Some(ProbeSubject::Part(component.id));
+    }
     if let Some(wire_id) = state.design_view().active_wire_at(grid_pos) {
         return Some(ProbeSubject::Wire(wire_id));
+    }
+    symbol_context
+        .component_at_resolved_symbol(components.as_ref(), grid_pos)
+        .map(ProbeSubject::Part)
+}
+
+/// The net whose voltage a probe end at `at` names: the wire's under it, else
+/// the net of the pin that ends there.
+fn probe_voltage_at(
+    state: &CanvasParts<'_>,
+    at: Point,
+    symbol_context: &SchematicSymbolContext,
+) -> Option<String> {
+    if let Some(wire_id) = state.design_view().active_wire_at(at) {
+        return live_wire_probe_net_name(state, wire_id)
+            .or_else(|| retained_probe_net_name(state, at));
     }
     let components = state
         .design_view()
         .objects_on_active_sheet(&state.model.schematic.document().components, |item| item.id);
-    symbol_context
-        .component_at_resolved_symbol(components.as_ref(), grid_pos)
-        .map(ProbeSubject::Part)
+    components
+        .iter()
+        .find_map(|component| pin_voltage(state, component.id, at, symbol_context))
 }
 
 /// Probe `subject` at `grid_pos`: what it saves for the next run and the flag
@@ -3064,10 +3224,19 @@ fn probe_subject_steps(
     }
     let request = probe_request(read_only);
 
-    if let Some(ProbeSubject::Wire(wire_id)) = subject {
-        if let Some(net_name) = live_wire_probe_net_name(state, wire_id)
-            .or_else(|| retained_probe_net_name(state, grid_pos))
-        {
+    let net = match subject {
+        Some(ProbeSubject::Wire(wire_id)) => Some((
+            live_wire_probe_net_name(state, wire_id)
+                .or_else(|| retained_probe_net_name(state, grid_pos)),
+            "wire",
+        )),
+        Some(ProbeSubject::PinVoltage(part)) => {
+            Some((pin_voltage(state, part, grid_pos, symbol_context), "pin"))
+        }
+        _ => None,
+    };
+    if let Some((net, what)) = net {
+        if let Some(net_name) = net {
             log::info!("Probe: clicked net '{}' at {:?}", net_name, grid_pos);
 
             // The net's wires take its trace's colour while it is plotted,
@@ -3078,10 +3247,12 @@ fn probe_subject_steps(
             finish_probe(state, grid_pos, &spelling, outcome, read_only);
         } else {
             log::info!(
-                "Probe: wire at {:?} has no unambiguous live or retained net identity",
+                "Probe: {what} at {:?} has no unambiguous live or retained net identity",
                 grid_pos
             );
-            state.prompt("Nothing probed: this wire does not resolve to one net.");
+            state.prompt(format!(
+                "Nothing probed: this {what} does not resolve to one net."
+            ));
         }
     } else {
         // A probe is always on a signal: a click on the bare sheet places
@@ -3110,6 +3281,9 @@ fn probe_signal_at(
             .or_else(|| retained_probe_net_name(state, place))
             .map(ComponentProbe::Voltage),
         ProbeSubject::Part(part) => component_probe_expression(state, part, place, symbol_context),
+        ProbeSubject::PinVoltage(part) => {
+            pin_voltage(state, part, place, symbol_context).map(ComponentProbe::Voltage)
+        }
     }
 }
 
@@ -3127,6 +3301,12 @@ fn commit_signal(
         ComponentProbe::Current { drawn, engine } => {
             commit_element_current(state, drawn, engine, request, plot)
         }
+        ComponentProbe::PinCurrent {
+            drawn,
+            engine,
+            pin,
+            quantity,
+        } => commit_pin_current(state, drawn, engine, pin, quantity, request, plot),
     }
 }
 
@@ -3357,11 +3537,18 @@ fn handle_component_probe(
             component.kind.display_name()
         );
 
+        let on_pin = exact_pin(component, grid_pos, symbol_context).is_some();
         let Some(probe) = component_probe_expression(state, comp_id, grid_pos, symbol_context)
         else {
-            state.prompt(format!(
-                "{comp_name} has no single current there. Probe a terminal or a wire, or add the lead current in Saved outputs."
-            ));
+            state.prompt(if on_pin {
+                format!(
+                    "{comp_name} reports no current at this pin: probe its wire, or right-click the pin and choose Probe voltage."
+                )
+            } else {
+                format!(
+                    "{comp_name} has no single current there. Probe a pin or a wire, or add the lead current in Saved outputs."
+                )
+            });
             return;
         };
 

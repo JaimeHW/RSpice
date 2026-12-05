@@ -301,8 +301,10 @@ fn component_current_probe_asks_for_the_element_the_engine_knows() {
     );
 }
 
+/// A two-pin part carries one current, the one into its first pin: a click
+/// on either pin asks for it, as a click on its body does.
 #[test]
-fn exact_component_terminal_probe_requests_its_node_voltage() {
+fn a_two_pin_part_pin_probes_the_part_current() {
     let mut state = DesignTestHost::default();
     state
         .model
@@ -315,10 +317,107 @@ fn exact_component_terminal_probe_requests_its_node_voltage() {
         );
     let symbols = schematic_symbol_context(&state);
 
-    assert_eq!(
-        component_probe_expression(&canvas_parts(&mut state), 25, Point::new(-20, 0), &symbols),
-        Some(ComponentProbe::Voltage("net1".to_owned()))
+    for pin in [Point::new(-20, 0), Point::new(20, 0)] {
+        assert_eq!(
+            component_probe_expression(&canvas_parts(&mut state), 25, pin, &symbols),
+            Some(ComponentProbe::Current {
+                drawn: "RLOAD".to_owned(),
+                engine: "RLOAD".to_owned(),
+            })
+        );
+    }
+}
+
+/// A click on a transistor's pin probes the current into that pin, which the
+/// engine reports as its own terminal current, and keeps a flag lettered in
+/// Spectre's terminal spelling, `I(M1:d)`. A click on the wire that ends on
+/// the pin still probes the net's voltage, and the pin menu's Probe voltage
+/// probes the voltage at the pin. Each is one undo step.
+#[test]
+fn a_pin_click_probes_the_current_into_the_pin_and_the_menu_its_voltage() {
+    use crate::schematic::view::context_menu::execute_context_action;
+    use crate::workbench::app_state::ContextTarget;
+    use rspice_schematic_editor::view::context_menu::ContextAction;
+
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.wires.clear();
+    // Drain (120, 60), gate (80, 100), source (120, 140), bulk (120, 100).
+    document.components.push(
+        Component::new(31, ComponentType::Nmos, Point::new(100, 100)).with_name_value("M1", "nmos"),
     );
+    document.wires.push(Wire::new(
+        41,
+        vec![Point::new(120, 60), Point::new(120, 20)],
+    ));
+    document
+        .net_labels
+        .push(NetLabel::new(42, Point::new(120, 30), "OUT"));
+    state.sync_active_schematic_to_workspace();
+    state.model.schematic.init_undo_history();
+    saving_selected_only(&mut state);
+    let symbol_context = schematic_symbol_context(&state);
+    let flags = |state: &DesignTestHost| {
+        state
+            .model
+            .schematic
+            .document()
+            .probes
+            .iter()
+            .map(|probe| {
+                (
+                    probe.position,
+                    probe.reference.clone(),
+                    probe.source_expression.clone().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    for at in [
+        Point::new(120, 60),
+        Point::new(80, 100),
+        Point::new(120, 40),
+    ] {
+        handle_probe_click(
+            &mut canvas_parts(&mut state),
+            at,
+            &symbol_context,
+            ProbePlot::Show,
+        );
+    }
+    let expected = [
+        (Point::new(120, 60), "I(M1:d)", "@m1[id]"),
+        (Point::new(80, 100), "I(M1:g)", "@m1[ig]"),
+        (Point::new(120, 40), "V(OUT)", "V(OUT)"),
+    ]
+    .map(|(at, shown, asked)| (at, shown.to_owned(), asked.to_owned()));
+    assert_eq!(flags(&state), expected);
+    assert_eq!(
+        saved_outputs(&state)
+            .iter()
+            .map(|output| output.source_expression.as_str())
+            .collect::<Vec<_>>(),
+        ["@m1[id]", "@m1[ig]", "V(OUT)"]
+    );
+
+    // The drain pin's menu: the voltage there, on the net the wire names.
+    let drain = Point::new(120, 60);
+    state.design.interaction.context_target = Some((ContextTarget::Pin(31), (drain.x, drain.y)));
+    execute_context_action(
+        ContextAction::ProbeVoltage,
+        &mut canvas_parts(&mut state),
+        drain,
+        &symbol_context,
+    );
+    let placed = flags(&state);
+    assert_eq!(placed.len(), 4, "{placed:?}");
+    assert_eq!(placed[3], (drain, "V(OUT)".to_owned(), "V(OUT)".to_owned()));
+
+    // One undo takes back the last probe alone.
+    assert!(state.model.schematic.undo());
+    assert_eq!(flags(&state), expected);
 }
 
 #[test]

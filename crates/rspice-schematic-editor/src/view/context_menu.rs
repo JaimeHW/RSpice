@@ -87,6 +87,8 @@ pub enum ContextAction {
     FitContent,
     ShowInNetlist,
     Probe,
+    /// Probe the voltage at a pin, whose click probes the current into it.
+    ProbeVoltage,
     OperatingPoint,
     /// Make this one of the objects under a long press the selection: the
     /// overlapping-object chooser, on a finger (D1 section 9).
