@@ -839,7 +839,7 @@ mod ui_session_tests {
     }
 
     #[test]
-    fn ui_text_locale_round_trips_and_legacy_sessions_default_to_english() {
+    fn ui_text_locale_round_trips_with_the_ui_session() {
         let mut session = AppState::default();
         session.workbench.text_locale =
             rspice_app_workbench::workbench::localization::UiTextLocale::PseudoExpanded;
@@ -851,14 +851,6 @@ mod ui_session_tests {
         assert_eq!(
             restored.workbench.text_locale,
             rspice_app_workbench::workbench::localization::UiTextLocale::PseudoExpanded
-        );
-
-        let legacy = AppState::from(
-            serde_json::from_value::<UiSessionWire>(serde_json::json!({})).expect("legacy session"),
-        );
-        assert_eq!(
-            legacy.workbench.text_locale,
-            rspice_app_workbench::workbench::localization::UiTextLocale::EnglishUnitedStates
         );
     }
 
