@@ -278,15 +278,14 @@ const SCHEMATIC: &[ToolbarEntry<DesignFeature>] = &[
         WorkbenchIcon::Visibility,
         "Display options",
     ),
+    // One check on the row, for the cellview the row edits, as Virtuoso's
+    // toolbar carries Check and Save and leaves the hierarchy check to its
+    // menu; Check design is the Design menu's. Two buttons with one glyph
+    // could be told apart only by their hover text.
     labelled(
         DesignCommand::CheckCellview.key(),
         WorkbenchIcon::Check,
         "Check cellview",
-    ),
-    labelled(
-        DesignCommand::CheckDesign.key(),
-        WorkbenchIcon::Check,
-        "Check design",
     ),
 ];
 
