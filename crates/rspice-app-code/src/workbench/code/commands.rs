@@ -41,6 +41,7 @@ pub enum SourceCommand {
     ImportVerilogA,
     ImportLtspiceSchematic,
     ImportQspiceSchematic,
+    ImportKicadSchematic,
     ExportNetlist,
     /// Export deck…: the deck the project keeps as text, alone, as a file.
     ExportDeck,
@@ -141,6 +142,7 @@ pub enum SourceRequest {
     ImportVerilogA,
     ImportLtspiceSchematic,
     ImportQspiceSchematic,
+    ImportKicadSchematic,
     ExportNetlist,
     ExportDeck,
     ExportDeckFiles,
@@ -222,6 +224,7 @@ pub enum CodeHandOff {
     ImportVerilogA,
     ImportLtspiceSchematic,
     ImportQspiceSchematic,
+    ImportKicadSchematic,
     ShowInNetlist,
     VerilogAOpenSymbol,
     CreateVerilogADevice,
@@ -478,7 +481,7 @@ pub const fn new_deck_label(browser: bool) -> &'static str {
 
 impl SourceCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::NewVerilogADevice,
         Self::OpenNetlist,
         Self::NewDeck,
@@ -487,6 +490,7 @@ impl SourceCommand {
         Self::ImportVerilogA,
         Self::ImportLtspiceSchematic,
         Self::ImportQspiceSchematic,
+        Self::ImportKicadSchematic,
         Self::ExportNetlist,
         Self::ExportDeck,
         Self::ExportDeckFiles,
@@ -539,6 +543,7 @@ impl SourceCommand {
             Self::ImportVerilogA => CommandKey::new("import-veriloga"),
             Self::ImportLtspiceSchematic => CommandKey::new("import-ltspice-schematic"),
             Self::ImportQspiceSchematic => CommandKey::new("import-qspice-schematic"),
+            Self::ImportKicadSchematic => CommandKey::new("import-kicad-schematic"),
             Self::ExportNetlist => CommandKey::new("export-netlist-spice"),
             Self::ExportDeck => CommandKey::new("export-deck"),
             Self::ExportDeckFiles => CommandKey::new("export-deck-files"),
@@ -735,6 +740,7 @@ impl SourceCommand {
                 ("Import LTspice schematic\u{2026}", "File", opens_file)
             }
             Self::ImportQspiceSchematic => ("Import QSPICE schematic\u{2026}", "File", opens_file),
+            Self::ImportKicadSchematic => ("Import KiCad schematic\u{2026}", "File", opens_file),
             Self::ExportNetlist => ("Export netlist\u{2026}", "File", open),
             Self::ExportDeck => ("Export deck\u{2026}", "File", open),
             Self::ExportDeckFiles => ("Export deck and files (ZIP)\u{2026}", "File", open),

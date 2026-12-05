@@ -333,7 +333,9 @@ impl CommandSet for SourceCommand {
                     .is_some_and(|deck| deck.is_stored()),
                 "no deck kept in the project is open",
             ),
-            Self::ImportLtspiceSchematic | Self::ImportQspiceSchematic => {
+            Self::ImportLtspiceSchematic
+            | Self::ImportQspiceSchematic
+            | Self::ImportKicadSchematic => {
                 match foreign_import_refusal_in(model, reads.platform) {
                     Some(refusal) => (false, refusal),
                     None => (true, UNAVAILABLE),
@@ -534,6 +536,9 @@ impl CommandSet for SourceCommand {
             }
             Self::ImportQspiceSchematic => {
                 cx.wb.outbox.push(SourceRequest::ImportQspiceSchematic);
+            }
+            Self::ImportKicadSchematic => {
+                cx.wb.outbox.push(SourceRequest::ImportKicadSchematic);
             }
             Self::GenerateNetlist => cx.wb.outbox.push(SourceRequest::GenerateNetlist),
             Self::ShowInNetlist => cx.wb.outbox.push(SourceRequest::ShowInNetlist),

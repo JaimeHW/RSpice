@@ -36,6 +36,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
         SourceRequest::ImportVerilogA => return Some(CodeHandOff::ImportVerilogA),
         SourceRequest::ImportLtspiceSchematic => return Some(CodeHandOff::ImportLtspiceSchematic),
         SourceRequest::ImportQspiceSchematic => return Some(CodeHandOff::ImportQspiceSchematic),
+        SourceRequest::ImportKicadSchematic => return Some(CodeHandOff::ImportKicadSchematic),
         SourceRequest::ExportNetlist => {
             crate::workbench::menu_bar::netlist_actions::action_export_netlist_with_io(
                 cx.model,

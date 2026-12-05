@@ -351,6 +351,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     SourceCommand::ImportVerilogA.key(),
     SourceCommand::ImportLtspiceSchematic.key(),
     SourceCommand::ImportQspiceSchematic.key(),
+    SourceCommand::ImportKicadSchematic.key(),
     ResultsCommand::ImportResultDataset.key(),
     CloudCommand::LiveSession.key(),
     CloudCommand::PublishToWeb.key(),

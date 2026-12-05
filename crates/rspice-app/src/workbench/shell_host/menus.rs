@@ -208,6 +208,11 @@ const IMPORT_MENU: &[MenuEntry] = &[
     )
     .access('Q'),
     MenuEntry::command_as(
+        SourceCommand::ImportKicadSchematic.key(),
+        "KiCad schematic (.kicad_sch)\u{2026}",
+    )
+    .access('K'),
+    MenuEntry::command_as(
         ResultsCommand::ImportResultDataset.key(),
         "Result dataset\u{2026}",
     )

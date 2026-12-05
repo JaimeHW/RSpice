@@ -343,6 +343,9 @@ pub(in crate::workbench) fn carry_out_code_hand_off(app: &mut RSpiceApp, hand_of
         CodeHandOff::ImportQspiceSchematic => {
             import_foreign_schematic(app, rspice_design::foreign_schematic::ForeignTool::Qspice)
         }
+        CodeHandOff::ImportKicadSchematic => {
+            import_foreign_schematic(app, rspice_design::foreign_schematic::ForeignTool::Kicad)
+        }
         CodeHandOff::ShowInNetlist => app.state.show_selected_instance_in_netlist(),
         CodeHandOff::VerilogAOpenSymbol => {
             activate_workspace(app, Workspace::Design);
