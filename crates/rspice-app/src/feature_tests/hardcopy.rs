@@ -7,6 +7,8 @@
 mod authored_sheet_output;
 #[cfg(not(target_arch = "wasm32"))]
 mod content_options;
+#[cfg(not(target_arch = "wasm32"))]
+mod export_names;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod histogram_publication;

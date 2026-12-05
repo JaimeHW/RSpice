@@ -1463,6 +1463,39 @@ fn publish_print(
     }
 }
 
+/// The name an export of `source` proposes before its extension. A drawing
+/// of the design is named as its netlist is, by the cell with the view where
+/// that is not the schematic, and by the sheet where it is one of several, as
+/// KiCad names a sheet's plot ("top-Sheet-2"); anything else by its own
+/// title.
+fn export_file_stem(parts: &HardcopyParts<'_>, source: &ResolvedHardcopyDocument) -> String {
+    let titled = rspice_hardcopy::render::safe_file_stem(source.authority().display_name());
+    let key = source.source_key();
+    if key.contains(":cell-view:") {
+        let content = &parts.model.workspace.content;
+        let drawing = parts.model.drawing_file_stem(&content.active_view, &titled);
+        let sheet = content
+            .design_management
+            .sheet_catalog(&content.active_key())
+            .filter(|catalog| catalog.sheets().len() > 1)
+            .and_then(|catalog| {
+                catalog
+                    .sheets()
+                    .iter()
+                    .find(|sheet| key.ends_with(&format!(":sheet:{}", sheet.id())))
+            });
+        match sheet {
+            Some(sheet) => format!(
+                "{drawing}-{}",
+                rspice_hardcopy::render::safe_file_stem(sheet.name())
+            ),
+            None => drawing,
+        }
+    } else {
+        titled
+    }
+}
+
 fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion, String> {
     let initial_source = parts
         .dialog
@@ -1478,8 +1511,7 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
     } else {
         format_file_contract(format)?
     };
-    let stem = rspice_hardcopy::render::safe_file_stem(initial_source.authority().display_name());
-    let default_name = format!("{stem}.{extension}");
+    let default_name = format!("{}.{extension}", export_file_stem(parts, &initial_source));
     let Some(mut path) = parts.export_io.show_save_dialog(SaveDialogConfig {
         title: "Export",
         default_name: &default_name,
