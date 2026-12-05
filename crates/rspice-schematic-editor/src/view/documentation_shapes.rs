@@ -14,7 +14,6 @@ use super::symbol_style::{broken_outline, inside_color, paint_fill};
 use super::viewport::Viewport;
 
 const HIT_TOLERANCE_POINTS: f32 = 6.0;
-const RECTANGLE_CORNER_POINTS: f32 = 6.0;
 
 pub fn world_bounds(shape: &DocumentationShape) -> (Point, Point) {
     shape.bounds()
@@ -48,18 +47,18 @@ pub fn draw_documentation_shape_fill(
     ) else {
         return;
     };
-    let rounded = |first: Point, opposite: Point| {
+    let boxed = |first: Point, opposite: Point| {
         let rect = Rect::from_two_pos(
             viewport.schematic_to_screen(first),
             viewport.schematic_to_screen(opposite),
         );
-        painter.rect_filled(rect, corner_radius(viewport), fill);
+        painter.rect_filled(rect, 0.0, fill);
     };
     match &shape.geometry {
-        DocumentationShapeGeometry::Rectangle { first, opposite } => rounded(*first, *opposite),
+        DocumentationShapeGeometry::Rectangle { first, opposite } => boxed(*first, *opposite),
         DocumentationShapeGeometry::Callout {
             elbow, box_corner, ..
-        } => rounded(*elbow, *box_corner),
+        } => boxed(*elbow, *box_corner),
         DocumentationShapeGeometry::Polygon { points } => {
             let screen = points
                 .iter()
@@ -69,10 +68,6 @@ pub fn draw_documentation_shape_fill(
         }
         DocumentationShapeGeometry::Line { .. } | DocumentationShapeGeometry::Arc { .. } => {}
     }
-}
-
-fn corner_radius(viewport: &Viewport) -> f32 {
-    (RECTANGLE_CORNER_POINTS * viewport.zoom).clamp(3.0, 9.0)
 }
 
 pub fn draw_documentation_shape(
@@ -130,10 +125,7 @@ fn draw_styled_geometry(
     let screen = |point: &Point| viewport.schematic_to_screen(*point);
     let paths: Vec<(Vec<Pos2>, bool)> = match geometry {
         DocumentationShapeGeometry::Rectangle { first, opposite } => vec![(
-            rounded_rect_path(
-                Rect::from_two_pos(screen(first), screen(opposite)),
-                corner_radius(viewport),
-            ),
+            rect_path(Rect::from_two_pos(screen(first), screen(opposite))),
             true,
         )],
         DocumentationShapeGeometry::Line { start, end } => {
@@ -154,10 +146,7 @@ fn draw_styled_geometry(
         } => vec![
             (vec![screen(tip), screen(elbow)], false),
             (
-                rounded_rect_path(
-                    Rect::from_two_pos(screen(elbow), screen(box_corner)),
-                    corner_radius(viewport),
-                ),
+                rect_path(Rect::from_two_pos(screen(elbow), screen(box_corner))),
                 true,
             ),
         ],
@@ -169,26 +158,16 @@ fn draw_styled_geometry(
     }
 }
 
-/// The outline of `rect` with corners rounded to `radius`, as a closed path
-/// whose last point leads back to its first.
-fn rounded_rect_path(rect: Rect, radius: f32) -> Vec<Pos2> {
-    const CORNER_STEPS: usize = 4;
-    let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    let corners = [
-        (rect.right_top() + egui::vec2(-radius, radius), -90.0_f32),
-        (rect.right_bottom() + egui::vec2(-radius, -radius), 0.0),
-        (rect.left_bottom() + egui::vec2(radius, -radius), 90.0),
-        (rect.left_top() + egui::vec2(radius, radius), 180.0),
-    ];
-    corners
-        .into_iter()
-        .flat_map(|(center, from)| {
-            (0..=CORNER_STEPS).map(move |step| {
-                let angle = (from + 90.0 * step as f32 / CORNER_STEPS as f32).to_radians();
-                center + radius * egui::vec2(angle.cos(), angle.sin())
-            })
-        })
-        .collect()
+/// The outline of `rect`, square at every corner as print draws it and as
+/// every schematic tool draws a rectangle, as a closed path whose last point
+/// leads back to its first.
+fn rect_path(rect: Rect) -> Vec<Pos2> {
+    vec![
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ]
 }
 
 pub fn draw_geometry(
@@ -203,12 +182,7 @@ pub fn draw_geometry(
                 viewport.schematic_to_screen(*first),
                 viewport.schematic_to_screen(*opposite),
             );
-            painter.rect_stroke(
-                rect,
-                corner_radius(viewport),
-                stroke,
-                egui::StrokeKind::Middle,
-            );
+            painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Middle);
         }
         DocumentationShapeGeometry::Line { start, end } => {
             painter.line_segment(
@@ -255,12 +229,7 @@ pub fn draw_geometry(
                 viewport.schematic_to_screen(*elbow),
                 viewport.schematic_to_screen(*box_corner),
             );
-            painter.rect_stroke(
-                rect,
-                corner_radius(viewport),
-                stroke,
-                egui::StrokeKind::Middle,
-            );
+            painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Middle);
         }
     }
 }
@@ -485,7 +454,7 @@ const PREVIEW_ALPHA: f32 = 0.85;
 mod tests {
     use super::*;
     use rspice_design::schematic::documentation_shape::{
-        DocumentationShape, DocumentationShapeGeometry,
+        DocumentationShape, DocumentationShapeGeometry, SymbolFill,
     };
 
     #[test]
@@ -532,5 +501,93 @@ mod tests {
             documentation_shape_at(&viewport, &[shape], Pos2::new(50.0, 35.0)),
             None
         );
+    }
+
+    /// Every point the canvas paints for `shape`, fill and outline, at
+    /// twice its world size.
+    fn painted_points(shape: &DocumentationShape) -> Vec<Pos2> {
+        let ctx = egui::Context::default();
+        let viewport = Viewport {
+            offset: Pos2::ZERO,
+            zoom: 2.0,
+            bounds: Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0)),
+        };
+        let painter = Painter::new(
+            ctx,
+            egui::LayerId::new(egui::Order::Foreground, egui::Id::new("square-test")),
+            viewport.bounds,
+        );
+        let palette = rspice_ui_kit::tokens::Tokens::get(painter.ctx()).color;
+        draw_documentation_shape_fill(&painter, &viewport, shape, false, &palette);
+        draw_documentation_shape(&painter, &viewport, shape, false, false, &palette);
+        let mut points = Vec::new();
+        painter.for_each_shape(|painted| match &painted.shape {
+            egui::Shape::Rect(rect) => {
+                assert_eq!(rect.corner_radius, egui::CornerRadius::ZERO);
+                points.extend([rect.rect.min, rect.rect.max]);
+            }
+            egui::Shape::LineSegment { points: ends, .. } => points.extend(ends),
+            egui::Shape::Circle(dot) => points.push(dot.center),
+            egui::Shape::Path(path) => points.extend(&path.points),
+            other => panic!("unexpected {other:?}"),
+        });
+        points
+    }
+
+    /// Whether `point` lies on the square outline of `min`..`max`.
+    fn on_square_outline(point: Pos2, min: Pos2, max: Pos2) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let within = |v: f32, lo: f32, hi: f32| v > lo - 0.01 && v < hi + 0.01;
+        ((near(point.x, min.x) || near(point.x, max.x)) && within(point.y, min.y, max.y))
+            || ((near(point.y, min.y) || near(point.y, max.y)) && within(point.x, min.x, max.x))
+    }
+
+    #[test]
+    fn a_rectangle_and_a_callout_box_draw_square_corners_as_print_does() {
+        let (min, max) = (Pos2::new(20.0, 20.0), Pos2::new(180.0, 100.0));
+        let leader = (Pos2::new(10.0, 160.0), min);
+        let dashed = SymbolStyle {
+            dash: SymbolDash::Dashed,
+            fill: SymbolFill::Background,
+            ..SymbolStyle::default()
+        };
+        let dotted = SymbolStyle {
+            dash: SymbolDash::Dotted,
+            ..SymbolStyle::default()
+        };
+        for style in [SymbolStyle::default(), dashed, dotted] {
+            for geometry in [
+                DocumentationShapeGeometry::Rectangle {
+                    first: Point::new(10, 10),
+                    opposite: Point::new(90, 50),
+                },
+                DocumentationShapeGeometry::Callout {
+                    tip: Point::new(5, 80),
+                    elbow: Point::new(10, 10),
+                    box_corner: Point::new(90, 50),
+                },
+            ] {
+                let shape = DocumentationShape::new(1, geometry.clone())
+                    .unwrap()
+                    .with_style(style);
+                let points = painted_points(&shape);
+                for point in &points {
+                    let on_leader = matches!(geometry, DocumentationShapeGeometry::Callout { .. })
+                        && distance_to_segment(*point, leader.0, leader.1) < 0.01;
+                    assert!(
+                        on_leader || on_square_outline(*point, min, max),
+                        "{point:?} of {geometry:?} in {style:?} is off the square outline"
+                    );
+                }
+                let reach = |pick: fn(&Pos2) -> f32| {
+                    points
+                        .iter()
+                        .map(pick)
+                        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+                };
+                assert_eq!(reach(|p| p.x).1, max.x, "{style:?} reaches the right side");
+                assert_eq!(reach(|p| p.y).0, min.y, "{style:?} reaches the top");
+            }
+        }
     }
 }
