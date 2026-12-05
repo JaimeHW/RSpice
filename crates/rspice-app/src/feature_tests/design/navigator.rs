@@ -821,6 +821,90 @@ fn a_net_row_unfolds_into_its_pins_and_a_pin_row_selects_its_part() {
     );
 }
 
+/// A declared bus is one row of the nets rail, its declaration and its
+/// width, folding the nets its bits are in the order the declaration lists
+/// them and in its own spelling, as Virtuoso's navigator shows a bus. The
+/// bits were four rows of their own at the top of the rail, in the deck's
+/// `DATA#0` spelling. A press on the bus row selects the bus.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_declared_bus_is_one_net_row_that_folds_its_bits() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    app.state.model.schematic = SchematicState::default();
+    let bus = app
+        .state
+        .model
+        .schematic
+        .add_bus(
+            vec![
+                rspice_app_state::state::Point::new(0, 600),
+                rspice_app_state::state::Point::new(400, 600),
+            ],
+            Some(
+                rspice_app_state::state::BusDeclaration::parse("DATA<3:0>")
+                    .expect("the declaration parses"),
+            ),
+        )
+        .expect("the bus is drawn");
+    app.state.sync_active_schematic_to_workspace();
+    let mut panel = NavigatorPanel::open(app);
+
+    let bus_rows = |panel: &NavigatorPanel| panel.announced_rows(|label| label.starts_with("DATA"));
+    assert_eq!(
+        bus_rows(&panel),
+        ["DATA<3:0>, [4]"],
+        "the bus is one row and its bits are not rows of their own"
+    );
+    let (row, expanded) = panel
+        .controls
+        .iter()
+        .find(|(label, _, _)| label == "DATA<3:0>, [4]")
+        .map(|(_, rect, expanded)| (*rect, *expanded))
+        .expect("the bus row is announced");
+    assert_eq!(expanded, Some(false), "a bus starts folded");
+    let caret = panel
+        .controls
+        .iter()
+        .find(|(label, rect, _)| {
+            label == "Expand" && (rect.center().y - row.center().y).abs() < 1.0
+        })
+        .map(|(_, rect, _)| rect.center())
+        .expect("the bus row carries its own disclosure control");
+    panel.pass(click_events(caret));
+    panel.pass(Vec::new());
+    assert_eq!(
+        bus_rows(&panel),
+        [
+            "DATA<3:0>, [4]",
+            "DATA<3>, 0",
+            "DATA<2>, 0",
+            "DATA<1>, 0",
+            "DATA<0>, 0"
+        ],
+        "the caret unfolds the bits under the bus, as it declares them"
+    );
+    assert!(
+        panel
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .is_empty(),
+        "unfolding a bus reads it; it selects nothing"
+    );
+
+    panel.click("DATA<3:0>, [4]");
+    let selection = &panel.app.state.model.schematic.session.editor.selection;
+    assert!(
+        selection.has_bus(bus) && selection.count() == 1,
+        "the bus row selects the bus and nothing else"
+    );
+}
+
 /// The object menu answers the same key on the navigator's own rails. A
 /// keyboard open has no pointer position for the menu to sit at, so the row
 /// anchors it — on every frame it stays open, not only the one that opened it,

@@ -16,7 +16,7 @@
 //! hierarchy, and the object context menu, whose entries are the command
 //! vocabulary's own.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, hash_map};
 
 use egui::{Key, Modifiers, Response, ScrollArea, Ui};
 
@@ -33,6 +33,8 @@ use crate::workbench::slots::DesignState;
 use crate::workbench::slots::RunsState;
 use crate::workbench::state::WorkbenchSession;
 use rspice_design::connectivity::summary::DesignNet;
+use rspice_design::connectivity::{deck_bit_name, display_bit_name};
+use rspice_design::schematic::bus::BusNotation;
 use rspice_design::schematic::selection::Selection;
 
 use crate::workbench::design::commands::DesignCommand;
@@ -589,10 +591,28 @@ pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             return;
         }
     };
+    let buses = declared_buses(cx.model);
+    // Which bus each bit's net belongs to, and where among its bits.
+    let bits = buses
+        .iter()
+        .enumerate()
+        .flat_map(|(bus, declared)| {
+            declared
+                .bits
+                .iter()
+                .enumerate()
+                .map(move |(index, bit)| (bit.as_str(), (bus, index)))
+        })
+        .collect::<HashMap<_, _>>();
     let nets = super::inspector::viewed_nets(cx.model, &projection)
         .iter()
         .filter(|net| net_is_in_scope(cx.model, scope, net))
-        .filter(|net| {
+        .filter_map(|net| {
+            // A bit is found by its bus's declaration and by the spelling
+            // its row shows, as well as by its deck name.
+            let bit = bits.get(net.name.to_ascii_lowercase().as_str()).copied();
+            let bus = bit.map(|(bus, _)| &buses[bus]);
+            let shown = bus.and_then(|bus| display_bit_name(&net.name, bus.notation));
             matches_query(
                 &query,
                 &[
@@ -600,10 +620,12 @@ pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                     net.class.keyword(),
                     net.domain.label(),
                     "net",
+                    bus.map_or("", |bus| bus.label.as_str()),
+                    shown.as_deref().unwrap_or(""),
                 ],
             )
+            .then(|| (net.clone(), bit))
         })
-        .cloned()
         .collect::<Vec<_>>();
     if !navigator_section_header(ui, DesignNavigatorSection::Nets, &nets.len().to_string()) {
         return;
@@ -616,14 +638,177 @@ pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         }
         return;
     }
-    for net in nets {
-        net_row(ui, cx, net);
+    // A declared bus is one row, standing where its first bit sorts, that
+    // folds the nets its bits are, as Virtuoso's navigator lists a bus.
+    let mut rows = Vec::new();
+    let mut bus_rows = HashMap::new();
+    for (net, bit) in nets {
+        match bit {
+            None => rows.push(NetRailRow::Net(net)),
+            Some((bus, index)) => match bus_rows.entry(bus) {
+                hash_map::Entry::Occupied(row) => {
+                    if let NetRailRow::Bus(_, bits) = &mut rows[*row.get()] {
+                        bits.push((index, net));
+                    }
+                }
+                hash_map::Entry::Vacant(row) => {
+                    row.insert(rows.len());
+                    rows.push(NetRailRow::Bus(bus, vec![(index, net)]));
+                }
+            },
+        }
+    }
+    for row in rows {
+        match row {
+            NetRailRow::Net(net) => net_row(ui, cx, net, 1, None),
+            NetRailRow::Bus(bus, mut bits) => {
+                bits.sort_by_key(|(index, _)| *index);
+                bus_row(ui, cx, &buses[bus], bits.into_iter().map(|(_, net)| net));
+            }
+        }
     }
 }
 
-/// One net of the rail: its pin count, and the pins on it folded under it.
-/// A press selects the net; a pin row selects its part.
-fn net_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, net: DesignNet) {
+/// One top-level row of the nets rail.
+enum NetRailRow {
+    Net(DesignNet),
+    /// A declared bus, by its place in [`declared_buses`], with the nets of
+    /// its bits that are listed, each by its place among the bus's bits.
+    Bus(usize, Vec<(usize, DesignNet)>),
+}
+
+/// A bus the drawing in front declares (`DATA<3:0>`), however many of its
+/// segments carry the declaration.
+struct DeclaredBus {
+    /// The declaration as it is written.
+    label: String,
+    notation: BusNotation,
+    /// The segments drawn with it.
+    segments: Vec<u64>,
+    /// The deck names of its bits, in the order the declaration lists them,
+    /// folded for case as net names compare.
+    bits: Vec<String>,
+}
+
+/// Every bus the drawing in front declares, once per declaration.
+fn declared_buses(model: &Model) -> Vec<DeclaredBus> {
+    let mut buses: Vec<DeclaredBus> = Vec::new();
+    let mut known = HashMap::<String, usize>::new();
+    for bus in &model.schematic.document().buses {
+        let Some(declaration) = &bus.declaration else {
+            continue;
+        };
+        let label = declaration.to_string();
+        match known.entry(label.to_ascii_lowercase()) {
+            hash_map::Entry::Occupied(at) => buses[*at.get()].segments.push(bus.id),
+            hash_map::Entry::Vacant(at) => {
+                at.insert(buses.len());
+                buses.push(DeclaredBus {
+                    label,
+                    notation: declaration.notation,
+                    segments: vec![bus.id],
+                    bits: declaration
+                        .members()
+                        .iter()
+                        .map(|member| {
+                            deck_bit_name(&declaration.name, member.index).to_ascii_lowercase()
+                        })
+                        .collect(),
+                });
+            }
+        }
+    }
+    buses
+}
+
+/// One declared bus: its declaration and its width, with the nets its bits
+/// are folded under it in its own spelling. A press selects the bus.
+fn bus_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    bus: &DeclaredBus,
+    bits: impl Iterator<Item = DesignNet>,
+) {
+    let selection = &cx.model.schematic.session.editor.selection;
+    let selected = selection.count() == bus.segments.len()
+        && bus.segments.iter().all(|id| selection.has_bus(*id));
+    let fold = ui.make_persistent_id(("navigator-bus", bus.label.to_ascii_lowercase()));
+    let unfolded = ui.data_mut(|data| data.get_persisted::<bool>(fold).unwrap_or(false));
+    let width = format!("[{}]", bus.bits.len());
+    let rows = hierarchy_tree::tree_row(
+        ui,
+        hierarchy_tree::TreeRow {
+            id: ui.id().with(("navigator-bus-row", bus.label.as_str())),
+            level: 1,
+            disclosure: Some(RailDisclosure {
+                unfolded,
+                fold: RailFold::Persisted(fold),
+            }),
+            icon: WorkbenchIcon::Bus,
+            label: &bus.label,
+            mono: true,
+            meta: Some(&width),
+            alert: false,
+            announce_meta: true,
+            selected,
+            current: false,
+        },
+    );
+    if rows.disclosure.is_some_and(|caret| caret.clicked()) {
+        ui.data_mut(|data| data.insert_persisted(fold, !unfolded));
+    }
+    if unfolded {
+        for net in bits {
+            let shown = display_bit_name(&net.name, bus.notation);
+            net_row(ui, cx, net, 2, shown.as_deref());
+        }
+    }
+    if rows.row.clicked() {
+        select_navigator_bus(cx, &bus.segments);
+    }
+}
+
+/// Select the bus drawn as `segments`, centred where the sheet in view draws
+/// it, or else on the sheet that does.
+fn select_navigator_bus(cx: &mut Cx<'_, DesignFeature>, segments: &[u64]) {
+    let drawn = cx
+        .model
+        .schematic
+        .document()
+        .buses
+        .iter()
+        .filter(|bus| segments.contains(&bus.id))
+        .filter_map(|bus| Some((bus.id, *bus.points.first()?)))
+        .collect::<Vec<_>>();
+    let place = match drawn
+        .iter()
+        .find(|(id, _)| sheet_visibility::object_is_on_active_sheet(cx.model, *id))
+    {
+        Some(&(_, point)) => Some((point, None)),
+        None => drawn
+            .first()
+            .map(|&(id, point)| (point, sheet_drawing(cx.model, id))),
+    };
+    let Some((point, sheet)) = place else {
+        return;
+    };
+    let mut selection = Selection::default();
+    for id in segments {
+        selection.select_bus(*id);
+    }
+    show_on_canvas(cx, sheet, point, selection);
+}
+
+/// One net of the rail at `level`, named `label` where its row spells it
+/// otherwise than the deck: its pin count, and the pins on it folded under
+/// it. A press selects the net; a pin row selects its part.
+fn net_row(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    net: DesignNet,
+    level: usize,
+    label: Option<&str>,
+) {
     let selected = if navigator_net_selection_matches(cx.model, &net) {
         true
     } else if net.wire_ids.is_empty() {
@@ -656,7 +841,7 @@ fn net_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, net: DesignNet) {
         ui,
         hierarchy_tree::TreeRow {
             id: ui.id().with(("navigator-net-row", net.name.as_str())),
-            level: 1,
+            level,
             disclosure: (!net.terminals.is_empty()).then_some(RailDisclosure {
                 unfolded,
                 fold: RailFold::Persisted(fold),
@@ -666,7 +851,7 @@ fn net_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, net: DesignNet) {
             } else {
                 WorkbenchIcon::Design
             },
-            label: net.name.as_str(),
+            label: label.unwrap_or(&net.name),
             mono: true,
             meta: Some(if ground { "gnd" } else { &connection_count }),
             alert: false,
@@ -692,7 +877,7 @@ fn net_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, net: DesignNet) {
                     .selection
                     .has_component(terminal.component_id),
                 Some(&terminal.pin),
-                3,
+                level + 2,
             );
             if pin.clicked()
                 && let Some(position) = cx
