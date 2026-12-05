@@ -1,5 +1,4 @@
-//! The hardcopy feature: Print, Export active view and Copy as image, and
-//! the report editor.
+//! The hardcopy feature: Print, Export active view and Copy as image.
 //!
 //! Its commands are answered and carried out in a [`Cx`] over the feature's
 //! own slot, the model, the session and the platform services' state, and
@@ -11,23 +10,16 @@
 //! context. The shell opens its workflow, in the same context, for the
 //! requests other parts raise: a result document's figure export, and the
 //! print another feature offers as its dialog's next step.
-//!
-//! The report route is the feature's too: it draws the route's stage in the
-//! same context, and declares the tools the route's toolbar shows, which
-//! the shell lays out and dispatches like any other.
 
 pub mod commands;
-pub mod report;
-pub mod report_authoring;
 
-use crate::ui::panels::WorkbenchIcon;
 use crate::workbench::app::{
     HardcopyParts, HardcopyWorkflow, open_hardcopy_workflow, render_hardcopy_dialog,
 };
-use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec, ids};
+use crate::workbench::framework::command_registry::{CommandAvailability, CommandSpec};
 use crate::workbench::framework::dialogs::DialogKey;
 use crate::workbench::framework::feature::{
-    CommandSet, Cx, Feature, FeatureDialog, FeatureRegistry, FeatureSurface, Reads, ToolbarTool,
+    CommandSet, Cx, Feature, FeatureDialog, FeatureRegistry, Reads,
 };
 use crate::workbench::framework::requests::ClipboardImage;
 use crate::workbench::hardcopy_adapters::sources::active_app_hardcopy_source_available;
@@ -47,10 +39,6 @@ impl Feature for HardcopyFeature {
     fn register(registry: &mut FeatureRegistry<Self>) {
         registry.commands::<HardcopyCommand>();
         registry.dialogs(DIALOGS);
-        registry.surface(FeatureSurface {
-            show: report_authoring::show,
-        });
-        registry.toolbar(REPORT_TOOLS);
     }
 }
 
@@ -69,7 +57,6 @@ fn workflow_parts<'a>(cx: &'a mut Cx<'_, HardcopyFeature>) -> HardcopyParts<'a> 
     let hardcopy = &mut *cx.state;
     HardcopyParts {
         dialog: &mut hardcopy.hardcopy,
-        report_authoring: &hardcopy.report_authoring,
         model: cx.model,
         workbench: cx.wb,
         results: cx.peers.results(),
@@ -116,66 +103,26 @@ const fn clipboard_takes_pictures() -> bool {
     true
 }
 
-/// The report route's toolbar: its document actions, in the order the
-/// toolbar lays them out, ending with the export of the report the route
-/// shows. The mockup's Build review draft action stays off it until exact
-/// plot artwork publication and the release handoff complete the full
-/// contract: the route never offers an artifact it cannot produce.
-const REPORT_TOOLS: &[ToolbarTool] = &[
-    ToolbarTool {
-        key: HardcopyCommand::SaveReportDocument.key(),
-        icon: WorkbenchIcon::Save,
-        label: "Save report document",
-    },
-    ToolbarTool {
-        key: HardcopyCommand::AddReportPage.key(),
-        icon: WorkbenchIcon::Add,
-        label: "Add report page",
-    },
-    ToolbarTool {
-        key: HardcopyCommand::ReportPageProperties.key(),
-        icon: WorkbenchIcon::Sliders,
-        label: "Page properties",
-    },
-    ToolbarTool {
-        key: HardcopyCommand::ExportActiveView.key(),
-        icon: WorkbenchIcon::Export,
-        label: "Export report",
-    },
-];
-
 impl CommandSet for HardcopyCommand {
     type Feature = HardcopyFeature;
     const REGISTERED: &'static [Self] = &Self::LISTED;
-    const UNLISTED: &'static [Self] = &Self::REPORT_TOOLBAR;
 
     fn spec(self) -> CommandSpec {
         self.declared_spec()
     }
 
-    /// The exports and the report editor run whenever a project is open,
-    /// which the shell's guard has already asked. Print, Export active view
-    /// and Copy as image need a view to resolve, Print a host that prints and
-    /// Copy as image a clipboard that takes a picture. The report toolbar's
-    /// actions need the report route and a report the project lets change.
+    /// The exports run whenever a project is open, which the shell's guard
+    /// has already asked. Print, Export active view and Copy as image need a
+    /// view to resolve, Print a host that prints and Copy as image a
+    /// clipboard that takes a picture.
     fn availability(self, reads: &Reads<'_, HardcopyFeature>) -> CommandAvailability {
-        let editor = &reads.state.report_authoring;
-        let empty_view = || {
-            !active_app_hardcopy_source_available(
-                &reads.state.report_authoring,
-                reads.model,
-                reads.wb,
-                reads.results,
-            )
-        };
-        let report_block =
-            |need| report::action_block(editor, reads.model, reads.wb, reads.platform, need);
+        let empty_view =
+            || !active_app_hardcopy_source_available(reads.model, reads.wb, reads.results);
         let reason = match self {
             Self::CopyAsImage if !clipboard_takes_pictures() => {
                 Some("the browser shares its clipboard only with a page served over HTTPS")
             }
             Self::CopyAsImage => empty_view().then_some("the view has nothing to draw"),
-            Self::ReportAuthoring => None,
             Self::PrintHardcopy
                 if !cfg!(any(
                     target_os = "windows",
@@ -188,9 +135,6 @@ impl CommandSet for HardcopyCommand {
             }
             Self::PrintHardcopy => empty_view().then_some("the view has nothing to print"),
             Self::ExportActiveView => empty_view().then_some("the view has nothing to export"),
-            Self::SaveReportDocument => report_block(report::ReportNeed::UnsavedChanges),
-            Self::AddReportPage => report_block(report::ReportNeed::Report),
-            Self::ReportPageProperties => report_block(report::ReportNeed::SelectedPage),
         };
         reason.map_or(
             CommandAvailability::Available,
@@ -203,20 +147,6 @@ impl CommandSet for HardcopyCommand {
             Self::PrintHardcopy => open_workflow(cx, HardcopyWorkflow::Print),
             Self::ExportActiveView => open_workflow(cx, HardcopyWorkflow::Export),
             Self::CopyAsImage => copy_as_image(cx),
-            Self::ReportAuthoring => report::open(cx.wb),
-            // Saving the report is saving the project, behind its own
-            // prologue; nothing follows it here.
-            Self::SaveReportDocument => {
-                if report::ready_to_save(cx.model, cx.wb, cx.platform) {
-                    cx.execute(ids::SAVE);
-                }
-            }
-            Self::AddReportPage => {
-                report::open_add_page(&mut cx.state.report_authoring, cx.model, cx.platform);
-            }
-            Self::ReportPageProperties => {
-                report::open_page_properties(&mut cx.state.report_authoring, cx.model, cx.platform);
-            }
         }
     }
 }

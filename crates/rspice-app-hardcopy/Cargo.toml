@@ -2,7 +2,7 @@
 name = "rspice-app-hardcopy"
 version.workspace = true
 edition.workspace = true
-description = "The RSpice application's hardcopy feature: Page Setup, Print and Export, report authoring, hardcopy sources and the publication snapshot"
+description = "The RSpice application's hardcopy feature: Page Setup, Print and Export, hardcopy sources and the publication snapshot"
 license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true

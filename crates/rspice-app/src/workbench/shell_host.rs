@@ -24,7 +24,6 @@ use crate::workbench::{AppState, RSpiceApp};
 use menus::{APPLICATION_MENU, COMPACT_MENU, application_menu_entries};
 use rspice_app_cloud::workbench::cloud::CloudFeature;
 use rspice_app_code::workbench::code::{SOURCE_EDITOR_MENU, SourceFeature};
-use rspice_app_hardcopy::workbench::hardcopy::HardcopyFeature;
 use rspice_app_models::workbench::models::ModelsFeature;
 use rspice_app_project::workbench::project::ProjectFeature;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
@@ -71,7 +70,6 @@ use rspice_ui_kit::panels::WorkbenchIcon;
 /// workspace's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceOwner {
-    ReportAuthoring,
     ModelEditor,
 }
 
@@ -95,13 +93,6 @@ impl Host for RSpiceApp {
                 use rspice_app_project::workbench::surfaces::{library_cellview_manager, project};
                 use rspice_app_simulate::workbench::surfaces::{simulate, verify};
 
-                if app.state.workbench.current_route().surface_id()
-                    == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ReportAuthoring
-                {
-                    features::show_surface::<HardcopyFeature>(app, ui);
-                    app.after_contribution();
-                    return;
-                }
                 if app.state.workbench.current_route().surface_id() == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ModelEditor
                 {
                     ModelsFeature::show_model_editor(&mut features::cx(app), ui);
@@ -434,21 +425,12 @@ impl Host for RSpiceApp {
                 };
                 use rspice_app_results::workbench::chrome::toolbar::results::offered_tool_groups;
                 use rspice_app_simulate::workbench::chrome::toolbar::simulate::verification_tools;
-                use rspice_app_workbench::workbench::chrome::toolbar::feature_tools;
                 use rspice_app_workbench::workbench::chrome::toolbar::{
                     context_separator, toolbar_icon_command,
                 };
 
                 match scope {
                     ToolbarScope::NoProject => no_project_tools(ui, app, layout),
-                    ToolbarScope::Surface(SurfaceOwner::ReportAuthoring) => {
-                        feature_tools(
-                            ui,
-                            app,
-                            features::toolbar_tools::<HardcopyFeature>(),
-                            layout,
-                        );
-                    }
                     ToolbarScope::Surface(SurfaceOwner::ModelEditor) => {
                         model_editor_tools(ui, app, layout);
                     }
@@ -725,11 +707,6 @@ impl Host for RSpiceApp {
         let app = self;
         if !app.state.platform.project_lifecycle.is_open() {
             return ToolbarScope::NoProject;
-        }
-        if app.state.workbench.current_route().surface_id()
-            == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ReportAuthoring
-        {
-            return ToolbarScope::Surface(SurfaceOwner::ReportAuthoring);
         }
         if app.state.workbench.current_route().surface_id()
             == rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId::ModelEditor
@@ -1665,29 +1642,10 @@ mod tests {
         );
     }
 
-    /// The commands a feature leaves out of the registry answer by the key
-    /// the toolbar holds, under the label they declare, and no id names them.
+    /// A key no command declares is hidden.
     #[test]
-    fn a_left_out_command_answers_by_key() {
-        use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
-
+    fn an_unknown_key_is_hidden() {
         let app = RSpiceApp::test_instance();
-        for left_out in HardcopyCommand::REPORT_TOOLBAR {
-            let key = left_out.key();
-            assert_eq!(ShellCommand::from_key(key), None, "{left_out:?}");
-            assert_eq!(
-                command_registry().resolve(key.as_str()),
-                None,
-                "{left_out:?}"
-            );
-            assert_eq!(
-                app.availability(key),
-                CommandAvailability::Disabled("the report editor is not open"),
-                "off the report route, {left_out:?} is the feature's to refuse"
-            );
-            assert!(!app.is_enabled(key), "{left_out:?}");
-            assert_eq!(app.label(key), left_out.declared_spec().label);
-        }
         assert_eq!(
             app.availability(CommandKey::new("no-such-command")),
             CommandAvailability::Hidden

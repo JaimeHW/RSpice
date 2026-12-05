@@ -342,8 +342,6 @@ fn populate_workbench(
         .netlist_outline_collapsed
         .insert(rspice_app_state::state::OutlineSectionKind::Parameters);
     workbench.command_query = "probe".to_owned();
-    state.hardcopy.report_authoring.selected_document =
-        Some(rspice_app_state::product::ResultDocumentId::new());
 }
 
 /// `state` as a restore leaves it before anything else is read back.

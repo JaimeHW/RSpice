@@ -311,10 +311,7 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
 
     // The hardcopy feature's commands hold the same boundary, every one of
     // them, through the dispatcher by key.
-    for command in HardcopyCommand::LISTED
-        .into_iter()
-        .chain(HardcopyCommand::REPORT_TOOLBAR)
-    {
+    for command in HardcopyCommand::LISTED {
         let key = command.key();
         assert!(
             command

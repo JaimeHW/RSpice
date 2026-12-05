@@ -15,7 +15,6 @@ mod histogram_publication;
 mod publication_snapshot;
 mod publish;
 mod render;
-mod report_authoring;
 mod sources;
 mod worker;
 
@@ -30,13 +29,12 @@ use rspice_hardcopy::sources::ResolvedHardcopyDocument;
 use rspice_hardcopy_contract::HardcopyScope;
 use rspice_hardcopy_contract::sources::HardcopySourceError;
 
-/// The source reads `state` holds: its model, its session's open documents,
-/// the report editor's selection and what the results workspace shows.
+/// The source reads `state` holds: its model, its session's open documents
+/// and what the results workspace shows.
 pub(crate) fn source_reads(state: &AppState) -> SourceReads<'_> {
     SourceReads {
         model: &state.model,
         workbench: &state.workbench,
-        report_authoring: &state.hardcopy.report_authoring,
         results: &*state.results,
         parameter_labels: state.design.schematic_visibility.parameter_labels,
     }
@@ -65,7 +63,6 @@ pub(crate) fn resolve_retained_hardcopy_source(
 pub(crate) fn hardcopy_parts(app: &mut RSpiceApp) -> HardcopyParts<'_> {
     HardcopyParts {
         dialog: &mut app.state.hardcopy.hardcopy,
-        report_authoring: &app.state.hardcopy.report_authoring,
         model: &mut app.state.model,
         workbench: &mut app.state.workbench,
         results: &*app.state.results,

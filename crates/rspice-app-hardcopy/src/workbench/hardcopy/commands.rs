@@ -1,7 +1,6 @@
 //! The commands the hardcopy feature declares: the schematic and publication
-//! exports, Print, Export active view and Copy as image, and the report
-//! editor, as the registry lists them; and the report route's own toolbar
-//! actions, which the registry leaves out.
+//! exports, Print, Export active view and Copy as image, as the registry
+//! lists them.
 //!
 //! What each command does is the feature's own; what it declares here is all
 //! the shell's order, menus, palette and shortcut profile read of it.
@@ -20,10 +19,6 @@ pub enum HardcopyCommand {
     ExportActiveView,
     /// Draw the selection, or the view, as a picture on the clipboard.
     CopyAsImage,
-    ReportAuthoring,
-    SaveReportDocument,
-    AddReportPage,
-    ReportPageProperties,
 }
 
 const NONE: &[ShortcutBinding] = &[];
@@ -91,48 +86,27 @@ const LISTED_COMMAND: CommandFlags =
 const ACTIVE_VIEW_OUTPUT: CommandFlags =
     LISTED_COMMAND.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true);
 
-/// A report toolbar action: it needs an open project and acts on the
-/// document the route shows, so the palette has nothing to give it.
-const REPORT_ACTION: CommandFlags =
-    CommandFlags::NONE.with(CommandFlags::REQUIRES_OPEN_PROJECT, true);
-
 impl HardcopyCommand {
     /// The commands the registry lists, in the shell's order.
-    pub const LISTED: [Self; 4] = [
+    pub const LISTED: [Self; 3] = [
         Self::PrintHardcopy,
         Self::ExportActiveView,
         Self::CopyAsImage,
-        Self::ReportAuthoring,
     ];
 
-    /// The report route's toolbar actions. The toolbar holds each by key; the
-    /// registry leaves them out, so no menu, shortcut profile, palette or
-    /// Repeat reaches them.
-    pub const REPORT_TOOLBAR: [Self; 3] = [
-        Self::SaveReportDocument,
-        Self::AddReportPage,
-        Self::ReportPageProperties,
-    ];
-
-    /// The command `key` names, whether the registry lists it or not.
+    /// The command `key` names.
     pub fn from_key(key: CommandKey) -> Option<Self> {
         Self::LISTED
             .into_iter()
-            .chain(Self::REPORT_TOOLBAR)
             .find(|command| command.key() == key)
     }
 
-    /// The key a shortcut profile or the report toolbar names this command
-    /// by.
+    /// The key a shortcut profile names this command by.
     pub const fn key(self) -> CommandKey {
         match self {
             Self::PrintHardcopy => ids::PRINT_HARDCOPY,
             Self::ExportActiveView => CommandKey::new("export-active-view"),
             Self::CopyAsImage => CommandKey::new("copy-as-image"),
-            Self::ReportAuthoring => CommandKey::new("report-page-editor"),
-            Self::SaveReportDocument => CommandKey::new("report-save-document"),
-            Self::AddReportPage => CommandKey::new("report-add-page"),
-            Self::ReportPageProperties => CommandKey::new("report-page-properties"),
         }
     }
 
@@ -159,34 +133,6 @@ impl HardcopyCommand {
                 "Edit",
                 ACTIVE_VIEW_OUTPUT,
                 ShortcutContext::Global,
-                NONE,
-            ),
-            Self::ReportAuthoring => (
-                "Report editor\u{2026}",
-                "Results",
-                LISTED_COMMAND,
-                ShortcutContext::Global,
-                NONE,
-            ),
-            Self::SaveReportDocument => (
-                "Save report document",
-                "Results",
-                REPORT_ACTION.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true),
-                ShortcutContext::ResultsWorkspace,
-                NONE,
-            ),
-            Self::AddReportPage => (
-                "Add report page",
-                "Results",
-                REPORT_ACTION,
-                ShortcutContext::ResultsWorkspace,
-                NONE,
-            ),
-            Self::ReportPageProperties => (
-                "Page properties",
-                "Results",
-                REPORT_ACTION,
-                ShortcutContext::ResultsWorkspace,
                 NONE,
             ),
         };

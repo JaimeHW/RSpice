@@ -1,6 +1,6 @@
-//! The hardcopy feature's session: Page Setup, Print and Export Active View,
-//! and the report documents being authored; and what the hardcopy feature
-//! builds for other features, from this state and the parts they lend.
+//! The hardcopy feature's session: Page Setup, Print and Export Active View;
+//! and what the hardcopy feature builds for other features, from this state
+//! and the parts they lend.
 
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{BuiltPublication, HardcopyPort, PublicationDraft};
@@ -20,13 +20,10 @@ pub struct HardcopyState {
     /// controls and preview state are runtime-only; committed setups live in
     /// `ProjectWorkspace::hardcopy_setups`.
     pub hardcopy: crate::workbench::app::HardcopyDialogState,
-    /// Session-local selection and editor drafts for the project-owned report
-    /// documents.
-    pub report_authoring: rspice_results_ui::report::session::ReportAuthoringState,
 }
 
-/// The snapshot reads the report documents this state is authoring beside
-/// the parts its reader lends, as the feature's own export reads them.
+/// The snapshot reads the parts its reader lends, as the feature's own
+/// export reads them.
 impl HardcopyPort for HardcopyState {
     fn build_publication_snapshot(
         &self,
@@ -41,7 +38,6 @@ impl HardcopyPort for HardcopyState {
             sources: SourceReads {
                 model,
                 workbench,
-                report_authoring: &self.report_authoring,
                 results,
                 // A published design letters the part labels the author's
                 // canvas letters, as a print of it does.

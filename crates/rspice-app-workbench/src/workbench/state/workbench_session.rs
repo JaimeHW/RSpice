@@ -1350,8 +1350,8 @@ impl WorkbenchSession {
     /// Command availability reads this. The palette is a route of its own,
     /// and a command chosen from it runs once the palette has closed, on the
     /// route beneath; asked against the palette's own route, every command
-    /// that needs Results or the report editor read as unavailable in the
-    /// one list that offers it.
+    /// that needs Results read as unavailable in the one list that offers
+    /// it.
     #[must_use]
     pub fn working_route(&self) -> SurfaceRoute {
         let current = self.current_route();

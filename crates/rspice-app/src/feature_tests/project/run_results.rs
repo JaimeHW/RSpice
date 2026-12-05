@@ -11,20 +11,18 @@ use crate::workbench::app::RSpiceApp;
 use crate::workbench::app::veriloga_flow_tests::User;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use crate::workbench::session::project_transactions::create_example_project;
-use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
 use rspice_app_services::io::result_segments::hold_placements_for_tests;
 use rspice_app_services::workbench::lifecycle::project_checkpoint::{
     ProjectCheckpointSummary, list,
 };
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
-    dirty_documents_fresh, has_unsaved_changes_fresh, results_unsaved,
+    has_unsaved_changes_fresh, results_unsaved,
 };
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::state::{ComponentType, Point};
 use rspice_app_state::workbench::examples::EXAMPLES;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
-use rspice_project::registry::ProjectDocumentId;
 
 const SAVED: &str = "top \u{2014} RC Lowpass Filter \u{2014} RSpice";
 const UNSAVED: &str = "top \u{2014} RC Lowpass Filter* \u{2014} RSpice";
@@ -262,37 +260,5 @@ fn save_after_a_run_says_nothing_to_save() {
     drop(user);
 
     assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");
-    remove(&path);
-}
-
-/// A report the reader writes about the results is unsaved work: the
-/// project reads unsaved, by its reports alone.
-#[test]
-fn an_authored_report_is_unsaved_work() {
-    let (mut user, path) = saved_example("run-results-report");
-    run(&mut user);
-    user.app
-        .execute_command_key(HardcopyCommand::ReportAuthoring.key());
-    user.settle();
-    user.click("Plan report artifact\u{2026}");
-    user.click("Create report document");
-    assert_eq!(
-        user.app
-            .state
-            .model
-            .workspace
-            .content
-            .report_documents
-            .len(),
-        1,
-        "the report is written"
-    );
-    assert_eq!(
-        dirty_documents_fresh(&user.app.state),
-        [ProjectDocumentId::Reports]
-    );
-    assert!(has_unsaved_changes_fresh(&user.app.state));
-    let (title, _, _) = marks(&user);
-    assert!(title.contains("RC Lowpass Filter*"), "{title}");
     remove(&path);
 }

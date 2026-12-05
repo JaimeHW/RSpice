@@ -8,7 +8,6 @@
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::commands::vocabulary::{self, command_registry};
-use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
 use rspice_app_results::workbench::results::commands::ResultsCommand;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::{
@@ -118,17 +117,6 @@ fn truthful_results_menu_routes_keep_their_stable_dispatch_identities() {
                 .ordered()
                 .any(|spec| spec.key == key && spec.flags.contains(CommandFlags::PALETTE_VISIBLE))
         );
-    }
-
-    let report = HardcopyCommand::ReportAuthoring.key();
-    assert_eq!(report.as_str(), "report-page-editor");
-    assert_eq!(registry.resolve("report-page-editor"), Some(report));
-    assert!(registry.order().contains(&report));
-
-    for unavailable in HardcopyCommand::REPORT_TOOLBAR {
-        let key = unavailable.key();
-        assert!(!registry.order().contains(&key), "{unavailable:?}");
-        assert_eq!(registry.resolve(key.as_str()), None, "{unavailable:?}");
     }
 }
 

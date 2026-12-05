@@ -12,7 +12,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
-use rspice_results_ui::report::session::ReportAuthoringState;
 use serde::{Deserialize, Serialize};
 
 use crate::workbench::app_state::AppState;
@@ -20,7 +19,6 @@ use rspice_app_code::workbench::documents::netlist_document::NetlistSession;
 use rspice_app_code::workbench::slots::code::SourceState;
 use rspice_app_design::workbench::app::dialogs::selection::bulk_filter::SelectionBulkFilterSession;
 use rspice_app_design::workbench::slots::design::{DesignPanel, DesignState};
-use rspice_app_hardcopy::workbench::slots::hardcopy::HardcopyState;
 use rspice_app_models::workbench::documents::model_editor::ModelEditorRecoveryDraft;
 use rspice_app_models::workbench::models::workspace_state::ModelsWorkbenchViewState;
 use rspice_app_models::workbench::slots::models::ModelsState;
@@ -315,8 +313,6 @@ pub(crate) struct WorkbenchWire {
     netlist_outline_collapsed: BTreeSet<rspice_app_state::state::OutlineSectionKind>,
     #[serde(default)]
     command_query: String,
-    #[serde(default)]
-    report_authoring: ReportAuthoringState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_editor_recovery: Option<ModelEditorRecoveryDraft>,
 }
@@ -407,8 +403,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     netlist_outline_collapsed: &'a BTreeSet<rspice_app_state::state::OutlineSectionKind>,
     #[serde(default)]
     command_query: &'a String,
-    #[serde(default)]
-    report_authoring: &'a ReportAuthoringState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_editor_recovery: Option<&'a ModelEditorRecoveryDraft>,
 }
@@ -423,7 +417,6 @@ impl<'a> WorkbenchWireRef<'a> {
             &state.project,
             &state.simulate,
             &state.models,
-            &state.hardcopy,
             state
                 .model
                 .netlist_artifacts
@@ -458,7 +451,6 @@ impl<'a> WorkbenchWireRef<'a> {
         project: &'a ProjectState,
         simulate: &'a SimulateState,
         models: &'a ModelsState,
-        hardcopy: &'a HardcopyState,
         generated_netlist: Option<rspice_app_state::state::NetlistDocumentId>,
     ) -> Self {
         // No `..`: a field added to `WorkbenchSession` does not compile until it
@@ -564,7 +556,6 @@ impl<'a> WorkbenchWireRef<'a> {
             selected_model: &models.selected_model,
             netlist_outline_collapsed: &code.netlist_outline_collapsed,
             command_query,
-            report_authoring: &hardcopy.report_authoring,
             model_editor_recovery: models.model_editor_recovery.as_ref(),
         }
     }
@@ -611,7 +602,6 @@ impl<'a> WorkbenchWireRef<'a> {
             selected_model: self.selected_model.clone(),
             netlist_outline_collapsed: self.netlist_outline_collapsed.clone(),
             command_query: self.command_query.clone(),
-            report_authoring: self.report_authoring.clone(),
             model_editor_recovery: self.model_editor_recovery.cloned(),
         }
     }
@@ -659,7 +649,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
             selected_model: &wire.selected_model,
             netlist_outline_collapsed: &wire.netlist_outline_collapsed,
             command_query: &wire.command_query,
-            report_authoring: &wire.report_authoring,
             model_editor_recovery: wire.model_editor_recovery.as_ref(),
         }
     }
@@ -677,7 +666,6 @@ impl Default for WorkbenchWire {
             &Box::<ProjectState>::default(),
             &Box::<SimulateState>::default(),
             &Box::<ModelsState>::default(),
-            &Box::<HardcopyState>::default(),
             None,
         )
         .to_wire()
@@ -794,7 +782,6 @@ impl WorkbenchWire {
         state.models.selected_model = self.selected_model;
         state.code.netlist_outline_collapsed = self.netlist_outline_collapsed;
         *command_query = self.command_query;
-        state.hardcopy.report_authoring = self.report_authoring;
         state.models.model_editor_recovery = self.model_editor_recovery;
     }
 }

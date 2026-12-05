@@ -45,9 +45,7 @@ pub mod workbench {
     //! The hardcopy feature's modules, at their application paths.
 
     pub(crate) use rspice_app_state::workbench::preferences;
-    pub(crate) use rspice_app_workbench::workbench::routing::navigation::RouteTransitionSource;
     pub(crate) use rspice_app_workbench::workbench::routing::surface_catalog::SurfaceId;
-    pub(crate) use rspice_app_workbench::workbench::routing::surface_route::SurfaceRoute;
     pub(crate) use rspice_app_workbench::workbench::{framework, state};
 
     pub mod app {
@@ -61,11 +59,7 @@ pub mod workbench {
         }
     }
     pub mod app_state {
-        pub(crate) use rspice_app_services::workbench::slots::platform::PlatformState;
         pub(crate) use rspice_app_state::workbench::app_state::model::Model;
-    }
-    pub(crate) mod lifecycle {
-        pub(crate) use rspice_app_services::workbench::lifecycle::project_lifecycle;
     }
     pub(crate) mod workflows {
         pub(crate) use rspice_app_services::workbench::workflows::export_workflow;

@@ -741,7 +741,6 @@ const RESULTS_MENU: &[MenuEntry] = &[
     results(ResultsCommand::WaveformCalculator).access('C'),
     MenuEntry::submenu("Selected trace", TRACE_MENU).access('L'),
     results(ResultsCommand::ExpressionDiagnostics).access('E'),
-    hardcopy(HardcopyCommand::ReportAuthoring).access('R'),
     Separator,
     MenuEntry::submenu("History", HISTORY_MENU).access('H'),
 ];
@@ -1052,9 +1051,6 @@ pub(in crate::workbench) fn command_icon(command: WorkbenchCommand) -> Option<Wo
 pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<WorkbenchIcon> {
     if let Some(command) = HardcopyCommand::from_key(key) {
         return match command {
-            HardcopyCommand::AddReportPage => Some(WorkbenchIcon::Add),
-            HardcopyCommand::SaveReportDocument => Some(WorkbenchIcon::Save),
-            HardcopyCommand::ReportPageProperties => Some(WorkbenchIcon::Sliders),
             HardcopyCommand::PrintHardcopy => Some(WorkbenchIcon::File),
             _ => None,
         };

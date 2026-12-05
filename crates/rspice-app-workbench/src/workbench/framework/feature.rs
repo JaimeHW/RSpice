@@ -1031,7 +1031,6 @@ pub struct FeatureRegistry<F: Feature> {
     inspector: Option<FeatureInspector<F>>,
     surface: Option<FeatureSurface<F>>,
     navigator: Option<FeatureNavigator<F>>,
-    toolbar: &'static [ToolbarTool],
     toolbars: &'static [(ToolbarId, &'static [ToolbarEntry<F>])],
 }
 
@@ -1045,7 +1044,6 @@ impl<F: Feature> FeatureRegistry<F> {
             inspector: None,
             surface: None,
             navigator: None,
-            toolbar: &[],
             toolbars: &[],
         };
         F::register(&mut registry);
@@ -1085,17 +1083,6 @@ impl<F: Feature> FeatureRegistry<F> {
     /// The navigator section the feature registered, if it draws one.
     pub fn navigator_section(&self) -> Option<&FeatureNavigator<F>> {
         self.navigator.as_ref()
-    }
-
-    /// Register the tools the feature puts on the context toolbar, in the
-    /// order the toolbar lays them out.
-    pub fn toolbar(&mut self, tools: &'static [ToolbarTool]) {
-        self.toolbar = tools;
-    }
-
-    /// The tools the feature registered for the context toolbar.
-    pub fn toolbar_tools(&self) -> &'static [ToolbarTool] {
-        self.toolbar
     }
 
     /// Register the feature's context toolbars, each under the name the

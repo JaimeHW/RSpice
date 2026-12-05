@@ -8,7 +8,6 @@
 //! rectangle.
 
 mod quick_view_overlay;
-pub mod report_inventory;
 
 pub use rspice_hardcopy::sources::*;
 // Module-private: `noise` and `quick_view_overlay`
@@ -54,16 +53,14 @@ use rspice_hardcopy_contract::sources::{
     HardcopyPublicationIdentity, HardcopySourceError, HardcopySourceIdentity, HardcopySourceSet,
     MAX_HARDCOPY_SOURCE_SET_MEMBERS,
 };
-use rspice_results_ui::report::session::ReportAuthoringState;
 
 /// What a retained hardcopy source is enumerated and resolved from: the
-/// model, the session's open documents, the report editor's selection, what
-/// the results workspace shows, and which part labels the canvas letters.
+/// model, the session's open documents, what the results workspace shows,
+/// and which part labels the canvas letters.
 #[derive(Clone, Copy)]
 pub struct SourceReads<'a> {
     pub model: &'a Model,
     pub workbench: &'a WorkbenchSession,
-    pub report_authoring: &'a ReportAuthoringState,
     pub results: &'a dyn ResultsPort,
     pub parameter_labels:
         rspice_design::schematic::component_display::SchematicParameterLabelVisibility,
@@ -358,24 +355,6 @@ pub fn enumerate_retained_hardcopy_sources(
                 HardcopyScope::AllSheetsOrPanes,
             ],
             availability: visualization_document_pane_availability(document, pane),
-        });
-    }
-
-    if let Some(document_id) = reads.report_authoring.selected_document
-        && let Some(document) = reads
-            .model
-            .workspace
-            .content
-            .report_documents
-            .iter()
-            .find(|document| document.id() == document_id)
-    {
-        descriptors.push(RetainedHardcopySourceDescriptor {
-            source_key: format!("project:{}:report:{}", project_id.as_uuid(), document_id),
-            display_name: document.title().to_owned(),
-            document_kind: HardcopyDocumentKind::Report,
-            allowed_scopes: vec![HardcopyScope::CompleteReport, HardcopyScope::ActiveDocument],
-            availability: report_inventory::availability(reads, document),
         });
     }
 
@@ -702,30 +681,6 @@ pub fn prepare_retained_hardcopy_resolution(
         }
     }
 
-    if let Some(document_id) = reads.report_authoring.selected_document {
-        let report_key = format!("project:{}:report:{}", project_id.as_uuid(), document_id);
-        if source_key == report_key {
-            let document = reads
-                .model
-                .workspace
-                .content
-                .report_documents
-                .iter()
-                .find(|document| document.id() == document_id)
-                .ok_or_else(|| HardcopySourceError::SourceNotRetained(source_key.to_owned()))?;
-            let reference_inventory = report_inventory::reference_inventory(reads, document)?;
-            return PreparedRetainedHardcopyResolution::try_capture(
-                RetainedHardcopySourceInput::Report {
-                    project_id,
-                    source_key: source_key.to_owned(),
-                    document: document.clone(),
-                    reference_inventory,
-                    scope,
-                },
-            );
-        }
-    }
-
     Err(HardcopySourceError::SourceNotRetained(
         source_key.to_owned(),
     ))
@@ -793,7 +748,6 @@ fn capture_hardcopy_run(run: SimulationRun) -> HardcopyRun {
 /// when the dialog opens or commits.
 #[must_use]
 pub fn active_app_hardcopy_source_available(
-    report_authoring: &ReportAuthoringState,
     model: &Model,
     workbench: &WorkbenchSession,
     results: &dyn ResultsPort,
@@ -824,17 +778,6 @@ pub fn active_app_hardcopy_source_available(
             }
             _ => false,
         },
-        SurfaceId::ReportAuthoring => report_authoring
-            .selected_document
-            .and_then(|document_id| {
-                model
-                    .workspace
-                    .content
-                    .report_documents
-                    .iter()
-                    .find(|document| document.id() == document_id)
-            })
-            .is_some_and(|document| !document.pages().is_empty()),
         _ => false,
     }
 }

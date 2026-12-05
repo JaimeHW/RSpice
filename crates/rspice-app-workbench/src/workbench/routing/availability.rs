@@ -74,10 +74,6 @@ pub const fn surface_availability(surface: SurfaceId) -> SurfaceExecutionAvailab
             executor: "rspice-ui account, licensing, and cloud session console",
             evidence_boundary: "The verified on-device license, the cloud account session (server-verified principal, entitlements, and license leases when this build carries release-pinned endpoints), and the current build/process are the executable data owners; builds without cloud endpoints and browser sessions report those boundaries explicitly and expose no speculative actions.",
         },
-        SurfaceId::ReportAuthoring => SurfaceExecutionAvailability::Available {
-            executor: "rspice-ui project-owned report and datasheet document composer",
-            evidence_boundary: "Versioned report documents in the project, outlines from templates, adding and reordering pages, paper settings, text and result blocks, live result references that follow the project's latest results, frozen references that keep a fixed image, publication settings, and hardcopy export all work. A reference to missing, stale, or unlinked results is shown as such and is never drawn with made-up content. The composer shows whether a release can be handed off and links to Release Closure; it never freezes, approves, promotes, or signs off a release candidate, and offers no external publishing or distribution service.",
-        },
         SurfaceId::ModelEditor => SurfaceExecutionAvailability::Available {
             executor: "rspice-ui governed project-owned device-model definition editor",
             evidence_boundary: "A selected single-card model owned by the project can be opened, edited through its parameter, section, statistical, and temperature forms, checked by the parser, and saved as a source revision. Built-in and external sources stay read-only.",
@@ -160,7 +156,6 @@ mod tests {
                 SurfaceId::Verify,
                 SurfaceId::Models,
                 SurfaceId::Netlist,
-                SurfaceId::ReportAuthoring,
                 SurfaceId::ModelEditor,
                 SurfaceId::LibraryCellviewManager,
                 SurfaceId::ProjectLauncher,

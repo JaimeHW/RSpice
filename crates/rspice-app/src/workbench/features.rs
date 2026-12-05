@@ -33,7 +33,7 @@ use rspice_app_workbench::workbench::framework::command_registry::{
 use rspice_app_workbench::workbench::framework::dialogs::DialogKey;
 use rspice_app_workbench::workbench::framework::feature::{
     Cx, Feature, FeatureRegistry, ForeignAvailability, LowerHandles, Peers, Reads, RoutedCommand,
-    ToolbarId, ToolbarTool,
+    ToolbarId,
 };
 
 /// A feature the shell registers: its registry, and its contexts borrowed
@@ -527,11 +527,6 @@ pub(super) fn show_navigator_reading<F: Registered>(
     }
 }
 
-/// The tools `F` puts on the context toolbar, in order.
-pub(super) fn toolbar_tools<F: Registered>() -> &'static [ToolbarTool] {
-    F::registry().toolbar_tools()
-}
-
 /// Draw the toolbar `F` registered as `id` in the toolbar's lane: its
 /// presses and conditions read over `F`'s reads, its controls draw in `F`'s
 /// context. The caller answers what it raised straight after.
@@ -831,29 +826,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    /// A command a feature leaves out of the registry is not ordered, and the
-    /// key a container holds still reaches it.
-    #[test]
-    fn a_command_left_out_of_the_registry_is_reached_by_its_key() {
-        use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
-        use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
-
-        let registry = command_registry();
-        let left_out = HardcopyCommand::REPORT_TOOLBAR
-            .map(HardcopyCommand::key)
-            .into_iter()
-            .chain(SimulateCommand::UNLISTED.map(SimulateCommand::key));
-        for key in left_out {
-            assert!(!registry.order().contains(&key), "{key:?}");
-            assert!(registry.spec(key).is_none(), "{key:?}");
-            assert_eq!(
-                spec(key).map(|spec| spec.key),
-                Some(key),
-                "the container's key reaches {key:?}"
-            );
         }
     }
 

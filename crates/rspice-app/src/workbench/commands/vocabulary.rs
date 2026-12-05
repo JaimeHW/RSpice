@@ -823,7 +823,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     CloudCommand::AccountOrganization.key(),
     CloudCommand::License.key(),
     CloudCommand::CheckForUpdates.key(),
-    HardcopyCommand::ReportAuthoring.key(),
     ResultsCommand::AddVisualizationPane.key(),
     ResultsCommand::VisualizationDocumentProperties.key(),
     ShellCommand::HelpCenter.key(),
@@ -860,10 +859,9 @@ pub(crate) fn command_registry() -> &'static Registry {
                 .collect(),
         )
         .with_unlisted(
-            HardcopyCommand::REPORT_TOOLBAR
-                .map(HardcopyCommand::declared_spec)
+            SimulateCommand::UNLISTED
+                .map(SimulateCommand::declared_spec)
                 .into_iter()
-                .chain(SimulateCommand::UNLISTED.map(SimulateCommand::declared_spec))
                 .collect(),
         );
         debug_assert_eq!(registry.validate(command_registry::ids::named()), Ok(()));

@@ -33,7 +33,6 @@ fn a_results_document_that_is_no_longer_retained_is_not_printed() {
     );
 
     assert!(!active_app_hardcopy_source_available(
-        &state.hardcopy.report_authoring,
         &state.model,
         &state.workbench,
         &*state.results,
@@ -64,7 +63,6 @@ fn print_does_not_guess_a_background_design_document() {
             .is_none()
     );
     assert!(!active_app_hardcopy_source_available(
-        &state.hardcopy.report_authoring,
         &state.model,
         &state.workbench,
         &*state.results,

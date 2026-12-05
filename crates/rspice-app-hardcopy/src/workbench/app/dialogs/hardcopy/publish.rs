@@ -712,9 +712,6 @@ pub fn active_retained_source_selection(
                 .iter()
                 .find(|candidate| candidate.source_key.contains(":result-dataset:")),
         },
-        SurfaceId::ReportAuthoring => candidates
-            .iter()
-            .find(|candidate| candidate.source_key.contains(":report:")),
         _ => None,
     }
     .ok_or_else(|| "The active surface has no retained hardcopy source.".to_owned())?;
