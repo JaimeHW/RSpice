@@ -135,8 +135,8 @@ impl serde::Serialize for PartOfSession<'_> {
 }
 
 /// The session the browser kept in parts, read as one: the shell's fields
-/// and the project's. Either alone is a session, as an older one that kept
-/// them together is.
+/// and the project's. Either alone is a session, as the whole one safe mode
+/// keeps is.
 pub(in crate::workbench::app_state) fn joined_session(shell: &str, project: &str) -> String {
     let (shell, project) = (shell.trim(), project.trim());
     match (
@@ -308,8 +308,6 @@ impl<'de> serde::Deserialize<'de> for AppState {
     where
         D: serde::Deserializer<'de>,
     {
-        // Unknown fields from older sessions (panel layout, the retired
-        // viewer workspace) are ignored.
         #[derive(serde::Deserialize)]
         struct AppStateDe {
             #[serde(default, deserialize_with = "deserialize_session_project_workspace")]
