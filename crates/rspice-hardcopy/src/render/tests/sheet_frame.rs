@@ -207,3 +207,59 @@ fn the_frame_and_title_block_print_black() {
         "the title block's outline"
     );
 }
+
+/// The title block covers the grid on paper as it does on the canvas: no
+/// grid rule runs through the block, and the grid still runs beside it.
+#[test]
+fn the_grid_stops_at_the_title_block() {
+    let a4 = SchematicSheetFormat::default();
+    let block = a4
+        .geometry()
+        .unwrap()
+        .title_block
+        .expect("the default sheet has a title block");
+    let (left, top) = (block.x_um, block.y_um);
+    let right = left + i64::try_from(block.width_um).unwrap();
+    let bottom = top + i64::try_from(block.height_um).unwrap();
+    let grid = |title_block: bool| {
+        plotted(
+            &a4,
+            SchematicHardcopySetup::new(
+                SchematicHardcopyExtent::AuthoredDrawingSheet,
+                OutsideSheetContentPolicy::Ask,
+                false,
+                false,
+                true,
+                title_block,
+                true,
+                true,
+            ),
+        )
+        .into_iter()
+        .filter_map(|primitive| match primitive {
+            ScenePrimitive::Line { from, to, stroke }
+                if stroke.pattern == StrokePattern::Dotted =>
+            {
+                Some((from, to))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let inside = |(from, to): &(ScenePoint, ScenePoint)| {
+        let um = |length: Length| i64::try_from(length.micrometres()).unwrap();
+        let (x0, x1) = (um(from.x).min(um(to.x)), um(from.x).max(um(to.x)));
+        let (y0, y1) = (um(from.y).min(um(to.y)), um(from.y).max(um(to.y)));
+        x0 < right && x1 > left && y0 < bottom && y1 > top
+    };
+    assert!(
+        grid(false).iter().any(inside),
+        "without a block the grid runs where it would stand"
+    );
+    let ruled = grid(true);
+    assert!(!ruled.is_empty(), "the grid prints");
+    assert!(
+        !ruled.iter().any(inside),
+        "a grid rule runs through the title block"
+    );
+}

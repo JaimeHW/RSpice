@@ -634,7 +634,11 @@ impl<'a> SemanticSceneCompiler<'a> {
         }
         let frame_stroke = self.drawing_sheet_frame(format, &geometry)?;
         if self.schematic_output.includes_grid() {
-            self.drawing_sheet_grid(geometry.drawing_area, grid_pitch_units, grid_stroke)?;
+            // The title block covers the grid, as it does on the canvas.
+            let block = geometry
+                .title_block
+                .filter(|_| self.schematic_output.includes_title_block());
+            self.drawing_sheet_grid(geometry.drawing_area, block, grid_pitch_units, grid_stroke)?;
         }
         if self.schematic_output.includes_title_block()
             && let Some(title_block) = geometry.title_block
@@ -722,9 +726,12 @@ impl<'a> SemanticSceneCompiler<'a> {
         )
     }
 
+    /// The grid's rules over `drawing_area`, broken off at the edges of
+    /// `block`, the title block, which stands over them.
     fn drawing_sheet_grid(
         &mut self,
         drawing_area: DrawingSheetRect,
+        block: Option<DrawingSheetRect>,
         grid_pitch_units: i32,
         stroke: StrokeStyle,
     ) -> Result<(), HardcopyRenderError> {
@@ -769,24 +776,53 @@ impl<'a> SemanticSceneCompiler<'a> {
             + (pitch_um - (sheet_origin_y + drawing_area.y_um).rem_euclid(pitch_um))
                 .rem_euclid(pitch_um);
 
+        // The block as left, top, right and bottom.
+        let block = block
+            .map(|block| {
+                let edge = |origin: i64, extent: u64| {
+                    i64::try_from(extent)
+                        .ok()
+                        .and_then(|extent| origin.checked_add(extent))
+                        .ok_or_else(|| {
+                            conversion_error("drawing-sheet title-block geometry overflow")
+                        })
+                };
+                Ok::<_, HardcopyRenderError>((
+                    block.x_um,
+                    block.y_um,
+                    edge(block.x_um, block.width_um)?,
+                    edge(block.y_um, block.height_um)?,
+                ))
+            })
+            .transpose()?;
         let mut x = first_x;
         while x <= right {
-            self.primitives.push(ScenePrimitive::Line {
-                from: self.drawing_sheet_point(x, drawing_area.y_um)?,
-                to: self.drawing_sheet_point(x, bottom)?,
-                stroke,
-            });
+            let cut = block
+                .filter(|&(left, _, block_right, _)| (left..=block_right).contains(&x))
+                .map(|(_, top, _, block_bottom)| (top, block_bottom));
+            for (from, to) in outside_span(drawing_area.y_um, bottom, cut) {
+                self.primitives.push(ScenePrimitive::Line {
+                    from: self.drawing_sheet_point(x, from)?,
+                    to: self.drawing_sheet_point(x, to)?,
+                    stroke,
+                });
+            }
             x = x
                 .checked_add(pitch_um)
                 .ok_or_else(|| conversion_error("drawing-sheet grid X overflow"))?;
         }
         let mut y = first_y;
         while y <= bottom {
-            self.primitives.push(ScenePrimitive::Line {
-                from: self.drawing_sheet_point(drawing_area.x_um, y)?,
-                to: self.drawing_sheet_point(right, y)?,
-                stroke,
-            });
+            let cut = block
+                .filter(|&(_, top, _, block_bottom)| (top..=block_bottom).contains(&y))
+                .map(|(left, _, block_right, _)| (left, block_right));
+            for (from, to) in outside_span(drawing_area.x_um, right, cut) {
+                self.primitives.push(ScenePrimitive::Line {
+                    from: self.drawing_sheet_point(from, y)?,
+                    to: self.drawing_sheet_point(to, y)?,
+                    stroke,
+                });
+            }
             y = y
                 .checked_add(pitch_um)
                 .ok_or_else(|| conversion_error("drawing-sheet grid Y overflow"))?;
@@ -1861,6 +1897,17 @@ fn authenticate_report_block(
         ));
     }
     Ok(())
+}
+
+/// The pieces of a rule from `start` to `end` that stand outside `cut`, the
+/// span of it something covers: the whole rule, the piece on either side of
+/// the cut, or nothing.
+fn outside_span(start: i64, end: i64, cut: Option<(i64, i64)>) -> impl Iterator<Item = (i64, i64)> {
+    let pieces = match cut {
+        Some((from, to)) if from < end && to > start => [(start, from), (to, end)],
+        _ => [(start, end), (end, end)],
+    };
+    pieces.into_iter().filter(|(from, to)| from < to)
 }
 
 mod plot_grid;
