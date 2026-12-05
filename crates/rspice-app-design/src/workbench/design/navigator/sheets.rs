@@ -302,11 +302,10 @@ fn sheet_row(ui: &mut Ui, row: &SheetRow, current: bool, draggable: bool) -> Res
         egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
         Sense::hover(),
     );
-    let sense = if draggable {
-        Sense::click_and_drag()
-    } else {
-        Sense::click()
-    };
+    let mut sense = Sense::click();
+    if draggable {
+        sense |= Sense::DRAG;
+    }
     let response = ui.interact(rect, Id::new(("navigator-sheet-row", row.id)), sense);
     let announced = row.announced();
     response.widget_info(|| {
