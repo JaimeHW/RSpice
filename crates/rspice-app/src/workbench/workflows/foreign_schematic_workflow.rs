@@ -1027,7 +1027,7 @@ fn add_model_libraries(
                 Err(error) => {
                     notices.push((
                         ForeignNoticeSeverity::Refusal,
-                        format!("Model library `{name}` cannot join the simulation plan: {error}"),
+                        format!("Model library `{name}` cannot join the test: {error}"),
                     ));
                     None
                 }
@@ -1074,7 +1074,7 @@ fn bind_to_active_plan(
         Ok(_) => app.state.model.sim_setup = candidate,
         Err(error) => notices.push((
             ForeignNoticeSeverity::Refusal,
-            format!("The schematic's model libraries could not join the active plan: {error}"),
+            format!("The schematic's model libraries could not join the active test: {error}"),
         )),
     }
 }
@@ -1113,14 +1113,14 @@ fn commit_plan(
         if let Err(error) = analyses.insert_draft_with_id(id, draft.clone(), true, position) {
             notices.push((
                 ForeignNoticeSeverity::Refusal,
-                format!("`{}` could not join the plan: {error}", card.text),
+                format!("`{}` could not join the test: {error}", card.text),
             ));
         }
     }
     if analyses.instances().is_empty() {
         notices.push((
             ForeignNoticeSeverity::Notice,
-            "The schematic states no analysis RSpice runs; the active simulation plan's analyses are unchanged."
+            "The schematic states no analysis RSpice runs; the active test's analyses are unchanged."
                 .to_owned(),
         ));
         bind_to_active_plan(app, model_bindings, notices);
@@ -1202,21 +1202,32 @@ fn commit_plan(
     ) {
         Ok(()) => {
             let (role, stays) = if replace {
-                ("the active plan", String::new())
+                ("the active test", String::new())
             } else {
-                ("the plan", format!(", and `{active}` stays active"))
+                (
+                    "the test",
+                    format!(", and \u{201c}{active}\u{201d} stays active"),
+                )
             };
             notices.push((
                 ForeignNoticeSeverity::Notice,
                 format!(
-                    "The schematic's analyses are {role} `{name}`, with {} stepped axis(es) in its run set and {} measurement(s){stays}.",
-                    plan.sweeps.len(),
-                    plan.measurements.len()
+                    "The schematic's analyses are {role} \u{201c}{name}\u{201d}, with {} in its run set and {}{stays}.",
+                    rspice_ui_kit::accessibility::counted(
+                        plan.sweeps.len(),
+                        "stepped axis",
+                        "stepped axes"
+                    ),
+                    rspice_ui_kit::accessibility::counted(
+                        plan.measurements.len(),
+                        "measurement",
+                        "measurements"
+                    )
                 ),
             ));
             (
                 Some(format!(
-                    "its {} {} {role} `{name}`{stays}",
+                    "its {} {} {role} \u{201c}{name}\u{201d}{stays}",
                     rspice_ui_kit::accessibility::counted(stated, "analysis", "analyses"),
                     if stated == 1 { "is" } else { "are" }
                 )),
@@ -1226,7 +1237,7 @@ fn commit_plan(
         Err(error) => {
             notices.push((
                 ForeignNoticeSeverity::Refusal,
-                format!("The schematic's analyses could not become a simulation plan: {error}"),
+                format!("The schematic's analyses could not become a test: {error}"),
             ));
             (None, false)
         }
@@ -1293,9 +1304,9 @@ fn plan_question(
     PlanQuestion {
         title: asking.title.clone(),
         description: format!(
-            "The analyses of {} ({theirs}) would replace the active plan \u{201c}{active}\u{201d} \
+            "The analyses of {} ({theirs}) would replace the active test \u{201c}{active}\u{201d} \
              ({ours}), and the project would simulate {} in place of {}. Replace them, or keep \
-             them and add the analyses as the plan \u{201c}{name}\u{201d}?",
+             them and add the analyses as the test \u{201c}{name}\u{201d}?",
             asking.source,
             asking.drawing.display_path(),
             top.display_path()

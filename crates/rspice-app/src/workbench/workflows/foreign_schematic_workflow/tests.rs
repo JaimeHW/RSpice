@@ -1103,7 +1103,7 @@ fn a_card_left_as_text_and_words_left_out_are_counted_as_not_come_across() {
     assert_eq!(
         said,
         format!(
-            "Imported LTspice schematic fourier.asc as {}: 1 part; its 1 analysis is the active plan `fourier`. 2 items did not come across; Problems lists them.",
+            "Imported LTspice schematic fourier.asc as {}: 1 part; its 1 analysis is the active test \u{201c}fourier\u{201d}. 2 items did not come across; Problems lists them.",
             drawing.display_path()
         )
     );
@@ -1162,7 +1162,7 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
     assert_eq!(
         said,
         format!(
-            "Imported LTspice schematic clean.asc as {}: 2 parts; its 1 analysis is the active plan `clean`.",
+            "Imported LTspice schematic clean.asc as {}: 2 parts; its 1 analysis is the active test \u{201c}clean\u{201d}.",
             drawing.display_path()
         )
     );
@@ -1311,10 +1311,10 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         [PlanQuestion {
             title: "Import LTspice Schematic".to_owned(),
             description: format!(
-                "The analyses of two.asc (Transient) would replace the active plan \
+                "The analyses of two.asc (Transient) would replace the active test \
                  \u{201c}one\u{201d} (Operating point), and the project would simulate \
                  {library}/two/schematic in place of {library}/one/schematic. Replace them, or \
-                 keep them and add the analyses as the plan \u{201c}two\u{201d}?"
+                 keep them and add the analyses as the test \u{201c}two\u{201d}?"
             ),
             keep: "Keep \u{201c}one\u{201d}".to_owned(),
         }]
@@ -1331,7 +1331,9 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         "the kept plan runs the design it ran"
     );
     assert!(
-        said.ends_with("1 part; its 1 analysis is the plan `two`, and `one` stays active."),
+        said.ends_with(
+            "1 part; its 1 analysis is the test \u{201c}two\u{201d}, and \u{201c}one\u{201d} stays active."
+        ),
         "{said}"
     );
 
@@ -1399,7 +1401,7 @@ fn an_import_with_no_project_open_makes_a_project_named_after_the_file() {
     assert_eq!(
         said,
         format!(
-            "Imported LTspice schematic lowpass.asc as {}: 1 part; its 1 analysis is the active plan `lowpass`.",
+            "Imported LTspice schematic lowpass.asc as {}: 1 part; its 1 analysis is the active test \u{201c}lowpass\u{201d}.",
             drawing.display_path()
         )
     );

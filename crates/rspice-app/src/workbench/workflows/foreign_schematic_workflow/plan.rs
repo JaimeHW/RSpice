@@ -432,10 +432,10 @@ fn measurement(plan: &ForeignPlan, card: &ForeignCard) -> Result<SpecificationDe
         Some(family) => ((*family).to_owned(), after_first.trim_start()),
         None => match measured_families(plan).as_slice() {
             [family] => ((*family).to_owned(), rest.trim_start()),
-            [] => return Err("the plan has no analysis it measures".to_owned()),
+            [] => return Err("the test has no analysis it measures".to_owned()),
             _ => {
                 return Err(
-                    "it names no analysis and the plan runs several it could measure".to_owned(),
+                    "it names no analysis and the test runs several it could measure".to_owned(),
                 );
             }
         },
@@ -446,7 +446,7 @@ fn measurement(plan: &ForeignPlan, card: &ForeignCard) -> Result<SpecificationDe
         ));
     }
     if !measured_families(plan).contains(&family.as_str()) {
-        return Err(format!("the plan runs no {family} analysis"));
+        return Err(format!("the test runs no {family} analysis"));
     }
     let name = body
         .split_whitespace()
@@ -716,7 +716,7 @@ fn options(plan: &mut ForeignPlan, card: ForeignCard, steady: &mut Vec<(ForeignC
         kept.text = format!("{} {}", kept.tokens[0], unknown.join(" "));
         plan.kept.push((
             kept,
-            "the plan's options have no field for these settings".to_owned(),
+            "the test's options have no field for these settings".to_owned(),
         ));
     }
 }
