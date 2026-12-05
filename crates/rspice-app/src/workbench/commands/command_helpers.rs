@@ -252,12 +252,14 @@ pub(super) fn history_command(app: &mut RSpiceApp, direction: HistoryDirection) 
 }
 
 /// Whether the netlist page is in front with a step of its own history to
-/// take `direction`: the history the shell steps itself.
+/// take `direction`: the history the shell steps itself. Not while the plot
+/// holds the keyboard, whose Undo steps the plot's view.
 pub(super) fn netlist_history_steps(
     state: &crate::workbench::AppState,
     direction: HistoryDirection,
 ) -> bool {
-    netlist_page_is_visible(state)
+    !state.workbench.plot_holds_keys()
+        && netlist_page_is_visible(state)
         && match direction {
             HistoryDirection::Undo => {
                 rspice_app_code::workbench::documents::netlist_document::can_undo_netlist_edit(

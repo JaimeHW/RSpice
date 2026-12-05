@@ -1097,6 +1097,16 @@ impl ConsoleHost for AppState {
         ui: &mut egui::Ui,
         run_plan: rspice_app_workbench::workbench::framework::command_registry::CommandAvailability,
     ) {
+        // A press on the page gives it the window's keys; one anywhere else
+        // in the window takes them back.
+        let press = ui.input(|input| {
+            input
+                .pointer
+                .any_pressed()
+                .then(|| input.pointer.press_origin())
+                .flatten()
+        });
+        self.workbench.note_plot_page_press(ui.max_rect(), press);
         rspice_app_results::workbench::documents::result_document::show_plot_page(
             ui,
             &mut self.results_parts().with_run_plan(run_plan),

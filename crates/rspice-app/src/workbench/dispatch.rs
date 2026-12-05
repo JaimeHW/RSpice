@@ -220,6 +220,17 @@ impl RSpiceApp {
         self.command_availability(key).is_available()
     }
 
+    /// Whether the plot takes the command `key` names from a key it holds:
+    /// an Edit or View command only where the plot carries it out, as Delete
+    /// hides the selected trace, never the drawing's Select all or Paste.
+    pub(crate) fn plot_takes(&self, key: CommandKey) -> bool {
+        use crate::workbench::commands::vocabulary::CommandRegistry;
+        use rspice_app_state::state::command_catalog::{CommandCatalog, ShortcutContext};
+
+        CommandCatalog::context(&CommandRegistry, key) != Some(ShortcutContext::EditContext)
+            || features::takes::<ResultsFeature>(self, key)
+    }
+
     /// Whether the command `key` names would run if raised now. A feature's
     /// command runs exactly when it is available: no source editor takes
     /// one in its place.
@@ -284,6 +295,7 @@ impl RSpiceApp {
             return;
         }
         if flags.contains(CommandFlags::EDITS_ACTIVE_DOCUMENT)
+            && !self.state.workbench.plot_holds_keys()
             && active_schematic_editor(self)
             && self.state.model.schematic_edit_read_only()
         {

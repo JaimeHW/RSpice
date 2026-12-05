@@ -419,24 +419,24 @@ fn keep_axis_drafts(_: &mut Cx<'_, ResultsFeature>, _: &egui::Context) {}
 /// viewport, Zoom previous steps the waveform sheet back through the views it
 /// showed, Undo and Redo step the shown view's edits, Delete takes the
 /// selected trace off the sheet, and Cancel lets go of the placed cursors.
-/// Each is the workspace's wherever Results is in front, Cancel only while a
-/// cursor is placed.
+/// Each is the workspace's wherever Results is in front or the plot holds
+/// the keyboard, Cancel only while a cursor is placed.
 const ROUTED: &[RoutedCommand<ResultsFeature>] = &[
     RoutedCommand {
         key: ids::COPY,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| reads.state.results.session.cursors.a.is_some(),
         execute: copy_cursor_readout,
     },
     RoutedCommand {
         key: ids::ZOOM_IN,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| zoom_gesture_available(results_reads(reads)),
         execute: |cx| request_view_gesture(&mut cx.state.results, ViewGesture::ZoomIn),
     },
     RoutedCommand {
         key: ids::ZOOM_OUT,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| zoom_gesture_available(results_reads(reads)),
         execute: |cx| request_view_gesture(&mut cx.state.results, ViewGesture::ZoomOut),
     },
@@ -444,13 +444,13 @@ const ROUTED: &[RoutedCommand<ResultsFeature>] = &[
     // is not a write to the plot-ordinal store.
     RoutedCommand {
         key: ids::ZOOM_FIT,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| fit_gesture_available(results_reads(reads)),
         execute: |cx| request_view_gesture(&mut cx.state.results, ViewGesture::Fit),
     },
     RoutedCommand {
         key: ids::ZOOM_PREVIOUS,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| zoom_previous_available(results_reads(reads)),
         execute: |cx| zoom_previous(&mut results_parts(cx)),
     },
@@ -458,7 +458,7 @@ const ROUTED: &[RoutedCommand<ResultsFeature>] = &[
     // reach another workspace's history.
     RoutedCommand {
         key: ids::UNDO,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| {
             view_edits::shown_view_can_step(results_reads(reads), view_edits::Step::Undo)
         },
@@ -466,7 +466,7 @@ const ROUTED: &[RoutedCommand<ResultsFeature>] = &[
     },
     RoutedCommand {
         key: ids::REDO,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| {
             view_edits::shown_view_can_step(results_reads(reads), view_edits::Step::Redo)
         },
@@ -476,21 +476,29 @@ const ROUTED: &[RoutedCommand<ResultsFeature>] = &[
     // pane's signal menu, and Undo puts it back.
     RoutedCommand {
         key: ids::DELETE,
-        takes: in_results,
+        takes: sheet_in_reach,
         enabled: |reads| selected_trace_on_sheet(results_reads(reads)).is_some(),
         execute: |cx| hide_selected_trace(&mut results_parts(cx)),
     },
     RoutedCommand {
         key: ids::CANCEL,
-        takes: |reads| in_results(reads) && reads.state.results.session.any_cursor_placed(),
+        takes: |reads| sheet_in_reach(reads) && reads.state.results.session.any_cursor_placed(),
         enabled: |_| true,
         execute: |cx| cx.state.results.session.remove_all_cursors(),
     },
 ];
 
-/// Whether the results workspace is the one in front.
-fn in_results(reads: &Reads<'_, ResultsFeature>) -> bool {
-    reads.wb.workspace == Workspace::Results
+/// Whether a result sheet is in reach of the workspace's commands: Results
+/// is in front, or the plot holds the keyboard, in its own window or on the
+/// dock's Plot page.
+fn sheet_in_reach(reads: &Reads<'_, ResultsFeature>) -> bool {
+    plot_in_reach(reads.wb)
+}
+
+/// Whether the plot commands, the cursors, markers and one-axis zooms, have
+/// a sheet to act on: Results is in front, or the plot holds the keyboard.
+fn plot_in_reach(workbench: &WorkbenchSession) -> bool {
+    workbench.workspace == Workspace::Results || workbench.plot_holds_keys()
 }
 
 /// Put the cursor readout on the platform clipboard, when a cursor is placed.
@@ -714,7 +722,7 @@ impl CommandSet for ResultsCommand {
             | Self::CursorToPreviousPeak
             | Self::CursorToNextCrossing
             | Self::CursorToPreviousCrossing => {
-                if workbench.workspace != Workspace::Results {
+                if !plot_in_reach(workbench) {
                     CommandAvailability::Disabled("open a result in Results")
                 } else {
                     cursor_jump_availability(state)
@@ -724,7 +732,7 @@ impl CommandSet for ResultsCommand {
                 }
             }
             Self::CursorToNextDifference | Self::CursorToPreviousDifference => {
-                if workbench.workspace != Workspace::Results {
+                if !plot_in_reach(workbench) {
                     CommandAvailability::Disabled("open a result in Results")
                 } else if !crate::workbench::documents::result_document::document_edit::compare::compared(state) {
                     CommandAvailability::Disabled("compare the result with a baseline first")
@@ -739,7 +747,7 @@ impl CommandSet for ResultsCommand {
             // placed, or a widget of the sheet holding the keyboard, they
             // are left to whatever else takes them.
             Self::CursorToNextSample | Self::CursorToPreviousSample => {
-                if workbench.workspace != Workspace::Results {
+                if !plot_in_reach(workbench) {
                     CommandAvailability::Disabled("open a result in Results")
                 } else if let Err(reason) = cursor_jump_availability(state) {
                     CommandAvailability::Disabled(reason)
@@ -755,7 +763,7 @@ impl CommandSet for ResultsCommand {
                 }
             }
             Self::ToggleCursorTool => {
-                if workbench.workspace != Workspace::Results {
+                if !plot_in_reach(workbench) {
                     CommandAvailability::Disabled("open a result in Results")
                 } else {
                     cursor_jump_availability(state)
@@ -765,7 +773,7 @@ impl CommandSet for ResultsCommand {
                 }
             }
             Self::SwitchSteppingCursor => available_or(
-                workbench.workspace == Workspace::Results && state.results.session.cursors.any(),
+                plot_in_reach(workbench) && state.results.session.cursors.any(),
                 "place a cursor in Results",
             ),
             Self::SaveViewAsDocument => {
@@ -833,16 +841,15 @@ impl CommandSet for ResultsCommand {
                     )
             }
             Self::MarkerAtCursor => available_or(
-                workbench.workspace == Workspace::Results
-                    && state.results.session.cursors.a.is_some(),
+                plot_in_reach(workbench) && state.results.session.cursors.a.is_some(),
                 "place cursor A on a waveform in Results",
             ),
             Self::FitYToVisibleX => available_or(
-                workbench.workspace == Workspace::Results && zoom_gesture_available(state),
+                plot_in_reach(workbench) && zoom_gesture_available(state),
                 "open a waveform sheet in Results",
             ),
             Self::AtPointer(_) | Self::ToggleMinorGrid | Self::OneAxisZoom(_)
-                if workbench.workspace != Workspace::Results =>
+                if !plot_in_reach(workbench) =>
             {
                 CommandAvailability::Disabled("open a result in Results")
             }
@@ -862,9 +869,7 @@ impl CommandSet for ResultsCommand {
             Self::OneAxisZoom(_) => {
                 available_or(retained.has_results(), "no result dataset is available")
             }
-            Self::ZoomNext if workbench.workspace != Workspace::Results => {
-                CommandAvailability::Hidden
-            }
+            Self::ZoomNext if !plot_in_reach(workbench) => CommandAvailability::Hidden,
             Self::ZoomNext => available_or(
                 zoom_next_available(state),
                 "Zoom previous has not stepped back from a later view",

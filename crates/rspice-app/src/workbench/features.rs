@@ -140,6 +140,13 @@ pub(super) fn route_to<F: Registered>(app: &mut RSpiceApp, key: CommandKey) -> b
         .is_some_and(|routed| route_part::<F>(app, routed))
 }
 
+/// Whether `F` takes the routed command `key` here.
+pub(super) fn takes<F: Registered>(app: &RSpiceApp, key: CommandKey) -> bool {
+    F::registry()
+        .routed_command(key)
+        .is_some_and(|routed| (routed.takes)(&F::reads(app)))
+}
+
 /// The results peer a context over `state` holds for the feature whose slot
 /// is `slot`: none for the results feature itself, whose slot it is.
 macro_rules! results_peer {

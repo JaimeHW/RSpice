@@ -8,7 +8,7 @@
 //! there, the Navigator's search anywhere else, and in a Verilog-A cell view
 //! the source find. Cancel lets go of what the design workspace holds first,
 //! then of Results' cursors, and last steps the schematic's interaction
-//! back.
+//! back. While the plot holds the keyboard, these commands are the plot's.
 
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::code::SourceFeature;
@@ -31,11 +31,15 @@ use super::{
 /// whether it accepts it: a read-only editor refuses a request that would
 /// change its text, Undo and Redo need a step of its history to take, and
 /// Cut and Copy need selected text.
-/// `None` when no source editor takes the command.
+/// `None` when no source editor takes the command, as none does while the
+/// plot holds the keyboard.
 pub(in crate::workbench) fn source_editor_redirect(
     command: WorkbenchCommand,
     workbench: &WorkbenchSession,
 ) -> Option<(SourceEditorRequest, bool)> {
+    if workbench.plot_holds_keys() {
+        return None;
+    }
     let request = command.source_editor_request()?;
     let editor = workbench.active_source_editor?;
     let accepted = match request {
@@ -193,6 +197,11 @@ impl RSpiceApp {
                 {
                     self.execute_command_key(SourceCommand::FindCodeDocument.key());
                 }
+            }
+            // The plot that holds the keyboard lets go of its own cursors
+            // and of nothing the drawing holds.
+            WorkbenchCommand::Cancel if self.state.workbench.plot_holds_keys() => {
+                self.route_command_key_to::<ResultsFeature>(key);
             }
             WorkbenchCommand::Cancel => {
                 if !self.route_command_key_to::<DesignFeature>(key)

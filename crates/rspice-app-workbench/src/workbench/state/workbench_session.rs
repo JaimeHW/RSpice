@@ -627,6 +627,13 @@ pub struct WorkbenchSession {
     /// A probe asked to see the plot while its window may stand minimized:
     /// the window's next frame brings it back, never taking the keyboard.
     pub plot_window_restore: bool,
+    /// The reader's last press in the main window landed on the dock's Plot
+    /// page: while the page stays in front, the window's keys are the plot's.
+    pub plot_page_pressed: bool,
+    /// The plot's own window is being drawn and its keys read: the plot
+    /// reads the run it plots, and its keys act on it, whatever page the main
+    /// window shows.
+    pub drawing_plot_window: bool,
     /// Current viewport full-screen intent. Runtime-owned because the host
     /// window, browser, or mobile shell decides whether the request can be
     /// honored and must never restore a stale platform window state.
@@ -795,6 +802,8 @@ impl Default for WorkbenchSession {
             plot_put_away: false,
             plot_window: PlotWindow::default(),
             plot_window_restore: false,
+            plot_page_pressed: false,
+            drawing_plot_window: false,
             full_screen: false,
             full_screen_presentation: false,
             coarse_pointer: false,
@@ -1089,10 +1098,30 @@ impl WorkbenchSession {
     /// drawing, the netlist or the plan, the command palette over them
     /// included. Its Plot page, and a measurement added over it, then read
     /// one view, that run's working view, never a document open in Results;
-    /// in Results the dock reads the document shown.
+    /// in Results the dock reads the document shown. The plot's own window
+    /// reads that run in front of any page.
     #[must_use]
     pub fn dock_reads_plotted_run(&self) -> bool {
-        self.route_plots_in_dock(self.working_route().surface_id())
+        self.drawing_plot_window || self.route_plots_in_dock(self.working_route().surface_id())
+    }
+
+    /// Whether the keys being read are the plot's: typed into the plot's own
+    /// window, or into the main window while the reader's last press there
+    /// landed on the dock's Plot page, in front. They then act on the plot,
+    /// as they act on a sheet in Results.
+    #[must_use]
+    pub fn plot_holds_keys(&self) -> bool {
+        self.drawing_plot_window
+            || (self.plot_page_pressed && !self.plot_in_window() && self.plot_page_in_front())
+    }
+
+    /// Note where a press in the main window landed, while the dock's Plot
+    /// page stands at `page`: on it, the plot takes the window's keys;
+    /// anywhere else, it gives them back.
+    pub fn note_plot_page_press(&mut self, page: egui::Rect, press: Option<egui::Pos2>) {
+        if let Some(press) = press {
+            self.plot_page_pressed = page.contains(press);
+        }
     }
 
     /// Whether the plot is in front of the page the reader works on, the

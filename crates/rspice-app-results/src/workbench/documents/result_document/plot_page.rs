@@ -18,6 +18,17 @@ use rspice_vocabulary::source_revision::SourceRevision;
 /// result state Results draws, not a second result document, so Open in
 /// Results shows the same view.
 pub fn show_plot_page(ui: &mut Ui, state: &mut ResultsParts<'_>) {
+    // The page answers the cursor keys as a Results sheet does: a jump's
+    // search lands here, and in the dock a widget focused on the page keeps
+    // the keys. The plot's own window is the plot's alone, so it marks out
+    // no area of the main window.
+    if waves::poll_cursor_jump(state, &Tokens::get(ui.ctx())) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(30));
+    }
+    if !state.workbench.drawing_plot_window {
+        super::record_key_area(ui, state.results);
+    }
     let offered = offered_analyses(state);
     settle_shown(state, &offered);
     // The page plots; the run's other sheets (its table, spectrum, eye and

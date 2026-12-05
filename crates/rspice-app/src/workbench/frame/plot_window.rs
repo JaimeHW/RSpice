@@ -4,11 +4,13 @@
 //!
 //! It holds the plot alone. It is not an application window: it takes no
 //! documents, is not one of Window's windows and draws none of the
-//! workbench's chrome. It opens without taking the keyboard from the page,
-//! and the keys typed into it are the plot's own: Delete, F5 and the rest of
-//! the page's keys act only from the main window.
+//! workbench's chrome. It opens without taking the keyboard from the page.
+//! The keys typed into it act on the plot, as on a sheet in Results, and Run
+//! and the application's other keys act from it as from the main window;
+//! the drawing's own keys act only from there.
 
 use egui::{Context, ViewportBuilder, ViewportCommand};
+use rspice_app_results::workbench::documents::result_document::note_plot_window_focus;
 use rspice_app_workbench::ui::tokens::Tokens;
 use rspice_app_workbench::workbench::docks::console::CONSOLE_BODY_PADDING_TOP;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
@@ -59,7 +61,8 @@ impl RSpiceApp {
         // stands. Neither gives it the keyboard.
         let restore = std::mem::take(&mut self.state.workbench.plot_window_restore);
         let run_plan = self.command_availability(ids::RUN_SIMULATION);
-        let info = ctx.show_viewport_immediate(id, builder, |ui, _class| {
+        self.state.workbench.drawing_plot_window = true;
+        let info = ctx.show_viewport_immediate(id, builder, |ui, class| {
             let info = ui
                 .ctx()
                 .input(|input| input.raw.viewports.get(&id).cloned());
@@ -71,9 +74,18 @@ impl RSpiceApp {
                 ui.ctx()
                     .send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
             }
+            // A native window has keys of its own, read before the plot
+            // draws as the main window reads its keys before its page.
+            if class != egui::ViewportClass::EmbeddedWindow {
+                let focused = ui.ctx().memory(|memory| memory.focused().is_some());
+                let main = note_plot_window_focus(&mut self.state.results.results, focused);
+                self.dispatch_shortcut_keys(ui.ctx());
+                note_plot_window_focus(&mut self.state.results.results, main);
+            }
             plot(ui, self, run_plan);
             info
         });
+        self.state.workbench.drawing_plot_window = false;
         let Some(info) = info else {
             return;
         };

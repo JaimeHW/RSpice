@@ -1919,3 +1919,179 @@ fn window_dock_plot_docks_the_plot_from_a_closed_window() {
     assert!(!plot_window_shown(&user));
     assert!(!user.app.command_key_enabled(dock_plot));
 }
+
+/// What is typed into the plot's window, on the frames it is drawn.
+type Typed = std::rc::Rc<std::cell::RefCell<Vec<egui::Event>>>;
+
+/// Draw the plot's window as a desktop host does, a native window with input
+/// of its own, and return what is typed into it on its next frame.
+fn host_the_plot_window_natively(user: &mut User) -> Typed {
+    let typed = Typed::default();
+    let queue = std::rc::Rc::clone(&typed);
+    user.ctx.set_embed_viewports(false);
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
+        let mut input = egui::RawInput {
+            viewport_id: viewport.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 500.0),
+            )),
+            events: queue.borrow_mut().drain(..).collect(),
+            ..Default::default()
+        };
+        input.viewports.insert(
+            viewport.ids.this,
+            egui::ViewportInfo {
+                focused: Some(true),
+                ..Default::default()
+            },
+        );
+        let _ = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
+    });
+    user.settle();
+    typed
+}
+
+/// A key's press and release, on the frames a window delivers them.
+fn key_frames(key: egui::Key, modifiers: egui::Modifiers) -> [egui::Event; 2] {
+    let event = |pressed| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    [event(true), event(false)]
+}
+
+/// Type `key` into the plot's own window.
+fn type_into_the_plot_window(user: &mut User, typed: &Typed, key: egui::Key) {
+    for event in key_frames(key, egui::Modifiers::NONE) {
+        typed.borrow_mut().push(event);
+        user.frame(Vec::new());
+    }
+    user.settle();
+}
+
+/// Type `key` into the main window.
+fn type_into_the_main_window(user: &mut User, key: egui::Key) {
+    for event in key_frames(key, egui::Modifiers::NONE) {
+        user.frame(vec![event]);
+    }
+    user.settle();
+}
+
+fn cursors_armed(user: &User) -> bool {
+    user.app
+        .state
+        .results
+        .results
+        .session
+        .cursor_tool
+        .is_armed()
+}
+
+fn parts_drawn(user: &User) -> usize {
+    user.app.state.model.schematic.document().components.len()
+}
+
+/// Select every part of the drawing, so a Delete that reached it would take
+/// them, and select a plotted trace of the shown analysis; its name.
+fn select_the_drawing_and_a_trace(user: &mut User) -> String {
+    use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
+    use rspice_results_ui::selection::SelectedResultTrace;
+
+    user.app
+        .execute_command_key(WorkbenchCommand::SelectAll.key());
+    let simulation = &user.app.state.model.simulation;
+    let run = simulation.active_run().expect("a run is shown");
+    let analysis = simulation
+        .view
+        .active_analysis_idx
+        .expect("an analysis is shown");
+    let (waveform, name) = run.analyses[analysis]
+        .waveforms
+        .iter()
+        .enumerate()
+        .map(|(index, waveform)| (index, waveform.name.clone()))
+        .find(|(_, name)| plotted(user, name))
+        .expect("the analysis plots a signal");
+    let selected = SelectedResultTrace::from_run_indices(run, analysis, waveform)
+        .expect("the plotted signal is selectable");
+    user.app.state.results.results.session.selected_trace = Some(selected);
+    user.settle();
+    name
+}
+
+/// Keys typed into the plot's own window act on the plot, as they act on a
+/// sheet in Results: C arms or disarms the cursors and Delete hides the
+/// selected trace, the drawing beside it untouched, and the main window
+/// stays on the drawing. Run's key runs the plan from there too.
+#[test]
+fn keys_typed_into_the_plot_window_act_on_the_plot() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    let typed = host_the_plot_window_natively(&mut user);
+    let parts = parts_drawn(&user);
+
+    let armed = cursors_armed(&user);
+    type_into_the_plot_window(&mut user, &typed, egui::Key::C);
+    assert_ne!(cursors_armed(&user), armed, "C arms or disarms the cursors");
+
+    let trace = select_the_drawing_and_a_trace(&mut user);
+    type_into_the_plot_window(&mut user, &typed, egui::Key::Delete);
+    assert!(!plotted(&user, &trace), "Delete hides the selected trace");
+    assert_eq!(
+        parts_drawn(&user),
+        parts,
+        "and deletes no part of the drawing"
+    );
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+
+    let before = user.app.state.model.simulation.retained.runs.len();
+    type_into_the_plot_window(&mut user, &typed, egui::Key::F5);
+    user.wait_for("the run", |app| run_has_ended(app, before));
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+}
+
+/// A press on the dock's Plot page gives it the window's keys, which then
+/// act on the plot as on a sheet in Results; a press on the drawing takes
+/// them back.
+#[test]
+fn the_plot_page_pressed_takes_the_plot_keys_until_the_drawing_is_pressed() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    let parts = parts_drawn(&user);
+    let page = plot_page(&user);
+    user.press(
+        egui::pos2(page.center().x, page.center().y + 20.0),
+        egui::PointerButton::Primary,
+    );
+    user.settle();
+
+    let armed = cursors_armed(&user);
+    type_into_the_main_window(&mut user, egui::Key::C);
+    assert_ne!(cursors_armed(&user), armed, "C arms or disarms the cursors");
+
+    let trace = select_the_drawing_and_a_trace(&mut user);
+    type_into_the_main_window(&mut user, egui::Key::Delete);
+    assert!(!plotted(&user, &trace), "Delete hides the selected trace");
+    assert_eq!(
+        parts_drawn(&user),
+        parts,
+        "and deletes no part of the drawing"
+    );
+
+    let canvas = user.expect("Schematic canvas");
+    user.press(
+        canvas.left_top() + egui::vec2(24.0, 24.0),
+        egui::PointerButton::Primary,
+    );
+    user.settle();
+    let armed = cursors_armed(&user);
+    type_into_the_main_window(&mut user, egui::Key::C);
+    assert_eq!(cursors_armed(&user), armed, "C is the drawing's again");
+}

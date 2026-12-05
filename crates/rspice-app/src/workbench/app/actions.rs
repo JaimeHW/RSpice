@@ -36,7 +36,9 @@ fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
 /// without Command or Option and the Command keys it claimed, a table's Copy:
 /// a click on a table row, a tab or a switch leaves Undo and the other Edit
 /// keys acting on the document. Results says itself when its keys stand
-/// down: a plot reached by Tab keeps them all.
+/// down: a plot reached by Tab keeps them all. So does the dock's Plot page
+/// that holds the keys; and in the plot's own window, every widget of which
+/// is the plot's, only a marker's dialog holds them.
 fn key_focus(
     state: &AppState,
     ctx: &Context,
@@ -60,7 +62,13 @@ fn key_focus(
         || escape_owner_was_let_go(ctx)
     {
         KeyFocus::Owner
-    } else if state.workbench.workspace == Workspace::Results {
+    } else if state.workbench.drawing_plot_window {
+        if results.session.marker_edit.is_some() {
+            KeyFocus::Owner
+        } else {
+            KeyFocus::None
+        }
+    } else if state.workbench.workspace == Workspace::Results || state.workbench.plot_holds_keys() {
         if !rspice_app_results::workbench::documents::result_document::keys_stand_down(ctx, results)
         {
             KeyFocus::None
@@ -94,9 +102,19 @@ impl RSpiceApp {
             self.answer_help_over_dialog(ctx);
             return;
         }
-        let active_view = self.state.model.workspace.content.active_view_type();
-        let canvas_focus =
-            engineering_canvas_has_focus(ctx, self.state.workbench.workspace, active_view);
+        // Keys the plot holds are read as on a sheet in Results: the drawing,
+        // the netlist and their editors in front of the main window take
+        // none of them.
+        let plot = self.state.workbench.plot_holds_keys();
+        let (workspace, active_view) = if plot {
+            (Workspace::Results, None)
+        } else {
+            (
+                self.state.workbench.workspace,
+                self.state.model.workspace.content.active_view_type(),
+            )
+        };
+        let canvas_focus = engineering_canvas_has_focus(ctx, workspace, active_view);
         if rspice_app_design::schematic::view::handle_pre_render_placement_transform(
             ctx,
             &mut self.state.canvas_parts(),
@@ -106,11 +124,12 @@ impl RSpiceApp {
             return;
         }
         // The editor the page drew last frame, as the menus also see it.
-        let source_editor_focus = self
-            .state
-            .workbench
-            .active_source_editor
-            .is_some_and(|editor| ctx.memory(|memory| memory.has_focus(editor.id)));
+        let source_editor_focus = !plot
+            && self
+                .state
+                .workbench
+                .active_source_editor
+                .is_some_and(|editor| ctx.memory(|memory| memory.has_focus(editor.id)));
         let focus = key_focus(&self.state, ctx, canvas_focus, source_editor_focus);
         let snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
         let injected_now =
@@ -118,7 +137,7 @@ impl RSpiceApp {
         let profile = self.state.model.preferences.shortcuts().clone();
         let platform = runtime_command_platform(ctx);
         let environment = ShortcutEnvironment {
-            workspace: self.state.workbench.workspace,
+            workspace,
             active_view,
             canvas_focus,
             source_editor_focus,
@@ -131,7 +150,7 @@ impl RSpiceApp {
             platform,
             environment,
             injected_now,
-            |command| self.command_key_available(command),
+            |command| self.command_key_available(command) && (!plot || self.plot_takes(command)),
         );
         self.state.shortcut_resolver = resolver;
 

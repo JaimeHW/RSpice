@@ -2202,6 +2202,14 @@ pub fn keys_stand_down(ctx: &egui::Context, results: &ResultsState) -> bool {
         || focus_in_key_area(ctx) == Some(false)
 }
 
+/// Note whether a widget of the plot's own window holds the keyboard as its
+/// keys are read: every widget there is the plot's, so a focused one takes
+/// the bare arrows itself. Returns what was noted for the main window, to
+/// have back once the plot's window is drawn.
+pub fn note_plot_window_focus(results: &mut ResultsState, focused: bool) -> bool {
+    std::mem::replace(&mut results.sheet_focus, focused)
+}
+
 /// Where the selected trace is among the shown run's analyses and their
 /// waveforms, when one is selected on the sheet.
 pub(crate) fn selected_trace_on_sheet(state: ResultsReads<'_>) -> Option<(usize, usize)> {
