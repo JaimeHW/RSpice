@@ -637,6 +637,14 @@ pub fn save_native_scope(
         crate::workbench::lifecycle::project_lifecycle::documents_saved_with_their_sheets(
             &parts, scope,
         );
+    // And the document a save of the one in front writes, named as its tab
+    // names it: the project's name would claim a save of what it did not
+    // write.
+    let written_alone = (crate::workbench::lifecycle::project_lifecycle::effective_save_scope(
+        parts.lifecycle.platform,
+        scope,
+    ) == SaveScope::ActiveDocument)
+        .then(|| crate::workbench::lifecycle::project_lifecycle::active_document(&parts).label());
     // And the name, which a first save of a default-named project replaces.
     let name_before = parts
         .lifecycle
@@ -650,12 +658,14 @@ pub fn save_native_scope(
         &mut parts, scope, path, authority,
     ) {
         Ok(()) => {
-            let saved = documents_saved_together(&written_together).unwrap_or_else(|| {
-                saved_prompt(
-                    &name_before,
-                    parts.lifecycle.model.workspace.content.project.name(),
-                )
-            });
+            let saved = documents_saved_together(&written_together)
+                .or_else(|| written_alone.map(|document| format!("Saved {document}")))
+                .unwrap_or_else(|| {
+                    saved_prompt(
+                        &name_before,
+                        parts.lifecycle.model.workspace.content.project.name(),
+                    )
+                });
             parts.workbench.prompt(saved);
             let LifecycleParts {
                 model, platform, ..
