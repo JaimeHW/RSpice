@@ -82,7 +82,79 @@ impl KicadSchematic {
                 continue;
             };
             let resolved = self.inherited(library);
-            let placed = foreign_symbol(symbol, &resolved);
+            let mut placed = foreign_symbol(symbol, &resolved);
+            // A power symbol is a net's flag and simulates as nothing.
+            if resolved.power.is_none() {
+                let simulated = super::simulation::simulate(&mut placed);
+                if let Some(file) = simulated.library
+                    && !drawing.model_files.contains(&file)
+                {
+                    drawing.model_files.push(file);
+                }
+                notices.extend(simulated.notice);
+            }
+            // KiCad joins a net only through a power symbol's power input
+            // pin; one whose pin drives (PWR_FLAG) is a mark for its
+            // electrical rules check, drawn and joining nothing.
+            let names_net = resolved
+                .units
+                .iter()
+                .flat_map(|unit| unit.pins.iter())
+                .any(|pin| pin.electrical == PinType::PowerIn);
+            if resolved.power.is_some() && !names_net {
+                drawing.shapes.extend(placed_artwork(&placed));
+                if let Some(field) = symbol
+                    .property("Value")
+                    .filter(|field| !field.effects.hidden)
+                {
+                    drawing.texts.push(ForeignText {
+                        position: field.at,
+                        kind: ForeignTextKind::Comment,
+                        text: attribute(&placed.attributes, "Value")
+                            .unwrap_or_default()
+                            .to_owned(),
+                        line: symbol.line,
+                        lettering: field_lettering(
+                            &field_window(symbol.at, placed.orientation, field, 3),
+                            placed.orientation,
+                        ),
+                    });
+                }
+                continue;
+            }
+            // A ground draws its own symbol, its Value lettered with it.
+            if resolved.power.is_some()
+                && let Some(field) = symbol
+                    .property("Value")
+                    .filter(|field| !field.effects.hidden)
+                && let Some(definition) = placed.embedded.as_mut()
+            {
+                let window = field_window(symbol.at, placed.orientation, field, 3);
+                let edge = |step: i32| match step.signum() {
+                    1 => TextEdge::Start,
+                    -1 => TextEdge::End,
+                    _ => TextEdge::Center,
+                };
+                let (across, down) = if window.vertical {
+                    (edge(-window.reach.y), edge(window.reach.x))
+                } else {
+                    (edge(window.reach.x), edge(window.reach.y))
+                };
+                definition.texts.push(ForeignText {
+                    position: window.offset,
+                    kind: ForeignTextKind::Comment,
+                    text: attribute(&placed.attributes, "Value")
+                        .unwrap_or_default()
+                        .to_owned(),
+                    line: symbol.line,
+                    lettering: ForeignLettering {
+                        size_percent: window.size_percent,
+                        justification: (across, down),
+                        by_first_line: false,
+                        upward: window.vertical,
+                    },
+                });
+            }
             if resolved.power.is_some()
                 && let Some(pin) = placed
                     .embedded
@@ -514,6 +586,57 @@ fn field_window(
         vertical,
         size_percent: size_percent(field.effects.size.0),
     }
+}
+
+/// How a field's text stands on the sheet once its symbol is turned and
+/// mirrored: level or reading upward, by the edges its box reaches from.
+fn field_lettering(window: &ForeignWindow, orientation: ForeignOrientation) -> ForeignLettering {
+    let reach = orientation.apply(window.reach);
+    let upward = window.vertical != (orientation.quarter_turns % 2 == 1);
+    let edge = |step: i32| match step.signum() {
+        1 => TextEdge::Start,
+        -1 => TextEdge::End,
+        _ => TextEdge::Center,
+    };
+    ForeignLettering {
+        size_percent: window.size_percent,
+        justification: if upward {
+            (edge(-reach.y), edge(reach.x))
+        } else {
+            (edge(reach.x), edge(reach.y))
+        },
+        by_first_line: false,
+        upward,
+    }
+}
+
+/// A placed symbol's artwork on the sheet, as shapes of the drawing.
+fn placed_artwork(placed: &ForeignSymbol) -> Vec<ForeignShape> {
+    let Some(definition) = placed.embedded.as_ref() else {
+        return Vec::new();
+    };
+    let at = |point: ForeignPoint| placed.position.offset(placed.orientation.apply(point));
+    definition
+        .shapes
+        .iter()
+        .map(|shape| match shape {
+            ForeignShape::Line(a, b) => ForeignShape::Line(at(*a), at(*b)),
+            ForeignShape::Polyline(points, style) => {
+                ForeignShape::Polyline(points.iter().map(|point| at(*point)).collect(), *style)
+            }
+            ForeignShape::Rectangle(a, b, style) => ForeignShape::Rectangle(at(*a), at(*b), *style),
+            ForeignShape::Ellipse(a, b, style) => ForeignShape::Ellipse(at(*a), at(*b), *style),
+            // A mirror turns the sweep the other way round.
+            ForeignShape::Arc([a, b, start, end], style) => {
+                let (start, end) = if placed.orientation.mirrored {
+                    (*end, *start)
+                } else {
+                    (*start, *end)
+                };
+                ForeignShape::Arc([at(*a), at(*b), at(start), at(end)], *style)
+            }
+        })
+        .collect()
 }
 
 /// The point in a symbol's own frame that `orientation` places at `point`.

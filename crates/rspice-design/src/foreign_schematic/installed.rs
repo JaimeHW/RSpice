@@ -177,6 +177,12 @@ impl ForeignLibrary for InstalledForeignLibrary {
             .find_map(|text| model_card_in(text, name))
     }
 
+    fn subcircuit_ports(&self, file: &str, name: &str) -> Option<Vec<String>> {
+        let found = self.model_file(file).filter(|found| !found.encrypted)?;
+        let bytes = std::fs::read(found.path).ok()?;
+        super::import::subcircuit_ports_in(&decode_foreign_text(&bytes), name)
+    }
+
     fn block_schematic(&self, name: &str) -> Option<PathBuf> {
         Some(self.beside.join(format!("{name}.qsch"))).filter(|path| path.is_file())
     }

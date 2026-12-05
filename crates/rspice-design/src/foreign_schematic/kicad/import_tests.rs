@@ -147,18 +147,18 @@ fn a_divider_joins_what_kicad_joins_with_every_pin_on_its_scaled_point() {
             .clone()
     };
     assert_eq!(
-        net("R1", "1"),
+        net("R1", "+"),
         ("VCC".to_owned(), sheet_point(101.6, 46.99))
     );
     assert_eq!(
-        net("R1", "2"),
+        net("R1", "-"),
         ("mid".to_owned(), sheet_point(101.6, 54.61))
     );
     assert_eq!(
-        net("R2", "1"),
+        net("R2", "+"),
         ("mid".to_owned(), sheet_point(101.6, 59.69))
     );
-    assert_eq!(net("R2", "2"), ("0".to_owned(), sheet_point(101.6, 67.31)));
+    assert_eq!(net("R2", "-"), ("0".to_owned(), sheet_point(101.6, 67.31)));
     // A power symbol is its net's name, not a part.
     let parts = imported
         .document
@@ -204,7 +204,7 @@ fn every_turn_and_mirror_lands_the_pins_where_kicad_puts_them() {
     for (turn, (dx, dy)) in cases {
         let text = schematic(&[placed("Device:R", "R1", "1k", &format!("50.8 50.8 {turn}"))]);
         let imported = import(&text);
-        let (_, at) = terminals(&imported)[&("R1".to_owned(), "1".to_owned())].clone();
+        let (_, at) = terminals(&imported)[&("R1".to_owned(), "+".to_owned())].clone();
         assert_eq!(at, sheet_point(50.8 + dx, 50.8 + dy), "turn {turn}");
     }
 }

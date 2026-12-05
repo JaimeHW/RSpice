@@ -16,6 +16,9 @@ use super::{ForeignParseError, ForeignPoint, ForeignSchematic};
 mod drawing;
 #[cfg(test)]
 mod import_tests;
+mod simulation;
+#[cfg(test)]
+mod simulation_tests;
 #[cfg(test)]
 mod tests;
 

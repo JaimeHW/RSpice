@@ -110,6 +110,46 @@ pub trait ForeignLibrary {
     fn block_schematic(&self, _name: &str) -> Option<PathBuf> {
         None
     }
+    /// The ports of subcircuit `name` in the model file `file`, in the
+    /// order its `.subckt` line writes them.
+    fn subcircuit_ports(&self, _file: &str, _name: &str) -> Option<Vec<String>> {
+        None
+    }
+}
+
+/// The ports `.subckt name` opens with in `text`, in their order, up to
+/// its parameters; continuation lines (`+`) carry on the list.
+pub(super) fn subcircuit_ports_in(text: &str, name: &str) -> Option<Vec<String>> {
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let mut words = line.split_ascii_whitespace();
+        let opens = words
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case(".subckt"))
+            && words
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case(name));
+        if !opens {
+            continue;
+        }
+        let mut ports = Vec::new();
+        let continuation = lines
+            .clone()
+            .map_while(|line| line.trim_start().strip_prefix('+'))
+            .collect::<Vec<_>>();
+        for word in words.chain(
+            continuation
+                .iter()
+                .flat_map(|line| line.split_ascii_whitespace()),
+        ) {
+            if word.contains('=') || word.eq_ignore_ascii_case("params:") {
+                break;
+            }
+            ports.push(word.to_owned());
+        }
+        return Some(ports);
+    }
+    None
 }
 
 /// A symbol definition found for a placed symbol.
@@ -324,6 +364,16 @@ pub fn import_foreign_schematic(
     };
     for notice in &drawing.notices {
         builder.notice(notice.clone());
+    }
+    // The model files parts read are included as a card would include
+    // them, with no note on the sheet, since the drawing shows none.
+    for file in &drawing.model_files {
+        builder.directives.push(ForeignDirective {
+            position: Point::default(),
+            text: format!(".include \"{file}\""),
+            lettering: ForeignLettering::default(),
+            note: None,
+        });
     }
     let resolved = drawing
         .symbols
@@ -594,7 +644,12 @@ impl Builder<'_> {
             self.about(first, marker);
             return;
         }
-        let (definition, location, schematic) = resolved;
+        let (mut definition, location, schematic) = resolved;
+        if tool == ForeignTool::Kicad
+            && let Some(definition) = definition.as_mut()
+        {
+            self.order_subcircuit_pins(symbol, definition);
+        }
         let Some(definition) = definition else {
             let first = self.notices.len();
             self.refuse(format!(
@@ -667,6 +722,60 @@ impl Builder<'_> {
         }
         if self.document.components.len() > placed {
             self.letter_like_the_drawing(symbol, &definition, windowed);
+        }
+    }
+
+    /// Numbers a KiCad part's pins in the order its subcircuit's `.subckt`
+    /// line writes its ports, each symbol pin being the port `Sim.Pins`
+    /// names; a pin it names no port of stands after them.
+    fn order_subcircuit_pins(
+        &mut self,
+        symbol: &ForeignSymbol,
+        definition: &mut ForeignSymbolDefinition,
+    ) {
+        let (Some(file), Some(name), Some(map)) = (
+            symbol.attribute("Sim.Library"),
+            symbol.attribute("Sim.Name"),
+            symbol.attribute("Sim.Pins"),
+        ) else {
+            return;
+        };
+        if !definition.symbol_type.is_empty() {
+            return;
+        }
+        let Some(ports) = self.access.subcircuit_ports(file.trim(), name.trim()) else {
+            return;
+        };
+        let map = map
+            .split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+            .collect::<Vec<_>>();
+        let place = |pin: &ForeignPin| {
+            map.iter()
+                .find(|(number, _)| number.eq_ignore_ascii_case(&pin.number))
+                .and_then(|(_, port)| {
+                    ports
+                        .iter()
+                        .position(|named| named.eq_ignore_ascii_case(port))
+                })
+                .unwrap_or(ports.len() + pin.spice_order)
+        };
+        let mut order = (0..definition.pins.len()).collect::<Vec<_>>();
+        order.sort_by_key(|&index| place(&definition.pins[index]));
+        for (spice_order, index) in order.into_iter().enumerate() {
+            definition.pins[index].spice_order = spice_order + 1;
+        }
+        let unmatched = definition
+            .pins
+            .iter()
+            .filter(|pin| place(pin) >= ports.len())
+            .count();
+        if unmatched > 0 {
+            let label = self.symbol_label(symbol);
+            self.notice(format!(
+                "{label}: {unmatched} of its pins name no port of subcircuit `{}`; they follow its ports on the instance line.",
+                name.trim()
+            ));
         }
     }
 
@@ -2162,6 +2271,32 @@ impl Builder<'_> {
             let id = self.id();
             if flag.is_ground() {
                 let mut ground = Component::new(id, ComponentType::Ground, Point::default());
+                // A KiCad ground is its power symbol, drawn as KiCad draws it.
+                if let ForeignFlagKind::Power { symbol } = flag.kind
+                    && let Some(placed) = self.drawing.symbols.get(symbol)
+                    && let Some(definition) = placed.embedded.as_ref()
+                    && let Some((terminal, _)) = ground.terminal_positions().into_iter().next()
+                    && self.draw_as_the_source_draws(
+                        &mut ground,
+                        placed,
+                        definition,
+                        &[(terminal, at)],
+                        None,
+                    )
+                {
+                    // KiCad hides a power symbol's reference; its artwork
+                    // letters the Value.
+                    ground.name = format!("GND{id}");
+                    ground.display_mode = ComponentDisplayMode::Hidden;
+                    self.terminals.extend(
+                        ground
+                            .terminal_positions()
+                            .into_iter()
+                            .map(|(name, point)| (id, name.to_owned(), point)),
+                    );
+                    self.document.components.push(ground);
+                    continue;
+                }
                 // The source's own glyph, turned as the source turns it: the
                 // way the drawing says, else away from the one side a wire
                 // or lead reaches the flag from, else hanging below.
@@ -2235,7 +2370,16 @@ impl Builder<'_> {
                     (None, false) if under => NetLabelSide::Below,
                     _ => NetLabelSide::Above,
                 };
-                if is_supply_rail(&flag.name) {
+                if let ForeignFlagKind::Power { symbol } = flag.kind
+                    && let Some(placed) = self.drawing.symbols.get(symbol)
+                {
+                    // A KiCad power symbol is a rail symbol, its bar or arrow
+                    // on the side of its pin KiCad draws it on.
+                    label.drawing = NetLabelDrawing::Native;
+                    label.kind = NetLabelKind::Supply {
+                        glyph: kicad_rail_glyph(placed, flag.position),
+                    };
+                } else if is_supply_rail(&flag.name) {
                     let reaches = match flag.facing {
                         Some(facing) => vec![ForeignPoint::new(-facing.x, -facing.y)],
                         None => self.reaches(at),
@@ -3050,6 +3194,28 @@ fn draw_rspice_glyph_at_the_source_pin_span(
 /// its drawing letters it at `source_percent` of that tool's standard size.
 fn lettered_percent(source_percent: u16, ordinary: f32) -> u16 {
     (f32::from(IMPORTED_TEXT_WORLD) * f32::from(source_percent) / ordinary).round() as u16
+}
+
+/// The glyph a KiCad power symbol becomes: a bar under its pin when its
+/// artwork hangs below the pin, else the arrow KiCad's rails draw.
+fn kicad_rail_glyph(placed: &ForeignSymbol, pin: ForeignPoint) -> SupplyGlyph {
+    let points = placed
+        .embedded
+        .iter()
+        .flat_map(|definition| definition.shapes.iter())
+        .flat_map(|shape| match shape {
+            ForeignShape::Line(a, b) => vec![*a, *b],
+            ForeignShape::Polyline(points, _) => points.clone(),
+            ForeignShape::Rectangle(a, b, _) | ForeignShape::Ellipse(a, b, _) => vec![*a, *b],
+            ForeignShape::Arc(points, _) => points.to_vec(),
+        })
+        .map(|point| placed.position.offset(placed.orientation.apply(point)).y - pin.y)
+        .collect::<Vec<_>>();
+    if !points.is_empty() && points.iter().sum::<i32>() > 0 {
+        SupplyGlyph::Down
+    } else {
+        SupplyGlyph::Arrow
+    }
 }
 
 /// The glyph a rail flag draws: its name's by convention, unless that would

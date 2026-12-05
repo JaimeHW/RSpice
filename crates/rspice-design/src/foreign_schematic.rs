@@ -538,6 +538,9 @@ pub struct ForeignSchematic {
     pub tables: Vec<ForeignTable>,
     pub title_block: Option<ForeignTitleBlock>,
     pub paper: Option<ForeignPaper>,
+    /// Model files the parts read their models from, beside the drawing,
+    /// where no card of the drawing names them (KiCad's `Sim.Library`).
+    pub model_files: Vec<String>,
     /// What the reader passed over, for the import report.
     pub notices: Vec<String>,
 }
@@ -562,6 +565,7 @@ impl ForeignSchematic {
             tables: Vec::new(),
             title_block: None,
             paper: None,
+            model_files: Vec::new(),
             notices: Vec::new(),
         }
     }
