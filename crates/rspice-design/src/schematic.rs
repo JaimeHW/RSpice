@@ -47,6 +47,7 @@ pub mod probe;
 pub mod replacement;
 pub mod replacement_edit;
 pub mod rotation;
+pub mod select_same;
 pub mod selection;
 pub mod spice_directive;
 pub mod stimulus_provenance;
