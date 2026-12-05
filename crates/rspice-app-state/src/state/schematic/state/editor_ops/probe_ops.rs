@@ -18,9 +18,12 @@ impl SchematicState {
         }
     }
 
+    /// Place a probe flag whose dot is at `position` and whose stem ends
+    /// `flag_stem` from it.
     pub fn place_schematic_probe(
         &mut self,
         position: Point,
+        flag_stem: Point,
         label: Option<String>,
         source_expression: Option<String>,
         binding: Option<(SimulationPlanId, SavedOutputId)>,
@@ -30,9 +33,13 @@ impl SchematicState {
         }
         // A placed flag is not selected, as Virtuoso and KiCad select nothing
         // they probe.
-        let edit = self
-            .design
-            .place_schematic_probe(position, label, source_expression, binding);
+        let edit = self.design.place_schematic_probe(
+            position,
+            flag_stem,
+            label,
+            source_expression,
+            binding,
+        );
         if edit.value.is_some() || edit.committed {
             self.finish_document_edit(edit.committed);
         }

@@ -2,11 +2,14 @@
 //! knockout of the canvas, placed in world space beside what each one
 //! annotates and decluttered greedily by priority, so a badge covers nothing
 //! the canvas draws, stands where it can only be read as its own subject's,
-//! and the kept set does not change as the view pans.
+//! and the kept set does not change as the view pans. A net's badge with no
+//! room beside its net stands in the nearest free room and draws a thin
+//! leader to it that crosses no text.
 
 use super::super::{
     design_notes,
     design_view::{DesignView, design_note_visible},
+    drawing::{ProbeVisualStatus, probe_flag_name},
     instance_text, net_labels,
     symbol_context::SchematicSymbolContext,
     viewport::Viewport,
@@ -20,6 +23,7 @@ use rspice_design::schematic::{
     label_layout::{self, LayoutPoint, LayoutRect, ValueClass},
     label_position::InstanceText,
     net_label::NetLabel,
+    probe::SchematicProbe,
     value_label::value_pieces,
     wire::Wire,
 };
@@ -80,12 +84,18 @@ const BODY_GAP_WU: f32 = 4.0;
 /// units. Every spot a net's badge is first offered lies within it.
 const NEAR_RING_WU: f32 = 6.0;
 /// How far a net's badge looks for a clear spot past the ones it is first
-/// offered, in the badge's own heights.
+/// offered before it looks farther, in the badge's own heights.
 const WIDE_REACH_HEIGHTS: f32 = 6.0;
+/// A leader may pass this close inside a text's box, in world units: a
+/// net label's box reaches down to the wire a leader ends on.
+pub(super) const LEADER_TEXT_INSET_WU: f32 = 1.0;
 /// How far a wire and a bus reach either side of their centrelines, in
 /// world units: a bus draws a strand either side of its centreline.
 const WIRE_REACH_WU: f32 = WIRE_WIDTH_WORLD * 0.5;
 const BUS_REACH_WU: f32 = BUS_STRAND_OFFSET_WORLD + BUS_STRAND_WIDTH_WORLD * 0.5;
+/// How far a probe's dot and stem reach either side of the stem, in world
+/// units: the dot's radius.
+const PROBE_DOT_REACH_WU: f32 = 2.5;
 /// A named net's first candidates stand by its label (after it, before it,
 /// above it, under its name) and letter its value alone; the rest name the
 /// net.
@@ -129,7 +139,7 @@ impl ObstacleShape {
     /// Whether the shape meets `rect` at any point, or, when `strict`, over
     /// some area: a badge may abut its own subject's box. A stroke's reach
     /// is no edge to abut.
-    fn meets(&self, rect: Rect, strict: bool) -> bool {
+    pub(super) fn meets(&self, rect: Rect, strict: bool) -> bool {
         match *self {
             Self::Box(own) if strict => {
                 own.min.x < rect.max.x
@@ -148,7 +158,7 @@ impl ObstacleShape {
 
     /// How much of `rect` the shape covers, to rank spots that are all
     /// blocked.
-    fn covered(&self, rect: Rect) -> f32 {
+    pub(super) fn covered(&self, rect: Rect) -> f32 {
         let shared = self.bounds().intersect(rect);
         if shared.is_positive() && self.meets(rect, false) {
             shared.area()
@@ -160,7 +170,7 @@ impl ObstacleShape {
 
 /// Whether the segment from `from` to `to` meets `rect`: the segment
 /// clipped to the box (Liang and Barsky) is not empty.
-fn segment_meets(from: Pos2, to: Pos2, rect: Rect) -> bool {
+pub(super) fn segment_meets(from: Pos2, to: Pos2, rect: Rect) -> bool {
     let delta = to - from;
     let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
     for (toward, room) in [
@@ -182,11 +192,14 @@ fn segment_meets(from: Pos2, to: Pos2, rect: Rect) -> bool {
     enter <= leave
 }
 
-/// Something a badge must not cover, in world units.
+/// Something a badge must not cover, in world units, and whether it is a
+/// text (a label, a name or value, a note, a probe's tag), which no leader
+/// may cross either.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Obstacle {
     pub owner: Option<ObstacleOwner>,
     pub shape: ObstacleShape,
+    pub text: bool,
 }
 
 /// One badge to place: its priority, stable key, candidate rects in order
@@ -203,8 +216,8 @@ pub struct BadgeLayoutInput {
 
 /// The net a net's badge belongs to, in world units, and the badge's size
 /// at a spot away from the net's label. A tied badge is never dropped:
-/// with no clear candidate it takes the nearest clear spot within reach,
-/// drawing a leader to the net when that spot stands past the near ring.
+/// with no clear candidate it takes the nearest clear spot, drawing a
+/// leader to the net when that spot stands past the near ring.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tether {
     pub anchor: Pos2,
@@ -232,19 +245,18 @@ impl Tether {
             .fold(rect.distance_to_pos(self.anchor).min(label), f32::min)
     }
 
-    /// The spots of the tied badge's size past its candidates, nearest the
-    /// net first: a lattice around the anchor and the label, a badge height
-    /// across and half of one down, out to the reach. Of spots equally
-    /// near, the one after or under comes first.
-    fn wide_spots(&self) -> Vec<Rect> {
+    /// The spots of the tied badge's size whose gap to the net is past
+    /// `inner` and within `outer`, nearest the net first: a lattice around
+    /// the anchor and the label, `scale` badge heights across and half that
+    /// down. Of spots equally near, the one after or under comes first.
+    fn spots(&self, inner: f32, outer: f32, scale: f32) -> Vec<Rect> {
         let size = self.size;
         if !(size.x > 0.0 && size.y > 0.0 && size.is_finite()) {
             return Vec::new();
         }
-        let step = Vec2::new(size.y, size.y * 0.5);
-        let reach = WIDE_REACH_HEIGHTS * size.y;
-        let columns = ((reach + size.x * 0.5) / step.x).ceil() as i32;
-        let rows = ((reach + size.y * 0.5) / step.y).ceil() as i32;
+        let step = Vec2::new(size.y, size.y * 0.5) * scale;
+        let columns = ((outer + size.x * 0.5) / step.x).ceil() as i32;
+        let rows = ((outer + size.y * 0.5) / step.y).ceil() as i32;
         // 0, 1, -1, 2, -2, ...: after and under before before and over.
         let outward =
             |count: i32| (0..=count).flat_map(|at| if at == 0 { vec![0] } else { vec![at, -at] });
@@ -257,7 +269,7 @@ impl Tether {
                         size,
                     );
                     let distance = self.distance(rect);
-                    if distance <= reach {
+                    if distance > inner && distance <= outer {
                         spots.push((distance, rect));
                     }
                 }
@@ -267,26 +279,58 @@ impl Tether {
         spots.into_iter().map(|(_, rect)| rect).collect()
     }
 
+    /// How far from the net a spot of the badge's size can stand and still
+    /// meet `extent`, the drawing's bounds: past it every spot is free.
+    fn farthest(&self, extent: Rect) -> f32 {
+        if !extent.is_finite() || extent.is_negative() {
+            return 0.0;
+        }
+        [
+            extent.left_top(),
+            extent.right_top(),
+            extent.left_bottom(),
+            extent.right_bottom(),
+        ]
+        .into_iter()
+        .map(|corner| corner.distance(self.anchor))
+        .fold(0.0, f32::max)
+            + self.size.length()
+    }
+
     /// The leader from a badge at `rect` to the net, when the badge stands
     /// past the near ring: from the badge's edge to the point of the net's
     /// wires or anchor nearest the badge's middle.
     fn leader(&self, rect: Rect) -> Option<(Pos2, Pos2)> {
+        self.leader_where(rect, |_, _| true).flatten()
+    }
+
+    /// [`Self::leader`], to the nearest point of the net a line `clear`
+    /// lets through reaches: `Some(None)` within the near ring, where no
+    /// leader is drawn, and `None` when every line to the net is blocked.
+    fn leader_where(
+        &self,
+        rect: Rect,
+        clear: impl Fn(Pos2, Pos2) -> bool,
+    ) -> Option<Option<(Pos2, Pos2)>> {
         if self.distance(rect) <= NEAR_RING_WU {
-            return None;
+            return Some(None);
         }
         let middle = rect.center();
-        let to = self
-            .wires
-            .iter()
-            .map(|&(from, to)| nearest_on_segment(middle, from, to))
-            .fold(self.anchor, |best, point| {
-                if point.distance_sq(middle) < best.distance_sq(middle) {
-                    point
-                } else {
-                    best
-                }
-            });
-        Some((rect.clamp(to), to))
+        let mut ends: Vec<Pos2> = std::iter::once(self.anchor)
+            .chain(
+                self.wires
+                    .iter()
+                    .map(|&(from, to)| nearest_on_segment(middle, from, to)),
+            )
+            .collect();
+        ends.sort_by(|left, right| {
+            left.distance_sq(middle)
+                .total_cmp(&right.distance_sq(middle))
+        });
+        ends.into_iter()
+            .map(|to| (rect.clamp(to), to))
+            .find(|&(from, to)| clear(from, to))
+            .map(Some)
     }
 }
 
@@ -337,13 +381,13 @@ pub struct PlacedBadge {
 /// Rects bucketed by a uniform grid, so a candidate is tested against what
 /// stands near it rather than against everything on the sheet. A rect is
 /// listed in every cell it reaches, so a query may meet it more than once.
-struct Grid {
+pub(super) struct Grid {
     cell: f32,
     buckets: HashMap<(i32, i32), Vec<usize>>,
 }
 
 impl Grid {
-    fn new(cell: f32) -> Self {
+    pub(super) fn new(cell: f32) -> Self {
         Self {
             cell,
             buckets: HashMap::new(),
@@ -359,7 +403,7 @@ impl Grid {
     }
 
     /// List `index` under `rect`; a rect that is not finite stands nowhere.
-    fn insert(&mut self, rect: Rect, index: usize) {
+    pub(super) fn insert(&mut self, rect: Rect, index: usize) {
         if !rect.is_finite() {
             return;
         }
@@ -372,7 +416,7 @@ impl Grid {
     }
 
     /// Everything listed in the cells `rect` reaches (a finite rect).
-    fn near(&self, rect: Rect) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn near(&self, rect: Rect) -> impl Iterator<Item = usize> + '_ {
         let (columns, rows) = self.span(rect);
         rows.flat_map(move |row| columns.clone().map(move |column| (column, row)))
             .filter_map(|cell| self.buckets.get(&cell))
@@ -383,7 +427,7 @@ impl Grid {
 
 /// A grid cell as wide as the middle obstacle is long, so most obstacles
 /// stand in a cell or two and a spot meets a handful of them.
-fn grid_cell(obstacles: &[Obstacle]) -> f32 {
+pub(super) fn grid_cell(obstacles: &[Obstacle]) -> f32 {
     let mut extents: Vec<f32> = obstacles
         .iter()
         .map(|obstacle| {
@@ -405,11 +449,13 @@ fn grid_cell(obstacles: &[Obstacle]) -> f32 {
 /// candidate that, grown by `clearance`, meets no obstacle and no badge
 /// already placed, and that does not lie on its own subject's geometry. A
 /// tied badge (a net's) with no clear candidate takes the nearest clear
-/// spot within reach, with a leader to its net past the near ring. A badge
-/// still without a spot is dropped only if it is untied (a device's) and
-/// of class 1 to 3: a class-0 badge takes the candidate in `view` that
-/// overlaps least, a tied one its least-overlapping candidate, and either
-/// draws over what it covers.
+/// spot, looking twice as far each time out to the drawing's edge, with a
+/// leader to its net past the near ring; a spot whose every leader would
+/// cross a text or a placed badge is not clear. A badge still without a
+/// spot is dropped only if it is untied (a device's) and of class 1 to 3: a
+/// class-0 badge takes the candidate in `view` that overlaps least, a tied
+/// one its least-overlapping candidate, and either draws over what it
+/// covers.
 pub fn layout_badges(
     badges: &[BadgeLayoutInput],
     obstacles: &[Obstacle],
@@ -439,8 +485,13 @@ fn layout_badges_reading_view(
     });
     let cell = grid_cell(obstacles);
     let mut fixed = Grid::new(cell);
+    let mut extent = Rect::NOTHING;
     for (index, obstacle) in obstacles.iter().enumerate() {
-        fixed.insert(obstacle.shape.bounds(), index);
+        let bounds = obstacle.shape.bounds();
+        fixed.insert(bounds, index);
+        if bounds.is_finite() {
+            extent = extent.union(bounds);
+        }
     }
     let mut taken = Grid::new(cell);
     let mut placed: Vec<PlacedBadge> = Vec::new();
@@ -470,20 +521,49 @@ fn layout_badges_reading_view(
                     .near(grown)
                     .any(|at| placed[at].rect.intersects(grown))
         };
+        // A leader crosses no text and no badge already placed.
+        let line_clear = |from: Pos2, to: Pos2| {
+            let reach = Rect::from_two_pos(from, to);
+            !fixed.near(reach).any(|at| {
+                let obstacle = &obstacles[at];
+                obstacle.text
+                    && segment_meets(
+                        from,
+                        to,
+                        obstacle.shape.bounds().shrink(LEADER_TEXT_INSET_WU),
+                    )
+            }) && !taken
+                .near(reach)
+                .any(|at| segment_meets(from, to, placed[at].rect))
+        };
+        let led = |rect: Rect| match badge.tether.as_ref() {
+            Some(tether) => tether.leader_where(rect, line_clear),
+            None => Some(None),
+        };
         let chosen = badge
             .candidates
             .iter()
             .copied()
             .enumerate()
-            .find(|&(_, rect)| clear(rect))
+            .filter(|&(_, rect)| clear(rect))
+            .find_map(|(candidate, rect)| Some((candidate, rect, led(rect)?)))
             .or_else(|| {
                 let farther = badge.candidates.len();
                 let tether = badge.tether.as_ref()?;
-                tether
-                    .wide_spots()
-                    .into_iter()
-                    .find(|&rect| clear(rect))
-                    .map(|rect| (farther, rect))
+                let farthest = tether.farthest(extent);
+                let (mut inner, mut outer, mut scale) =
+                    (-1.0, WIDE_REACH_HEIGHTS * tether.size.y, 1.0);
+                loop {
+                    let found = tether
+                        .spots(inner, outer, scale)
+                        .into_iter()
+                        .filter(|&rect| clear(rect))
+                        .find_map(|rect| Some((farther, rect, led(rect)?)));
+                    if found.is_some() || !(outer > 0.0 && outer < farthest) {
+                        break found;
+                    }
+                    (inner, outer, scale) = (outer, outer * 2.0, scale * 2.0);
+                }
             });
         let chosen = chosen.or_else(|| {
             let overlap = |rect: Rect| -> f32 {
@@ -513,6 +593,10 @@ fn layout_badges_reading_view(
                     .filter(|(_, rect)| !in_view || rect.intersects(view))
                     .min_by(|(_, left), (_, right)| overlap(*left).total_cmp(&overlap(*right)))
                     .or_else(|| badge.candidates.first().map(|rect| (0, *rect)))
+                    .map(|(candidate, rect)| {
+                        let leader = badge.tether.as_ref().and_then(|tether| tether.leader(rect));
+                        (candidate, rect, leader)
+                    })
             };
             if badge.class == 0 {
                 read_view = true;
@@ -523,13 +607,13 @@ fn layout_badges_reading_view(
                 None
             }
         });
-        if let Some((candidate, rect)) = chosen {
+        if let Some((candidate, rect, leader)) = chosen {
             taken.insert(rect, placed.len());
             placed.push(PlacedBadge {
                 index,
                 candidate,
                 rect,
-                leader: badge.tether.as_ref().and_then(|tether| tether.leader(rect)),
+                leader,
             });
         }
     }
@@ -900,14 +984,19 @@ fn tether(subject: &BadgeSubject, size: BadgeSize, drawing: &Drawing<'_>) -> Opt
     })
 }
 
-/// What a badge must not cover on the active sheet, in world units: every
-/// net label, instance body, name and value, wire, junction dot, bus, note
-/// and probe flag the canvas draws there.
-fn obstacles(view: &DesignView<'_>, symbols: &SchematicSymbolContext) -> Vec<Obstacle> {
+/// What a badge or a probe's flag must not cover on the active sheet, in
+/// world units: every net label, instance body, name and value, wire,
+/// junction dot, bus, note and probe flag the canvas draws there, a flag's
+/// tag lettering `flag_characters` of its probe.
+pub(super) fn obstacles(
+    view: &DesignView<'_>,
+    symbols: &SchematicSymbolContext,
+    flag_characters: &dyn Fn(&SchematicProbe) -> usize,
+) -> Vec<Obstacle> {
     let document = view.document;
     let mut obstacles = Vec::new();
-    let mut add = |owner: Option<ObstacleOwner>, shape: ObstacleShape| {
-        obstacles.push(Obstacle { owner, shape });
+    let mut add = |owner: Option<ObstacleOwner>, shape: ObstacleShape, text: bool| {
+        obstacles.push(Obstacle { owner, shape, text });
     };
     let stroke = |pair: &[Point], half_width: f32| ObstacleShape::Stroke {
         from: world_pos(pair[0]),
@@ -922,6 +1011,7 @@ fn obstacles(view: &DesignView<'_>, symbols: &SchematicSymbolContext) -> Vec<Obs
         add(
             Some(ObstacleOwner::Label(label.id)),
             ObstacleShape::Box(world_rect(net_labels::world_bounds(label))),
+            true,
         );
     }
     for component in document
@@ -933,9 +1023,10 @@ fn obstacles(view: &DesignView<'_>, symbols: &SchematicSymbolContext) -> Vec<Obs
         add(
             owner,
             ObstacleShape::Box(world_rect(symbols.component_bounds(component))),
+            false,
         );
         for rect in lettering_boxes(component, view, symbols) {
-            add(owner, ObstacleShape::Box(rect));
+            add(owner, ObstacleShape::Box(rect), true);
         }
     }
     // A junction dot belongs to the wires that meet at it, which are all on
@@ -951,7 +1042,7 @@ fn obstacles(view: &DesignView<'_>, symbols: &SchematicSymbolContext) -> Vec<Obs
             wire_at.entry(point).or_insert(wire.id);
         }
         for pair in wire.points.windows(2) {
-            add(owner, stroke(pair, WIRE_REACH_WU));
+            add(owner, stroke(pair, WIRE_REACH_WU), false);
         }
     }
     for junction in document
@@ -965,6 +1056,7 @@ fn obstacles(view: &DesignView<'_>, symbols: &SchematicSymbolContext) -> Vec<Obs
                 world_pos(junction.pos),
                 Vec2::splat(2.0 * JUNCTION_RADIUS_WORLD),
             )),
+            false,
         );
     }
     for bus in document
@@ -973,22 +1065,42 @@ fn obstacles(view: &DesignView<'_>, symbols: &SchematicSymbolContext) -> Vec<Obs
         .filter(|bus| view.object_is_visible(bus.id))
     {
         for pair in bus.points.windows(2) {
-            add(None, stroke(pair, BUS_REACH_WU));
+            add(None, stroke(pair, BUS_REACH_WU), false);
         }
     }
     for note in document.design_notes.iter().filter(|note| {
         view.object_is_visible(note.id) && design_note_visible(note, view.review_markers)
     }) {
-        add(None, ObstacleShape::Box(note_bounds(note)));
+        add(None, ObstacleShape::Box(note_bounds(note)), true);
     }
     for probe in document
         .probes
         .iter()
         .filter(|probe| view.object_is_visible(probe.id))
     {
-        add(None, ObstacleShape::Box(world_rect(probe.world_bounds())));
+        // The tag is text; the dot and the stem to it are a mark.
+        let dot = world_pos(probe.position);
+        add(
+            None,
+            ObstacleShape::Box(layout_rect(probe.flag_tag(flag_characters(probe)))),
+            true,
+        );
+        add(
+            None,
+            ObstacleShape::Stroke {
+                from: dot,
+                to: dot + Vec2::new(probe.flag_stem.x as f32, probe.flag_stem.y as f32),
+                half_width: PROBE_DOT_REACH_WU,
+            },
+            false,
+        );
     }
     obstacles
+}
+
+/// The letters a probe's flag shows: its name and any status after it.
+pub(super) fn flag_characters(probe: &SchematicProbe, status: ProbeVisualStatus) -> usize {
+    probe_flag_name(probe).chars().count() + status.suffix().chars().count()
 }
 
 /// The subject's own geometry, which its badge may stand against.
@@ -1022,6 +1134,8 @@ pub struct BadgePlacement<'a> {
     pub zoom: f32,
     /// The visible world rect.
     pub world_view: Rect,
+    /// What each probe's flag says beside its name, which its tag holds.
+    pub probe_status: &'a dyn Fn(&SchematicProbe) -> ProbeVisualStatus,
 }
 
 /// Where each badge lands, in world units: read from `layout` when it holds
@@ -1039,6 +1153,7 @@ pub fn place_badges(
         sizes,
         zoom,
         world_view,
+        probe_status,
     } = *placement;
     let drawing = Drawing::new(view, symbols);
     let inputs: Vec<BadgeLayoutInput> = annotations
@@ -1052,7 +1167,9 @@ pub fn place_badges(
             tether: tether(&annotation.subject, *size, &drawing),
         })
         .collect();
-    let obstacles = obstacles(view, symbols);
+    let obstacles = obstacles(view, symbols, &|probe| {
+        flag_characters(probe, probe_status(probe))
+    });
     let clearance = CLEARANCE_PT / zoom;
     match layout {
         Some(memo) => memo.layout(inputs, obstacles, clearance, world_view),
@@ -1169,6 +1286,7 @@ pub(super) fn draw_operating_point_annotations(
             sizes: &sizes,
             zoom,
             world_view,
+            probe_status: overlays.probe_status,
         },
         layout,
     );
@@ -1220,6 +1338,7 @@ mod tests {
         Obstacle {
             owner: None,
             shape: ObstacleShape::Box(rect),
+            text: false,
         }
     }
 
@@ -1286,6 +1405,7 @@ mod tests {
             to: Pos2::new(100.0, 0.0),
             half_width: WIRE_REACH_WU,
         },
+        text: false,
     };
 
     /// A net's badge tied to [`WIRE`], its own, offered `candidates`.
@@ -1360,20 +1480,38 @@ mod tests {
         );
     }
 
-    /// A net's badge with no clear spot within reach is still drawn, on its
-    /// least-covered candidate, where a device's is dropped.
+    /// A net's badge with no room near its net stands in the nearest free
+    /// room past it, looking farther out to the drawing's edge, with a
+    /// leader across what lies between. Where every leader would cross
+    /// text, it is still drawn, on its least-covered candidate, where a
+    /// device's is dropped.
     #[test]
     fn a_net_badge_with_no_clear_spot_in_reach_is_kept() {
-        let wall = obstacle(Rect::from_min_max(
-            Pos2::new(-500.0, -500.0),
-            Pos2::new(500.0, 500.0),
-        ));
+        let wall = Rect::from_min_max(Pos2::new(-500.0, -500.0), Pos2::new(500.0, 500.0));
         let candidates = [rect(0.0, -9.0), rect(0.0, 3.0)];
         let partly = obstacle(Rect::from_min_size(
             Pos2::new(0.0, -9.0),
             Vec2::new(20.0, 6.0),
         ));
-        let placed = layout_badges(&[tied(&candidates)], &[WIRE, wall, partly], 1.0, VIEW);
+        let placed = layout_badges(
+            &[tied(&candidates)],
+            &[WIRE, obstacle(wall), partly],
+            1.0,
+            VIEW,
+        );
+        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        assert!(
+            !placed[0].rect.expand(1.0).intersects(wall),
+            "past the body, in free room: {:?}",
+            placed[0].rect
+        );
+        assert!(placed[0].leader.is_some(), "with a leader to its net");
+
+        let text_wall = Obstacle {
+            text: true,
+            ..obstacle(wall)
+        };
+        let placed = layout_badges(&[tied(&candidates)], &[WIRE, text_wall, partly], 1.0, VIEW);
         assert_eq!(placed.len(), 1, "a net's badge is never dropped");
         assert_eq!(
             placed[0].rect,
@@ -1382,8 +1520,64 @@ mod tests {
         );
         assert_eq!(placed[0].leader, None);
         assert!(
-            layout_badges(&[badge(2, "R1", &candidates)], &[wall, partly], 1.0, VIEW).is_empty(),
+            layout_badges(
+                &[badge(2, "R1", &candidates)],
+                &[obstacle(wall), partly],
+                1.0,
+                VIEW
+            )
+            .is_empty(),
             "a device's badge with no room drops"
+        );
+    }
+
+    /// A net's badge away from its net takes the nearest spot whose leader
+    /// crosses no text: a spot nearer the net whose every leader would run
+    /// through a part's value is passed over, and the leader drawn crosses
+    /// no text at all.
+    #[test]
+    fn a_net_badge_leader_crosses_no_text() {
+        // A body over the wire and down below it, and a part's value lying
+        // along its top edge.
+        let body = obstacle(Rect::from_min_max(
+            Pos2::new(-30.0, -12.0),
+            Pos2::new(130.0, 40.0),
+        ));
+        let value = Rect::from_min_max(Pos2::new(-30.0, -24.0), Pos2::new(130.0, -13.0));
+        let as_text = Obstacle {
+            text: true,
+            ..obstacle(value)
+        };
+        let placed = layout_badges(
+            &[tied(&[rect(0.0, -9.0)])],
+            &[WIRE, body, as_text],
+            1.0,
+            VIEW,
+        );
+        assert_eq!(placed.len(), 1, "a net's badge is never dropped");
+        let badge = placed[0];
+        let (from, to) = badge
+            .leader
+            .expect("a badge away from its net draws a leader");
+        assert!(
+            !segment_meets(from, to, value.shrink(LEADER_TEXT_INSET_WU)),
+            "the leader crosses no text: {from:?} {to:?}"
+        );
+        assert!(!badge.rect.expand(1.0).intersects(value));
+        // Were the value a body, the spot just above it, nearer the net,
+        // would do: the leader rule is what moved the badge.
+        let above = layout_badges(
+            &[tied(&[rect(0.0, -9.0)])],
+            &[WIRE, body, obstacle(value)],
+            1.0,
+            VIEW,
+        )[0];
+        assert!(above.rect.max.y < value.min.y, "above the value: {above:?}");
+        assert!(
+            gap_to_wire(badge.rect) > gap_to_wire(above.rect),
+            "the text pushed it to the next nearest spot: {:?} vs {:?}",
+            badge.rect,
+            above.rect
         );
     }
 
@@ -1396,6 +1590,7 @@ mod tests {
         let own = Obstacle {
             owner: Some(ObstacleOwner::Instance(7)),
             shape: ObstacleShape::Box(body),
+            text: false,
         };
         let candidates = [rect(0.0, -10.0)];
         let mine = BadgeLayoutInput {
@@ -1466,6 +1661,7 @@ mod tests {
                     Pos2::new(100.0, 0.0),
                     Vec2::new(30.0, 10.0),
                 )),
+                text: true,
             }],
             1.0,
             VIEW,

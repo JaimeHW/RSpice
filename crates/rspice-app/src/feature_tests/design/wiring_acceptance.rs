@@ -362,7 +362,13 @@ impl Bench {
     pub(super) fn place_probe(&mut self, at: Point) -> u64 {
         let schematic = &mut self.app.state.model.schematic;
         let id = schematic
-            .place_schematic_probe(at, None, None, None)
+            .place_schematic_probe(
+                at,
+                rspice_design::schematic::probe::PROBE_FLAG_STEM,
+                None,
+                None,
+                None,
+            )
             .unwrap_or(0);
         if id != 0 {
             schematic.session.editor.selection.select_only_probe(id);

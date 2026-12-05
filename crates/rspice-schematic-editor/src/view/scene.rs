@@ -39,6 +39,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 mod annotations;
 mod empty;
 mod focus;
+mod probe_flags;
 use annotations::draw_operating_point_annotations;
 pub use annotations::{
     BadgeLayoutMemo, BadgePlacement, BadgeSubject, OperatingPointCanvasAnnotation, PlacedBadge,
@@ -46,6 +47,7 @@ pub use annotations::{
 };
 pub use empty::{HintCommand, draw_empty_hint};
 pub use focus::{draw_keyboard_focus, keyboard_focus_matches_selection};
+pub use probe_flags::place_probe_flag;
 
 const CULL_MARGIN: f32 = 160.0;
 

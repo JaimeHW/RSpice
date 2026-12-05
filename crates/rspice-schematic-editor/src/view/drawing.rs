@@ -593,11 +593,17 @@ pub fn probe_flag_name(probe: &SchematicProbe) -> String {
     }
 }
 
-/// Where a probe's flag leaves its stem, from the probe, and the tag's
-/// padding, in world units.
-const PROBE_STEM_WU: Vec2 = Vec2::new(6.0, -8.0);
-const PROBE_TAG_PAD_WU: Vec2 = Vec2::new(3.0, 1.0);
+/// The tag's padding round a probe's name, in world units.
+const PROBE_TAG_PAD_WU: Vec2 = Vec2::new(
+    rspice_design::schematic::probe::PROBE_TAG_PAD.x,
+    rspice_design::schematic::probe::PROBE_TAG_PAD.y,
+);
 const PROBE_DOT_WU: f32 = 2.5;
+
+/// Where a probe's stem ends, from its dot, in world units.
+fn probe_stem(probe: &SchematicProbe) -> Vec2 {
+    Vec2::new(probe.flag_stem.x as f32, probe.flag_stem.y as f32)
+}
 
 /// Paint a kept probe: a dot on the signal, a short stem, and a small tag
 /// with the probe's name, in the colour of its trace while the plot shows
@@ -630,7 +636,7 @@ pub fn draw_probe(
         ppp,
         Emphasis::raised_if(emphasis == ProbeEmphasis::Traced),
     );
-    let corner = at + PROBE_STEM_WU * zoom;
+    let corner = at + probe_stem(probe) * zoom;
     painter.line_segment([at, corner], Stroke::new(stem, colour));
     painter.circle_filled(at, (PROBE_DOT_WU * zoom).max(2.0), colour);
 
@@ -655,7 +661,7 @@ pub fn draw_probe(
         text_colour,
     );
     let pad = PROBE_TAG_PAD_WU * zoom;
-    let tag = probe_tag(corner, galley.size(), zoom);
+    let tag = probe_tag(corner, probe_stem(probe), galley.size(), zoom);
     let rounding = 2.0 * zoom;
     if emphasis != ProbeEmphasis::Plain {
         draw_probe_emphasis(
@@ -685,13 +691,23 @@ pub fn draw_probe(
 }
 
 /// The tag of a probe's flag on screen, holding a name laid out `text`
-/// big, from `corner`, where the stem meets its lower left corner.
-fn probe_tag(corner: Pos2, text: Vec2, zoom: f32) -> Rect {
-    let pad = PROBE_TAG_PAD_WU * zoom;
-    Rect::from_min_max(
-        corner - Vec2::new(0.0, text.y + 2.0 * pad.y),
-        corner + Vec2::new(text.x + 2.0 * pad.x, 0.0),
-    )
+/// big, from `corner`, where the stem ends: it hangs from there away from
+/// the dot, as [`rspice_design::schematic::probe::flag_tag_at`] lays it out.
+fn probe_tag(corner: Pos2, stem: Vec2, text: Vec2, zoom: f32) -> Rect {
+    let size = text + 2.0 * PROBE_TAG_PAD_WU * zoom;
+    let min = Pos2::new(
+        if stem.x < 0.0 {
+            corner.x - size.x
+        } else {
+            corner.x
+        },
+        if stem.y > 0.0 {
+            corner.y
+        } else {
+            corner.y - size.y
+        },
+    );
+    Rect::from_min_size(min, size)
 }
 
 /// The ring around a probe's flag that says it is selected or under the
@@ -765,7 +781,8 @@ pub fn probe_at_screen(
                 SMALL_TEXT_GLYPH_WORLD * characters,
                 SMALL_TEXT_WORLD * label_layout::LINE_BOX_EM,
             ) * zoom;
-            let tag = probe_tag(at + PROBE_STEM_WU * zoom, text, zoom);
+            let stem = probe_stem(probe);
+            let tag = probe_tag(at + stem * zoom, stem, text, zoom);
             let to_dot = at.distance_sq(pointer);
             (to_dot <= radius * radius || tag.contains(pointer)).then_some((
                 to_dot.min(tag.distance_sq_to_pos(pointer)),

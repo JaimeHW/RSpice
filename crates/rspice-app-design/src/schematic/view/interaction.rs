@@ -34,7 +34,8 @@ use super::sheet_visibility::{
 use super::snap_resolution::resolve_grid_pointer;
 use super::stretch_interaction::handle_armed_stretch_selection;
 use super::viewport::Viewport;
-use rspice_schematic_editor::view::scene::normalized_probe_expression;
+use rspice_schematic_editor::view::drawing::probe_flag_name;
+use rspice_schematic_editor::view::scene::{normalized_probe_expression, place_probe_flag};
 use rspice_schematic_editor::view::tool_input::{ToolInput, ToolPointerAction, ToolPointerView};
 use rspice_simulation_contract::output_policy::OutputSelectionMode;
 use rspice_simulation_contract::save_blocks::{BlockAt, keeps_block, rule_in_force};
@@ -2232,7 +2233,7 @@ fn retain_probe_flag(
     let source_expression = spelling.map(|spelling| spelling.engine().trim().to_owned());
     let label = spelling.map(|spelling| spelling.display().trim().to_owned());
     let validation_reference = label.as_deref().unwrap_or("P1");
-    SchematicProbe::new(1, position, validation_reference, source_expression.clone())?;
+    let draft = SchematicProbe::new(1, position, validation_reference, source_expression.clone())?;
     let source_key = source_expression
         .as_deref()
         .map(normalized_probe_expression);
@@ -2273,11 +2274,20 @@ fn retain_probe_flag(
         }
         return Ok(existing_id);
     }
-    let probe_id =
-        state
-            .model
-            .schematic
-            .place_schematic_probe(position, label, source_expression, binding)?;
+    // The flag stands in the free room nearest its dot, off every label,
+    // name and value already on the sheet.
+    let flag_stem = {
+        let symbols = super::frame_symbol_context(state.model);
+        let name = probe_flag_name(&draft).chars().count();
+        place_probe_flag(&state.design_view(), &symbols, position, name)
+    };
+    let probe_id = state.model.schematic.place_schematic_probe(
+        position,
+        flag_stem,
+        label,
+        source_expression,
+        binding,
+    )?;
     state.sync_active_schematic_to_workspace();
     Ok(probe_id)
 }

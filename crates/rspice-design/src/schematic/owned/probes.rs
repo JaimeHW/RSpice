@@ -26,9 +26,12 @@ impl Schematic {
             committed: self.end_operation(),
         }
     }
+    /// Place a probe flag whose dot is at `position` and whose stem ends
+    /// `flag_stem` from it.
     pub fn place_schematic_probe(
         &mut self,
         position: Point,
+        flag_stem: Point,
         label: Option<String>,
         source_expression: Option<String>,
         binding: Option<(SimulationPlanId, SavedOutputId)>,
@@ -43,6 +46,7 @@ impl Schematic {
             if let Some((plan_id, output_id)) = binding {
                 probe.bind_saved_output(plan_id, output_id);
             }
+            probe.flag_stem = flag_stem;
             self.document.probes.push(probe);
             probe_id = Some(id);
         }

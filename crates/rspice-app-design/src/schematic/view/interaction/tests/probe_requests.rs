@@ -600,6 +600,71 @@ fn the_probe_row_on_a_wire_probes_it_with_no_second_click() {
     assert_eq!(state.model.schematic.document().probes.len(), 1);
 }
 
+/// A probe beside a net label puts its flag in the free room nearest the
+/// dot, never over the label, on a stem that crosses none of its text; the
+/// flag's usual spot, up and to the right, is where the label stands.
+#[test]
+fn a_probe_flag_stands_off_the_net_label_beside_it() {
+    use crate::schematic::view::context_menu::execute_context_action;
+    use rspice_design::schematic::probe::{PROBE_FLAG_STEM, flag_tag_at, flag_text_size};
+    use rspice_schematic_editor::view::context_menu::ContextAction;
+    use rspice_schematic_editor::view::net_labels::world_bounds;
+
+    let click = Point::new(64, 22);
+    let mut state = wire_menu_host(click);
+    saving_selected_only(&mut state);
+    let symbol_context = schematic_symbol_context(&state);
+    execute_context_action(
+        ContextAction::Probe,
+        &mut canvas_parts(&mut state),
+        click,
+        &symbol_context,
+    );
+
+    let document = state.model.schematic.document();
+    let probe = &document.probes[0];
+    assert_eq!(probe.position, Point::new(64, 20));
+    let (min, max) = world_bounds(&document.net_labels[0]);
+    let meets = |tag: rspice_design::schematic::label_layout::LayoutRect| {
+        tag.min.x < max.x as f32
+            && min.x as f32 <= tag.max.x
+            && tag.min.y < max.y as f32
+            && min.y as f32 <= tag.max.y
+    };
+    let name = "OUT".chars().count();
+    assert!(
+        meets(flag_tag_at(
+            probe.position,
+            PROBE_FLAG_STEM,
+            flag_text_size(name)
+        )),
+        "the usual spot is the label's"
+    );
+    assert!(
+        !meets(probe.flag_tag(name)),
+        "the flag stands off the label: {:?} vs {min:?}..{max:?}",
+        probe.flag_stem
+    );
+    // The stem, from the dot to the tag, crosses no letter of the label.
+    let inside = |x: f32, y: f32| {
+        x > min.x as f32 + 1.0
+            && x < max.x as f32 - 1.0
+            && y > min.y as f32 + 1.0
+            && y < max.y as f32 - 1.0
+    };
+    assert!(
+        (0..=32).all(|step| {
+            let along = step as f32 / 32.0;
+            !inside(
+                probe.position.x as f32 + probe.flag_stem.x as f32 * along,
+                probe.position.y as f32 + probe.flag_stem.y as f32 * along,
+            )
+        }),
+        "the stem crosses no letter of the label: {:?}",
+        probe.flag_stem
+    );
+}
+
 /// A read-only view (a block descended read-only, a shipped library, safe
 /// mode) still probes: the Probe tool's click is a probe rather than a
 /// refused edit, it plots what the last run holds, and it writes neither a
