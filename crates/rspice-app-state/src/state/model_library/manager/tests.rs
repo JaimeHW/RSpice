@@ -9,6 +9,11 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn model_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
+    // The clock alone does not keep parallel tests apart: macOS reads it in
+    // whole microseconds, so two tests could share a directory and rewrite
+    // each other's files. The sequence number does.
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock after epoch")
@@ -17,7 +22,7 @@ fn model_fixture() -> (std::path::PathBuf, std::path::PathBuf) {
     // closure is keyed on it. A fixture rooted at an aliased temporary
     // directory would hand out sibling paths that never match those keys.
     let directory = crate::fixture_root::canonical_temp_dir().join(format!(
-        "rspice-model-manager-{}-{unique}",
+        "rspice-model-manager-{}-{unique}-{sequence}",
         std::process::id()
     ));
     fs::create_dir_all(&directory).expect("create model fixture directory");
