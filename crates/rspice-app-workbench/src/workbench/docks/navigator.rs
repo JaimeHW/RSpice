@@ -15,6 +15,8 @@ use crate::ui::panels::WorkbenchIcon;
 use crate::ui::widgets::{FILTER_CLEAR_INSET, filter_field_clear};
 
 pub const PANEL_SEARCH_MARGIN_X: f32 = 8.0;
+/// The air between a search field and the control set beside it.
+const PANEL_SEARCH_BESIDE_GAP: f32 = 6.0;
 pub const SCHEMATIC_NAV_ROW_HEIGHT: f32 = 24.0;
 pub const SCHEMATIC_NAV_LABEL_SIZE: f32 = tokens::FS_1;
 pub const SCHEMATIC_NAV_META_SIZE: f32 = 10.0;
@@ -192,8 +194,29 @@ pub fn panel_search_keys(
     placeholder: &str,
     focus_pending: &mut bool,
 ) -> PanelSearchKeys {
+    panel_search_keys_beside(ui, query, id, placeholder, focus_pending, 0.0, |_| {})
+}
+
+/// [`panel_search_keys`] with `beside`, a control `beside_width` wide, set
+/// at the field's right end and the field's height: the scope a search
+/// narrows by, in the search's own row, as Virtuoso's navigator sets its
+/// filter beside its search. A width of zero sets nothing beside the field.
+pub fn panel_search_keys_beside(
+    ui: &mut Ui,
+    query: &mut String,
+    id: &'static str,
+    placeholder: &str,
+    focus_pending: &mut bool,
+    beside_width: f32,
+    beside: impl FnOnce(&mut Ui),
+) -> PanelSearchKeys {
     let t = Tokens::get(ui.ctx());
-    let field_width = panel_search_field_width(ui.available_width());
+    let beside_room = if beside_width > 0.0 {
+        beside_width + PANEL_SEARCH_BESIDE_GAP
+    } else {
+        0.0
+    };
+    let field_width = (panel_search_field_width(ui.available_width()) - beside_room).max(1.0);
     let mut keys = PanelSearchKeys::default();
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -240,6 +263,14 @@ pub fn panel_search_keys(
         keys.submitted = response.lost_focus()
             && !query.is_empty()
             && ui.input(|input| input.key_pressed(Key::Enter));
+        if beside_width > 0.0 {
+            ui.add_space(PANEL_SEARCH_BESIDE_GAP);
+            ui.allocate_ui_with_layout(
+                egui::vec2(beside_width, t.metrics.ctl_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                beside,
+            );
+        }
     });
     ui.add_space(8.0);
     keys

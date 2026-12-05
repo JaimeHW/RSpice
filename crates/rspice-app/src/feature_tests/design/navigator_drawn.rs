@@ -23,7 +23,8 @@ use rspice_design::connectivity::summary::DesignNet;
 use std::collections::HashSet;
 
 /// A drawing with one sheet has nothing to scope, so the control is absent
-/// rather than offered with one position that means anything.
+/// rather than offered with one position that means anything. Above one
+/// sheet it stands in the search row, showing the scope the rails list.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_sheet_scope_control_is_offered_only_above_one_sheet() {
@@ -41,9 +42,8 @@ fn the_sheet_scope_control_is_offered_only_above_one_sheet() {
     let mut multi = two_sheet_named_signals();
     let two_sheets = painted_panel(&ctx, |ui| navigator(ui, &mut multi.design_cx()));
     assert!(
-        two_sheets.contains(SheetScope::ActiveSheet.label())
-            && two_sheets.contains(SheetScope::AllSheets.label()),
-        "both positions are offered above one sheet: {two_sheets}"
+        two_sheets.contains(SheetScope::AllSheets.label()),
+        "the scope is offered above one sheet: {two_sheets}"
     );
 }
 

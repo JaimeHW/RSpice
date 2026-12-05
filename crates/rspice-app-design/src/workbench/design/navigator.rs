@@ -40,8 +40,8 @@ use crate::workbench::design_system::{PANEL_SECTION_H, PANEL_TABS_H, WorkbenchIc
 use crate::workbench::docks::navigator::rail::{self, RailDisclosure, RailFold};
 use crate::workbench::docks::navigator::{
     PanelSearchKeys, SCHEMATIC_NAV_LABEL_SIZE, SCHEMATIC_NAV_META_SIZE, SCHEMATIC_NAV_ROW_HEIGHT,
-    empty_navigator_row, panel_search_keys, row_context_menu, schematic_nav_row_indented_response,
-    search_focus_requested,
+    empty_navigator_row, panel_search_keys, panel_search_keys_beside, row_context_menu,
+    schematic_nav_row_indented_response, search_focus_requested,
 };
 use crate::workbench::state::Workspace;
 
@@ -54,9 +54,6 @@ pub mod symbol;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 
-/// Clearance between the location line and the sheet scope beneath it, so the
-/// two read as one header block rather than two stacked rows.
-const SCOPE_CONTROL_GAP: f32 = 6.0;
 
 fn nav_row_indented_mono_response(
     ui: &mut Ui,
@@ -390,7 +387,11 @@ fn tabs(ui: &mut Ui, design: &mut DesignState) {
 }
 
 pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
-    let keys = navigator_search(ui, cx.wb);
+    // A cell view with one sheet has nothing to scope, so the control is
+    // absent there rather than offered with a single meaningful position.
+    let scope = sheet_visibility::multi_sheet_catalog(&*cx.model)
+        .map(|_| sheet_visibility::sheet_scope(ui.ctx()));
+    let (keys, chosen_scope) = navigator_search(ui, cx.wb, scope);
     let enter_rows = keys.rows;
     // Enter in the search box shows the next hit, Shift+Enter the one
     // before, and the box keeps the keyboard for the next press.
@@ -405,50 +406,37 @@ pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let (occurrence, master, can_ascend) = navigator_path(&cx.model.workspace);
     let t = Tokens::get(ui.ctx());
     let mut ascend = false;
-    // A cell view with one sheet has nothing to scope, so the control is
-    // absent there rather than offered with a single meaningful position.
-    let scope = sheet_visibility::multi_sheet_catalog(&*cx.model)
-        .map(|_| sheet_visibility::sheet_scope(ui.ctx()));
-    let mut chosen_scope = None;
     // At the design root the line reads "/ · lib/cell", which is the document
     // tab above it; the click it carries ascends to nothing. Below the root
     // the path is where the reader is and the click is how they leave.
-    if can_ascend || scope.is_some() {
+    if can_ascend {
         let path_frame = egui::Frame::new()
             .fill(t.color.bg_inset)
             .inner_margin(egui::Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width().max(1.0));
-                if can_ascend {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        let occurrence_text = egui::RichText::new(&occurrence)
-                            .font(theme::mono(tokens::FS_1, FontWeight::Medium))
-                            .color(t.color.text);
-                        let response = ui
-                            .add(egui::Button::new(occurrence_text).frame(false))
-                            .on_hover_text(DesignCommand::AscendHierarchy.declared_spec().label);
-                        if response.clicked() {
-                            ascend = true;
-                        }
-                        ui.label(
-                            egui::RichText::new("\u{00b7}")
-                                .font(theme::mono(tokens::FS_1, FontWeight::Regular))
-                                .color(t.color.text_faint),
-                        );
-                        ui.label(
-                            egui::RichText::new(&master)
-                                .font(theme::mono(tokens::FS_1, FontWeight::Regular))
-                                .color(t.color.text_dim),
-                        );
-                    });
-                }
-                if let Some(scope) = scope {
-                    if can_ascend {
-                        ui.add_space(SCOPE_CONTROL_GAP);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let occurrence_text = egui::RichText::new(&occurrence)
+                        .font(theme::mono(tokens::FS_1, FontWeight::Medium))
+                        .color(t.color.text);
+                    let response = ui
+                        .add(egui::Button::new(occurrence_text).frame(false))
+                        .on_hover_text(DesignCommand::AscendHierarchy.declared_spec().label);
+                    if response.clicked() {
+                        ascend = true;
                     }
-                    chosen_scope = sheet_scope_control(ui, scope);
-                }
+                    ui.label(
+                        egui::RichText::new("\u{00b7}")
+                            .font(theme::mono(tokens::FS_1, FontWeight::Regular))
+                            .color(t.color.text_faint),
+                    );
+                    ui.label(
+                        egui::RichText::new(&master)
+                            .font(theme::mono(tokens::FS_1, FontWeight::Regular))
+                            .color(t.color.text_dim),
+                    );
+                });
             });
         ui.painter().hline(
             path_frame.response.rect.x_range(),
@@ -529,42 +517,41 @@ fn navigator_path(workspace: &crate::state::ProjectWorkspace) -> (String, String
 /// sheet — so only the object rails change when this moves.
 ///
 /// Returns the position chosen this frame, and nothing when it did not move.
-fn sheet_scope_control(ui: &mut Ui, scope: SheetScope) -> Option<SheetScope> {
-    let labels = SheetScope::OPTIONS.map(SheetScope::label);
-    let mut index = SheetScope::OPTIONS
-        .iter()
-        .position(|candidate| *candidate == scope)
-        .unwrap_or_default();
-    let mut changed = false;
-    ui.allocate_ui_with_layout(
-        egui::vec2(
-            ui.available_width().max(1.0),
-            Tokens::get(ui.ctx()).metrics.ctl_h,
-        ),
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            changed = crate::ui::widgets::segmented(
-                ui,
-                "workbench.design.navigator.sheet-scope",
-                &labels,
-                &mut index,
-                crate::ui::widgets::SegmentedWidth::Natural,
-            );
-        },
-    );
-    changed.then(|| SheetScope::OPTIONS[index])
-}
-
-fn navigator_search(ui: &mut Ui, wb: &mut WorkbenchSession) -> PanelSearchKeys {
+/// The navigator's search row: the query, and on a cell view of several
+/// sheets the scope its rails list beside it, as a drop-down at the field's
+/// right end. Returns the keys the field handed on and the scope picked
+/// this pass.
+fn navigator_search(
+    ui: &mut Ui,
+    wb: &mut WorkbenchSession,
+    scope: Option<SheetScope>,
+) -> (PanelSearchKeys, Option<SheetScope>) {
+    const ID: &str = "workbench.design.navigator.search";
+    const PLACEHOLDER: &str = "Find instance, net or port…";
     let workspace = wb.workspace;
     let mut focus = search_focus_requested::<FocusNavigatorSearch>(ui, &mut wb.outbox);
-    panel_search_keys(
-        ui,
-        wb.navigator_trees.filter_mut(workspace),
-        "workbench.design.navigator.search",
-        "Find instance, net or port…",
-        &mut focus,
-    )
+    let query = wb.navigator_trees.filter_mut(workspace);
+    let Some(scope) = scope else {
+        return (
+            panel_search_keys(ui, query, ID, PLACEHOLDER, &mut focus),
+            None,
+        );
+    };
+    let options = SheetScope::OPTIONS.map(|option| option.label().to_owned());
+    let width = rspice_ui_kit::widgets::select_width(ui, &options);
+    let mut chosen = None;
+    let keys = panel_search_keys_beside(ui, query, ID, PLACEHOLDER, &mut focus, width, |ui| {
+        chosen = rspice_ui_kit::widgets::select(
+            ui,
+            "workbench.design.navigator.sheet-scope",
+            "Sheets listed",
+            scope.label(),
+            &options,
+            width,
+        )
+        .map(|index| SheetScope::OPTIONS[index]);
+    });
+    (keys, chosen.filter(|picked| *picked != scope))
 }
 
 /// A net is listed while any conductor or terminal it binds is in scope.
