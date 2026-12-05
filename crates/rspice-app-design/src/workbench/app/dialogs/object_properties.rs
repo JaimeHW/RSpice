@@ -368,6 +368,7 @@ pub(in crate::workbench) fn render_object_properties_dialog(
 
     let mut edited = false;
     let choice = CommandForm::new(&title, PRIMARY)
+        .labels_above()
         .primary_enabled(can_commit)
         .primary_on_enter(!multiline_body)
         .status(match form_refusal.as_deref() {

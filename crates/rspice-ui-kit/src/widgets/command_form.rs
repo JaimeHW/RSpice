@@ -1746,6 +1746,7 @@ pub struct CommandForm<'a> {
     size: DialogSize,
     first_field: Option<Id>,
     destructive: bool,
+    labels_above: bool,
 }
 
 impl<'a> CommandForm<'a> {
@@ -1767,6 +1768,7 @@ impl<'a> CommandForm<'a> {
             size: DialogSize::CommandForm,
             first_field: None,
             destructive: false,
+            labels_above: false,
         }
     }
 
@@ -1848,6 +1850,15 @@ impl<'a> CommandForm<'a> {
 
     pub fn secondary_enabled(mut self, enabled: bool) -> Self {
         self.secondary_enabled = enabled;
+        self
+    }
+
+    /// Set each row's label just above its control, as a part's Properties
+    /// form does, for the Properties form of any other object: a form of a
+    /// row or two, whose short labels a label column would stand off their
+    /// fields.
+    pub fn labels_above(mut self) -> Self {
+        self.labels_above = true;
         self
     }
 
@@ -1944,6 +1955,7 @@ impl<'a> CommandForm<'a> {
         let status = self.status;
         let fields_enabled = self.fields_enabled;
         let label_col = self.label_col;
+        let labels_above = self.labels_above;
         // Cancel is the only word any form in this family has for leaving.
         // Enter commits, except in a form that said its body owns the key.
         let mut dialog = Dialog::new(self.title, self.primary)
@@ -1991,6 +2003,7 @@ impl<'a> CommandForm<'a> {
                     ui.disable();
                 }
                 let mut rows = FormRows::new(ui, label_col);
+                rows.stacked |= labels_above;
                 body(&mut rows)
             };
             let requested = match below {
