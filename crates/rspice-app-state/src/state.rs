@@ -7,7 +7,6 @@ mod active_viewer;
 pub mod command_catalog;
 use rspice_design::configuration_set;
 pub mod code_diagnostics;
-use rspice_design::connectivity_contract;
 mod events;
 pub(crate) mod library_browser;
 mod model_bound_symbol;
@@ -51,18 +50,6 @@ pub use configuration_set::{
     ConfigurationModelProfile, ConfigurationPlatform, ConfigurationSet, ConfigurationSetCatalog,
     ConfigurationSetDefinition, ConfigurationSetError, ConfigurationSetId,
     ConfigurationSetOverride, UnresolvedBindingPolicy,
-};
-pub use connectivity_contract::{
-    BundleWidthMismatchPolicy, ConnectivityContract, ConnectivityPolicy,
-    GlobalAliasComparisonPolicy, GlobalNetPromotionPolicy,
-};
-pub use revised_text::{RevisedText, SameTextMemo};
-pub use text_snapshot::{TextSnapshot, preferred_newline};
-// Test-only aliases: the submodule is private, so this path is the only
-// way the tests can name these.
-#[cfg(any(test, feature = "test-support"))]
-pub use connectivity_contract::{
-    ConnectivityAliasGroup, DialectAliasCatalog, TechnologyGlobalNetCatalog,
 };
 pub use events::{RunEvent, RunEventSink};
 pub use library_browser::{
@@ -126,11 +113,13 @@ pub use property_types::{
     ContractStrength, DisplayMode, PropertyDefinition, PropertySheet, PropertyType, PropertyValue,
     SourceContractFinding, format_engineering, format_engineering_display,
 };
+pub use revised_text::{RevisedText, SameTextMemo};
 pub use rspice_vocabulary::hierarchy_path::{
     HierarchyPathError, InstancePath, InstancePathPattern, MAX_INSTANCE_PATH_BYTES,
     MAX_INSTANCE_PATH_DEPTH, PatternSegment, ProbeTarget,
 };
 pub use simulate_pages::{SimulationPage, VerificationPage};
+pub use text_snapshot::{TextSnapshot, preferred_newline};
 pub use veriloga_receipt::{
     VerilogACompileReceipt, VerilogAInterfaceOutcome, VerilogAPlacementHandoff,
 };

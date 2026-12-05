@@ -13,7 +13,6 @@ use rspice_app_state::workbench::app_state::diagnostic_store::digest_memo::{
     computed_digests, reset_computed_digests,
 };
 use rspice_app_state::workbench::app_state::diagnostic_store::listing;
-use rspice_design::connectivity_contract::GlobalAliasComparisonPolicy;
 use rspice_design::projection::{document_digest_counts, reset_document_digest_counts};
 
 /// The reference hierarchy, with a spare schematic no instance names, checked
@@ -210,7 +209,7 @@ fn an_edit_digests_the_one_cellview_it_touched() {
 #[test]
 fn every_input_the_memo_is_keyed_by_moves_on_every_way_it_is_changed() {
     type Mutation = fn(&mut HierarchyReference);
-    let mutations: [(&str, Mutation); 9] = [
+    let mutations: [(&str, Mutation); 8] = [
         (
             "an edit to the drawing in front of the reader",
             |reference| {
@@ -238,16 +237,6 @@ fn every_input_the_memo_is_keyed_by_moves_on_every_way_it_is_changed() {
                 .model
                 .library_manager
                 .add_library(Library::new("scratch"));
-        }),
-        ("the connectivity contract", |reference| {
-            reference
-                .state
-                .model
-                .workspace
-                .content
-                .connectivity
-                .policy
-                .alias_comparison = GlobalAliasComparisonPolicy::DialectCompatibility;
         }),
         ("design management, edited in place", |reference| {
             let management = &mut reference.state.model.workspace.content.design_management;

@@ -2047,9 +2047,12 @@ fn the_arrangement_is_rebuilt_when_a_row_changes_in_place() {
         .model
         .workspace
         .content
-        .connectivity
-        .policy
-        .width_mismatch = rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+            rspice_design::drc::DrcSeverity::Warning,
+        )
+        .expect("a severity the rule allows");
     assert_eq!(listing(&design).len(), rows, "precondition: no row left");
     assert!(
         !Arc::ptr_eq(&current, &arranged(&design)),

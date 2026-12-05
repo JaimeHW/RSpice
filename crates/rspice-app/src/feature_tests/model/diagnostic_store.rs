@@ -95,10 +95,12 @@ fn an_input_change_stales_a_published_batch_for_every_owner() {
                     .model
                     .workspace
                     .content
-                    .connectivity
-                    .policy
-                    .width_mismatch =
-                    rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+                    .design_rules
+                    .set_severity(
+                        rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+                        rspice_design::drc::DrcSeverity::Warning,
+                    )
+                    .expect("a severity the rule allows");
             }
             DiagnosticOwner::SymbolPins => {
                 // The artwork the pins are drawn on.

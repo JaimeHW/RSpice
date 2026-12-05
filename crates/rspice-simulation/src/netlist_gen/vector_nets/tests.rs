@@ -689,66 +689,52 @@ fn a_vector_terminal_on_a_narrower_bus_is_reported_with_both_widths() {
     assert_eq!(&defect.to_string(), reported);
 }
 
-/// The permissive policy relaxes what the ERC calls a mismatch, never what a
-/// deck may carry: neither variant lets an implicit one through, because the
-/// deck would have to invent or drop conductors to emit it.
+/// A bus wide enough to slice from, joined with no selector authored, is an
+/// implicit mismatch: the deck would have to invent or drop conductors to
+/// emit it, so it never reaches the deck.
 #[test]
-fn no_width_mismatch_policy_lets_an_implicit_mismatch_reach_the_deck() {
+fn an_implicit_width_mismatch_never_reaches_the_deck() {
     let master = reg4_master();
+    let hierarchy_buffers = HashMap::from([("work/reg4/schematic".to_owned(), &master)]);
+    let hierarchy = HierarchySource::from_buffers(&hierarchy_buffers);
 
-    for width_mismatch in rspice_design::connectivity_contract::BundleWidthMismatchPolicy::ALL {
-        let contract = rspice_design::connectivity_contract::ConnectivityContract {
-            policy: rspice_design::connectivity_contract::ConnectivityPolicy {
-                width_mismatch,
-                ..rspice_design::connectivity_contract::ConnectivityPolicy::default()
-            },
-            ..rspice_design::connectivity_contract::ConnectivityContract::default()
-        };
-        let hierarchy_buffers = HashMap::from([("work/reg4/schematic".to_owned(), &master)]);
-        let hierarchy =
-            HierarchySource::from_buffers(&hierarchy_buffers).with_connectivity(&contract);
+    let mut top = Schematic::default();
+    let mut binding = LibraryCellInstance::new("work", "reg4", "schematic");
+    binding.terminal_order = vec!["DATA[3:0]".to_owned(), "EN".to_owned()];
+    let instance = top.add_library_cell_component(
+        crate::netlist_gen::test_placement(Point::new(200, 100)),
+        binding,
+    );
+    let data = top
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == instance)
+        .expect("placed instance")
+        .terminal_positions()[0]
+        .1;
+    top.document_mut_for_test().buses.push(declared_bus(
+        1,
+        "DATA[7:0]",
+        data,
+        Point::new(data.x.saturating_add(40), data.y),
+    ));
 
-        let mut top = Schematic::default();
-        let mut binding = LibraryCellInstance::new("work", "reg4", "schematic");
-        binding.terminal_order = vec!["DATA[3:0]".to_owned(), "EN".to_owned()];
-        let instance = top.add_library_cell_component(
-            crate::netlist_gen::test_placement(Point::new(200, 100)),
-            binding,
-        );
-        let data = top
-            .document()
-            .components
+    let result = generate_netlist_hierarchical(
+        &top,
+        &[],
+        &hierarchy,
+        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+    );
+
+    assert!(
+        result
+            .defects
             .iter()
-            .find(|component| component.id == instance)
-            .expect("placed instance")
-            .terminal_positions()[0]
-            .1;
-        // A bus wide enough to slice from: the case the permissive policy
-        // states as a warning in the ERC, and still refuses here because no
-        // selector was authored.
-        top.document_mut_for_test().buses.push(declared_bus(
-            1,
-            "DATA[7:0]",
-            data,
-            Point::new(data.x.saturating_add(40), data.y),
-        ));
-
-        let result = generate_netlist_hierarchical(
-            &top,
-            &[],
-            &hierarchy,
-            &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
-
-        assert!(
-            result
-                .defects
-                .iter()
-                .any(|defect| defect.kind() == "vector-width-mismatch"),
-            "{width_mismatch:?} emitted a deck for an implicit mismatch: {:?}",
-            result.defects
-        );
-    }
+            .any(|defect| defect.kind() == "vector-width-mismatch"),
+        "a deck was emitted for an implicit mismatch: {:?}",
+        result.defects
+    );
 }
 
 #[test]

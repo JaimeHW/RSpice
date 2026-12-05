@@ -204,9 +204,12 @@ fn the_checks_segment_marks_only_a_problem_and_is_absent_until_checks_run() {
         .model
         .workspace
         .content
-        .connectivity
-        .policy
-        .width_mismatch = rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+            rspice_design::drc::DrcSeverity::Warning,
+        )
+        .expect("a severity the rule allows");
     assert_eq!(
         check_summary(counts(&app)).as_deref(),
         Some("Problems · 0 errors · 0 warnings · 1 stale")

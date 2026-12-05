@@ -3,7 +3,6 @@
 pub mod added_lines;
 pub mod configuration_set;
 pub mod connectivity;
-pub mod connectivity_contract;
 pub mod deck;
 pub mod drc;
 pub mod fast_hash;

@@ -5,7 +5,7 @@
 //! somewhere else — and an entry with nothing left to hold fails until it is
 //! deleted.
 //!
-//! The four guards cover the four ways the hierarchy leaked out of the model
+//! The three guards cover the three ways the hierarchy leaked out of the model
 //! that owns it:
 //!
 //! - [`path_grammar_is_owned_by_one_module`] — three modules spell the
@@ -13,10 +13,8 @@
 //! - [`interactive_surfaces_do_not_read_raw_workspace_buffers`] — docks,
 //!   dialogs and probes index the live workspace instead of a projection.
 //! - [`every_command_has_a_user_route`] — a command nobody can reach.
-//! - [`persisted_policies_reach_a_projection`] — a policy the project stores,
-//!   the manager edits, and nothing downstream reads.
 //!
-//! A fifth, [`specifications_are_judged_by_the_judge`], holds the same kind of
+//! A fourth, [`specifications_are_judged_by_the_judge`], holds the same kind of
 //! table over specification verdicts: one judge passes them, and Verify's
 //! sheet restates it.
 //!
@@ -352,10 +350,6 @@ fn app_src_dirs() -> Vec<PathBuf> {
 /// declared.
 fn app_workbench_src_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../rspice-app-workbench/src")
-}
-
-fn design_model_src_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../rspice-design-model/src")
 }
 
 fn design_src_dir() -> PathBuf {
@@ -1180,273 +1174,7 @@ fn every_command_has_a_user_route() {
 }
 
 // =============================================================================
-// G4 — a persisted policy reaches a projection
-// =============================================================================
-
-/// A persisted policy record whose fields must reach something downstream.
-///
-/// `receivers` are the identifiers the code binds the record to. Requiring the
-/// receiver — `contract.policy.global_promotion`, not a bare
-/// `global_promotion` — is what keeps a common field name such as
-/// `schema_version` from matching some other type's field in the same file.
-struct PolicyRecord {
-    struct_name: &'static str,
-    declared_in: &'static str,
-    receivers: &'static [&'static str],
-}
-
-/// The persisted connectivity contract.
-const POLICY_RECORDS: &[PolicyRecord] = &[
-    PolicyRecord {
-        struct_name: "ConnectivityContract",
-        declared_in: "design/connectivity_contract.rs",
-        receivers: &["connectivity", "contract"],
-    },
-    PolicyRecord {
-        struct_name: "ConnectivityPolicy",
-        declared_in: "design/connectivity_contract.rs",
-        receivers: &["policy"],
-    },
-];
-
-/// Fields that are a nested record rather than a setting.
-///
-/// `ConnectivityContract::policy` reaches every projection trivially — the
-/// generator clones the whole contract — so judging it would say nothing.
-/// Its leaves are judged as `ConnectivityPolicy` instead.
-const NESTED_RECORD_FIELDS: &[(&str, &str)] = &[("ConnectivityContract", "policy")];
-
-/// What a projection is, and which module produces it.
-///
-/// A persisted policy earns its place by changing something the user or the
-/// engine can see: the generated deck, the ERC/DRC report or the materialized
-/// projection buffers. This is where each of those is built. Reads anywhere else are how a dead control looks alive: the
-/// manager dialog that edits the field reads it back, and the project summary
-/// prints its label, and neither is evidence that setting it does anything.
-const PROJECTION_MODULES: &[(&str, &str)] = &[
-    ("runtime/netlist_gen.rs", "the generated deck"),
-    ("runtime/netlist_gen/", "the generated deck"),
-    (
-        "design/hierarchy/source.rs",
-        "resolved global nodes in connectivity and the generated deck",
-    ),
-    ("design/drc.rs", "the ERC/DRC report"),
-    ("design/drc/", "the ERC/DRC report"),
-    ("workbench/app_state/design_checks.rs", "the ERC/DRC report"),
-    (
-        "state/workspace/materialize.rs",
-        "the materialized projection buffers",
-    ),
-    (
-        "state/workspace/open_documents.rs",
-        "the materialized projection buffers",
-    ),
-];
-
-/// Fields a projection reads only through a method on their own type.
-///
-/// A contract may expose a resolved answer rather than the field, and the
-/// generator is right to ask for the answer. Naming the accessor here keeps
-/// that legitimate indirection from reading as a dead field, and keeps the
-/// check from matching a method name as ubiquitous as `validate`.
-const FIELD_ACCESSORS: &[(&str, &str, &str)] = &[(
-    "ConnectivityContract",
-    "dialect_aliases",
-    "dialect_canonical_name",
-)];
-
-/// Persisted fields that reach no projection, and why.
-///
-/// Each entry is a claim that the field legitimately cannot change the deck,
-/// the report, or the materialized buffers, such as a schema tag.
-///
-/// `ConnectivityPolicy::width_mismatch` left this table when the ERC began
-/// refusing a mismatched vector connection because of it. The sheet
-/// catalog's settings left it when they were deleted: sheet deletion asks
-/// what becomes of a sheet's objects each time, and page numbers follow
-/// sheet order.
-const INERT_POLICY_FIELDS: &[(&str, &str, &str)] = &[(
-    "ConnectivityContract",
-    "schema_version",
-    "persisted schema tag read by the load-time migration gate; \
-         bookkeeping, not a setting",
-)];
-
-/// Field names declared by `pub struct <name>` in a source file.
-fn struct_fields(code: &str, struct_name: &str) -> Vec<String> {
-    let signature = format!("pub struct {struct_name} {{");
-    let body = braced_body(code, &signature)
-        .unwrap_or_else(|| panic!("`{struct_name}` is not declared as a braced pub struct"));
-    body.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            let rest = line.strip_prefix("pub ")?;
-            let (name, _) = rest.split_once(':')?;
-            let name = name.trim();
-            name.chars()
-                .all(|c| c.is_alphanumeric() || c == '_')
-                .then(|| name.to_owned())
-        })
-        .collect()
-}
-
-/// Whether `code` reads `receiver.field` anywhere.
-///
-/// An optional `()` between the receiver and the dot covers an accessor —
-/// `contract.policy().global_promotion` — which is how shipped code reaches
-/// a private record.
-fn reads_field(code: &str, receivers: &[&str], field: &str) -> bool {
-    let needle = format!(".{field}");
-    let mut consumed = 0usize;
-    let mut rest = code;
-    while let Some(index) = rest.find(&needle) {
-        let absolute = consumed + index;
-        let after = &rest[index + needle.len()..];
-        let boundary = after
-            .chars()
-            .next()
-            .is_none_or(|next| !next.is_alphanumeric() && next != '_');
-        if boundary {
-            let before = code[..absolute].trim_end();
-            let before = before.strip_suffix("()").unwrap_or(before);
-            let receiver: String = before
-                .chars()
-                .rev()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            if receivers.contains(&receiver.as_str()) {
-                return true;
-            }
-        }
-        consumed = absolute + needle.len();
-        rest = &rest[index + needle.len()..];
-    }
-    false
-}
-
-#[test]
-fn persisted_policies_reach_a_projection() {
-    // Design rules and application coordinators produce the projections of
-    // these persisted contracts.
-    let mut declarations: BTreeMap<String, String> = BTreeMap::new();
-    let mut projections: Vec<(String, String, String)> = Vec::new();
-    let roots = app_src_dirs().into_iter().map(|root| ("", root)).chain([
-        ("", design_model_src_dir()),
-        ("design/", design_src_dir()),
-        ("runtime/", simulation_src_dir()),
-    ]);
-    for (prefix, root) in roots {
-        for (path, file) in production_files(&root) {
-            let path = format!("{prefix}{path}");
-            let declares = POLICY_RECORDS
-                .iter()
-                .any(|record| record.declared_in == path);
-            let projects = PROJECTION_MODULES
-                .iter()
-                .find(|(module, _)| path == *module || path.starts_with(*module));
-            if !declares && projects.is_none() {
-                continue;
-            }
-            let code = Source::read(&file).code;
-            if declares {
-                declarations.insert(path.clone(), code.clone());
-            }
-            if let Some((_, output)) = projects {
-                projections.push((path, (*output).to_owned(), code));
-            }
-        }
-    }
-    assert!(
-        !projections.is_empty(),
-        "no projection module was found — PROJECTION_MODULES has gone stale, \
-         and a guard that scans nothing passes forever"
-    );
-
-    let allowed: BTreeMap<(&str, &str), &str> = INERT_POLICY_FIELDS
-        .iter()
-        .map(|(record, field, reason)| ((*record, *field), *reason))
-        .collect();
-    assert_eq!(
-        allowed.len(),
-        INERT_POLICY_FIELDS.len(),
-        "INERT_POLICY_FIELDS contains a duplicate (record, field) pair"
-    );
-
-    let mut declared_fields: BTreeSet<(&str, String)> = BTreeSet::new();
-    let mut inert = Vec::new();
-    let mut now_live = Vec::new();
-
-    for record in POLICY_RECORDS {
-        let code = declarations
-            .get(record.declared_in)
-            .unwrap_or_else(|| panic!("{} is not in the shipped source", record.declared_in));
-        for field in struct_fields(code, record.struct_name) {
-            if NESTED_RECORD_FIELDS
-                .iter()
-                .any(|(owner, nested)| *owner == record.struct_name && *nested == field)
-            {
-                continue;
-            }
-            declared_fields.insert((record.struct_name, field.clone()));
-            let accessor = FIELD_ACCESSORS
-                .iter()
-                .find(|(owner, name, _)| *owner == record.struct_name && *name == field)
-                .map(|(_, _, accessor)| *accessor);
-            let reached = projections.iter().find(|(_, _, projection)| {
-                reads_field(projection, record.receivers, &field)
-                    || accessor
-                        .is_some_and(|accessor| projection.contains(&format!(".{accessor}(")))
-            });
-            match (reached, allowed.get(&(record.struct_name, field.as_str()))) {
-                (None, None) => inert.push(format!("  {}::{field}", record.struct_name)),
-                (Some((path, output, _)), Some(_)) => now_live.push(format!(
-                    "  {}::{field} — {output}, via {path}",
-                    record.struct_name
-                )),
-                _ => {}
-            }
-        }
-    }
-
-    let missing: Vec<String> = allowed
-        .keys()
-        .filter(|(record, field)| !declared_fields.contains(&(*record, (*field).to_owned())))
-        .map(|(record, field)| format!("  {record}::{field}"))
-        .collect();
-
-    let mut failures = String::new();
-    if !inert.is_empty() {
-        failures.push_str(&format!(
-            "\nPersisted policy fields that reach no projection:\n{}\n\
-             The project stores the field and the manager edits it, so a user \
-             believes it does something. Wire it into the deck, the report or \
-             the materialized buffers, delete it, or say in \
-             INERT_POLICY_FIELDS why it legitimately cannot move any of them.\n",
-            inert.join("\n")
-        ));
-    }
-    if !now_live.is_empty() {
-        failures.push_str(&format!(
-            "\nINERT_POLICY_FIELDS entries that now reach a projection:\n{}\n\
-             Delete them.\n",
-            now_live.join("\n")
-        ));
-    }
-    if !missing.is_empty() {
-        failures.push_str(&format!(
-            "\nINERT_POLICY_FIELDS entries for fields that no longer exist:\n{}\n\
-             Delete them.\n",
-            missing.join("\n")
-        ));
-    }
-    assert!(failures.is_empty(), "{failures}");
-}
-
-// =============================================================================
-// G5 — a specification verdict is the judge's
+// G4 — a specification verdict is the judge's
 // =============================================================================
 
 /// The spellings of a specification verdict reached without the judge.

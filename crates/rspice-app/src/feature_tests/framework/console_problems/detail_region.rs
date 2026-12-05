@@ -108,9 +108,12 @@ fn the_detail_region_states_where_the_batch_stands_only_when_it_is_not_current()
         .model
         .workspace
         .content
-        .connectivity
-        .policy
-        .width_mismatch = rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+            rspice_design::drc::DrcSeverity::Warning,
+        )
+        .expect("a severity the rule allows");
     let reason = {
         use rspice_app_state::workbench::app_state::diagnostic_store::listing::RowStanding;
         let listed = listing(&state);

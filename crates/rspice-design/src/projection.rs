@@ -11,8 +11,7 @@
 //! counter in this crate covers every mutation the projection reads. Editing
 //! sessions apply property changes live and commit one undo entry when the
 //! session ends, so `content_version` moves after the edit is already
-//! visible; `topology_version` deliberately ignores property edits;
-//! `ConnectivityContract` carries no revision at all; and
+//! visible; `topology_version` deliberately ignores property edits; and
 //! `DesignManagementCatalog::annotation_mut` hands out unrestricted `&mut`
 //! without advancing the catalog revision. A counter-keyed memo therefore
 //! serves a stale design, which is the one failure this value must not have.
@@ -36,7 +35,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::configuration_set::ConfigurationSetCatalog;
-use crate::connectivity_contract::ConnectivityContract;
 use crate::hierarchy::{
     ConfigurationExecutionPlan, HierarchyContext, HierarchyDocuments, HierarchyResolution,
     HierarchySchematic, HierarchySourceFiles, resolve_hierarchy,
@@ -189,7 +187,7 @@ pub struct DesignProjectionCache {
     /// was taken at has moved.
     inputs: RefCell<Option<Arc<DesignInputs>>>,
     /// The authorities' digest, by the stamps it was taken at.
-    authority: RefCell<Option<([u64; 3], ContentDigest)>>,
+    authority: RefCell<Option<([u64; 2], ContentDigest)>>,
     /// Each cell view's digest, by the stamp it was taken at.
     cell_views: RefCell<HashMap<String, (CellViewStamp, ContentDigest)>>,
 }
@@ -215,7 +213,6 @@ pub struct ProjectionContext<'a, M, F> {
     pub sources: M,
     pub configuration_sets: &'a Stamped<ConfigurationSetCatalog>,
     pub design_management: &'a Stamped<DesignManagementCatalog>,
-    pub connectivity: &'a Stamped<ConnectivityContract>,
     pub project_id: ProjectId,
     pub project_revision: ObjectRevision,
     pub project_sources: &'a ProjectSourceRegistry,
@@ -250,7 +247,6 @@ pub struct DesignProjection {
     schematic_buffers: HashMap<String, ProjectedSchematic>,
     plan: ConfigurationExecutionPlan,
     resolution: HierarchyResolution,
-    connectivity: ConnectivityContract,
     /// Inputs this projection was built from, or `None` when they could not be
     /// digested. A keyless projection is never cached.
     key: Option<DesignProjectionKey>,
@@ -280,7 +276,6 @@ impl std::fmt::Debug for DesignProjection {
             .field("schematic_buffers", &self.schematic_buffers)
             .field("plan", &self.plan)
             .field("resolution", &self.resolution)
-            .field("connectivity", &self.connectivity)
             .field("key", &self.key)
             .field(
                 "memoized_nets",
@@ -299,9 +294,9 @@ impl DesignProjection {
         &self.root
     }
 
-    /// The digest of the design as projected: the project's configuration,
-    /// design-management and connectivity authorities and every cell view,
-    /// the open editor's buffer among them. Equal digests, the same design.
+    /// The digest of the design as projected: the project's configuration
+    /// and design-management authorities and every cell view, the open
+    /// editor's buffer among them. Equal digests, the same design.
     /// `None` where the design could not be digested.
     pub fn design_digest(&self) -> Option<ContentDigest> {
         self.key.as_ref().map(|key| key.design_epoch)
@@ -391,10 +386,6 @@ impl DesignProjection {
         Ok(self)
     }
 
-    pub const fn connectivity(&self) -> &ConnectivityContract {
-        &self.connectivity
-    }
-
     /// One cell view's net summary, extracted on first demand and retained
     /// for the life of the projection.
     ///
@@ -445,11 +436,10 @@ pub struct DesignProjectionKey {
 /// across calls for as long as every stamp it was taken at stands.
 #[derive(Debug)]
 struct DesignInputs {
-    /// The stamps of the configuration, design-management, and connectivity
-    /// authorities, in that order.
-    authority: [u64; 3],
-    /// Digest over the configuration, design-management, and connectivity
-    /// authorities.
+    /// The stamps of the configuration and design-management authorities,
+    /// in that order.
+    authority: [u64; 2],
+    /// Digest over the configuration and design-management authorities.
     authority_epoch: ContentDigest,
     /// Content digest per cell view, keyed exactly as the projection keys its
     /// buffers and ordered so the fold over them is deterministic.
@@ -482,7 +472,7 @@ impl DesignInputs {
     /// stamps, origins and read-only markers.
     fn stands<'s>(
         &self,
-        authority: [u64; 3],
+        authority: [u64; 2],
         active_key: &str,
         mut sources: impl ExactSizeIterator<Item = (&'s str, SchematicSource<'s>)>,
     ) -> bool {
@@ -771,7 +761,6 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             schematic_buffers,
             plan,
             resolution,
-            connectivity: (**self.connectivity).clone(),
             key,
             nets: Mutex::new(HashMap::new()),
             occurrences: Mutex::new(HashMap::new()),
@@ -865,7 +854,6 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
         let authority = [
             self.configuration_sets.stamp(),
             self.design_management.stamp(),
-            self.connectivity.stamp(),
         ];
         let active_key = self.active_buffer_key(active_reference);
         let active = active_schematic.projection_source();
@@ -887,8 +875,6 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
                 hash_serialized(&mut hasher, &**self.configuration_sets)?;
                 hasher.update([0xff]);
                 hash_serialized(&mut hasher, &**self.design_management)?;
-                hasher.update([0xff]);
-                hash_serialized(&mut hasher, &**self.connectivity)?;
                 let epoch = ContentDigest::from_bytes(hasher.finalize().into());
                 *self.cache.authority.borrow_mut() = Some((authority, epoch));
                 epoch

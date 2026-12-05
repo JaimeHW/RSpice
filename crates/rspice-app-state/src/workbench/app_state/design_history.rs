@@ -39,7 +39,6 @@ mod stimulus_readoption;
 mod test_catalog;
 mod veriloga_build;
 
-pub use design_policy_edit::DesignPolicy;
 pub use hierarchy_extraction::validate_hierarchy_target_unreferenced;
 #[cfg(any(test, feature = "test-support"))]
 pub use library_operation::DRAWINGS_TAKEN;
@@ -1477,7 +1476,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.apply_before(state),
             Self::PhysicalLayoutEdit(record) => record.apply_before(state),
             Self::LibraryReferenceEdit(record) => record.apply_before(state),
-            Self::DesignPolicyEdit(record) => record.apply_before(state, effects),
+            Self::DesignPolicyEdit(record) => record.apply_before(state),
         }
     }
 
@@ -1502,7 +1501,7 @@ impl ProjectDesignBody {
             Self::ProjectPropertiesEdit(record) => record.apply_after(state),
             Self::PhysicalLayoutEdit(record) => record.apply_after(state),
             Self::LibraryReferenceEdit(record) => record.apply_after(state),
-            Self::DesignPolicyEdit(record) => record.apply_after(state, effects),
+            Self::DesignPolicyEdit(record) => record.apply_after(state),
         }
     }
 }

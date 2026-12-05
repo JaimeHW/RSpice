@@ -49,7 +49,7 @@ pub struct ProjectWorkspace {
     /// preserve legacy deterministic resolution; once populated, the active
     /// configuration is the exact authority used by preflight and netlisting.
     ///
-    /// This and the three authorities below are stamped: the design checks
+    /// This and the two authorities below are stamped: the design checks
     /// and the design projection reuse what they derived from each until a
     /// mutable access to it issues a new stamp.
     #[serde(default)]
@@ -60,10 +60,6 @@ pub struct ProjectWorkspace {
     /// configuration set describes how that identity is executed.
     #[serde(default)]
     pub design_management: Stamped<rspice_design_model::design_management::DesignManagementCatalog>,
-    /// Project-owned bus-width and global-net policy. Older projects migrate
-    /// to strict fail-closed defaults instead of inheriting UI state.
-    #[serde(default)]
-    pub connectivity: Stamped<rspice_design::connectivity_contract::ConnectivityContract>,
     /// Project-owned design-rule severities. Which findings block a sign-off
     /// is a decision the team shares, so it is versioned with the project
     /// rather than kept per install; a project that has decided nothing stores
@@ -226,7 +222,6 @@ impl Default for ProjectWorkspace {
             project: ProjectDescriptor::default(),
             configuration_sets: Stamped::default(),
             design_management: Stamped::default(),
-            connectivity: Stamped::default(),
             design_rules: Stamped::default(),
             standard_value_series: rspice_vocabulary::quantity::ESeries::default(),
             active_view: active_view.clone(),

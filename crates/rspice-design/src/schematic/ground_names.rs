@@ -18,8 +18,8 @@ pub const GROUND_ALIASES: [&str; 4] = ["0", "GND", "GND!", "GROUND"];
 /// `true` when `name` denotes the reference node under any dialect the engine
 /// can be asked to run.
 ///
-/// `name` is a net's name after the project's connectivity contract has
-/// promoted it, which is the name every extracted net and terminal carries.
+/// `name` is a net's name as extracted, which is the name every net and
+/// terminal carries.
 /// `VSS`, `VEE`, `AGND` and friends are ordinary supply rails: no dialect ties
 /// them to node `0`, so neither does this.
 pub fn is_ground_reference(name: &str) -> bool {

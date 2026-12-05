@@ -17,7 +17,6 @@ crates, and refuses egui, eframe, winit, wgpu and rfd in its closure.
 | :--- | :--- |
 | `schematic` | `SchematicDocument`, the persisted drawing: components, wires, buses and taps, net labels, junctions, probes, design notes, documentation shapes and the validated-save journal. `owned::Schematic`, the editable document with identity allocation, nested operation scopes and bounded undo history. `component_type::ComponentType`, whose `ALL` is the pinned list of component kinds. The document edits (placement, wiring, buses, arrays, clipboard, deletion, movement, stretch, replacement) and the built-in XSPICE and generated Verilog-A device catalogs. `component_palette`, the one taxonomy of placeable parts, whose `part_kind_name` is the name a placed part goes by everywhere |
 | `connectivity` | `extract` and `extract_with_hierarchy`: wires, junctions, terminals, net labels, interface ports, bus taps and ground become nets here and nowhere else; bus analysis, deck and display bit names, and the per-terminal net summary |
-| `connectivity_contract` | `ConnectivityContract`: project connectivity policy and the technology and dialect catalogs that declare which net names are equivalent |
 | `hierarchy` | `resolve_hierarchy`: walks placed instances to exact Library/Cell/View bindings, records whether each row was configured or fell back, and names each master once by binding digest. `HierarchySource`, the borrowed symbol, catalog and global-label authority design queries and netlisting share |
 | `configuration_set` | `ConfigurationSetCatalog`: the design root, DUT, executable and stop views, scoped overrides and model profile that take part in netlisting, changed by clone-and-validate transactions |
 | `projection` | `DesignProjection`: the live design paired with the active configuration's execution plan, memoized by content, which runs, checks and exports all read; `ProjectionContext` and `DesignProjectionCache` |
@@ -54,8 +53,8 @@ crates, and refuses egui, eframe, winit, wgpu and rfd in its closure.
 - `schematic::owned::Schematic`: `begin_operation`, the document edits, then
   `end_operation` or `cancel_operation`; `undo` and `redo`.
 - `schematic::component_type::ComponentType::ALL` for every component kind.
-- `hierarchy::HierarchySource::from_workspace(libraries, buffers)` with
-  `with_connectivity(contract)`, or `from_design_projection`; then
+- `hierarchy::HierarchySource::from_workspace(libraries, buffers)` or
+  `from_design_projection`; then
   `connectivity::extract_with_hierarchy` for an `ExtractedConnectivity`.
 - `hierarchy::resolve_hierarchy(context, root, configuration)` for a
   `HierarchyResolution` and its `ConfigurationExecutionPlan`.

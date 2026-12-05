@@ -1,8 +1,8 @@
 //! Design rule setup: the project's rule deck, one row per rule.
 //!
 //! The deck is project state — which findings block a run is a decision the
-//! team shares and the project carries — so it is edited here, beside the
-//! connectivity contract, and not in Preferences, which are the reader's own.
+//! team shares and the project carries — so it is edited here, and not in
+//! Preferences, which are the reader's own.
 //! Each row states the rule's code and default beside the severity this
 //! project sets, so the deck can be audited against what RSpice ships; a
 //! severity below the rule's floor is shown and refused, with the reason.
@@ -19,7 +19,6 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{
     Dialog, DialogChoice, DialogSize, DialogTransactionTone, select_with_disabled,
 };
-use crate::workbench::app_state::design_history::DesignPolicy;
 use crate::workbench::app_state::{Model, PlatformState};
 use crate::workbench::state::WorkbenchSession;
 
@@ -149,11 +148,7 @@ pub fn apply_rule_setup(
     model: &mut Model,
     runs: &mut RunsState,
 ) -> Result<(), String> {
-    let candidate = DesignPolicy {
-        design_rules: rule_setup.draft.clone(),
-        ..DesignPolicy::of(model)
-    };
-    model.publish_design_policy(candidate, None, "change design rule severities")?;
+    model.publish_design_rules(rule_setup.draft.clone(), "change design rule severities")?;
     runs.preflight.invalidate();
     model.publish_rule_deck_issues(runs.slot_facts(review_markers));
     *rule_setup = RuleSetupDialogState::default();

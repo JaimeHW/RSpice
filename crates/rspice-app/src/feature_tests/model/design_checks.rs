@@ -339,7 +339,7 @@ fn publishing_an_active_receipt_refreshes_the_canvas_projection() {
 }
 
 #[test]
-fn connectivity_changes_stale_previously_current_receipts() {
+fn rule_deck_changes_stale_previously_current_receipts() {
     let mut state = AppState::default();
     state
         .publish_active_design_check_result(completed_result())
@@ -353,9 +353,12 @@ fn connectivity_changes_stale_previously_current_receipts() {
         .model
         .workspace
         .content
-        .connectivity
-        .policy
-        .width_mismatch = rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+            rspice_design::drc::DrcSeverity::Warning,
+        )
+        .expect("a severity the rule allows");
 
     assert!(matches!(
         state.active_design_check_status(),

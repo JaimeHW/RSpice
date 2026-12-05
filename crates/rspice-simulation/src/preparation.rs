@@ -356,7 +356,7 @@ impl std::fmt::Display for PreparationError {
 /// travels with the run rather than stopping it.
 ///
 /// `config` is the configuration the project checks `root` under, from the
-/// caller that owns the project: its rule deck and its connectivity policy.
+/// caller that owns the project: its rule deck and its waivers.
 /// The gate does not build its own. When it did, a rule the deck demoted
 /// still refused the run, and one it promoted to an error passed every run
 /// path that skipped preflight.

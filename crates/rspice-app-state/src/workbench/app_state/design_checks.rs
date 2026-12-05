@@ -1263,17 +1263,14 @@ impl Model {
     /// the run refused, and the gate checked every root under the shipped
     /// defaults whatever the project had decided.
     ///
-    /// It carries the project's rule deck and its connectivity policy — the
-    /// width-mismatch rule reads the policy from here, and was reading the
-    /// default — the waivers stored with the subject and every schematic it
-    /// may instantiate, so a waived error is waived for the run gate as it is
-    /// on the page, and asks for a ground where the subject is a design of
-    /// its own.
+    /// It carries the project's rule deck and the waivers stored with the
+    /// subject and every schematic it may instantiate, so a waived error is
+    /// waived for the run gate as it is on the page, and asks for a ground
+    /// where the subject is a design of its own.
     pub fn design_check_config(&self, subject: &CellViewRef) -> DrcConfig {
         DrcConfig {
             check_missing_ground: asks_for_ground(self, subject),
             severity_overrides: self.workspace.content.design_rules.severity_overrides(),
-            connectivity: self.workspace.content.connectivity.policy.clone(),
             waivers: self.check_waivers(subject),
             deck_reads: deck_reads(self, subject),
             ..DrcConfig::default()
@@ -1392,11 +1389,11 @@ pub(in crate::workbench) fn live_input_digest(
 ///
 /// The cellviews its walk reaches and every cellview an instance in them
 /// names, each as the configured design projects it; how the plan bound the
-/// instances the walk followed it at; the deck's global nodes; the library,
-/// the connectivity contract and the rule deck. Read off the same projection
-/// and the same walk the check takes, so an edit to a cellview the check
-/// never read leaves its findings current, and an edit to one it read, or to
-/// a binding that decided where it went, stales them.
+/// instances the walk followed it at; the deck's global nodes; the library
+/// and the rule deck. Read off the same projection and the same walk the
+/// check takes, so an edit to a cellview the check never read leaves its
+/// findings current, and an edit to one it read, or to a binding that decided
+/// where it went, stales them.
 ///
 /// It used to digest every schematic buffer in the project, so drawing in one
 /// cellview staled the findings of every other.
@@ -1475,7 +1472,6 @@ fn design_check_input_digest(
         &reads.bindings,
         &reads.globals,
         model.library_manager.revision(),
-        projection.connectivity(),
         profile,
     ))
     .map_err(|error| format!("could not encode design-check inputs: {error}"))?;

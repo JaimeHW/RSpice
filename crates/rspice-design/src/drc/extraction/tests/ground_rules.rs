@@ -2,62 +2,18 @@
 //!
 //! The extractor merges every net a ground name labels — `0`, `GND`, `GND!`,
 //! `GROUND`, any case — into the ground net, and the netlister writes it as
-//! node 0. Every rule here is held to that, under the default contract and
-//! under a technology global-net catalog that promotes `GND!` onto `GND`, flat
-//! and one level down. A ground label can still lose its net to a name that
-//! claimed the net first, and then the deck writes that name.
+//! node 0. Every rule here is held to that, flat and one level down. A
+//! ground label can still lose its net to a name that claimed the net first,
+//! and then the deck writes that name.
 
 use super::*;
-use crate::connectivity_contract::{
-    ConnectivityAliasGroup, ConnectivityContract, ConnectivityPolicy, GlobalNetPromotionPolicy,
-    TechnologyGlobalNetCatalog,
-};
 
-/// The project contract every new project starts with: `GND!` is a global
-/// declared by its own `!`, and nothing promotes it.
-fn unaliased() -> ConnectivityContract {
-    ConnectivityContract::default()
-}
-
-/// A contract whose technology global-net catalog holds the groups
-/// `(canonical, aliases)`.
-fn catalog(groups: &[(&str, &[&str])]) -> ConnectivityContract {
-    let contract = ConnectivityContract {
-        policy: ConnectivityPolicy {
-            global_promotion: GlobalNetPromotionPolicy::TechnologyDefinedOnly,
-            ..ConnectivityPolicy::default()
-        },
-        technology_global_nets: Some(TechnologyGlobalNetCatalog {
-            authority: "demo-pdk@1.0".to_owned(),
-            nets: groups
-                .iter()
-                .map(|(canonical_name, aliases)| ConnectivityAliasGroup {
-                    canonical_name: (*canonical_name).to_owned(),
-                    aliases: aliases.iter().map(|alias| (*alias).to_owned()).collect(),
-                })
-                .collect(),
-        }),
-        ..ConnectivityContract::default()
-    };
-    contract.validate().expect("the catalog is valid");
-    contract
-}
-
-/// A catalog that promotes `GND!` onto `GND` and `VDD!` onto `VDD`.
-fn aliased() -> ConnectivityContract {
-    catalog(&[("GND", &[]), ("VDD", &[])])
-}
-
-/// `top` checked with every rule on under `contract`, the way the run gate
-/// checks it. A global is declared by a label in the project's views, so the
-/// views that label one are among `views`.
-fn checked_under(
-    contract: &ConnectivityContract,
-    top: &SchematicDocument,
-    views: &HashMap<String, SchematicDocument>,
-) -> DrcResult {
+/// `top` checked with every rule on, the way the run gate checks it. A global
+/// is declared by a label in the project's views, so the views that label one
+/// are among `views`.
+fn checked(top: &SchematicDocument, views: &HashMap<String, SchematicDocument>) -> DrcResult {
     let libraries = LibraryCatalog::default();
-    let hierarchy = HierarchySource::from_workspace(&libraries, views).with_connectivity(contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, views);
     run_check_with_hierarchy(top, &hierarchy, DrcConfig::default())
 }
 
@@ -163,24 +119,21 @@ fn only(cell: &str) -> SchematicDocument {
     }
 }
 
-/// A design returned only through `GND!` is returned to node 0, promoted or
-/// not, so it has its ground and nothing says otherwise.
+/// A design returned only through `GND!` is returned to node 0, so it has
+/// its ground and nothing says otherwise.
 #[test]
 fn a_design_returned_only_through_a_ground_global_has_its_ground() {
     let views = buffers([("top", grounded_by_bang())]);
-    let top = &views["work/top/schematic"];
-    for contract in [unaliased(), aliased()] {
-        let result = checked_under(&contract, top, &views);
-        for kind in [
-            DrcViolationType::MissingGround,
-            DrcViolationType::GroundNotNodeZero,
-        ] {
-            assert!(
-                of_type(&result, kind).is_empty(),
-                "{kind:?}: {:?}",
-                result.violations()
-            );
-        }
+    let result = checked(&views["work/top/schematic"], &views);
+    for kind in [
+        DrcViolationType::MissingGround,
+        DrcViolationType::GroundNotNodeZero,
+    ] {
+        assert!(
+            of_type(&result, kind).is_empty(),
+            "{kind:?}: {:?}",
+            result.violations()
+        );
     }
 }
 
@@ -189,38 +142,33 @@ fn a_design_returned_only_through_a_ground_global_has_its_ground() {
 #[test]
 fn a_ground_global_below_the_subject_grounds_the_design() {
     let views = buffers([("leg", grounded_by_bang())]);
-    for contract in [unaliased(), aliased()] {
-        let result = checked_under(&contract, &only("leg"), &views);
-        for kind in [
-            DrcViolationType::MissingGround,
-            DrcViolationType::GroundNotNodeZero,
-        ] {
-            assert!(
-                of_type(&result, kind).is_empty(),
-                "{kind:?}: {:?}",
-                result.violations()
-            );
-        }
+    let result = checked(&only("leg"), &views);
+    for kind in [
+        DrcViolationType::MissingGround,
+        DrcViolationType::GroundNotNodeZero,
+    ] {
+        assert!(
+            of_type(&result, kind).is_empty(),
+            "{kind:?}: {:?}",
+            result.violations()
+        );
     }
 }
 
 /// V1 from `vdd` to `0` beside V2 from `vdd` to ground, however the drawing
 /// spells it, is two sources across one pair of nodes of the deck: a loop the
-/// engine refuses, promoted or not.
+/// engine refuses.
 #[test]
 fn sources_into_node_zero_under_any_ground_name_close_a_loop() {
     for ground in ["GND!", "gnd!", "GND", "Ground"] {
         let views = buffers([("top", sources_across(ground))]);
-        let top = &views["work/top/schematic"];
-        for contract in [unaliased(), aliased()] {
-            let result = checked_under(&contract, top, &views);
-            assert_eq!(
-                of_type(&result, DrcViolationType::SourceToSource).len(),
-                1,
-                "{ground}: {:?}",
-                result.violations()
-            );
-        }
+        let result = checked(&views["work/top/schematic"], &views);
+        assert_eq!(
+            of_type(&result, DrcViolationType::SourceToSource).len(),
+            1,
+            "{ground}: {:?}",
+            result.violations()
+        );
     }
 }
 
@@ -244,15 +192,13 @@ fn a_loop_across_cellviews_closes_through_a_ground_global() {
     ]);
     top.components.push(instance(9, "X1", "rail"));
 
-    for contract in [unaliased(), aliased()] {
-        let result = checked_under(&contract, &top, &views);
-        assert_eq!(
-            of_type(&result, DrcViolationType::SourceToSource).len(),
-            1,
-            "{:?}",
-            result.violations()
-        );
-    }
+    let result = checked(&top, &views);
+    assert_eq!(
+        of_type(&result, DrcViolationType::SourceToSource).len(),
+        1,
+        "{:?}",
+        result.violations()
+    );
 }
 
 const GND_WRITTEN_AS_VSS: &str =
@@ -263,7 +209,7 @@ const GND_WRITTEN_AS_VSS: &str =
 #[test]
 fn a_ground_label_whose_net_took_another_name_is_an_error() {
     let views = buffers([("top", ground_label_after_vss())]);
-    let result = checked_under(&unaliased(), &views["work/top/schematic"], &views);
+    let result = checked(&views["work/top/schematic"], &views);
 
     let stray = of_type(&result, DrcViolationType::GroundNotNodeZero);
     assert_eq!(stray.len(), 1, "{:?}", result.violations());
@@ -301,7 +247,7 @@ fn a_ground_label_lost_to_a_port_involves_the_port() {
     drawing.components.push(port);
     drawing.net_labels.push(NetLabel::new(900, pin, "GND"));
     let views = buffers([("top", drawing)]);
-    let result = checked_under(&unaliased(), &views["work/top/schematic"], &views);
+    let result = checked(&views["work/top/schematic"], &views);
 
     let stray = of_type(&result, DrcViolationType::GroundNotNodeZero);
     assert_eq!(stray.len(), 1, "{:?}", result.violations());
@@ -336,7 +282,7 @@ fn ground_labels_of_one_name_lose_one_node_and_are_stated_once() {
     drawing.net_labels.push(NetLabel::new(900, vss, "GND"));
     drawing.net_labels.push(NetLabel::new(901, vee, "GND"));
     let views = buffers([("top", drawing)]);
-    let result = checked_under(&unaliased(), &views["work/top/schematic"], &views);
+    let result = checked(&views["work/top/schematic"], &views);
 
     let keys = of_type(&result, DrcViolationType::GroundNotNodeZero)
         .into_iter()
@@ -350,7 +296,7 @@ fn ground_labels_of_one_name_lose_one_node_and_are_stated_once() {
 fn a_ground_label_below_the_subject_is_stated_inside_its_occurrence() {
     let views = buffers([("leg", ground_label_after_vss())]);
 
-    let result = checked_under(&unaliased(), &only("leg"), &views);
+    let result = checked(&only("leg"), &views);
     let stray = of_type(&result, DrcViolationType::GroundNotNodeZero);
     assert_eq!(stray.len(), 1, "{:?}", result.violations());
     let DrcLocation::InsideInstance { path, view, inner } = &stray[0].location else {
@@ -382,13 +328,13 @@ fn a_ground_label_below_the_subject_is_stated_inside_its_occurrence() {
 
 /// Every ground name is node 0 however it is spelled, and so is any label
 /// that shares its net with a ground symbol, which names the net `0`. A
-/// ground label whose net took another name is not, whether an earlier label
-/// claimed the net or the project's catalog promotes the label onto a rail.
+/// ground label whose net took another name, because an earlier label
+/// claimed the net, is not.
 #[test]
 fn a_ground_name_is_judged_by_the_node_its_net_is_written_as() {
-    let stray = |contract: &ConnectivityContract, drawing: SchematicDocument| {
+    let stray = |drawing: SchematicDocument| {
         let views = buffers([("top", drawing)]);
-        let result = checked_under(contract, &views["work/top/schematic"], &views);
+        let result = checked(&views["work/top/schematic"], &views);
         messages(&result, DrcViolationType::GroundNotNodeZero)
     };
     for ground in ["0", "GND", "gnd", "Ground", "GND!", "gnd!"] {
@@ -396,29 +342,10 @@ fn a_ground_name_is_judged_by_the_node_its_net_is_written_as() {
             two(1, ComponentType::VoltageSource, "V1", "in", ground),
             two(2, ComponentType::Resistor, "R1", "in", ground),
         ]);
-        assert_eq!(
-            stray(&unaliased(), returned),
-            Vec::<String>::new(),
-            "{ground}"
-        );
+        assert_eq!(stray(returned), Vec::<String>::new(), "{ground}");
     }
-    assert_eq!(
-        stray(&unaliased(), tied_to_ground("GND!")),
-        Vec::<String>::new()
-    );
-    assert_eq!(
-        stray(&unaliased(), ground_label_after_vss()),
-        [GND_WRITTEN_AS_VSS]
-    );
-
-    let returned_through_gnd = labelled(vec![
-        two(1, ComponentType::VoltageSource, "V1", "in", "GND"),
-        two(2, ComponentType::Resistor, "R1", "in", "0"),
-    ]);
-    assert_eq!(
-        stray(&catalog(&[("VSS", &["GND"])]), returned_through_gnd),
-        [GND_WRITTEN_AS_VSS]
-    );
+    assert_eq!(stray(tied_to_ground("GND!")), Vec::<String>::new());
+    assert_eq!(stray(ground_label_after_vss()), [GND_WRITTEN_AS_VSS]);
 }
 
 /// The top of a design that drives `VDD!` from V1 into a load, beside an
@@ -442,7 +369,7 @@ const VDD_TIED: &str = "Global net 'VDD!' is tied to ground here: the deck write
 #[test]
 fn a_supply_global_tied_to_ground_in_one_cellview_is_an_error() {
     let views = buffers([("tie", tied_to_ground("VDD!"))]);
-    let result = checked_under(&unaliased(), &supplied_beside("tie"), &views);
+    let result = checked(&supplied_beside("tie"), &views);
 
     let tied = of_type(&result, DrcViolationType::SupplyTiedToGround);
     assert_eq!(tied.len(), 1, "{:?}", result.violations());
@@ -487,7 +414,7 @@ fn a_supply_global_tied_to_ground_in_one_cellview_is_an_error() {
 fn a_global_and_a_ground_label_on_one_net_are_judged_by_the_name_the_net_took() {
     let findings = |cell: SchematicDocument| {
         let views = buffers([("tie", cell)]);
-        let result = checked_under(&unaliased(), &supplied_beside("tie"), &views);
+        let result = checked(&supplied_beside("tie"), &views);
         (
             messages(&result, DrcViolationType::SupplyTiedToGround),
             messages(&result, DrcViolationType::GroundNotNodeZero),
@@ -518,7 +445,7 @@ fn a_global_and_a_ground_label_on_one_net_are_judged_by_the_name_the_net_took() 
 #[test]
 fn a_global_tied_to_ground_is_a_finding_only_where_the_design_parts_it() {
     let tied = |top: &SchematicDocument, views: &HashMap<String, SchematicDocument>| {
-        let result = checked_under(&unaliased(), top, views);
+        let result = checked(top, views);
         (
             of_type(&result, DrcViolationType::SupplyTiedToGround).len(),
             of_type(&result, DrcViolationType::SourceToSource).len(),
@@ -550,71 +477,4 @@ fn a_global_tied_to_ground_is_a_finding_only_where_the_design_parts_it() {
     ]);
     returned.components.push(instance(9, "X1", "tie"));
     assert_eq!(tied(&returned, &views), (0, 0));
-}
-
-/// `parts` with every label whose name starts with `V` drawn as a supply
-/// symbol.
-fn supplied(parts: Vec<(Component, Vec<(&str, &str)>)>) -> SchematicDocument {
-    use crate::schematic::net_label::{NetLabelKind, SupplyGlyph};
-    let mut document = labelled(parts);
-    for label in &mut document.net_labels {
-        if label.name.starts_with('V') {
-            label.kind = NetLabelKind::Supply {
-                glyph: SupplyGlyph::for_name(&label.name),
-            };
-        }
-    }
-    document
-}
-
-/// Under a technology catalog, a supply symbol naming a rail the catalog
-/// does not hold is an error where it is drawn, once per rail and inside the
-/// occurrence of a cell; a rail the catalog defines, or an alias of one, is
-/// not. Under the default contract every supply declares its own global.
-#[test]
-fn a_supply_rail_outside_the_technology_catalog_is_an_error() {
-    let views = buffers([(
-        "rail",
-        supplied(vec![two(1, ComponentType::Resistor, "RN", "VEE", "0")]),
-    )]);
-    let mut top = supplied(vec![
-        two(1, ComponentType::VoltageSource, "V1", "VCC", "0"),
-        two(2, ComponentType::Resistor, "RL", "VCC", "VDDX"),
-        two(3, ComponentType::Resistor, "RM", "VDDX", "0"),
-    ]);
-    top.components.push(instance(9, "X1", "rail"));
-    let contract = catalog(&[("GND", &[]), ("VDD", &["VCC"])]);
-
-    let result = checked_under(&contract, &top, &views);
-    let unknown = of_type(&result, DrcViolationType::UnknownSupplyRail);
-    assert_eq!(unknown.len(), 2, "{:?}", result.violations());
-    assert_eq!(unknown[0].severity, DrcSeverity::Error);
-    assert_eq!(
-        unknown[0].message,
-        "Supply 'VDDX' is not a global net of technology 'demo-pdk@1.0': the deck writes it \
-         as a node of this cellview alone"
-    );
-    assert_eq!(
-        unknown[0].location,
-        DrcLocation::NetLabel {
-            name: "VDDX".to_owned()
-        }
-    );
-    let DrcLocation::InsideInstance { path, inner, .. } = &unknown[1].location else {
-        panic!("stated inside the occurrence: {:?}", unknown[1].location);
-    };
-    assert_eq!(path.to_string(), "/X1");
-    assert_eq!(
-        inner.as_ref(),
-        &DrcLocation::NetLabel {
-            name: "VEE".to_owned()
-        }
-    );
-
-    let result = checked_under(&unaliased(), &top, &views);
-    assert!(
-        of_type(&result, DrcViolationType::UnknownSupplyRail).is_empty(),
-        "{:?}",
-        result.violations()
-    );
 }

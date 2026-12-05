@@ -82,18 +82,6 @@ pub struct DrcConfig {
     /// configuration a pass was checked under with the one it is dispatched
     /// under, and a hashed map's order is its hasher's, not its content's.
     pub severity_overrides: BTreeMap<DrcViolationType, DrcSeverity>,
-    /// The project's connectivity policy, as the check must apply it.
-    ///
-    /// A checker that defaulted this would be inventing project policy, so the
-    /// caller passes the contract the project actually persisted; the default
-    /// here is the contract's own default, which blocks a mismatched vector
-    /// connection.
-    ///
-    /// It serializes into the check's input digest — changing the policy has to
-    /// invalidate a cached report — but never deserializes back: the project
-    /// contract is the only authority that may set it.
-    #[serde(skip_deserializing)]
-    pub connectivity: crate::connectivity_contract::ConnectivityPolicy,
     /// Nets the deck reads by name at its top, outside any drawn instance:
     /// the supply a connect rule tracks, as `connect d2a #(.vsup(vdrv))`
     /// reads `vdrv`. Each reads its node as surely as a terminal on it
@@ -127,7 +115,6 @@ impl Default for DrcConfig {
             check_shorted_outputs: true,
             min_connections: 2,
             severity_overrides: BTreeMap::new(),
-            connectivity: crate::connectivity_contract::ConnectivityPolicy::default(),
             deck_reads: BTreeSet::new(),
             waivers: super::CheckWaivers::default(),
         }
@@ -1204,37 +1191,20 @@ pub(super) fn append_off_sheet_connector_violations(
 
 /// Report every vector connection whose two ends declare different widths.
 ///
-/// An error under either [`crate::connectivity_contract::BundleWidthMismatchPolicy`]: a
-/// mismatched join that reaches the checker is one the netlister refuses
-/// whatever the policy says, because emitting it would mean inventing or
-/// dropping conductors (see `rspice_simulation::netlist_gen::vector_nets`).
-/// Under `ExplicitSliceOrExtend` the project has said it will slice or extend
-/// deliberately, and a bus at least as wide as the connection can be, so the
-/// finding says how; it was stated as a warning there, which let preflight
-/// pass a design the run then refused to netlist.
+/// Always an error: a mismatched join is one the netlister refuses, because
+/// emitting it would mean inventing or dropping conductors (see
+/// `rspice_simulation::netlist_gen::vector_nets`).
 pub(super) fn append_vector_width_violations(
     connectivity: &ExtractedConnectivity,
-    policy: &crate::connectivity_contract::ConnectivityPolicy,
     result: &mut DrcResult,
     severity_overrides: &BTreeMap<DrcViolationType, DrcSeverity>,
 ) {
     let mut next_id = result.total_count();
     for mismatch in &connectivity.vector_nets.mismatches {
-        let sliceable = policy.width_mismatch
-            == crate::connectivity_contract::BundleWidthMismatchPolicy::ExplicitSliceOrExtend
-            && mismatch.found_width >= mismatch.declared_width;
-        let message = if sliceable {
-            format!(
-                "{}; tap an explicit slice of the bus to connect it",
-                mismatch.message()
-            )
-        } else {
-            mismatch.message()
-        };
         let mut violation = DrcViolation::new(
             next_id,
             DrcViolationType::VectorWidthMismatch,
-            message,
+            mismatch.message(),
             DrcLocation::Point {
                 x: f64::from(mismatch.point.x),
                 y: f64::from(mismatch.point.y),
@@ -1333,10 +1303,8 @@ pub(super) fn append_case_collision_violations(
 /// label's, keeps it: the extractor reports the conflict as a naming warning,
 /// the net stays apart from ground, and the deck writes that name, so
 /// everything returned through the label is returned to that node instead of
-/// the reference. The same holds for a label the project's connectivity
-/// contract promotes onto a name that is not ground. Either way the drawing
-/// says ground where the deck does not. A label on no net is the orphan-label
-/// rule's.
+/// the reference, and the drawing says ground where the deck does not. A
+/// label on no net is the orphan-label rule's.
 pub(super) fn append_ground_not_node_zero(
     schematic: &crate::schematic::document::SchematicDocument,
     connectivity: &ExtractedConnectivity,
@@ -1362,8 +1330,7 @@ pub(super) fn append_ground_not_node_zero(
             continue;
         }
         // What gave the net the name it took instead: an earlier label on it,
-        // or the interface port it continues through. A name the project's
-        // connectivity contract promoted the label onto is no object.
+        // or the interface port it continues through.
         let namer = labels
             .iter()
             .find(|other| {
@@ -1406,59 +1373,6 @@ pub(super) fn append_ground_not_node_zero(
                 .collect(),
         );
         if let Some(severity) = severity_overrides.get(&DrcViolationType::GroundNotNodeZero) {
-            violation.severity = *severity;
-        }
-        result.add_violation(violation);
-        next_id += 1;
-    }
-}
-
-/// Report each supply rail the technology's global-net catalog does not hold,
-/// at the first label that names it, when that catalog alone promotes
-/// globals.
-///
-/// The deck writes such a label as a node of the cellview it is drawn in, so
-/// the design-wide rail its symbol shows reaches nothing outside it. A ground
-/// name is the ground rules' to judge.
-pub(super) fn append_unknown_supply_rails(
-    schematic: &crate::schematic::document::SchematicDocument,
-    hierarchy: &crate::hierarchy::HierarchySource<'_>,
-    result: &mut DrcResult,
-    severity_overrides: &BTreeMap<DrcViolationType, DrcSeverity>,
-) {
-    let Some(authority) = hierarchy.technology_global_authority() else {
-        return;
-    };
-    let mut labels = schematic
-        .net_labels
-        .iter()
-        .filter(|label| label.kind.supply_glyph().is_some() && !label.is_ground())
-        .collect::<Vec<_>>();
-    labels.sort_by_key(|label| label.id);
-    let mut stated = std::collections::HashSet::new();
-    let mut next_id = result.total_count();
-    for label in labels {
-        let Some(declaration) = label.global_declaration() else {
-            continue;
-        };
-        let name = label.name.trim();
-        if hierarchy.canonical_global_label(&declaration).is_some()
-            || !stated.insert(name.to_ascii_lowercase())
-        {
-            continue;
-        }
-        let mut violation = DrcViolation::new(
-            next_id,
-            DrcViolationType::UnknownSupplyRail,
-            format!(
-                "Supply '{name}' is not a global net of technology '{authority}': the deck \
-                 writes it as a node of this cellview alone"
-            ),
-            DrcLocation::NetLabel {
-                name: label.name.clone(),
-            },
-        );
-        if let Some(severity) = severity_overrides.get(&DrcViolationType::UnknownSupplyRail) {
             violation.severity = *severity;
         }
         result.add_violation(violation);

@@ -74,7 +74,7 @@ pub struct RunPreparationInputs<'a, R, A> {
     pub library_folders: &'a [std::path::PathBuf],
     pub compilation: Option<&'a crate::project_veriloga::receipt::ProjectCompileReceipt>,
     /// The configuration the project checks the configured root under — its
-    /// rule deck and its connectivity policy — which the source-check gate
+    /// rule deck and its waivers — which the source-check gate
     /// judges the run by. The project's to decide, so the caller passes it.
     pub design_checks: rspice_design::drc::DrcConfig,
     /// The project's Added lines; the configured root's block ends every

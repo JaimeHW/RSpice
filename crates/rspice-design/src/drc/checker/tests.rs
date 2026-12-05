@@ -1335,57 +1335,33 @@ fn width_mismatch_schematic(bus: &str, port: &str) -> SchematicDocument {
     schematic
 }
 
-fn width_findings(
-    schematic: &SchematicDocument,
-    width_mismatch: crate::connectivity_contract::BundleWidthMismatchPolicy,
-) -> Vec<DrcViolation> {
+fn width_findings(schematic: &SchematicDocument) -> Vec<DrcViolation> {
     let mut result = DrcResult::new();
-    let policy = crate::connectivity_contract::ConnectivityPolicy {
-        width_mismatch,
-        ..crate::connectivity_contract::ConnectivityPolicy::default()
-    };
     let connectivity = crate::connectivity::extract(schematic, |_| None, |_| None);
-    append_vector_width_violations(&connectivity, &policy, &mut result, &BTreeMap::new());
+    append_vector_width_violations(&connectivity, &mut result, &BTreeMap::new());
     result.violations().to_vec()
 }
 
-/// The netlister refuses a mismatched join under either policy, so the check
-/// does too; the permissive policy changes what the finding tells the
-/// designer to do, not whether the run can carry it.
+/// The netlister refuses a mismatched join, so the check does too: a bus
+/// wider than the connection and one too narrow for it are both errors.
 #[test]
-fn a_width_mismatch_blocks_under_either_policy() {
-    use crate::connectivity_contract::BundleWidthMismatchPolicy;
-
-    // The bus is wider than the connection asks for, so an explicit slice
-    // could express what the drawing means.
-    let sliceable = width_mismatch_schematic("DATA[7:0]", "DATA[3:0]");
-    let blocked = width_findings(&sliceable, BundleWidthMismatchPolicy::BlockConnection);
-    assert_eq!(blocked.len(), 1);
-    assert_eq!(
-        blocked[0].violation_type,
-        DrcViolationType::VectorWidthMismatch
-    );
-    assert_eq!(blocked[0].severity, DrcSeverity::Error);
-    assert!(!blocked[0].message.contains("explicit slice"));
-
-    let permitted = width_findings(&sliceable, BundleWidthMismatchPolicy::ExplicitSliceOrExtend);
-    assert_eq!(permitted[0].severity, DrcSeverity::Error);
-    assert!(
-        permitted[0].message.contains("tap an explicit slice"),
-        "{}",
-        permitted[0].message
-    );
-
-    // A bus with too few conductors cannot be sliced into a wider
-    // connection, so neither policy lets it through.
-    let impossible = width_mismatch_schematic("DATA[1:0]", "DATA[3:0]");
-    for policy in BundleWidthMismatchPolicy::ALL {
-        let findings = width_findings(&impossible, policy);
-        assert_eq!(findings.len(), 1, "{policy:?}");
-        assert_eq!(findings[0].severity, DrcSeverity::Error, "{policy:?}");
+fn a_width_mismatch_blocks_the_connection() {
+    for (bus, widths) in [
+        ("DATA[7:0]", ["4 bits", "8 bits"]),
+        ("DATA[1:0]", ["4 bits", "2 bits"]),
+    ] {
+        let findings = width_findings(&width_mismatch_schematic(bus, "DATA[3:0]"));
+        assert_eq!(findings.len(), 1, "{bus}: {findings:?}");
+        assert_eq!(
+            findings[0].violation_type,
+            DrcViolationType::VectorWidthMismatch
+        );
+        assert_eq!(findings[0].severity, DrcSeverity::Error, "{bus}");
         assert!(
-            findings[0].message.contains("4 bits") && findings[0].message.contains("2 bits"),
-            "{}",
+            widths
+                .iter()
+                .all(|width| findings[0].message.contains(width)),
+            "{bus}: {}",
             findings[0].message
         );
     }
@@ -1396,10 +1372,8 @@ fn a_width_mismatch_blocks_under_either_policy() {
 /// a placed instance's terminal of that width would join it.
 #[test]
 fn a_port_joins_only_a_bus_of_its_own_declaration() {
-    use crate::connectivity_contract::BundleWidthMismatchPolicy;
-
     let renamed = width_mismatch_schematic("M[3:0]", "DATA[3:0]");
-    let findings = width_findings(&renamed, BundleWidthMismatchPolicy::BlockConnection);
+    let findings = width_findings(&renamed);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(
         findings[0].violation_type,
@@ -1412,7 +1386,7 @@ fn a_port_joins_only_a_bus_of_its_own_declaration() {
     );
 
     let same = width_mismatch_schematic("DATA[3:0]", "DATA[3:0]");
-    let findings = width_findings(&same, BundleWidthMismatchPolicy::BlockConnection);
+    let findings = width_findings(&same);
     assert!(findings.is_empty(), "{findings:?}");
 }
 

@@ -108,7 +108,6 @@ impl ProjectWorkspace {
             sources: WorkspaceProjectionSources(&self.session.schematic_sessions),
             configuration_sets: &self.content.configuration_sets,
             design_management: &self.content.design_management,
-            connectivity: &self.content.connectivity,
             project_id: self.content.project.id(),
             project_revision: self.content.project.revision(),
             project_sources: &self.content.project_sources,

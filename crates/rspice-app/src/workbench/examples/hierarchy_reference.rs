@@ -75,8 +75,7 @@ pub(crate) const FILTER_PORTS: [&str; 2] = ["A", "B"];
 /// member, so the labelled net carries the member name itself.
 pub(crate) const DATA_BUS: &str = "DATA";
 pub(crate) const DATA_BUS_MEMBER: &str = "DATA<0>";
-/// The trailing `!` is what promotes a label to a global under the default
-/// connectivity contract.
+/// The trailing `!` is what makes a label a global.
 pub(crate) const GLOBAL_SUPPLY_NET: &str = "VDD!";
 pub(crate) const TOP_OUTPUT_NET: &str = "out";
 pub(crate) const SAVED_OUTPUT_EXPRESSION: &str = "V(out)";

@@ -11,8 +11,7 @@ use super::*;
 /// A design checked with every rule on, the way the run gate checks it.
 fn checked(top: &SchematicDocument, views: &HashMap<String, SchematicDocument>) -> DrcResult {
     let libraries = LibraryCatalog::default();
-    let contract = crate::connectivity_contract::ConnectivityContract::default();
-    let hierarchy = HierarchySource::from_workspace(&libraries, views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, views);
     run_check_with_hierarchy(top, &hierarchy, DrcConfig::default())
 }
 

@@ -135,13 +135,12 @@ impl Model {
         Ok(result)
     }
 
-    /// What the live rules are checked under: the deck, the connectivity
-    /// policy and the waivers a check of the cellview uses. Whether it must
+    /// What the live rules are checked under: the deck and the waivers a
+    /// check of the cellview uses. Whether it must
     /// reach a ground is not asked, because no live rule asks it.
     fn live_check_config(&self, subject: &CellViewRef) -> DrcConfig {
         DrcConfig {
             severity_overrides: self.workspace.content.design_rules.severity_overrides(),
-            connectivity: self.workspace.content.connectivity.policy.clone(),
             waivers: self.check_waivers(subject),
             ..DrcConfig::default()
         }
@@ -244,8 +243,7 @@ impl Model {
 /// The digest of what a live check of `subject` reads: its drawing as the
 /// configured design projects it, the cellview every instance in it names —
 /// whose interface decides what its pins are — the deck's global nodes, the
-/// library, the connectivity contract, the rule deck and the nets the deck
-/// reads by name.
+/// library, the rule deck and the nets the deck reads by name.
 ///
 /// Narrower than a check of the cellview's, which reads the whole walk below
 /// it: an edit two levels down changes nothing a live finding says.
@@ -306,7 +304,6 @@ pub(in crate::workbench) fn live_check_digest(
         masters,
         globals,
         model.library_manager.revision(),
-        projection.connectivity(),
         overrides,
         super::deck_reads(model, subject),
     ))

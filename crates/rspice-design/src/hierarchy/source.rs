@@ -1,9 +1,6 @@
 //! Borrowed schematic, catalog and frozen hierarchy authority shared by design queries and netlisting.
 
 use super::{ConfigurationExecutionBinding, ConfigurationExecutionPlan};
-use crate::connectivity_contract::{
-    ConnectivityContract, GlobalAliasComparisonPolicy, GlobalNetPromotionPolicy,
-};
 use crate::library::{Cell, LibraryCatalog, View, ViewType};
 use crate::projection::{ConfigurationExecutionProjection, DesignProjection};
 use crate::resolved_symbol::ResolvedCellSymbol;
@@ -57,7 +54,6 @@ pub struct HierarchySource<'a> {
     libraries: Option<&'a LibraryCatalog>,
     schematic_buffers: Option<&'a dyn SchematicBuffers>,
     execution_plan: Option<ConfigurationExecutionPlan>,
-    connectivity: Option<&'a ConnectivityContract>,
 }
 
 impl<'a> HierarchySource<'a> {
@@ -81,7 +77,6 @@ impl<'a> HierarchySource<'a> {
             libraries: None,
             schematic_buffers: None,
             execution_plan: None,
-            connectivity: None,
         }
     }
 
@@ -97,18 +92,6 @@ impl<'a> HierarchySource<'a> {
         source
     }
 
-    /// Bind the project's exact connectivity contract, so inspection and
-    /// executable generation resolve technology globals and dialect aliases
-    /// identically.
-    ///
-    /// A source with no contract promotes nothing: the contract is the only
-    /// authority on which authored label is a global node, and a source that
-    /// invented one would emit a deck the project disagrees with.
-    pub fn with_connectivity(mut self, contract: &'a ConnectivityContract) -> Self {
-        self.connectivity = Some(contract);
-        self
-    }
-
     /// Bind a frozen design projection to the generator. The plan is cloned
     /// into this read-only source so later workspace edits cannot change a
     /// deck that is already being prepared.
@@ -121,8 +104,7 @@ impl<'a> HierarchySource<'a> {
         source
     }
 
-    /// A frozen design projection's buffers and connectivity without its
-    /// plan, for netlisting one cell view as drawn, as its own top. The
+    /// A frozen design projection's buffers without its plan, for netlisting one cell view as drawn, as its own top. The
     /// plan's instance paths run from the configured root, so they name none
     /// of another cell view's own placements.
     pub fn from_design_projection_as_drawn(
@@ -130,7 +112,6 @@ impl<'a> HierarchySource<'a> {
         projection: &'a DesignProjection,
     ) -> Self {
         Self::from_workspace(libraries, projection.schematic_buffers())
-            .with_connectivity(projection.connectivity())
     }
 
     /// Seal a resolved plan onto buffers indexed without a projection, for a
@@ -149,76 +130,15 @@ impl<'a> HierarchySource<'a> {
         Self::from_design_projection(libraries, projection)
     }
 
-    /// Canonical promoted global for an authored label, when the project
-    /// contract promotes that exact label.
+    /// The global node an authored label names: a label is global when it
+    /// says so itself, by a trailing `!` (a supply symbol's declaration
+    /// carries one), and names its node exactly as written.
     pub fn canonical_global_label(&self, name: &str) -> Option<String> {
-        let contract = self.connectivity?;
-        match contract.policy.global_promotion {
-            GlobalNetPromotionPolicy::ExplicitReviewedDeclaration => {
-                if !name.ends_with('!') {
-                    return None;
-                }
-                if contract.policy.alias_comparison
-                    == GlobalAliasComparisonPolicy::DialectCompatibility
-                    && let Some(canonical) = contract.dialect_canonical_name(name)
-                {
-                    return Some(format!("{canonical}!"));
-                }
-                Some(name.to_owned())
-            }
-            GlobalNetPromotionPolicy::TechnologyDefinedOnly => contract
-                .technology_global_canonical_name(name)
-                .map(str::to_owned),
-        }
+        name.ends_with('!').then(|| name.to_owned())
     }
 
-    /// The technology whose global-net catalog alone promotes labels to
-    /// globals, when the project's contract says so.
-    pub(crate) fn technology_global_authority(&self) -> Option<&'a str> {
-        let contract = self.connectivity?;
-        if contract.policy.global_promotion != GlobalNetPromotionPolicy::TechnologyDefinedOnly {
-            return None;
-        }
-        contract
-            .technology_global_nets
-            .as_ref()
-            .map(|catalog| catalog.authority.as_str())
-    }
-
-    /// Canonical `.GLOBAL` node names in deterministic source order.
+    /// Every `.GLOBAL` node the indexed views declare, sorted and once each.
     pub fn global_net_names(&self) -> Vec<String> {
-        let Some(contract) = self.connectivity else {
-            return Vec::new();
-        };
-        match contract.policy.global_promotion {
-            GlobalNetPromotionPolicy::ExplicitReviewedDeclaration => {
-                let mut canonical = std::collections::BTreeSet::<String>::new();
-                for declaration in self.explicit_global_declarations() {
-                    canonical.insert(
-                        self.canonical_global_label(&declaration)
-                            .unwrap_or(declaration),
-                    );
-                }
-                canonical.into_iter().collect()
-            }
-            GlobalNetPromotionPolicy::TechnologyDefinedOnly => contract
-                .technology_global_nets
-                .as_ref()
-                .map(|catalog| {
-                    let mut names = catalog
-                        .nets
-                        .iter()
-                        .map(|group| group.canonical_name.clone())
-                        .collect::<Vec<_>>();
-                    names.sort();
-                    names.dedup();
-                    names
-                })
-                .unwrap_or_default(),
-        }
-    }
-
-    fn explicit_global_declarations(&self) -> Vec<String> {
         self.schematic_buffers
             .map(SchematicBuffers::explicit_global_declarations)
             .unwrap_or_default()

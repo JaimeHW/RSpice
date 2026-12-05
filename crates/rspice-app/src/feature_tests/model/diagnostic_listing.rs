@@ -81,9 +81,12 @@ fn an_empty_batch_whose_inputs_moved_reads_as_out_of_date() {
         .model
         .workspace
         .content
-        .connectivity
-        .policy
-        .width_mismatch = rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+            rspice_design::drc::DrcSeverity::Warning,
+        )
+        .expect("a severity the rule allows");
 
     let listed = listing(&state);
     assert_eq!(listed.len(), 0);
@@ -235,9 +238,12 @@ fn a_stale_batch_offers_no_route() {
         .model
         .workspace
         .content
-        .connectivity
-        .policy
-        .width_mismatch = rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+            rspice_design::drc::DrcSeverity::Warning,
+        )
+        .expect("a severity the rule allows");
 
     let listing = listing(&state);
     assert_eq!(listing.len(), 1);
@@ -563,9 +569,12 @@ fn one_pass_decides_each_standing_once_and_a_publication_invalidates_it() {
         .model
         .workspace
         .content
-        .connectivity
-        .policy
-        .width_mismatch = rspice_app_state::state::BundleWidthMismatchPolicy::ExplicitSliceOrExtend;
+        .design_rules
+        .set_severity(
+            rspice_design::drc::DrcViolationType::SymbolPinOffGrid,
+            rspice_design::drc::DrcSeverity::Warning,
+        )
+        .expect("a severity the rule allows");
     assert_eq!(listing_in_pass(&state, 7).counts().errors, 1);
     assert_eq!(listing_in_pass(&state, 8).counts().stale, 1);
     assert_eq!(

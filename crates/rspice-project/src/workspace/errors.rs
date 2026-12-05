@@ -8,8 +8,6 @@ pub enum SimulationConfigurationError {
     InvalidConfigurationSetCatalog { message: String },
     #[error("project design-management catalog is invalid: {message}")]
     InvalidDesignManagementCatalog { message: String },
-    #[error("project connectivity contract is invalid: {message}")]
-    InvalidConnectivityContract { message: String },
     #[error("project-owned netlist document is invalid: {message}")]
     InvalidNetlistDocumentProjection { message: String },
     #[error("project-owned Code source registry is invalid: {message}")]

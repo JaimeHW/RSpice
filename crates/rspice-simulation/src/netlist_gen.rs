@@ -691,10 +691,6 @@ pub(crate) fn test_placement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_design::connectivity_contract::{
-        ConnectivityAliasGroup, ConnectivityContract, ConnectivityPolicy, DialectAliasCatalog,
-        GlobalAliasComparisonPolicy, GlobalNetPromotionPolicy, TechnologyGlobalNetCatalog,
-    };
     use rspice_design::library::{Cell, Library, LibraryCatalog, View, ViewType};
     use rspice_design::schematic::bus::{Bus, BusDeclaration, BusSlice, BusTap, BusTapOrientation};
     use rspice_design::schematic::component::LibraryCellInstance;
@@ -2566,52 +2562,6 @@ mod tests {
     }
 
     #[test]
-    fn technology_global_catalog_changes_the_executable_node_authority() {
-        let libraries = LibraryCatalog::default();
-        let mut schematic = Schematic::default();
-        schematic.document_mut_for_test().wires.push(Wire::segment(
-            1,
-            Point::new(0, 0),
-            Point::new(40, 0),
-        ));
-        schematic
-            .document_mut_for_test()
-            .net_labels
-            .push(NetLabel::new(2, Point::new(0, 0), "VCC"));
-        let mut buffers = HashMap::new();
-        buffers.insert("user/top/schematic".to_owned(), schematic.clone());
-        let contract = ConnectivityContract {
-            policy: ConnectivityPolicy {
-                global_promotion: GlobalNetPromotionPolicy::TechnologyDefinedOnly,
-                ..ConnectivityPolicy::default()
-            },
-            technology_global_nets: Some(TechnologyGlobalNetCatalog {
-                authority: "demo-pdk@1.0".to_owned(),
-                nets: vec![ConnectivityAliasGroup {
-                    canonical_name: "VDD".to_owned(),
-                    aliases: vec!["VCC".to_owned()],
-                }],
-            }),
-            ..ConnectivityContract::default()
-        };
-        contract.validate().unwrap();
-        let hierarchy =
-            HierarchySource::from_workspace(&libraries, &buffers).with_connectivity(&contract);
-
-        let result = generate_netlist_hierarchical(
-            &schematic,
-            &[],
-            &hierarchy,
-            &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
-        );
-
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
-        assert!(result.netlist.contains(".GLOBAL VDD"), "{}", result.netlist);
-        assert!(result.nets.contains_key("VDD"), "{:?}", result.nets);
-        assert!(!result.nets.contains_key("VCC"), "{:?}", result.nets);
-    }
-
-    #[test]
     fn a_supply_symbol_declares_its_rail_global_without_a_bang() {
         use rspice_design::schematic::net_label::SupplyGlyph;
         let libraries = LibraryCatalog::default();
@@ -2644,97 +2594,7 @@ mod tests {
         ));
         let mut buffers = HashMap::new();
         buffers.insert("user/top/schematic".to_owned(), schematic.clone());
-        let generate = |contract: &ConnectivityContract| {
-            let hierarchy =
-                HierarchySource::from_workspace(&libraries, &buffers).with_connectivity(contract);
-            generate_netlist_hierarchical(
-                &schematic,
-                &[],
-                &hierarchy,
-                &crate::netlist_gen::NetlistSourceData::new(
-                    &crate::netlist_gen::FixtureSourceFiles,
-                ),
-            )
-        };
-
-        // Declared by placement: both rails are global, and the two VDD
-        // symbols on separate wires are one net.
-        let result = generate(&ConnectivityContract::default());
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
-        assert!(
-            result.netlist.contains(".GLOBAL VDD! VX!"),
-            "{}",
-            result.netlist
-        );
-        assert_eq!(result.nets.len(), 2, "{:?}", result.nets);
-
-        // Under a technology-defined policy only the catalog's rails promote.
-        let contract = ConnectivityContract {
-            policy: ConnectivityPolicy {
-                global_promotion: GlobalNetPromotionPolicy::TechnologyDefinedOnly,
-                ..ConnectivityPolicy::default()
-            },
-            technology_global_nets: Some(TechnologyGlobalNetCatalog {
-                authority: "pdk".to_owned(),
-                nets: vec![ConnectivityAliasGroup {
-                    canonical_name: "VDD".to_owned(),
-                    aliases: Vec::new(),
-                }],
-            }),
-            ..ConnectivityContract::default()
-        };
-        contract.validate().unwrap();
-        let result = generate(&contract);
-        assert!(
-            result.netlist.contains(".GLOBAL VDD\n"),
-            "{}",
-            result.netlist
-        );
-        assert!(result.nets.contains_key("VX"), "{:?}", result.nets);
-    }
-
-    #[test]
-    fn dialect_alias_catalog_merges_explicit_global_declarations() {
-        let libraries = LibraryCatalog::default();
-        let mut schematic = Schematic::default();
-        schematic.document_mut_for_test().wires.push(Wire::segment(
-            1,
-            Point::new(0, 0),
-            Point::new(40, 0),
-        ));
-        schematic.document_mut_for_test().wires.push(Wire::segment(
-            2,
-            Point::new(0, 40),
-            Point::new(40, 40),
-        ));
-        schematic
-            .document_mut_for_test()
-            .net_labels
-            .push(NetLabel::new(3, Point::new(0, 0), "VCC!"));
-        schematic
-            .document_mut_for_test()
-            .net_labels
-            .push(NetLabel::new(4, Point::new(0, 40), "VDD!"));
-        let mut buffers = HashMap::new();
-        buffers.insert("user/top/schematic".to_owned(), schematic.clone());
-        let contract = ConnectivityContract {
-            policy: ConnectivityPolicy {
-                alias_comparison: GlobalAliasComparisonPolicy::DialectCompatibility,
-                ..ConnectivityPolicy::default()
-            },
-            dialect_aliases: Some(DialectAliasCatalog {
-                authority: "commercial-spice-2026".to_owned(),
-                groups: vec![ConnectivityAliasGroup {
-                    canonical_name: "VDD".to_owned(),
-                    aliases: vec!["VCC".to_owned()],
-                }],
-            }),
-            ..ConnectivityContract::default()
-        };
-        contract.validate().unwrap();
-        let hierarchy =
-            HierarchySource::from_workspace(&libraries, &buffers).with_connectivity(&contract);
-
+        let hierarchy = HierarchySource::from_workspace(&libraries, &buffers);
         let result = generate_netlist_hierarchical(
             &schematic,
             &[],
@@ -2742,14 +2602,15 @@ mod tests {
             &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
         );
 
+        // Declared by placement: both rails are global, and the two VDD
+        // symbols on separate wires are one net.
         assert!(result.errors.is_empty(), "{:?}", result.errors);
         assert!(
-            result.netlist.contains(".GLOBAL VDD!"),
+            result.netlist.contains(".GLOBAL VDD! VX!"),
             "{}",
             result.netlist
         );
-        assert_eq!(result.nets.len(), 1, "{:?}", result.nets);
-        assert!(result.nets.contains_key("VDD!"), "{:?}", result.nets);
+        assert_eq!(result.nets.len(), 2, "{:?}", result.nets);
     }
 
     /// A net labelled by any ground name is written as node 0, flat and in a
@@ -2792,9 +2653,7 @@ mod tests {
             document.net_labels = labels;
             let mut buffers = HashMap::new();
             buffers.insert("user/top/schematic".to_owned(), schematic.clone());
-            let contract = ConnectivityContract::default();
-            let hierarchy =
-                HierarchySource::from_workspace(&libraries, &buffers).with_connectivity(&contract);
+            let hierarchy = HierarchySource::from_workspace(&libraries, &buffers);
             let hierarchical = generate_netlist_hierarchical(
                 &schematic,
                 &[],
@@ -2884,9 +2743,7 @@ mod tests {
         let mut buffers = HashMap::new();
         buffers.insert(CellViewRef::new("work", "rail", "schematic").key(), child);
         buffers.insert("user/top/schematic".to_owned(), top.clone());
-        let contract = ConnectivityContract::default();
-        let hierarchy =
-            HierarchySource::from_workspace(&libraries, &buffers).with_connectivity(&contract);
+        let hierarchy = HierarchySource::from_workspace(&libraries, &buffers);
         let result = generate_netlist_hierarchical(
             &top,
             &[],

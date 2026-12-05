@@ -585,9 +585,6 @@ impl ProjectWorkspace {
                 message: error.to_string(),
             }
         })?;
-        self.connectivity.validate().map_err(|message| {
-            SimulationConfigurationError::InvalidConnectivityContract { message }
-        })?;
         validate_hardcopy_source_set_catalog(&self.hardcopy_source_sets).map_err(|error| {
             SimulationConfigurationError::InvalidHardcopySourceSetCatalog {
                 message: error.to_string(),

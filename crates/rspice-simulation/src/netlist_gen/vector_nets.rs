@@ -18,16 +18,13 @@
 //! [`deck_bit_name`], so two drawings of `DATA[7:0]` anywhere in one cell
 //! resolve to the same eight nodes and can never resolve to a ninth.
 //!
-//! A vector join whose two ends declare different conductors is refused under
-//! either [`rspice_design::connectivity_contract::BundleWidthMismatchPolicy`], and that is what the
-//! permissive variant's name asks for rather than a weakening of it: the only
-//! way to author "explicit slice or extend" is a tap carrying the selector, and
-//! a tap that carries one produces a destination declaration that matches, so
-//! no mismatch reaches the projection. What is left when one does reach it is
-//! an implicit mismatch, and emitting it would mean inventing or dropping
-//! conductors the drawing never named. The ERC reports it as an error under
-//! either policy for the same reason; the permissive policy only changes what
-//! the finding tells the designer to do.
+//! A vector join whose two ends declare different conductors is refused. The
+//! way to take part of a bus is a tap carrying the selector, and a tap that
+//! carries one produces a destination declaration that matches, so no
+//! mismatch reaches the projection. What is left when one does reach it is an
+//! implicit mismatch, and emitting it would mean inventing or dropping
+//! conductors the drawing never named. The ERC reports it as an error for the
+//! same reason.
 
 use super::*;
 use rspice_design::schematic::bus::declared_vector;

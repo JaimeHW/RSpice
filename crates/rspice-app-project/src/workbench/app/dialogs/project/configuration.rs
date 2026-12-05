@@ -3,10 +3,10 @@
 //!
 //! The Configuration page, its inspector and the project inspector commit
 //! through here, so each change to the catalog is validated the one way: a
-//! configuration that runs are about to use must project, keep its
-//! connectivity valid, generate a netlist and seal its sources before the
-//! catalog changes. The projection is taken on the frame; the rest runs off
-//! it, and the change lands on the first frame after the check answers.
+//! configuration that runs are about to use must project, generate a netlist
+//! and seal its sources before the catalog changes. The projection is taken
+//! on the frame; the rest runs off it, and the change lands on the first
+//! frame after the check answers.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -567,15 +567,11 @@ fn check_input(model: &Model, catalog: &ConfigurationSetCatalog) -> Result<Check
     })
 }
 
-/// Whether runs could execute with the projected design: the project's
-/// connectivity holds, a netlist generates, and every source it includes
-/// reads. Each failure says which of the three failed.
+/// Whether runs could execute with the projected design: a netlist
+/// generates, and every source it includes reads. Each failure says which of
+/// the two failed.
 fn check(input: CheckInput) -> Result<(), String> {
     let projection = &input.projection;
-    projection
-        .connectivity()
-        .validate()
-        .map_err(|error| format!("the project connectivity is invalid: {error}"))?;
     let root = projection
         .root_schematic()
         .ok_or_else(|| "its top cell has no schematic open in the project.".to_owned())?;

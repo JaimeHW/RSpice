@@ -1627,9 +1627,7 @@ fn sources_across_one_pair_of_globals_in_two_occurrences_are_a_loop() {
     };
     let views = buffers([("supply", supply)]);
     let libraries = LibraryCatalog::default();
-    let contract = crate::connectivity_contract::ConnectivityContract::default();
-    let hierarchy =
-        HierarchySource::from_workspace(&libraries, &views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
 
     let placed_twice = SchematicDocument {
         components: vec![instance(1, "X1", "supply"), instance(2, "X2", "supply")],
@@ -1736,7 +1734,6 @@ fn a_global_touched_once_in_the_design_is_floating() {
         )])
     };
     let libraries = LibraryCatalog::default();
-    let contract = crate::connectivity_contract::ConnectivityContract::default();
     let vref = DrcLocation::Node {
         net_name: "vref!".to_owned(),
         terminals: Vec::new(),
@@ -1744,8 +1741,7 @@ fn a_global_touched_once_in_the_design_is_floating() {
 
     // R1 from `in` to `vref!`, and nothing else names `vref!`.
     let views = buffers([("top", resistor(["in", "vref!"]))]);
-    let hierarchy =
-        HierarchySource::from_workspace(&libraries, &views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let result = run_check_with_hierarchy(
         &views["work/top/schematic"],
         &hierarchy,
@@ -1762,8 +1758,7 @@ fn a_global_touched_once_in_the_design_is_floating() {
         ("a", resistor(["vref!", "0"])),
         ("b", resistor(["vref!", "0"])),
     ]);
-    let hierarchy =
-        HierarchySource::from_workspace(&libraries, &views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let both = SchematicDocument {
         components: vec![instance(1, "XA", "a"), instance(2, "XB", "b")],
         ..SchematicDocument::default()
@@ -1803,7 +1798,6 @@ fn a_net_the_deck_reads_is_connected_only_at_the_top() {
         )])
     };
     let libraries = LibraryCatalog::default();
-    let contract = crate::connectivity_contract::ConnectivityContract::default();
     let read = DrcConfig {
         deck_reads: ["VDRV".to_owned()].into(),
         ..DrcConfig::default()
@@ -1816,8 +1810,7 @@ fn a_net_the_deck_reads_is_connected_only_at_the_top() {
     };
 
     let views = buffers([("top", resistor(["vdrv", "0"]))]);
-    let hierarchy =
-        HierarchySource::from_workspace(&libraries, &views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let top = &views["work/top/schematic"];
     let result = run_check_with_hierarchy(top, &hierarchy, read.clone());
     assert_eq!(on_vdrv(&result), 0, "{:?}", result.violations());
@@ -1825,8 +1818,7 @@ fn a_net_the_deck_reads_is_connected_only_at_the_top() {
     assert_eq!(on_vdrv(&result), 1, "{:?}", result.violations());
 
     let views = buffers([("a", resistor(["vdrv", "0"]))]);
-    let hierarchy =
-        HierarchySource::from_workspace(&libraries, &views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let top = SchematicDocument {
         components: vec![instance(1, "XA", "a")],
         ..SchematicDocument::default()
@@ -1953,10 +1945,8 @@ fn only_a_conflict_on_one_global_across_occurrences_is_a_hierarchy_finding() {
         )
     };
     let libraries = LibraryCatalog::default();
-    let contract = crate::connectivity_contract::ConnectivityContract::default();
     let check = |views: &HashMap<String, SchematicDocument>, top: Vec<Component>| {
-        let hierarchy =
-            HierarchySource::from_workspace(&libraries, views).with_connectivity(&contract);
+        let hierarchy = HierarchySource::from_workspace(&libraries, views);
         let top = SchematicDocument {
             components: top,
             ..SchematicDocument::default()
@@ -2051,10 +2041,8 @@ fn cross_cellview_sources_conflict_only_where_they_close_a_loop() {
         )
     };
     let libraries = LibraryCatalog::default();
-    let contract = crate::connectivity_contract::ConnectivityContract::default();
     let check = |views: &HashMap<String, SchematicDocument>, top: SchematicDocument| {
-        let hierarchy =
-            HierarchySource::from_workspace(&libraries, views).with_connectivity(&contract);
+        let hierarchy = HierarchySource::from_workspace(&libraries, views);
         run_check_with_hierarchy(&top, &hierarchy, DrcConfig::default())
     };
     let cells = |instances: Vec<Component>| SchematicDocument {
@@ -2176,15 +2164,13 @@ fn cross_cellview_shorted_outputs_count_instances_and_leave_ground_alone() {
         ..SchematicDocument::default()
     };
     let libraries = LibraryCatalog::default();
-    let contract = crate::connectivity_contract::ConnectivityContract::default();
     let twice = SchematicDocument {
         components: vec![instance(1, "XA", "drv"), instance(2, "XB", "drv")],
         ..SchematicDocument::default()
     };
 
     let views = buffers([("amp", amp.clone()), ("drv", driving(&amp, "0", &["o1"]))]);
-    let hierarchy =
-        HierarchySource::from_workspace(&libraries, &views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let result = run_check_with_hierarchy(&twice, &hierarchy, DrcConfig::default());
     assert!(
         of_type(&result, DrcViolationType::ShortedOutputs).is_empty(),
@@ -2194,8 +2180,7 @@ fn cross_cellview_shorted_outputs_count_instances_and_leave_ground_alone() {
 
     let drv = driving(&amp, "bus!", &["o1", "o2"]);
     let views = buffers([("amp", amp), ("drv", drv)]);
-    let hierarchy =
-        HierarchySource::from_workspace(&libraries, &views).with_connectivity(&contract);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
     let result = run_check_with_hierarchy(&twice, &hierarchy, DrcConfig::default());
     let shorted = of_type(&result, DrcViolationType::ShortedOutputs);
     assert_eq!(shorted.len(), 1, "{:?}", result.violations());

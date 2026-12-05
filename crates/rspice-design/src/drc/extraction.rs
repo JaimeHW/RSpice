@@ -6,8 +6,8 @@
 
 use super::checker::{
     DrcChecker, DrcConfig, append_case_collision_violations, append_ground_not_node_zero,
-    append_off_sheet_connector_violations, append_unknown_supply_rails,
-    append_vector_width_violations, component_identity, diagnostic_location,
+    append_off_sheet_connector_violations, append_vector_width_violations, component_identity,
+    diagnostic_location,
 };
 use super::input::{BrokenReference, ComponentInfo, ParameterRangeIssue, PinInfo};
 use super::source_loops::{self, GROUND_KEY};
@@ -201,8 +201,8 @@ pub fn run_check_of_cellview(
     )
 }
 
-/// Everything a check of one cellview reads besides the rule deck, the
-/// connectivity contract and the library catalog.
+/// Everything a check of one cellview reads besides the rule deck and the
+/// library catalog.
 ///
 /// A check's findings describe the design for as long as these stand: the
 /// cellviews its walk reaches; every cellview an instance in them names,
@@ -544,12 +544,6 @@ fn check_subject(
             append_ground_not_node_zero(
                 view.document,
                 &connectivity,
-                &mut report,
-                &config.severity_overrides,
-            );
-            append_unknown_supply_rails(
-                view.document,
-                hierarchy,
                 &mut report,
                 &config.severity_overrides,
             );
@@ -1320,8 +1314,7 @@ fn append_connectivity_diagnostics(
             ),
             // The checker raises the orphan label itself, under the gate that
             // governs attachment findings. A width mismatch is raised by
-            // `append_vector_width_violations`, which is where the project's
-            // width policy decides its severity. A name the deck cannot carry
+            // `append_vector_width_violations`. A name the deck cannot carry
             // blocks emission and has no electrical rule of its own.
             ConnectivityDiagnosticKind::OrphanNetLabel
             | ConnectivityDiagnosticKind::VectorWidthMismatch
@@ -1395,12 +1388,7 @@ fn check_one_view(
         return result;
     }
     append_connectivity_diagnostics(connectivity, &mut result, severity_overrides);
-    append_vector_width_violations(
-        connectivity,
-        &config.connectivity,
-        &mut result,
-        severity_overrides,
-    );
+    append_vector_width_violations(connectivity, &mut result, severity_overrides);
     append_case_collision_violations(schematic, &mut result, severity_overrides);
     append_off_sheet_connector_violations(schematic, &mut result, severity_overrides);
     result
