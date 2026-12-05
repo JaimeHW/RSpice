@@ -245,6 +245,13 @@ pub enum HardcopyDialogError {
         allow(dead_code)
     )]
     MissingPrinterCapabilities,
+    #[error("this printer takes no {paper} paper; choose a Size it takes")]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )]
+    PrinterLacksPaper { paper: String },
     #[error("{field} must be an unsigned integer from 1 through 65535")]
     InvalidUnsignedInteger { field: &'static str },
     #[error(
@@ -270,6 +277,8 @@ impl HardcopyDialogError {
             Self::Contract(error) => contract_section(error),
             #[cfg(not(target_arch = "wasm32"))]
             Self::MissingPrinterCapabilities => Some(HardcopySection::Output),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::PrinterLacksPaper { .. } => Some(HardcopySection::Page),
             // The only unsigned integers the draft parses are the manual tile
             // counts. A field added later is reported at the dialog level until
             // it is given an owner here.
@@ -1038,10 +1047,7 @@ impl HardcopyDialogState {
         let (target, format) = if page_only {
             (RenderTarget::ExportArtifact, OutputFormat::PdfVector)
         } else if self.format == runtime_print_format() {
-            (
-                runtime_print_target(&self.printer_id, self.printer_job.as_ref())?,
-                self.format,
-            )
+            (runtime_print_target(self)?, self.format)
         } else {
             (RenderTarget::ExportArtifact, self.format)
         };
@@ -1147,6 +1153,51 @@ impl HardcopyDialogState {
             first_paper: paper(first),
             sheet: other.section_ordinal() + 1,
             paper: paper(other),
+        })
+    }
+
+    /// The paper the page is laid on, as a refusal names it ("ISO A3",
+    /// "Tabloid"), when the chosen printer lists its papers and none is that
+    /// size: a printer job is only ever made on a paper the printer has.
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    fn paper_the_printer_lacks(&self) -> Option<String> {
+        let capabilities = self.printer_capabilities.as_ref()?;
+        let authored_media = self
+            .resolved_document
+            .as_ref()
+            .and_then(|document| document.authored_sheet_output_media().ok());
+        let paper = self.paper.build(self.display_unit, authored_media).ok()?;
+        let (width, height) = paper.portrait_dimensions();
+        let stocked = capabilities.papers().iter().any(|candidate| {
+            let (candidate_width, candidate_height) = candidate.portrait_dimensions_um();
+            candidate_width.abs_diff(width.micrometres()) <= 100
+                && candidate_height.abs_diff(height.micrometres()) <= 100
+        });
+        // "ISO A3 landscape · 420 × 297 mm" reads "ISO A3": a printer takes a
+        // paper whichever way the sheet is turned.
+        let short = |name: &str| {
+            let name = name.split(" · ").next().unwrap_or_default();
+            name.strip_suffix(" landscape")
+                .or_else(|| name.strip_suffix(" portrait"))
+                .unwrap_or(name)
+                .to_owned()
+        };
+        (!stocked).then(|| match &paper {
+            PaperSize::Standard(standard) => short(render::standard_paper_label(*standard)),
+            PaperSize::MatchAuthoredSheets(media) => media
+                .first()
+                .map(|sheet| short(sheet.name()))
+                .unwrap_or_default(),
+            PaperSize::Custom(_) => {
+                let PaperDraft::Custom { width, height, .. } = &self.paper else {
+                    return String::new();
+                };
+                let unit = match self.display_unit {
+                    LengthUnit::Inches => "in",
+                    LengthUnit::Millimetres => "mm",
+                };
+                format!("{width} × {height} {unit}")
+            }
         })
     }
 
@@ -1313,23 +1364,22 @@ fn with_current_form_ink(
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-fn runtime_print_target(
-    printer_id: &str,
-    job: Option<&PrinterJobSettings>,
-) -> Result<RenderTarget, HardcopyDialogError> {
+fn runtime_print_target(draft: &HardcopyDialogState) -> Result<RenderTarget, HardcopyDialogError> {
+    let job = draft.printer_job.clone().ok_or_else(|| {
+        draft
+            .paper_the_printer_lacks()
+            .map_or(HardcopyDialogError::MissingPrinterCapabilities, |paper| {
+                HardcopyDialogError::PrinterLacksPaper { paper }
+            })
+    })?;
     Ok(RenderTarget::SystemPrinter {
-        printer_id: printer_id.trim().to_owned(),
-        job: job
-            .cloned()
-            .ok_or(HardcopyDialogError::MissingPrinterCapabilities)?,
+        printer_id: draft.printer_id.trim().to_owned(),
+        job,
     })
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn runtime_print_target(
-    _printer_id: &str,
-    _job: Option<&PrinterJobSettings>,
-) -> Result<RenderTarget, HardcopyDialogError> {
+fn runtime_print_target(_draft: &HardcopyDialogState) -> Result<RenderTarget, HardcopyDialogError> {
     Ok(RenderTarget::BrowserPrintDialog)
 }
 
@@ -1558,6 +1608,89 @@ mod tests {
             .unwrap(),
         );
         assert!(draft.build_setup().is_ok());
+    }
+
+    /// A printer job is only made on a paper the printer has, so choosing a
+    /// Size the chosen printer lacks leaves no job. The dialog says which
+    /// paper the printer lacks and what to choose, where it used to ask for a
+    /// printer while one was chosen.
+    #[test]
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    fn a_size_the_printer_lacks_is_named_in_the_refusal() {
+        use crate::state::{SchematicPageOrientation, SchematicPageSize, SchematicSheetFormat};
+        use crate::workbench::hardcopy_adapters::print::{
+            PrinterCapabilityDescriptor, PrinterCapabilitySnapshot, PrinterPaperCapability,
+            PrinterResolutionCapability,
+        };
+        use crate::workbench::hardcopy_adapters::sources::resolve_blank_schematic_sheet_with_format;
+        use rspice_hardcopy_contract::sources::HardcopySourceIdentity;
+
+        let identity = HardcopySourceIdentity::try_new(
+            "unsaved-sheet",
+            HardcopyDocumentId::try_from_uuid(uuid::Uuid::from_u128(0x5345_4545)).unwrap(),
+            ObjectRevision::INITIAL,
+            "Unsaved sheet",
+        )
+        .unwrap();
+        let sheet = resolve_blank_schematic_sheet_with_format(
+            identity,
+            HardcopyScope::CurrentSheet,
+            Some(&SchematicSheetFormat::standard(
+                SchematicPageSize::A3,
+                SchematicPageOrientation::Landscape,
+            )),
+        )
+        .unwrap();
+        let mut draft = HardcopyDialogState::default();
+        draft
+            .open_resolved(HardcopyWorkflow::Print, sheet, None)
+            .unwrap();
+        draft.format = OutputFormat::NativePrinter;
+        draft.embed_fonts = false;
+        draft.searchable_text = false;
+        draft.printer_id = "Office inkjet".to_owned();
+        draft.printer_capabilities = Some(
+            PrinterCapabilitySnapshot::try_from_descriptor(PrinterCapabilityDescriptor {
+                device_id: "office-inkjet".to_owned(),
+                display_name: "Office inkjet".to_owned(),
+                driver_name: "RSpice test driver".to_owned(),
+                port_name: "TESTPORT:".to_owned(),
+                driver_spec_version: 1,
+                driver_version: 1,
+                papers: vec![
+                    PrinterPaperCapability::try_new(1, "Letter", 215_900, 279_400).unwrap(),
+                    PrinterPaperCapability::try_new(9, "A4", 210_000, 297_000).unwrap(),
+                ],
+                trays: Vec::new(),
+                resolutions: vec![PrinterResolutionCapability::try_new(300, 300).unwrap()],
+                duplex_modes: vec![DuplexMode::Off],
+                maximum_copies: 1,
+                supports_collation: false,
+                supports_color: true,
+            })
+            .unwrap(),
+        );
+        draft.printer_job = None;
+        for (paper, said) in [
+            (
+                PaperDraft::MatchAuthoredSheets,
+                "this printer takes no ISO A3 paper; choose a Size it takes",
+            ),
+            (
+                PaperDraft::Standard(StandardPaper::Tabloid),
+                "this printer takes no Tabloid paper; choose a Size it takes",
+            ),
+            // A paper it has leaves only the printer to be chosen again.
+            (
+                PaperDraft::Standard(StandardPaper::A4),
+                "choose a printer to print to",
+            ),
+        ] {
+            draft.paper = paper;
+            draft.refresh_preview();
+            assert!(draft.preview_plan.is_none(), "Print is offered");
+            assert_eq!(draft.error.as_deref(), Some(said));
+        }
     }
 
     /// Only a printer known to print black only takes the traces as greys
