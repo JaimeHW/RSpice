@@ -684,7 +684,6 @@ fn preview_pane(
                 )
             });
             let now_caption = format!("Now \u{00b7} {family}");
-            let window = session.timing.caption();
             let mut strips = vec![source_preview::Strip {
                 curve: &now,
                 unit,
@@ -707,7 +706,7 @@ fn preview_pane(
                     strips: &strips,
                     row_height: source_preview::STRIP_ROW,
                     stop: session.timing.tstop,
-                    window: Some(&window),
+                    window: Some(session.timing),
                 },
             );
             if picked.is_none() {

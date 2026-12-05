@@ -133,20 +133,6 @@ pub(crate) fn source_curve(
     }
 }
 
-/// The window the Save strip draws a placed source over, and the caption that
-/// says what that window is.
-///
-/// The strip shows the card the dialog is about to publish as the instance
-/// drives it today, under the project's own transient, and the caption states
-/// exactly that window. The list minis do not come through here: a stored
-/// definition is drawn over its own fit span
-/// ([`stimulus_realize::shape_trace`]), because a row says what a shape is
-/// rather than what one run makes of it.
-pub(crate) fn shape_window(timing: PreviewTiming) -> (PreviewTiming, String) {
-    let caption = timing.caption();
-    (timing, caption)
-}
-
 /// One row of a stacked waveform instrument.
 ///
 /// A row carries no geometry of its own. Two waveforms a reader is comparing
@@ -178,10 +164,10 @@ pub(crate) struct Instrument<'a> {
     pub row_height: f32,
     /// The last sample time, which the shared time axis is spread across.
     pub stop: f64,
-    /// The window every row was drawn over, stated once and right-aligned in
-    /// the first caption row, because it is a fact about the instrument rather
-    /// than about any one row of it.
-    pub window: Option<&'a str>,
+    /// The transient every row was drawn over, stated once and right-aligned
+    /// in the first caption row, because it is a fact about the instrument
+    /// rather than about any one row of it.
+    pub window: Option<PreviewTiming>,
 }
 
 /// One row's caption row and plotted area.
@@ -214,6 +200,10 @@ const X_AXIS_HEIGHT: f32 = 18.0;
 const X_AXIS_GAP: f32 = 4.0;
 /// Air between a value label and the plot it labels.
 const GUTTER_GAP: f32 = 6.0;
+/// Air between a caption row's words and the frame's sides.
+const CAPTION_INSET: f32 = 6.0;
+/// The least air between a row's caption and the window beside it.
+const WINDOW_GAP: f32 = 12.0;
 
 /// The vertical track a stack claims, its time axis included.
 ///
@@ -269,6 +259,7 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
     let plans: Vec<RowPlan> = strips.iter().map(RowPlan::of).collect();
     let font = theme::mono(tokens::FS_0, FontWeight::Regular);
     let caption_font = theme::sans(tokens::FS_MICRO, FontWeight::Regular);
+    let window_font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
     let gutter = plans
         .iter()
         .flat_map(|plan| plan.labels.iter().flatten())
@@ -311,24 +302,55 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
         // stay quiet by being micro-sized; the row caption and the window are
         // told apart by their faces and their alignment, never by one of them
         // being harder to read.
-        ui.painter().text(
-            pos2(row.caption.left(), row.caption.center().y),
-            Align2::LEFT_CENTER,
-            row_caption(strip),
-            caption_font.clone(),
+        //
+        // The two share one row, so each is measured before either is drawn.
+        // The caption is what the trace is, and keeps its words; the window
+        // takes the room left beside it, whole, then without its step, then
+        // not at all, as the time axis under the frame still spans it. A
+        // caption the row cannot hold is cut short with an ellipsis. Drawn
+        // from the two ends unmeasured, a sine's "1000 cycles · envelope" ran
+        // under its window.
+        let middle = row.caption.center().y;
+        let room = row.caption.width() - 2.0 * CAPTION_INSET;
+        let caption = row_caption(strip);
+        let caption_width = measured_text_width(ui, &caption, caption_font.clone());
+        let window = instrument
+            .window
+            .filter(|_| index == 0)
+            .into_iter()
+            .flat_map(|timing| [timing.caption(), timing.short_caption()])
+            .map(|text| {
+                let width = measured_text_width(ui, &text, window_font.clone());
+                (text, width)
+            })
+            .find(|(_, width)| caption_width + WINDOW_GAP + width <= room);
+        let caption_room = match window {
+            Some((window, width)) => {
+                ui.painter().text(
+                    pos2(row.caption.right() - CAPTION_INSET, middle),
+                    Align2::RIGHT_CENTER,
+                    window,
+                    window_font.clone(),
+                    t.color.text,
+                );
+                room - WINDOW_GAP - width
+            }
+            None => room,
+        };
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(caption, caption_font.clone(), t.color.text);
+        job.wrap.max_width = caption_room.max(1.0);
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('\u{2026}');
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        ui.painter().galley(
+            pos2(
+                row.caption.left() + CAPTION_INSET,
+                middle - galley.size().y * 0.5,
+            ),
+            galley,
             t.color.text,
         );
-        if index == 0
-            && let Some(window) = instrument.window
-        {
-            ui.painter().text(
-                pos2(row.caption.right() - 6.0, row.caption.center().y),
-                Align2::RIGHT_CENTER,
-                window,
-                theme::mono(tokens::FS_MICRO, FontWeight::Regular),
-                t.color.text,
-            );
-        }
         let window = (0.0, instrument.stop);
         paint_row(ui, &t, row.plot, window, strip, &plans[index], font.clone());
     }
@@ -919,7 +941,6 @@ pub(crate) fn paint_preview_card(
     timing: PreviewTiming,
     unit: &str,
 ) {
-    let caption = timing.caption();
     paint_instrument(
         ui,
         &Instrument {
@@ -932,7 +953,7 @@ pub(crate) fn paint_preview_card(
             }],
             row_height: 104.0,
             stop: timing.tstop,
-            window: Some(&caption),
+            window: Some(timing),
         },
     );
 }

@@ -248,6 +248,17 @@ impl PreviewTiming {
             format!("TRAN {stop}s · TSTEP {step}s · plan default")
         }
     }
+
+    /// [`Self::caption`] without the step, for a title with no room for it.
+    #[must_use]
+    pub fn short_caption(&self) -> String {
+        let stop = crate::state::format_engineering(self.tstop);
+        if self.from_analysis {
+            format!("TRAN {stop}s")
+        } else {
+            format!("TRAN {stop}s · plan default")
+        }
+    }
 }
 
 /// This spec's value at one instant, as the engine steps it.

@@ -134,8 +134,7 @@ fn source_curve(
     component: &Component,
     session: &StimulusLinkDialogState,
 ) -> Result<WaveformTrace, String> {
-    let (window, _) = source_preview::shape_window(session.timing);
-    source_preview::source_curve(component, window, session.instance_tables())
+    source_preview::source_curve(component, session.timing, session.instance_tables())
 }
 
 /// How tall the body is: what the right pane needs, never less than the form.
@@ -271,7 +270,7 @@ fn definition_pane(
 ) {
     let width = ui.available_width();
     let unit = placed_sources::source_unit(component);
-    let (window, caption) = source_preview::shape_window(session.timing);
+    let window = session.timing;
     egui::Frame::NONE
         .inner_margin(egui::Margin::same(shell::PANE_INSET))
         .show(ui, |ui| {
@@ -289,7 +288,7 @@ fn definition_pane(
                     }],
                     row_height: STRIP_HEIGHT,
                     stop: window.tstop,
-                    window: Some(&caption),
+                    window: Some(window),
                 },
             );
             ui.add_space(12.0);
