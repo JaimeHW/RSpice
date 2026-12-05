@@ -1,6 +1,7 @@
 //! Moving between the sheets of a drawing, driven through whole application
 //! frames: the design navigator's Sheets rail, where each gesture on a row
-//! does what the matching Design > Sheet command does to the drawing.
+//! does what the matching Design > Sheet command does to the drawing, and
+//! the canvas path chip, which names the sheet in front and picks another.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -321,4 +322,65 @@ fn the_filter_finds_sheets_by_name() {
         .filter_mut(Workspace::Design) = "nothing like it".to_owned();
     user.settle();
     assert!(user.find("Sheets").is_none());
+}
+
+/// Where the path chip at the canvas's top names `sheet`.
+fn chip(user: &User, sheet: &str) -> Option<egui::Rect> {
+    let canvas = user.expect("Schematic canvas");
+    user.named
+        .iter()
+        .find(|(name, rect)| {
+            name == sheet && canvas.contains(rect.center()) && rect.top() < canvas.top() + 40.0
+        })
+        .map(|(_, rect)| *rect)
+}
+
+/// The path chip ends with the sheet in front, and a press on it lists the
+/// drawing's sheets and New sheet. A sheet picked there is shown, and the
+/// canvas keeps the keyboard, so Page Down pages on from it.
+#[test]
+fn the_path_chip_names_the_sheet_in_front_and_picks_another() {
+    let mut user = drawing(&["Input stage", "Output stage", "Bias"]);
+    let canvas = user.expect("Schematic canvas");
+    let at = chip(&user, "Input stage")
+        .expect("the chip names the sheet in front")
+        .center();
+
+    user.press(at, egui::PointerButton::Primary);
+    user.settle();
+    for row in ["1 Input stage", "2 Output stage", "3 Bias", "New sheet"] {
+        assert!(
+            user.named
+                .iter()
+                .any(|(name, rect)| name == row && canvas.contains(rect.center())),
+            "the picker lists {row:?}"
+        );
+    }
+    choose(&mut user, "2 Output stage", at);
+    assert_eq!(on_canvas(&user), "Output stage");
+    assert!(chip(&user, "Output stage").is_some(), "the chip follows");
+
+    user.frame(key(egui::Key::PageDown, egui::Modifiers::NONE));
+    user.settle();
+    assert_eq!(on_canvas(&user), "Bias", "Page Down pages on from the pick");
+    let at = chip(&user, "Bias").expect("the chip follows").center();
+
+    user.press(at, egui::PointerButton::Primary);
+    user.settle();
+    choose(&mut user, "New sheet", at);
+    let names = sheet_names(&user);
+    assert_eq!(names.len(), 4);
+    assert_eq!(
+        names[3],
+        on_canvas(&user),
+        "the new sheet follows the one in front"
+    );
+}
+
+/// A drawing of one sheet names no sheet on the chip.
+#[test]
+fn the_path_chip_of_a_one_sheet_drawing_names_no_sheet() {
+    let user = drawing(&["Input stage"]);
+    assert!(user.find("schematic").is_some(), "the chip names the view");
+    assert!(chip(&user, "Input stage").is_none());
 }

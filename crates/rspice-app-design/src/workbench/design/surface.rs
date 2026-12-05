@@ -8,16 +8,19 @@ use std::sync::Arc;
 use egui::{Context, Id, Key, Modifiers, Order, Rect, Response, Sense, Stroke, Ui, Vec2};
 
 use super::DesignFeature;
+use super::navigator::sheets::{SheetRow, sheet_rows};
 use crate::schematic::view::{CanvasFacts, CanvasFrame, canvas_frame_in};
 use crate::state::ViewType;
 use crate::state::workspace::DocumentOccurrence;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+use crate::ui::widgets::MenuRow;
 use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CloudSessionPort, Cx};
+use crate::workbench::framework::requests::SheetRequest;
 
-use super::super::design_system::{Problem, empty_state, paint_problem_mark};
+use super::super::design_system::{Problem, WorkbenchIcon, empty_state, paint_problem_mark};
 
 /// The surface the design feature registers: the document in front, in the
 /// feature's context. A canvas document leaves where it drew for the touch
@@ -203,8 +206,21 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
     let in_place = symbol_in_place_breadcrumb_segments(&canvas.facts());
     let leaves_in_place = in_place.is_some();
     let crumbs = in_place.unwrap_or_else(|| hierarchy_breadcrumb_segments(canvas.model));
+    // The sheet in front, after the view, while the drawing has more than
+    // one; a symbol edited in place is no sheet of it.
+    let sheets = if leaves_in_place {
+        Vec::new()
+    } else {
+        sheet_rows(canvas.model)
+    };
+    let current_sheet = canvas
+        .model
+        .active_sheet_id()
+        .and_then(|id| sheets.iter().find(|row| row.id == id));
+    let editable = !canvas.model.schematic_edit_read_only();
     let maximum_frame_width = (content_rect.width() * 0.5 - 16.0).max(80.0);
     let mut focused_level = None;
+    let mut sheet_request = None;
 
     egui::Area::new(Id::new("workbench.design.canvas-breadcrumb"))
         .order(Order::Middle)
@@ -223,7 +239,10 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
                     ui.set_min_height(27.0);
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let shown = crumbs_within(ui, &crumbs, inner_width);
+                        let sheet_width =
+                            current_sheet.map_or(0.0, |sheet| sheet_part_width(ui, &sheet.name));
+                        let shown =
+                            crumbs_within(ui, &crumbs, (inner_width - sheet_width).max(1.0));
                         let last = shown.len().saturating_sub(1);
                         for (index, crumb) in shown.iter().enumerate() {
                             if index > 0 {
@@ -235,9 +254,17 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
                                 focused_level = Some(level);
                             }
                         }
+                        if let Some(sheet) = current_sheet {
+                            sheet_request = sheet_part(ui, &t, &sheets, sheet, editable);
+                        }
                     });
                 });
         });
+
+    if let Some(request) = sheet_request {
+        canvas.workbench.outbox.push(request);
+        crate::workbench::app_state::return_engineering_canvas_focus(ctx);
+    }
 
     match focused_level {
         // A level of the parent is a way out of the in-place edit, which
@@ -258,6 +285,112 @@ pub fn breadcrumb(ctx: &Context, canvas: &mut CanvasFrame<'_>, content_rect: Rec
             .focus_workspace_breadcrumb(level),
         None => {}
     }
+}
+
+/// What stands between the view and the sheet in front.
+const CANVAS_BREADCRUMB_SHEET_SEPARATOR: &str = " \u{00b7} ";
+/// The picker's caret after the sheet's name: its side, and its gap.
+const CANVAS_BREADCRUMB_CARET: f32 = 10.0;
+const CANVAS_BREADCRUMB_CARET_GAP: f32 = 4.0;
+
+/// How wide the sheet part is: its separator, the sheet's name and the
+/// caret.
+fn sheet_part_width(ui: &Ui, name: &str) -> f32 {
+    crumb_width(ui, CANVAS_BREADCRUMB_SHEET_SEPARATOR, FontWeight::Regular)
+        + crumb_width(ui, name, FontWeight::Medium)
+        + CANVAS_BREADCRUMB_CARET_GAP
+        + CANVAS_BREADCRUMB_CARET
+}
+
+/// The sheet in front, after the view: its name and a caret, a press on
+/// which opens the drawing's sheets, the one in front marked, and New sheet.
+/// Returns what the reader picked.
+fn sheet_part(
+    ui: &mut Ui,
+    t: &Tokens,
+    sheets: &[SheetRow],
+    current: &SheetRow,
+    editable: bool,
+) -> Option<SheetRequest> {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(CANVAS_BREADCRUMB_SHEET_SEPARATOR)
+                .font(theme::sans(
+                    CANVAS_BREADCRUMB_FONT_SIZE,
+                    FontWeight::Regular,
+                ))
+                .color(t.color.text_faint),
+        )
+        .selectable(false),
+    );
+    let galley = ui.painter().layout_no_wrap(
+        current.name.clone(),
+        theme::sans(CANVAS_BREADCRUMB_FONT_SIZE, FontWeight::Medium),
+        t.color.text,
+    );
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(
+            galley.size().x + CANVAS_BREADCRUMB_CARET_GAP + CANVAS_BREADCRUMB_CARET,
+            galley.size().y,
+        ),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, current.name.as_str())
+    });
+    ui.painter().galley(
+        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        t.color.text,
+    );
+    WorkbenchIcon::ChevronDown.paint(
+        ui.painter(),
+        Rect::from_center_size(
+            egui::pos2(
+                rect.right() - CANVAS_BREADCRUMB_CARET * 0.5,
+                rect.center().y,
+            ),
+            Vec2::splat(CANVAS_BREADCRUMB_CARET),
+        ),
+        t.color.text_dim,
+    );
+    if response.hovered() || response.has_focus() {
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 1.0,
+            Stroke::new(1.0, t.color.accent),
+        );
+    }
+    theme::paint_focus_ring_outset(ui, &response, rect);
+
+    let labels: Vec<String> = sheets.iter().map(SheetRow::announced).collect();
+    let new_sheet = MenuRow::command("New sheet").enabled(editable);
+    // As wide as its widest row, and never narrower than the name it opens
+    // from.
+    let width = labels
+        .iter()
+        .map(|label| MenuRow::radio(label, false).width(ui))
+        .fold(new_sheet.width(ui).max(rect.width()), f32::max);
+    let mut picked = None;
+    crate::ui::widgets::menu_popup(&response)
+        .width(width)
+        .show(|ui| {
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let chosen = sheets
+                .iter()
+                .position(|sheet| sheet.id == current.id)
+                .unwrap_or_default();
+            if let Some(index) = crate::ui::widgets::menu_radio_rows(ui, &labels, chosen, false)
+                && index != chosen
+            {
+                picked = Some(SheetRequest::Open(sheets[index].id));
+            }
+            crate::ui::widgets::menu_separator(ui);
+            if new_sheet.show(ui).clicked() {
+                picked = Some(SheetRequest::NewAfter(current.id));
+            }
+        });
+    picked
 }
 
 /// The parent's whole occurrence path, then the instance whose symbol is

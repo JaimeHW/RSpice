@@ -1,5 +1,6 @@
 //! A popup menu's row that shows a mark: a check box that turns one thing on
-//! or off, or a radio mark that picks one of a group.
+//! or off, or a radio mark that picks one of a group; or a command among
+//! such rows, which shows none.
 //!
 //! The row is laid out on the title bar menus' columns, the mark where their
 //! check stands and the words where theirs start, so a context menu that
@@ -34,9 +35,11 @@ pub enum MenuMark {
     Check(bool),
     /// A radio mark, filled while true: the chosen one of a group.
     Radio(bool),
+    /// No mark: a command among marked rows, its words in their column.
+    Blank,
 }
 
-/// One marked row of a popup menu.
+/// One row of a popup menu: marked, or a command among marked rows.
 #[derive(Debug, Clone, Copy)]
 pub struct MenuRow<'a> {
     label: &'a str,
@@ -57,6 +60,13 @@ impl<'a> MenuRow<'a> {
     #[must_use]
     pub const fn radio(label: &'a str, chosen: bool) -> Self {
         Self::with(label, MenuMark::Radio(chosen))
+    }
+
+    /// A row with no mark: a command in a menu of marked rows, its words
+    /// where theirs start.
+    #[must_use]
+    pub const fn command(label: &'a str) -> Self {
+        Self::with(label, MenuMark::Blank)
     }
 
     const fn with(label: &'a str, mark: MenuMark) -> Self {
@@ -126,18 +136,28 @@ impl<'a> MenuRow<'a> {
             MenuMark::Check(on) => (
                 egui::WidgetType::Checkbox,
                 egui::accesskit::Role::MenuItemCheckBox,
-                on,
+                Some(on),
             ),
             MenuMark::Radio(on) => (
                 egui::WidgetType::RadioButton,
                 egui::accesskit::Role::MenuItemRadio,
-                on,
+                Some(on),
+            ),
+            MenuMark::Blank => (
+                egui::WidgetType::Button,
+                egui::accesskit::Role::MenuItem,
+                None,
             ),
         };
-        response.widget_info(|| egui::WidgetInfo::selected(kind, self.enabled, on, self.label));
+        response.widget_info(|| match on {
+            Some(on) => egui::WidgetInfo::selected(kind, self.enabled, on, self.label),
+            None => egui::WidgetInfo::labeled(kind, self.enabled, self.label),
+        });
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(role);
-            node.set_toggled(on.into());
+            if let Some(on) = on {
+                node.set_toggled(on.into());
+            }
             if self.enabled && !self.shortcut.is_empty() {
                 node.set_keyboard_shortcut(self.shortcut);
             }
@@ -165,6 +185,7 @@ impl<'a> MenuRow<'a> {
                 MenuMark::Radio(on) => {
                     paint_radio_mark(ui.painter(), mark, on, self.enabled, highlighted);
                 }
+                MenuMark::Blank => {}
             }
             let ink = if !self.enabled {
                 t.color.text_dim.gamma_multiply(0.4)
