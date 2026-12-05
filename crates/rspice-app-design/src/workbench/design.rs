@@ -266,14 +266,14 @@ impl CommandSet for DesignCommand {
         let selected = reads.state.selected_stimulus_definition.is_some();
         let refusal = match self {
             Self::GridSnapRouting | Self::VisibilityOptions | Self::FitSchematicContent => {
-                (!schematic).then_some("command is unavailable in this context")
+                (!schematic).then_some("open a schematic or testbench")
             }
             Self::SelectTool
             | Self::CycleGrid
             | Self::CheckCellview
             | Self::EngineeringTableView => {
                 let symbol = routed::symbol_editor(reads.wb.workspace, reads.model);
-                (!schematic && !symbol).then_some("command is unavailable in this context")
+                (!schematic && !symbol).then_some("open a schematic, testbench or symbol")
             }
             Self::GridDots | Self::GridLines | Self::GridOff => {
                 (!schematic).then_some("open a schematic or testbench")
@@ -329,9 +329,9 @@ impl CommandSet for DesignCommand {
             .then_some("this project holds no model or subcircuit"),
             // Find works on what can only be read; its Replace row says why
             // nothing there can change.
-            Self::FindReplace => (!schematic).then_some("command is unavailable in this context"),
+            Self::FindReplace => (!schematic).then_some("open a schematic or testbench"),
             Self::FindNext | Self::FindPrevious if !schematic => {
-                Some("command is unavailable in this context")
+                Some("open a schematic or testbench")
             }
             Self::FindNext | Self::FindPrevious => reads
                 .wb
