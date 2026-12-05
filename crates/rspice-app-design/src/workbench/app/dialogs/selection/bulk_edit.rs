@@ -9,13 +9,15 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use egui::{Context, Grid, RichText, ScrollArea, TextEdit, Ui, Vec2};
+use egui::{Align, Context, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use rspice_design::schematic::bom::BomField;
+use rspice_design::schematic::tolerance::{DISTRIBUTION_KEY, TOLERANCE_KEY};
 use rspice_design::schematic::tolerance::{ToleranceDistribution, supports_tolerance};
+use rspice_ui_kit::icons::Icon;
+use rspice_ui_kit::widgets::table::{self, Cell, Column, DataTable, Group, RowKey, TableState};
 
 use super::bulk_filter::{
     SelectionBulkFilter, SelectionBulkFilterSession, SelectionBulkHierarchyScope,
-    SelectionBulkObjectKind,
 };
 use crate::state::bulk_edit::{SelectionBulkProperty, SelectionBulkUnsetBehavior};
 use crate::state::bulk_edit::{
@@ -25,14 +27,11 @@ use crate::state::{
     Component, ComponentDisplayMode, ComponentType, SchematicSnapshot,
     parse_replacement_parameters_strict,
 };
-use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{
-    Button, Dialog, DialogChoice, DialogInitialFocus, DialogSize, DialogTransactionTone,
-    name_control, select, text_field,
+    CheckState, Dialog, DialogChoice, DialogHintTone, DialogInitialFocus, DialogSize,
+    DialogTransactionTone, FormRows,
 };
-use crate::ui::widgets::{DIALOG_BODY_INSET, band_header};
-use crate::workbench::design_system::WorkbenchIcon;
 pub(crate) use rspice_design::schematic::owned::bulk_edit::takes_instance_temperature;
 
 use crate::workbench::app::SchematicEditAuthority;
@@ -73,43 +72,22 @@ const fn bulk_property_label(value: SelectionBulkProperty) -> &'static str {
     }
 }
 
-/// What Apply does with the new value, the one it starts on first.
-const BULK_UNSET_BEHAVIORS: [SelectionBulkUnsetBehavior; 3] = [
-    SelectionBulkUnsetBehavior::SetExplicitValue,
-    SelectionBulkUnsetBehavior::LeaveUnchanged,
-    SelectionBulkUnsetBehavior::RestoreInheritedValue,
-];
-
-const fn bulk_unset_label(value: SelectionBulkUnsetBehavior) -> &'static str {
-    match value {
-        SelectionBulkUnsetBehavior::SetExplicitValue => "Set on every ticked part",
-        SelectionBulkUnsetBehavior::LeaveUnchanged => "Set only where already set",
-        SelectionBulkUnsetBehavior::RestoreInheritedValue => "Clear to the inherited default",
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum SelectionBulkRowKind {
-    Instance,
-    Port,
-    Pin,
-}
-
+/// A part as the list knows it: the drawing it is in and its id there.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct SelectionBulkRowKey {
     view_key: String,
-    kind: SelectionBulkRowKind,
     object_id: u64,
-    member: u32,
 }
 
 #[derive(Debug, Clone)]
 struct SelectionBulkRow {
     key: SelectionBulkRowKey,
+    /// What kind of part the row is, by its palette name, as the Kind list
+    /// names it.
+    kind: String,
     object: String,
-    path: String,
-    value: String,
-    search_text: String,
+    /// Why no edit reaches the part whatever the property: its drawing is
+    /// in a read-only library.
     lock: Option<String>,
 }
 
@@ -221,48 +199,20 @@ impl SelectionBulkEditAuthority {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SelectionBulkEditDialogState {
     pub open: bool,
     pub(crate) filter: SelectionBulkFilter,
     selected: BTreeSet<SelectionBulkRowKey>,
     pub(crate) property: SelectionBulkProperty,
     pub(crate) new_value: String,
-    pub(crate) unset_behavior: SelectionBulkUnsetBehavior,
     /// The sections a model section can be set to: those every ticked
     /// instance's library defines. Resolved when the filter, the property or
     /// a tick changes.
     pub bound_sections: Vec<String>,
     authority: Option<SelectionBulkEditAuthority>,
     pub(crate) error: Option<String>,
-    pub(crate) body_scroll_offset: f32,
-    save_filter_open: bool,
-    save_filter_name: String,
-    /// Why the filter could not be saved under the name typed, shown under
-    /// the name: a filter that was not saved changed nothing in the design.
-    save_filter_error: Option<String>,
-    selected_saved_filter: Option<String>,
-}
-
-impl Default for SelectionBulkEditDialogState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            filter: SelectionBulkFilter::default(),
-            selected: BTreeSet::new(),
-            property: SelectionBulkProperty::default(),
-            new_value: String::new(),
-            unset_behavior: SelectionBulkUnsetBehavior::SetExplicitValue,
-            bound_sections: Vec::new(),
-            authority: None,
-            error: None,
-            body_scroll_offset: 0.0,
-            save_filter_open: false,
-            save_filter_name: String::new(),
-            save_filter_error: None,
-            selected_saved_filter: None,
-        }
-    }
+    table: TableState,
 }
 
 impl SelectionBulkEditDialogState {
@@ -280,13 +230,9 @@ enum SelectionBulkBodyAction {
     PropertyChanged,
     /// A row was ticked or unticked.
     TicksChanged,
-    SaveFilter,
-    LoadFilter,
-    DeleteFilter,
 }
 
-/// The rows Bulk edit opens with ticked: the parts and ports selected on the
-/// canvas, and nothing when nothing is selected, as Virtuoso's Edit
+/// The rows Bulk edit opens with ticked: the parts selected on the canvas, and nothing when nothing is selected, as Virtuoso's Edit
 /// Properties and KiCad's "selected only" scope start from the selection.
 /// The filter lists what else could be ticked; it ticks nothing by itself
 /// until it is changed. A selected row the property cannot reach stays
@@ -297,10 +243,6 @@ fn selected_rows(model: &Model, rows: &[SelectionBulkRow]) -> BTreeSet<Selection
     rows.iter()
         .filter(|row| {
             row.key.view_key.eq_ignore_ascii_case(&active_key)
-                && matches!(
-                    row.key.kind,
-                    SelectionBulkRowKind::Instance | SelectionBulkRowKind::Port
-                )
                 && selection.components.contains(&row.key.object_id)
         })
         .map(|row| row.key.clone())
@@ -315,7 +257,7 @@ pub fn open_selection_bulk_edit_dialog(
     let filter = filters.active.clone();
     let authority = SelectionBulkEditAuthority::capture(model);
     let property = SelectionBulkProperty::default();
-    let rows = build_rows(model, &filter, property);
+    let rows = build_rows(model, &filter);
     let selected = selected_rows(model, &rows);
     let bound_sections = bound_library_sections(model, &rows, &selected);
     // Nothing is proposed: the value is the user's to choose, and Apply
@@ -326,15 +268,10 @@ pub fn open_selection_bulk_edit_dialog(
         selected,
         property,
         new_value: String::new(),
-        unset_behavior: SelectionBulkUnsetBehavior::SetExplicitValue,
         bound_sections,
         authority: Some(authority),
         error: None,
-        body_scroll_offset: 0.0,
-        save_filter_open: false,
-        save_filter_name: String::new(),
-        save_filter_error: None,
-        selected_saved_filter: None,
+        table: TableState::default(),
     };
 }
 
@@ -348,16 +285,13 @@ pub fn render_selection_bulk_edit_dialog(
     if !bulk_edit.open {
         return;
     }
-    let filter = bulk_edit.filter.clone();
-    let property = bulk_edit.property;
-    let rows = build_rows(model, &filter, property);
-    let impact = preview_impact(
+    let (rows, kinds) = build_rows_and_kinds(model, &bulk_edit.filter);
+    let plan = plan_rows(
         model,
         &rows,
         &bulk_edit.selected,
-        property,
+        bulk_edit.property,
         &bulk_edit.new_value,
-        bulk_edit.unset_behavior,
         &bulk_edit.filter.current_property,
     );
     let stale = bulk_edit
@@ -366,34 +300,24 @@ pub fn render_selection_bulk_edit_dialog(
         .and_then(|authority| authority.stale_reason(model));
     let write_allowed = !model.schematic_edit_read_only() && !model.safe_mode.project_read_only();
     let primary_enabled =
-        write_allowed && stale.is_none() && impact.error.is_none() && impact.changed > 0;
-    let mut body_scroll_offset = bulk_edit.body_scroll_offset;
-    // A value not yet chosen is not a failed edit: the footer says what
-    // Apply is waiting for, and no "nothing was changed" banner opens
-    // over a dialog nobody has touched.
-    let missing_value = missing_value_reason(bulk_edit);
+        write_allowed && stale.is_none() && plan.error.is_none() && plan.changed() > 0;
+    let (hint, tone) = plan_hint(bulk_edit, &rows, &plan);
     let error = bulk_edit
         .error
         .as_deref()
         .or(stale.as_deref())
-        .or(impact.error.as_deref().filter(|_| missing_value.is_none()))
         .map(str::to_owned);
     let mut dialog = Dialog::new(TITLE, PRIMARY)
-        .description("Change one property on every object the filter matches.")
-        .size(DialogSize::SimulationWorkflow)
-        .initial_height(640.0)
+        .description("Change one property on the ticked parts, as one undo step.")
+        .size(DialogSize::Manager)
         .flush_body()
-        // The split's bands and rule reach the frame's right edge; a
-        // withheld scroll gutter left bare surface beside them.
         .overlay_scrollbar()
         .ghost("Cancel")
         .primary_enabled(primary_enabled)
         .primary_on_enter(false)
         .initial_focus(DialogInitialFocus::BodyControl)
-        .body_scroll_offset(&mut body_scroll_offset);
-    if let Some(reason) = missing_value {
-        dialog = dialog.hint(reason);
-    }
+        .hint(hint)
+        .hint_tone(tone);
     if !write_allowed {
         dialog = dialog.transaction_state(
             DialogTransactionTone::Progress,
@@ -405,18 +329,11 @@ pub fn render_selection_bulk_edit_dialog(
             dialog.transaction_state(DialogTransactionTone::Error, "Nothing was changed", error);
     }
 
-    let saved = filters
-        .saved()
-        .iter()
-        .map(|entry| entry.name.clone())
-        .collect::<Vec<_>>();
-    let analyses = model.sim_setup.enabled_analysis_instance_count();
     let mut action = SelectionBulkBodyAction::None;
     let choice = dialog.show_with_initial_body_focus(ctx, |ui| {
-        action = selection_bulk_body(ui, &mut *bulk_edit, &rows, &impact, analyses, &saved);
+        action = selection_bulk_body(ui, &mut *bulk_edit, &rows, &kinds, &plan);
         None
     });
-    bulk_edit.body_scroll_offset = body_scroll_offset;
     handle_selection_bulk_body_action(bulk_edit, filters, model, action);
 
     match choice {
@@ -445,7 +362,7 @@ fn handle_selection_bulk_body_action(
             tick_what_the_filter_finds(bulk_edit, model);
         }
         SelectionBulkBodyAction::PropertyChanged | SelectionBulkBodyAction::TicksChanged => {
-            let rows = build_rows(model, &bulk_edit.filter, bulk_edit.property);
+            let rows = build_rows(model, &bulk_edit.filter);
             refresh_bound_sections(bulk_edit, model, &rows);
             if action == SelectionBulkBodyAction::PropertyChanged
                 && bulk_edit.property == SelectionBulkProperty::Display
@@ -455,37 +372,6 @@ fn handle_selection_bulk_body_action(
                     .to_owned();
             }
             bulk_edit.error = None;
-        }
-        SelectionBulkBodyAction::SaveFilter => {
-            let name = bulk_edit.save_filter_name.clone();
-            filters.active = bulk_edit.filter.clone();
-            match filters.save_active(&name) {
-                Ok(()) => {
-                    bulk_edit.selected_saved_filter = Some(name.trim().to_owned());
-                    bulk_edit.save_filter_name.clear();
-                    bulk_edit.save_filter_open = false;
-                    bulk_edit.save_filter_error = None;
-                }
-                Err(error) => bulk_edit.save_filter_error = Some(error),
-            }
-        }
-        SelectionBulkBodyAction::LoadFilter => {
-            let name = bulk_edit.selected_saved_filter.clone();
-            if let Some(name) = name
-                && filters.load(&name)
-            {
-                bulk_edit.filter = filters.active.clone();
-                tick_what_the_filter_finds(bulk_edit, model);
-            }
-        }
-        SelectionBulkBodyAction::DeleteFilter => {
-            let name = bulk_edit.selected_saved_filter.clone();
-            if let Some(name) = name
-                && filters.remove(&name)
-            {
-                bulk_edit.selected_saved_filter = None;
-                bulk_edit.error = None;
-            }
         }
     }
 }
@@ -500,22 +386,15 @@ fn first_ticked_display(
 ) -> ComponentDisplayMode {
     let active = model.workspace.content.active_schematic_reference().key();
     rows.iter()
-        .filter(|row| row.key.kind != SelectionBulkRowKind::Pin && selected.contains(&row.key))
-        .find_map(|row| {
-            row_document(model, &active, &row.key.view_key)?
-                .components
-                .iter()
-                .find(|component| component.id == row.key.object_id)
-                .map(|component| component.display_mode)
-        })
+        .filter(|row| selected.contains(&row.key))
+        .find_map(|row| row_part(model, &active, row).map(|component| component.display_mode))
         .unwrap_or(ComponentDisplayMode::Inherit)
 }
 
-/// After the filter changed, by typing or by loading a saved one: what it
-/// finds is ticked, and everything read from the ticks is read again, the
-/// model sections they can take among it.
+/// After the filter changed: what it finds is ticked, and everything read
+/// from the ticks is read again, the model sections they can take among it.
 fn tick_what_the_filter_finds(bulk_edit: &mut SelectionBulkEditDialogState, model: &Model) {
-    let rows = build_rows(model, &bulk_edit.filter, bulk_edit.property);
+    let rows = build_rows(model, &bulk_edit.filter);
     bulk_edit.selected = rows
         .iter()
         .filter(|row| row.editable())
@@ -537,12 +416,12 @@ fn commit_selection_bulk_edit(
         .as_ref()
         .ok_or_else(|| "Bulk-edit document authority is missing.".to_owned())?;
     authority.validate_commit(model)?;
-    let rows = build_rows(model, &dialog.filter, dialog.property);
+    let rows = build_rows(model, &dialog.filter);
     let section = dialog.new_value.trim();
     if dialog.property == SelectionBulkProperty::ModelSection
-        && dialog.unset_behavior != SelectionBulkUnsetBehavior::RestoreInheritedValue
         && !section.is_empty()
         && !section.eq_ignore_ascii_case("inherit")
+        && !means_default(dialog.property, section)
         && !bound_library_sections(model, &rows, &dialog.selected)
             .iter()
             .any(|bound| bound.eq_ignore_ascii_case(section))
@@ -551,38 +430,35 @@ fn commit_selection_bulk_edit(
             "Section {section} is not defined by every ticked part's library."
         ));
     }
-    let edits = planned_edits(
+    let plan = plan_rows(
         model,
         &rows,
         &dialog.selected,
         dialog.property,
         &dialog.new_value,
-        dialog.unset_behavior,
         &dialog.filter.current_property,
-    )?;
+    );
+    if let Some(error) = plan.error {
+        return Err(error);
+    }
+    let edits = plan.edits;
     let in_front_alone = edits
         .iter()
         .all(|(key, _)| key.eq_ignore_ascii_case(&authority.active_key));
     let changed = if in_front_alone {
         // The cell view's own step, with what changed left selected.
-        let selected_active_ids = rows
-            .iter()
-            .filter(|row| row.editable() && dialog.selected.contains(&row.key))
-            .filter(|row| row.key.view_key.eq_ignore_ascii_case(&authority.active_key))
-            .filter_map(|row| {
-                matches!(
-                    row.key.kind,
-                    SelectionBulkRowKind::Instance | SelectionBulkRowKind::Port
-                )
-                .then_some(row.key.object_id)
-            })
+        let changing_ids = edits
+            .values()
+            .flatten()
+            .map(|(expected, _)| expected.id)
             .collect::<BTreeSet<_>>();
+        let (value, unset) = effective_change(dialog.property, &dialog.new_value);
         apply_bulk_edit(
             &mut model.schematic,
-            &selected_active_ids,
+            &changing_ids,
             dialog.property,
-            &dialog.new_value,
-            dialog.unset_behavior,
+            &value,
+            unset,
             Some(&dialog.filter.current_property),
         )?
         .changed
@@ -619,594 +495,625 @@ fn commit_selection_bulk_edit(
     Ok(())
 }
 
+/// What one part's property reads: a value it holds, the default it
+/// inherits, or nothing at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Reading {
+    Held(String),
+    Inherited,
+    Empty,
+}
+
+/// What Apply does to one listed part.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RowChange {
+    /// The property does not reach the part: why, in a few words.
+    Skipped(String),
+    /// The part is not ticked, or Apply has no value yet: it keeps what it
+    /// reads.
+    Stays(Reading),
+    /// The ticked part already reads the new value.
+    Unchanged(Reading),
+    /// The ticked part goes from the first reading to the second.
+    Changes(Reading, Reading),
+}
+
+impl RowChange {
+    fn from(&self) -> &Reading {
+        match self {
+            Self::Skipped(_) => &Reading::Empty,
+            Self::Stays(from) | Self::Unchanged(from) | Self::Changes(from, _) => from,
+        }
+    }
+}
+
+/// What Apply would do, worked out from the rows, the ticks and the new
+/// value: each row's change, in the rows' order, and the edits by cell view.
 #[derive(Debug, Clone, Default)]
-struct SelectionBulkImpact {
-    changed: usize,
-    locked_or_excluded: usize,
+struct BulkPlan {
+    rows: Vec<RowChange>,
+    edits: BTreeMap<String, Vec<(Component, Component)>>,
+    /// Why the new value is refused for every part alike.
     error: Option<String>,
 }
 
-/// The edit each ticked row's instance takes, by the cell view it is in:
-/// what Apply writes and what the preview counts. An instance the edit
-/// would leave as it is has no entry.
-fn planned_edits(
+impl BulkPlan {
+    fn changed(&self) -> usize {
+        self.edits.values().map(Vec::len).sum()
+    }
+
+    fn skipped(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| matches!(row, RowChange::Skipped(_)))
+            .count()
+    }
+}
+
+/// Each row's change and the edits Apply writes. A part the property does
+/// not reach is skipped with the reason; a ticked part whose edit is refused
+/// is skipped with the refusal, and the others still change.
+fn plan_rows(
     model: &Model,
     rows: &[SelectionBulkRow],
     selected: &BTreeSet<SelectionBulkRowKey>,
     property: SelectionBulkProperty,
     value: &str,
-    unset: SelectionBulkUnsetBehavior,
     current_property: &str,
-) -> Result<BTreeMap<String, Vec<(Component, Component)>>, String> {
-    let normalized = validate_bulk_value(property, value, unset, Some(current_property))?;
-    let parameter_key = if property == SelectionBulkProperty::ParameterOverride {
-        parameter_key_from_filter(value, None).ok()
-    } else {
-        None
-    };
+) -> BulkPlan {
+    let (value, unset) = effective_change(property, value);
+    let normalized = validate_bulk_value(property, &value, unset, Some(current_property));
+    let parameter_key = (property == SelectionBulkProperty::ParameterOverride)
+        .then(|| parameter_key_from_filter(&value, None).ok())
+        .flatten();
+    let reading_key = (property == SelectionBulkProperty::ParameterOverride)
+        .then(|| parameter_key_from_filter(&value, Some(current_property)).ok())
+        .flatten();
     let active = model.workspace.content.active_schematic_reference().key();
-    let mut edits = BTreeMap::<String, Vec<(Component, Component)>>::new();
-    for row in rows.iter().filter(|row| {
-        row.editable()
-            && selected.contains(&row.key)
-            && matches!(
-                row.key.kind,
-                SelectionBulkRowKind::Instance | SelectionBulkRowKind::Port
-            )
-    }) {
-        let component = row_document(model, &active, &row.key.view_key)
-            .and_then(|document| {
-                document
-                    .components
-                    .iter()
-                    .find(|component| component.id == row.key.object_id)
+    // Each drawing's parts by id once, rather than a search per row.
+    let mut documents = BTreeMap::<&str, std::collections::HashMap<u64, &Component>>::new();
+    for row in rows {
+        documents
+            .entry(row.key.view_key.as_str())
+            .or_insert_with(|| {
+                row_document(model, &active, &row.key.view_key)
+                    .map(|document| {
+                        document
+                            .components
+                            .iter()
+                            .map(|component| (component.id, component))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            });
+    }
+    let mut plan = BulkPlan {
+        error: normalized
+            .as_ref()
+            .err()
+            .filter(|_| {
+                !value.trim().is_empty() || unset != SelectionBulkUnsetBehavior::SetExplicitValue
             })
-            .ok_or("At least one selected component is no longer present.")?;
-        let mut candidate = component.clone();
-        if mutate_component(
+            .cloned(),
+        ..BulkPlan::default()
+    };
+    for row in rows {
+        let Some(component) = documents
+            .get(row.key.view_key.as_str())
+            .and_then(|parts| parts.get(&row.key.object_id))
+        else {
+            plan.rows
+                .push(RowChange::Skipped("No longer in the drawing".to_owned()));
+            continue;
+        };
+        if let Some(reason) = row
+            .lock
+            .clone()
+            .or_else(|| property_out_of_reach(model, component, property).map(str::to_owned))
+        {
+            plan.rows.push(RowChange::Skipped(reason));
+            continue;
+        }
+        let from = reading(component, property, reading_key.as_deref());
+        let Ok(normalized) = normalized.as_deref() else {
+            plan.rows.push(RowChange::Stays(from));
+            continue;
+        };
+        if !selected.contains(&row.key) {
+            plan.rows.push(RowChange::Stays(from));
+            continue;
+        }
+        let mut candidate = (*component).clone();
+        match mutate_component(
             &mut candidate,
             property,
-            &normalized,
+            normalized,
             unset,
             parameter_key.as_deref(),
-        )? {
-            edits
-                .entry(row.key.view_key.clone())
-                .or_default()
-                .push((component.clone(), candidate));
+        ) {
+            Ok(true) => {
+                let to = reading(&candidate, property, reading_key.as_deref());
+                plan.rows.push(RowChange::Changes(from, to));
+                plan.edits
+                    .entry(row.key.view_key.clone())
+                    .or_default()
+                    .push(((*component).clone(), candidate));
+            }
+            Ok(false) => plan.rows.push(RowChange::Unchanged(from)),
+            Err(error) => plan.rows.push(RowChange::Skipped(error)),
         }
     }
-    Ok(edits)
+    plan
 }
 
-fn preview_impact(
+/// Why `property` does not reach `component` though its drawing can be
+/// edited, in a few words, or `None` when it does. A model section needs a
+/// model library the project holds, which a block's schematic is not.
+fn property_out_of_reach(
     model: &Model,
-    rows: &[SelectionBulkRow],
-    selected: &BTreeSet<SelectionBulkRowKey>,
+    component: &Component,
     property: SelectionBulkProperty,
-    value: &str,
-    unset: SelectionBulkUnsetBehavior,
-    current_property: &str,
-) -> SelectionBulkImpact {
-    let locked_or_excluded = rows.iter().filter(|row| !row.editable()).count()
-        + rows
-            .iter()
-            .filter(|row| row.editable() && !selected.contains(&row.key))
-            .count();
-    let preview = || -> Result<usize, String> {
-        let edits = planned_edits(
-            model,
-            rows,
-            selected,
-            property,
-            value,
-            unset,
-            current_property,
-        )?;
-        Ok(edits.values().map(Vec::len).sum())
-    };
-    match preview() {
-        Ok(changed) => SelectionBulkImpact {
-            changed,
-            locked_or_excluded,
-            error: None,
-        },
-        Err(error) => SelectionBulkImpact {
-            changed: 0,
-            locked_or_excluded,
-            error: Some(error),
-        },
+) -> Option<&'static str> {
+    match property {
+        SelectionBulkProperty::ModelSection
+            if !component.library_cell.as_ref().is_some_and(|binding| {
+                model
+                    .model_library_manager
+                    .get_library(&binding.library)
+                    .is_some()
+            }) =>
+        {
+            Some("No model library")
+        }
+        SelectionBulkProperty::Temperature if !takes_instance_temperature(component.kind) => {
+            Some("Takes no temperature")
+        }
+        SelectionBulkProperty::Tolerance | SelectionBulkProperty::ToleranceDistribution
+            if !supports_tolerance(component.kind) =>
+        {
+            Some("Has no tolerance")
+        }
+        SelectionBulkProperty::Temperature
+        | SelectionBulkProperty::Tolerance
+        | SelectionBulkProperty::ToleranceDistribution
+        | SelectionBulkProperty::ParameterOverride
+            if parse_replacement_parameters_strict(&component.params).is_err() =>
+        {
+            Some("Invalid parameters")
+        }
+        _ => None,
     }
 }
 
+/// What `property` reads on `component`. A parameter is read under `key`,
+/// the name the new value or the filter gives.
+fn reading(component: &Component, property: SelectionBulkProperty, key: Option<&str>) -> Reading {
+    let held = |text: &str| {
+        if text.trim().is_empty() {
+            Reading::Empty
+        } else {
+            Reading::Held(text.to_owned())
+        }
+    };
+    let parameter = |key: &str| {
+        parse_replacement_parameters_strict(&component.params)
+            .ok()
+            .and_then(|parameters| parameters.get(&key.to_ascii_lowercase()).cloned())
+            .map_or(Reading::Inherited, Reading::Held)
+    };
+    match property {
+        SelectionBulkProperty::Value => held(&component.value),
+        SelectionBulkProperty::ModelSection => component
+            .library_cell
+            .as_ref()
+            .and_then(|binding| binding.model_section.as_deref())
+            .map_or(Reading::Inherited, held),
+        SelectionBulkProperty::Temperature => parameter("temp"),
+        SelectionBulkProperty::Tolerance => parameter(TOLERANCE_KEY),
+        SelectionBulkProperty::ToleranceDistribution => parameter(DISTRIBUTION_KEY),
+        SelectionBulkProperty::Display => match component.display_mode {
+            ComponentDisplayMode::Inherit => Reading::Inherited,
+            mode => Reading::Held(mode.label().to_owned()),
+        },
+        SelectionBulkProperty::ParameterOverride => key.map_or(Reading::Empty, parameter),
+        SelectionBulkProperty::Bom(field) => held(component.bom.get(field)),
+    }
+}
+
+/// The line beside the buttons: what Apply would do, or what it waits on.
+fn plan_hint(
+    dialog: &SelectionBulkEditDialogState,
+    rows: &[SelectionBulkRow],
+    plan: &BulkPlan,
+) -> (String, DialogHintTone) {
+    if let Some(reason) = missing_value_reason(dialog) {
+        return (reason.to_owned(), DialogHintTone::Neutral);
+    }
+    if let Some(error) = &plan.error {
+        return (error.clone(), DialogHintTone::Error);
+    }
+    let ticked = rows
+        .iter()
+        .zip(&plan.rows)
+        .filter(|(row, change)| {
+            !matches!(change, RowChange::Skipped(_)) && dialog.selected.contains(&row.key)
+        })
+        .count();
+    let changed = plan.changed();
+    let line = if ticked == 0 && changed == 0 {
+        "Tick the parts to change.".to_owned()
+    } else if changed == 0 {
+        "The ticked parts already read this.".to_owned()
+    } else {
+        let mut line = match changed {
+            1 => "1 part changes".to_owned(),
+            count => format!("{count} parts change"),
+        };
+        match plan.skipped() {
+            0 => {}
+            1 => line.push_str("; 1 is skipped"),
+            count => line.push_str(&format!("; {count} are skipped")),
+        }
+        line.push('.');
+        line
+    };
+    (line, DialogHintTone::Neutral)
+}
+
+/// The parts the edit picks on the left, the property and its new value
+/// under them, and on the right every part in reach with what it reads now
+/// and what Apply leaves it reading: the layout Renumber parts reads in.
 fn selection_bulk_body(
     ui: &mut Ui,
     dialog: &mut SelectionBulkEditDialogState,
     rows: &[SelectionBulkRow],
-    impact: &SelectionBulkImpact,
-    affected_analyses: usize,
-    saved_filters: &[String],
+    kinds: &[String],
+    plan: &BulkPlan,
 ) -> SelectionBulkBodyAction {
     let mut action = SelectionBulkBodyAction::None;
-    let tokens = Tokens::get(ui.ctx());
-    // Nothing in this body may widen it. A value longer than its control is
-    // elided there: laid out whole, one such line grew the body past the
-    // surface's right edge, and every row under it took the new width.
+    // Nothing in this body may widen it: a long value is elided in its cell.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-    egui::Frame::NONE
-        .fill(tokens.color.bg_panel)
-        .inner_margin(egui::Margin::symmetric(BODY_INSET_I8, 8))
-        .show(ui, |ui| {
-            let band_w = ui.available_width();
-            ui.set_width(band_w);
-            // The button keeps its own width at the band's end; the field
-            // takes the rest.
-            let row = Vec2::new(band_w, tokens.metrics.ctl_h);
-            ui.allocate_ui_with_layout(
-                row,
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    if Button::new("Save filter\u{2026}").show(ui).clicked() {
-                        dialog.save_filter_open = !dialog.save_filter_open;
-                    }
-                    let width = ui.available_width();
-                    let response = text_field(
-                        ui,
-                        TextEdit::singleline(&mut dialog.filter.query)
-                            .hint_text("Find instance, property, model, expression or path\u{2026}")
-                            .margin(egui::Margin {
-                                left: 29,
-                                right: 8,
-                                top: 5,
-                                bottom: 5,
-                            }),
-                        width,
-                    );
-                    WorkbenchIcon::Search.paint(
-                        ui.painter(),
-                        egui::Rect::from_center_size(
-                            egui::pos2(response.rect.left() + 15.0, response.rect.center().y),
-                            Vec2::splat(16.0),
-                        ),
-                        tokens.color.text_faint,
-                    );
-                    if response.changed() {
-                        action = SelectionBulkBodyAction::FilterChanged;
-                    }
-                },
-            );
-            if dialog.save_filter_open {
-                saved_filter_controls(ui, dialog, saved_filters, &mut action);
-            }
-        });
-    ui.separator();
-
-    let filter_w = (ui.available_width() * FILTER_PANE_SHARE).round();
-    let split = egui::Frame::NONE
-        .fill(tokens.color.bg_inset)
-        .show(ui, |ui| {
-            let top = ui.cursor().min;
-            let full_w = ui.available_width();
-            let filter = egui::Rect::from_min_size(top, Vec2::new(filter_w, f32::INFINITY));
-            let edit = egui::Rect::from_min_size(
-                top + Vec2::new(filter_w, 0.0),
-                Vec2::new(full_w - filter_w, f32::INFINITY),
-            );
-            let filter_bottom = pane(ui, "selection-bulk-filter-pane", filter, |ui| {
-                selection_filter_panel(ui, dialog, rows, &mut action);
-            });
-            let edit_bottom = pane(ui, "selection-bulk-edit-pane", edit, |ui| {
-                bulk_edit_panel(ui, dialog, impact, affected_analyses, &mut action);
-            });
-            ui.allocate_rect(
-                egui::Rect::from_min_max(
-                    top,
-                    egui::pos2(top.x + full_w, filter_bottom.max(edit_bottom)),
-                ),
-                egui::Sense::hover(),
-            );
-        });
-    let split_rect = split.response.rect;
-    ui.painter().vline(
-        split_rect.left() + filter_w,
-        split_rect.y_range(),
-        egui::Stroke::new(1.0, tokens.color.border_strong),
+    let top = ui.cursor().min;
+    let width = ui.available_width();
+    let mut left = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_size(top, vec2(CHOICES_WIDTH, BODY_HEIGHT)))
+            .layout(Layout::top_down(Align::Min)),
     );
-    ui.painter().hline(
-        split_rect.x_range(),
-        split_rect.bottom(),
-        egui::Stroke::new(1.0, tokens.color.border),
+    choices_column(&mut left, dialog, kinds, &mut action);
+    let rule_x = top.x + CHOICES_WIDTH;
+    let mut right = ui.new_child(
+        UiBuilder::new()
+            .max_rect(Rect::from_min_size(
+                pos2(rule_x + 1.0, top.y),
+                vec2((width - CHOICES_WIDTH - 1.0).max(0.0), BODY_HEIGHT),
+            ))
+            .layout(Layout::top_down(Align::Min)),
+    );
+    parts_table(&mut right, dialog, rows, plan, &mut action);
+    let height = left.min_rect().height().max(right.min_rect().height());
+    ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let t = Tokens::get(ui.ctx());
+    ui.painter().vline(
+        rule_x,
+        top.y..=top.y + height,
+        Stroke::new(1.0, t.color.border),
     );
     action
 }
 
-/// [`DIALOG_BODY_INSET`] as a frame margin.
-const BODY_INSET_I8: i8 = DIALOG_BODY_INSET as i8;
-/// What the filter and its results take of the body's width. The table has
-/// four columns to fit; the edit pane beside it has two controls a row.
-const FILTER_PANE_SHARE: f32 = 0.58;
+/// The width of the column of choices beside the list: the form's label
+/// column and a control wide enough for the longest scope.
+const CHOICES_WIDTH: f32 = 340.0;
+/// The tallest the body grows; past it the list scrolls.
+const BODY_HEIGHT: f32 = 360.0;
 
-/// One pane of the split, laid top down in `rect` and clipped to it, so the
-/// pane beside it starts where the split says whatever this one holds.
-/// Returns the pane's bottom edge.
-fn pane(ui: &mut Ui, id_salt: &str, rect: egui::Rect, add: impl FnOnce(&mut Ui)) -> f32 {
-    let mut pane = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt(id_salt)
-            .max_rect(rect)
-            .layout(egui::Layout::top_down(egui::Align::Min)),
-    );
-    pane.set_clip_rect(rect.intersect(ui.clip_rect()));
-    pane.set_width(rect.width());
-    pane.spacing_mut().item_spacing.x = 8.0;
-    add(&mut pane);
-    pane.min_rect().bottom()
-}
-
-/// A pane's content, on the body's left edge and as far in from its right.
-fn pane_content(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::symmetric(BODY_INSET_I8, 10))
-        .show(ui, add);
-}
-
-/// The kit's select over `options`, writing the one picked to `value`;
-/// whether that changed it. The dialog's choices were raw combo boxes with
-/// egui's own triangle, the only controls in it the kit did not draw.
-fn pick<T: Copy + PartialEq>(
-    ui: &mut Ui,
-    id: &str,
-    label: &str,
-    value: &mut T,
-    options: &[(T, &str)],
-    width: f32,
-) -> bool {
-    let selected = options
-        .iter()
-        .find_map(|(candidate, label)| (*candidate == *value).then_some(*label))
-        .unwrap_or_default();
-    let labels = options
-        .iter()
-        .map(|(_, label)| (*label).to_owned())
-        .collect::<Vec<_>>();
-    match select(ui, id, label, selected, &labels, width) {
-        Some(index) if options[index].0 != *value => {
-            *value = options[index].0;
-            true
-        }
-        _ => false,
-    }
-}
-
-fn saved_filter_controls(
+/// Which parts, then what changes on them.
+fn choices_column(
     ui: &mut Ui,
     dialog: &mut SelectionBulkEditDialogState,
-    saved_filters: &[String],
+    kinds: &[String],
     action: &mut SelectionBulkBodyAction,
 ) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label("Filter name");
-        let response = text_field(
-            ui,
-            TextEdit::singleline(&mut dialog.save_filter_name),
-            220.0,
-        );
-        name_control(ui, &response, "Filter name");
-        if response.changed() {
-            dialog.save_filter_error = None;
-        }
-        if Button::new("Save").accent().show(ui).clicked() {
-            *action = SelectionBulkBodyAction::SaveFilter;
-        }
-        if !saved_filters.is_empty() {
-            if let Some(index) = select(
-                ui,
-                "selection-bulk-saved-filter",
-                "Saved filters",
-                dialog
-                    .selected_saved_filter
-                    .as_deref()
-                    .unwrap_or("Saved filters"),
-                saved_filters,
-                180.0,
-            ) {
-                dialog.selected_saved_filter = Some(saved_filters[index].clone());
-            }
-            let has_saved = dialog.selected_saved_filter.is_some();
-            if Button::new("Load").enabled(has_saved).show(ui).clicked() {
-                *action = SelectionBulkBodyAction::LoadFilter;
-            }
-            if Button::new("Delete").enabled(has_saved).show(ui).clicked() {
-                *action = SelectionBulkBodyAction::DeleteFilter;
-            }
-        }
-    });
-    if let Some(error) = &dialog.save_filter_error {
-        ui.colored_label(Tokens::get(ui.ctx()).color.err, error);
-    }
-}
-
-fn selection_filter_fields(
-    ui: &mut Ui,
-    dialog: &mut SelectionBulkEditDialogState,
-    action: &mut SelectionBulkBodyAction,
-) {
-    ui.spacing_mut().item_spacing.x = 12.0;
-    ui.columns(2, |columns| {
-        columns[0].label("Object kinds");
-        let width = columns[0].available_width();
-        if pick(
-            &mut columns[0],
-            "selection-bulk-object-kind",
-            "Object kinds",
-            &mut dialog.filter.object_kind,
-            &SelectionBulkObjectKind::ALL.map(|kind| (kind, kind.label())),
-            width,
-        ) {
-            *action = SelectionBulkBodyAction::FilterChanged;
-        }
-        columns[1].label("Hierarchy scope");
-        let width = columns[1].available_width();
-        if pick(
-            &mut columns[1],
-            "selection-bulk-hierarchy-scope",
-            "Hierarchy scope",
-            &mut dialog.filter.hierarchy_scope,
-            &SelectionBulkHierarchyScope::ALL.map(|scope| (scope, scope.label())),
-            width,
-        ) {
-            *action = SelectionBulkBodyAction::FilterChanged;
-        }
-    });
-    ui.add_space(9.0);
-    ui.columns(2, |columns| {
-        columns[0].label("Model / cell");
-        if field(
-            &mut columns[0],
-            "Model / cell",
-            &mut dialog.filter.model_cell,
-            "Any",
-        )
-        .changed()
-        {
-            *action = SelectionBulkBodyAction::FilterChanged;
-        }
-        columns[1].label("Current property");
-        if field(
-            &mut columns[1],
-            "Current property",
-            &mut dialog.filter.current_property,
-            "name = value",
-        )
-        .changed()
-        {
-            *action = SelectionBulkBodyAction::FilterChanged;
-        }
-    });
-}
-
-fn selection_filter_panel(
-    ui: &mut Ui,
-    dialog: &mut SelectionBulkEditDialogState,
-    rows: &[SelectionBulkRow],
-    action: &mut SelectionBulkBodyAction,
-) {
-    band_header(
-        ui,
-        "Selection filter",
-        Some(&format!("{} matched", rows.len())),
-    );
-    pane_content(ui, |ui| {
-        selection_filter_fields(ui, dialog, action);
-        ui.add_space(12.0);
-        selection_results(ui, dialog, rows, action);
-    });
-}
-
-fn selection_results(
-    ui: &mut Ui,
-    dialog: &mut SelectionBulkEditDialogState,
-    rows: &[SelectionBulkRow],
-    action: &mut SelectionBulkBodyAction,
-) {
-    // A check box is never narrower than a control is tall, so its column
-    // is as wide as the box the rows actually lay out.
-    let check_w = RESULT_CHECK_W.max(ui.spacing().interact_size.y);
-    let [object_w, path_w, value_w, lock_w] =
-        result_columns(ui.available_width(), check_w + theme::scroll_thumb_room(ui));
-    Grid::new("selection-bulk-result-header")
-        .num_columns(5)
-        .striped(false)
-        .min_col_width(0.0)
-        .spacing(Vec2::new(RESULT_COLUMN_GAP, 4.0))
+    egui::Frame::new()
+        .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
-            ui.allocate_space(Vec2::new(check_w, 16.0));
-            for (label, width) in [
-                ("Object", object_w),
-                ("Path", path_w),
-                ("Value", value_w),
-                ("Locked", lock_w),
-            ] {
-                result_cell(ui, width, RichText::new(label).strong());
+            ui.set_width(CHOICES_WIDTH - 24.0);
+            let mut rows = FormRows::in_ui(ui);
+            rows.section("Parts");
+            let scopes = SelectionBulkHierarchyScope::ALL.map(|scope| scope.label().to_owned());
+            if let Some(index) = rows.select(
+                "Scope",
+                "selection-bulk-hierarchy-scope",
+                dialog.filter.hierarchy_scope.label(),
+                &scopes,
+            ) && SelectionBulkHierarchyScope::ALL[index] != dialog.filter.hierarchy_scope
+            {
+                dialog.filter.hierarchy_scope = SelectionBulkHierarchyScope::ALL[index];
+                *action = SelectionBulkBodyAction::FilterChanged;
             }
-            ui.end_row();
-        });
-    // A short result is as tall as its rows; a long one scrolls in place.
-    let rows_h = (rows.len().max(1) as f32 * 24.0).min(RESULTS_MAX_H);
-    ScrollArea::vertical()
-        .id_salt("selection-bulk-result-scroll")
-        .max_height(RESULTS_MAX_H)
-        .min_scrolled_height(rows_h)
-        .auto_shrink([false, true])
-        .show_rows(ui, 24.0, rows.len(), |ui, range| {
-            Grid::new("selection-bulk-result-grid")
-                .num_columns(5)
-                .striped(true)
-                .min_col_width(0.0)
-                .spacing(Vec2::new(RESULT_COLUMN_GAP, 4.0))
-                .show(ui, |ui| {
-                    for row in &rows[range] {
-                        // A row the property cannot reach reads unticked,
-                        // though it stays chosen for the next property.
-                        let mut selected = row.editable() && dialog.selected.contains(&row.key);
-                        // In a cell as wide as the header's, so the columns
-                        // after it start where their headings do.
-                        let response = ui
-                            .allocate_ui_with_layout(
-                                Vec2::new(check_w, RESULT_ROW_H),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.set_width(check_w);
-                                    ui.add_enabled(
-                                        row.editable(),
-                                        egui::Checkbox::without_text(&mut selected),
-                                    )
-                                },
-                            )
-                            .inner
-                            .on_disabled_hover_text(row.lock.as_deref().unwrap_or("Not editable"));
-                        response.widget_info(|| {
-                            egui::WidgetInfo::selected(
-                                egui::WidgetType::Checkbox,
-                                row.editable(),
-                                selected,
-                                format!("Select {}", row.object),
-                            )
-                        });
-                        if response.changed() {
-                            if selected {
-                                dialog.selected.insert(row.key.clone());
-                            } else {
-                                dialog.selected.remove(&row.key);
-                            }
-                            *action = SelectionBulkBodyAction::TicksChanged;
-                        }
-                        result_cell(ui, object_w, row.object.as_str()).on_hover_text(&row.object);
-                        result_cell(ui, path_w, RichText::new(&row.path).monospace())
-                            .on_hover_text(&row.path);
-                        result_cell(ui, value_w, row.value.as_str()).on_hover_text(&row.value);
-                        // A cell only when something is in the way; an
-                        // editable row says nothing, which is the whole
-                        // column's news.
-                        let lock = row.lock.as_deref().unwrap_or("");
-                        let cell = result_cell(ui, lock_w, lock);
-                        if !lock.is_empty() {
-                            cell.on_hover_text(lock);
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-}
-
-/// The narrowest a row's select box is, and the air between two result
-/// columns.
-const RESULT_CHECK_W: f32 = 20.0;
-const RESULT_COLUMN_GAP: f32 = 6.0;
-const RESULT_ROW_H: f32 = 20.0;
-/// The tallest the result list grows before it scrolls.
-const RESULTS_MAX_H: f32 = 300.0;
-
-/// Object, Path, Value and Locked across whatever width this pane has.
-///
-/// These were four fixed widths summing to more than half the dialog, so the
-/// Locked column painted over the impact panel beside it at every viewport
-/// the dialog actually opens at. A path is the long one; a lock is a short
-/// reason, which a column narrower than it would elide on every locked row.
-/// `fixed` is what the select box and the list's scroll bar take out of the
-/// pane: counted short, the rows were wider than the list, which grew to
-/// hold them.
-fn result_columns(pane: f32, fixed: f32) -> [f32; 4] {
-    let text = (pane - fixed - RESULT_COLUMN_GAP * 4.0).max(140.0);
-    let [object, path, value] = [text * 0.22, text * 0.30, text * 0.18];
-    [object, path, value, text - object - path - value]
-}
-
-/// One result cell: its text from the cell's left edge, elided at its right.
-fn result_cell(ui: &mut Ui, width: f32, text: impl Into<egui::WidgetText>) -> egui::Response {
-    ui.allocate_ui_with_layout(
-        Vec2::new(width, RESULT_ROW_H),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.set_width(width);
-            ui.add(egui::Label::new(text).truncate())
-        },
-    )
-    .inner
-}
-
-fn bulk_edit_panel(
-    ui: &mut Ui,
-    dialog: &mut SelectionBulkEditDialogState,
-    impact: &SelectionBulkImpact,
-    affected_analyses: usize,
-    action: &mut SelectionBulkBodyAction,
-) {
-    band_header(ui, "Bulk edit and impact", None);
-    pane_content(ui, |ui| {
-        bulk_edit_fields(ui, dialog, impact, affected_analyses, action);
-    });
-}
-
-fn bulk_edit_fields(
-    ui: &mut Ui,
-    dialog: &mut SelectionBulkEditDialogState,
-    impact: &SelectionBulkImpact,
-    affected_analyses: usize,
-    action: &mut SelectionBulkBodyAction,
-) {
-    ui.spacing_mut().item_spacing.x = 12.0;
-    ui.columns(2, |columns| {
-        columns[0].label("Property");
-        let width = columns[0].available_width();
-        if pick(
-            &mut columns[0],
-            "selection-bulk-property",
-            "Property",
-            &mut dialog.property,
-            &BULK_PROPERTIES.map(|property| (property, bulk_property_label(property))),
-            width,
-        ) {
-            dialog.new_value.clear();
-            *action = SelectionBulkBodyAction::PropertyChanged;
-        }
-        columns[1].label("New value");
-        if new_value_control(&mut columns[1], dialog) {
-            dialog.error = None;
-        }
-    });
-    ui.add_space(9.0);
-    ui.label("Change");
-    let width = ui.available_width();
-    pick(
-        ui,
-        "selection-bulk-unset",
-        "Change",
-        &mut dialog.unset_behavior,
-        &BULK_UNSET_BEHAVIORS.map(|behavior| (behavior, bulk_unset_label(behavior))),
-        width,
-    );
-    ui.add_space(12.0);
-    impact_row(ui, "Objects changed", &impact.changed.to_string());
-    // Only a non-zero count is news. A row reading "0" on every clean filter
-    // is a row the reader learns to skip.
-    if impact.locked_or_excluded > 0 {
-        impact_row(ui, "Skipped", &impact.locked_or_excluded.to_string());
-    }
-    // A bill-of-materials field or how a part is lettered changes no
-    // analysis, so the count is shown only for what the netlist carries.
-    if changes_the_circuit(dialog.property) {
-        impact_row(
-            ui,
-            "Analyses affected",
-            if impact.changed == 0 {
-                "0".to_owned()
+            let kind_options = std::iter::once(ANY_KIND.to_owned())
+                .chain(kinds.iter().cloned())
+                .collect::<Vec<_>>();
+            let shown = if dialog.filter.kind.is_empty() {
+                ANY_KIND
             } else {
-                affected_analyses.to_string()
+                dialog.filter.kind.as_str()
             }
-            .as_str(),
-        );
+            .to_owned();
+            if let Some(index) = rows.select("Kind", "selection-bulk-kind", &shown, &kind_options) {
+                let kind = if index == 0 {
+                    String::new()
+                } else {
+                    kind_options[index].clone()
+                };
+                if kind != dialog.filter.kind {
+                    dialog.filter.kind = kind;
+                    *action = SelectionBulkBodyAction::FilterChanged;
+                }
+            }
+            if rows
+                .text(
+                    "Model or cell",
+                    egui::Id::new("selection-bulk-model-cell"),
+                    &mut dialog.filter.model_cell,
+                    "Any",
+                )
+                .changed()
+            {
+                *action = SelectionBulkBodyAction::FilterChanged;
+            }
+            if rows
+                .text(
+                    "Where",
+                    egui::Id::new("selection-bulk-where"),
+                    &mut dialog.filter.current_property,
+                    "value = 10k",
+                )
+                .changed()
+            {
+                *action = SelectionBulkBodyAction::FilterChanged;
+            }
+            rows.section("Change");
+            let properties =
+                BULK_PROPERTIES.map(|property| bulk_property_label(property).to_owned());
+            if let Some(index) = rows.select(
+                "Property",
+                "selection-bulk-property",
+                bulk_property_label(dialog.property),
+                &properties,
+            ) && BULK_PROPERTIES[index] != dialog.property
+            {
+                dialog.property = BULK_PROPERTIES[index];
+                dialog.new_value.clear();
+                *action = SelectionBulkBodyAction::PropertyChanged;
+            }
+            if new_value_control(&mut rows, dialog) {
+                dialog.error = None;
+            }
+        });
+}
+
+/// What the Kind list offers first: every kind the scope holds.
+const ANY_KIND: &str = "Any kind";
+
+/// The word a new value is cleared to the inherited default with, as the
+/// list says it.
+const DEFAULT_WORD: &str = "Default";
+
+/// The new value's control, as the property takes it: a list where the
+/// property has a fixed set of values, a field where it is typed. Whether
+/// the value changed.
+fn new_value_control(rows: &mut FormRows<'_>, dialog: &mut SelectionBulkEditDialogState) -> bool {
+    let before = dialog.new_value.clone();
+    let label = "New value";
+    match dialog.property {
+        SelectionBulkProperty::ModelSection => {
+            let options = std::iter::once(DEFAULT_WORD.to_owned())
+                .chain(dialog.bound_sections.iter().cloned())
+                .collect::<Vec<_>>();
+            let shown = if dialog.new_value.is_empty() {
+                "Choose a section"
+            } else if means_default(dialog.property, &dialog.new_value) {
+                DEFAULT_WORD
+            } else {
+                dialog.new_value.as_str()
+            }
+            .to_owned();
+            if let Some(index) =
+                rows.select(label, "selection-bulk-model-section", &shown, &options)
+            {
+                dialog.new_value = options[index].clone();
+            }
+        }
+        SelectionBulkProperty::Display => {
+            let modes = [
+                ComponentDisplayMode::NameAndValue,
+                ComponentDisplayMode::NameOnly,
+                ComponentDisplayMode::ValueOnly,
+                ComponentDisplayMode::Hidden,
+                ComponentDisplayMode::Inherit,
+            ]
+            .map(|mode| mode.label().to_owned());
+            let shown = dialog.new_value.clone();
+            if let Some(index) = rows.select(label, "selection-bulk-display", &shown, &modes) {
+                dialog.new_value = modes[index].clone();
+            }
+        }
+        SelectionBulkProperty::ToleranceDistribution => {
+            let options = std::iter::once(DEFAULT_WORD.to_owned())
+                .chain(
+                    ToleranceDistribution::ALL
+                        .into_iter()
+                        .map(|distribution| distribution.label().to_owned()),
+                )
+                .collect::<Vec<_>>();
+            let shown = if means_default(dialog.property, &dialog.new_value) {
+                DEFAULT_WORD
+            } else {
+                ToleranceDistribution::ALL
+                    .into_iter()
+                    .find(|distribution| distribution.keyword() == dialog.new_value)
+                    .map_or("Choose a distribution", ToleranceDistribution::label)
+            }
+            .to_owned();
+            if let Some(index) = rows.select(
+                label,
+                "selection-bulk-tolerance-distribution",
+                &shown,
+                &options,
+            ) {
+                dialog.new_value = match index {
+                    0 => DEFAULT_WORD.to_owned(),
+                    index => ToleranceDistribution::ALL[index - 1].keyword().to_owned(),
+                };
+            }
+        }
+        SelectionBulkProperty::Value
+        | SelectionBulkProperty::Temperature
+        | SelectionBulkProperty::Tolerance
+        | SelectionBulkProperty::ParameterOverride
+        | SelectionBulkProperty::Bom(_) => {
+            let hint = match dialog.property {
+                SelectionBulkProperty::Value => "",
+                SelectionBulkProperty::Temperature => "27, or default",
+                SelectionBulkProperty::Tolerance => "5%, or default",
+                SelectionBulkProperty::ParameterOverride => "name = value",
+                _ => "text, or default",
+            };
+            rows.text(
+                label,
+                egui::Id::new("selection-bulk-new-value"),
+                &mut dialog.new_value,
+                hint,
+            );
+        }
+    }
+    before != dialog.new_value
+}
+
+/// Every part in reach, grouped by the drawing it is in: its tick, its
+/// name, what the property reads now and what Apply leaves it reading, or
+/// why the property does not reach it.
+fn parts_table(
+    ui: &mut Ui,
+    dialog: &mut SelectionBulkEditDialogState,
+    rows: &[SelectionBulkRow],
+    plan: &BulkPlan,
+    action: &mut SelectionBulkBodyAction,
+) {
+    let tickable = |index: usize| !matches!(plan.rows[index], RowChange::Skipped(_));
+    let ticked_of =
+        (0..rows.len())
+            .filter(|&index| tickable(index))
+            .fold((0, 0), |(ticked, of), index| {
+                (
+                    ticked + usize::from(dialog.selected.contains(&rows[index].key)),
+                    of + 1,
+                )
+            });
+    // Three equal columns: a part behind its tick, what it reads, what it
+    // will read.
+    let text_w = ((ui.available_width() - table::scroll_room(ui)) / 3.0)
+        .floor()
+        .max(80.0);
+    let columns = [
+        Column::words("Part", text_w)
+            .checks(CheckState::of(ticked_of.0, ticked_of.1))
+            .unsortable(),
+        Column::words("From", text_w).unsortable(),
+        Column::words("To", text_w).unsortable(),
+    ];
+    let keys = rows
+        .iter()
+        .map(|row| RowKey::Text(format!("{}#{}", row.key.view_key, row.key.object_id)))
+        .collect::<Vec<_>>();
+    let mut groups = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if index == 0 || rows[index - 1].key.view_key != row.key.view_key {
+            groups.push(Group::new(drawing_label(&row.key.view_key), index));
+        }
+    }
+    // One drawing needs no head naming it.
+    if groups.len() < 2 {
+        groups.clear();
+    }
+    let response = DataTable::new("design.bulk-edit-parts", &columns, rows.len())
+        .state(&mut dialog.table)
+        .keys(&keys)
+        .groups(&groups)
+        .max_height(BODY_HEIGHT)
+        .show(ui, |index| {
+            let row = &rows[index];
+            let ticked = dialog.selected.contains(&row.key);
+            match &plan.rows[index] {
+                // A lock where the tick would be: the property is not this
+                // part's to take, and the last column says why.
+                RowChange::Skipped(reason) => vec![
+                    Cell::text(&row.object).icon(Icon::Lock).dimmed(),
+                    Cell::absent(),
+                    Cell::faint(reason),
+                ],
+                change => {
+                    let (from, to) = match change {
+                        RowChange::Changes(from, to) => (from, reading_cell(to)),
+                        RowChange::Unchanged(from) => (from, Cell::faint("No change")),
+                        _ => (change.from(), Cell::empty()),
+                    };
+                    vec![
+                        Cell::text(&row.object).check(ticked),
+                        reading_cell(from),
+                        to,
+                    ]
+                }
+            }
+        });
+    if let Some((index, on)) = response.checked
+        && tickable(index)
+    {
+        if on {
+            dialog.selected.insert(rows[index].key.clone());
+        } else {
+            dialog.selected.remove(&rows[index].key);
+        }
+        *action = SelectionBulkBodyAction::TicksChanged;
+    }
+    if let Some((_, on)) = response.checked_all {
+        for (index, row) in rows.iter().enumerate() {
+            if !tickable(index) {
+                continue;
+            }
+            if on {
+                dialog.selected.insert(row.key.clone());
+            } else {
+                dialog.selected.remove(&row.key);
+            }
+        }
+        *action = SelectionBulkBodyAction::TicksChanged;
+    }
+}
+
+/// A reading in its cell: a held value in mono, an inherited one in the
+/// faint register, nothing at all as a dash.
+fn reading_cell(reading: &Reading) -> Cell {
+    match reading {
+        Reading::Held(value) => Cell::code(value),
+        Reading::Inherited => Cell::faint("default"),
+        Reading::Empty => Cell::absent(),
+    }
+}
+
+/// A drawing as a group head names it: its cell, and its view when that is
+/// not the schematic.
+fn drawing_label(key: &str) -> String {
+    let mut segments = key.split('/');
+    let (_, cell, view) = (segments.next(), segments.next(), segments.next());
+    match (cell, view) {
+        (Some(cell), Some(view)) if !view.eq_ignore_ascii_case("schematic") => {
+            format!("{cell} \u{00b7} {view}")
+        }
+        (Some(cell), _) => cell.to_owned(),
+        _ => key.to_owned(),
     }
 }
 
@@ -1219,145 +1126,45 @@ const fn changes_the_circuit(property: SelectionBulkProperty) -> bool {
     )
 }
 
-/// One count of the edit's impact: its words on the pane's left edge, the
-/// count at its right, where a column of counts lines up.
-fn impact_row(ui: &mut Ui, label: &str, value: &str) {
-    let tokens = Tokens::get(ui.ctx());
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), IMPACT_ROW_H),
-        egui::Sense::hover(),
-    );
-    let spoken = format!("{label}: {value}");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));
-    ui.painter().text(
-        rect.left_center(),
-        egui::Align2::LEFT_CENTER,
-        label,
-        theme::sans(crate::ui::tokens::FS_0, FontWeight::Regular),
-        tokens.color.text_dim,
-    );
-    ui.painter().text(
-        rect.right_center(),
-        egui::Align2::RIGHT_CENTER,
-        value,
-        theme::mono(crate::ui::tokens::FS_0, FontWeight::Regular),
-        tokens.color.text,
-    );
+/// Whether `value` asks for the inherited default: the word itself, or for
+/// a parameter, `name = default`.
+fn means_default(property: SelectionBulkProperty, value: &str) -> bool {
+    let value = if property == SelectionBulkProperty::ParameterOverride {
+        value.split_once('=').map_or("", |(_, value)| value)
+    } else {
+        value
+    };
+    value.trim().eq_ignore_ascii_case(DEFAULT_WORD)
 }
 
-const IMPACT_ROW_H: f32 = 22.0;
-
-/// A text field across `ui`'s width at the selects' height, named by the
-/// label its column states above it.
-fn field(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> egui::Response {
-    let width = ui.available_width();
-    let response = text_field(
-        ui,
-        TextEdit::singleline(value)
-            .font(theme::field_mono())
-            .hint_text(hint)
-            .margin(egui::Margin::symmetric(8, 4)),
-        width,
-    );
-    name_control(ui, &response, label);
-    response
-}
-
-fn new_value_control(ui: &mut Ui, dialog: &mut SelectionBulkEditDialogState) -> bool {
-    match dialog.property {
-        SelectionBulkProperty::ModelSection => {
-            let before = dialog.new_value.clone();
-            // The footer says why the list is empty; the control says only
-            // that it is.
-            let shown = if dialog.bound_sections.is_empty() {
-                "None defined"
-            } else if dialog.new_value.is_empty() {
-                "Choose a section"
-            } else {
-                dialog.new_value.as_str()
-            }
-            .to_owned();
-            ui.add_enabled_ui(!dialog.bound_sections.is_empty(), |ui| {
-                let width = ui.available_width();
-                if let Some(index) = select(
-                    ui,
-                    "selection-bulk-model-section",
-                    "Model section",
-                    &shown,
-                    &dialog.bound_sections,
-                    width,
-                ) {
-                    dialog.new_value = dialog.bound_sections[index].clone();
-                }
-            });
-            before != dialog.new_value
-        }
-        SelectionBulkProperty::Display => {
-            let before = dialog.new_value.clone();
-            let modes = [
-                ComponentDisplayMode::NameAndValue,
-                ComponentDisplayMode::NameOnly,
-                ComponentDisplayMode::ValueOnly,
-                ComponentDisplayMode::Hidden,
-                ComponentDisplayMode::Inherit,
-            ]
-            .map(|mode| mode.label().to_owned());
-            let width = ui.available_width();
-            let shown = dialog.new_value.clone();
-            if let Some(index) = select(
-                ui,
-                "selection-bulk-display",
-                "Display",
-                &shown,
-                &modes,
-                width,
-            ) {
-                dialog.new_value = modes[index].clone();
-            }
-            before != dialog.new_value
-        }
-        SelectionBulkProperty::ToleranceDistribution => {
-            let before = dialog.new_value.clone();
-            let labels =
-                ToleranceDistribution::ALL.map(|distribution| distribution.label().to_owned());
-            let shown = ToleranceDistribution::ALL
-                .into_iter()
-                .find(|distribution| distribution.keyword() == dialog.new_value)
-                .map_or("Choose a distribution", ToleranceDistribution::label);
-            let width = ui.available_width();
-            if let Some(index) = select(
-                ui,
-                "selection-bulk-tolerance-distribution",
-                "Distribution",
-                shown,
-                &labels,
-                width,
-            ) {
-                ToleranceDistribution::ALL[index]
-                    .keyword()
-                    .clone_into(&mut dialog.new_value);
-            }
-            before != dialog.new_value
-        }
-        SelectionBulkProperty::Value
-        | SelectionBulkProperty::Temperature
-        | SelectionBulkProperty::Tolerance
-        | SelectionBulkProperty::ParameterOverride
-        | SelectionBulkProperty::Bom(_) => {
-            field(ui, "New value", &mut dialog.new_value, "").changed()
-        }
+/// The value and the way Apply writes it: `default` clears the property to
+/// what the part inherits, anything else is set as typed.
+fn effective_change(
+    property: SelectionBulkProperty,
+    value: &str,
+) -> (String, SelectionBulkUnsetBehavior) {
+    if !means_default(property, value) {
+        return (
+            value.to_owned(),
+            SelectionBulkUnsetBehavior::SetExplicitValue,
+        );
     }
+    let value = if property == SelectionBulkProperty::ParameterOverride {
+        value
+            .split_once('=')
+            .map(|(key, _)| format!("{}=", key.trim()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    (value, SelectionBulkUnsetBehavior::RestoreInheritedValue)
 }
 
 const NO_BOUND_SECTIONS: &str = "No model section is defined by every bound library.";
 
 /// Why Apply is waiting on the value, or `None` once there is one to apply.
-///
-/// Restoring the inherited value needs no new value, so it never waits.
 fn missing_value_reason(dialog: &SelectionBulkEditDialogState) -> Option<&'static str> {
-    if dialog.unset_behavior == SelectionBulkUnsetBehavior::RestoreInheritedValue
-        || !dialog.new_value.trim().is_empty()
-    {
+    if !dialog.new_value.trim().is_empty() {
         return None;
     }
     Some(match dialog.property {
@@ -1388,42 +1195,42 @@ fn refresh_bound_sections(
     }
 }
 
-/// The sections every ticked instance's model library defines, once each.
+/// The sections every ticked part's model library defines, once each.
 ///
 /// A section is written to every ticked part, so it is offered only when
 /// each of their libraries has it, as Virtuoso offers only the sections of
-/// the library being edited. With nothing ticked, the matched instances
-/// stand in for the ticks. Read from the same library records Models ▸
-/// Corners & sections lists: the sections each library's corners bind, and
-/// the sections its model metadata declares. A library this project does
-/// not hold defines nothing, so a part bound to one leaves nothing to offer.
+/// the library being edited. A part a section cannot reach (a block, a part
+/// with no model library) is skipped by the edit, so it narrows nothing.
+/// With nothing ticked, the listed parts stand in for the ticks. Read from
+/// the same library records Models ▸ Corners & sections lists: the sections
+/// each library's corners bind, and the sections its model metadata
+/// declares.
 fn bound_library_sections(
     model: &Model,
     rows: &[SelectionBulkRow],
     selected: &BTreeSet<SelectionBulkRowKey>,
 ) -> Vec<String> {
-    let instance_rows = || {
-        rows.iter()
-            .filter(|row| row.key.kind == SelectionBulkRowKind::Instance)
-    };
-    let mut instances = instance_rows()
-        .filter(|row| row.editable() && selected.contains(&row.key))
-        .collect::<Vec<_>>();
-    if instances.is_empty() {
-        instances = instance_rows().collect();
-    }
     // A row of a block below is read from that block's document: part ids
     // are per document, so the cell in front may hold an unrelated part
     // under the same id.
     let active = model.workspace.content.active_schematic_reference().key();
-    let libraries = instances
-        .into_iter()
-        .filter_map(|row| {
-            row_document(model, &active, &row.key.view_key)?
-                .components
-                .iter()
-                .find(|component| component.id == row.key.object_id)
+    let reached = |row: &SelectionBulkRow| {
+        row_part(model, &active, row).filter(|component| {
+            row.editable()
+                && property_out_of_reach(model, component, SelectionBulkProperty::ModelSection)
+                    .is_none()
         })
+    };
+    let mut parts = rows
+        .iter()
+        .filter(|row| selected.contains(&row.key))
+        .filter_map(reached)
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        parts = rows.iter().filter_map(reached).collect();
+    }
+    let libraries = parts
+        .into_iter()
         .filter_map(|component| component.library_cell.as_ref())
         .map(|binding| binding.library.as_str())
         .collect::<BTreeSet<_>>();
@@ -1465,26 +1272,6 @@ fn bound_library_sections(
     sections.sort_by_key(|section| section.to_ascii_lowercase());
     sections.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     sections
-}
-
-/// The occurrence the active schematic is open at — the dialog's scope line and
-/// the display path of every row it owns. The design root is implicit, so the
-/// top sheet is `/` rather than the name of the cell that happens to be top.
-fn active_hierarchy_path(model: &Model) -> String {
-    model.workspace.content.occurrence_path().to_string()
-}
-
-/// The library cell a buffer outside the active occurrence belongs to.
-///
-/// It carries no leading `/`: an occurrence path starts at the design root and
-/// this does not name an occurrence at all, so the two never read alike in the
-/// same column.
-fn schematic_display_path(cell_view_key: &str) -> String {
-    let mut segments = cell_view_key.split('/').collect::<Vec<_>>();
-    if segments.len() > 1 {
-        segments.pop();
-    }
-    segments.join("/")
 }
 
 /// The cell views placed below the one in front, each once, nearest first:
@@ -1559,236 +1346,136 @@ fn row_document<'a>(
     }
 }
 
-fn build_rows(
+/// The part a row lists, read from its own drawing.
+fn row_part<'a>(
+    model: &'a Model,
+    active_key: &str,
+    row: &SelectionBulkRow,
+) -> Option<&'a Component> {
+    row_document(model, active_key, &row.key.view_key)?
+        .components
+        .iter()
+        .find(|component| component.id == row.key.object_id)
+}
+
+fn build_rows(model: &Model, filter: &SelectionBulkFilter) -> Vec<SelectionBulkRow> {
+    build_rows_and_kinds(model, filter).0
+}
+
+/// The rows the filter finds, and every kind of part they hold whichever
+/// kind is chosen, which the Kind list offers.
+fn build_rows_and_kinds(
     model: &Model,
     filter: &SelectionBulkFilter,
-    property: SelectionBulkProperty,
-) -> Vec<SelectionBulkRow> {
+) -> (Vec<SelectionBulkRow>, Vec<String>) {
     let active_key = model.workspace.content.active_schematic_reference().key();
-    let mut buffers = Vec::new();
-    // A part's path is its occurrence's and its name: `/R1` at the top, not
-    // `//R1` under a root that already ends in the separator.
-    buffers.push((
-        active_key.clone(),
-        active_hierarchy_path(model)
-            .trim_end_matches('/')
-            .to_owned(),
-        model.schematic.document(),
-        true,
-    ));
+    let buffers = &model.workspace.content.schematic_buffers;
+    let mut drawings = vec![(active_key.clone(), model.schematic.document(), true)];
     let others = match filter.hierarchy_scope {
         SelectionBulkHierarchyScope::CellAndBlocksBelow => blocks_below(model, &active_key),
         SelectionBulkHierarchyScope::CurrentSheet => Vec::new(),
-        SelectionBulkHierarchyScope::CompleteProject => model
-            .workspace
-            .content
-            .schematic_buffers
+        SelectionBulkHierarchyScope::CompleteProject => buffers
             .keys()
             .filter(|key| !key.eq_ignore_ascii_case(&active_key))
             .cloned()
             .collect(),
     };
     for key in others {
-        if let Some(schematic) = model.workspace.content.schematic_buffers.get(&key) {
-            buffers.push((
-                key.clone(),
-                schematic_display_path(&key),
-                schematic.document(),
-                cell_view_writable(model, &key),
-            ));
+        if let Some(schematic) = buffers.get(&key) {
+            let writable = cell_view_writable(model, &key);
+            drawings.push((key, schematic.document(), writable));
         }
     }
-    buffers.sort_by(|(left, _, _, _), (right, _, _, _)| left.cmp(right));
-    let active_sheet = model
-        .workspace
-        .content
-        .design_management
-        .sheet_catalog(&active_key)
-        .and_then(|catalog| catalog.active_sheet_id());
+    let design_management = &model.workspace.content.design_management;
+    let active_sheet = (filter.hierarchy_scope == SelectionBulkHierarchyScope::CurrentSheet)
+        .then(|| {
+            design_management
+                .sheet_catalog(&active_key)
+                .and_then(|catalog| catalog.active_sheet_id())
+        })
+        .flatten();
     let mut rows = Vec::new();
-    for (view_key, display_path, schematic, writable) in buffers {
+    for (view_key, schematic, writable) in drawings {
         append_buffer_rows(
             &mut rows,
             &view_key,
-            &display_path,
             schematic,
             writable,
             filter,
-            property,
-            if filter.hierarchy_scope == SelectionBulkHierarchyScope::CurrentSheet {
-                active_sheet
-            } else {
-                None
-            },
-            &model.workspace.content.design_management,
+            active_sheet,
+            design_management,
         );
     }
-    rows.retain(|row| row_matches_query(row, filter));
+    let mut kinds = rows.iter().map(|row| row.kind.clone()).collect::<Vec<_>>();
+    kinds.sort_unstable();
+    kinds.dedup();
+    if !filter.kind.is_empty() {
+        rows.retain(|row| row.kind.eq_ignore_ascii_case(&filter.kind));
+    }
+    // The drawing in front first, then the others by name; in each, the
+    // parts in reading order, R2 before R10.
     rows.sort_by(|left, right| {
-        left.path
-            .cmp(&right.path)
-            .then_with(|| left.object.cmp(&right.object))
+        let in_front = |row: &SelectionBulkRow| !row.key.view_key.eq_ignore_ascii_case(&active_key);
+        in_front(left)
+            .cmp(&in_front(right))
+            .then_with(|| left.key.view_key.cmp(&right.key.view_key))
+            .then_with(|| name_order(&left.object, &right.object))
             .then_with(|| left.key.cmp(&right.key))
     });
-    rows
+    (rows, kinds)
 }
 
+/// Part names in reading order: by the letters before a trailing number,
+/// then by that number, so X2 comes before X10.
+fn name_order(left: &str, right: &str) -> std::cmp::Ordering {
+    let split = |name: &str| {
+        let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let (prefix, number) = name.split_at(name.len() - digits);
+        (prefix.to_ascii_lowercase(), number.parse::<u64>().ok())
+    };
+    let (left_prefix, left_number) = split(left);
+    let (right_prefix, right_number) = split(right);
+    left_prefix
+        .cmp(&right_prefix)
+        .then_with(|| left_number.cmp(&right_number))
+        .then_with(|| left.cmp(right))
+}
+
+/// The parts of one drawing the filter finds. A ground symbol or a port is
+/// not a part: nothing here edits it.
 fn append_buffer_rows(
     rows: &mut Vec<SelectionBulkRow>,
     view_key: &str,
-    display_path: &str,
     schematic: &rspice_design::schematic::document::SchematicDocument,
     writable: bool,
     filter: &SelectionBulkFilter,
-    property: SelectionBulkProperty,
     active_sheet: Option<crate::state::SheetId>,
     design_management: &crate::state::DesignManagementCatalog,
 ) {
-    let on_current_sheet = |id| {
-        active_sheet.is_none_or(|sheet| {
-            design_management.sheet_for_object_or_active(view_key, id) == Some(sheet)
-        })
-    };
     for component in &schematic.components {
-        let is_port = component.kind == ComponentType::Port;
-        if (filter.object_kind == SelectionBulkObjectKind::InstancesAndParameters && is_port)
-            || (filter.object_kind == SelectionBulkObjectKind::PortsAndPins && !is_port)
-            || !on_current_sheet(component.id)
+        if matches!(component.kind, ComponentType::Ground | ComponentType::Port)
+            || active_sheet.is_some_and(|sheet| {
+                design_management.sheet_for_object_or_active(view_key, component.id) != Some(sheet)
+            })
             || !component_matches_model_cell(component, &filter.model_cell)
             || !component_matches_current_property(component, &filter.current_property)
         {
             continue;
         }
-        let kind = if is_port {
-            SelectionBulkRowKind::Port
-        } else {
-            SelectionBulkRowKind::Instance
-        };
-        rows.push(component_row(
-            view_key,
-            display_path,
-            component,
-            kind,
-            writable,
-            property,
-        ));
-        if filter.object_kind == SelectionBulkObjectKind::PortsAndPins {
-            for (index, (terminal, _)) in component.terminal_positions().iter().enumerate() {
-                rows.push(SelectionBulkRow {
-                    key: SelectionBulkRowKey {
-                        view_key: view_key.to_owned(),
-                        kind: SelectionBulkRowKind::Pin,
-                        object_id: component.id,
-                        member: index as u32,
-                    },
-                    object: format!("Pin {terminal}"),
-                    path: format!(
-                        "{display_path}/{}:{terminal}",
-                        if component.name.is_empty() {
-                            component.id.to_string()
-                        } else {
-                            component.name.clone()
-                        }
-                    ),
-                    value: String::new(),
-                    search_text: format!(
-                        "{terminal} {} {} terminal pin port",
-                        component.name, component.params
-                    ),
-                    lock: Some("Set by the symbol".to_owned()),
-                });
-            }
-        }
-    }
-}
-
-fn component_row(
-    view_key: &str,
-    display_path: &str,
-    component: &Component,
-    kind: SelectionBulkRowKind,
-    writable: bool,
-    property: SelectionBulkProperty,
-) -> SelectionBulkRow {
-    let displayed_value = if !component.value.trim().is_empty() {
-        component.value.clone()
-    } else if let Some(binding) = component.library_cell.as_ref() {
-        binding.cell.clone()
-    } else {
-        component.kind_name().into_owned()
-    };
-    let lock = if !writable {
-        Some("Read only".to_owned())
-    } else if (kind == SelectionBulkRowKind::Port && property != SelectionBulkProperty::Display)
-        || (property == SelectionBulkProperty::Value && component.kind == ComponentType::Ground)
-        || (property == SelectionBulkProperty::Temperature
-            && !takes_instance_temperature(component.kind))
-        || (property == SelectionBulkProperty::ModelSection && component.library_cell.is_none())
-        || (matches!(
-            property,
-            SelectionBulkProperty::Tolerance | SelectionBulkProperty::ToleranceDistribution
-        ) && !supports_tolerance(component.kind))
-    {
-        Some("Not applicable".to_owned())
-    } else if parse_replacement_parameters_strict(&component.params).is_err()
-        && matches!(
-            property,
-            SelectionBulkProperty::Temperature
-                | SelectionBulkProperty::Tolerance
-                | SelectionBulkProperty::ToleranceDistribution
-                | SelectionBulkProperty::ParameterOverride
-        )
-    {
-        Some("Invalid parameters".to_owned())
-    } else {
-        None
-    };
-    let binding_search = component
-        .library_cell
-        .as_ref()
-        .map(|binding| {
-            format!(
-                "{} {} {} {}",
-                binding.library,
-                binding.cell,
-                binding.view,
-                binding.model_section.as_deref().unwrap_or("default")
-            )
-        })
-        .unwrap_or_default();
-    SelectionBulkRow {
-        key: SelectionBulkRowKey {
-            view_key: view_key.to_owned(),
-            kind,
-            object_id: component.id,
-            member: 0,
-        },
-        object: if component.name.is_empty() {
-            format!("{} #{}", component.kind_name(), component.id)
-        } else {
-            component.name.clone()
-        },
-        path: format!(
-            "{display_path}/{}",
-            if component.name.is_empty() {
-                component.id.to_string()
+        let kind = component.kind_name().into_owned();
+        rows.push(SelectionBulkRow {
+            key: SelectionBulkRowKey {
+                view_key: view_key.to_owned(),
+                object_id: component.id,
+            },
+            object: if component.name.is_empty() {
+                format!("{kind} #{}", component.id)
             } else {
                 component.name.clone()
-            }
-        ),
-        value: displayed_value,
-        search_text: format!(
-            "{} {} {} {} {} {} {} {}",
-            component.kind_name(),
-            component.name,
-            component.value,
-            component.params,
-            binding_search,
-            component.bom.manufacturer,
-            component.bom.mpn,
-            component.bom.description
-        ),
-        lock,
+            },
+            kind,
+            lock: (!writable).then(|| "Read-only library".to_owned()),
+        });
     }
 }
 
@@ -1842,6 +1529,7 @@ fn component_named_property(component: &Component, name: &str) -> Option<String>
             .map(|binding| binding.cell.clone())
             .or_else(|| Some(component.value.clone())),
         "value" => Some(component.value.clone()),
+        "name" | "part" => Some(component.name.clone()),
         other => match BomField::ALL
             .into_iter()
             .find(|field| field.label().eq_ignore_ascii_case(other))
@@ -1851,25 +1539,6 @@ fn component_named_property(component: &Component, name: &str) -> Option<String>
                 .ok()
                 .and_then(|parameters| parameters.get(other).cloned()),
         },
-    }
-}
-
-fn row_matches_query(row: &SelectionBulkRow, filter: &SelectionBulkFilter) -> bool {
-    let query = filter.query.trim();
-    query.is_empty()
-        || [&row.object, &row.path, &row.value, &row.search_text]
-            .into_iter()
-            .any(|text| search_match(query, text))
-}
-
-/// The result search finds as it is typed: a query without `*` is found
-/// anywhere in the text, and one with `*` is a pattern.
-fn search_match(query: &str, text: &str) -> bool {
-    if query.contains('*') {
-        wildcard_match(query, text)
-    } else {
-        text.to_ascii_lowercase()
-            .contains(&query.trim().to_ascii_lowercase())
     }
 }
 

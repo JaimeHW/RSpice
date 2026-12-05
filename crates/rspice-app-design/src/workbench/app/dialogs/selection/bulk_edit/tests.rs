@@ -1,8 +1,9 @@
 //! What Bulk edit finds, what one apply writes, and how its dialog stands.
 //!
 //! An apply is checked whole before it touches anything and lands as one undo
-//! step; restoring a value and leaving it unchanged are different writes; rows
-//! another owner holds are shown but locked.
+//! step; each listed part shows what it reads and what it will read, or why
+//! the property does not reach it; `default` clears a property to what the
+//! part inherits.
 
 use super::*;
 #[cfg(test)]
@@ -18,32 +19,6 @@ pub fn component(id: u64, name: &str, section: Option<&str>) -> Component {
     binding.model_section = section.map(str::to_owned);
     component.library_cell = Some(binding);
     component
-}
-
-#[test]
-fn the_scope_line_names_the_occurrence_below_the_implicit_root() {
-    let mut state = DesignTestHost::default();
-    assert_eq!(active_hierarchy_path(&state.model), "/");
-
-    state.model.workspace.descend_into(
-        "XAFE".to_owned(),
-        crate::state::CellViewRef::new("user", "afe_core", "schematic"),
-        crate::state::ViewType::Schematic,
-    );
-    assert_eq!(active_hierarchy_path(&state.model), "/XAFE");
-
-    state.model.workspace.descend_into(
-        "XBIAS".to_owned(),
-        crate::state::CellViewRef::new("user", "bias", "schematic"),
-        crate::state::ViewType::Schematic,
-    );
-    assert_eq!(active_hierarchy_path(&state.model), "/XAFE/XBIAS");
-
-    assert_eq!(
-        schematic_display_path("analog/opamp/schematic"),
-        "analog/opamp",
-        "a buffer outside the occurrence is named as its library cell"
-    );
 }
 
 #[test]
@@ -84,35 +59,12 @@ fn a_pattern_is_exact_unless_a_star_is_typed_and_a_star_finds_any_run() {
         current_property: "value = 1k".to_owned(),
         ..SelectionBulkFilter::default()
     };
-    let rows = build_rows(&state.model, &filter, SelectionBulkProperty::Tolerance);
+    let rows = build_rows(&state.model, &filter);
     assert_eq!(
         rows.iter()
             .map(|row| row.object.as_str())
             .collect::<Vec<_>>(),
         vec!["R1"]
-    );
-}
-
-#[test]
-fn free_text_query_searches_hidden_instance_parameters_and_binding_fields() {
-    let mut state = DesignTestHost::default();
-    let mut instance = component(1, "U1", Some("tt"));
-    instance.params = "gain=100".to_owned();
-    state.model.schematic.document_mut_for_test().components = vec![instance];
-
-    let mut filter = SelectionBulkFilter {
-        query: "gain=100".to_owned(),
-        ..SelectionBulkFilter::default()
-    };
-    assert_eq!(
-        build_rows(&state.model, &filter, SelectionBulkProperty::ModelSection).len(),
-        1
-    );
-
-    filter.query = "analog".to_owned();
-    assert_eq!(
-        build_rows(&state.model, &filter, SelectionBulkProperty::ModelSection).len(),
-        1
     );
 }
 
@@ -126,7 +78,7 @@ fn exact_mockup_default_section_filter_matches_an_inherited_binding() {
         ..SelectionBulkFilter::default()
     };
 
-    let rows = build_rows(&state.model, &filter, SelectionBulkProperty::ModelSection);
+    let rows = build_rows(&state.model, &filter);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].object, "U1");
     assert!(rows[0].editable());
@@ -288,22 +240,33 @@ fn bulk_edit_sets_the_value_of_the_ticked_parts() {
 }
 
 /// Temperature reached every ticked part, so a source took `temp=` and the
-/// netlist refused it. A part whose kind takes no temperature is locked for
-/// it, as one without a tolerance is locked for Tolerance.
+/// netlist refused it. A part whose kind takes no temperature is skipped
+/// with the reason in its To column, and the footer counts it; the other
+/// ticked part still changes.
 #[test]
 fn temperature_reaches_only_parts_that_take_one() {
     let mut state = DesignTestHost::default();
     state.model.schematic.document_mut_for_test().components = vec![
-        Component::new(1, ComponentType::Resistor, Point::new(0, 0)),
-        Component::new(2, ComponentType::VoltageSource, Point::new(100, 0)),
+        resistor(1, "R1", "1k"),
+        Component::new(2, ComponentType::VoltageSource, Point::new(100, 0))
+            .with_name_value("V1", "5"),
     ];
-    let rows = build_rows(
-        &state.model,
-        &SelectionBulkFilter::default(),
-        SelectionBulkProperty::Temperature,
+    open_ticking_all(&mut state);
+    state.design.selection_bulk_edit.property = SelectionBulkProperty::Temperature;
+    state.design.selection_bulk_edit.new_value = "85".to_owned();
+    let (rows, plan) = plan_of(&state);
+    assert_eq!(names(&rows), ["R1", "V1"]);
+    assert_eq!(
+        plan.rows,
+        [
+            RowChange::Changes(Reading::Inherited, Reading::Held("85".to_owned())),
+            RowChange::Skipped("Takes no temperature".to_owned()),
+        ]
     );
-    let editable: Vec<bool> = rows.iter().map(SelectionBulkRow::editable).collect();
-    assert_eq!(editable, vec![true, false]);
+    assert_eq!(
+        plan_hint(&state.design.selection_bulk_edit, &rows, &plan).0,
+        "1 part changes; 1 is skipped."
+    );
 }
 
 /// The sections offered are the bound library's own, not a fixed list,
@@ -527,11 +490,7 @@ fn a_ticked_part_in_a_block_below_offers_its_own_librarys_sections() {
     );
     state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
     act(&mut state, SelectionBulkBodyAction::PropertyChanged);
-    let rows = build_rows(
-        &state.model,
-        &state.design.selection_bulk_edit.filter,
-        SelectionBulkProperty::ModelSection,
-    );
+    let rows = build_rows(&state.model, &state.design.selection_bulk_edit.filter);
     state.design.selection_bulk_edit.selected = rows
         .iter()
         .filter(|row| matches!(row.object.as_str(), "X1" | "X10"))
@@ -544,6 +503,23 @@ fn a_ticked_part_in_a_block_below_offers_its_own_librarys_sections() {
         ["tt"],
         "X10's library is the block's own, not X1's"
     );
+
+    // The block X2 takes no section: ticked, it is skipped, and narrows
+    // nothing. It emptied the list.
+    state.design.selection_bulk_edit.selected = rows.iter().map(|row| row.key.clone()).collect();
+    act(&mut state, SelectionBulkBodyAction::TicksChanged);
+    assert_eq!(state.design.selection_bulk_edit.bound_sections, ["tt"]);
+    state.design.selection_bulk_edit.new_value = "tt".to_owned();
+    let (rows, plan) = plan_of(&state);
+    let skipped = rows
+        .iter()
+        .zip(&plan.rows)
+        .filter_map(|(row, change)| match change {
+            RowChange::Skipped(reason) => Some((row.object.as_str(), reason.as_str())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(skipped, [("X2", "No model library")]);
 
     state.design.selection_bulk_edit.new_value = "ff".to_owned();
     assert!(
@@ -741,12 +717,13 @@ fn bom_and_distribution_bulk_edits_reach_the_parts_they_apply_to() {
 
     let mut state = DesignTestHost::default();
     state.model.schematic.document_mut_for_test().components = vec![component(1, "X1", None)];
-    let rows = build_rows(
-        &state.model,
-        &SelectionBulkFilter::default(),
-        SelectionBulkProperty::ToleranceDistribution,
+    open_ticking_all(&mut state);
+    state.design.selection_bulk_edit.property = SelectionBulkProperty::ToleranceDistribution;
+    state.design.selection_bulk_edit.new_value = "uniform".to_owned();
+    assert_eq!(
+        plan_of(&state).1.rows,
+        [RowChange::Skipped("Has no tolerance".to_owned())]
     );
-    assert_eq!(rows[0].lock.as_deref(), Some("Not applicable"));
 }
 
 #[test]
@@ -798,32 +775,32 @@ fn invalid_numeric_value_leaves_document_and_undo_history_unchanged() {
     assert!(!schematic.can_undo());
 }
 
+/// Working out what Apply would do writes nothing and opens no undo step.
 #[test]
-fn impact_preview_is_exact_without_cloning_an_undo_transaction() {
+fn the_plan_is_exact_without_touching_the_document() {
     let mut state = DesignTestHost::default();
     state.model.schematic.document_mut_for_test().components = vec![
         component(1, "X1", Some("tt")),
         component(2, "X2", Some("tt")),
     ];
-    let rows = build_rows(
-        &state.model,
-        &SelectionBulkFilter::default(),
-        SelectionBulkProperty::ModelSection,
-    );
+    let rows = build_rows(&state.model, &SelectionBulkFilter::default());
     let selected = rows.iter().map(|row| row.key.clone()).collect();
+    state
+        .model
+        .model_library_manager
+        .add_library(crate::state::model_library::ModelLibrary::new("analog"));
 
-    let impact = preview_impact(
+    let plan = plan_rows(
         &state.model,
         &rows,
         &selected,
         SelectionBulkProperty::ModelSection,
         "ff",
-        SelectionBulkUnsetBehavior::SetExplicitValue,
         "",
     );
-    assert_eq!(impact.changed, 2);
-    assert_eq!(impact.locked_or_excluded, 0);
-    assert!(impact.error.is_none());
+    assert_eq!(plan.changed(), 2);
+    assert_eq!(plan.skipped(), 0);
+    assert!(plan.error.is_none());
     assert!(!state.model.schematic.can_undo());
     assert!(
         state
@@ -906,7 +883,7 @@ fn complete_project_rows_are_editable_unless_their_cell_view_is_read_only() {
         hierarchy_scope: SelectionBulkHierarchyScope::CompleteProject,
         ..SelectionBulkFilter::default()
     };
-    let rows = build_rows(&state.model, &filter, SelectionBulkProperty::ModelSection);
+    let rows = build_rows(&state.model, &filter);
 
     assert_eq!(rows.len(), 3);
     let locks = rows
@@ -915,7 +892,7 @@ fn complete_project_rows_are_editable_unless_their_cell_view_is_read_only() {
         .collect::<Vec<_>>();
     assert!(locks.contains(&("X1", None)));
     assert!(locks.contains(&("X2", None)));
-    assert!(locks.contains(&("X3", Some("Read only"))));
+    assert!(locks.contains(&("X3", Some("Read-only library"))));
 }
 
 /// The default scope reaches the blocks the cell view in front places, and
@@ -967,13 +944,9 @@ fn the_default_scope_edits_the_blocks_below_as_one_undo_step() {
         state.design.selection_bulk_edit.filter.hierarchy_scope,
         SelectionBulkHierarchyScope::CellAndBlocksBelow
     );
-    state.design.selection_bulk_edit.filter.query = "1k".to_owned();
+    state.design.selection_bulk_edit.filter.current_property = "value = 1k".to_owned();
     act(&mut state, SelectionBulkBodyAction::FilterChanged);
-    let rows = build_rows(
-        &state.model,
-        &state.design.selection_bulk_edit.filter,
-        SelectionBulkProperty::Value,
-    );
+    let rows = build_rows(&state.model, &state.design.selection_bulk_edit.filter);
     let mut listed = rows
         .iter()
         .map(|row| (row.object.as_str(), row.editable()))
@@ -1019,50 +992,18 @@ fn the_default_scope_edits_the_blocks_below_as_one_undo_step() {
     assert_eq!(value_in(&state, "bias"), "1k");
 }
 
+/// A port or a ground symbol is not a part: no property here edits one, so
+/// neither is listed. Ports were listed and locked for all but Display.
 #[test]
-fn port_rows_only_accept_the_display_property() {
+fn ports_and_grounds_are_not_listed() {
     let mut state = DesignTestHost::default();
-    state.model.schematic.document_mut_for_test().components =
-        vec![Component::new(1, ComponentType::Port, Point::new(0, 0)).with_name_value("VIN", "")];
-    let filter = SelectionBulkFilter {
-        object_kind: SelectionBulkObjectKind::PortsAndPins,
-        ..SelectionBulkFilter::default()
-    };
-
-    let temperature_rows = build_rows(&state.model, &filter, SelectionBulkProperty::Temperature);
-    assert_eq!(temperature_rows[0].lock.as_deref(), Some("Not applicable"));
-    let display_rows = build_rows(&state.model, &filter, SelectionBulkProperty::Display);
-    assert!(display_rows[0].editable());
-}
-
-/// Nets, labels, notes and shapes were offered as object kinds though no
-/// property reached them: every row was locked and Apply never acted on
-/// one. Every kind the filter offers now lists something a property edits.
-#[test]
-fn every_object_kind_offered_lists_rows_a_property_edits() {
-    let mut state = DesignTestHost::default();
-    let mut resistor = Component::new(1, ComponentType::Resistor, Point::new(0, 0));
-    resistor.name = "R1".to_owned();
-    resistor.value = "1k".to_owned();
     state.model.schematic.document_mut_for_test().components = vec![
-        resistor,
+        resistor(1, "R1", "1k"),
         Component::new(2, ComponentType::Port, Point::new(200, 0)).with_name_value("VIN", ""),
+        Component::new(3, ComponentType::Ground, Point::new(300, 0)),
     ];
-    for kind in SelectionBulkObjectKind::ALL {
-        let filter = SelectionBulkFilter {
-            object_kind: kind,
-            ..SelectionBulkFilter::default()
-        };
-        assert!(
-            BULK_PROPERTIES.into_iter().any(|property| {
-                build_rows(&state.model, &filter, property)
-                    .iter()
-                    .any(SelectionBulkRow::editable)
-            }),
-            "{} lists nothing any property can edit",
-            kind.label()
-        );
-    }
+    let rows = build_rows(&state.model, &SelectionBulkFilter::default());
+    assert_eq!(names(&rows), ["R1"]);
 }
 
 /// A manufacturer or a display mode changes no analysis, so neither the
@@ -1161,97 +1102,6 @@ fn act(state: &mut DesignTestHost, action: SelectionBulkBodyAction) {
     );
 }
 
-/// Loading a saved filter lists the sections of what it finds, as typing
-/// the same filter does. The list kept the sections of the rows found
-/// before, until a filter field was edited.
-#[test]
-fn loading_a_saved_filter_lists_the_sections_of_what_it_finds() {
-    let mut state = two_libraries();
-    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
-    act(&mut state, SelectionBulkBodyAction::PropertyChanged);
-    assert_eq!(state.design.selection_bulk_edit.bound_sections, ["tt"]);
-
-    state.design.selection_bulk_edit.filter.query = "X2".to_owned();
-    act(&mut state, SelectionBulkBodyAction::FilterChanged);
-    state.design.selection_bulk_edit.save_filter_name = "Digital".to_owned();
-    act(&mut state, SelectionBulkBodyAction::SaveFilter);
-    state.design.selection_bulk_edit.filter.query.clear();
-    act(&mut state, SelectionBulkBodyAction::FilterChanged);
-    assert_eq!(state.design.selection_bulk_edit.bound_sections, ["tt"]);
-
-    state.design.selection_bulk_edit.selected_saved_filter = Some("Digital".to_owned());
-    act(&mut state, SelectionBulkBodyAction::LoadFilter);
-    assert_eq!(state.design.selection_bulk_edit.filter.query, "X2");
-    assert_eq!(
-        state.design.selection_bulk_edit.bound_sections,
-        ["ss", "TT"],
-        "the loaded filter finds X2 alone, so its library's sections are offered"
-    );
-}
-
-/// A filter name that cannot be saved is refused under the name, and the
-/// dialog's band, which reports a failed Apply as "Nothing was changed",
-/// stays shut: saving a filter changes nothing in the design either way.
-#[test]
-fn a_refused_filter_name_is_explained_under_the_name() {
-    let mut state = two_libraries();
-    state.design.selection_bulk_edit.save_filter_open = true;
-    state.design.selection_bulk_edit.save_filter_name = "two\nlines".to_owned();
-    act(&mut state, SelectionBulkBodyAction::SaveFilter);
-    assert!(state.design.selection_bulk_edit.error.is_none());
-
-    let ctx = egui::Context::default();
-    crate::ui::Theme::default().apply(&ctx);
-    ctx.enable_accesskit();
-    let mut texts = Vec::new();
-    for _ in 0..3 {
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 900.0),
-                )),
-                ..egui::RawInput::default()
-            },
-            |ctx| {
-                render_selection_bulk_edit_dialog(
-                    &mut state.design.selection_bulk_edit,
-                    &mut state.design.schematic_bulk_edit_filters,
-                    &mut state.model,
-                    &mut state.workbench,
-                    ctx,
-                );
-            },
-        );
-        texts.extend(
-            output
-                .platform_output
-                .accesskit_update
-                .expect("bulk-edit access tree")
-                .nodes
-                .into_iter()
-                .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned)),
-        );
-    }
-    assert!(
-        texts
-            .iter()
-            .any(|text| text == "A saved filter name is one line of text."),
-        "the refusal is shown: {texts:?}"
-    );
-    assert!(
-        !texts
-            .iter()
-            .any(|text| text.contains("Nothing was changed")),
-        "the Apply band stays shut"
-    );
-    assert!(state.design.schematic_bulk_edit_filters.saved().is_empty());
-
-    state.design.selection_bulk_edit.save_filter_name = "Passives".to_owned();
-    act(&mut state, SelectionBulkBodyAction::SaveFilter);
-    assert_eq!(state.design.schematic_bulk_edit_filters.saved().len(), 1);
-}
-
 /// The Display list opens on how the first ticked part is lettered, so the
 /// value it edits is in view; it opened blank, and Apply waited on a choice
 /// even to keep a mode.
@@ -1260,7 +1110,7 @@ fn the_display_list_opens_on_the_current_value() {
     let mut state = two_libraries();
     state.model.schematic.document_mut_for_test().components[1].display_mode =
         ComponentDisplayMode::NameOnly;
-    state.design.selection_bulk_edit.filter.query = "X2".to_owned();
+    state.design.selection_bulk_edit.filter.current_property = "name = X2".to_owned();
     act(&mut state, SelectionBulkBodyAction::FilterChanged);
     state.design.selection_bulk_edit.property = SelectionBulkProperty::Display;
     act(&mut state, SelectionBulkBodyAction::PropertyChanged);
@@ -1275,5 +1125,237 @@ fn the_display_list_opens_on_the_current_value() {
     assert_eq!(
         state.design.selection_bulk_edit.new_value, "inherit",
         "with nothing ticked the list opens on Inherit"
+    );
+}
+
+#[cfg(test)]
+fn resistor(id: u64, name: &str, value: &str) -> Component {
+    Component::new(id, ComponentType::Resistor, Point::new(id as i32 * 100, 0))
+        .with_name_value(name, value)
+}
+
+/// Opens the dialog with every listed part ticked.
+#[cfg(test)]
+fn open_ticking_all(state: &mut DesignTestHost) {
+    open_selection_bulk_edit_dialog(
+        &mut state.design.selection_bulk_edit,
+        &state.design.schematic_bulk_edit_filters,
+        &state.model,
+    );
+    let rows = build_rows(&state.model, &state.design.selection_bulk_edit.filter);
+    state.design.selection_bulk_edit.selected = rows.into_iter().map(|row| row.key).collect();
+}
+
+/// The listed parts and what Apply would do to each, as the dialog draws
+/// them.
+#[cfg(test)]
+fn plan_of(state: &DesignTestHost) -> (Vec<SelectionBulkRow>, BulkPlan) {
+    let dialog = &state.design.selection_bulk_edit;
+    let rows = build_rows(&state.model, &dialog.filter);
+    let plan = plan_rows(
+        &state.model,
+        &rows,
+        &dialog.selected,
+        dialog.property,
+        &dialog.new_value,
+        &dialog.filter.current_property,
+    );
+    (rows, plan)
+}
+
+#[cfg(test)]
+fn names(rows: &[SelectionBulkRow]) -> Vec<&str> {
+    rows.iter().map(|row| row.object.as_str()).collect()
+}
+
+/// Each listed part reads what it holds now and what Apply leaves it
+/// holding: a ticked part that changes, a ticked one that already reads the
+/// value, and an unticked one that keeps its own. Apply writes only the part
+/// that changes, as one undo step.
+#[test]
+fn each_part_reads_from_and_to_and_apply_writes_only_what_changes() {
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![
+        resistor(1, "R1", "10k"),
+        resistor(2, "R2", "12k"),
+        resistor(3, "R3", "10k"),
+    ];
+    state.model.schematic.init_undo_history();
+    for id in [1, 2] {
+        state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .select_component(id);
+    }
+    open_selection_bulk_edit_dialog(
+        &mut state.design.selection_bulk_edit,
+        &state.design.schematic_bulk_edit_filters,
+        &state.model,
+    );
+    state.design.selection_bulk_edit.new_value = "12k".to_owned();
+    let (rows, plan) = plan_of(&state);
+    assert_eq!(names(&rows), ["R1", "R2", "R3"]);
+    let held = |value: &str| Reading::Held(value.to_owned());
+    assert_eq!(
+        plan.rows,
+        [
+            RowChange::Changes(held("10k"), held("12k")),
+            RowChange::Unchanged(held("12k")),
+            RowChange::Stays(held("10k")),
+        ]
+    );
+    assert_eq!(
+        plan_hint(&state.design.selection_bulk_edit, &rows, &plan).0,
+        "1 part changes."
+    );
+
+    commit_selection_bulk_edit(
+        &mut state.design.selection_bulk_edit,
+        &mut state.model,
+        &mut state.workbench,
+    )
+    .expect("R1 changes");
+    let values = |state: &DesignTestHost| {
+        state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .map(|part| part.value.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(&state), ["12k", "12k", "10k"]);
+    let prompt = state
+        .workbench
+        .prompt
+        .as_ref()
+        .map(|prompt| prompt.text.clone())
+        .unwrap_or_default();
+    assert!(prompt.starts_with("Bulk edit changed 1 object"), "{prompt}");
+    assert!(state.model.schematic.undo());
+    assert_eq!(values(&state), ["10k", "12k", "10k"]);
+    assert!(!state.model.schematic.can_undo(), "one undo step");
+}
+
+/// `default`, typed or chosen as Default in a list, clears the property to
+/// what the part inherits: the To column reads the inherited default and
+/// Apply removes the part's own value.
+#[test]
+fn default_clears_a_property_to_what_the_part_inherits() {
+    let mut state = DesignTestHost::default();
+    let mut warm = resistor(1, "R1", "1k");
+    warm.params = "temp=85".to_owned();
+    state.model.schematic.document_mut_for_test().components = vec![
+        warm,
+        resistor(2, "R2", "1k"),
+        component(3, "X3", Some("tt")),
+    ];
+    state.model.schematic.init_undo_history();
+    state
+        .model
+        .model_library_manager
+        .add_library(crate::state::model_library::ModelLibrary::new("analog"));
+    open_ticking_all(&mut state);
+    state.design.selection_bulk_edit.property = SelectionBulkProperty::Temperature;
+    state.design.selection_bulk_edit.new_value = "default".to_owned();
+    assert_eq!(
+        missing_value_reason(&state.design.selection_bulk_edit),
+        None
+    );
+    let (_, plan) = plan_of(&state);
+    assert_eq!(
+        plan.rows[..2],
+        [
+            RowChange::Changes(Reading::Held("85".to_owned()), Reading::Inherited),
+            RowChange::Unchanged(Reading::Inherited),
+        ]
+    );
+    commit_selection_bulk_edit(
+        &mut state.design.selection_bulk_edit,
+        &mut state.model,
+        &mut state.workbench,
+    )
+    .expect("the temperature clears");
+    assert!(
+        state.model.schematic.document().components[0]
+            .params
+            .is_empty()
+    );
+
+    open_ticking_all(&mut state);
+    state.design.selection_bulk_edit.property = SelectionBulkProperty::ModelSection;
+    state.design.selection_bulk_edit.new_value = DEFAULT_WORD.to_owned();
+    let (rows, plan) = plan_of(&state);
+    assert_eq!(names(&rows), ["R1", "R2", "X3"]);
+    assert_eq!(
+        plan.rows[2],
+        RowChange::Changes(Reading::Held("tt".to_owned()), Reading::Inherited)
+    );
+    commit_selection_bulk_edit(
+        &mut state.design.selection_bulk_edit,
+        &mut state.model,
+        &mut state.workbench,
+    )
+    .expect("the section clears");
+    assert_eq!(
+        state.model.schematic.document().components[2]
+            .library_cell
+            .as_ref()
+            .and_then(|binding| binding.model_section.as_deref()),
+        None
+    );
+}
+
+/// The Kind list offers every kind the scope holds by its palette name,
+/// whichever is chosen, and a chosen kind lists only its parts.
+#[test]
+fn the_kind_filter_lists_one_kind_of_part() {
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![
+        resistor(1, "R1", "1k"),
+        Component::new(2, ComponentType::Capacitor, Point::new(200, 0)).with_name_value("C1", "1n"),
+        resistor(3, "R2", "2k"),
+    ];
+    let filter = SelectionBulkFilter {
+        kind: "Resistor".to_owned(),
+        ..SelectionBulkFilter::default()
+    };
+    let (rows, kinds) = build_rows_and_kinds(&state.model, &filter);
+    assert_eq!(names(&rows), ["R1", "R2"]);
+    assert_eq!(kinds, ["Capacitor", "Resistor"]);
+}
+
+/// `name = R1*` in Where finds parts by name, and a changed filter ticks
+/// what it finds.
+#[test]
+fn where_finds_parts_by_name() {
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![
+        resistor(1, "R1", "1k"),
+        resistor(2, "R2", "1k"),
+        resistor(3, "R10", "1k"),
+    ];
+    open_selection_bulk_edit_dialog(
+        &mut state.design.selection_bulk_edit,
+        &state.design.schematic_bulk_edit_filters,
+        &state.model,
+    );
+    state.design.selection_bulk_edit.filter.current_property = "name = R1*".to_owned();
+    act(&mut state, SelectionBulkBodyAction::FilterChanged);
+    let (rows, _) = plan_of(&state);
+    assert_eq!(names(&rows), ["R1", "R10"]);
+    assert_eq!(
+        state
+            .design
+            .selection_bulk_edit
+            .selected
+            .iter()
+            .map(|key| key.object_id)
+            .collect::<Vec<_>>(),
+        [1, 3]
     );
 }

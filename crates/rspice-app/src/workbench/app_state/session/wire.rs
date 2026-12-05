@@ -853,7 +853,7 @@ impl WorkbenchWire {
 mod ui_session_tests {
     use super::*;
     use rspice_app_design::workbench::app::dialogs::selection::bulk_filter::{
-        SelectionBulkFilter, SelectionBulkHierarchyScope, SelectionBulkObjectKind,
+        SelectionBulkFilter, SelectionBulkHierarchyScope,
     };
     use rspice_app_state::state::{
         SchematicAnnotationVisibility, SchematicBackAnnotationContent, SchematicNetHighlighting,
@@ -904,17 +904,11 @@ mod ui_session_tests {
     fn schematic_bulk_edit_filters_round_trip_with_the_ui_session() {
         let mut session = AppState::default();
         session.design.schematic_bulk_edit_filters.active = SelectionBulkFilter {
-            query: "OPA*".to_owned(),
-            object_kind: SelectionBulkObjectKind::InstancesAndParameters,
             hierarchy_scope: SelectionBulkHierarchyScope::CompleteProject,
+            kind: "Op Amp".to_owned(),
             model_cell: "OPA189*".to_owned(),
             current_property: "section=tt".to_owned(),
         };
-        session
-            .design
-            .schematic_bulk_edit_filters
-            .save_active("TT amplifiers")
-            .expect("save filter");
 
         let serialized =
             serde_json::to_value(UiSessionWire::from(&session)).expect("serialize session");

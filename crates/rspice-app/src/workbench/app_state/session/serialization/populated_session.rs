@@ -178,7 +178,7 @@ fn populate_ui_session(state: &mut AppState) {
         .design
         .set_grid_style(rspice_app_state::state::GridStyle::Off);
     state.design.schematic_selection_filter.instances = false;
-    state.design.schematic_bulk_edit_filters.active.query = "OPA*".to_owned();
+    state.design.schematic_bulk_edit_filters.active.model_cell = "OPA*".to_owned();
     state.design.schematic_visibility.review_markers =
         rspice_app_state::state::SchematicReviewMarkerVisibility::All;
     state.design.drawing_sheet_layers.zones = false;
