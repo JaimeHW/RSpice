@@ -370,10 +370,26 @@ fn session_root() -> Option<PathBuf> {
     dirs::data_local_dir().map(|data| data.join("RSpice").join("results").join("session"))
 }
 
-/// A test keeps its sessions' results under the temporary folder, never in the reader's own.
+/// A test keeps its sessions' results under the temporary folder, never in the reader's own, and
+/// each test thread is a machine of its own there: the instances it runs share a folder no test
+/// beside it reads. With one folder for every test, a test launching beside another took over
+/// what the other's ended instance kept and then let it go, and the other's relaunch read NaN.
+/// The folder goes when the thread ends.
 #[cfg(any(test, feature = "test-support"))]
 fn session_root() -> Option<PathBuf> {
-    Some(std::env::temp_dir().join("rspice-session-tests"))
+    struct Machine(PathBuf);
+    impl Drop for Machine {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    static MACHINES: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static MACHINE: Machine = Machine(std::env::temp_dir().join("rspice-session-tests").join(
+            format!("{}-{}", std::process::id(), MACHINES.fetch_add(1, Ordering::Relaxed)),
+        ));
+    }
+    MACHINE.try_with(|machine| machine.0.clone()).ok()
 }
 
 /// The lock file beside an instance's session folder, held for as long as the instance runs.
