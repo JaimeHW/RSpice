@@ -91,6 +91,9 @@ pub enum ContextAction {
     /// Probe the voltage at a pin, whose click probes the current into it.
     ProbeVoltage,
     OperatingPoint,
+    /// Open the card beside the part that sweeps its value over several
+    /// values by the run set, leaving the drawing's value as it is.
+    SweepValue,
     /// Make this one of the objects under a long press the selection: the
     /// overlapping-object chooser, on a finger (D1 section 9).
     Choose(PointerTarget),

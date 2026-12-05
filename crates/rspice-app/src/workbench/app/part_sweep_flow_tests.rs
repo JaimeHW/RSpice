@@ -1,0 +1,360 @@
+//! Sweep value on the canvas, through whole frames: a part's menu opens a
+//! card beside the part, Run adds one axis to the run set and runs it, the
+//! drawing keeps its value while the canvas letters the swept values, Undo
+//! and Remove each take the axis away, and the card counts the points with
+//! every other axis and refuses what the machine cannot hold.
+
+use super::veriloga_flow_tests::User;
+use super::*;
+use crate::workbench::session::project_transactions::create_example_project;
+use rspice_app_design::schematic::view::context_menu::{
+    ContextEntry, execute_context_action, menu_entries,
+};
+use rspice_app_design::schematic::view::schematic_symbol_context;
+use rspice_app_design::workbench::app_state::interaction_state::ContextTarget;
+use rspice_app_state::workbench::examples::EXAMPLES;
+use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_schematic_editor::view::context_menu::ContextAction;
+use rspice_simulation::execution::run_memory::{
+    MachineMemory, forget_machine_memory_here, pretend_machine_memory_here,
+};
+use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimensionKind, RunSetMachine};
+use rspice_vocabulary::hierarchy_path::InstancePath;
+
+/// The voltage divider example in Design: VCC swept from 0 to 5 V into R1
+/// 10k over R2 10k, `out` between them.
+fn divider() -> User {
+    let mut app = RSpiceApp::test_instance();
+    create_example_project(&mut app.state, EXAMPLES[1]).expect("the example opens as a project");
+    let mut user = User::new(app);
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    user
+}
+
+fn part_id(user: &User, name: &str) -> u64 {
+    user.app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|part| part.name == name)
+        .unwrap_or_else(|| panic!("{name} is drawn"))
+        .id
+}
+
+fn part_value(user: &User, name: &str) -> String {
+    let id = part_id(user, name);
+    user.component(id).value
+}
+
+/// Right-click `name` and take its menu's Sweep value row: the row is
+/// offered on the part's menu under that name, and opens the card.
+fn sweep_value_on(user: &mut User, name: &str) {
+    let id = part_id(user, name);
+    let state = &mut user.app.state;
+    state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(id);
+    let at = user.component(id).pos;
+    let state = &mut user.app.state;
+    state.design.interaction.context_target = Some((ContextTarget::Component(id), (at.x, at.y)));
+    let offered = menu_entries(&state.canvas_facts(), ContextTarget::Component(id))
+        .into_iter()
+        .any(|entry| {
+            matches!(entry, ContextEntry::Command(command)
+                if command.action == ContextAction::SweepValue
+                    && command.label == "Sweep value\u{2026}")
+        });
+    assert!(offered, "{name}'s menu offers Sweep value");
+    let symbol_context = schematic_symbol_context(state);
+    execute_context_action(
+        ContextAction::SweepValue,
+        &mut state.canvas_parts(),
+        at,
+        &symbol_context,
+    );
+    user.settle();
+    assert!(user.app.state.design.interaction.part_sweep_open());
+}
+
+/// Type `text` into the card's Values field, which holds the caret.
+fn type_values(user: &mut User, text: &str) {
+    user.frame(vec![egui::Event::Text(text.to_owned())]);
+    user.settle();
+}
+
+fn key(key: egui::Key) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+/// Press Enter in the card and frame until the run it starts has ended.
+fn enter_and_run(user: &mut User) {
+    let before = user.app.state.model.simulation.retained.runs.len();
+    user.frame(vec![key(egui::Key::Enter)]);
+    user.wait_for("the sweep's run", |app| {
+        let simulation = &app.state.model.simulation;
+        simulation.retained.runs.len() > before
+            && !simulation.execution.has_active_execution()
+            && !simulation.execution.trigger_simulation
+    });
+    user.settle();
+}
+
+/// The run set's part axes: each one's part, parameter, name and values.
+fn part_axes(user: &User) -> Vec<(String, String, String, Vec<String>)> {
+    user.app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .filter(|axis| axis.kind() == RunSetDimensionKind::InstanceParameter)
+        .map(|axis| {
+            let (part, parameter) = axis.target.instance_parameter().expect("a part is named");
+            (
+                part.to_string(),
+                parameter.to_owned(),
+                axis.name.clone(),
+                axis.values()
+                    .iter()
+                    .map(|value| value.lexical.clone())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// Whether the last frame lettered `text`.
+fn painted(user: &User, text: &str) -> bool {
+    fn holds(shape: &egui::Shape, text: &str) -> bool {
+        match shape {
+            egui::Shape::Text(run) => run.galley.text() == text,
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| holds(shape, text)),
+            _ => false,
+        }
+    }
+    user.shapes
+        .iter()
+        .any(|clipped| holds(&clipped.shape, text))
+}
+
+/// R1 swept from its menu over 1k, 2k and 4k: the card counts three points
+/// and Enter runs them. The run set holds one axis on R1's resistance, the
+/// drawing's R1 still reads 10k while the canvas letters `1k…4k (3)` in its
+/// place, and the run holds three results, each labelled by R1's value and
+/// each with V(out) at VCC = 5 V the divider's 5 · 10k / (R1 + 10k).
+#[test]
+fn sweep_value_on_a_part_runs_each_value_and_leaves_the_drawing_alone() {
+    let mut user = divider();
+    sweep_value_on(&mut user, "R1");
+    user.expect("Sweep R1 \u{b7} resistance");
+    type_values(&mut user, "1k, 2k, 4k");
+    user.expect("3 points");
+    enter_and_run(&mut user);
+
+    assert!(!user.app.state.design.interaction.part_sweep_open());
+    assert_eq!(
+        part_axes(&user),
+        [(
+            "/R1".to_owned(),
+            "value".to_owned(),
+            "R1 resistance".to_owned(),
+            vec!["1k".to_owned(), "2k".to_owned(), "4k".to_owned()],
+        )]
+    );
+    assert_eq!(
+        part_value(&user, "R1"),
+        "10k",
+        "the drawing keeps its value"
+    );
+    assert!(
+        painted(&user, "1k\u{2026}4k (3)"),
+        "the canvas letters the swept values in R1's place"
+    );
+
+    let run = user.app.state.model.simulation.active_run().expect("a run");
+    // Each analysis of the test, at each of R1's values.
+    let solved = run
+        .analyses
+        .iter()
+        .map(|analysis| {
+            let point = analysis
+                .provenance()
+                .and_then(|provenance| provenance.pvt_point())
+                .expect("each result is a point of the sweep");
+            let swept = point
+                .swept_values()
+                .iter()
+                .map(|value| (value.name.clone(), value.value.clone()))
+                .collect::<Vec<_>>();
+            let out = analysis
+                .waveforms
+                .iter()
+                .find(|wave| wave.name.eq_ignore_ascii_case("V(out)"))
+                .expect("V(out) in the result");
+            let at_five = out.y.sample(out.y.len() - 1).expect("a value at 5 V");
+            (swept, at_five)
+        })
+        .collect::<Vec<_>>();
+    let mut points = solved
+        .iter()
+        .map(|(swept, _)| swept.clone())
+        .collect::<Vec<_>>();
+    points.sort();
+    points.dedup();
+    assert_eq!(
+        points,
+        ["1k", "2k", "4k"].map(|value| vec![("R1".to_owned(), value.to_owned())]),
+        "{solved:?}"
+    );
+    for (swept, out) in &solved {
+        let value = &swept[0].1;
+        let ohms = rspice_vocabulary::quantity::engineering::parse_engineering_value(value)
+            .expect("a resistance");
+        let expected = 5.0 * 10e3 / (ohms + 10e3);
+        assert!(
+            (out - expected).abs() < 1e-6,
+            "R1 = {value}: V(out) = {out}, not {expected}"
+        );
+    }
+}
+
+/// Undo takes the swept axis back in one step and the canvas letters R1's
+/// own value again; Redo restores it. The card opened again on the swept
+/// part holds its values and offers Remove, which takes the axis away.
+#[test]
+fn undo_and_remove_each_take_the_sweep_away_in_one_step() {
+    let mut user = divider();
+    sweep_value_on(&mut user, "R1");
+    type_values(&mut user, "1k, 2k");
+    enter_and_run(&mut user);
+    assert_eq!(part_axes(&user).len(), 1);
+    assert!(painted(&user, "1k\u{2026}2k (2)"));
+
+    user.app.execute_command_key(ids::UNDO);
+    user.settle();
+    assert!(part_axes(&user).is_empty(), "one Undo takes the sweep back");
+    assert!(!painted(&user, "1k\u{2026}2k (2)"));
+    assert_eq!(part_value(&user, "R1"), "10k");
+
+    user.app.execute_command_key(ids::REDO);
+    user.settle();
+    assert_eq!(part_axes(&user).len(), 1, "Redo puts the sweep back");
+
+    sweep_value_on(&mut user, "R1");
+    user.expect("Remove");
+    user.click("Remove");
+    assert!(part_axes(&user).is_empty(), "Remove takes the axis away");
+    assert!(!user.app.state.design.interaction.part_sweep_open());
+    assert!(!painted(&user, "1k\u{2026}2k (2)"));
+}
+
+/// The most points a run set may make on `machine`.
+fn capacity(machine: RunSetMachine) -> usize {
+    let (mut fits, mut over) = (1_usize, 1_usize << 40);
+    while over - fits > 1 {
+        let middle = fits + (over - fits) / 2;
+        if machine.refusal("", middle as f64, "").is_none() {
+            fits = middle;
+        } else {
+            over = middle;
+        }
+    }
+    fits
+}
+
+/// With R2 already swept over four values, the card on R1 counts the cross
+/// product, "3 × 4 of R2 = 12 points". Values that make more
+/// points with R2's than the machine holds are refused there, naming the
+/// memory the machine has, and Enter does not run them.
+#[test]
+fn the_card_counts_every_axis_and_refuses_a_sweep_the_machine_cannot_hold() {
+    let mut user = divider();
+    let mut axis = rspice_simulation_contract::run_set::RunSetDimension::new(
+        "r2-sweep",
+        RunSetDimensionKind::InstanceParameter,
+        &["5k", "10k", "15k", "20k"],
+    );
+    axis.target = AxisTarget::InstanceParameter {
+        part: Some(InstancePath::parse("/R2").expect("a path")),
+        parameter: "value".to_owned(),
+    };
+    axis.name = "R2 resistance".to_owned();
+    user.app.state.model.sim_setup.run_set.dimensions = vec![axis];
+    user.settle();
+
+    sweep_value_on(&mut user, "R1");
+    type_values(&mut user, "1k, 2k, 3k");
+    user.expect("3 \u{d7} 4 of R2 = 12 points");
+
+    // Escape leaves the card and the run set as they were.
+    user.frame(vec![key(egui::Key::Escape)]);
+    user.settle();
+    assert!(!user.app.state.design.interaction.part_sweep_open());
+    assert_eq!(part_axes(&user).len(), 1);
+
+    let memory = MachineMemory {
+        installed_bytes: 64 << 20,
+        free_bytes: 64 << 20,
+    };
+    pretend_machine_memory_here(memory);
+    let room = capacity(rspice_simulation::execution::run_set_machine(Some(memory)));
+    // R1's values alone fit; with R2's four they do not.
+    let over = room / 4 + 1;
+    sweep_value_on(&mut user, "R1");
+    type_values(&mut user, &format!("1k:2k:n={over}"));
+    // The refusal stands under the field, and is what the field says of
+    // itself.
+    let refusal = user
+        .described
+        .iter()
+        .find(|(name, description)| name == "Values" && description.contains("this computer has"))
+        .map(|(_, description)| description.clone())
+        .unwrap_or_else(|| panic!("the card refuses the sweep: {:?}", user.described));
+    assert!(
+        refusal.contains(&format!("{} points", grouped(over * 4))),
+        "{refusal}"
+    );
+    let runs = user.app.state.model.simulation.retained.runs.len();
+    user.frame(vec![key(egui::Key::Enter)]);
+    user.settle();
+    forget_machine_memory_here();
+    assert!(
+        user.app.state.design.interaction.part_sweep_open(),
+        "Enter keeps a refused sweep's card open"
+    );
+    assert_eq!(
+        part_axes(&user).len(),
+        1,
+        "the run set holds R2's axis alone"
+    );
+    assert_eq!(user.app.state.model.simulation.retained.runs.len(), runs);
+}
+
+/// `count` with its thousands grouped, as the refusal writes it.
+fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}

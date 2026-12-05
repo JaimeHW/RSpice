@@ -508,7 +508,33 @@ pub fn edit_row_with_hint(
     hint: &str,
     caption: PropertyRowCaption<'_>,
 ) -> Option<String> {
-    edit_row_in(ui, cx, component, field, label, hint, caption, None).0
+    edit_row_in(ui, cx, component, field, label, hint, caption, None, None).0
+}
+
+/// [`edit_row_with_hint`] whose field's right-click menu holds the one row
+/// `menu` names, such as a numeric parameter's Sweep value. Returns the
+/// row's refusal and whether that row was taken.
+pub fn edit_row_with_menu(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    component: &Component,
+    field: InlineEditField,
+    label: &str,
+    hint: &str,
+    caption: PropertyRowCaption<'_>,
+    menu: &str,
+) -> (Option<String>, bool) {
+    edit_row_in(
+        ui,
+        cx,
+        component,
+        field,
+        label,
+        hint,
+        caption,
+        None,
+        Some(menu),
+    )
 }
 
 /// What an empty field with an action beside it shows in its value's place.
@@ -562,6 +588,7 @@ pub fn edit_row_with_action(
         empty.text(),
         PropertyRowCaption::default(),
         Some((action, note, empty)),
+        None,
     )
 }
 
@@ -578,6 +605,7 @@ fn edit_row_in(
         Option<&str>,
         EmptyValue<'_>,
     )>,
+    menu: Option<&str>,
 ) -> (Option<String>, bool) {
     let captioned = caption.unit.is_some() || caption.description.is_some();
     let editable = !cx.model.schematic_edit_read_only();
@@ -677,6 +705,18 @@ fn edit_row_in(
             }
         })
         .inner;
+    // The field's own menu row, taken as the row's action.
+    let acted = acted
+        || menu.is_some_and(|row| {
+            let mut taken = false;
+            crate::ui::widgets::context_menu_popup(&response).show(|ui| {
+                if ui.button(row).clicked() {
+                    taken = true;
+                    ui.close();
+                }
+            });
+            taken
+        });
     // A resistor, capacitor or inductor's value steps along the project's
     // series from the keyboard and the wheel, as typing it would.
     let stepped = matches!(field, InlineEditField::Value)

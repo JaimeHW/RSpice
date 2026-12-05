@@ -92,6 +92,9 @@ pub struct SceneOverlays<'a> {
     /// Where each off-sheet connector's partners stand on the other sheets,
     /// such as `[p2 B3]`, by connector; absent for one with no partner.
     pub off_sheet_references: &'a HashMap<u64, String>,
+    /// What each part the run set sweeps letters in its value's place, such
+    /// as `1k…10k (4)`, in the accent colour; absent for a part not swept.
+    pub swept_values: &'a HashMap<u64, String>,
 }
 
 pub struct SceneSymbols<'a> {
@@ -337,6 +340,25 @@ pub fn draw_content(
             &stale_palette
         } else {
             palette
+        };
+        // A swept part letters its values where its value stands, in the
+        // accent colour; the drawing keeps the value it holds.
+        let swept;
+        let (component, palette) = match overlays.swept_values.get(&component.id) {
+            Some(text) => {
+                let mut lettered = component.clone();
+                lettered.value.clone_from(text);
+                lettered.value_pieces.clear();
+                swept = (
+                    lettered,
+                    Palette {
+                        text_dim: palette.accent,
+                        ..*palette
+                    },
+                );
+                (&swept.0, &swept.1)
+            }
+            None => (component, palette),
         };
 
         draw_component(
@@ -750,6 +772,7 @@ mod band_tests {
                 open_pins: &HashMap::new(),
                 stale_instances: &HashSet::new(),
                 off_sheet_references: &HashMap::new(),
+                swept_values: &HashMap::new(),
             },
             SheetTextVariables::default,
         );
@@ -884,6 +907,7 @@ mod hover_tests {
                 open_pins,
                 stale_instances: &HashSet::new(),
                 off_sheet_references: &HashMap::new(),
+                swept_values: &HashMap::new(),
             },
             SheetTextVariables::default,
         );

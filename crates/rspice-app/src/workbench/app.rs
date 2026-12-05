@@ -721,6 +721,7 @@ impl RSpiceApp {
         }
         self.sync_window_title(ctx, project_has_unsaved_changes);
         self.handle_image_export();
+        self.run_requested_sweep();
     }
 
     /// Keep the OS window title (or browser tab title) in sync with the
@@ -1323,6 +1324,8 @@ mod pane_focus_tests;
 #[cfg(test)]
 pub(crate) mod veriloga_interface_tests;
 
+#[cfg(test)]
+mod part_sweep_flow_tests;
 #[cfg(test)]
 mod run_flow_tests;
 #[cfg(test)]

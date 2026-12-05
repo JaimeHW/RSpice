@@ -344,7 +344,26 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         "Operating-point table",
         Some(ids::RESULT_OPERATING_POINT),
     ),
+    named_row(ContextAction::SweepValue, "Sweep value\u{2026}", None),
 ];
+
+/// The one part the menu is about, when that is all that is selected.
+fn clicked_part<'a>(state: &CanvasFacts<'a>) -> Option<&'a crate::state::Component> {
+    let id = state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .single_component()?;
+    state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == id)
+}
 
 /// The one independent source the menu is about, when that is all that is
 /// selected.
@@ -681,6 +700,7 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         // A pin's click probes the current into it; its voltage is here.
         ContextAction::ProbeVoltage => subject == S::Pin,
         ContextAction::OperatingPoint => part || subject == S::Canvas,
+        ContextAction::SweepValue => part,
         ContextAction::ArrangeCommand(_)
         | ContextAction::SelectSameBy(_)
         | ContextAction::FindSameInDesign
@@ -747,6 +767,9 @@ pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<Conte
                 ContextAction::SaveEveryLevelInside => every_level_changes_what_is_kept(state),
                 // Pasting needs something to paste.
                 ContextAction::Paste => !state.design.schematic_clipboard.is_empty(),
+                // Only a part with a number to sweep.
+                ContextAction::SweepValue => clicked_part(state)
+                    .is_some_and(|part| !super::part_sweep::sweepable(part).is_empty()),
                 // A set of objects holding no part has nothing to leave out.
                 ContextAction::ExcludeFromSimulation => {
                     subject != MenuSubject::Selection || !selected_part_ids(state).is_empty()
@@ -1867,6 +1890,12 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
             operating_point_available(state),
             "Run a DC operating-point analysis with device OP reporting first",
         ),
+        // The sweep is the open test's, and the drawing keeps its value, so a
+        // read-only view sweeps too.
+        ContextAction::SweepValue => (
+            state.model.sim_setup.stable_analysis_plan().is_ok(),
+            "Open a test to sweep the part in",
+        ),
         ContextAction::DrawWireFromHere | ContextAction::NameNet | ContextAction::NoConnection => {
             (true, "")
         }
@@ -2066,6 +2095,18 @@ pub fn execute_context_action(
             super::interaction::probe_pin_voltage(state, click_pos, symbol_context);
         }
         ContextAction::OperatingPoint => open_operating_point(state),
+        ContextAction::SweepValue => {
+            if let Some(id) = state
+                .model
+                .schematic
+                .session
+                .editor
+                .selection
+                .single_component()
+            {
+                super::part_sweep::open(state, id, None);
+            }
+        }
         // A row its command runs, raised above, or a choice, which
         // `choose_target` takes.
         ContextAction::Properties

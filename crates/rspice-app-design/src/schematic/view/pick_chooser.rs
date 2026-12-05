@@ -62,7 +62,7 @@ pub(super) fn candidates_at(
     symbol_context: &SchematicSymbolContext,
     viewport: &Viewport,
 ) -> Vec<PointerTarget> {
-    pointer_target::pointer_targets_all(
+    let targets = pointer_target::pointer_targets_all(
         &canvas_design_view(model, design),
         query,
         design.schematic_selection_filter,
@@ -70,6 +70,15 @@ pub(super) fn candidates_at(
         ctx,
         viewport,
         || model.sheet_text_variables(),
+    );
+    super::part_sweep::with_swept_part(
+        targets,
+        model,
+        design,
+        symbol_context,
+        viewport,
+        ctx,
+        query.position,
     )
 }
 

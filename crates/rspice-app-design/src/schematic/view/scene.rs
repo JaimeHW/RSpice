@@ -62,15 +62,27 @@ pub(super) fn canvas_hover(
     };
     match view.action(editor.tool, viewport, symbol_context, position)? {
         ToolPointerAction::Select(_) if cycled.is_some() => cycled,
-        ToolPointerAction::Select(query) => pointer_target::pointer_target(
-            &view.design,
-            query,
-            state.design.schematic_selection_filter,
+        ToolPointerAction::Select(query) => super::part_sweep::with_swept_part(
+            pointer_target::pointer_target(
+                &view.design,
+                query,
+                state.design.schematic_selection_filter,
+                symbol_context,
+                ctx,
+                viewport,
+                || state.model.sheet_text_variables(),
+            )
+            .into_iter()
+            .collect(),
+            state.model,
+            state.design,
             symbol_context,
-            ctx,
             viewport,
-            || state.model.sheet_text_variables(),
-        ),
+            ctx,
+            position,
+        )
+        .first()
+        .copied(),
         // What a probe click takes: a part's pin end before the wire ending
         // there, then a wire, then a part's body.
         ToolPointerAction::Probe(grid) => {
@@ -230,10 +242,12 @@ pub(super) fn draw_scene(
             open_pins: &open_pins(painter.ctx(), state, symbol_context),
             stale_instances: &stale_instances(painter.ctx(), state),
             off_sheet_references: &off_sheet_references(painter.ctx(), state.model),
+            swept_values: &super::part_sweep::swept_texts(state.model),
         },
         || state.model.sheet_text_variables(),
     );
     show_probe_unavailable_reason(painter, state, hover, &probe_statuses);
+    show_swept_values(painter, available, viewport, state, symbol_context, hover);
 
     super::drawing_sheet::draw_overflow_advisories(
         painter,
@@ -317,6 +331,40 @@ fn plotted_trace_inks(state: &CanvasFacts<'_>) -> TraceInks {
         }
     }
     (wires, colours)
+}
+
+/// The values of the swept part whose value the pointer is on, named in a
+/// tooltip: `R1 resistance: 1k, 2k, 4k`.
+fn show_swept_values(
+    painter: &Painter,
+    available: Rect,
+    viewport: &Viewport,
+    state: &CanvasFacts<'_>,
+    symbol_context: &SchematicSymbolContext,
+    hover: Option<PointerTarget>,
+) {
+    let Some(PointerTarget::Component(id)) = hover else {
+        return;
+    };
+    let ctx = painter.ctx();
+    let Some(pointer) = ctx
+        .pointer_hover_pos()
+        .filter(|pointer| available.contains(*pointer))
+    else {
+        return;
+    };
+    let Some(values) =
+        super::part_sweep::swept_value_at(state, symbol_context, viewport, ctx, pointer, id)
+    else {
+        return;
+    };
+    egui::Tooltip::always_open(
+        ctx.clone(),
+        painter.layer_id(),
+        egui::Id::new("rspice.schematic.swept-values"),
+        egui::PopupAnchor::Pointer,
+    )
+    .show(|ui| ui.label(values));
 }
 
 /// While the pointer rests on a probe the last run could not produce, the

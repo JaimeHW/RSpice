@@ -46,7 +46,7 @@ use rspice_app_code::workbench::code::commands::{
 };
 use rspice_app_code::workbench::code::requests as code_requests;
 use rspice_app_design::schematic::view::{
-    DesignSurfaceRequest, PlotProbedDifference, PlotProbedTrace,
+    DesignSurfaceRequest, PartSweepRequest, PlotProbedDifference, PlotProbedTrace,
 };
 use rspice_app_design::workbench::app::actions::workspace::HistoryDirection;
 use rspice_app_design::workbench::app::dialogs::design_request::DesignRequest;
@@ -76,6 +76,32 @@ use rspice_app_workbench::workbench::framework::requests::{
     RunPlanAnyway, SetFamilyFilter, ShowOnSchematic, ShowProjectDeck, ShowSchematicAnnotations,
     ShowSweepOutput, ShowWaveforms, StateFile, VoidVerilogAEvidence,
 };
+
+/// The run Sweep value asked for, started in the next frame's preparation:
+/// the sweep changed the test in this frame, and the frame's end drops what
+/// a run pressed in it had checked, so the run starts from the test as the
+/// sweep left it.
+#[derive(Clone, Copy, Debug)]
+struct RunSweep;
+
+impl requests::Request for RunSweep {
+    const DRAIN: requests::Drain = requests::Drain::EndOfPrepare;
+}
+
+impl RSpiceApp {
+    /// Start the run a sweep set from the canvas asked for in the last frame.
+    pub(in crate::workbench) fn run_requested_sweep(&mut self) {
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, RunSweep| {
+                app.execute_command_key(
+                    rspice_app_simulate::workbench::simulate::commands::SimulateCommand::Run.key(),
+                );
+            },
+        );
+    }
+}
 
 /// Whether the command `key` names runs at once while the focused source
 /// editor has keys of the frame to apply: the palette, which takes the
@@ -335,7 +361,8 @@ impl RSpiceApp {
     /// what the Verilog-A page's interface strip asked of design once its
     /// press had done the source feature's part (the updated symbol to open,
     /// the offered device to arm), which the shell once did as the page
-    /// returned; then the commands it ran next and what it said once they
+    /// returned; then the axis the canvas's Sweep value set on the run set,
+    /// and the run it asked for; then the commands it ran next and what it said once they
     /// had run, the print workflow it asked for, the snap that follows a new schematic grid, the
     /// shortcut resolver's reset when a shortcut library was put in use, the
     /// open waveform view starting again from changed defaults, the dataset
@@ -408,6 +435,22 @@ impl RSpiceApp {
                         *binding,
                         &ctx,
                     );
+                }
+            },
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, sweep: PartSweepRequest| {
+                let taken = SimulateFeature::sweep_part(
+                    &mut features::cx(app),
+                    &sweep.part,
+                    &sweep.parameter,
+                    &sweep.name,
+                    sweep.values.as_deref(),
+                );
+                if taken && sweep.run {
+                    app.state.workbench.outbox.push(RunSweep);
                 }
             },
         );

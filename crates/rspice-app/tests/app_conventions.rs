@@ -610,9 +610,10 @@ const WORKBENCH_LAYERS: &[&str] = &[
     "shell_host",
     // The frame is painted last and may reach anything below it.
     "frame",
-    // A run driven through whole frames: it opens an example project and
-    // reads what the frame drew, so it ranks above both.
+    // Runs driven through whole frames: they open an example project and
+    // read what the frame drew, so they rank above both.
     "app/run_flow_tests",
+    "app/part_sweep_flow_tests",
 ];
 
 /// Order violations inside the shell's `workbench` today.
@@ -3024,7 +3025,6 @@ const UNPUBLISHED_PAINTED_ROWS: &[&str] = &[
     "rspice-results-ui/src/waves/expression_editor.rs::show",
     "rspice-schematic-editor/src/property_values.rs::render_value_editor",
     "rspice-ui-kit/src/panels.rs::card_with_body_margin",
-    "rspice-ui-kit/src/widgets/canvas_entry.rs::derived",
     "rspice-ui-kit/src/widgets/canvas_entry.rs::paint_status",
     "rspice-ui-kit/src/widgets/command_form.rs::list_entry",
     "rspice-ui-kit/src/widgets/dialog.rs::mark",

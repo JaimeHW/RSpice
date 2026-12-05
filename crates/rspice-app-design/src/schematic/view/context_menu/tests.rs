@@ -237,8 +237,9 @@ fn catalog_of(entries: &[ContextEntry]) -> Vec<(&'static str, Option<CommandKey>
 /// edits, the clipboard, its master's rows and its signal, with a Verilog-A
 /// instance's "Open Verilog-A view" in place of Descend; a wire none of the
 /// master rows, which could never apply to it. A part's menu, with every row
-/// it can take, fits the menu's 635 px without scrolling: 21 rows and 3 rules
-/// with its 47 px header are 578 px.
+/// it can take, is 22 rows and 3 rules under its 47 px header, 595 px: whole
+/// in a window 607 px tall, it scrolls 7 px at the 600 px minimum. A selected
+/// Verilog-A instance, with no number to sweep, has no Sweep value.
 #[test]
 fn each_target_gets_the_catalog_its_kind_calls_for() {
     let head = [
@@ -560,8 +561,9 @@ fn select_same_offers_the_rows_its_object_has() {
     assert!(page(&state, ContextTarget::Canvas).is_empty());
 }
 
-/// A part's menu with every row it can take: its standard value to snap and
-/// its moved name to put back. It fits the menu without scrolling.
+/// A part's menu with every row it can take: its standard value to snap, its
+/// moved name to put back and its value to sweep. It stands whole in a window
+/// 607 px tall.
 #[test]
 fn a_parts_fullest_menu_fits_without_scrolling() {
     use rspice_design::schematic::label_layout::TextEdge;
@@ -589,8 +591,9 @@ fn a_parts_fullest_menu_fits_without_scrolling() {
     let labels = labels_of(&entries);
     assert!(labels.contains(&"Snap to standard value"));
     assert!(labels.contains(&"Reset label position"));
-    // The header, 21 rows of 24 px and 3 rules of 9 px: 578 px of 635.
-    assert_eq!((labels.len(), separators_in(&entries)), (21, 3));
+    assert_eq!(labels.last(), Some(&"Sweep value\u{2026}"));
+    // The header, 22 rows of 24 px and 3 rules of 6 px in a 2 px border: 595 px.
+    assert_eq!((labels.len(), separators_in(&entries)), (22, 3));
 }
 
 /// A placed source's menu states the stimulus-library verbs its standing calls

@@ -1402,9 +1402,39 @@ fn parameter_row(
         }
         return None;
     }
+    // A numeric value the run set can sweep offers Sweep value on its
+    // field's menu, as the part's menu on the canvas does.
+    let parameter = if row.primary {
+        rspice_simulation_contract::run_set::PRINCIPAL_VALUE.to_owned()
+    } else {
+        row.key.clone()
+    };
+    let sweepable = crate::schematic::view::part_sweep::sweepable(component)
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(&parameter));
     let rejection = match &row.editor {
         InlineEditor::Check if editable => check_row(ui, cx, component, row),
         InlineEditor::Choice(options) if editable => choice_row(ui, cx, component, row, options),
+        _ if sweepable => {
+            let (rejection, sweep) = super::inline_instance::edit_row_with_menu(
+                ui,
+                cx,
+                component,
+                field.clone(),
+                &row.label,
+                &row.hint,
+                caption,
+                "Sweep value\u{2026}",
+            );
+            if sweep {
+                crate::schematic::view::part_sweep::open(
+                    &mut crate::schematic::view::canvas_parts_in(cx),
+                    component.id,
+                    Some(&parameter),
+                );
+            }
+            rejection
+        }
         _ => edit_row_with_hint(
             ui,
             cx,

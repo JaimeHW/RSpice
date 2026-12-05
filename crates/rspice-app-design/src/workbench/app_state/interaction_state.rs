@@ -50,6 +50,10 @@ pub struct InteractionState {
     /// The entry a double-click opened over a part's name or value.
     #[serde(skip)]
     pub(crate) text_entry: Option<crate::schematic::view::InstanceTextEntry>,
+
+    /// The Sweep value card open beside a part.
+    #[serde(skip)]
+    pub(crate) part_sweep: Option<crate::schematic::view::PartSweepPopover>,
 }
 
 pub use rspice_schematic_editor::view::context_menu::ContextTarget;
@@ -59,6 +63,12 @@ impl InteractionState {
     #[cfg(any(test, feature = "test-support"))]
     pub fn text_entry_open(&self) -> bool {
         self.text_entry.is_some()
+    }
+
+    /// Whether the Sweep value card is open.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn part_sweep_open(&self) -> bool {
+        self.part_sweep.is_some()
     }
 
     /// Clear all transient state
@@ -71,6 +81,7 @@ impl InteractionState {
         self.hover_wire_vertex = None;
         self.context_target = None;
         self.text_entry = None;
+        self.part_sweep = None;
         self.schematic_keyboard_focus = None;
     }
 }

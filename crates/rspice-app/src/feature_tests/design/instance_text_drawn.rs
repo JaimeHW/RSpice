@@ -276,3 +276,62 @@ fn a_click_on_a_part_under_a_neighbours_value_selects_that_part() {
     );
     assert_eq!(selection.components.len(), 1);
 }
+
+/// A part the run set sweeps letters its values where its value stands, the
+/// drawing keeping its own; the pointer over them names each value, and a
+/// click on them opens the sweep's card again, at their far end too, past
+/// where the drawn value would end.
+#[test]
+fn a_swept_parts_values_name_themselves_and_a_click_opens_the_sweep() {
+    use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+    use rspice_vocabulary::hierarchy_path::InstancePath;
+
+    let mut fixture = Fixture::new(false);
+    let drawn = part(&fixture);
+    let mut axis = RunSetDimension::new(
+        "r1-sweep",
+        RunSetDimensionKind::InstanceParameter,
+        &["1k", "2k", "4k"],
+    );
+    axis.target = AxisTarget::InstanceParameter {
+        part: Some(InstancePath::root().child(&drawn.name).expect("a path")),
+        parameter: "value".to_owned(),
+    };
+    axis.name = format!("{} resistance", drawn.name);
+    fixture.app.state.model.sim_setup.run_set.dimensions = vec![axis];
+
+    let output = fixture.frame_output(vec![], true);
+    let swept = painted(&output, "1k\u{2026}4k (3)").expect("the canvas letters the swept values");
+    assert_eq!(
+        part(&fixture).value,
+        drawn.value,
+        "the drawing keeps its value"
+    );
+
+    let at = Pos2::new(swept.right() - 2.0, swept.center().y);
+    fixture.frame(vec![Event::PointerMoved(at)], true);
+    let output = fixture.frame_output(vec![], true);
+    assert!(
+        painted(&output, &format!("{} resistance: 1k, 2k, 4k", drawn.name)).is_some(),
+        "the pointer over the swept values names each"
+    );
+
+    assert!(!fixture.app.state.design.interaction.part_sweep_open());
+    fixture.frame(vec![button(at, true)], true);
+    fixture.frame(vec![button(at, false)], true);
+    assert!(
+        fixture.app.state.design.interaction.part_sweep_open(),
+        "a click on the swept values opens the sweep's card"
+    );
+    assert!(
+        fixture
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .selection
+            .has_component(drawn.id)
+    );
+}

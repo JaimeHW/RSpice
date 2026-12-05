@@ -377,6 +377,13 @@ pub fn handle_tool_interactions(
                 );
             }
             SelectDoubleClickAction::ShowNet(target) => show_conductor_net(state, target),
+            SelectDoubleClickAction::EditText(id, InstanceText::Value)
+                if super::part_sweep::swept_texts(state.model).contains_key(&id) =>
+            {
+                let selection = &mut state.model.schematic.session.editor.selection;
+                selection.select_only_component(id);
+                super::part_sweep::open(state, id, None);
+            }
             SelectDoubleClickAction::EditText(id, text) => {
                 let selection = &mut state.model.schematic.session.editor.selection;
                 selection.select_only_component(id);
@@ -1353,6 +1360,21 @@ fn handle_select_click(
         },
     };
     super::requests::apply_editor_request(state, request);
+    // A click on a swept part's values opens its sweep again.
+    if !additive
+        && let Some(PointerTarget::Component(id)) = target
+        && super::part_sweep::swept_value_at(
+            &state.facts(),
+            symbol_context,
+            viewport,
+            ui.ctx(),
+            pointer_pos,
+            id,
+        )
+        .is_some()
+    {
+        super::part_sweep::open(state, id, None);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -101,6 +101,58 @@ impl<'u> CanvasEntryRows<'u> {
             .inner
     }
 
+    /// What the card is about, across its top, with one compact button at its
+    /// right end when `action` names one ("Remove"). Returns whether that
+    /// button was pressed.
+    pub fn heading(&mut self, title: &str, action: Option<&str>) -> bool {
+        if self.started {
+            self.ui.add_space(ROW_GAP);
+        }
+        self.started = true;
+        let t = Tokens::get(self.ui.ctx());
+        let row_h = t.metrics.ctl_h;
+        let width = self.ui.available_width();
+        self.ui
+            .allocate_ui_with_layout(
+                vec2(width, row_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = LABEL_GAP;
+                    let button = action.map(|label| super::Button::new(label).compact());
+                    let reserved = button
+                        .as_ref()
+                        .map_or(0.0, |button| button.measured_width(ui) + LABEL_GAP);
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2((width - reserved).max(1.0), row_h),
+                        egui::Sense::hover(),
+                    );
+                    let font = theme::sans(tokens::FS_1, FontWeight::Medium);
+                    let galley = ui.fonts_mut(|fonts| {
+                        fonts.layout_job(egui::text::LayoutJob {
+                            wrap: egui::text::TextWrapping::truncate_at_width(rect.width()),
+                            ..egui::text::LayoutJob::simple_singleline(
+                                title.to_owned(),
+                                font,
+                                t.color.text,
+                            )
+                        })
+                    });
+                    let top = rect.center().y - galley.size().y * 0.5;
+                    ui.painter()
+                        .galley(egui::pos2(rect.left(), top), galley, t.color.text);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title)
+                    });
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_role(egui::accesskit::Role::Heading);
+                        node.set_label(title);
+                    });
+                    button.is_some_and(|button| button.show(ui).clicked())
+                },
+            )
+            .inner
+    }
+
     /// One single-line mono field.
     pub fn text(&mut self, label: &str, id: Id, value: &mut String, hint: &str) -> Response {
         self.row(label, |ui, width| {
@@ -182,6 +234,7 @@ impl<'u> CanvasEntryRows<'u> {
             galley,
             t.color.text_faint,
         );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
         let value = text.to_owned();
         self.ui.ctx().accesskit_node_builder(response.id, |node| {
             node.set_role(egui::accesskit::Role::Label);
@@ -200,6 +253,8 @@ pub struct CanvasEntry<'a> {
     anchor: egui::Pos2,
     status: Result<Option<&'a str>, &'a str>,
     commit_enabled: bool,
+    /// Cancel's and commit's labels, when the card has buttons at its foot.
+    buttons: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> CanvasEntry<'a> {
@@ -212,7 +267,17 @@ impl<'a> CanvasEntry<'a> {
             anchor,
             status: Ok(None),
             commit_enabled: true,
+            buttons: None,
         }
+    }
+
+    /// Buttons across the card's foot, under the status slot, each as wide as
+    /// the other: `cancel` leaves as Escape does and `commit`, the accent
+    /// one, does what Enter does, greyed while Enter is refused. A card whose
+    /// Enter does more than name something says what it does in a button.
+    pub fn buttons(mut self, cancel: &'a str, commit: &'a str) -> Self {
+        self.buttons = Some((cancel, commit));
+        self
     }
 
     /// The validation slot: `Ok(None)` says nothing, `Ok(Some(_))` states a
@@ -238,9 +303,12 @@ impl<'a> CanvasEntry<'a> {
     ) -> CanvasEntryChoice {
         let t = Tokens::get(ctx);
         let area_id = Id::new(("rspice.canvas-entry", self.id_salt));
-        let position = placed_at(ctx, self.anchor);
+        let position = placed_at(ctx, self.anchor, self.buttons.is_some());
         let status = self.status;
         let label = self.label;
+        let buttons = self.buttons;
+        let commit_enabled = self.commit_enabled;
+        let mut pressed = CanvasEntryChoice::None;
 
         let mut focus_target = None;
         let area = egui::Area::new(area_id)
@@ -263,6 +331,9 @@ impl<'a> CanvasEntry<'a> {
                             body(&mut rows)
                         };
                         paint_status(ui, status);
+                        if let Some((cancel, commit)) = buttons {
+                            pressed = paint_buttons(ui, cancel, commit, commit_enabled);
+                        }
                     });
             });
         ctx.accesskit_node_builder(area_id, |node| {
@@ -288,6 +359,9 @@ impl<'a> CanvasEntry<'a> {
         // to confirm the discard of. While a dropdown is open both keys are
         // its own — Escape closes it, Enter picks from it — and neither has
         // anything to say about the entry behind it.
+        if pressed != CanvasEntryChoice::None {
+            return pressed;
+        }
         let dropdown_open = ctx.any_popup_open();
         if !dropdown_open && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
@@ -314,14 +388,17 @@ impl<'a> CanvasEntry<'a> {
 
 /// Where the card sits: beside the click, pulled back inside the screen when
 /// the click was near an edge.
-fn placed_at(ctx: &Context, anchor: egui::Pos2) -> egui::Pos2 {
+fn placed_at(ctx: &Context, anchor: egui::Pos2, buttons: bool) -> egui::Pos2 {
     let screen = ctx.viewport_rect();
     // The height is not known until the card is laid out, so the vertical
-    // clamp uses the tallest card this widget builds: two rows, a derived
-    // line and the status slot.
-    let height = 3.0 * (Tokens::get(ctx).metrics.ctl_h + ROW_GAP)
+    // clamp uses the tallest card this widget builds: a heading, two rows, a
+    // derived line, the status slot and the buttons under it.
+    let control = Tokens::get(ctx).metrics.ctl_h;
+    let foot = if buttons { STATUS_GAP + control } else { 0.0 };
+    let height = 4.0 * (control + ROW_GAP)
         + STATUS_GAP
         + LINE_H * STATUS_LINES as f32
+        + foot
         + f32::from(CARD_PADDING) * 2.0;
     let x = (anchor.x + ANCHOR_OFFSET).min(screen.right() - CARD_WIDTH - SCREEN_MARGIN);
     let y = (anchor.y + ANCHOR_OFFSET).min(screen.bottom() - height - SCREEN_MARGIN);
@@ -329,6 +406,43 @@ fn placed_at(ctx: &Context, anchor: egui::Pos2) -> egui::Pos2 {
         x.max(screen.left() + SCREEN_MARGIN),
         y.max(screen.top() + SCREEN_MARGIN),
     )
+}
+
+/// Cancel and commit at the card's right, each as wide as the wider label
+/// needs, commit last and in the accent.
+fn paint_buttons(ui: &mut Ui, cancel: &str, commit: &str, enabled: bool) -> CanvasEntryChoice {
+    ui.add_space(STATUS_GAP);
+    let width = super::Button::new(cancel)
+        .measured_width(ui)
+        .max(super::Button::new(commit).accent().measured_width(ui));
+    let height = Tokens::get(ui.ctx()).metrics.ctl_h;
+    ui.allocate_ui_with_layout(
+        vec2(ui.available_width(), height),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = LABEL_GAP;
+            let committed = super::Button::new(commit)
+                .accent()
+                .enabled(enabled)
+                .min_width(width)
+                .max_width(width)
+                .show(ui)
+                .clicked();
+            let cancelled = super::Button::new(cancel)
+                .min_width(width)
+                .max_width(width)
+                .show(ui)
+                .clicked();
+            if committed {
+                CanvasEntryChoice::Commit
+            } else if cancelled {
+                CanvasEntryChoice::Cancelled
+            } else {
+                CanvasEntryChoice::None
+            }
+        },
+    )
+    .inner
 }
 
 /// The status slot: up to [`STATUS_LINES`] lines, and no band at all when it

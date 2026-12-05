@@ -33,6 +33,7 @@ pub mod mobile_controls;
 pub mod move_interaction;
 pub(crate) mod no_connect;
 pub(crate) mod off_sheet_follow;
+pub(crate) mod part_sweep;
 mod parts;
 mod pick_chooser;
 mod preview;
@@ -66,6 +67,8 @@ use self::interaction::handle_tool_interactions;
 pub use self::interaction::{highlight_selected_net, selected_net};
 use self::keyboard_navigation::handle_keyboard_object_navigation;
 use self::navigation::handle_viewport_navigation;
+pub(crate) use self::part_sweep::PartSweepPopover;
+pub use self::part_sweep::PartSweepRequest;
 use self::preview::{draw_interaction_previews, draw_shelf_drag_preview};
 use self::scene::draw_scene;
 pub use self::scene::transient_annotation_status;
@@ -651,6 +654,7 @@ pub fn render_schematic_view(
     // After the canvas has claimed the keyboard for the double-click that
     // opened it, so the entry takes the keyboard back.
     text_entry::show(ui.ctx(), &mut canvas.parts());
+    part_sweep::show(ui.ctx(), &mut canvas.parts(), &viewport, &symbol_context);
 }
 
 #[cfg(test)]

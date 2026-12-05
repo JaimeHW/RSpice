@@ -593,6 +593,72 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
     let _ = commit_one(cx, action);
 }
 
+/// Sweep `parameter` of the part `part` over the values `values` writes, as
+/// the canvas's Sweep value asks: the axis already setting it takes the new
+/// values, or a new axis named `name` is added for it. `None` removes that
+/// axis. One step of Undo either way; a refusal is said on the status line
+/// and returned.
+pub(crate) fn sweep_part(
+    cx: &mut Cx<'_, SimulateFeature>,
+    part: &rspice_vocabulary::hierarchy_path::InstancePath,
+    parameter: &str,
+    name: &str,
+    values: Option<&str>,
+) -> Result<(), String> {
+    commit_edit(cx, |edit| {
+        let before = edit.state().clone();
+        let held = before
+            .dimensions
+            .iter()
+            .find(|dimension| dimension.target.instance_parameter() == Some((part, parameter)))
+            .map(|dimension| dimension.id.clone());
+        let Some(text) = values else {
+            let id = held.ok_or_else(|| format!("{name} is not swept."))?;
+            let action = RunSetAction::RemoveDimension { id };
+            edit.apply(action.clone())?;
+            return Ok(action.describe(&before, edit.state()));
+        };
+        let id = match held {
+            Some(id) => id,
+            None => {
+                edit.apply(RunSetAction::AddDimension(
+                    run_set::RunSetDimensionKind::InstanceParameter,
+                ))?;
+                let id = edit
+                    .state()
+                    .dimensions
+                    .last()
+                    .map(|dimension| dimension.id.clone())
+                    .ok_or_else(|| "The axis was not added.".to_owned())?;
+                edit.apply(RunSetAction::SetTarget {
+                    id: id.clone(),
+                    text: format!("{part}:{parameter}"),
+                })?;
+                edit.apply(RunSetAction::Rename {
+                    id: id.clone(),
+                    name: name.to_owned(),
+                })?;
+                id
+            }
+        };
+        let action = RunSetAction::SetValues {
+            id: id.clone(),
+            text: text.to_owned(),
+        };
+        edit.apply(action.clone())?;
+        // An axis switched off sweeps nothing; Run is asked to sweep it.
+        if edit
+            .state()
+            .dimensions
+            .iter()
+            .any(|dimension| dimension.id == id && !dimension.enabled)
+        {
+            edit.apply(RunSetAction::SetEnabled { id, enabled: true })?;
+        }
+        Ok(action.describe(&before, edit.state()))
+    })
+}
+
 /// The analysis in this plan's retained dataset that holds a retained family,
 /// or why no point on this page can be opened in one.
 ///

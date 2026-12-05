@@ -383,6 +383,24 @@ impl SimulateFeature {
     pub fn add_to_outputs(cx: &mut Cx<'_, Self>, expression: &str) {
         crate::workbench::surfaces::simulate::add_to_outputs(cx, expression);
     }
+
+    /// Sweep `parameter` of the part `part` over what `values` writes, or
+    /// stop sweeping it when `values` is `None`, as the canvas's Sweep value
+    /// asks: one axis of the run set, named `name` when it is new, as one
+    /// step of Undo. Returns whether the run set took it; a refusal is said
+    /// on the status line.
+    pub fn sweep_part(
+        cx: &mut Cx<'_, Self>,
+        part: &rspice_vocabulary::hierarchy_path::InstancePath,
+        parameter: &str,
+        name: &str,
+        values: Option<&str>,
+    ) -> bool {
+        crate::workbench::surfaces::simulate::page_runset::sweep_part(
+            cx, part, parameter, name, values,
+        )
+        .is_ok()
+    }
 }
 
 /// Arm the analysis catalogue, from wherever the reader asked for it.
