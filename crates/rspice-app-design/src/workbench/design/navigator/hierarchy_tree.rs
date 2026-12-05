@@ -730,10 +730,10 @@ pub(super) fn masters_section(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     runs: &RunsState,
-) {
+) -> bool {
     let query = normalized(wb.navigator_filter());
     let Some(projection) = resolved_projection(ui, model, DesignNavigatorSection::Masters) else {
-        return;
+        return true;
     };
     let masters = declared_masters(&projection, &query);
     let total = masters
@@ -741,15 +741,17 @@ pub(super) fn masters_section(
         .flat_map(|cells| cells.values())
         .map(|views| views.len())
         .sum::<usize>();
+    // While a filter is typed, a rail it empties is not drawn at all: one
+    // line under Find says when nothing matches anywhere.
+    if masters.is_empty() && !query.is_empty() {
+        return false;
+    }
     if !navigator_section_header(ui, DesignNavigatorSection::Masters, &total.to_string()) {
-        return;
+        return true;
     }
     // An empty rail says so with the "0" on its band.
     if masters.is_empty() {
-        if !query.is_empty() {
-            empty_navigator_row(ui, "No master matches this filter");
-        }
-        return;
+        return true;
     }
 
     let workspace = wb.workspace;
@@ -882,6 +884,7 @@ pub(super) fn masters_section(
             .navigation_parts(model, wb, runs)
             .open_workspace_view(reference);
     }
+    true
 }
 
 /// A Masters cell row's housekeeping, where the reader is drawing: rename,
@@ -965,11 +968,11 @@ pub fn occurrence_band_count(
 }
 
 /// The Occurrences group: the design root and everything unfolded below it.
-pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let query = normalized(cx.wb.navigator_filter());
     let Some(projection) = resolved_projection(ui, cx.model, DesignNavigatorSection::Occurrences)
     else {
-        return;
+        return true;
     };
     let workspace = cx.wb.workspace;
     let mut tree = std::mem::take(cx.wb.navigator_trees.for_workspace(workspace));
@@ -985,25 +988,24 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     );
     let occurrences = occurrence_band_count(projection.as_ref(), query.as_str(), &rows);
 
+    // While a filter is typed, a rail it empties is not drawn at all: one
+    // line under Find says when nothing matches anywhere.
+    if rows.is_empty() && !query.is_empty() {
+        *cx.wb.navigator_trees.for_workspace(workspace) = tree;
+        return false;
+    }
     if !navigator_section_header(
         ui,
         DesignNavigatorSection::Occurrences,
         &occurrences.to_string(),
     ) {
         *cx.wb.navigator_trees.for_workspace(workspace) = tree;
-        return;
+        return true;
     }
     if rows.is_empty() {
         *cx.wb.navigator_trees.for_workspace(workspace) = tree;
-        empty_navigator_row(
-            ui,
-            if query.is_empty() {
-                "The top cell has no schematic."
-            } else {
-                "No occurrence matches this filter"
-            },
-        );
-        return;
+        empty_navigator_row(ui, "The top cell has no schematic.");
+        return true;
     }
 
     // Where the canvas stands is marked only on the design it stands in: a
@@ -1147,6 +1149,7 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     if let Some(reason) = refused {
         cx.wb.prompt(reason);
     }
+    true
 }
 
 /// Why an occurrence row cannot be opened, as the row's hover and a refused

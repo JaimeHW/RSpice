@@ -458,23 +458,29 @@ pub fn navigator(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         .id_salt("workbench.design.navigator")
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            find_matches::find_section(ui, cx);
+            let found_nothing = find_matches::find_section(ui, cx);
+            let mut listed = false;
             for section in DESIGN_NAVIGATOR_SECTION_ORDER {
-                match section {
+                listed |= match section {
                     // Drawn above the rails, and only while there is a search.
-                    DesignNavigatorSection::Find => {}
+                    DesignNavigatorSection::Find => false,
                     DesignNavigatorSection::Masters => {
                         hierarchy_tree::masters_section(ui, cx.state, cx.model, cx.wb, cx.runs)
                     }
                     DesignNavigatorSection::Occurrences => {
-                        hierarchy_tree::occurrences_section(ui, cx);
+                        hierarchy_tree::occurrences_section(ui, cx)
                     }
                     DesignNavigatorSection::Ports => port_section(ui, cx),
                     DesignNavigatorSection::RfPorts => rf_port_section(ui, cx),
                     DesignNavigatorSection::Nets => net_section(ui, cx),
                     DesignNavigatorSection::Excitations => excitation_section(ui, cx),
                     DesignNavigatorSection::NamedSignals => named_signal_section(ui, cx),
-                }
+                };
+            }
+            // Every rail a filter empties is hidden, so where nothing matches
+            // anywhere this line stands under Find's band, said once.
+            if found_nothing && !listed {
+                empty_navigator_row(ui, "No matches");
             }
             // Inside the scroll area and below the last row: the traversal
             // needs the whole rail before it can answer, and the row it lands
@@ -576,7 +582,7 @@ fn net_is_in_scope(model: &Model, scope: SheetScope, net: &DesignNet) -> bool {
         .any(|id| sheet_visibility::object_is_in_scope(model, scope, id))
 }
 
-pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let scope = sheet_visibility::sheet_scope(ui.ctx());
     let query = normalized(cx.wb.navigator_filter());
     // The rail lists the nets the configured design has. When that design
@@ -588,7 +594,7 @@ pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             if navigator_section_header(ui, DesignNavigatorSection::Nets, "\u{2014}") {
                 empty_navigator_row(ui, &error.to_string());
             }
-            return;
+            return true;
         }
     };
     let buses = declared_buses(cx.model);
@@ -627,16 +633,17 @@ pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             .then(|| (net.clone(), bit))
         })
         .collect::<Vec<_>>();
-    if !navigator_section_header(ui, DesignNavigatorSection::Nets, &nets.len().to_string()) {
-        return;
+    // While a filter is typed, a rail it empties is not drawn at all: one
+    // line under Find says when nothing matches anywhere.
+    if nets.is_empty() && !query.is_empty() {
+        return false;
     }
-    // An empty rail says so with the "0" on its band; only a filter that
-    // emptied a rail that holds something needs a row to say which it is.
+    if !navigator_section_header(ui, DesignNavigatorSection::Nets, &nets.len().to_string()) {
+        return true;
+    }
+    // An empty rail says so with the "0" on its band.
     if nets.is_empty() {
-        if !query.is_empty() {
-            empty_navigator_row(ui, "No nets match this filter");
-        }
-        return;
+        return true;
     }
     // A declared bus is one row, standing where its first bit sorts, that
     // folds the nets its bits are, as Virtuoso's navigator lists a bus.
@@ -667,6 +674,7 @@ pub fn net_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             }
         }
     }
+    true
 }
 
 /// One top-level row of the nets rail.
@@ -1106,18 +1114,20 @@ pub fn port_rows(model: &Model, scope: SheetScope, query: &str) -> Vec<PortRow> 
     rows
 }
 
-fn port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+fn port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let scope = sheet_visibility::sheet_scope(ui.ctx());
     let query = normalized(cx.wb.navigator_filter());
     let ports = port_rows(cx.model, scope, &query);
+    // While a filter is typed, a rail it empties is not drawn at all: one
+    // line under Find says when nothing matches anywhere.
+    if ports.is_empty() && !query.is_empty() {
+        return false;
+    }
     if !navigator_section_header(ui, DesignNavigatorSection::Ports, &ports.len().to_string()) {
-        return;
+        return true;
     }
     if ports.is_empty() {
-        if !query.is_empty() {
-            empty_navigator_row(ui, "No ports match this filter");
-        }
-        return;
+        return true;
     }
     for port in ports {
         let icon = match port.spec.direction {
@@ -1164,6 +1174,7 @@ fn port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             },
         );
     }
+    true
 }
 
 // ------------------------------------------------- whole-design object rails
@@ -1345,10 +1356,10 @@ fn descend_to_placed(
 /// design, and the scope control and the filter narrow what is *shown* rather
 /// than what exists. A rail that asked the filtered list would vanish the
 /// moment a reader typed a query that missed it.
-fn rf_port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+fn rf_port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let ports = whole_design_rf_ports(cx.model);
     if ports.is_empty() {
-        return;
+        return false;
     }
     // Counted over every placed port for the same reason the ports rail counts
     // repeated pin names over the whole cell: two ports claiming one number is
@@ -1379,23 +1390,21 @@ fn rf_port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         })
         .collect::<Vec<_>>();
 
+    // While a filter is typed, a rail it empties is not drawn at all: one
+    // line under Find says when nothing matches anywhere.
+    if listed.is_empty() && !query.is_empty() {
+        return false;
+    }
     if !navigator_section_header(
         ui,
         DesignNavigatorSection::RfPorts,
         &listed.len().to_string(),
     ) {
-        return;
+        return true;
     }
     if listed.is_empty() {
-        empty_navigator_row(
-            ui,
-            if query.is_empty() {
-                "No RF ports on this sheet"
-            } else {
-                "No RF ports match this filter"
-            },
-        );
-        return;
+        empty_navigator_row(ui, "No RF ports on this sheet");
+        return true;
     }
     let mut descend = None;
     for port in listed {
@@ -1465,6 +1474,7 @@ fn rf_port_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             component_id,
         );
     }
+    true
 }
 
 /// The meta column: the number an S-parameter run addresses this port by, the
@@ -1569,7 +1579,7 @@ pub fn rf_port_tooltip(
 /// or find it was the one rail whose rows answered to the pointer alone. The
 /// menu is offered only on the rows of the occurrence being edited, exactly as
 /// the hierarchy tree offers it only where its commands can act.
-pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let scope = sheet_visibility::sheet_scope(ui.ctx());
     let query = normalized(cx.wb.navigator_filter());
     let sources = whole_design_sources(cx.model)
@@ -1597,18 +1607,20 @@ pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         })
         .collect::<Vec<_>>();
 
+    // While a filter is typed, a rail it empties is not drawn at all: one
+    // line under Find says when nothing matches anywhere.
+    if sources.is_empty() && !query.is_empty() {
+        return false;
+    }
     if !navigator_section_header(
         ui,
         DesignNavigatorSection::Excitations,
         &sources.len().to_string(),
     ) {
-        return;
+        return true;
     }
     if sources.is_empty() {
-        if !query.is_empty() {
-            empty_navigator_row(ui, "No excitations match this filter");
-        }
-        return;
+        return true;
     }
     let mut descend = None;
     for source in sources {
@@ -1684,6 +1696,7 @@ pub fn excitation_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             component_id,
         );
     }
+    true
 }
 
 /// The design object one derived row — a source, an RF port — stands for.
@@ -1757,7 +1770,7 @@ fn excitation_tooltip(
 /// carried each of them twice in one rail -- once under Excitations with its
 /// reader count, and once here saying only "source". The second listing said
 /// strictly less than the first.
-fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let query = normalized(cx.wb.navigator_filter());
     // A saved output belongs to the run plan rather than to a sheet, so the
     // sheet scope has nothing to say about it and it is listed either way.
@@ -1787,18 +1800,20 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         })
         .unwrap_or_default();
 
+    // While a filter is typed, a rail it empties is not drawn at all: one
+    // line under Find says when nothing matches anywhere.
+    if probes.is_empty() && !query.is_empty() {
+        return false;
+    }
     if !navigator_section_header(
         ui,
         DesignNavigatorSection::NamedSignals,
         &probes.len().to_string(),
     ) {
-        return;
+        return true;
     }
     if probes.is_empty() {
-        if !query.is_empty() {
-            empty_navigator_row(ui, "No probe matches this filter");
-        }
-        return;
+        return true;
     }
     for (name, expression) in probes {
         // No meta: the rail lists probes and nothing else, so the word on
@@ -1814,6 +1829,7 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             NavigatorObject::SavedOutput { name, expression },
         );
     }
+    true
 }
 
 /// Show where a named signal's row probes: the net or part, selected on the

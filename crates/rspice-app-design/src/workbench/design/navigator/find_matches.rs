@@ -31,10 +31,10 @@ const TICK_CENTER_X: f32 = 14.0;
 /// How far from a row's left edge a click lands on its tick.
 const TICK_HIT_W: f32 = 24.0;
 
-pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
+pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
     let find = cx.wb.navigator_filter().trim().to_owned();
     if find.is_empty() && !cx.state.find_replace.replacing {
-        return;
+        return false;
     }
     cx.state.find_replace.follow(&find);
     let shown;
@@ -56,7 +56,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         (Ok(_), None) => total.to_string(),
     };
     if !navigator_section_header(ui, DesignNavigatorSection::Find, &count) {
-        return;
+        return false;
     }
     options_row(ui, &mut cx.state.find_replace);
     if cx.state.find_replace.replacing {
@@ -74,25 +74,26 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 Ok((texts, documents)) => replaced_summary(texts, documents),
                 Err(reason) => reason,
             });
-            return;
+            return false;
         }
     }
     let found = match found {
         Ok(found) => found,
         Err(reason) => {
             empty_navigator_row(ui, reason);
-            return;
+            return false;
         }
     };
+    // Whether nothing at all matches is the rails' answer too, so the
+    // navigator says it once they are drawn.
     if total == 0 {
-        empty_navigator_row(ui, "No matches");
-        return;
+        return true;
     }
     if let Some((document, hit)) = hit_rows(ui, &cx.state.find_replace, found, position) {
         match hit {
             Pick::Show(at) => {
                 let Some((_, found_hit)) = hits(found).nth(at) else {
-                    return;
+                    return false;
                 };
                 cx.state.find_replace.current = Some(document.hit_key(found_hit));
                 show_hit(cx.state, cx.model, cx.wb, cx.runs, &document, found_hit);
@@ -111,6 +112,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     if response.clicked() {
         select_all_hits(cx.model, cx.wb, found);
     }
+    false
 }
 
 /// What a press on a hit row asks for.

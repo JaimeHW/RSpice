@@ -982,7 +982,7 @@ fn the_filter_is_emptied_by_its_own_control_and_by_escape() {
         .expect("a filter holding a query offers the control that empties it")
         .0;
     assert!(
-        clear.center().x > panel.band("Masters").0.center().x,
+        clear.center().x > panel.band("Nets").0.center().x,
         "which sits in the field's own right inset"
     );
 
