@@ -248,8 +248,6 @@ fn partial_context_replace_does_not_leak_uncovered_records_or_extras() {
         command_registry(),
     )
     .unwrap();
-    let candidate = serde_json::to_value(plan.candidate_library().active()).unwrap();
-
     assert_eq!(
         plan.candidate_library().active().resolved_label(
             &CommandRegistry,
@@ -267,14 +265,6 @@ fn partial_context_replace_does_not_leak_uncovered_records_or_extras() {
             OperatingSystem::Windows
         ),
         "F7"
-    );
-    assert_eq!(
-        candidate["commands"][ResultsCommand::ToggleLinkedCursors.key().as_str()]["future-field"],
-        serde_json::json!({"source":"base"})
-    );
-    assert_eq!(
-        candidate["commands"]["future-routing-command"]["source"],
-        "base"
     );
 }
 

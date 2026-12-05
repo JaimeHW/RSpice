@@ -12,7 +12,6 @@ use crate::workbench::app_state::AppState;
 use rspice_app_settings::workbench::app_state::session::preferences_file::*;
 use rspice_app_state::diagnostics::LogSeverity;
 use rspice_app_state::time_compat::Instant;
-use rspice_app_state::workbench::preferences::UserPreferences;
 use rspice_app_state::workbench::preferences::{
     ChoicePreference, FolderListPreference, ScalarPreference, TogglePreference,
 };
@@ -675,20 +674,4 @@ fn show_file_opens_the_folder_that_holds_it() {
         unbound.prompt_text(),
         Some("Preferences are not kept in a file on this machine.")
     );
-}
-
-#[test]
-fn future_incompatible_shortcut_root_does_not_invalidate_the_session() {
-    use crate::workbench::commands::vocabulary::CommandRegistry;
-    use rspice_app_state::state::shortcuts::ShortcutProfileLibraryError;
-
-    let mut preferences: UserPreferences = serde_json::from_str(r#"{"shortcuts":17}"#).unwrap();
-    assert_eq!(serde_json::to_value(&preferences).unwrap()["shortcuts"], 17);
-    assert!(!preferences.shortcuts().audit(&CommandRegistry).is_valid());
-
-    assert!(matches!(
-        preferences.shortcuts_mut(),
-        Err(ShortcutProfileLibraryError::IncompatibleLibrary)
-    ));
-    assert_eq!(serde_json::to_value(&preferences).unwrap()["shortcuts"], 17);
 }

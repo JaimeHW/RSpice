@@ -153,10 +153,9 @@ impl RetainedShortcutLibraryBytes {
 pub enum ShortcutProfileLibraryRestore {
     Missing,
     Compatible(Box<PersistedShortcutProfileLibrary>),
-    /// Exact bytes from a future or incompatible format. They are retained for
-    /// explicit repair/export and are never migrated or overwritten at startup.
-    Incompatible(RetainedShortcutLibraryBytes),
-    /// Exact bytes that claim the current format but fail validation.
+    /// Exact bytes that cannot be read: another format or version, or
+    /// damage. They are retained for explicit repair/export and are never
+    /// overwritten at startup.
     Corrupt(RetainedShortcutLibraryBytes),
 }
 
@@ -168,7 +167,6 @@ pub enum ShortcutProfileLibraryStartup {
         initialized_from_session: bool,
     },
     Missing,
-    Incompatible(RetainedShortcutLibraryBytes),
     Corrupt(RetainedShortcutLibraryBytes),
 }
 
@@ -241,7 +239,7 @@ pub fn decode_store_bytes(bytes: &[u8], registry: &Registry) -> ShortcutProfileL
     if format != Some(SHORTCUT_LIBRARY_STORE_FORMAT)
         || schema_version != Some(u64::from(SHORTCUT_LIBRARY_STORE_SCHEMA_VERSION))
     {
-        return ShortcutProfileLibraryRestore::Incompatible(retained(
+        return ShortcutProfileLibraryRestore::Corrupt(retained(
             bytes,
             generation,
             format!(
@@ -261,7 +259,7 @@ pub fn decode_store_bytes(bytes: &[u8], registry: &Registry) -> ShortcutProfileL
     if object.len() != EXPECTED_KEYS.len()
         || !EXPECTED_KEYS.iter().all(|key| object.contains_key(*key))
     {
-        return ShortcutProfileLibraryRestore::Incompatible(retained(
+        return ShortcutProfileLibraryRestore::Corrupt(retained(
             bytes,
             generation,
             "current envelope has unknown or missing fields",
@@ -331,13 +329,6 @@ pub fn decode_store_bytes(bytes: &[u8], registry: &Registry) -> ShortcutProfileL
             ));
         }
     };
-    if !library.is_compatible() {
-        return ShortcutProfileLibraryRestore::Incompatible(retained(
-            bytes,
-            Some(generation),
-            "library payload belongs to an incompatible shortcut profile version",
-        ));
-    }
     if let Err(reason) = validate_library(&library, registry) {
         return ShortcutProfileLibraryRestore::Corrupt(retained(bytes, Some(generation), reason));
     }
@@ -354,9 +345,6 @@ pub(crate) fn validate_library(
     library: &ShortcutProfileLibrary,
     registry: &Registry,
 ) -> Result<(), String> {
-    if !library.is_compatible() {
-        return Err("shortcut profile library is incompatible".to_owned());
-    }
     if library.revision() == u64::MAX {
         return Err("shortcut profile library revision is exhausted".to_owned());
     }
@@ -745,9 +733,7 @@ pub fn startup_from_store(
             }
         }
         ShortcutProfileLibraryRestore::Missing => {
-            if let Some(library) =
-                compatible_session_library.filter(|library| library.is_compatible())
-            {
+            if let Some(library) = compatible_session_library {
                 ShortcutProfileLibraryStartup::Ready {
                     persisted: Box::new(create_in_store(store, library, registry)?),
                     initialized_from_session: true,
@@ -755,9 +741,6 @@ pub fn startup_from_store(
             } else {
                 ShortcutProfileLibraryStartup::Missing
             }
-        }
-        ShortcutProfileLibraryRestore::Incompatible(raw) => {
-            ShortcutProfileLibraryStartup::Incompatible(raw)
         }
         ShortcutProfileLibraryRestore::Corrupt(raw) => ShortcutProfileLibraryStartup::Corrupt(raw),
     })
@@ -884,7 +867,6 @@ pub enum BrowserShortcutProfileLibraryStartup {
     Ready(Box<PersistedShortcutProfileLibrary>),
     InitializationStarted(BrowserShortcutLibraryWriteToken),
     Missing,
-    Incompatible(RetainedShortcutLibraryBytes),
     Corrupt(RetainedShortcutLibraryBytes),
 }
 
@@ -965,18 +947,13 @@ pub fn startup_shortcut_profile_library_browser(
             BrowserShortcutProfileLibraryStartup::Ready(persisted)
         }
         ShortcutProfileLibraryRestore::Missing => {
-            if let Some(library) =
-                compatible_session_library.filter(|library| library.is_compatible())
-            {
+            if let Some(library) = compatible_session_library {
                 BrowserShortcutProfileLibraryStartup::InitializationStarted(
                     start_create_shortcut_profile_library_browser(library, repaint, registry)?,
                 )
             } else {
                 BrowserShortcutProfileLibraryStartup::Missing
             }
-        }
-        ShortcutProfileLibraryRestore::Incompatible(raw) => {
-            BrowserShortcutProfileLibraryStartup::Incompatible(raw)
         }
         ShortcutProfileLibraryRestore::Corrupt(raw) => {
             BrowserShortcutProfileLibraryStartup::Corrupt(raw)

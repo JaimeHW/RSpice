@@ -997,7 +997,7 @@ pub fn restore_defaults(
             // replacing it has to go through the persist-before-live owner
             // that the editor and the policy rows already use.
             let mut shipped = preferences.shortcuts().clone();
-            shipped.restore_shipped(state.commands);
+            shipped.restore_shipped();
             actions.shortcut_policy_candidate = Some(shipped);
         }
         PreferenceCategory::Units => preferences.restore_defaults(

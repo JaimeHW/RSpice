@@ -125,30 +125,6 @@ pub(crate) fn with_command_extra(
     serde_json::from_value(raw).unwrap()
 }
 
-fn with_binding_extra(
-    profile: &ShortcutPreferences,
-    command: WorkbenchCommand,
-    platform: CommandPlatform,
-    key: &str,
-    value: Value,
-) -> ShortcutPreferences {
-    let mut raw = serde_json::to_value(profile).unwrap();
-    let platform = serde_json::to_value(platform).unwrap();
-    let binding = raw["commands"][command.key().as_str()]["bindings"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|binding| {
-            binding["slot"] == "primary"
-                && binding["platforms"]
-                    .as_array()
-                    .is_some_and(|platforms| platforms.contains(&platform))
-        })
-        .unwrap();
-    binding[key] = value;
-    serde_json::from_value(raw).unwrap()
-}
-
 #[test]
 fn same_target_conflict_honors_every_resolution_policy() {
     let cases = [
@@ -395,85 +371,6 @@ fn covered_unbind_only_removes_the_covered_platform_slice() {
 }
 
 #[test]
-fn known_command_and_binding_extension_fields_follow_their_platform_slice() {
-    let mut base_profile = ShortcutPreferences::default();
-    set(
-        &mut base_profile,
-        WorkbenchCommand::ZoomFit,
-        ShortcutBindingSlot::Primary,
-        CommandPlatform::Browser,
-        Key::F7,
-    );
-    let base_profile = with_binding_extra(
-        &base_profile,
-        WorkbenchCommand::ZoomFit,
-        CommandPlatform::Browser,
-        "future-binding",
-        serde_json::json!({"source":"base"}),
-    );
-    let mut base = ShortcutProfileLibrary::default();
-    base.replace_active(base_profile).unwrap();
-
-    let mut imported = ShortcutPreferences::default();
-    set(
-        &mut imported,
-        WorkbenchCommand::ZoomFit,
-        ShortcutBindingSlot::Primary,
-        CommandPlatform::Desktop,
-        Key::F8,
-    );
-    let imported = with_command_extra(
-        &with_binding_extra(
-            &imported,
-            WorkbenchCommand::ZoomFit,
-            CommandPlatform::Desktop,
-            "future-binding",
-            serde_json::json!({"source":"imported"}),
-        ),
-        ids::ZOOM_FIT,
-        "future-command",
-        serde_json::json!({"mode":"portable"}),
-    );
-    let plan = plan_shortcut_import(
-        &base,
-        &artifact_with_coverage(
-            &imported,
-            &[WorkbenchCommand::ZoomFit.declared_spec().context.label()],
-            &[CommandPlatform::Desktop],
-            false,
-        ),
-        &ShortcutImportOptions::default(),
-        command_registry(),
-    )
-    .unwrap();
-    let candidate = serde_json::to_value(plan.candidate_library().active()).unwrap();
-    let bindings = candidate["commands"][ids::ZOOM_FIT.as_str()]["bindings"]
-        .as_array()
-        .unwrap();
-    let desktop = bindings
-        .iter()
-        .find(|binding| binding["platforms"] == serde_json::json!(["desktop"]))
-        .unwrap();
-    let browser = bindings
-        .iter()
-        .find(|binding| binding["platforms"] == serde_json::json!(["browser"]))
-        .unwrap();
-
-    assert_eq!(
-        candidate["commands"][ids::ZOOM_FIT.as_str()]["future-command"],
-        serde_json::json!({"mode":"portable"})
-    );
-    assert_eq!(
-        desktop["future-binding"],
-        serde_json::json!({"source":"imported"})
-    );
-    assert_eq!(
-        browser["future-binding"],
-        serde_json::json!({"source":"base"})
-    );
-}
-
-#[test]
 fn full_replace_resets_omitted_known_and_unknown_command_overrides() {
     let mut profile = ShortcutPreferences::default();
     set(
@@ -516,38 +413,6 @@ fn full_replace_resets_omitted_known_and_unknown_command_overrides() {
         candidate["commands"]
             .get("future-routing-command")
             .is_none()
-    );
-}
-
-#[test]
-fn imported_unknown_profile_and_command_records_are_preserved() {
-    let mut profile = ShortcutPreferences::default();
-    set(
-        &mut profile,
-        WorkbenchCommand::ZoomFit,
-        ShortcutBindingSlot::Primary,
-        CommandPlatform::Desktop,
-        Key::F13,
-    );
-    let mut raw = serde_json::to_value(profile).unwrap();
-    raw["future-profile"] = serde_json::json!({"mode":"portable"});
-    raw["commands"]["future-routing-command"] = serde_json::json!({
-        "bindings": [],
-        "future": {"version": 7}
-    });
-    let plan = plan_shortcut_import(
-        &ShortcutProfileLibrary::default(),
-        &artifact_value_with_coverage(raw, &["all"], &CommandPlatform::ALL, true),
-        &ShortcutImportOptions::default(),
-        command_registry(),
-    )
-    .unwrap();
-    let candidate = serde_json::to_value(plan.candidate_library().active()).unwrap();
-
-    assert_eq!(candidate["future-profile"]["mode"], "portable");
-    assert_eq!(
-        candidate["commands"]["future-routing-command"]["future"]["version"],
-        7
     );
 }
 
@@ -678,28 +543,4 @@ fn apply_rejects_a_stale_revision_before_persistence() {
         ShortcutImportApplyError::StaleBase
     );
     assert!(!persisted);
-}
-
-#[test]
-fn future_library_is_rejected_without_discarding_raw_state() {
-    let source = serde_json::json!({
-        "library-version": 99,
-        "active": {"commands": {}},
-        "named-presets": {"Future": {"commands": {}}},
-        "revision": 12,
-        "future-library": {"required": true}
-    });
-    let library: ShortcutProfileLibrary = serde_json::from_value(source.clone()).unwrap();
-
-    assert_eq!(
-        plan_shortcut_import(
-            &library,
-            &artifact_from(&ShortcutPreferences::default()),
-            &ShortcutImportOptions::default(),
-            command_registry(),
-        )
-        .unwrap_err(),
-        ShortcutImportPlanError::IncompatibleLibrary
-    );
-    assert_eq!(serde_json::to_value(library).unwrap(), source);
 }

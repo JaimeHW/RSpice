@@ -1781,8 +1781,7 @@ mod tests {
 
     /// preferences.json, the shortcut library store and the session all hold
     /// the library, and an edit stores its bindings through the binding types.
-    /// A populated library, with entries this build does not understand, keeps
-    /// the bytes each of them writes.
+    /// A populated library keeps the bytes each of its entries writes.
     #[test]
     fn a_populated_library_keeps_the_bytes_it_is_stored_with() {
         use crate::state::command_catalog::CommandPlatform;
@@ -1815,28 +1814,22 @@ mod tests {
             "active": {
                 "policies": {
                     "single-key-canvas": "require-alt",
-                    "chord-timeout": "future-timeout",
-                    "future-policy-field": 7
+                    "chord-timeout": "no-timeout"
                 },
                 "commands": {
                     "save-project": edit,
-                    "fit-canvas": edit,
-                    "future-command": {"bindings": [], "future-data": true},
-                    "Bad Id": {"bindings": []}
+                    "fit-canvas": edit
                 },
-                "protected-override-acknowledgements": ["save-project"],
-                "future-domain": {"version": 2}
+                "protected-override-acknowledgements": ["save-project"]
             },
             "named-presets": {
-                "RF Review": {"commands": {"toggle-navigator": edit}},
-                "bad/name": {"commands": {}}
+                "RF Review": {"commands": {"toggle-navigator": edit}}
             },
-            "revision": 9,
-            "future-library": {"mode": "portable"}
+            "revision": 9
         });
         let library: ShortcutProfileLibrary = serde_json::from_value(source).unwrap();
         // The session writes the same text: every level is a map of names.
-        let stored = r#"{"library-version":1,"active":{"policies":{"single-key-canvas":"require-alt","chord-timeout":"future-timeout","protected-shortcuts":"require-conflict-free-alternate","context-precedence":"modal-editor-workspace-global","future-policy-field":7},"commands":{"Bad Id":{"bindings":[]},"fit-canvas":{"bindings":[{"platforms":["desktop","phone"],"sequence":[{"key":"K","primary":true},{"alt":true,"key":"OpenBracket","shift":true}],"slot":"alternate"}]},"future-command":{"bindings":[],"future-data":true},"save-project":{"bindings":[{"platforms":["desktop","phone"],"sequence":[{"key":"K","primary":true},{"alt":true,"key":"OpenBracket","shift":true}],"slot":"alternate"}]}},"protected-override-acknowledgements":["save-project"],"future-domain":{"version":2}},"named-presets":{"RF Review":{"commands":{"toggle-navigator":{"bindings":[{"platforms":["desktop","phone"],"sequence":[{"key":"K","primary":true},{"alt":true,"key":"OpenBracket","shift":true}],"slot":"alternate"}]}},"policies":{"chord-timeout":"one-point-five-seconds","context-precedence":"modal-editor-workspace-global","protected-shortcuts":"require-conflict-free-alternate","single-key-canvas":"canvas-focus-only"},"protected-override-acknowledgements":[]},"bad/name":{"commands":{}}},"revision":9,"future-library":{"mode":"portable"}}"#;
+        let stored = r#"{"library-version":1,"active":{"policies":{"single-key-canvas":"require-alt","chord-timeout":"no-timeout","protected-shortcuts":"require-conflict-free-alternate","context-precedence":"modal-editor-workspace-global"},"commands":{"fit-canvas":{"bindings":[{"platforms":["desktop","phone"],"sequence":[{"key":"K","primary":true},{"alt":true,"key":"OpenBracket","shift":true}],"slot":"alternate"}]},"save-project":{"bindings":[{"platforms":["desktop","phone"],"sequence":[{"key":"K","primary":true},{"alt":true,"key":"OpenBracket","shift":true}],"slot":"alternate"}]}},"protected-override-acknowledgements":["save-project"]},"named-presets":{"RF Review":{"commands":{"toggle-navigator":{"bindings":[{"platforms":["desktop","phone"],"sequence":[{"key":"K","primary":true},{"alt":true,"key":"OpenBracket","shift":true}],"slot":"alternate"}]}},"policies":{"chord-timeout":"one-point-five-seconds","context-precedence":"modal-editor-workspace-global","protected-shortcuts":"require-conflict-free-alternate","single-key-canvas":"canvas-focus-only"},"protected-override-acknowledgements":[]}},"revision":9}"#;
 
         let json = serde_json::to_string(&library).unwrap();
         assert_eq!(json, stored);

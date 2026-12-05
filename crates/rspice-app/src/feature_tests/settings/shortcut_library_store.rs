@@ -148,7 +148,7 @@ fn late_external_edits_are_not_clobbered() {
 }
 
 #[test]
-fn future_and_corrupt_bytes_are_retained_and_never_initialized_over() {
+fn other_version_and_corrupt_bytes_are_retained_and_never_initialized_over() {
     let store = MemoryStore::default();
     let future = canonical_json_bytes(serde_json::json!({
         "format": SHORTCUT_LIBRARY_STORE_FORMAT,
@@ -165,8 +165,8 @@ fn future_and_corrupt_bytes_are_retained_and_never_initialized_over() {
         crate::workbench::commands::vocabulary::command_registry(),
     )
     .unwrap();
-    let ShortcutProfileLibraryStartup::Incompatible(raw) = startup else {
-        panic!("future store was not retained");
+    let ShortcutProfileLibraryStartup::Corrupt(raw) = startup else {
+        panic!("another version's store was not retained");
     };
     assert_eq!(raw.raw_bytes(), future);
     assert_eq!(store.bytes.borrow().as_deref(), Some(future.as_slice()));
@@ -233,7 +233,7 @@ fn privacy_contract_rejects_project_paths_macros_and_credentials() {
 }
 
 #[test]
-fn current_envelope_with_revision_max_is_retained_as_incompatible() {
+fn current_envelope_with_revision_max_is_retained_as_corrupt() {
     let mut value = serde_json::to_value(ShortcutProfileLibrary::default()).unwrap();
     value["revision"] = Value::from(u64::MAX);
     let payload = canonical_json_bytes(value.clone()).unwrap();
@@ -250,7 +250,7 @@ fn current_envelope_with_revision_max_is_retained_as_incompatible() {
             &bytes,
             crate::workbench::commands::vocabulary::command_registry()
         ),
-        ShortcutProfileLibraryRestore::Incompatible(_)
+        ShortcutProfileLibraryRestore::Corrupt(_)
     ));
 }
 
@@ -260,7 +260,7 @@ fn byte_limit_fails_before_store_mutation() {
     let oversized = "x".repeat(MAX_SHORTCUT_LIBRARY_STORE_BYTES);
     let library: ShortcutProfileLibrary = serde_json::from_value(serde_json::json!({
         "library-version": 1,
-        "active": {"future-field": oversized},
+        "active": {"protected-override-acknowledgements": [oversized]},
         "named-presets": {},
         "revision": 0
     }))

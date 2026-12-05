@@ -216,7 +216,6 @@ impl ShortcutImportPlan {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutImportPlanError {
-    IncompatibleLibrary,
     InvalidBaseProfile(Vec<String>),
     InvalidImportedProfile(Vec<String>),
     MissingPresetName,
@@ -229,10 +228,6 @@ pub enum ShortcutImportPlanError {
 impl fmt::Display for ShortcutImportPlanError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::IncompatibleLibrary => write!(
-                formatter,
-                "the active shortcut library belongs to an incompatible version"
-            ),
             Self::InvalidBaseProfile(issues) => write!(
                 formatter,
                 "the active shortcut profile is invalid: {}",
@@ -267,9 +262,6 @@ pub fn plan_shortcut_import(
     options: &ShortcutImportOptions,
     registry: &Registry,
 ) -> Result<ShortcutImportPlan, ShortcutImportPlanError> {
-    if !base.is_compatible() {
-        return Err(ShortcutImportPlanError::IncompatibleLibrary);
-    }
     let base_audit = base.active().audit(registry);
     if !base_audit.is_valid() {
         return Err(ShortcutImportPlanError::InvalidBaseProfile(

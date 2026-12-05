@@ -36,7 +36,6 @@ pub enum ShortcutLibraryPersistenceRuntime {
         token: crate::workbench::shortcuts::library_persistence::BrowserShortcutLibraryWriteToken,
     },
     Missing,
-    Incompatible(RetainedShortcutLibraryBytes),
     Corrupt(RetainedShortcutLibraryBytes),
     Unavailable(String),
     #[cfg(target_arch = "wasm32")]
@@ -72,10 +71,6 @@ impl ShortcutLibraryPersistenceRuntime {
             #[cfg(target_arch = "wasm32")]
             Self::Publishing { .. } => Some("shortcut library changes are being saved".to_owned()),
             Self::Missing => Some("the saved shortcut library is missing".to_owned()),
-            Self::Incompatible(raw) => Some(format!(
-                "the saved shortcut library is from an incompatible version ({})",
-                digest_prefix(raw.digest())
-            )),
             Self::Corrupt(raw) => Some(format!(
                 "the saved shortcut library is corrupt ({})",
                 digest_prefix(raw.digest())
@@ -372,11 +367,6 @@ impl ShortcutLibraryParts<'_> {
                     *self.persistence =
                         ShortcutLibraryPersistenceRuntime::Missing;
                 }
-                crate::workbench::shortcuts::library_persistence::ShortcutProfileLibraryStartup::Incompatible(raw) => {
-                    self.record_shortcut_library_unreadable("comes from an incompatible RSpice version", raw.reason());
-                    *self.persistence =
-                        ShortcutLibraryPersistenceRuntime::Incompatible(raw);
-                }
                 crate::workbench::shortcuts::library_persistence::ShortcutProfileLibraryStartup::Corrupt(raw) => {
                     self.record_shortcut_library_unreadable("is damaged", raw.reason());
                     *self.persistence =
@@ -395,11 +385,6 @@ impl ShortcutLibraryParts<'_> {
                 crate::workbench::shortcuts::library_persistence::BrowserShortcutProfileLibraryStartup::Missing => {
                     *self.persistence =
                         ShortcutLibraryPersistenceRuntime::Missing;
-                }
-                crate::workbench::shortcuts::library_persistence::BrowserShortcutProfileLibraryStartup::Incompatible(raw) => {
-                    self.record_shortcut_library_unreadable("comes from an incompatible RSpice version", raw.reason());
-                    *self.persistence =
-                        ShortcutLibraryPersistenceRuntime::Incompatible(raw);
                 }
                 crate::workbench::shortcuts::library_persistence::BrowserShortcutProfileLibraryStartup::Corrupt(raw) => {
                     self.record_shortcut_library_unreadable("is damaged", raw.reason());

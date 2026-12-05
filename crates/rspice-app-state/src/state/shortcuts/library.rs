@@ -1,7 +1,7 @@
 //! The named shortcut preset library.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -77,7 +77,6 @@ pub enum ShortcutProfileLibraryError {
     /// Raised by `remove_named_preset`, which only the tests call.
     #[cfg(any(test, feature = "test-support"))]
     MissingPreset(String),
-    IncompatibleLibrary,
     RevisionExhausted,
 }
 
@@ -94,10 +93,6 @@ impl fmt::Display for ShortcutProfileLibraryError {
             Self::MissingPreset(name) => {
                 write!(formatter, "shortcut preset '{name}' does not exist")
             }
-            Self::IncompatibleLibrary => write!(
-                formatter,
-                "shortcut profile library belongs to an incompatible version and must be repaired explicitly"
-            ),
             Self::RevisionExhausted => write!(
                 formatter,
                 "shortcut profile library revision space is exhausted; the library was not modified"
@@ -113,9 +108,6 @@ pub struct ShortcutProfileLibrary {
     active: ShortcutPreferences,
     named_presets: BTreeMap<ShortcutPresetName, ShortcutPreferences>,
     revision: Cell<u64>,
-    incompatible_named_presets: BTreeMap<String, Value>,
-    unknown_fields: BTreeMap<String, Value>,
-    legacy_incompatible_root: Option<Value>,
 }
 
 impl Default for ShortcutProfileLibrary {
@@ -124,9 +116,6 @@ impl Default for ShortcutProfileLibrary {
             active: ShortcutPreferences::default(),
             named_presets: BTreeMap::new(),
             revision: Cell::new(0),
-            incompatible_named_presets: BTreeMap::new(),
-            unknown_fields: BTreeMap::new(),
-            legacy_incompatible_root: None,
         }
     }
 }
@@ -136,23 +125,18 @@ impl PartialEq for ShortcutProfileLibrary {
         self.active == other.active
             && self.named_presets == other.named_presets
             && self.revision.get() == other.revision.get()
-            && self.incompatible_named_presets == other.incompatible_named_presets
-            && self.unknown_fields == other.unknown_fields
-            && self.legacy_incompatible_root == other.legacy_incompatible_root
     }
 }
 
 impl Eq for ShortcutProfileLibrary {}
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 struct ShortcutProfileLibraryWire {
     library_version: u16,
     active: ShortcutPreferences,
     named_presets: BTreeMap<String, Value>,
     revision: u64,
-    #[serde(flatten)]
-    unknown_fields: BTreeMap<String, Value>,
 }
 
 impl Default for ShortcutProfileLibraryWire {
@@ -162,34 +146,31 @@ impl Default for ShortcutProfileLibraryWire {
             active: ShortcutPreferences::default(),
             named_presets: BTreeMap::new(),
             revision: 0,
-            unknown_fields: BTreeMap::new(),
         }
     }
 }
 
+/// Written as a map of names, so the RON session stores the same text the
+/// JSON files do.
 impl Serialize for ShortcutProfileLibrary {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
-        if let Some(raw) = &self.legacy_incompatible_root {
-            return raw.serialize(serializer);
-        }
-        let mut named_presets = self.incompatible_named_presets.clone();
+        use serde::ser::SerializeMap as _;
+        let mut named_presets = BTreeMap::new();
         for (name, profile) in &self.named_presets {
             named_presets.insert(
                 name.as_str().to_owned(),
                 serde_json::to_value(profile).map_err(serde::ser::Error::custom)?,
             );
         }
-        ShortcutProfileLibraryWire {
-            library_version: SHORTCUT_PROFILE_LIBRARY_VERSION,
-            active: self.active.clone(),
-            named_presets,
-            revision: self.revision.get(),
-            unknown_fields: self.unknown_fields.clone(),
-        }
-        .serialize(serializer)
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("library-version", &SHORTCUT_PROFILE_LIBRARY_VERSION)?;
+        map.serialize_entry("active", &self.active)?;
+        map.serialize_entry("named-presets", &named_presets)?;
+        map.serialize_entry("revision", &self.revision.get())?;
+        map.end()
     }
 }
 
@@ -199,70 +180,41 @@ impl<'de> Deserialize<'de> for ShortcutProfileLibrary {
         D: Deserializer<'de>,
     {
         let raw = Value::deserialize(deserializer)?;
-        let is_library = raw
-            .as_object()
-            .and_then(|object| object.get("library-version"))
-            .is_some();
-        if !is_library {
-            let active = serde_json::from_value(raw.clone()).map_err(serde::de::Error::custom)?;
-            return Ok(Self {
-                active,
-                legacy_incompatible_root: (!raw.is_object()).then_some(raw),
-                ..Self::default()
-            });
-        }
         let wire: ShortcutProfileLibraryWire =
-            serde_json::from_value(raw.clone()).map_err(serde::de::Error::custom)?;
-        if wire.library_version != SHORTCUT_PROFILE_LIBRARY_VERSION || wire.revision == u64::MAX {
-            let active = serde_json::from_value(Value::Number(wire.library_version.into()))
-                .map_err(serde::de::Error::custom)?;
-            return Ok(Self {
-                active,
-                legacy_incompatible_root: Some(raw),
-                ..Self::default()
-            });
+            serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
+        if wire.library_version != SHORTCUT_PROFILE_LIBRARY_VERSION {
+            return Err(serde::de::Error::custom(format!(
+                "shortcut profile library version {} is not {SHORTCUT_PROFILE_LIBRARY_VERSION}",
+                wire.library_version
+            )));
+        }
+        if wire.revision == u64::MAX {
+            return Err(serde::de::Error::custom(
+                "shortcut profile library revision space is exhausted",
+            ));
         }
 
         let mut named_presets = BTreeMap::new();
-        let mut incompatible_named_presets = BTreeMap::new();
-        let mut folded_names = BTreeMap::<String, String>::new();
+        let mut folded_names = BTreeSet::new();
         for (raw_name, raw_profile) in wire.named_presets {
-            let Ok(name) = ShortcutPresetName::new(raw_name.clone()) else {
-                incompatible_named_presets.insert(raw_name, raw_profile);
-                continue;
-            };
-            let folded = name.case_folded();
-            if folded_names.contains_key(&folded) {
-                incompatible_named_presets.insert(raw_name, raw_profile);
-                continue;
+            let name = ShortcutPresetName::new(raw_name).map_err(serde::de::Error::custom)?;
+            if !folded_names.insert(name.case_folded()) {
+                return Err(serde::de::Error::custom(
+                    ShortcutProfileLibraryError::DuplicateName(name.as_str().to_owned()),
+                ));
             }
-            match serde_json::from_value(raw_profile.clone()) {
-                Ok(profile) => {
-                    folded_names.insert(folded, name.as_str().to_owned());
-                    named_presets.insert(name, profile);
-                }
-                Err(_) => {
-                    incompatible_named_presets.insert(raw_name, raw_profile);
-                }
-            }
+            let profile = serde_json::from_value(raw_profile).map_err(serde::de::Error::custom)?;
+            named_presets.insert(name, profile);
         }
         Ok(Self {
             active: wire.active,
             named_presets,
             revision: Cell::new(wire.revision),
-            incompatible_named_presets,
-            unknown_fields: wire.unknown_fields,
-            legacy_incompatible_root: None,
         })
     }
 }
 
 impl ShortcutProfileLibrary {
-    #[must_use]
-    pub const fn is_compatible(&self) -> bool {
-        self.legacy_incompatible_root.is_none()
-    }
-
     #[must_use]
     pub const fn active(&self) -> &ShortcutPreferences {
         &self.active
@@ -270,10 +222,9 @@ impl ShortcutProfileLibrary {
 
     /// Revision advances on mutable borrow, even when the caller performs no
     /// edit; this conservative rule ensures no direct mutation can bypass CAS
-    /// invalidation. Incompatible raw libraries always fail closed.
+    /// invalidation.
     #[cfg(any(test, feature = "test-support"))]
     pub fn active_mut(&mut self) -> Result<&mut ShortcutPreferences, ShortcutProfileLibraryError> {
-        self.ensure_compatible()?;
         self.bump_revision()?;
         Ok(&mut self.active)
     }
@@ -288,7 +239,6 @@ impl ShortcutProfileLibrary {
         &mut self,
         edit: impl FnOnce(&mut ShortcutPreferences) -> R,
     ) -> Result<R, ShortcutProfileLibraryError> {
-        self.ensure_compatible()?;
         let mut candidate = self.active.clone();
         let result = edit(&mut candidate);
         if candidate != self.active {
@@ -302,7 +252,6 @@ impl ShortcutProfileLibrary {
         &mut self,
         profile: ShortcutPreferences,
     ) -> Result<(), ShortcutProfileLibraryError> {
-        self.ensure_compatible()?;
         if self.active != profile {
             self.bump_revision()?;
             self.active = profile;
@@ -338,9 +287,6 @@ impl ShortcutProfileLibrary {
         profile: ShortcutPreferences,
         overwrite: bool,
     ) -> Result<ShortcutPresetName, ShortcutProfileLibraryError> {
-        if !self.is_compatible() {
-            return Err(ShortcutProfileLibraryError::IncompatibleLibrary);
-        }
         let name = ShortcutPresetName::new(name)?;
         let existing = self
             .named_presets
@@ -367,9 +313,6 @@ impl ShortcutProfileLibrary {
         &mut self,
         name: &str,
     ) -> Result<NamedShortcutPreset, ShortcutProfileLibraryError> {
-        if !self.is_compatible() {
-            return Err(ShortcutProfileLibraryError::IncompatibleLibrary);
-        }
         let folded = case_fold_name(name);
         let key = self
             .named_presets
@@ -393,22 +336,10 @@ impl ShortcutProfileLibrary {
         &mut self,
         predecessor: &Self,
     ) -> Result<(), ShortcutProfileLibraryError> {
-        self.ensure_compatible()?;
         self.bump_revision()?;
         self.active = predecessor.active.clone();
         self.named_presets = predecessor.named_presets.clone();
-        self.incompatible_named_presets = predecessor.incompatible_named_presets.clone();
-        self.unknown_fields = predecessor.unknown_fields.clone();
-        self.legacy_incompatible_root = predecessor.legacy_incompatible_root.clone();
         Ok(())
-    }
-
-    fn ensure_compatible(&self) -> Result<(), ShortcutProfileLibraryError> {
-        if self.is_compatible() {
-            Ok(())
-        } else {
-            Err(ShortcutProfileLibraryError::IncompatibleLibrary)
-        }
     }
 
     fn bump_revision(&self) -> Result<(), ShortcutProfileLibraryError> {
@@ -483,18 +414,6 @@ fn case_fold_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn legacy_profile_migrates_to_active_library_and_preserves_unknowns() {
-        let library: ShortcutProfileLibrary = serde_json::from_str(
-            r#"{"commands":{"future-command":{"bindings":[]}},"future-profile":7}"#,
-        )
-        .unwrap();
-        assert_eq!(library.revision(), 0);
-        let encoded = serde_json::to_value(library).unwrap();
-        assert_eq!(encoded["library-version"], 1);
-        assert_eq!(encoded["active"]["future-profile"], 7);
-    }
 
     #[test]
     fn preset_names_are_strict_and_case_fold_duplicates_require_overwrite() {
@@ -599,42 +518,16 @@ mod tests {
     }
 
     #[test]
-    fn unknown_library_and_incompatible_preset_fields_round_trip() {
-        let source = r#"{
-            "library-version":1,
-            "active":{"commands":{}},
-            "named-presets":{"bad/name":{"commands":{}},"Good":{"commands":{}}},
-            "revision":9,
-            "future-library":{"mode":"portable"}
-        }"#;
-        let library: ShortcutProfileLibrary = serde_json::from_str(source).unwrap();
-        assert_eq!(library.revision(), 9);
-        assert!(library.named_preset("Good").is_some());
-        let encoded = serde_json::to_value(library).unwrap();
-        assert_eq!(
-            encoded["named-presets"]["bad/name"]["commands"],
-            serde_json::json!({})
-        );
-        assert_eq!(encoded["future-library"]["mode"], "portable");
-    }
-
-    #[test]
-    fn exhausted_persisted_revision_is_incompatible_and_round_trips_raw() {
-        let source = serde_json::json!({
-            "library-version": 1,
-            "active": {"commands": {}},
-            "named-presets": {},
-            "revision": u64::MAX,
-            "future-library": {"required": true}
-        });
-        let mut library: ShortcutProfileLibrary = serde_json::from_value(source.clone()).unwrap();
-
-        assert!(!library.is_compatible());
-        assert!(matches!(
-            library.replace_active(ShortcutPreferences::default()),
-            Err(ShortcutProfileLibraryError::IncompatibleLibrary)
-        ));
-        assert_eq!(serde_json::to_value(library).unwrap(), source);
+    fn an_exhausted_revision_or_another_version_does_not_read() {
+        for (version, revision) in [(1, u64::MAX), (2, 9)] {
+            let source = serde_json::json!({
+                "library-version": version,
+                "active": {"commands": {}},
+                "named-presets": {},
+                "revision": revision,
+            });
+            assert!(serde_json::from_value::<ShortcutProfileLibrary>(source).is_err());
+        }
     }
 
     #[test]
@@ -648,7 +541,6 @@ mod tests {
         let mut library: ShortcutProfileLibrary = serde_json::from_value(source.clone()).unwrap();
         let before = serde_json::to_value(&library).unwrap();
 
-        assert!(library.is_compatible());
         assert!(matches!(
             library.insert_named_preset("RF Review", ShortcutPreferences::default(), false),
             Err(ShortcutProfileLibraryError::RevisionExhausted)

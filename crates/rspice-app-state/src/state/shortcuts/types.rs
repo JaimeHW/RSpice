@@ -1,6 +1,5 @@
 //! Shortcut keys, chords, and profile errors.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 use egui::{Key, os::OperatingSystem};
@@ -264,8 +263,6 @@ pub struct ProfileShortcutBinding {
     slot: ShortcutBindingSlot,
     platforms: Vec<CommandPlatform>,
     sequence: ShortcutSequence,
-    #[serde(flatten)]
-    unknown_fields: BTreeMap<String, Value>,
 }
 
 impl ProfileShortcutBinding {
@@ -288,7 +285,6 @@ impl ProfileShortcutBinding {
             slot,
             platforms,
             sequence,
-            unknown_fields: BTreeMap::new(),
         })
     }
 
@@ -330,16 +326,11 @@ impl ProfileShortcutBinding {
 #[serde(default, rename_all = "kebab-case")]
 pub struct CommandShortcutOverride {
     bindings: Vec<ProfileShortcutBinding>,
-    #[serde(flatten)]
-    unknown_fields: BTreeMap<String, Value>,
 }
 
 impl CommandShortcutOverride {
     pub fn new(bindings: Vec<ProfileShortcutBinding>) -> Result<Self, ShortcutProfileError> {
-        let value = Self {
-            bindings,
-            unknown_fields: BTreeMap::new(),
-        };
+        let value = Self { bindings };
         value.validate()?;
         Ok(value)
     }
@@ -564,33 +555,16 @@ policy_enum! {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct StoredPolicy<T> {
-    effective: T,
-    unknown: Option<Value>,
-}
-
-impl<T: Default> Default for StoredPolicy<T> {
-    fn default() -> Self {
-        Self {
-            effective: T::default(),
-            unknown: None,
-        }
-    }
-}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct StoredPolicy<T>(T);
 
 impl<T: Copy> StoredPolicy<T> {
     const fn get(&self) -> T {
-        self.effective
+        self.0
     }
 
     fn set(&mut self, value: T) {
-        self.effective = value;
-        self.unknown = None;
-    }
-
-    const fn has_unknown(&self) -> bool {
-        self.unknown.is_some()
+        self.0 = value;
     }
 }
 
@@ -602,18 +576,14 @@ impl<T: Serialize> Serialize for StoredPolicy<T> {
     where
         S: Serializer,
     {
-        match &self.unknown {
-            Some(raw) => raw.serialize(serializer),
-            None => serde_json::to_value(&self.effective)
-                .map_err(serde::ser::Error::custom)?
-                .serialize(serializer),
-        }
+        serde_json::to_value(&self.0)
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
     }
 }
 
-/// A null policy reads as the shipped value. No build writes one on purpose:
-/// it is what an identifier written into the RON session read back as, and
-/// that session then saved it as `()`.
+/// A policy that cannot be read takes the shipped value, without taking the
+/// rest of the profile with it.
 impl<'de, T> Deserialize<'de> for StoredPolicy<T>
 where
     T: Default + DeserializeOwned,
@@ -623,36 +593,38 @@ where
         D: Deserializer<'de>,
     {
         let raw = Value::deserialize(deserializer)?;
-        if raw.is_null() {
-            return Ok(Self::default());
-        }
-        match serde_json::from_value(raw.clone()) {
-            Ok(effective) => Ok(Self {
-                effective,
-                unknown: None,
-            }),
-            Err(_) => Ok(Self {
-                effective: T::default(),
-                unknown: Some(raw),
-            }),
-        }
+        Ok(Self(serde_json::from_value(raw).unwrap_or_default()))
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct ShortcutPolicies {
     single_key_canvas: StoredPolicy<SingleKeyCanvasPolicy>,
     chord_timeout: StoredPolicy<ChordTimeoutPolicy>,
     protected_shortcuts: StoredPolicy<ProtectedShortcutPolicy>,
     context_precedence: StoredPolicy<ContextPrecedencePolicy>,
-    #[serde(flatten)]
-    unknown_fields: BTreeMap<String, Value>,
+}
+
+/// Written as a map of names, so the RON session stores the same text the
+/// JSON files do.
+impl Serialize for ShortcutPolicies {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeMap as _;
+        let mut map = serializer.serialize_map(Some(4))?;
+        map.serialize_entry("single-key-canvas", &self.single_key_canvas)?;
+        map.serialize_entry("chord-timeout", &self.chord_timeout)?;
+        map.serialize_entry("protected-shortcuts", &self.protected_shortcuts)?;
+        map.serialize_entry("context-precedence", &self.context_precedence)?;
+        map.end()
+    }
 }
 
 impl ShortcutPolicies {
-    /// Every policy this build knows back on its shipped value. Policies from
-    /// a newer build are kept.
+    /// Every policy back on its shipped value.
     pub fn restore_shipped(&mut self) {
         self.single_key_canvas = StoredPolicy::default();
         self.chord_timeout = StoredPolicy::default();
@@ -698,34 +670,6 @@ impl ShortcutPolicies {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_context_precedence(&mut self, value: ContextPrecedencePolicy) {
         self.context_precedence.set(value);
-    }
-
-    /// Unknown execution-affecting policy values are preserved for forward
-    /// compatibility, but must fail closed until this build understands them.
-    pub fn unknown_execution_policy_names(&self) -> Vec<&'static str> {
-        let mut names = Vec::new();
-        if self.single_key_canvas.has_unknown() {
-            names.push("single-key-canvas");
-        }
-        if self.chord_timeout.has_unknown() {
-            names.push("chord-timeout");
-        }
-        if self.protected_shortcuts.has_unknown() {
-            names.push("protected-shortcuts");
-        }
-        if self.context_precedence.has_unknown() {
-            names.push("context-precedence");
-        }
-        names
-    }
-
-    pub(crate) fn repair_unknown_execution_policies(&mut self) -> Vec<&'static str> {
-        let names = self.unknown_execution_policy_names();
-        self.single_key_canvas.unknown = None;
-        self.chord_timeout.unknown = None;
-        self.protected_shortcuts.unknown = None;
-        self.context_precedence.unknown = None;
-        names
     }
 }
 
@@ -855,12 +799,6 @@ mod tests {
             "a policy is written as its name: {written}"
         );
         assert_eq!(read.active().policies(), &non_default_policies());
-        assert!(
-            read.active()
-                .policies()
-                .unknown_execution_policy_names()
-                .is_empty()
-        );
         assert_eq!(
             ron::ser::to_string(&read).expect("the library encodes as RON"),
             written

@@ -21,8 +21,8 @@ use crate::state::command_catalog::{
     CommandCatalog, CommandKey, CommandPlatform, ShortcutContext, ShortcutKind,
 };
 
-/// Persisted user shortcut profile. Command entries remain raw until they are
-/// requested so a malformed or future command cannot invalidate the complete
+/// Persisted user shortcut profile. Command entries stay raw until they are
+/// requested, so one malformed entry cannot invalidate the whole
 /// preferences/session document. What a command ships with, and where its
 /// keys act, come from a [`CommandCatalog`].
 #[derive(Debug, Clone, Default)]
@@ -31,7 +31,6 @@ pub struct ShortcutPreferences {
     command_entries: BTreeMap<CommandId, Value>,
     malformed_command_entries: BTreeMap<String, Value>,
     protected_override_acknowledgements: BTreeSet<String>,
-    unknown_fields: BTreeMap<String, Value>,
     malformed_root: Option<Value>,
     validation_cache: Cell<Option<bool>>,
 }
@@ -42,28 +41,28 @@ impl PartialEq for ShortcutPreferences {
             && self.command_entries == other.command_entries
             && self.malformed_command_entries == other.malformed_command_entries
             && self.protected_override_acknowledgements == other.protected_override_acknowledgements
-            && self.unknown_fields == other.unknown_fields
             && self.malformed_root == other.malformed_root
     }
 }
 
 impl Eq for ShortcutPreferences {}
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Deserialize, Default)]
 #[serde(default, rename_all = "kebab-case")]
 struct ShortcutPreferencesWire {
     policies: ShortcutPolicies,
     commands: BTreeMap<String, Value>,
     protected_override_acknowledgements: BTreeSet<String>,
-    #[serde(flatten)]
-    unknown_fields: BTreeMap<String, Value>,
 }
 
+/// Written as a map of names, so the RON session stores the same text the
+/// JSON files do.
 impl Serialize for ShortcutPreferences {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
+        use serde::ser::SerializeMap as _;
         if let Some(raw) = &self.malformed_root {
             return raw.serialize(serializer);
         }
@@ -73,13 +72,14 @@ impl Serialize for ShortcutPreferences {
                 .iter()
                 .map(|(id, value)| (id.as_str().to_owned(), value.clone())),
         );
-        ShortcutPreferencesWire {
-            policies: self.policies.clone(),
-            commands,
-            protected_override_acknowledgements: self.protected_override_acknowledgements.clone(),
-            unknown_fields: self.unknown_fields.clone(),
-        }
-        .serialize(serializer)
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("policies", &self.policies)?;
+        map.serialize_entry("commands", &commands)?;
+        map.serialize_entry(
+            "protected-override-acknowledgements",
+            &self.protected_override_acknowledgements,
+        )?;
+        map.end()
     }
 }
 
@@ -103,6 +103,13 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
         for (raw_id, value) in wire.commands {
             match CommandId::new(raw_id.clone()) {
                 Ok(id) => {
+                    // An entry that reads is kept as it reads, so a field no
+                    // override has is not written back; one that does not is
+                    // kept as found for the audit to name.
+                    let value = serde_json::from_value::<CommandShortcutOverride>(value.clone())
+                        .ok()
+                        .and_then(|command_override| serde_json::to_value(command_override).ok())
+                        .unwrap_or(value);
                     command_entries.insert(id, value);
                 }
                 Err(_) => {
@@ -115,7 +122,6 @@ impl<'de> Deserialize<'de> for ShortcutPreferences {
             command_entries,
             malformed_command_entries,
             protected_override_acknowledgements: wire.protected_override_acknowledgements,
-            unknown_fields: wire.unknown_fields,
             malformed_root: None,
             validation_cache: Cell::new(None),
         })
@@ -196,29 +202,26 @@ impl ShortcutPreferences {
         self.clear_protected_override_acknowledgement(command);
     }
 
-    /// Put every command this build knows back on its shipped keys and every
-    /// binding policy back on its shipped value. Commands and fields from a
-    /// newer build are kept as they are.
-    pub fn restore_shipped(&mut self, catalog: &dyn CommandCatalog) {
-        self.reset_all(catalog);
+    /// Put every command back on its shipped keys and every binding policy
+    /// back on its shipped value.
+    pub fn restore_shipped(&mut self) {
+        self.reset_all();
         self.policies_mut().restore_shipped();
     }
 
-    /// Reset every command understood by this build. Unknown future commands
-    /// stay byte-semantically intact when an older build edits the profile.
-    pub fn reset_all(&mut self, catalog: &dyn CommandCatalog) {
+    /// Put every command back on its shipped keys.
+    pub fn reset_all(&mut self) {
         self.malformed_root = None;
         self.validation_cache.set(None);
-        for command in catalog.commands().iter().copied() {
-            self.command_entries.remove(&command.id());
-            self.protected_override_acknowledgements
-                .remove(command.as_str());
-        }
+        self.command_entries.clear();
+        self.malformed_command_entries.clear();
+        self.protected_override_acknowledgements.clear();
     }
 
-    /// Remove only data this build can prove is incompatible. Valid unknown
-    /// future commands and extension fields are intentionally preserved.
-    /// Returned identifiers are suitable for a user-facing repair receipt.
+    /// Remove every entry the profile cannot use: a root or a command id
+    /// that cannot be read, a command no catalog entry has, and an override
+    /// that does not validate. Returned identifiers are suitable for a
+    /// user-facing repair receipt.
     pub fn remove_blocking_invalid_entries(&mut self, catalog: &dyn CommandCatalog) -> Vec<String> {
         if self.malformed_root.take().is_some() {
             *self = Self::default();
@@ -226,14 +229,23 @@ impl ShortcutPreferences {
         }
 
         let mut removed = self
-            .policies
-            .repair_unknown_execution_policies()
-            .into_iter()
-            .map(|name| format!("policy:{name}"))
+            .malformed_command_entries
+            .keys()
+            .cloned()
             .collect::<Vec<_>>();
-
-        removed.extend(self.malformed_command_entries.keys().cloned());
         self.malformed_command_entries.clear();
+
+        let unknown_commands = self
+            .command_entries
+            .keys()
+            .filter(|id| catalog.resolve(id.as_str()).is_none())
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in unknown_commands {
+            self.command_entries.remove(&id);
+            self.protected_override_acknowledgements.remove(id.as_str());
+            removed.push(id.as_str().to_owned());
+        }
 
         let malformed_known_commands = self
             .command_entries
@@ -408,18 +420,6 @@ impl ShortcutPreferences {
                 None,
                 None,
                 "shortcut profile root is not understood by this build".to_owned(),
-            ));
-        }
-        for policy_name in self.policies.unknown_execution_policy_names() {
-            issues.push(ShortcutProfileIssue::new(
-                ShortcutProfileIssueSeverity::Error,
-                ShortcutProfileIssueCode::UnknownPolicy,
-                None,
-                None,
-                None,
-                format!(
-                    "shortcut execution policy '{policy_name}' is not understood by this build"
-                ),
             ));
         }
         for raw_id in self.malformed_command_entries.keys() {
@@ -721,7 +721,6 @@ pub enum ShortcutProfileIssueCode {
     ExactCollision,
     PrefixCollision,
     MissingBrowserAlternate,
-    UnknownPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -850,25 +849,5 @@ impl ShortcutProfileAudit {
     #[must_use]
     pub fn issues(&self) -> &[ShortcutProfileIssue] {
         &self.issues
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unknown_commands_fields_and_policy_values_round_trip() {
-        let source = r#"{
-            "policies":{"single-key-canvas":"future-policy","future-policy-field":7},
-            "commands":{"future-command":{"bindings":[],"future-data":true}},
-            "future-domain":{"version":2}
-        }"#;
-        let preferences: ShortcutPreferences = serde_json::from_str(source).unwrap();
-        let encoded = serde_json::to_value(preferences).unwrap();
-        assert_eq!(encoded["policies"]["single-key-canvas"], "future-policy");
-        assert_eq!(encoded["policies"]["future-policy-field"], 7);
-        assert_eq!(encoded["commands"]["future-command"]["future-data"], true);
-        assert_eq!(encoded["future-domain"]["version"], 2);
     }
 }
