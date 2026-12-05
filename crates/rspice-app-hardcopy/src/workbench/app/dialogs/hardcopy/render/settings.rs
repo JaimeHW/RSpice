@@ -1391,10 +1391,23 @@ impl HardcopyDialogState {
     pub(super) fn printer_margin_warning(&self) -> Option<String> {
         let unit = unit_label(self.display_unit);
         if let Some(shortfall) = self.preview_printer_shortfall() {
+            // Only what is not chosen yet is advised: margins typed equal to
+            // Narrow's are Narrow's. Fitted inside Narrow margins, every mark
+            // lies where the printer prints, so a shortfall left then is the
+            // preview's coarse pixels, and the print checks its own.
+            let advice = match (
+                draft_margins(self) == Some(preset_margins(self, true)),
+                matches!(self.scale, ScaleMode::FitPrintableArea),
+            ) {
+                (false, false) => " Choose Narrow margins and Fit to page.",
+                (false, true) => " Choose Narrow margins.",
+                (true, false) => " Choose Fit to page.",
+                (true, true) => return None,
+            };
             // The ink rounds toward the edge and the margin away from it, so
             // a mark inside the margin never reads as level with it.
             return Some(format!(
-                "Marks fall {} {unit} from the paper's edge, and this printer can't print within {} {unit}. Choose Narrow margins and Fit to page.",
+                "Marks fall {} {unit} from the paper's edge, and this printer can't print within {} {unit}.{advice}",
                 readable_length(shortfall.ink_um(), self.display_unit, false),
                 readable_length(shortfall.margin_um(), self.display_unit, true)
             ));
