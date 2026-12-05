@@ -7,7 +7,8 @@
 //! flat trace prints as a flat line rather than as nothing at all.
 
 use super::*;
-use rspice_design::schematic::design_note::SymbolTextAlign;
+use rspice_design::schematic::design_note::DESIGN_NOTE_TEXT_OFFSET_WORLD;
+use rspice_design::schematic::label_layout::{LayoutPoint, LayoutRect};
 use rspice_design::schematic::{bus_route, drawing_metrics};
 
 pub(super) fn layer_mapping(
@@ -229,25 +230,18 @@ pub fn schematic_bounds(
             continue;
         }
         bounds.include(note.pos);
-        // At the note's own size, by the canvas's measure of its lines, which
-        // reaches past the print's: every line's anchor, the last one's too,
-        // stands inside.
+        // The box the canvas letters the note in: from its point down to its
+        // last line's foot, across every line by the edge it is aligned by.
         let (width, height) = note.text_extent_world(&text);
-        let reach = f64::from(width).ceil() as i64;
-        // The lines run on from the point, about it, or up to it.
-        let (left, right) = match note.align {
-            SymbolTextAlign::Left => (0, reach),
-            SymbolTextAlign::Center => (reach.saturating_add(1) / 2, reach.saturating_add(1) / 2),
-            SymbolTextAlign::Right => (reach, 0),
-        };
-        bounds.include_i64(
-            i64::from(note.pos.x).saturating_sub(left),
-            i64::from(note.pos.y),
-        );
-        bounds.include_i64(
-            i64::from(note.pos.x).saturating_add(right),
-            i64::from(note.pos.y).saturating_add(f64::from(height).ceil() as i64),
-        );
+        let start = note.line_start_world(width);
+        let (x, y) = (note.pos.x as f32, note.pos.y as f32);
+        bounds.include_layout_rect(LayoutRect {
+            min: LayoutPoint::new(x + start.min(0.0), y),
+            max: LayoutPoint::new(
+                x + (start + width).max(0.0),
+                y + DESIGN_NOTE_TEXT_OFFSET_WORLD.1 + height,
+            ),
+        });
     }
     for shape in &schematic.documentation_shapes {
         // Documentation arcs can sweep well beyond their three authored

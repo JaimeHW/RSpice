@@ -131,9 +131,10 @@ fn a_shapes_stroke_dash_and_fill_print_as_the_canvas_draws_them() {
     );
 }
 
-/// A note aligned right prints each line ending on its point and one centred
-/// prints them about it, at the note's size: a note at twice the size prints
-/// twice the type the standard one does. SVG export writes the same anchors.
+/// A note prints where, in the face and at the size the canvas letters it:
+/// hung below its point and started clear of it by the edge it is aligned by,
+/// or centred on it; a note at twice the size prints twice the type the
+/// standard one does. SVG export writes the same anchors.
 #[test]
 fn a_notes_size_and_alignment_print_as_the_canvas_letters_them() {
     let note = |id, text: &str, size, align| {
@@ -159,20 +160,52 @@ fn a_notes_size_and_alignment_print_as_the_canvas_letters_them() {
             .texts()
             .into_iter()
             .find(|(text, ..)| *text == wanted)
-            .map(|(_, x, _, anchor, size)| (x, anchor, size))
+            .map(|(_, x, y, anchor, size)| ((x, y), anchor, size))
             .unwrap_or_else(|| panic!("{wanted:?} prints: {:?}", compiled.texts()))
     };
-    let (standard_x, anchor, standard) = printed("Standard");
+    // The canvas hangs each line below the point, its top 3 units down and
+    // its baseline Plex's ascent further, and starts it 6 units clear of the
+    // point by the edge the note is aligned by, in the mono face.
+    let stands_at = |line: &str, (x, y): (i64, i64), wanted: (f64, f64)| {
+        let wanted = compiled.at(wanted.0, wanted.1);
+        assert!(
+            (x - wanted.0).abs() <= 1 && (y - wanted.1).abs() <= 1,
+            "{line:?} prints at {:?}, the canvas letters it at {wanted:?}",
+            (x, y)
+        );
+    };
+    let ascent = f64::from(rspice_design::schematic::label_layout::TEXT_ASCENT_EM);
+    let (origin, anchor, standard) = printed("Standard");
     assert_eq!(anchor, TextAnchor::Start);
-    let (heading_x, anchor, heading) = printed("Heading");
+    stands_at("Standard", origin, (106.0, 40.0 + 3.0 + ascent * 12.0));
+    let (origin, anchor, heading) = printed("Heading");
     assert_eq!(anchor, TextAnchor::End);
     assert_eq!(heading, standard * 2);
-    assert_eq!(heading_x, standard_x, "both stand on x = 100");
-    for line in ["Centred one", "Centred two"] {
-        let (x, anchor, size) = printed(line);
-        assert_eq!((x, anchor), (standard_x, TextAnchor::Middle), "{line}");
+    stands_at("Heading", origin, (94.0, 80.0 + 3.0 + ascent * 24.0));
+    for (index, line) in ["Centred one", "Centred two"].into_iter().enumerate() {
+        let (origin, anchor, size) = printed(line);
+        assert_eq!(anchor, TextAnchor::Middle, "{line}");
         assert_eq!(size * 2, standard * 3);
+        let top = 120.0 + 3.0 + index as f64 * 15.0 * 1.5;
+        stands_at(line, origin, (100.0, top + ascent * 18.0));
     }
+    let fonts = compiled
+        .primitives
+        .iter()
+        .filter_map(|primitive| match primitive {
+            ScenePrimitive::Text { text, font, .. }
+                if ["Standard", "Heading", "Centred one", "Centred two"]
+                    .contains(&text.as_str()) =>
+            {
+                Some(*font)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        !fonts.is_empty() && fonts.iter().all(|font| *font == SceneFont::Monospace),
+        "every note line prints in the canvas's mono face: {fonts:?}"
+    );
 }
 
 /// A Property display note prints the field it names as the sheet letters

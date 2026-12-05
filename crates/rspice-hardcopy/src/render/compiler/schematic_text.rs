@@ -9,7 +9,10 @@ use super::*;
 use crate::sources::{SchematicText, SchematicTextClass, SemanticComponent, instance_texts};
 use rspice_design::resolved_symbol::ResolvedCellSymbol;
 use rspice_design::schematic::component_display::SchematicParameterLabelVisibility;
-use rspice_design::schematic::design_note::{DesignNote, NoteLettering};
+use rspice_design::schematic::design_note::{
+    DESIGN_NOTE_FONT_WORLD, DESIGN_NOTE_LINE_ADVANCE_WORLD, DESIGN_NOTE_TEXT_OFFSET_WORLD,
+    DesignNote, NoteLettering,
+};
 use rspice_design::schematic::label_layout::{self, LayoutPoint, PlacedText, TextEdge};
 use rspice_design::symbol_generation::fit_pin_name;
 
@@ -95,6 +98,46 @@ impl SemanticSceneCompiler<'_> {
                     SemanticColor::Exact(class.ink()),
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    /// A note of the schematic's own, reading `text`, in the mono face and
+    /// at the size the canvas letters it: its first line's top the text
+    /// offset below its point, each line the line advance below the last,
+    /// and every line started by the edge the note is aligned by, the text
+    /// offset clear of the point (or centred on it).
+    pub(super) fn design_note_lines(
+        &mut self,
+        note: &DesignNote,
+        text: &str,
+        ink: SemanticColor,
+    ) -> Result<(), HardcopyRenderError> {
+        let scale = note.text_scale();
+        let size = DESIGN_NOTE_FONT_WORLD * scale;
+        let (offset_x, offset_y) = DESIGN_NOTE_TEXT_OFFSET_WORLD;
+        let (x, y) = (note.pos.x as f32, note.pos.y as f32);
+        let (x, anchor) = match note.align {
+            SymbolTextAlign::Left => (x + offset_x, TextAnchor::Start),
+            SymbolTextAlign::Center => (x, TextAnchor::Middle),
+            SymbolTextAlign::Right => (x - offset_x, TextAnchor::End),
+        };
+        // A blank line letters nothing but keeps its place, as on the canvas.
+        for (index, line) in text.split('\n').enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let top = y + offset_y + index as f32 * DESIGN_NOTE_LINE_ADVANCE_WORLD * scale;
+            let baseline = top + label_layout::TEXT_ASCENT_EM * size;
+            let origin = self.signed_micrometre_point(world_um(x), world_um(baseline))?;
+            self.add_text_placed(
+                origin,
+                line,
+                SceneFont::Monospace,
+                world_um(size).unsigned_abs(),
+                ink,
+                (anchor, SceneTextRotation::Upright),
+            )?;
         }
         Ok(())
     }
