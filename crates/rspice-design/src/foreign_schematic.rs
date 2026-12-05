@@ -9,7 +9,6 @@
 
 use std::fmt;
 
-use rspice_design_model::port::PortDirection;
 use rspice_design_model::symbol_geometry::{SymbolDash, SymbolFill};
 use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
@@ -226,8 +225,6 @@ pub struct ForeignPin {
     pub number: String,
     /// The source tool letters no number at this pin.
     pub number_hidden: bool,
-    /// The way signals cross the pin, where the source tool says.
-    pub direction: Option<PortDirection>,
     /// What the pin carries, where the source tool says.
     pub electrical: Option<SymbolElectricalType>,
 }
@@ -271,6 +268,9 @@ pub struct ForeignSymbolDefinition {
     /// Default attributes: `Prefix`, `Value`, `SpiceModel`, `ModelFile`, …
     pub attributes: Vec<ForeignAttribute>,
     pub windows: Vec<ForeignWindow>,
+    /// Texts the symbol draws as artwork (KiCad), each where and as it
+    /// letters it.
+    pub texts: Vec<ForeignText>,
 }
 
 impl ForeignSymbolDefinition {

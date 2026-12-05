@@ -295,6 +295,7 @@ pub(super) fn ltspice_builtin_definition(base_name: &str) -> Option<ForeignSymbo
         _ => return None,
     };
     Some(ForeignSymbolDefinition {
+        texts: Vec::new(),
         symbol_type: "CELL".to_owned(),
         pins: pins
             .iter()

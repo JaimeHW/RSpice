@@ -19,6 +19,12 @@ mod import_tests;
 #[cfg(test)]
 mod tests;
 
+/// KiCad's standard text height, 50 mil, as a percent of imported
+/// lettering's standard size.
+pub(super) fn standard_text_percent() -> u16 {
+    drawing::size_percent(12_700)
+}
+
 /// Reads a `.kicad_sch` file as a foreign drawing.
 pub fn parse_kicad_sch(text: &str) -> Result<ForeignSchematic, ForeignParseError> {
     Ok(read_kicad_schematic(text)?.into_foreign())

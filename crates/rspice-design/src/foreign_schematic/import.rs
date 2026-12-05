@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use rspice_design_model::Point;
 use rspice_design_model::port::{PortDirection, PortSpec};
+use rspice_design_model::symbol_geometry::SymbolFill;
 use rspice_design_model::symbol_pin::SymbolPinSide;
 
 use super::behaviour::qspice_behaviour;
@@ -57,6 +58,7 @@ use crate::schematic::value_label::{value_and_parameters, value_pieces};
 use crate::schematic::wire::{Wire, WireBridge};
 use crate::symbol::{PinNamePlacement, SymbolCurve, SymbolDocument, SymbolPin, SymbolShape};
 
+mod artwork;
 mod clearance;
 
 /// RSpice's schematic grid step.
@@ -1491,7 +1493,12 @@ impl Builder<'_> {
             .iter()
             .map(|(name, pin)| (*name, component.untransform_point(*pin - component.pos)))
             .collect::<Vec<_>>();
-        component.set_source_symbol(terminal_symbol(&pins, tie, body));
+        let mut document = terminal_symbol(&pins, tie, body);
+        for (pin, source) in document.pins.iter_mut().zip(definition.ordered_pins()) {
+            self.draw_source_pin(pin, source);
+        }
+        document.body.extend(self.symbol_texts(&definition.texts));
+        component.set_source_symbol(document);
         true
     }
 
@@ -1733,7 +1740,7 @@ impl Builder<'_> {
         }
         let mut document = SymbolDocument {
             pins,
-            pin_name_size: Some(IMPORTED_TEXT_WORLD),
+            pin_name_size: Some(self.pin_name_world()),
             body: definition
                 .shapes
                 .iter()
@@ -1742,6 +1749,14 @@ impl Builder<'_> {
             ..SymbolDocument::default()
         };
         document.settle_drawn_pins();
+        // A pin the source tool draws itself keeps the lead and mark it
+        // draws; its numbers and the symbol's texts are artwork.
+        for (pin, slot) in document.pins.iter_mut().zip(&slots) {
+            if let Some(source) = slot {
+                self.draw_source_pin(pin, source);
+            }
+        }
+        document.body.extend(self.symbol_texts(&definition.texts));
         // An LTspice pin names itself as RSpice letters a pin on the edge
         // its justification puts it on. A pin RSpice reads onto another
         // edge, one inside the box around a slanted or stepped body, keeps
@@ -1874,17 +1889,28 @@ impl Builder<'_> {
     }
 
     fn symbol_shape(&self, shape: &ForeignShape) -> Option<SymbolShape> {
-        Some(match shape {
+        let mut drawn = match shape {
             ForeignShape::Line(a, b) => SymbolShape::Polyline {
                 points: vec![self.scale(*a), self.scale(*b)],
                 closed: false,
                 style: Default::default(),
             },
-            ForeignShape::Polyline(points, _) => SymbolShape::Polyline {
-                points: points.iter().map(|point| self.scale(*point)).collect(),
-                closed: points.len() > 2 && points.first() == points.last(),
-                style: Default::default(),
-            },
+            ForeignShape::Polyline(points, style) => {
+                let mut points = points
+                    .iter()
+                    .map(|point| self.scale(*point))
+                    .collect::<Vec<_>>();
+                // A filled polyline is the polygon it outlines, closed or not.
+                let returns = points.len() > 2 && points.first() == points.last();
+                if returns {
+                    points.pop();
+                }
+                SymbolShape::Polyline {
+                    closed: points.len() > 2 && (returns || style.fill != SymbolFill::None),
+                    points,
+                    style: Default::default(),
+                }
+            }
             ForeignShape::Rectangle(a, b, _) => {
                 let (a, b) = (self.scale(*a), self.scale(*b));
                 SymbolShape::Polyline {
@@ -1902,7 +1928,18 @@ impl Builder<'_> {
                 self.exact(*start),
                 self.exact(*end),
             )?),
-        })
+        };
+        let style = match shape {
+            ForeignShape::Line(..) => None,
+            ForeignShape::Polyline(_, style)
+            | ForeignShape::Rectangle(_, _, style)
+            | ForeignShape::Ellipse(_, _, style)
+            | ForeignShape::Arc(_, style) => Some(style),
+        };
+        if let (Some(style), Some(slot)) = (style, drawn.style_mut()) {
+            *slot = self.symbol_style(style);
+        }
+        Some(drawn)
     }
 
     /// A box marking where a symbol with no known pins stood.
@@ -1920,6 +1957,7 @@ impl Builder<'_> {
             )],
             attributes: Vec::new(),
             windows: Vec::new(),
+            texts: Vec::new(),
         };
         let attributes = merged_attributes(&definition, symbol);
         self.place_cell(symbol, &definition, &attributes, None, None, &[])

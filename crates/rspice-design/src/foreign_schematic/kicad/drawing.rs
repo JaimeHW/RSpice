@@ -8,7 +8,6 @@
 
 use std::collections::BTreeSet;
 
-use rspice_design_model::port::PortDirection;
 use rspice_design_model::symbol_geometry::{SymbolDash, SymbolFill};
 use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
@@ -31,6 +30,15 @@ const BEZIER_STEP: f64 = 2_500.0;
 const BEZIER_PIECES: (usize, usize) = (8, 64);
 /// How deep `extends` is followed before the chain is taken as a loop.
 const DEEPEST_INHERITANCE: usize = 16;
+
+/// How far in from a pin's inner end KiCad letters its name when the symbol
+/// does not say: 20 mil.
+const DEFAULT_PIN_NAME_OFFSET: i32 = 5_080;
+/// How far KiCad stands a pin's number, or a name it letters outside the
+/// body, off the lead: its text offset, margin and pen, 14 mil.
+const PIN_TEXT_GAP: i32 = 3_556;
+/// KiCad's standard text height, 50 mil.
+const STANDARD_TEXT: i32 = 12_700;
 
 /// The net names KiCad's SPICE netlist writes as node 0.
 const GROUND_NETS: [&str; 2] = ["GND", "0"];
@@ -352,6 +360,22 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol) -> ForeignSymbol {
         .flat_map(|unit| unit.graphics.iter())
         .filter_map(foreign_shape)
         .collect();
+    let mut texts = pin_numbers(units.iter().flat_map(|unit| unit.pins.iter()), library);
+    texts.extend(
+        units
+            .iter()
+            .flat_map(|unit| unit.graphics.iter())
+            .filter_map(|graphic| match graphic {
+                Graphic::Text(text) => Some(ForeignText {
+                    position: text.at,
+                    kind: ForeignTextKind::Comment,
+                    text: text.text.clone(),
+                    line: text.line,
+                    lettering: lettering(&text.effects, text.angle),
+                }),
+                _ => None,
+            }),
+    );
     // The placed symbol's fields over the library's defaults, every
     // `${FIELD}` resolved as KiCad letters it.
     let mut fields = library
@@ -400,6 +424,7 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol) -> ForeignSymbol {
         shapes,
         attributes: Vec::new(),
         windows: Vec::new(),
+        texts,
     };
     ForeignSymbol {
         symbol: symbol
@@ -427,22 +452,75 @@ fn pin_number_order(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
+/// The lead a pin draws from its tip into the body: KiCad's angle reads
+/// counter-clockwise in its y-up frame, so down the page up is negative.
+fn lead(pin: &Pin) -> ForeignPoint {
     let radians = f64::from(pin.angle).to_radians();
-    // KiCad's angle reads counter-clockwise in its y-up frame; down the
-    // page, up is negative.
-    let lead = ForeignPoint::new(
+    ForeignPoint::new(
         (radians.cos() * f64::from(pin.length)).round() as i32,
         (-radians.sin() * f64::from(pin.length)).round() as i32,
-    );
-    let (direction, electrical) = match pin.electrical {
-        PinType::Input => (PortDirection::In, None),
-        PinType::Output => (PortDirection::Out, None),
-        PinType::PowerIn | PinType::PowerOut => {
-            (PortDirection::Supply, Some(SymbolElectricalType::Power))
-        }
-        PinType::Passive => (PortDirection::InOut, Some(SymbolElectricalType::Passive)),
-        _ => (PortDirection::InOut, None),
+    )
+}
+
+/// How far in from a pin's inner end the symbol letters pin names; 0 puts
+/// them outside the body, over or beside each lead.
+fn name_offset(library: &LibSymbol) -> i32 {
+    library.pin_name_offset.unwrap_or(DEFAULT_PIN_NAME_OFFSET)
+}
+
+/// The numbers KiCad letters at a symbol's pins, as texts of the symbol: at
+/// the middle of each lead, over it (beside it, reading up, for a lead that
+/// runs up and down) when names stand inside the body, and under it (on its
+/// other side) when names stand outside.
+fn pin_numbers<'a>(pins: impl Iterator<Item = &'a Pin>, library: &LibSymbol) -> Vec<ForeignText> {
+    let outside = name_offset(library) == 0;
+    pins.filter(|pin| !pin.hidden && !library.pin_numbers_hidden && !pin.number.is_empty())
+        .map(|pin| {
+            let height = pin.number_size.unwrap_or(STANDARD_TEXT);
+            let lead = lead(pin);
+            let across = lead.y == 0;
+            let reach = (PIN_TEXT_GAP + height / 2) * if outside { 1 } else { -1 };
+            let middle = ForeignPoint::new(pin.at.x + lead.x / 2, pin.at.y + lead.y / 2);
+            ForeignText {
+                position: if across {
+                    ForeignPoint::new(middle.x, middle.y + reach)
+                } else {
+                    ForeignPoint::new(middle.x + reach, middle.y)
+                },
+                kind: ForeignTextKind::Comment,
+                text: pin.number.clone(),
+                line: 0,
+                lettering: ForeignLettering {
+                    size_percent: size_percent(height),
+                    justification: (TextEdge::Center, TextEdge::Center),
+                    by_first_line: false,
+                    upward: !across,
+                },
+            }
+        })
+        .collect()
+}
+
+fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
+    let lead = lead(pin);
+    let offset = name_offset(library);
+    // Inside the body a name starts this far from the tip; outside, it
+    // stands over the lead's middle, or beside it reading up.
+    let (name_offset, name_at) = if offset > 0 {
+        (Some(pin.length + offset), None)
+    } else {
+        let middle = ForeignPoint::new(lead.x / 2, lead.y / 2);
+        let anchor = if lead.y == 0 {
+            ForeignPoint::new(middle.x, middle.y - PIN_TEXT_GAP)
+        } else {
+            ForeignPoint::new(middle.x - PIN_TEXT_GAP, middle.y)
+        };
+        (None, Some((anchor, ForeignPoint::new(0, -1))))
+    };
+    let electrical = match pin.electrical {
+        PinType::PowerIn | PinType::PowerOut => Some(SymbolElectricalType::Power),
+        PinType::Passive => Some(SymbolElectricalType::Passive),
+        _ => None,
     };
     let name = if pin.name.trim().is_empty() {
         pin.number.clone()
@@ -455,9 +533,9 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         position: pin.at,
         default_net: None,
         name_hidden: pin.hidden || library.pin_names_hidden || pin.name.trim().is_empty(),
-        name_offset: None,
-        name_at: None,
-        name_upward: false,
+        name_offset,
+        name_at,
+        name_upward: lead.y != 0 && offset == 0,
         lead: Some(lead),
         decoration: match pin.shape {
             PinShape::Inverted | PinShape::InputLow | PinShape::OutputLow => {
@@ -469,7 +547,6 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         },
         number: pin.number.clone(),
         number_hidden: pin.hidden || library.pin_numbers_hidden,
-        direction: Some(direction),
         electrical,
     }
 }
