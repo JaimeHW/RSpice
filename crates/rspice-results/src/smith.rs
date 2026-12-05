@@ -5,8 +5,49 @@
 use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
+use crate::network_matrix::{joins_one_sideband, trace_identity};
+
 /// The reference impedance a Smith chart opens on, in ohms.
 pub const DEFAULT_REFERENCE_OHM: f64 = 50.0;
+
+/// Whether a network's Smith chart opens with `term` drawn: a port's
+/// reflection on its own sideband, in one mode. That is S11 and S22 of a
+/// two-port, and Sdd11, Sdd22, Scc11 and Scc22 of a mixed-mode pair, as ADS
+/// shows mixed-mode reflection. Transmission terms, mode conversions (Sdc and
+/// Scd) and terms between two sidebands are drawn once the reader adds them.
+#[must_use]
+pub fn network_term_opens_drawn(term: &str) -> bool {
+    trace_identity(term).is_some_and(|identity| {
+        identity.output_port == identity.input_port
+            && joins_one_sideband(term)
+            && !matches!(mode_pair(term), Some(('d', 'c') | ('c', 'd')))
+    })
+}
+
+/// Where a network's Smith chart lists `term`: the network's own coefficients
+/// before the terms between its sidebands; the differential mode, then each
+/// conversion, then the common mode, the order a differential network is read
+/// in; and then by name.
+#[must_use]
+pub fn network_term_order(term: &str) -> (bool, u8, &str) {
+    let mode = match mode_pair(term) {
+        None | Some(('d', 'd')) => 0,
+        Some(('d', 'c')) => 1,
+        Some(('c', 'd')) => 2,
+        Some(_) => 3,
+    };
+    (term.contains('['), mode, term)
+}
+
+/// The modes a mixed-mode term is spelled with, `('d', 'c')` for `Sdc21`;
+/// `None` for a physical term.
+fn mode_pair(term: &str) -> Option<(char, char)> {
+    let core = term.trim().trim_matches('|');
+    let suffix = core.strip_prefix('S').or_else(|| core.strip_prefix('s'))?;
+    let mut modes = suffix.chars().map(|mode| mode.to_ascii_lowercase());
+    let pair = (modes.next()?, modes.next()?);
+    matches!(pair, ('d' | 'c', 'd' | 'c')).then_some(pair)
+}
 
 /// Which coordinate grid a Smith chart rules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,5 +144,68 @@ impl ResponseReading {
     pub fn reflection_of(self, (real, imaginary): (f64, f64), reference_ohm: f64) -> (f64, f64) {
         let gamma = self.reflection(Complex64::new(real, imaginary), reference_ohm);
         (gamma.re, gamma.im)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIXED_MODE: [&str; 16] = [
+        "Scc11", "Scc12", "Scc21", "Scc22", "Scd11", "Scd12", "Scd21", "Scd22", "Sdc11", "Sdc12",
+        "Sdc21", "Sdc22", "Sdd11", "Sdd12", "Sdd21", "Sdd22",
+    ];
+
+    fn opening(terms: &[&'static str]) -> Vec<&'static str> {
+        terms
+            .iter()
+            .copied()
+            .filter(|term| network_term_opens_drawn(term))
+            .collect()
+    }
+
+    /// A two-port opens on S11 and S22, and a mixed-mode pair on the
+    /// reflections of its two pure modes; a conversion between modes or
+    /// between sidebands opens off.
+    #[test]
+    fn a_network_opens_on_each_ports_reflection_in_one_mode() {
+        assert_eq!(opening(&["S11", "S12", "S21", "S22"]), ["S11", "S22"]);
+        assert_eq!(opening(&MIXED_MODE), ["Scc11", "Scc22", "Sdd11", "Sdd22"]);
+        assert!(network_term_opens_drawn("|Sdd22|"));
+        assert!(network_term_opens_drawn("S11[k=(1,-1),m=(1,-1)]"));
+        assert!(!network_term_opens_drawn("S11[k=(1,-1),m=(0,0)]"));
+        assert!(!network_term_opens_drawn("V(out)"));
+    }
+
+    /// A differential network lists its differential terms first, then each
+    /// conversion, then its common-mode terms, with the terms between
+    /// sidebands after all of them.
+    #[test]
+    fn a_differential_network_lists_its_differential_terms_first() {
+        let mut terms = MIXED_MODE.to_vec();
+        terms.push("Sdd11[k=+1,m=+0]");
+        terms.sort_by(|left, right| network_term_order(left).cmp(&network_term_order(right)));
+        assert_eq!(
+            terms,
+            [
+                "Sdd11",
+                "Sdd12",
+                "Sdd21",
+                "Sdd22",
+                "Sdc11",
+                "Sdc12",
+                "Sdc21",
+                "Sdc22",
+                "Scd11",
+                "Scd12",
+                "Scd21",
+                "Scd22",
+                "Scc11",
+                "Scc12",
+                "Scc21",
+                "Scc22",
+                "Sdd11[k=+1,m=+0]",
+            ]
+        );
     }
 }

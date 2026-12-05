@@ -208,16 +208,27 @@ fn a_smith_print_reads_a_response_as_the_sheet_reads_it() {
     assert!((f64::from_bits(re) - 250.0 / 350.0).abs() < 1.0e-12);
 }
 
+/// One retained network term, its coefficient `re` at both frequencies.
+fn network_term(name: &str, re: f64) -> RetainedWaveform {
+    let frequency = vec![1.0e9, 2.0e9];
+    RetainedWaveform::new(format!("|{name}|"), frequency.clone(), vec![re; 2])
+        .with_complex_components(name, vec![re; 2], vec![0.0; 2])
+}
+
+/// The labels of the loci a print draws.
+fn drawn_loci(plot: &SemanticPlot) -> Vec<String> {
+    plot.traces
+        .iter()
+        .map(|trace| trace.label.clone())
+        .collect()
+}
+
 /// A network prints the terms its sheet draws: reflection terms, not
 /// transmission terms, each switched as the reader switched it, and each in
-/// the colour of its place among every term the sheet lists.
+/// the colour of its place among the loci drawn, as the sheet's legend lists
+/// them.
 #[test]
 fn a_smith_print_draws_the_network_terms_the_sheet_draws() {
-    let frequency = vec![1.0e9, 2.0e9];
-    let term = |name: &str, re: f64| {
-        RetainedWaveform::new(format!("|{name}|"), frequency.clone(), vec![re; 2])
-            .with_complex_components(name, vec![re; 2], vec![0.0; 2])
-    };
     let run = completed(
         AnalysisResult::new(5, AnalysisType::SParameter, "SP", 0.0)
             .with_family_metadata(AnalysisResultFamilyMetadata::SParameter {
@@ -225,36 +236,59 @@ fn a_smith_print_draws_the_network_terms_the_sheet_draws() {
                 noise_reference_temperature_kelvin: None,
             })
             .with_waveforms(vec![
-                term("S22", 0.4),
-                term("S21", 0.3),
-                term("S12", 0.2),
-                term("S11", 0.1),
+                network_term("S22", 0.4),
+                network_term("S21", 0.3),
+                network_term("S12", 0.2),
+                network_term("S11", 0.1),
             ]),
     );
     let source = RetainedQuickViewSource::try_new(&run, 5, |_| true).unwrap();
     let plot = quick_smith_plot(&source, &QuickSmithSettings::default()).unwrap();
-    let drawn = |plot: &SemanticPlot| {
-        plot.traces
-            .iter()
-            .map(|trace| (trace.label.clone(), trace.palette_slot))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        drawn(&plot),
-        [("S11".to_owned(), Some(0)), ("S22".to_owned(), Some(3))]
-    );
+    assert_eq!(drawn_loci(&plot), ["S11", "S22"]);
+    assert_eq!(plot.trace_slots(), [0, 1]);
     assert_eq!(plot.captions[0].text, "Per-port retained Z\u{2080}");
     let switched = QuickSmithSettings {
         toggled: vec!["S11".to_owned(), "S21".to_owned()],
         ..QuickSmithSettings::default()
     };
     let plot = quick_smith_plot(&source, &switched).unwrap();
-    assert_eq!(
-        drawn(&plot),
-        [("S21".to_owned(), Some(2)), ("S22".to_owned(), Some(3))]
-    );
+    assert_eq!(drawn_loci(&plot), ["S21", "S22"]);
     assert_eq!(plot.captions[0].text, "Z\u{2080} = 75 \u{3a9}");
-    assert_eq!(plot.trace_slots(), [2, 3]);
+    assert_eq!(plot.trace_slots(), [0, 1]);
+}
+
+/// A mixed-mode network prints the reflections of its two pure modes,
+/// differential first, as its sheet opens; a conversion the reader added
+/// prints in its place among them.
+#[test]
+fn a_mixed_mode_smith_print_draws_the_pure_mode_reflections() {
+    let mut waveforms = Vec::new();
+    for mode in ["cc", "cd", "dc", "dd"] {
+        for ports in ["11", "12", "21", "22"] {
+            waveforms.push(network_term(&format!("S{mode}{ports}"), 0.2));
+        }
+    }
+    let run = completed(
+        AnalysisResult::new(5, AnalysisType::SParameter, "SP", 0.0)
+            .with_family_metadata(AnalysisResultFamilyMetadata::SParameter {
+                reference_impedances_ohm: vec![50.0; 4],
+                noise_reference_temperature_kelvin: None,
+            })
+            .with_waveforms(waveforms),
+    );
+    let source = RetainedQuickViewSource::try_new(&run, 5, |_| true).unwrap();
+    let plot = quick_smith_plot(&source, &QuickSmithSettings::default()).unwrap();
+    assert_eq!(drawn_loci(&plot), ["Sdd11", "Sdd22", "Scc11", "Scc22"]);
+    assert_eq!(plot.trace_slots(), [0, 1, 2, 3]);
+    let added = QuickSmithSettings {
+        toggled: vec!["Sdc21".to_owned()],
+        ..QuickSmithSettings::default()
+    };
+    let plot = quick_smith_plot(&source, &added).unwrap();
+    assert_eq!(
+        drawn_loci(&plot),
+        ["Sdd11", "Sdd22", "Sdc21", "Scc11", "Scc22"]
+    );
 }
 
 /// The admittance grid is the impedance grid reflected through the centre;

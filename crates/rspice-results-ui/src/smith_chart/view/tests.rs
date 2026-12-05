@@ -362,3 +362,49 @@ fn a_gain_circle_is_drawn_where_its_formula_puts_it() {
         "only {hits} of the circle's points carry its ink"
     );
 }
+
+/// The legend lists exactly the loci the chart draws, each in the ink its
+/// curve is drawn in: the colour of its place among them, so no two share
+/// one while the palette lasts.
+#[test]
+fn the_legend_lists_exactly_the_loci_drawn_in_their_inks() {
+    let owned = ["Sdd11", "Sdd12", "Sdd21", "Sdd22", "Scc11", "Scc22"]
+        .map(|name| owned_trace(name, &[(1.0e9, 0.1, 0.0), (2.0e9, 0.2, 0.0)], None));
+    let drawn = [true, false, false, true, true, true];
+    let traces = owned
+        .iter()
+        .enumerate()
+        .map(|(index, trace)| SmithPlotTrace {
+            visible: drawn[index],
+            ..trace.view(index)
+        })
+        .collect::<Vec<_>>();
+    let palette = raster_tokens().color.traces;
+    let inks = drawn_inks(&traces, &palette);
+    let names = traces
+        .iter()
+        .map(|trace| trace.name.to_owned())
+        .collect::<Vec<_>>();
+    let (slots, chips) = legend_chips(&names, &inks);
+    assert_eq!(slots, [0, 3, 4, 5]);
+    assert_eq!(
+        chips.iter().map(|chip| chip.name).collect::<Vec<_>>(),
+        ["Sdd11", "Sdd22", "Scc11", "Scc22"]
+    );
+    assert!(chips.iter().all(|chip| chip.on));
+    for (slot, chip) in slots.iter().zip(&chips) {
+        assert_eq!(
+            Some(chip.color),
+            inks[*slot],
+            "{} is drawn in its chip's ink",
+            chip.name
+        );
+    }
+    assert_eq!(
+        chips.iter().map(|chip| chip.color).collect::<Vec<_>>(),
+        palette[..4],
+        "the four loci take the palette's first four colours"
+    );
+    assert_eq!(inks[1], None);
+    assert_eq!(inks[2], None);
+}

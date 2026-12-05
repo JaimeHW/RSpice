@@ -19,9 +19,10 @@ pub struct SParamTrace {
     pub name: String,
     /// Data points
     pub points: Vec<SParamPoint>,
-    /// Whether the chart opens with this trace drawn: a network's reflection
-    /// terms are, its transmission terms are not, as ADS opens a Smith chart
-    /// on S11 and S22 and leaves S21 and S12 to the polar plot.
+    /// Whether the chart opens with this trace drawn: each port's reflection
+    /// in one mode is, by [`rspice_results::smith::network_term_opens_drawn`],
+    /// as ADS opens a Smith chart on S11 and S22, or on Sdd11, Sdd22, Scc11 and
+    /// Scc22, and leaves the transmission terms to the polar plot.
     pub visible: bool,
     /// Reference impedance for a physical reflection trace. Transmission and
     /// mixed-mode loci deliberately carry none and cannot claim Z or VSWR.
@@ -86,7 +87,8 @@ pub struct SmithSheetState {
     /// Why the last expression the reader entered was refused.
     pub expression_error: Option<String>,
     /// Network terms the reader switched from how the chart opens them, by
-    /// name: a reflection term off, a transmission term on.
+    /// name: a term it opens with taken off, or one it opens without added
+    /// from the bar.
     pub toggled: std::collections::BTreeSet<String>,
     pub circles: SmithCircleSet,
     /// Gain-circle values in dB; empty means the three whole decibels at

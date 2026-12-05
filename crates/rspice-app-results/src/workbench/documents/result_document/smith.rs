@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use egui::Ui;
 use num_complex::Complex64;
+use rspice_results::network_matrix::trace_identity;
 use rspice_results::network_matrix::two_port::TwoPortSweep;
-use rspice_results::network_matrix::{joins_one_sideband, trace_identity};
+use rspice_results::smith::{network_term_opens_drawn, network_term_order};
 use rspice_results::waveform::{HeldColumn, SharedWaveformValues};
 
 use super::{ResultsParts, ResultsReads};
@@ -127,9 +128,10 @@ pub fn synchronize_active_analysis(state: &mut ResultsParts<'_>) -> bool {
     let provenance = SpecializedViewerCacheProvenance::for_analysis(run.dataset_id, analysis);
     let mut waveforms = analysis.waveforms.clone();
     // A network's own coefficients lead, before the terms between its
-    // sidebands, so the chart opens on S11 rather than on a conversion.
+    // sidebands, and a differential network's differential terms before its
+    // conversions and its common-mode terms; the print lists them so too.
     waveforms.sort_by(|left, right| {
-        (left.name.contains('['), &left.name).cmp(&(right.name.contains('['), &right.name))
+        network_term_order(&left.name).cmp(&network_term_order(&right.name))
     });
     state.analysis.smith_chart_state.clear_traces();
     if let Some(crate::state::AnalysisResultFamilyMetadata::SParameter {
@@ -182,11 +184,11 @@ pub fn synchronize_active_analysis(state: &mut ResultsParts<'_>) -> bool {
             {
                 return clear(state);
             }
-            // A reflection between two sidebands is a conversion gain, not an
-            // impedance, so the chart opens on each port's own sideband.
+            // The chart opens on each port's reflection in one mode, on its own
+            // sideband: a conversion between modes or between sidebands is a
+            // gain, not an impedance, and waits in the bar's term list.
             if let Some(trace) = chart.traces.last_mut() {
-                trace.visible =
-                    identity.output_port == identity.input_port && joins_one_sideband(name);
+                trace.visible = network_term_opens_drawn(name);
             }
         }
     } else {
@@ -309,6 +311,29 @@ fn two_port(state: &mut ResultsParts<'_>, owner: u64) -> Option<Arc<TwoPortSweep
     sweep
 }
 
+/// Whether the chart draws a network term: as it opens, unless the reader
+/// switched it.
+fn draws_term(
+    trace: &rspice_results_ui::smith_chart::state::SParamTrace,
+    sheet: &rspice_results_ui::smith_chart::SmithSheetState,
+) -> bool {
+    trace.visible != sheet.toggled.contains(&trace.name)
+}
+
+/// The network terms the chart does not draw, in its order, for the bar to
+/// offer.
+fn undrawn_terms(
+    smith: &rspice_results_ui::smith_chart::SmithChartState,
+    sheet: &rspice_results_ui::smith_chart::SmithSheetState,
+) -> Vec<String> {
+    smith
+        .traces
+        .iter()
+        .filter(|trace| !trace.response && !draws_term(trace, sheet))
+        .map(|trace| trace.name.clone())
+        .collect()
+}
+
 /// The sheet's controls, left-aligned in its bar.
 pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     let owner = owner_key(state);
@@ -326,8 +351,13 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
         .simulation
         .active_analysis()
         .is_some_and(retains_response);
+    let undrawn = undrawn_terms(
+        &state.analysis.smith_chart_state,
+        &state.results.session.smith,
+    );
     let offer = SmithBarOffer {
         responses: is_response_sheet.then_some(retained.as_slice()),
+        terms: (!is_response_sheet).then_some(undrawn.as_slice()),
         two_port: sweep.is_some(),
         noise: sweep.as_ref().is_some_and(|sweep| sweep.noise.is_some()),
     };
@@ -451,7 +481,7 @@ fn prepare<'a>(
             real: held(real),
             imaginary: held(imaginary),
             reference_impedance_ohm: trace.reference_impedance_ohm,
-            visible: trace.visible != sheet.toggled.contains(&trace.name),
+            visible: draws_term(trace, sheet),
             removable: false,
             cache_key: rspice_ui_kit::plot::trace_cache_key(0x501_00F0, index),
         });
@@ -618,37 +648,39 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         digits,
         &kind_tag,
     );
-    let toggled = frame
-        .as_ref()
-        .and_then(|frame| frame.toggled)
-        .and_then(|slot| prepared.traces.get(slot))
-        .map(|trace| (trace.name.to_owned(), trace.removable));
-    let removed = frame
-        .as_ref()
-        .and_then(|frame| frame.removed)
-        .and_then(|slot| prepared.traces.get(slot))
-        .filter(|trace| trace.removable)
-        .map(|trace| trace.name.to_owned());
+    // Each as the trace's name, and whether it is a response the reader
+    // added rather than a network term.
+    let chosen = |slot: Option<usize>| {
+        slot.and_then(|slot| prepared.traces.get(slot))
+            .map(|trace| (trace.name.to_owned(), trace.removable))
+    };
+    let hidden = chosen(frame.as_ref().and_then(|frame| frame.toggled));
+    let removed = chosen(frame.as_ref().and_then(|frame| frame.removed));
+    let response_removed = removed.as_ref().is_some_and(|(_, response)| *response);
     let response = frame.map(|frame| frame.plot);
     // A marker the reader placed or took away is the view's; the loci
     // after a removed response move up a slot, so its markers go with it.
-    let marked = if removed.is_some() {
+    let marked = if response_removed {
         Some(Vec::new())
     } else {
         (markers != prepared.markers).then(|| kept_markers(&prepared.traces, &markers))
     };
     drop(prepared);
     let results = &mut state.results;
-    if let Some((name, removable)) = toggled
-        && !removable
-    {
-        let toggled = &mut results.session.smith.toggled;
-        if !toggled.remove(&name) {
-            toggled.insert(name);
+    // A network term hidden or removed leaves the chart and its legend for
+    // the bar's term list; a response the reader added is dropped. Hiding a
+    // response does nothing: it is drawn until removed.
+    match (hidden, removed) {
+        (_, Some((name, true))) => {
+            results.session.smith.responses.retain(|text| *text != name);
         }
-    }
-    if let Some(name) = removed {
-        results.session.smith.responses.retain(|text| *text != name);
+        (Some((name, false)), _) | (_, Some((name, false))) => {
+            let toggled = &mut results.session.smith.toggled;
+            if !toggled.remove(&name) {
+                toggled.insert(name);
+            }
+        }
+        _ => {}
     }
     if let Some(markers) = marked {
         let setting = (!markers.is_empty()).then_some(SheetSettingValue::Smith { markers });
@@ -977,6 +1009,129 @@ mod tests {
             cached.sample(0),
             Some(-0.6),
             "the sheet drew the previous analysis' coefficients"
+        );
+    }
+
+    /// A network analysis retaining `terms` over `ports` ports of 50 Ω.
+    fn network_analysis(terms: &[&str], ports: usize) -> crate::state::AnalysisResult {
+        let frequencies = [1.0e8, 1.0e9, 2.0e9];
+        let values = vec![Complex64::new(0.2, -0.1); frequencies.len()];
+        crate::state::AnalysisResult::new(4, crate::state::AnalysisType::SParameter, "SP")
+            .with_family_metadata(crate::state::AnalysisResultFamilyMetadata::SParameter {
+                noise_reference_temperature_kelvin: None,
+                reference_impedances_ohm: vec![50.0; ports],
+            })
+            .with_waveforms(
+                terms
+                    .iter()
+                    .map(|term| complex_trace(term, &frequencies, &values))
+                    .collect(),
+            )
+    }
+
+    /// The chips the Smith legend draws in one frame, left to right, and the
+    /// loci the chart draws, in the chart's order.
+    fn legend_and_drawn(state: &mut ResultsTestHost) -> (Vec<String>, Vec<String>) {
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        ctx.enable_accesskit();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut state.results_parts()));
+            },
+        );
+        let nodes = output
+            .platform_output
+            .accesskit_update
+            .expect("the frame publishes its tree")
+            .nodes;
+        let mut chips = nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                let name = node.label()?.strip_suffix(" trace selection")?.to_owned();
+                Some((node.bounds().map_or(0.0, |bounds| bounds.x0), name))
+            })
+            .collect::<Vec<_>>();
+        chips.sort_by(|left, right| left.0.total_cmp(&right.0));
+        let legend = chips.into_iter().map(|(_, name)| name).collect();
+        let smith = &state.results.analysis.smith_chart_state;
+        let sheet = &state.results.results.session.smith;
+        let drawn = smith
+            .traces
+            .iter()
+            .filter(|trace| !trace.response && draws_term(trace, sheet))
+            .map(|trace| trace.name.clone())
+            .collect();
+        (legend, drawn)
+    }
+
+    /// A mixed-mode network's Smith pane opens on the reflections of its
+    /// two pure modes, differential first, and its legend lists exactly the
+    /// loci drawn. A conversion the reader adds from the bar joins both, in
+    /// its place, and leaves the bar's list.
+    #[test]
+    fn a_mixed_mode_smith_pane_draws_and_lists_its_pure_mode_reflections() {
+        let mut terms = Vec::new();
+        for mode in ["cc", "cd", "dc", "dd"] {
+            for ports in ["11", "12", "21", "22"] {
+                terms.push(format!("S{mode}{ports}"));
+            }
+        }
+        let terms = terms.iter().map(String::as_str).collect::<Vec<_>>();
+        let mut state = host_with(network_analysis(&terms, 4));
+        assert!(synchronize_active_analysis(&mut state.results_parts()));
+        let (legend, drawn) = legend_and_drawn(&mut state);
+        assert_eq!(drawn, ["Sdd11", "Sdd22", "Scc11", "Scc22"]);
+        assert_eq!(legend, drawn, "the legend lists exactly the loci drawn");
+        let offered = undrawn_terms(
+            &state.results.analysis.smith_chart_state,
+            &state.results.results.session.smith,
+        );
+        assert_eq!(offered.len(), 12, "{offered:?}");
+        assert!(offered.contains(&"Sdc21".to_owned()));
+
+        // What the bar's term list does with the term picked from it.
+        state
+            .results
+            .results
+            .session
+            .smith
+            .toggled
+            .insert("Sdc21".to_owned());
+        let (legend, drawn) = legend_and_drawn(&mut state);
+        assert_eq!(drawn, ["Sdd11", "Sdd22", "Sdc21", "Scc11", "Scc22"]);
+        assert_eq!(legend, drawn);
+        assert!(
+            !undrawn_terms(
+                &state.results.analysis.smith_chart_state,
+                &state.results.results.session.smith,
+            )
+            .contains(&"Sdc21".to_owned())
+        );
+    }
+
+    /// A plain two-port's Smith pane draws and lists S11 and S22 alone; its
+    /// transmission terms wait in the bar's list.
+    #[test]
+    fn a_two_port_smith_pane_draws_and_lists_its_reflections_alone() {
+        let mut state = host_with(network_analysis(&["S11", "S12", "S21", "S22"], 2));
+        assert!(synchronize_active_analysis(&mut state.results_parts()));
+        let (legend, drawn) = legend_and_drawn(&mut state);
+        assert_eq!(drawn, ["S11", "S22"]);
+        assert_eq!(legend, drawn);
+        assert_eq!(
+            undrawn_terms(
+                &state.results.analysis.smith_chart_state,
+                &state.results.results.session.smith,
+            ),
+            ["S12", "S21"]
         );
     }
 }

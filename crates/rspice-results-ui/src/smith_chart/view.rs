@@ -31,7 +31,8 @@ pub struct SmithPlotTrace<'a> {
     /// for a reflection term, the pane's Z₀ for a response, and none for a
     /// transmission or mixed-mode term, which cannot claim Z or VSWR.
     pub reference_impedance_ohm: Option<f64>,
-    /// Whether the trace is drawn; a hidden network term stays in the legend.
+    /// Whether the trace is drawn. The legend lists only the traces drawn; a
+    /// network term the chart does not draw waits in the bar's term list.
     pub visible: bool,
     /// A response the reader added, which the legend offers to remove.
     pub removable: bool,
@@ -75,7 +76,8 @@ impl SmithSource {
     }
 }
 
-/// What one frame of the chart reported back.
+/// What one frame of the chart reported back, each as the slot of the trace
+/// in the chart's list.
 pub struct SmithFrame {
     pub plot: plot::PlotResponse,
     /// A legend chip's visibility swatch was clicked.
@@ -89,6 +91,9 @@ pub struct SmithFrame {
 pub struct SmithBarOffer<'a> {
     /// AC or harmonic-balance responses: the reading, Z₀ and response list.
     pub responses: Option<&'a [String]>,
+    /// A network analysis: the terms the chart does not draw, which the bar
+    /// offers to add.
+    pub terms: Option<&'a [String]>,
     /// A two-port S-parameter analysis: the circle controls.
     pub two_port: bool,
     /// Retained two-port noise parameters: the noise-circle control.
@@ -125,6 +130,27 @@ pub fn domain_bar(
     }
     if sheet.q_shown {
         q_field(ui, sheet);
+    }
+    if let Some(terms) = offer.terms.filter(|terms| !terms.is_empty()) {
+        // A transmission term or a mode conversion, which the chart opens
+        // without, or a term the reader took off.
+        ui.add_space(8.0);
+        let mut options = vec!["+ Term".to_owned()];
+        options.extend(terms.iter().cloned());
+        if let Some(picked) = select(
+            ui,
+            "rspice.results.smith.add_term",
+            "Add a network term to the Smith chart",
+            &options[0],
+            &options,
+            96.0,
+        ) && picked > 0
+        {
+            let term = &terms[picked - 1];
+            if !sheet.toggled.remove(term) {
+                sheet.toggled.insert(term.clone());
+            }
+        }
     }
     let mut submitted = None;
     if let Some(retained) = offer.responses {
@@ -793,8 +819,8 @@ pub fn show(
     }
     let (x0, x1) = view.x.unwrap_or((-1.12, 1.12));
     let (y0, y1) = view.y.unwrap_or((-1.12, 1.12));
-    // A locus switched on but wholly outside the view says so in its chip,
-    // so the legend never lists a curve the chart is not showing.
+    // A locus drawn but wholly outside the view says so in its chip, so the
+    // legend never lists a curve the chart is not showing.
     let names = traces
         .iter()
         .map(|prepared| {
@@ -809,17 +835,9 @@ pub fn show(
             }
         })
         .collect::<Vec<_>>();
-    let legend: Vec<LegendChip> = traces
-        .iter()
-        .zip(&names)
-        .enumerate()
-        .map(|(slot, (prepared, name))| LegendChip {
-            name,
-            color: c.traces[slot % c.traces.len()],
-            on: prepared.visible,
-            glyph: strip::LegendGlyph::Line,
-        })
-        .collect();
+    let inks = drawn_inks(traces, &c.traces);
+    let (chip_slots, legend) = legend_chips(&names, &inks);
+    let ink = |slot: usize| inks[slot].unwrap_or(c.text_faint);
     let mut references = traces
         .iter()
         .filter(|prepared| prepared.visible)
@@ -840,12 +858,10 @@ pub fn show(
             frequency_readout(quantity_policy, figures.frequency, significant_digits)
         ));
     }
-    let removable_from = traces
-        .iter()
-        .position(|prepared| prepared.removable)
-        .unwrap_or(traces.len());
+    // Every locus can be taken off: a network term goes back to the bar's
+    // list, and a response the reader added is dropped.
     let header = strip::StripHeader::new(kind_tag, &subtitle, &legend)
-        .removable_from(removable_from)
+        .removable_from(0)
         .show(ui);
 
     let drawn = traces
@@ -889,13 +905,9 @@ pub fn show(
         spec.traces.push(
             // Re Γ is a coordinate, not an ordering: the locus crosses the
             // same abscissa on the way out and on the way back.
-            Trace::new(
-                &prepared.real,
-                &prepared.imaginary,
-                c.traces[slot % c.traces.len()],
-            )
-            .parametric()
-            .cache_key(prepared.cache_key),
+            Trace::new(&prepared.real, &prepared.imaginary, ink(slot))
+                .parametric()
+                .cache_key(prepared.cache_key),
         );
     }
 
@@ -997,7 +1009,7 @@ pub fn show(
             ranges.0,
             ranges.1,
         );
-        let color = c.traces[slot % c.traces.len()];
+        let color = ink(slot);
         painter.circle_filled(pos, 3.0, color);
         painter.circle_stroke(pos, 6.0, egui::Stroke::new(1.8, color));
         painter.text(
@@ -1024,15 +1036,65 @@ pub fn show(
             response.plot_rect,
             pos,
             prepared.name,
-            c.traces[slot % c.traces.len()],
+            ink(slot),
             &sample_rows(prepared, i, sheet.grid, quantity_policy, significant_digits),
         );
     }
+    // A chip stands for the trace in its slot. Its swatch hides the trace;
+    // a click on its name selects nothing on this chart.
+    let slot_of = |chip: Option<usize>| chip.and_then(|chip| chip_slots.get(chip).copied());
     Some(SmithFrame {
         plot: response,
-        toggled: header.legend_visibility_clicked.or(header.legend_clicked),
-        removed: header.legend_removed,
+        toggled: slot_of(header.legend_visibility_clicked),
+        removed: slot_of(header.legend_removed),
     })
+}
+
+/// The ink each trace is drawn in: the colour of its place among the traces
+/// the chart draws, so the loci a reader adds never repeat a colour before
+/// the palette runs out. A trace the chart does not draw has none.
+fn drawn_inks(
+    traces: &[SmithPlotTrace<'_>],
+    palette: &[egui::Color32],
+) -> Vec<Option<egui::Color32>> {
+    let mut drawn = 0;
+    traces
+        .iter()
+        .map(|trace| {
+            trace.visible.then(|| {
+                let ink = palette[drawn % palette.len()];
+                drawn += 1;
+                ink
+            })
+        })
+        .collect()
+}
+
+/// The legend: a chip for each trace the chart draws, by its name in `names`
+/// and in its ink from `inks`, and the slot of the trace each chip stands
+/// for. A trace not drawn has no chip.
+fn legend_chips<'a>(
+    names: &'a [String],
+    inks: &[Option<egui::Color32>],
+) -> (Vec<usize>, Vec<LegendChip<'a>>) {
+    names
+        .iter()
+        .zip(inks)
+        .enumerate()
+        .filter_map(|(slot, (name, ink))| {
+            ink.map(|color| {
+                (
+                    slot,
+                    LegendChip {
+                        name,
+                        color,
+                        on: true,
+                        glyph: strip::LegendGlyph::Line,
+                    },
+                )
+            })
+        })
+        .unzip()
 }
 
 /// The markers' traces and samples, and the two-port figures at the
