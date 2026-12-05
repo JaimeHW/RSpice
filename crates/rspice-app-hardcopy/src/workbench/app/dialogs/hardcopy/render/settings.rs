@@ -1139,7 +1139,7 @@ fn document_rows(
         (
             active_scope
                 .as_ref()
-                .map_or("This document", scope_label)
+                .map_or("This document", |scope| scope_label(scope, active_kind))
                 .to_owned(),
             source_choice_for_active_extent(&draft.source_candidates, active_candidate),
         ),
@@ -1152,7 +1152,7 @@ fn document_rows(
             ),
         ),
         (
-            "Every sheet or pane".to_owned(),
+            scope_label(&HardcopyScope::AllSheetsOrPanes, active_kind).to_owned(),
             source_choice_for_scope(
                 &draft.source_candidates,
                 active_candidate,
@@ -1175,7 +1175,7 @@ fn document_rows(
     }
     let selected = active_scope
         .as_ref()
-        .map_or("Nothing to print", scope_label)
+        .map_or("Nothing to print", |scope| scope_label(scope, active_kind))
         .to_owned();
     // Which sheets, and how much of each, stand one above the other at the
     // field's full width: side by side, the second choice was cut to a

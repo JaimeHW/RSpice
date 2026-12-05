@@ -13,7 +13,12 @@ pub(super) fn document_kind_label(kind: HardcopyDocumentKind) -> &'static str {
     }
 }
 
-pub(super) fn scope_label(scope: &HardcopyScope) -> &'static str {
+/// A scope as the Extent list names it for a document of `kind`: a schematic
+/// has sheets and a plot panes, and each is named for what it has.
+pub(super) fn scope_label(
+    scope: &HardcopyScope,
+    kind: Option<HardcopyDocumentKind>,
+) -> &'static str {
     match scope {
         HardcopyScope::Selection => "Selection",
         HardcopyScope::CurrentSheet => "This sheet",
@@ -21,7 +26,11 @@ pub(super) fn scope_label(scope: &HardcopyScope) -> &'static str {
         HardcopyScope::ActivePlotDocument => "This plot",
         HardcopyScope::CompleteReport => "Whole report",
         HardcopyScope::ActiveDocument => "This document",
-        HardcopyScope::AllSheetsOrPanes => "Every sheet or pane",
+        HardcopyScope::AllSheetsOrPanes => match kind {
+            Some(HardcopyDocumentKind::SchematicOrSymbol) => "Every sheet",
+            Some(HardcopyDocumentKind::PlotOrWorksheet) => "Every pane",
+            _ => "Every sheet or pane",
+        },
         HardcopyScope::NamedPrintSet(_) => "Print set",
     }
 }
