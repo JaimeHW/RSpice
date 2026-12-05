@@ -10,8 +10,9 @@
 //! - browser: a local-storage key of its own, apart from eframe's session.
 //!
 //! The file is read before anything consults a preference and wins over the
-//! copy the session still carries. That copy is kept so an older build, and
-//! the shortcut store's first-run seeding, still find what they read. The file
+//! copy the session still carries. That copy keeps them on a machine with no
+//! settings folder, serves a session whose file cannot be read, and is what
+//! the shortcut store's first-run seeding reads. The file
 //! is written shortly after a change settles, whatever the session is doing,
 //! because preferences belong to the device rather than to the session.
 //!

@@ -81,10 +81,11 @@ pub(in crate::workbench) struct UiSessionWire {
     duplicate_external_nets: rspice_app_state::state::DuplicateExternalNets,
     #[serde(default)]
     engineering_table_views: rspice_app_state::state::engineering_table::EngineeringTableViewStore,
-    // `theme` and the next three fields are still written here so an older
-    // build finds them, but the session no longer owns them: the preferences
-    // file is read over this copy at launch
-    // (`app_state::session::preferences_file`).
+    // `theme` and the next three fields belong to the preferences file, which
+    // is read over this copy at launch (`app_state::session::preferences_file`).
+    // The copy keeps them on a machine with no settings folder, serves a
+    // session whose file cannot be read, and seeds the shortcut store's first
+    // run.
     #[serde(default = "default_autosave_minutes")]
     autosave_minutes: u8,
     #[serde(default)]
