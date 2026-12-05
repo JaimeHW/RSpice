@@ -15,6 +15,8 @@ struct Tab {
     canvas: Rect,
     /// The fingers down, in landing order: the first is eframe's primary.
     fingers: Vec<(u64, Pos2)>,
+    /// What the last frame named for a screen reader, and where.
+    named: Vec<(String, Rect)>,
 }
 
 impl Tab {
@@ -45,6 +47,7 @@ impl Tab {
             time: 0.0,
             canvas: Rect::NOTHING,
             fingers: Vec::new(),
+            named: Vec::new(),
         };
         for _ in 0..3 {
             tab.pass(Vec::new());
@@ -74,19 +77,51 @@ impl Tab {
                 app.end_frame(&before);
             },
         );
-        if let Some(bounds) = output
+        self.named.clear();
+        for (_, node) in output
             .platform_output
             .accesskit_update
             .iter()
             .flat_map(|update| update.nodes.iter())
-            .find(|(_, node)| node.label() == Some("Schematic canvas"))
-            .and_then(|(_, node)| node.bounds())
         {
-            self.canvas = Rect::from_min_max(
-                egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
-                egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
-            );
+            if let (Some(name), Some(bounds)) = (node.label(), node.bounds()) {
+                self.named.push((
+                    name.to_owned(),
+                    Rect::from_min_max(
+                        egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+                        egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+                    ),
+                ));
+            }
         }
+        if let Some(canvas) = self.find("Schematic canvas") {
+            self.canvas = canvas;
+        }
+    }
+
+    /// Where the last frame drew `name`.
+    fn find(&self, name: &str) -> Option<Rect> {
+        self.named
+            .iter()
+            .find(|(named, _)| named == name)
+            .map(|(_, rect)| *rect)
+    }
+
+    fn expect(&self, name: &str) -> Rect {
+        self.find(name)
+            .unwrap_or_else(|| panic!("{name} is not on the screen"))
+    }
+
+    /// A touch in a corner, which turns the theme to its touch composition,
+    /// as the first touch on a tablet does.
+    fn wake(&mut self) {
+        let corner = Pos2::new(1178.0, 818.0);
+        self.pass(vec![
+            Self::touch(9, TouchPhase::Start, corner),
+            Self::touch(9, TouchPhase::End, corner),
+        ]);
+        self.pass(Vec::new());
+        self.pass(Vec::new());
     }
 
     fn touch(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
@@ -131,6 +166,44 @@ impl Tab {
         ]);
     }
 
+    /// `pointerup` releases at the finger in a pass of its own; then
+    /// `touchend` releases at the first finger, with the touch.
+    fn lift(&mut self, id: u64) {
+        let at = self
+            .fingers
+            .iter()
+            .find(|(finger, _)| *finger == id)
+            .map(|(_, at)| *at)
+            .expect("the finger is down");
+        self.pass(vec![Self::button(at, false)]);
+        let first = self.fingers[0].1;
+        self.pass(vec![
+            Self::button(first, false),
+            Event::PointerGone,
+            Self::touch(id, TouchPhase::End, at),
+        ]);
+        self.fingers.retain(|(finger, _)| *finger != id);
+    }
+
+    fn tap(&mut self, at: Pos2) {
+        self.land(1, at);
+        self.lift(1);
+        self.pass(Vec::new());
+        self.pass(Vec::new());
+    }
+
+    /// One finger from `from` to `to` in even steps, then lifted.
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.land(1, from);
+        for step in 1..=6 {
+            self.slide(1, from + (to - from) * (step as f32 / 6.0));
+        }
+        self.lift(1);
+        for _ in 0..3 {
+            self.pass(Vec::new());
+        }
+    }
+
     fn pan(&self) -> (f64, f64) {
         self.app.state.model.schematic.session.editor.pan
     }
@@ -158,5 +231,52 @@ fn a_second_finger_landing_mid_pan_leaves_the_drawing_where_it_was() {
     assert!(
         (pan.0 - panned.0).abs() < 1e-6 && (pan.1 - panned.1).abs() < 1e-6,
         "the second finger moved the drawing from {panned:?} to {pan:?}"
+    );
+}
+
+/// A finger drawn up the Component shelf scrolls it, as every touch list
+/// scrolls, and places nothing; drawn sideways out of a part's row onto the
+/// canvas, it places that part where it lifts.
+#[test]
+fn a_finger_scrolls_the_shelf_and_carries_a_part_out_sideways() {
+    let mut tab = Tab::new();
+    tab.wake();
+    tab.tap(tab.expect("Component shelf").center());
+    let parts = |tab: &Tab| {
+        tab.app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .map(|component| component.kind)
+            .collect::<Vec<_>>()
+    };
+    let placed = parts(&tab);
+
+    let row = tab.expect("Capacitor");
+    tab.drag(row.center(), row.center() - egui::vec2(0.0, 150.0));
+    let scrolled = tab.expect("Capacitor");
+    assert!(
+        scrolled.top() < row.top() - 100.0,
+        "the shelf scrolled under the finger: {row:?} -> {scrolled:?}"
+    );
+    assert_eq!(parts(&tab), placed, "the drag up the shelf placed nothing");
+
+    // The row now under where the finger lifted.
+    let from = row.center() - egui::vec2(0.0, 150.0);
+    let (name, _) = tab
+        .named
+        .iter()
+        .find(|(_, rect)| rect.contains(from) && rect.height() <= scrolled.height())
+        .cloned()
+        .expect("a part's row under the finger");
+    tab.drag(from, tab.canvas.center());
+    let now = parts(&tab);
+    assert_eq!(
+        now.len(),
+        placed.len() + 1,
+        "dragging {name} sideways placed one part: {now:?}"
     );
 }

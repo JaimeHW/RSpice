@@ -621,7 +621,13 @@ pub fn schematic_nav_row_indented_drag_response(
         expanded,
         child_guide,
         // accessibility-pointer-shim: same forwarding wrapper, drag variant.
-        egui::Sense::click_and_drag(),
+        // A finger drawn along a list scrolls it, so on touch the row senses
+        // no drag of its own and its caller carries it sideways.
+        if Tokens::get(ui.ctx()).metrics.is_touch() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::click_and_drag()
+        },
     );
     rail::row(ui, &response, level + 1, None);
     response

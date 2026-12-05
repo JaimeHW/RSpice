@@ -977,7 +977,7 @@ fn shelf_entry_rows(
             symbols,
         );
         if let Some(payload) = shelf_drag_payload(&row.arm) {
-            response.dnd_set_drag_payload(payload);
+            carry_to_canvas(&response, payload);
         }
         if response.clicked() {
             armed = Some(row.arm.clone());
@@ -1092,6 +1092,41 @@ pub fn component_catalog(
     armed
 }
 
+/// How far a finger travels sideways out of a shelf row before it carries
+/// the part instead of scrolling the shelf.
+const CARRY_SLOP: f32 = 12.0;
+
+/// Let `response`'s row carry `payload` to the canvas. A mouse drags the row
+/// itself. A finger drawn up or down a row scrolls the shelf, as every touch
+/// list scrolls, so on touch the row senses no drag; a finger drawn sideways
+/// out of it carries the part, and the shelf stops scrolling under it.
+fn carry_to_canvas<P: std::any::Any + Send + Sync>(response: &Response, payload: P) {
+    let ctx = &response.ctx;
+    if !Tokens::get(ctx).metrics.is_touch() {
+        response.dnd_set_drag_payload(payload);
+        return;
+    }
+    if egui::DragAndDrop::has_any_payload(ctx) {
+        return;
+    }
+    let sideways = ctx.input(|input| {
+        let pointer = &input.pointer;
+        match (pointer.press_origin(), pointer.interact_pos()) {
+            (Some(origin), Some(now)) if pointer.primary_down() => {
+                let travel = now - origin;
+                response.interact_rect.contains(origin)
+                    && travel.x.abs() > CARRY_SLOP
+                    && travel.x.abs() > 2.0 * travel.y.abs()
+            }
+            _ => false,
+        }
+    });
+    if sideways {
+        egui::DragAndDrop::set_payload(ctx, payload);
+        ctx.stop_dragging();
+    }
+}
+
 /// One placeable shelf row: the mockup's `.shelf-part` — an identity glyph
 /// at the symbol tint, the sans label, the mono meta column — on the same
 /// 24 px schematic tree-row contract every navigator row keeps.
@@ -1111,7 +1146,11 @@ pub(super) fn shelf_part_row(
     let t = Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), SCHEMATIC_NAV_ROW_HEIGHT),
-        egui::Sense::click_and_drag(),
+        if t.metrics.is_touch() {
+            egui::Sense::click()
+        } else {
+            egui::Sense::click_and_drag()
+        },
     );
     response.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -1232,7 +1271,7 @@ fn primitive_row(
         symbols,
     );
     if let Some(payload) = shelf_drag_payload(&arm) {
-        response.dnd_set_drag_payload(payload);
+        carry_to_canvas(&response, payload);
     }
     shelf_pin_context_menu(&response, model, &pin);
     response.clicked().then_some(arm)
@@ -1346,7 +1385,7 @@ fn supply_row(
     );
     let arm = ShelfArm::Supply(entry);
     if let Some(payload) = shelf_drag_payload(&arm) {
-        response.dnd_set_drag_payload(payload);
+        carry_to_canvas(&response, payload);
     }
     shelf_pin_context_menu(&response, model, &ShelfEntry::Supply(entry.name.to_owned()));
     response.clicked().then_some(arm)
@@ -1434,7 +1473,10 @@ fn stimulus_library_section(ui: &mut Ui, model: &mut Model) -> Option<String> {
             2,
         )
         .on_hover_text(&row.hover);
-        response.dnd_set_drag_payload(SchematicShelfDragPayload::stimulus(row.placement.clone()));
+        carry_to_canvas(
+            &response,
+            SchematicShelfDragPayload::stimulus(row.placement.clone()),
+        );
         if response.clicked() {
             armed = Some(row.name.clone());
         }
@@ -1546,7 +1588,10 @@ fn functional_row(
         level,
     );
     let binding = functional_library_binding(descriptor);
-    response.dnd_set_drag_payload(SchematicShelfDragPayload::library_cell(binding.clone()));
+    carry_to_canvas(
+        &response,
+        SchematicShelfDragPayload::library_cell(binding.clone()),
+    );
     shelf_pin_context_menu(
         &response,
         model,
@@ -1584,7 +1629,7 @@ fn xspice_row(
     let stable_id = descriptor.stable_id;
     match builtin_xspice_library_binding(descriptor) {
         Ok(binding) => {
-            response.dnd_set_drag_payload(SchematicShelfDragPayload::library_cell(binding));
+            carry_to_canvas(&response, SchematicShelfDragPayload::library_cell(binding));
             shelf_pin_context_menu(
                 &response,
                 model,
@@ -1707,8 +1752,10 @@ fn generated_veriloga_catalog(ui: &mut Ui, model: &mut Model) -> Option<LibraryC
         );
         match generated_veriloga_library_binding(descriptor) {
             Ok(binding) => {
-                response
-                    .dnd_set_drag_payload(SchematicShelfDragPayload::library_cell(binding.clone()));
+                carry_to_canvas(
+                    &response,
+                    SchematicShelfDragPayload::library_cell(binding.clone()),
+                );
                 if response.clicked() {
                     armed = Some(binding);
                 }
@@ -1785,7 +1832,7 @@ fn cell_rows(
                         false,
                         false,
                     );
-                    response.dnd_set_drag_payload(payload);
+                    carry_to_canvas(&response, payload);
                     Some(response.on_hover_text(format!(
                         "Click to arm {}/{} or drag it onto the sheet",
                         candidate.library, candidate.cell
@@ -2231,7 +2278,7 @@ fn shelf_results(
         }
         let response = built_in_hover(response, &hit.arm, symbols);
         if let Some(payload) = hit.drag.clone() {
-            response.dnd_set_drag_payload(payload);
+            carry_to_canvas(&response, payload);
         }
         if response.clicked() {
             armed = Some(hit.arm.clone());

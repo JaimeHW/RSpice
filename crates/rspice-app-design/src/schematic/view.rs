@@ -481,9 +481,13 @@ pub fn render_schematic_view(
         ui.ctx().pixels_per_point(),
     );
     let shelf_drag = response.dnd_hover_payload::<SchematicShelfDragPayload>();
-    let shelf_drag_position = shelf_drag
-        .as_ref()
-        .and_then(|_| ui.ctx().pointer_hover_pos());
+    // A finger's lift reports the pointer gone in the pass that releases
+    // it, so a part carried by touch drops where the finger last was.
+    let shelf_drag_position = shelf_drag.as_ref().and_then(|_| {
+        ui.ctx()
+            .pointer_hover_pos()
+            .or_else(|| ui.ctx().pointer_interact_pos())
+    });
     let shelf_drag_over_canvas = shelf_drag.is_some() && shelf_drag_position.is_some();
     handle_placement_transform_keys(&response, &mut canvas.parts(), shelf_drag_over_canvas);
     let shelf_drop = shelf_drag
