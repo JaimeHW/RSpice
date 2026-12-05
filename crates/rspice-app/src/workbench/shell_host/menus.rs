@@ -480,7 +480,11 @@ const DESIGN_MENU: &[MenuEntry] = &[
     design(DesignCommand::ConnectivityManager).access('Y'),
     design(DesignCommand::HighlightNet).access('T'),
     design(DesignCommand::ReviewComments).access('R'),
-    design(DesignCommand::EngineeringTableView).access('J'),
+    // A symbol's pins, one row each. Its only free letter is B.
+    MenuEntry::Only(
+        MenuContext::SymbolView,
+        &[design(DesignCommand::PinTable).access('B')],
+    ),
     Separator,
     // The design checks, narrowest first: the cellview in front of the
     // reader, the whole design, and the check that gates a save.

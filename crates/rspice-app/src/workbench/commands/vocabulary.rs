@@ -467,7 +467,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::SymbolSnapToGrid.key(),
     DesignCommand::SymbolCycleGridSpacing.key(),
     ShellCommand::ToggleFullScreen.key(),
-    DesignCommand::EngineeringTableView.key(),
+    DesignCommand::PinTable.key(),
     ShellCommand::ToggleNavigator.key(),
     ShellCommand::ToggleInspector.key(),
     ShellCommand::ToggleConsole.key(),

@@ -270,7 +270,7 @@ impl CommandSet for DesignCommand {
                 let symbol = routed::symbol_editor(reads.wb.workspace, reads.model);
                 (!schematic && !symbol).then_some("open a schematic, testbench or symbol")
             }
-            Self::EngineeringTableView => {
+            Self::PinTable => {
                 (!routed::symbol_editor(reads.wb.workspace, reads.model)).then_some("open a symbol")
             }
             Self::GridDots | Self::GridLines | Self::GridOff => {
@@ -787,7 +787,7 @@ impl CommandSet for DesignCommand {
                     cx.state.drawing_sheet_layers,
                 );
             }
-            Self::EngineeringTableView => open_pin_table_dialog(&mut cx.state.pin_table),
+            Self::PinTable => open_pin_table_dialog(&mut cx.state.pin_table),
             Self::ConnectivityManager => open_connectivity_manager(
                 &mut cx.state.connectivity_manager,
                 cx.model,

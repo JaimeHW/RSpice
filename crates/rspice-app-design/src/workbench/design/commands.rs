@@ -46,7 +46,7 @@ pub enum DesignCommand {
     /// Open Display options.
     VisibilityOptions,
     /// Open the pin table of the symbol in front.
-    EngineeringTableView,
+    PinTable,
     /// Open the connectivity and bus manager.
     ConnectivityManager,
     /// Open Bulk edit over the selection.
@@ -308,7 +308,7 @@ const STIMULUS_APPLY_DRAFT: &[ShortcutBinding] = &[primary(
 )];
 // The browser reopens a closed tab on Ctrl+Shift+T, so the key is the
 // desktop's only.
-const ENGINEERING_TABLE_VIEW: &[ShortcutBinding] = &[primary(
+const PIN_TABLE: &[ShortcutBinding] = &[primary(
     chord(Key::T, true, false, true, "Ctrl+Shift+T"),
     DESKTOP,
 )];
@@ -473,7 +473,7 @@ impl DesignCommand {
         Self::ShowAdopterOnSchematic,
         Self::GridSnapRouting,
         Self::VisibilityOptions,
-        Self::EngineeringTableView,
+        Self::PinTable,
         Self::ConnectivityManager,
         Self::SelectionBulkEdit,
         Self::RuleSetup,
@@ -594,7 +594,7 @@ impl DesignCommand {
             Self::ShowAdopterOnSchematic => CommandKey::new("stimulus-show-adopter"),
             Self::GridSnapRouting => CommandKey::new("grid-snap-routing"),
             Self::VisibilityOptions => CommandKey::new("visibility-options"),
-            Self::EngineeringTableView => CommandKey::new("engineering-table-manager"),
+            Self::PinTable => CommandKey::new("pin-table"),
             Self::ConnectivityManager => CommandKey::new("design-connectivity-tools"),
             Self::SelectionBulkEdit => CommandKey::new("design-bulk-tools"),
             Self::RuleSetup => CommandKey::new("design-rule-setup"),
@@ -867,13 +867,7 @@ impl DesignCommand {
                 NONE,
             ),
             Self::VisibilityOptions => ("Display options\u{2026}", "View", palette, design, NONE),
-            Self::EngineeringTableView => (
-                "Object table\u{2026}",
-                "Design",
-                palette,
-                global,
-                ENGINEERING_TABLE_VIEW,
-            ),
+            Self::PinTable => ("Pin table\u{2026}", "Design", palette, global, PIN_TABLE),
             Self::ConnectivityManager => (
                 "Connectivity and buses\u{2026}",
                 "Design",

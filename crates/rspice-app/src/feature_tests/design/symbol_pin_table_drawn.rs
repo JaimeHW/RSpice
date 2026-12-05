@@ -188,7 +188,7 @@ fn a_cell_edited_in_the_pin_table_sets_every_selected_pin_as_one_step() {
     select_pins(&mut replay, &["INP", "INN"]);
     replay
         .app
-        .execute_command_key(DesignCommand::EngineeringTableView.key());
+        .execute_command_key(DesignCommand::PinTable.key());
 
     let controls = table(&mut replay);
     press(&mut replay, check_box(&controls, "OUT"));
@@ -248,7 +248,7 @@ fn a_name_cell_takes_typed_text_and_escape_drops_it() {
     let key = replay.app.state.model.workspace.content.active_key();
     replay
         .app
-        .execute_command_key(DesignCommand::EngineeringTableView.key());
+        .execute_command_key(DesignCommand::PinTable.key());
 
     let controls = table(&mut replay);
     press(&mut replay, cell(&controls, "OUT", "Name"));
@@ -288,7 +288,7 @@ fn reordering_rows_changes_netlist_order() {
     select_pins(&mut replay, &["VDD"]);
     replay
         .app
-        .execute_command_key(DesignCommand::EngineeringTableView.key());
+        .execute_command_key(DesignCommand::PinTable.key());
     table(&mut replay);
 
     replay.click("Move earlier", Role::Button);
