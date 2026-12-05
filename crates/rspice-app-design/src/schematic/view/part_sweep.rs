@@ -1,34 +1,30 @@
 //! Sweep value: a part's value stepped over several values by the run set,
 //! without editing the drawing, as Virtuoso's instance parameters leave the
 //! schematic alone. The part's menu on the canvas opens a card beside the
-//! part holding the values as a list, one to a row, the part's own value
-//! first, or as a range, From and To in so many points, linear or a decade
-//! at a time, with the values it runs listed under it; and the points the
-//! run set then makes, counted as they are typed. Run adds the axis, or
-//! changes the one already setting that value, and runs. While the sweep
-//! is in force the part letters its values in the accent colour, the
-//! pointer over them names each, and a click on them opens the card again,
-//! where Remove takes the axis away. The run set is the one record of the
-//! sweep: the Corners & sweeps page shows the same axis and edits it.
+//! part holding the run set's values editor, the part's own value the
+//! list's first row. Run adds the axis, or changes the one already setting
+//! that value, and runs. While the sweep is in force the part letters its
+//! values in the accent colour, the pointer over them names each, and a
+//! click on them opens the card again, where Remove takes the axis away.
+//! The run set is the one record of the sweep: the Corners & sweeps page
+//! shows the same axis, and its Values cell opens the same editor.
 
 use super::parts::{CanvasFacts, CanvasParts, canvas_design_view};
 use super::{DesignState, Model, SchematicSymbolContext, viewport::Viewport};
 use crate::state::{Component, ComponentType};
-use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice, ValueList, value_rows};
+use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice};
 use crate::workbench::framework::requests::{Drain, Request};
+use crate::workbench::surfaces::axis_values::{self, ValuesDraft};
 use rspice_design::schematic::label_position::InstanceText;
 use rspice_schematic_editor::view::design_view::DesignView;
 use rspice_schematic_editor::view::instance_text::{instance_texts_at, lettered_box, screen_rect};
 use rspice_schematic_editor::view::pointer_target::PointerTarget;
 use rspice_simulation_contract::run_set::{
-    self, PRINCIPAL_VALUE, RangeSpacing, RunSetDimension, RunSetDimensionKind, RunSetState,
-    RunSetTargets, RunSetValue, WrittenValues,
+    self, PRINCIPAL_VALUE, RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets,
+    WrittenValues,
 };
 use rspice_vocabulary::hierarchy_path::InstancePath;
 use std::collections::HashMap;
-
-#[cfg(test)]
-mod tests;
 
 /// What Sweep value asks of the run set, for the simulate feature to make
 /// one step of Undo of: `parameter` of the part `part` swept over what
@@ -56,122 +52,8 @@ pub struct PartSweepPopover {
     component: u64,
     part: InstancePath,
     parameter: String,
-    draft: SweepDraft,
+    draft: ValuesDraft,
     caret: Option<usize>,
-}
-
-/// What the card holds: the values listed one to a row, or a range from
-/// `from` to `to` in `points` points, evenly or `points` to a decade.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SweepDraft {
-    pub(crate) range: bool,
-    pub(crate) values: Vec<String>,
-    pub(crate) from: String,
-    pub(crate) to: String,
-    pub(crate) points: String,
-    pub(crate) log: bool,
-}
-
-/// How many points a range the reader has not set yet runs.
-const RANGE_POINTS: usize = 5;
-
-impl SweepDraft {
-    /// The card over the values an axis is written with, or, with none,
-    /// over `own`, the part's value, the list's first row.
-    pub(crate) fn of(written: Option<&WrittenValues>, own: &str) -> Self {
-        let mut draft = Self {
-            range: false,
-            values: vec![own.to_owned()],
-            from: own.to_owned(),
-            to: String::new(),
-            points: RANGE_POINTS.to_string(),
-            log: false,
-        };
-        match written {
-            None => {}
-            Some(WrittenValues::List { values }) => draft.values.clone_from(values),
-            Some(
-                written @ WrittenValues::Range {
-                    start,
-                    stop,
-                    spacing,
-                },
-            ) => {
-                draft.range = true;
-                draft.from.clone_from(start);
-                draft.to.clone_from(stop);
-                (draft.points, draft.log) = match spacing {
-                    RangeSpacing::Count { count } => (count.to_string(), false),
-                    RangeSpacing::PerDecade { points } => (points.to_string(), true),
-                    // A fixed step is the points it makes, evenly spaced.
-                    RangeSpacing::Step { .. } => (
-                        written
-                            .count(RunSetDimensionKind::InstanceParameter)
-                            .map_or_else(|_| RANGE_POINTS.to_string(), |count| count.to_string()),
-                        false,
-                    ),
-                };
-            }
-        }
-        draft
-    }
-
-    /// The values the run set's axis is written with: the list's, the
-    /// empty rows and those that do not read left out, or the range.
-    pub(crate) fn text(&self) -> String {
-        if self.range {
-            let spacing = if self.log {
-                format!("{}/dec", self.points.trim())
-            } else {
-                format!("n={}", self.points.trim())
-            };
-            format!("{}:{}:{spacing}", self.from.trim(), self.to.trim())
-        } else {
-            self.values
-                .iter()
-                .map(|value| value.trim())
-                .filter(|value| {
-                    run_set::read_value(value, RunSetDimensionKind::InstanceParameter).is_ok()
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        }
-    }
-
-    /// Why each row of the list does not read as a value, by row; an empty
-    /// row reads as nothing and is left out.
-    pub(crate) fn problems(&self) -> Vec<Option<String>> {
-        self.values
-            .iter()
-            .map(|value| {
-                let value = value.trim();
-                (!value.is_empty())
-                    .then(|| {
-                        run_set::read_value(value, RunSetDimensionKind::InstanceParameter).err()
-                    })
-                    .flatten()
-            })
-            .collect()
-    }
-
-    /// Turn to a range, or back to the list. A range not set yet starts on
-    /// the list's first and last values and as many points as it has.
-    pub(crate) fn set_range(&mut self, range: bool) {
-        if range && !self.range && self.to.trim().is_empty() {
-            let listed: Vec<&str> = self
-                .values
-                .iter()
-                .map(|value| value.trim())
-                .filter(|value| !value.is_empty())
-                .collect();
-            if let [first, .., last] = listed[..] {
-                self.from = first.to_owned();
-                self.to = last.to_owned();
-                self.points = listed.len().to_string();
-            }
-        }
-        self.range = range;
-    }
 }
 
 /// The unit `parameter` of `part` is written in, as the inspector states
@@ -284,9 +166,10 @@ pub(crate) fn open(state: &mut CanvasParts<'_>, id: u64, parameter: Option<&str>
         .iter()
         .find(|(name, _)| *name == parameter)
         .map_or("", |(_, value)| value.as_str());
-    let draft = SweepDraft::of(
+    let draft = ValuesDraft::of(
         axis_of(run_set, &path, &parameter).map(RunSetDimension::written),
         own,
+        RunSetDimensionKind::InstanceParameter,
     );
     state.design.interaction.text_entry = None;
     state.design.interaction.part_sweep = Some(PartSweepPopover {
@@ -298,98 +181,12 @@ pub(crate) fn open(state: &mut CanvasParts<'_>, id: u64, parameter: Option<&str>
     });
 }
 
-/// A value the axis runs as a plot's legend names its point, `1.77828k`,
-/// not in the seventeen digits the run reads it to.
-fn shown_value(value: &RunSetValue) -> String {
-    value.canonical.map_or_else(
-        || value.lexical.clone(),
-        |number| rspice_results::number_format::spice_coordinate(number, ""),
-    )
-}
-
 /// The machine the run set is held on, which bounds how many points it may
 /// make.
 fn machine_here() -> run_set::RunSetMachine {
     rspice_simulation::execution::run_set_machine(
         rspice_simulation::execution::run_memory::machine_memory(),
     )
-}
-
-/// What the run set makes with `draft` on the axis setting `parameter` of
-/// `part`: the line counting its points, with the other axes' when there
-/// are any ("4 × 4 of C2 = 16 points", short enough for one line of the
-/// card), and the values the axis runs; or why the run set would refuse
-/// it, the machine's budget named when it is too large.
-fn reckon(
-    run_set: &RunSetState,
-    part: &InstancePath,
-    parameter: &str,
-    draft: &str,
-    machine: run_set::RunSetMachine,
-) -> Result<(String, Vec<RunSetValue>), String> {
-    let targets = RunSetTargets::unchecked().on(machine);
-    let mut trial = run_set.clone();
-    let held = trial
-        .dimensions
-        .iter()
-        .position(|dimension| dimension.target.instance_parameter() == Some((part, parameter)));
-    let at = held.unwrap_or_else(|| {
-        trial.dimensions.push(RunSetDimension::new(
-            "sweep-draft",
-            RunSetDimensionKind::InstanceParameter,
-            &[],
-        ));
-        trial.dimensions.len() - 1
-    });
-    let axis = &mut trial.dimensions[at];
-    axis.set_values_for(draft, &targets)?;
-    axis.enabled = true;
-    let runs = axis.values().to_vec();
-    let own = runs.len();
-    if let Some(refusal) = run_set::space_refusal(&trial, &machine) {
-        return Err(refusal);
-    }
-    let points = |count: usize| {
-        if count == 1 {
-            "1 point".to_owned()
-        } else {
-            format!("{count} points")
-        }
-    };
-    let others: Vec<(usize, String)> = trial
-        .dimensions
-        .iter()
-        .enumerate()
-        .filter(|(index, dimension)| *index != at && dimension.enabled)
-        .map(|(_, dimension)| {
-            let name = dimension.target.instance_parameter().map_or_else(
-                || dimension.name.clone(),
-                |(part, parameter)| {
-                    let shown = shown_path(part);
-                    if parameter == PRINCIPAL_VALUE {
-                        shown
-                    } else {
-                        format!("{shown}:{parameter}")
-                    }
-                },
-            );
-            (dimension.values().len(), name)
-        })
-        .collect();
-    let total = run_set::forecast_point_count(&trial);
-    let product = others.iter().map(|(count, _)| *count).product::<usize>() * own;
-    let line = if others.is_empty() && total == own {
-        points(own)
-    } else if total == product {
-        let mut line = own.to_string();
-        for (count, name) in &others {
-            line.push_str(&format!(" \u{d7} {count} of {name}"));
-        }
-        format!("{line} = {}", points(total))
-    } else {
-        format!("{}; the run set makes {}", points(own), points(total))
-    };
-    Ok((line, runs))
 }
 
 /// What the card keeps clear of: the part's body with its name and value
@@ -457,30 +254,30 @@ pub(crate) fn show(
     let unit = parameter_unit(state.design, &part, &open.parameter);
     let shown = shown_path(&open.part);
     let title = format!("Sweep {shown} \u{b7} {noun}");
-    let held = axis_of(&state.model.sim_setup.run_set, &open.part, &open.parameter).is_some();
-    let problems = if open.draft.range {
-        Vec::new()
-    } else {
-        open.draft.problems()
-    };
-    let unread = problems.iter().flatten().next().map(String::as_str);
-    let written = open.draft.text();
-    let reckoned = (!written.is_empty()).then(|| {
-        reckon(
-            &state.model.sim_setup.run_set,
-            &open.part,
-            &open.parameter,
-            &written,
-            machine_here(),
-        )
-    });
-    // A row that does not read is marked in its own row, and the card says
-    // why it does not run; the line counts the values that do read.
-    let (derived, runs, refusal) = match &reckoned {
-        Some(Ok((line, runs))) => (line.as_str(), runs.as_slice(), unread),
-        Some(Err(reason)) => ("", &[][..], Some(unread.unwrap_or(reason))),
-        None => ("", &[][..], unread),
-    };
+    let name = format!("{shown} {noun}");
+    let run_set = &state.model.sim_setup.run_set;
+    let held = axis_of(run_set, &open.part, &open.parameter).is_some();
+    // The axis the card writes, on a copy of the run set: the one setting
+    // the parameter, or a new one, switched on as Run switches it.
+    let mut trial = run_set.clone();
+    let at = trial
+        .dimensions
+        .iter()
+        .position(|dimension| {
+            dimension.target.instance_parameter() == Some((&open.part, open.parameter.as_str()))
+        })
+        .unwrap_or_else(|| {
+            trial.dimensions.push(RunSetDimension::new(
+                "sweep-draft",
+                RunSetDimensionKind::InstanceParameter,
+                &[],
+            ));
+            trial.dimensions.len() - 1
+        });
+    trial.dimensions[at].enabled = true;
+    let reckoning = open
+        .draft
+        .reckon(trial, at, &RunSetTargets::unchecked().on(machine_here()));
     let footprint = footprint(
         &state.design_view(),
         &part,
@@ -500,91 +297,37 @@ pub(crate) fn show(
         .collect();
     let choice = CanvasEntry::new("part-sweep", &title, anchor)
         .beside(footprint, viewport.bounds)
-        .commit_enabled(matches!(reckoned, Some(Ok(_))) && unread.is_none())
-        .status(refusal.map_or(Ok(None), Err))
+        .commit_enabled(reckoning.writes)
+        .status(reckoning.refusal.as_deref().map_or(Ok(None), Err))
         .buttons("Cancel", "Run")
         .show(ctx, |rows| {
             removed = rows.heading(&title, held.then_some("Remove"));
             if options.len() > 1 {
                 picked = rows.select("Parameter", "part-sweep.parameter", &noun, &options);
             }
-            let mut form = usize::from(entry.draft.range);
-            if rows.segmented("part-sweep.form", &["List", "Range"], &mut form) {
-                entry.draft.set_range(form == 1);
-                entry.caret = (form == 0).then_some(0);
-            }
-            let (caret_field, typing) = if entry.draft.range {
-                let draft = &mut entry.draft;
-                let from = rows.quantity("From", &mut draft.from, &unit);
-                let to = rows.quantity("To", &mut draft.to, &unit);
-                let mut spacing = usize::from(draft.log);
-                if rows.choice(
-                    "Spacing",
-                    "part-sweep.spacing",
-                    &["Linear", "Log"],
-                    &mut spacing,
-                ) {
-                    draft.log = spacing == 1;
-                }
-                let per = if draft.log { "per decade" } else { "" };
-                let points = rows.quantity("Points", &mut draft.points, per);
-                rows.block(|ui| {
-                    value_rows(ui, "part-sweep.runs", runs.len(), &unit, 5, |index| {
-                        shown_value(&runs[index])
-                    });
-                });
-                let caret = from.id;
-                (
-                    Some(caret),
-                    [from, to, points]
-                        .into_iter()
-                        .find(egui::Response::has_focus),
-                )
-            } else {
-                let listed = rows.block(|ui| {
-                    ValueList::new(
-                        "part-sweep.values",
-                        &format!("{shown} {noun}"),
-                        &unit,
-                        "+ Add value",
-                    )
-                    .problems(&problems)
-                    .show(ui, &mut entry.draft.values, &mut entry.caret)
-                });
-                (None, listed.focused)
-            };
-            rows.derived_flush(derived);
-            // Escape is the card's: it closes the card, and the selection
-            // behind it stays as it was.
-            if let Some(response) = &typing {
-                ctx.memory_mut(|memory| {
-                    memory.set_focus_lock_filter(
-                        response.id,
-                        egui::EventFilter {
-                            horizontal_arrows: true,
-                            escape: true,
-                            ..Default::default()
-                        },
-                    );
-                });
-                crate::workbench::app_state::report_escape_owner(response);
-            }
-            caret_field
+            axis_values::edit(
+                rows,
+                &mut entry.draft,
+                &mut entry.caret,
+                &name,
+                &unit,
+                &reckoning,
+            )
         });
     if let Some(index) = picked
         && let Some((parameter, own)) = parameters.get(index)
         && *parameter != entry.parameter
     {
         entry.parameter.clone_from(parameter);
-        entry.draft = SweepDraft::of(
+        entry.draft = ValuesDraft::of(
             axis_of(&state.model.sim_setup.run_set, &entry.part, parameter)
                 .map(RunSetDimension::written),
             own,
+            RunSetDimensionKind::InstanceParameter,
         );
         entry.caret = Some(0);
         return;
     }
-    let name = format!("{shown} {noun}");
     if removed {
         if let Some(entry) = state.design.interaction.part_sweep.take() {
             state.workbench.outbox.push(PartSweepRequest {

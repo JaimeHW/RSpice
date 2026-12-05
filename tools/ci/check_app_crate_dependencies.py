@@ -72,11 +72,12 @@ ALLOWED: dict[str, set[str]] = {
     },
     # The workbench framework: the persisted model, the platform services, the
     # run tier's status, and the painting crates its chrome, docks and tools are
-    # drawn with; no feature, window or shell crate.
+    # drawn with, with the run-set contract for the axis-values editor the
+    # design and simulate features share; no feature, window or shell crate.
     "rspice-app-workbench": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-vocabulary",
         "rspice-ui-kit", "rspice-schematic-editor", "rspice-results-ui", "rspice-design",
-        "rspice-results",
+        "rspice-results", "rspice-simulation-contract",
     },
     # The sheets feature: the persisted model, the platform services, the
     # workbench framework it registers with, and the painting crates the sheet

@@ -1,5 +1,6 @@
 //! Canonical task-owner surfaces.
 
+pub mod axis_values;
 pub mod memory_bands;
 
 use egui::Ui;

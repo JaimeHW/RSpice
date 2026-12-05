@@ -1,19 +1,21 @@
-//! The card's rows and range, to the run set's axis and back.
+//! The editor's rows and range, to the run set's axis and back.
 
-use super::SweepDraft;
+use super::{Spacing, ValuesDraft};
 use rspice_simulation_contract::run_set::{RangeSpacing, RunSetDimensionKind, WrittenValues};
 
+const PART: RunSetDimensionKind = RunSetDimensionKind::InstanceParameter;
+
 /// What the axis reads back as, written from `draft`.
-fn written(draft: &SweepDraft) -> WrittenValues {
-    WrittenValues::parse(&draft.text(), RunSetDimensionKind::InstanceParameter)
-        .expect("the card writes values the run set reads")
+fn written(draft: &ValuesDraft) -> WrittenValues {
+    WrittenValues::parse(&draft.text(), draft.kind)
+        .expect("the editor writes values the run set reads")
 }
 
 /// A new sweep lists the part's own value first; the rows write a list,
 /// the empty ones left out, which reads back as the same rows.
 #[test]
 fn the_rows_write_a_list_and_read_back_as_rows() {
-    let mut draft = SweepDraft::of(None, "10k");
+    let mut draft = ValuesDraft::of(None, "10k", PART);
     assert!(!draft.range);
     assert_eq!(draft.values, ["10k"]);
 
@@ -24,7 +26,7 @@ fn the_rows_write_a_list_and_read_back_as_rows() {
             values: vec!["1k".into(), "2k".into(), "4k".into()]
         }
     );
-    let back = SweepDraft::of(Some(&written(&draft)), "10k");
+    let back = ValuesDraft::of(Some(&written(&draft)), "10k", PART);
     assert!(!back.range);
     assert_eq!(back.values, ["1k", "2k", "4k"]);
 }
@@ -33,7 +35,7 @@ fn the_rows_write_a_list_and_read_back_as_rows() {
 /// are not.
 #[test]
 fn a_bad_value_marks_its_own_row() {
-    let mut draft = SweepDraft::of(None, "10k");
+    let mut draft = ValuesDraft::of(None, "10k", PART);
     draft.values = vec!["1k".into(), "abc".into(), String::new(), "4k".into()];
     let problems = draft.problems();
     assert_eq!(problems.len(), 4);
@@ -50,7 +52,7 @@ fn a_bad_value_marks_its_own_row() {
 /// so many points a decade; each reads back as the range it was.
 #[test]
 fn a_range_writes_linear_or_log_points_and_reads_back() {
-    let mut draft = SweepDraft::of(None, "1k");
+    let mut draft = ValuesDraft::of(None, "1k", PART);
     draft.set_range(true);
     draft.to = "10k".into();
     draft.points = "4".into();
@@ -62,13 +64,13 @@ fn a_range_writes_linear_or_log_points_and_reads_back() {
             spacing: RangeSpacing::Count { count: 4 },
         }
     );
-    let back = SweepDraft::of(Some(&written(&draft)), "1k");
+    let back = ValuesDraft::of(Some(&written(&draft)), "1k", PART);
     assert_eq!(
-        (back.range, back.log, back.points.as_str()),
-        (true, false, "4")
+        (back.range, back.spacing, back.points.as_str()),
+        (true, Spacing::Linear, "4")
     );
 
-    draft.log = true;
+    draft.set_spacing(Spacing::Log);
     draft.to = "1meg".into();
     draft.points = "3".into();
     assert_eq!(
@@ -79,18 +81,56 @@ fn a_range_writes_linear_or_log_points_and_reads_back() {
             spacing: RangeSpacing::PerDecade { points: 3 },
         }
     );
-    let back = SweepDraft::of(Some(&written(&draft)), "1k");
+    let back = ValuesDraft::of(Some(&written(&draft)), "1k", PART);
     assert_eq!(
-        (back.range, back.log, back.from.as_str(), back.to.as_str()),
-        (true, true, "1k", "1meg")
+        (
+            back.range,
+            back.spacing,
+            back.from.as_str(),
+            back.to.as_str()
+        ),
+        (true, Spacing::Log, "1k", "1meg")
+    );
+}
+
+/// A stepped range opens as the step it was written with and writes it
+/// back unchanged; Step chosen on a linear range starts on the step its
+/// points have.
+#[test]
+fn a_stepped_range_keeps_its_step() {
+    let supply = RunSetDimensionKind::Supply;
+    let stepped = WrittenValues::parse("1:2:0.3", supply).expect("a stepped range");
+    let draft = ValuesDraft::of(Some(&stepped), "", supply);
+    assert_eq!(
+        (draft.range, draft.spacing, draft.step.as_str()),
+        (true, Spacing::Step, "0.3")
+    );
+    assert_eq!(written(&draft), stepped);
+
+    let mut draft = ValuesDraft::of(None, "1", supply);
+    draft.set_range(true);
+    draft.to = "2".into();
+    draft.points = "5".into();
+    draft.set_spacing(Spacing::Step);
+    assert_eq!(draft.step, "250m");
+    assert_eq!(
+        written(&draft),
+        WrittenValues::Range {
+            start: "1".into(),
+            stop: "2".into(),
+            spacing: RangeSpacing::Step {
+                step: "250m".into()
+            },
+        }
     );
 }
 
 /// Turning a list into a range starts it on the list's first and last
-/// values and as many points as it lists.
+/// values and as many points as it lists. An axis of process sections,
+/// whose values are names, stays a list.
 #[test]
 fn a_list_turned_into_a_range_starts_from_its_ends() {
-    let mut draft = SweepDraft::of(None, "10k");
+    let mut draft = ValuesDraft::of(None, "10k", PART);
     draft.values = vec!["1k".into(), "2k".into(), "8k".into()];
     draft.set_range(true);
     assert_eq!(
@@ -103,4 +143,10 @@ fn a_list_turned_into_a_range_starts_from_its_ends() {
     );
     draft.set_range(false);
     assert_eq!(draft.values, ["1k", "2k", "8k"], "the list stays");
+
+    let mut sections = ValuesDraft::listing("tt, ss", RunSetDimensionKind::ProcessSection);
+    assert_eq!(sections.values, ["tt", "ss"]);
+    assert!(!sections.takes_range());
+    sections.set_range(true);
+    assert!(!sections.range);
 }
