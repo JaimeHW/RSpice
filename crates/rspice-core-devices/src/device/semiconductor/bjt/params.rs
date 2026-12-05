@@ -1762,6 +1762,22 @@ impl Bjt {
             BjtChargeModel::LegacyGummelPoon => self.apply_legacy_spice_model_defaults(),
             BjtChargeModel::Vbic => self.apply_vbic_model_defaults(),
         }
+        if self.vbic_13 {
+            // vbic_1p3.va defaults RBI, RCI and RBP to zero (each then sits at
+            // its 1 mOhm floor) and HRCF to zero (no high-current factor);
+            // the 0.1 ohm and HRCF=1 defaults above are VBIC 1.2's.
+            for value in [
+                &mut self.rbi,
+                &mut self.rbi_nominal,
+                &mut self.rci,
+                &mut self.rci_nominal,
+                &mut self.rbp,
+                &mut self.rbp_nominal,
+                &mut self.hrcf,
+            ] {
+                *value = 0.0;
+            }
+        }
         if let Some(junctions) = &mut self.legacy_junction_params {
             junctions.base_resistance = None;
             junctions.excess_phase = None;
@@ -2132,9 +2148,10 @@ impl Bjt {
             self.gamm = v;
             self.gamm_nominal = self.gamm;
         }
+        // VBIC 1.3 takes HRCF=0 as no high-current factor, its default.
         if let Some(&v) = params.get("HRCF")
             && v.is_finite()
-            && v > 0.0
+            && (v > 0.0 || (self.vbic_13 && v == 0.0))
         {
             self.hrcf = v;
         }

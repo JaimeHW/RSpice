@@ -6168,9 +6168,10 @@ fn legacy_private_collector_preserves_external_bc_storage_and_checkpoint() {
 fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() {
     const CARD: &str = "IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 \
                         CJE=1p CJC=1p TNOM=27";
+    const BARE: &str = "IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RBX=5";
     // (label, base card, added parameters, Vb, Celsius, Xyce I(VC) and I(VB)
     // at LEVEL=11, then at LEVEL=12).
-    let rows: [(&str, &str, &str, f64, f64, [[f64; 2]; 2]); 9] = [
+    let rows: [(&str, &str, &str, f64, f64, [[f64; 2]; 2]); 11] = [
         (
             "VRT regional",
             CARD,
@@ -6268,6 +6269,29 @@ fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() 
             [
                 [-9.839672095207055e-2, -9.839672025092386e-4],
                 [-9.839672095632879e-2, -9.839672025092386e-4],
+            ],
+        ),
+        // RBI, RCI, RBP and HRCF default to zero in VBIC 1.3.
+        (
+            "default resistances",
+            BARE,
+            "IBEIP=1e-17",
+            0.85,
+            27.0,
+            [
+                [-1.806095423804093e-2, -1.806095325001522e-4],
+                [-1.806095424286032e-2, -1.806095325001522e-4],
+            ],
+        ),
+        (
+            "default HRCF",
+            BARE,
+            "RCI=50 VO=2 GAMM=1e-11",
+            0.85,
+            27.0,
+            [
+                [-1.806095423361614e-2, -1.806095334781085e-4],
+                [-1.806095423843553e-2, -1.806095334781085e-4],
             ],
         ),
     ];
