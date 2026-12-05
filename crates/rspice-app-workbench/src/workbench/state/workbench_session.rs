@@ -384,20 +384,12 @@ impl PlotWindow {
         ];
     }
 
-    /// Keep where the window stands, as the host reports it: its frame's
-    /// corner and its content's size, which are what it opens at. A window
-    /// the host finds on no monitor, its monitor unplugged since the session
-    /// was kept, goes back onto the main window's monitor on its next frame.
-    /// A minimized window stands nowhere on screen and keeps its place.
+    /// Keep where the window stands, as the host reports it, which is where
+    /// and at what size it opens. A window the host finds on no monitor,
+    /// its monitor unplugged since the session was kept, goes back onto the
+    /// main window's monitor on its next frame.
     pub fn observe(&mut self, info: &egui::ViewportInfo) {
-        let Some(inner) = info.inner_rect.filter(|_| info.minimized != Some(true)) else {
-            return;
-        };
-        let corner = info.outer_rect.unwrap_or(inner).min;
-        self.bounds.position = Some([corner.x, corner.y]);
-        self.bounds.inner_size = [inner.width(), inner.height()];
-        self.bounds.monitor_size = info.monitor_size.map(|size| [size.x, size.y]);
-        if info.monitor_size.is_none() {
+        if self.bounds.record(info) && self.bounds.is_off_screen() {
             self.bounds.recovery_pending = true;
         }
     }
