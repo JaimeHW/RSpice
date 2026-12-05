@@ -136,15 +136,13 @@ impl BackgroundTaskAttention {
 }
 
 /// Durable workspace preferences whose values have concrete workbench
-/// consumers. Unknown fields round-trip for forward compatibility.
+/// consumers.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct WorkspacePreferences {
     preset: WorkspacePreset,
     console_on_launch: ConsoleLaunchBehavior,
     background_task_attention: BackgroundTaskAttention,
-    #[serde(flatten)]
-    unknown: BTreeMap<String, Value>,
 }
 
 impl WorkspacePreferences {
@@ -173,39 +171,6 @@ impl WorkspacePreferences {
 
     pub fn set_background_task_attention(&mut self, attention: BackgroundTaskAttention) {
         self.background_task_attention = attention;
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum WorkspacePreferencesStorage {
-    Current(WorkspacePreferences),
-    Future(Value),
-}
-
-impl Default for WorkspacePreferencesStorage {
-    fn default() -> Self {
-        Self::Current(WorkspacePreferences::default())
-    }
-}
-
-impl WorkspacePreferencesStorage {
-    fn current(&self) -> Option<&WorkspacePreferences> {
-        match self {
-            Self::Current(preferences) => Some(preferences),
-            Self::Future(_) => None,
-        }
-    }
-
-    fn current_mut(&mut self) -> Result<&mut WorkspacePreferences, &'static str> {
-        match self {
-            Self::Current(preferences) => Ok(preferences),
-            Self::Future(_) => Err("workspace preferences were written by an incompatible build"),
-        }
-    }
-
-    fn is_default(&self) -> bool {
-        matches!(self, Self::Current(preferences) if preferences == &WorkspacePreferences::default())
     }
 }
 
@@ -301,8 +266,6 @@ impl EngineeringExportFormat {
 }
 
 /// Durable user defaults for result presentation with actual runtime owners.
-/// Unknown fields are retained so a newer build can round-trip through this
-/// version without losing additions to the Results domain.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 pub struct ResultsPreferences {
@@ -310,8 +273,6 @@ pub struct ResultsPreferences {
     cursor_interpolation: CursorInterpolation,
     complex_number_display: ComplexNumberDisplay,
     engineering_export: EngineeringExportFormat,
-    #[serde(flatten)]
-    unknown: BTreeMap<String, Value>,
 }
 
 impl ResultsPreferences {
@@ -382,127 +343,6 @@ impl ResultPresentationPolicy {
     }
 }
 
-/// Forward-compatible storage for the complete Results domain. If a future
-/// schema changes the root shape, retain it verbatim and run current defaults
-/// rather than invalidating the complete recoverable application session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum ResultsPreferencesStorage {
-    Current(ResultsPreferences),
-    Future(Value),
-}
-
-impl Default for ResultsPreferencesStorage {
-    fn default() -> Self {
-        Self::Current(ResultsPreferences::default())
-    }
-}
-
-impl ResultsPreferencesStorage {
-    fn current(&self) -> Option<&ResultsPreferences> {
-        match self {
-            Self::Current(preferences) => Some(preferences),
-            Self::Future(_) => None,
-        }
-    }
-
-    fn current_mut(&mut self) -> Result<&mut ResultsPreferences, &'static str> {
-        match self {
-            Self::Current(preferences) => Ok(preferences),
-            Self::Future(_) => Err("results preferences were written by an incompatible build"),
-        }
-    }
-
-    fn is_default(&self) -> bool {
-        matches!(self, Self::Current(preferences) if preferences == &ResultsPreferences::default())
-    }
-}
-
-/// Forward-compatible root wrapper. Future non-object or otherwise
-/// incompatible unit domains are retained verbatim and resolve to safe
-/// defaults instead of invalidating the entire recoverable session.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-enum UnitsPreferencesStorage {
-    Current(UnitsPreferences),
-    Future(Value),
-}
-
-/// Device/user-owned reusable hardcopy mappings. A future incompatible value
-/// is retained verbatim so one preference domain cannot invalidate session
-/// recovery for every other domain.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum PersonalPrintMappingPresetStorage {
-    Current(PrintMappingPresetCatalog),
-    Future(Value),
-}
-
-impl Default for PersonalPrintMappingPresetStorage {
-    fn default() -> Self {
-        Self::Current(PrintMappingPresetCatalog::new(
-            PrintMappingCatalogOwner::Personal,
-        ))
-    }
-}
-
-impl PersonalPrintMappingPresetStorage {
-    fn current(&self) -> Option<&PrintMappingPresetCatalog> {
-        match self {
-            Self::Current(catalog) if catalog.owner() == PrintMappingCatalogOwner::Personal => {
-                Some(catalog)
-            }
-            Self::Current(_) | Self::Future(_) => None,
-        }
-    }
-
-    #[cfg(test)]
-    fn current_mut(&mut self) -> Result<&mut PrintMappingPresetCatalog, &'static str> {
-        match self {
-            Self::Current(catalog) if catalog.owner() == PrintMappingCatalogOwner::Personal => {
-                Ok(catalog)
-            }
-            Self::Current(_) => Err("personal print mappings contain a non-personal owner"),
-            Self::Future(_) => Err("personal print mappings were written by an incompatible build"),
-        }
-    }
-
-    fn is_default(&self) -> bool {
-        matches!(
-            self,
-            Self::Current(catalog)
-                if catalog
-                    == &PrintMappingPresetCatalog::new(PrintMappingCatalogOwner::Personal)
-        )
-    }
-}
-
-impl Default for UnitsPreferencesStorage {
-    fn default() -> Self {
-        Self::Current(UnitsPreferences::default())
-    }
-}
-
-impl UnitsPreferencesStorage {
-    fn current(&self) -> Option<&UnitsPreferences> {
-        match self {
-            Self::Current(preferences) => Some(preferences),
-            Self::Future(_) => None,
-        }
-    }
-
-    fn current_mut(&mut self) -> Result<&mut UnitsPreferences, &'static str> {
-        match self {
-            Self::Current(preferences) => Ok(preferences),
-            Self::Future(_) => Err("units preferences were written by an incompatible build"),
-        }
-    }
-
-    fn is_default(&self) -> bool {
-        matches!(self, Self::Current(preferences) if preferences.is_empty())
-    }
-}
-
 /// The sizes a source editor's text comes in, in points.
 const EDITOR_FONT_SIZES: [f32; 9] = [9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 16.0, 18.0, 20.0];
 
@@ -512,7 +352,6 @@ pub enum ChoicePreference {
     InterfaceScale,
     EditorFontSize,
     MinimumTouchTarget,
-    UnitSystem,
     EngineeringSuffixes,
     FrequencyDisplay,
     TemperatureDisplay,
@@ -523,11 +362,9 @@ pub enum ChoicePreference {
     DecimalSeparatorInput,
     #[serde(rename = "schematic-grid-default")]
     SchematicGrid,
-    OperatingPointAnnotation,
     WireJunctionBehavior,
     SelectionCrossingPolicy,
     NetNamingPolicy,
-    PropertyCommitPolicy,
     DefaultSolverPreset,
     ConvergenceFailurePolicy,
     CheckpointPolicy,
@@ -539,9 +376,6 @@ pub enum ChoicePreference {
     DiagnosticArtifact,
     CursorInterpolation,
     ComplexNumberDisplay,
-    FamilyTraceLabeling,
-    DefaultAxisPolicy,
-    MeasurementEvaluation,
     EngineeringExport,
     DefaultComputeTarget,
     QueuePriority,
@@ -581,11 +415,10 @@ pub enum ChoicePreference {
 }
 
 impl ChoicePreference {
-    pub const ALL: [Self; 55] = [
+    pub const ALL: [Self; 49] = [
         Self::InterfaceScale,
         Self::EditorFontSize,
         Self::MinimumTouchTarget,
-        Self::UnitSystem,
         Self::EngineeringSuffixes,
         Self::FrequencyDisplay,
         Self::TemperatureDisplay,
@@ -595,11 +428,9 @@ impl ChoicePreference {
         Self::TimeFrequencyInput,
         Self::DecimalSeparatorInput,
         Self::SchematicGrid,
-        Self::OperatingPointAnnotation,
         Self::WireJunctionBehavior,
         Self::SelectionCrossingPolicy,
         Self::NetNamingPolicy,
-        Self::PropertyCommitPolicy,
         Self::DefaultSolverPreset,
         Self::ConvergenceFailurePolicy,
         Self::CheckpointPolicy,
@@ -611,9 +442,6 @@ impl ChoicePreference {
         Self::DiagnosticArtifact,
         Self::CursorInterpolation,
         Self::ComplexNumberDisplay,
-        Self::FamilyTraceLabeling,
-        Self::DefaultAxisPolicy,
-        Self::MeasurementEvaluation,
         Self::EngineeringExport,
         Self::DefaultComputeTarget,
         Self::QueuePriority,
@@ -644,7 +472,6 @@ impl ChoicePreference {
             Self::InterfaceScale => "interface-scale",
             Self::EditorFontSize => "editor-font-size",
             Self::MinimumTouchTarget => "minimum-touch-target",
-            Self::UnitSystem => "unit-system",
             Self::EngineeringSuffixes => "engineering-suffixes",
             Self::FrequencyDisplay => "frequency-display",
             Self::TemperatureDisplay => "temperature-display",
@@ -654,11 +481,9 @@ impl ChoicePreference {
             Self::TimeFrequencyInput => "time-frequency-input",
             Self::DecimalSeparatorInput => "decimal-separator-input",
             Self::SchematicGrid => "schematic-grid-default",
-            Self::OperatingPointAnnotation => "operating-point-annotation",
             Self::WireJunctionBehavior => "wire-junction-behavior",
             Self::SelectionCrossingPolicy => "selection-crossing-policy",
             Self::NetNamingPolicy => "net-naming-policy",
-            Self::PropertyCommitPolicy => "property-commit-policy",
             Self::DefaultSolverPreset => "default-solver-preset",
             Self::ConvergenceFailurePolicy => "convergence-failure-policy",
             Self::CheckpointPolicy => "checkpoint-policy",
@@ -670,9 +495,6 @@ impl ChoicePreference {
             Self::DiagnosticArtifact => "diagnostic-artifact",
             Self::CursorInterpolation => "cursor-interpolation",
             Self::ComplexNumberDisplay => "complex-number-display",
-            Self::FamilyTraceLabeling => "family-trace-labeling",
-            Self::DefaultAxisPolicy => "default-axis-policy",
-            Self::MeasurementEvaluation => "measurement-evaluation",
             Self::EngineeringExport => "engineering-export",
             Self::DefaultComputeTarget => "default-compute-target",
             Self::QueuePriority => "queue-priority",
@@ -701,11 +523,9 @@ impl ChoicePreference {
 
     const fn max_value(self) -> u8 {
         match self {
-            Self::UnitSystem
-            | Self::TemperatureDisplay
+            Self::TemperatureDisplay
             | Self::LayoutCoordinateDisplay
             | Self::SchematicGrid
-            | Self::OperatingPointAnnotation
             | Self::SelectionCrossingPolicy
             | Self::ConvergenceFailurePolicy
             | Self::CheckpointPolicy
@@ -715,8 +535,6 @@ impl ChoicePreference {
             | Self::DiagnosticArtifact
             | Self::CursorInterpolation
             | Self::ComplexNumberDisplay
-            | Self::FamilyTraceLabeling
-            | Self::DefaultAxisPolicy
             | Self::EngineeringExport
             | Self::DefaultComputeTarget
             | Self::QueuePriority
@@ -732,10 +550,8 @@ impl ChoicePreference {
             | Self::TimeFrequencyInput
             | Self::DecimalSeparatorInput
             | Self::NetNamingPolicy
-            | Self::PropertyCommitPolicy
             | Self::IncrementalResultReuse
             | Self::LiveResultStreaming
-            | Self::MeasurementEvaluation
             | Self::RuntimeEnvironment
             | Self::TransferPolicy
             | Self::PreemptionTimeout
@@ -765,19 +581,6 @@ impl ChoicePreference {
             Self::EditorFontSize | Self::SchematicGrid => 2,
             _ => 0,
         }
-    }
-
-    const fn is_runtime_consumed(self) -> bool {
-        !matches!(
-            self,
-            Self::FamilyTraceLabeling
-                | Self::DefaultAxisPolicy
-                | Self::MeasurementEvaluation
-                // Operating-point annotation is View > Visibility's, and a
-                // property edit always applies whole.
-                | Self::OperatingPointAnnotation
-                | Self::PropertyCommitPolicy
-        )
     }
 }
 
@@ -969,7 +772,6 @@ pub enum FolderListPreference {
 }
 
 impl FolderListPreference {
-    #[cfg(any(test, feature = "test-support"))]
     pub const ALL: [Self; 1] = [Self::LibraryFolders];
 
     pub const fn stable_id(self) -> &'static str {
@@ -977,16 +779,6 @@ impl FolderListPreference {
             Self::LibraryFolders => "library-folders",
         }
     }
-}
-
-/// One stored folder list. A value this build cannot read is kept as it was
-/// found and reads as no folders, so it cannot take every other preference
-/// down with it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum FolderListStorage {
-    Current(Vec<std::path::PathBuf>),
-    Future(Value),
 }
 
 /// Why a folder cannot join a stored list, or `None` when it can.
@@ -1001,86 +793,85 @@ fn folder_refusal(folder: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// User/device overrides consumed by the workbench at runtime. Missing values
-/// read as the reviewed zero/false defaults.
+/// User/device overrides consumed by the workbench at runtime. A setting
+/// left at what the build ships is not stored, so every field is optional and
+/// an absent one reads as that shipped value.
+///
+/// Choices, toggles and scalars are stored by their stable ids, each value
+/// checked by its typed accessor, so one damaged value reads as its default
+/// without taking the others down; [`Self::normalize`] drops what no setting
+/// names.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
-    /// String-keyed wire storage keeps a newer preference from invalidating
-    /// the complete recoverable application session in an older build.
-    /// Known keys are validated through the typed accessors below; unknown
-    /// keys are retained byte-semantically for a later compatible build.
-    choices: BTreeMap<String, Value>,
-    toggles: BTreeMap<String, Value>,
-    scalars: BTreeMap<String, Value>,
-    /// Absent from a file written before the first folder list existed, which
-    /// therefore reads as every list empty.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    folders: BTreeMap<String, FolderListStorage>,
-    #[serde(skip_serializing_if = "WorkspacePreferencesStorage::is_default")]
-    workspace: WorkspacePreferencesStorage,
-    #[serde(skip_serializing_if = "ResultsPreferencesStorage::is_default")]
-    results: ResultsPreferencesStorage,
-    #[serde(skip_serializing_if = "UnitsPreferencesStorage::is_default")]
-    units: UnitsPreferencesStorage,
-    #[serde(
-        rename = "print-mapping-presets",
-        skip_serializing_if = "PersonalPrintMappingPresetStorage::is_default"
-    )]
-    personal_print_mapping_presets: PersonalPrintMappingPresetStorage,
+    choices: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    toggles: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    scalars: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    folders: BTreeMap<String, Vec<std::path::PathBuf>>,
+    #[serde(skip_serializing_if = "is_default")]
+    workspace: WorkspacePreferences,
+    #[serde(skip_serializing_if = "is_default")]
+    results: ResultsPreferences,
+    #[serde(skip_serializing_if = "UnitsPreferences::is_empty")]
+    units: UnitsPreferences,
+    #[serde(rename = "print-mapping-presets", skip_serializing_if = "is_default")]
+    personal_print_mapping_presets: PersonalPrintMappings,
     shortcuts: ShortcutProfileLibrary,
-    /// Forward-compatible typed domains that this build does not understand.
-    #[serde(flatten)]
-    unknown_domains: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "is_default")]
+    component_shelf: ComponentShelfPreferences,
+    #[serde(skip_serializing_if = "is_default")]
+    drawing_sheet: DrawingSheetPersonalPreferences,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Reusable hardcopy mappings owned by this user: a catalog of personal
+/// ownership, empty when nothing is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct PersonalPrintMappings(PrintMappingPresetCatalog);
+
+impl Default for PersonalPrintMappings {
+    fn default() -> Self {
+        Self(PrintMappingPresetCatalog::new(
+            PrintMappingCatalogOwner::Personal,
+        ))
+    }
 }
 
 impl UserPreferences {
-    /// Typed Workspace preferences when the stored domain is compatible with
-    /// this build. A future incompatible root is retained without being
-    /// mistaken for an enforceable runtime policy.
     #[must_use]
-    pub fn workspace(&self) -> Option<&WorkspacePreferences> {
-        self.workspace.current()
+    pub const fn workspace(&self) -> &WorkspacePreferences {
+        &self.workspace
     }
 
-    pub fn workspace_mut(&mut self) -> Result<&mut WorkspacePreferences, &'static str> {
-        self.workspace.current_mut()
+    pub fn workspace_mut(&mut self) -> &mut WorkspacePreferences {
+        &mut self.workspace
     }
 
-    /// Typed Units preferences when the stored domain is compatible with this
-    /// build. An incompatible future root remains preserved on the wire.
     #[must_use]
     #[cfg(test)]
-    pub fn units(&self) -> Option<&UnitsPreferences> {
-        self.units.current()
+    pub const fn units(&self) -> &UnitsPreferences {
+        &self.units
     }
 
     /// Immutable display/input policy for one UI transaction.
     #[must_use]
     pub fn quantity_presentation_policy(&self) -> QuantityPresentationPolicy {
-        self.units.current().map_or_else(
-            QuantityPresentationPolicy::default,
-            UnitsPreferences::presentation_policy,
-        )
+        self.units.presentation_policy()
     }
 
-    /// Typed Results preferences when the stored domain is compatible with
-    /// this build. An incompatible future root is retained and resolves to
-    /// safe current defaults instead of invalidating the session.
-    #[must_use]
-    #[cfg(test)]
-    pub fn results(&self) -> Option<&ResultsPreferences> {
-        self.results.current()
-    }
-
-    /// Personal publication presets owned by this user/device profile. An
-    /// incompatible or wrongly scoped persisted root is retained but never
-    /// exposed as enforceable runtime policy.
     /// Reusable hardcopy mappings owned by this personal profile. Document
     /// and project mappings are rejected by the typed catalog.
     #[must_use]
-    pub fn personal_print_mapping_presets(&self) -> Option<&PrintMappingPresetCatalog> {
-        self.personal_print_mapping_presets.current()
+    pub const fn personal_print_mapping_presets(&self) -> &PrintMappingPresetCatalog {
+        &self.personal_print_mapping_presets.0
     }
 
     #[cfg(test)]
@@ -1088,11 +879,7 @@ impl UserPreferences {
         &mut self,
         table: PrintMappingTable,
     ) -> Result<PrintMappingSaveReceipt, PrintMappingPersistenceError> {
-        let catalog = self
-            .personal_print_mapping_presets
-            .current_mut()
-            .map_err(|message| PrintMappingPersistenceError::InvalidMapping(message.to_owned()))?;
-        catalog.save(table)
+        self.personal_print_mapping_presets.0.save(table)
     }
 
     pub fn replace_personal_print_mapping_presets(
@@ -1104,16 +891,13 @@ impl UserPreferences {
                 "replacement personal print-mapping catalog has non-personal ownership".to_owned(),
             ));
         }
-        self.personal_print_mapping_presets = PersonalPrintMappingPresetStorage::Current(catalog);
+        self.personal_print_mapping_presets = PersonalPrintMappings(catalog);
         Ok(())
     }
 
     #[must_use]
     pub fn result_presentation_policy(&self) -> ResultPresentationPolicy {
-        self.results.current().map_or_else(
-            ResultPresentationPolicy::default,
-            ResultsPreferences::presentation_policy,
-        )
+        self.results.presentation_policy()
     }
 
     #[must_use]
@@ -1142,8 +926,7 @@ impl UserPreferences {
         if is_units_choice(key) {
             return self
                 .units
-                .current()
-                .and_then(|units| units.compatibility_index(key.stable_id()))
+                .compatibility_index(key.stable_id())
                 .unwrap_or_default();
         }
         let results = self.result_presentation_policy();
@@ -1155,9 +938,6 @@ impl UserPreferences {
         };
         if value != usize::MAX {
             return value;
-        }
-        if !key.is_runtime_consumed() {
-            return 0;
         }
         usize::from(
             self.choices
@@ -1187,30 +967,24 @@ impl UserPreferences {
         if is_units_choice(key) {
             return self
                 .units
-                .current_mut()?
                 .set_compatibility_index(key.stable_id(), value)
                 .expect("the units choice set is kept in sync with its compatibility adapter");
         }
         match key {
             ChoicePreference::CursorInterpolation => {
-                self.results.current_mut()?.cursor_interpolation =
-                    CursorInterpolation::from_index(value)?;
+                self.results.cursor_interpolation = CursorInterpolation::from_index(value)?;
                 return Ok(());
             }
             ChoicePreference::ComplexNumberDisplay => {
-                self.results.current_mut()?.complex_number_display =
-                    ComplexNumberDisplay::from_index(value)?;
+                self.results.complex_number_display = ComplexNumberDisplay::from_index(value)?;
                 return Ok(());
             }
             ChoicePreference::EngineeringExport => {
-                self.results.current_mut()?.engineering_export =
+                self.results.engineering_export =
                     EngineeringExportFormat::from_runtime_index(value)?;
                 return Ok(());
             }
             _ => {}
-        }
-        if !key.is_runtime_consumed() {
-            return Err("preference no longer has a runtime owner");
         }
         let value = u8::try_from(value).map_err(|_| "choice index is not representable")?;
         if value > key.max_value() {
@@ -1242,43 +1016,36 @@ impl UserPreferences {
     ) {
         for key in choices {
             if is_units_choice(*key) {
-                if let Ok(units) = self.units.current_mut() {
-                    // The shipped value's own index, not 0: a choice's default
-                    // need not be its first row.
-                    let shipped = UnitsPreferences::default()
-                        .compatibility_index(key.stable_id())
-                        .unwrap_or(0);
-                    let _ = units.set_compatibility_index(key.stable_id(), shipped);
-                }
+                // The shipped value's own index, not 0: a choice's default
+                // need not be its first row.
+                let shipped = UnitsPreferences::default()
+                    .compatibility_index(key.stable_id())
+                    .unwrap_or(0);
+                let _ = self.units.set_compatibility_index(key.stable_id(), shipped);
                 continue;
             }
-            if let Ok(results) = self.results.current_mut() {
-                match key {
-                    ChoicePreference::CursorInterpolation => {
-                        results.cursor_interpolation = CursorInterpolation::default();
-                        continue;
-                    }
-                    ChoicePreference::ComplexNumberDisplay => {
-                        results.complex_number_display = ComplexNumberDisplay::default();
-                        continue;
-                    }
-                    ChoicePreference::EngineeringExport => {
-                        results.engineering_export = EngineeringExportFormat::default();
-                        continue;
-                    }
-                    _ => {}
+            let results = &mut self.results;
+            match key {
+                ChoicePreference::CursorInterpolation => {
+                    results.cursor_interpolation = CursorInterpolation::default();
+                }
+                ChoicePreference::ComplexNumberDisplay => {
+                    results.complex_number_display = ComplexNumberDisplay::default();
+                }
+                ChoicePreference::EngineeringExport => {
+                    results.engineering_export = EngineeringExportFormat::default();
+                }
+                _ => {
+                    self.choices.remove(key.stable_id());
                 }
             }
-            self.choices.remove(key.stable_id());
         }
         for key in toggles {
             self.toggles.remove(key.stable_id());
         }
         for key in scalars {
             if *key == ScalarPreference::DisplayedSignificantDigits {
-                if let Ok(results) = self.results.current_mut() {
-                    results.displayed_significant_digits = DisplayedSignificantDigits::default();
-                }
+                self.results.displayed_significant_digits = DisplayedSignificantDigits::default();
                 continue;
             }
             self.scalars.remove(key.stable_id());
@@ -1324,7 +1091,7 @@ impl UserPreferences {
         if key == ScalarPreference::DisplayedSignificantDigits {
             let value = u8::try_from(value)
                 .map_err(|_| "displayed significant digits are not representable by this build")?;
-            self.results.current_mut()?.displayed_significant_digits =
+            self.results.displayed_significant_digits =
                 DisplayedSignificantDigits::try_from(value)?;
             return Ok(());
         }
@@ -1341,14 +1108,10 @@ impl UserPreferences {
         Ok(())
     }
 
-    /// The folders stored under `key`, in search order. A stored value this
-    /// build cannot read is no folders.
+    /// The folders stored under `key`, in search order.
     #[must_use]
     pub fn folders(&self, key: FolderListPreference) -> &[std::path::PathBuf] {
-        match self.folders.get(key.stable_id()) {
-            Some(FolderListStorage::Current(folders)) => folders,
-            Some(FolderListStorage::Future(_)) | None => &[],
-        }
+        self.folders.get(key.stable_id()).map_or(&[], Vec::as_slice)
     }
 
     /// Store `folders` under `key`, in the order given. Each has to be a full
@@ -1371,10 +1134,7 @@ impl UserPreferences {
         if folders.is_empty() {
             self.folders.remove(key.stable_id());
         } else {
-            self.folders.insert(
-                key.stable_id().to_owned(),
-                FolderListStorage::Current(folders),
-            );
+            self.folders.insert(key.stable_id().to_owned(), folders);
         }
         Ok(())
     }
@@ -1388,37 +1148,37 @@ impl UserPreferences {
     }
 
     pub fn normalize(&mut self) {
-        for key in ChoicePreference::ALL {
-            if !key.is_runtime_consumed()
-                || self
-                    .choices
-                    .get(key.stable_id())
-                    .and_then(Value::as_u64)
-                    .is_none_or(|value| value > u64::from(key.max_value()))
-            {
-                self.choices.remove(key.stable_id());
-            }
-        }
-        for key in TogglePreference::ALL {
-            if self
-                .toggles
-                .get(key.stable_id())
-                .is_some_and(|value| !value.is_boolean())
-            {
-                self.toggles.remove(key.stable_id());
-            }
-        }
-        for key in ScalarPreference::ALL {
-            let (minimum, maximum) = key.bounds();
-            if self
-                .scalars
-                .get(key.stable_id())
-                .and_then(Value::as_u64)
-                .and_then(|value| u32::try_from(value).ok())
-                .is_none_or(|value| !(minimum..=maximum).contains(&value))
-            {
-                self.scalars.remove(key.stable_id());
-            }
+        self.choices.retain(|id, value| {
+            ChoicePreference::ALL.iter().any(|key| {
+                key.stable_id() == id
+                    && value
+                        .as_u64()
+                        .is_some_and(|value| value <= u64::from(key.max_value()))
+            })
+        });
+        self.toggles.retain(|id, value| {
+            value.is_boolean()
+                && TogglePreference::ALL
+                    .iter()
+                    .any(|key| key.stable_id() == id)
+        });
+        self.scalars.retain(|id, value| {
+            ScalarPreference::ALL.iter().any(|key| {
+                let (minimum, maximum) = key.bounds();
+                key.stable_id() == id
+                    && value
+                        .as_u64()
+                        .and_then(|value| u32::try_from(value).ok())
+                        .is_some_and(|value| (minimum..=maximum).contains(&value))
+            })
+        });
+        self.folders.retain(|id, _| {
+            FolderListPreference::ALL
+                .iter()
+                .any(|key| key.stable_id() == id)
+        });
+        if self.personal_print_mapping_presets.0.owner() != PrintMappingCatalogOwner::Personal {
+            self.personal_print_mapping_presets = PersonalPrintMappings::default();
         }
     }
 
@@ -1615,50 +1375,27 @@ impl UserPreferences {
     }
 
     /// The Component shelf's personal pin set and placement history.
-    ///
-    /// A domain written by an incompatible future build reads as the default,
-    /// and is retained on the wire rather than overwritten, exactly as the
-    /// other typed domains here behave.
     #[must_use]
     pub fn component_shelf(&self) -> ComponentShelfPreferences {
-        self.unknown_domains
-            .get(COMPONENT_SHELF_STORAGE_KEY)
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default()
+        self.component_shelf.clone()
     }
 
-    /// Atomically replace the Component-shelf domain.
-    ///
-    /// A set equal to the default is removed rather than written, so a reader
-    /// who pins and then unpins back to the shipped state leaves no residue —
-    /// and, because the default is `pinned: None`, gets the shipped pin set
+    /// Replace the Component-shelf domain. A set equal to the default is not
+    /// written, and because the default is `pinned: None`, a reader who pins
+    /// and then unpins back to the shipped state gets the shipped pin set
     /// back. An explicitly emptied set is not the default and is kept.
     pub fn set_component_shelf(&mut self, shelf: ComponentShelfPreferences) {
-        if shelf == ComponentShelfPreferences::default() {
-            self.unknown_domains.remove(COMPONENT_SHELF_STORAGE_KEY);
-            return;
-        }
-        let Ok(value) = serde_json::to_value(shelf) else {
-            // Both fields are string lists; encoding cannot fail. Dropping the
-            // write is still better than poisoning the domain.
-            log::error!("Could not encode Component-shelf preferences");
-            return;
-        };
-        self.unknown_domains
-            .insert(COMPONENT_SHELF_STORAGE_KEY.to_owned(), value);
+        self.component_shelf = shelf;
     }
 }
-
-const COMPONENT_SHELF_STORAGE_KEY: &str = "component-shelf";
 
 /// The Component shelf's personal pin set and placement history.
 ///
 /// The entries are the shelf's own stable keys: the navigator owns that
 /// vocabulary and this domain owns only its durability, so a shelf row family
-/// added later needs no change here. An entry this build cannot resolve is
-/// retained rather than dropped — a pin must survive the library that holds
-/// its part being detached and reattached.
+/// added later needs no change here. An entry no attached library resolves is
+/// kept rather than dropped: a pin must survive the library that holds its
+/// part being detached and reattached.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ComponentShelfPreferences {
@@ -1673,8 +1410,7 @@ pub struct ComponentShelfPreferences {
 const fn is_units_choice(key: ChoicePreference) -> bool {
     matches!(
         key,
-        ChoicePreference::UnitSystem
-            | ChoicePreference::EngineeringSuffixes
+        ChoicePreference::EngineeringSuffixes
             | ChoicePreference::FrequencyDisplay
             | ChoicePreference::TemperatureDisplay
             | ChoicePreference::CopiedValueFormat
@@ -1789,7 +1525,7 @@ mod tests {
             .set_choice(ChoicePreference::AngleDisplay, 1)
             .unwrap();
 
-        let units = preferences.units().unwrap();
+        let units = preferences.units();
         assert_eq!(
             units.frequency_display(),
             rspice_vocabulary::quantity::FrequencyDisplay::RadiansPerSecond
@@ -1808,26 +1544,8 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_future_units_root_is_retained_and_fail_closed() {
-        let mut preferences: UserPreferences =
-            serde_json::from_str(r#"{"units":17,"choices":{"frequency-display":1}}"#).unwrap();
-        preferences.normalize();
-
-        assert!(preferences.units().is_none());
-        assert_eq!(preferences.choice(ChoicePreference::FrequencyDisplay), 0);
-        assert!(
-            preferences
-                .set_choice(ChoicePreference::FrequencyDisplay, 1)
-                .is_err()
-        );
-        assert_eq!(serde_json::to_value(preferences).unwrap()["units"], 17);
-    }
-
-    #[test]
-    fn results_controls_write_a_typed_domain_and_round_trip_unknown_fields() {
-        let mut preferences: UserPreferences =
-            serde_json::from_str(r#"{"results":{"future-render-contract":{"version":2}}}"#)
-                .unwrap();
+    fn results_controls_write_a_typed_domain() {
+        let mut preferences = UserPreferences::default();
         preferences
             .set_scalar(ScalarPreference::DisplayedSignificantDigits, 11)
             .unwrap();
@@ -1864,33 +1582,12 @@ mod tests {
             encoded["results"]["engineering-export"],
             "touchstone-where-compatible"
         );
-        assert_eq!(encoded["results"]["future-render-contract"]["version"], 2);
         assert!(encoded["choices"].get("complex-number-display").is_none());
         assert!(
             encoded["scalars"]
                 .get("displayed-significant-digits")
                 .is_none()
         );
-    }
-
-    #[test]
-    fn incompatible_future_results_root_is_retained_and_fail_closed() {
-        let mut preferences: UserPreferences =
-            serde_json::from_str(r#"{"results":17,"choices":{"complex-number-display":1}}"#)
-                .unwrap();
-        preferences.normalize();
-
-        assert!(preferences.results().is_none());
-        assert_eq!(
-            preferences.choice(ChoicePreference::ComplexNumberDisplay),
-            0
-        );
-        assert!(
-            preferences
-                .set_choice(ChoicePreference::ComplexNumberDisplay, 1)
-                .is_err()
-        );
-        assert_eq!(serde_json::to_value(preferences).unwrap()["results"], 17);
     }
 
     /// The picker index is runtime state; the durable file stores the name.
@@ -1974,11 +1671,9 @@ mod tests {
     }
 
     #[test]
-    fn workspace_preferences_are_typed_and_preserve_future_fields() {
-        let mut preferences: UserPreferences =
-            serde_json::from_str(r#"{"workspace":{"future-layout-contract":{"version":2}}}"#)
-                .unwrap();
-        let workspace = preferences.workspace_mut().unwrap();
+    fn workspace_preferences_are_typed() {
+        let mut preferences = UserPreferences::default();
+        let workspace = preferences.workspace_mut();
         workspace.set_preset(WorkspacePreset::Canvas);
         workspace.set_console_on_launch(ConsoleLaunchBehavior::Open);
         workspace.set_background_task_attention(BackgroundTaskAttention::Silent);
@@ -1987,7 +1682,6 @@ mod tests {
         assert_eq!(encoded["workspace"]["preset"], "canvas");
         assert_eq!(encoded["workspace"]["console-on-launch"], "open");
         assert_eq!(encoded["workspace"]["background-task-attention"], "silent");
-        assert_eq!(encoded["workspace"]["future-layout-contract"]["version"], 2);
     }
 
     #[test]
@@ -2001,37 +1695,7 @@ mod tests {
     }
 
     #[test]
-    fn incompatible_future_workspace_root_is_retained_and_fail_closed() {
-        let mut preferences: UserPreferences =
-            serde_json::from_str(r#"{"workspace":17,"choices":{"workspace-preset":2}}"#).unwrap();
-        preferences.normalize();
-
-        assert!(preferences.workspace().is_none());
-        assert!(preferences.workspace_mut().is_err());
-        assert_eq!(serde_json::to_value(preferences).unwrap()["workspace"], 17);
-    }
-
-    #[test]
-    fn unknown_preference_keys_and_domains_do_not_invalidate_or_disappear() {
-        let source = r#"{
-            "choices":{"interface-scale":2,"future-density-mode":7},
-            "toggles":{"reduced-motion":true,"future-motion-policy":{"mode":"quiet"}},
-            "units":{},
-            "future-results-policy":{"digits":11,"mode":"exact"}
-        }"#;
-        let mut restored: UserPreferences = serde_json::from_str(source).unwrap();
-        restored.normalize();
-
-        assert_eq!(restored.choice(ChoicePreference::InterfaceScale), 2);
-        assert!(restored.toggle(TogglePreference::ReducedMotion));
-        let encoded = serde_json::to_value(&restored).unwrap();
-        assert_eq!(encoded["choices"]["future-density-mode"], 7);
-        assert_eq!(encoded["toggles"]["future-motion-policy"]["mode"], "quiet");
-        assert_eq!(encoded["future-results-policy"]["digits"], 11);
-    }
-
-    #[test]
-    fn malformed_known_values_are_isolated_without_touching_unknown_values() {
+    fn a_malformed_value_reads_as_its_default_and_an_unknown_key_is_dropped() {
         let mut restored: UserPreferences = serde_json::from_str(
             r#"{
                 "choices":{"interface-scale":"large","future-choice":9},
@@ -2044,10 +1708,8 @@ mod tests {
         assert_eq!(restored.choice(ChoicePreference::InterfaceScale), 0);
         assert!(!restored.toggle(TogglePreference::ReducedMotion));
         let encoded = serde_json::to_value(restored).unwrap();
-        assert_eq!(encoded["choices"]["future-choice"], 9);
-        assert_eq!(encoded["toggles"]["future-toggle"], false);
-        assert!(encoded["choices"].get("interface-scale").is_none());
-        assert!(encoded["toggles"].get("reduced-motion").is_none());
+        assert!(encoded.get("choices").is_none(), "{encoded}");
+        assert!(encoded.get("toggles").is_none(), "{encoded}");
     }
 
     #[test]
@@ -2073,7 +1735,6 @@ mod tests {
         assert!(
             restored
                 .personal_print_mapping_presets()
-                .unwrap()
                 .get("bench-printer")
                 .is_some()
         );

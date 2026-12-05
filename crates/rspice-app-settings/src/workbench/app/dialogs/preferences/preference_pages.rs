@@ -392,10 +392,6 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     // An "Engineering profile" row used to open this page. It narrowed one
     // specialist tool list and nothing else, so it told a reader the
     // workbench was tailored to their domain when it was not.
-    if state.model.preferences.workspace().is_none() {
-        return;
-    }
-
     section_heading(ui, "Layout");
     preference_row(
         ui,
@@ -403,13 +399,7 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
         "Which panes a workspace opens with.",
         |ui| {
             value_column(ui, |ui| {
-                let mut selected = state
-                    .model
-                    .preferences
-                    .workspace()
-                    .map(WorkspacePreferences::preset)
-                    .unwrap_or_default()
-                    .index();
+                let mut selected = state.model.preferences.workspace().preset().index();
                 if segmented(
                     ui,
                     "preferences.workspace.preset",
@@ -418,12 +408,7 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                 ) {
                     let preset = WorkspacePreset::from_index(selected)
                         .expect("workspace preset segments define the complete domain");
-                    state
-                        .model
-                        .preferences
-                        .workspace_mut()
-                        .expect("the compatible Workspace domain was checked above")
-                        .set_preset(preset);
+                    state.model.preferences.workspace_mut().set_preset(preset);
                     state.workbench.set_workspace_preset(preset);
                     state.workbench.apply_workspace_preset(preset);
                 }
@@ -440,8 +425,7 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                     .model
                     .preferences
                     .workspace()
-                    .map(WorkspacePreferences::console_on_launch)
-                    .unwrap_or_default()
+                    .console_on_launch()
                     .index();
                 if segmented(
                     ui,
@@ -455,7 +439,6 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                         .model
                         .preferences
                         .workspace_mut()
-                        .expect("the compatible Workspace domain was checked above")
                         .set_console_on_launch(behavior);
                     state
                         .workbench
@@ -487,8 +470,7 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                     .model
                     .preferences
                     .workspace()
-                    .map(WorkspacePreferences::background_task_attention)
-                    .unwrap_or_default()
+                    .background_task_attention()
                     .index();
                 if let Some(selected) = select(
                     ui,
@@ -502,7 +484,6 @@ fn workspace(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
                         .model
                         .preferences
                         .workspace_mut()
-                        .expect("the compatible Workspace domain was checked above")
                         .set_background_task_attention(
                             BackgroundTaskAttention::from_index(selected)
                                 .expect("background-attention options define the complete domain"),
@@ -989,16 +970,15 @@ pub fn restore_defaults(
             set_browser_spoken_feedback(state, false);
         }
         PreferenceCategory::Workspace => {
-            if let Ok(workspace) = preferences.workspace_mut() {
-                *workspace = WorkspacePreferences::default();
-                let preset = workspace.preset();
-                let console = workspace.console_on_launch();
-                state.workbench.set_workspace_preset(preset);
-                state.workbench.apply_workspace_preset(preset);
-                state
-                    .workbench
-                    .apply_console_launch_behavior(console.is_open());
-            }
+            let workspace = preferences.workspace_mut();
+            *workspace = WorkspacePreferences::default();
+            let preset = workspace.preset();
+            let console = workspace.console_on_launch();
+            state.workbench.set_workspace_preset(preset);
+            state.workbench.apply_workspace_preset(preset);
+            state
+                .workbench
+                .apply_console_launch_behavior(console.is_open());
         }
         PreferenceCategory::Navigation => preferences.restore_defaults(
             &[

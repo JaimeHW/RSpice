@@ -168,68 +168,7 @@ fn the_text_size_and_interface_scale_come_back_from_the_preferences_file() {
 }
 
 #[test]
-fn settings_round_trip_with_unknown_keys_and_domains_kept() {
-    let (path, store) = temp_store("round-trip");
-    let mut first = AppState::default();
-    customize(&mut first);
-    first
-        .preferences_file_parts()
-        .bind_preferences_file(store.clone());
-
-    // Make it the file a newer build left behind: a later version, a key of
-    // its own at the top, a theme field, a preference key, and a whole
-    // preference domain this build has never heard of.
-    let mut file = read_json(&path);
-    assert!(file[PREFERENCES].get(SHORTCUTS).is_none(), "{file}");
-    file["version"] = json!(7);
-    file["future-sync"] = json!({"enabled": true});
-    file[THEME]["future-accent"] = json!("teal");
-    file[PREFERENCES]["choices"]["future-density"] = json!(3);
-    file[PREFERENCES]["future-domain"] = json!({"rows": [1, 2]});
-    let newer =
-        rspice_app_settings::workbench::shortcuts::artifacts::canonical_json_bytes(file).unwrap();
-    std::fs::write(&path, &newer).unwrap();
-
-    let mut second = bound(&store);
-    assert_eq!(second.workbench.theme, first.workbench.theme);
-    assert_eq!(second.platform.autosave_minutes, 10);
-    assert!(second.settings.browser_spoken_feedback);
-    assert_eq!(
-        second
-            .model
-            .preferences
-            .choice(ChoicePreference::InterfaceScale),
-        2
-    );
-    second.preferences_file_parts().flush_preferences_file();
-    assert_eq!(
-        std::fs::read(&path).unwrap(),
-        newer,
-        "nothing changed, so the newer build's file is left byte for byte"
-    );
-
-    second.workbench.theme.mode = Mode::Dark;
-    second.preferences_file_parts().flush_preferences_file();
-    let rewritten = read_json(&path);
-    assert_eq!(rewritten["version"], 7);
-    assert_eq!(rewritten["future-sync"]["enabled"], true);
-    assert_eq!(rewritten[THEME]["future-accent"], "teal");
-    assert_eq!(
-        rewritten[THEME]["mode"],
-        serde_json::to_value(Mode::Dark).unwrap()
-    );
-    assert_eq!(rewritten[PREFERENCES]["choices"]["future-density"], 3);
-    assert_eq!(
-        rewritten[PREFERENCES]["future-domain"]["rows"],
-        json!([1, 2])
-    );
-
-    let third = bound(&store);
-    assert_eq!(settings_of(&third), settings_of(&second));
-}
-
-#[test]
-fn a_setting_a_newer_build_wrote_is_kept_until_it_is_changed_here() {
+fn a_setting_the_file_cannot_read_takes_its_default_and_the_console_says_so() {
     let (path, store) = temp_store("unread");
     let mut first = AppState::default();
     customize(&mut first);
@@ -237,11 +176,10 @@ fn a_setting_a_newer_build_wrote_is_kept_until_it_is_changed_here() {
         .preferences_file_parts()
         .bind_preferences_file(store.clone());
     let mut file = read_json(&path);
-    file[THEME]["mode"] = json!("future-mode");
-    file[THEME]["future-accent"] = json!("teal");
+    file[THEME]["mode"] = json!("no-such-mode");
     std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
 
-    let mut state = bound(&store);
+    let state = bound(&store);
     assert_eq!(
         state.workbench.theme,
         Theme::default(),
@@ -254,33 +192,19 @@ fn a_setting_a_newer_build_wrote_is_kept_until_it_is_changed_here() {
             .preferences
             .toggle(TogglePreference::ReducedMotion)
     );
-
-    state
-        .model
-        .preferences
-        .set_toggle(TogglePreference::ReducedMotion, false);
-    state.preferences_file_parts().flush_preferences_file();
-    assert_eq!(
-        read_json(&path)[THEME],
-        file[THEME],
-        "another change leaves the theme it could not read as it was"
-    );
-
-    state.workbench.theme.mode = Mode::Light;
-    state.preferences_file_parts().flush_preferences_file();
-    let written = read_json(&path);
-    assert_eq!(
-        written[THEME]["mode"],
-        serde_json::to_value(Mode::Light).unwrap()
-    );
-    assert_eq!(written[THEME]["future-accent"], "teal");
+    let warnings: Vec<String> = console(&state)
+        .into_iter()
+        .filter(|(severity, _)| matches!(severity, LogSeverity::Warning))
+        .map(|(_, message)| message)
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("(theme)"), "{warnings:?}");
 }
 
-/// A file written before library folders existed reads as none and is left
-/// exactly as it was. A folder list this build cannot read takes nothing else
-/// with it, and is written back as it was found.
+/// No library folder list is the shipped state: it is not written, and a
+/// file without one reads as none and is left exactly as it was.
 #[test]
-fn library_folders_decode_from_files_that_predate_or_garble_them() {
+fn no_library_folder_list_is_written_and_none_reads_as_none() {
     let (path, store) = temp_store("library-folders");
     let mut first = AppState::default();
     customize(&mut first);
@@ -307,32 +231,6 @@ fn library_folders_decode_from_files_that_predate_or_garble_them() {
     );
     state.preferences_file_parts().flush_preferences_file();
     assert_eq!(std::fs::read(&path).unwrap(), older);
-
-    let mut file = read_json(&path);
-    file[PREFERENCES]["folders"] = json!({"library-folders": "not a list"});
-    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
-    let mut state = bound(&store);
-    assert!(
-        state
-            .model
-            .preferences
-            .folders(FolderListPreference::LibraryFolders)
-            .is_empty()
-    );
-    assert_eq!(
-        state
-            .model
-            .preferences
-            .choice(ChoicePreference::InterfaceScale),
-        2,
-        "every other preference still loads"
-    );
-    state.workbench.theme.mode = Mode::Dark;
-    state.preferences_file_parts().flush_preferences_file();
-    assert_eq!(
-        read_json(&path)[PREFERENCES]["folders"]["library-folders"],
-        "not a list"
-    );
 }
 
 #[test]

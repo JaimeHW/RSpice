@@ -190,13 +190,10 @@ fn populate_ui_session(state: &mut AppState) {
     let wheel = rspice_app_state::workbench::preferences::TogglePreference::InvertWheelZoom;
     let inverted = !state.model.preferences.toggle(wheel);
     state.model.preferences.set_toggle(wheel, inverted);
-    // Read through an untagged storage enum, which keeps a domain it cannot
-    // read as an untyped value.
     state
         .model
         .preferences
         .workspace_mut()
-        .expect("the shipped workspace preferences are current")
         .set_background_task_attention(
             rspice_app_state::workbench::preferences::BackgroundTaskAttention::Silent,
         );

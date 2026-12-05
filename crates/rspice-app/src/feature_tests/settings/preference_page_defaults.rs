@@ -291,12 +291,14 @@ fn override_every_setting_on(category: PreferenceCategory, state: &mut AppState)
     if category == PreferenceCategory::Accessibility {
         state.settings.browser_spoken_feedback = true;
     }
-    if category == PreferenceCategory::Workspace
-        && let Ok(workspace) = state.model.preferences.workspace_mut()
-    {
-        workspace.set_console_on_launch(
-            ConsoleLaunchBehavior::from_index(1).expect("the console may launch open"),
-        );
+    if category == PreferenceCategory::Workspace {
+        state
+            .model
+            .preferences
+            .workspace_mut()
+            .set_console_on_launch(
+                ConsoleLaunchBehavior::from_index(1).expect("the console may launch open"),
+            );
         stored = true;
     }
     stored

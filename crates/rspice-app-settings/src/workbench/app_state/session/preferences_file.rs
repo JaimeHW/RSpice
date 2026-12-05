@@ -21,12 +21,12 @@
 //! Import… and Export… exchange, carries both, so a person moves their whole
 //! setup to another machine in one step.
 //!
-//! A preferences file this build cannot parse is set aside under a dated name
-//! rather than overwritten. A file from a newer build loads what this build
-//! knows and writes back everything else exactly as it found it.
+//! A preferences file that cannot be read is set aside under a dated name
+//! rather than overwritten, and the defaults are used. One setting in it that
+//! cannot be read takes its default without taking the others with it, and
+//! the Console says which.
 
 use crate::workbench::framework::command_registry::Registry;
-use std::collections::BTreeMap;
 use std::hash::Hasher as _;
 use std::time::Duration;
 
@@ -82,20 +82,6 @@ pub(crate) struct PersonalSettings {
     browser_spoken_feedback: bool,
     /// Every preference but the shortcut library, which keeps its own store.
     preferences: UserPreferences,
-    envelope: Envelope,
-}
-
-/// What a file carried beyond the values this build reads.
-#[derive(Debug, Clone, Default)]
-struct Envelope {
-    /// The version the file declared. A newer one is written back as found.
-    version: u64,
-    /// Every stored key but `format` and `version`, exactly as read.
-    stored: Map<String, Value>,
-    /// Known keys whose stored value this build could not read, with the
-    /// value it used instead. Each is written back as it was found until the
-    /// setting is changed here.
-    unread: BTreeMap<&'static str, Value>,
 }
 
 /// The settings the file holds, borrowed from the running session. The
@@ -141,32 +127,19 @@ impl<'a> Values<'a> {
     }
 }
 
-fn encode(values: &Values<'_>, envelope: &Envelope) -> Result<Value, String> {
-    let mut object = envelope.stored.clone();
-    for (key, value) in values.encoded()? {
-        if envelope.unread.get(key) == Some(&value) {
-            continue;
-        }
-        let value = match (key, object.remove(key), value) {
-            // A newer build's theme fields survive a theme change made here.
-            (THEME, Some(Value::Object(mut stored)), Value::Object(current)) => {
-                stored.extend(current);
-                Value::Object(stored)
-            }
-            (_, _, value) => value,
-        };
-        object.insert(key.to_owned(), value);
-    }
+fn encode(values: &Values<'_>) -> Result<Value, String> {
+    let mut object: Map<String, Value> = values
+        .encoded()?
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
     object.insert("format".to_owned(), Value::from(FORMAT));
-    object.insert(
-        "version".to_owned(),
-        Value::from(envelope.version.max(VERSION)),
-    );
+    object.insert("version".to_owned(), Value::from(VERSION));
     Ok(Value::Object(object))
 }
 
-fn encode_bytes(values: &Values<'_>, envelope: &Envelope) -> Result<Vec<u8>, String> {
-    crate::workbench::shortcuts::artifacts::canonical_json_bytes(encode(values, envelope)?)
+fn encode_bytes(values: &Values<'_>) -> Result<Vec<u8>, String> {
+    crate::workbench::shortcuts::artifacts::canonical_json_bytes(encode(values)?)
         .map_err(|error| format!("the preferences could not be encoded: {error}"))
 }
 
@@ -186,27 +159,24 @@ fn parse(bytes: &[u8], limit: usize) -> Result<Value, String> {
     })
 }
 
-/// Decode a preferences object.
+/// Decode a preferences object, with the names of the settings in it that
+/// could not be read.
 ///
-/// `strict` refuses a known setting this build cannot read; otherwise that
-/// setting falls back to its default and its stored value is kept for writing
-/// back. The file a newer build left on this machine is read leniently, so it
-/// is never lost; a settings file being imported is read strictly, so an
-/// import never half-applies.
-fn decode(value: Value, strict: bool) -> Result<PersonalSettings, String> {
+/// `strict` refuses a setting that cannot be read; otherwise that setting
+/// takes its default and its name is returned. The preferences file is read
+/// leniently, so one damaged setting does not take the others with it; a
+/// settings file being imported is read strictly, so an import never
+/// half-applies.
+fn decode(value: Value, strict: bool) -> Result<(PersonalSettings, Vec<&'static str>), String> {
     let Value::Object(stored) = value else {
         return Err("it is not a JSON object".to_owned());
     };
-    let mut stored = stored;
-    if stored.remove("format").as_ref().and_then(Value::as_str) != Some(FORMAT) {
+    if stored.get("format").and_then(Value::as_str) != Some(FORMAT) {
         return Err("it is not an RSpice preferences file".to_owned());
     }
-    let version = stored
-        .remove("version")
-        .as_ref()
-        .and_then(Value::as_u64)
-        .filter(|version| *version >= 1)
-        .ok_or_else(|| "its version is missing or not a whole number".to_owned())?;
+    if stored.get("version").and_then(Value::as_u64) != Some(VERSION) {
+        return Err(format!("its version is not {VERSION}"));
+    }
 
     let mut unread = Vec::new();
     let theme = read_setting(&stored, THEME, "theme", strict, &mut unread, |raw| {
@@ -248,41 +218,23 @@ fn decode(value: Value, strict: bool) -> Result<PersonalSettings, String> {
     )?
     .unwrap_or_default();
 
-    let mut settings = PersonalSettings {
-        theme: theme.unwrap_or_default(),
-        autosave_minutes,
-        browser_spoken_feedback,
-        preferences,
-        envelope: Envelope {
-            version,
-            stored,
-            unread: BTreeMap::new(),
+    Ok((
+        PersonalSettings {
+            theme: theme.unwrap_or_default(),
+            autosave_minutes,
+            browser_spoken_feedback,
+            preferences,
         },
-    };
-    if !unread.is_empty() {
-        // The value written for an unread key is the default it fell back
-        // to, so that encoding is what marks the setting as still unchanged.
-        let fallbacks = Values {
-            theme: settings.theme,
-            autosave_minutes: settings.autosave_minutes,
-            browser_spoken_feedback: settings.browser_spoken_feedback,
-            preferences: &settings.preferences,
-        }
-        .encoded()?;
-        settings.envelope.unread = fallbacks
-            .into_iter()
-            .filter(|(key, _)| unread.contains(key))
-            .collect();
-    }
-    Ok(settings)
+        unread,
+    ))
 }
 
 /// One stored setting: `None` when the file does not have it, or when it
-/// cannot be read and `strict` is off, in which case `key` joins `unread`.
+/// cannot be read and `strict` is off, in which case `label` joins `unread`.
 fn read_setting<T>(
     stored: &Map<String, Value>,
     key: &'static str,
-    label: &str,
+    label: &'static str,
     strict: bool,
     unread: &mut Vec<&'static str>,
     decode: impl FnOnce(Value) -> Result<T, String>,
@@ -294,7 +246,7 @@ fn read_setting<T>(
         Ok(value) => Ok(Some(value)),
         Err(error) if strict => Err(format!("its {label} could not be read: {error}")),
         Err(_) => {
-            unread.push(key);
+            unread.push(label);
             Ok(None)
         }
     }
@@ -483,7 +435,6 @@ pub struct PreferencesFileRuntime {
     /// Set when the file exists but could not be read, so that a passing read
     /// failure never replaces it.
     write_withheld: bool,
-    envelope: Envelope,
     /// The bytes the store holds, as far as this session knows.
     written: Option<Vec<u8>>,
     observed: u64,
@@ -533,18 +484,27 @@ impl PreferencesFileParts<'_> {
             Ok(None) => self.write_preferences_file(),
             Ok(Some(bytes)) => {
                 match parse(&bytes, MAX_FILE_BYTES).and_then(|value| decode(value, false)) {
-                    Ok(settings) => {
+                    Ok((settings, unread)) => {
                         self.apply_personal_settings(settings);
-                        self.file.written = encode_bytes(
-                            &Values::of(
-                                self.workbench,
-                                self.platform,
-                                *self.browser_spoken_feedback,
-                                &self.model.preferences,
-                            ),
-                            &self.file.envelope,
-                        )
+                        self.file.written = encode_bytes(&Values::of(
+                            self.workbench,
+                            self.platform,
+                            *self.browser_spoken_feedback,
+                            &self.model.preferences,
+                        ))
                         .ok();
+                        if !unread.is_empty() {
+                            self.model.record(
+                                LogSeverity::Warning,
+                                LogSource::Studio,
+                                format!(
+                                    "Some settings in {} could not be read ({}), so their \
+                                     defaults are in use.",
+                                    store.describe(),
+                                    unread.join(", ")
+                                ),
+                            );
+                        }
                     }
                     Err(reason) => self.set_aside_preferences_file(&store, &bytes, &reason),
                 }
@@ -578,7 +538,6 @@ impl PreferencesFileParts<'_> {
                     autosave_minutes: crate::services::session::DEFAULT_AUTOSAVE_MINUTES,
                     browser_spoken_feedback: false,
                     preferences: UserPreferences::default(),
-                    envelope: Envelope::default(),
                 });
                 self.model.record(
                     LogSeverity::Warning,
@@ -615,7 +574,6 @@ impl PreferencesFileParts<'_> {
         *self.browser_spoken_feedback = settings.browser_spoken_feedback;
         *self.model.preferences = settings.preferences;
         *self.model.preferences.shortcut_profiles_mut() = shortcuts;
-        self.file.envelope = settings.envelope;
     }
 
     /// Notice a preference change and write it once it settles.
@@ -692,15 +650,12 @@ impl PreferencesFileParts<'_> {
         if runtime.write_withheld {
             return;
         }
-        let outcome = encode_bytes(
-            &Values::of(
-                self.workbench,
-                self.platform,
-                *self.browser_spoken_feedback,
-                &self.model.preferences,
-            ),
-            &runtime.envelope,
-        )
+        let outcome = encode_bytes(&Values::of(
+            self.workbench,
+            self.platform,
+            *self.browser_spoken_feedback,
+            &self.model.preferences,
+        ))
         .and_then(|bytes| {
             if runtime.written.as_deref() == Some(bytes.as_slice()) {
                 return Ok(());
@@ -731,15 +686,12 @@ impl PreferencesFileParts<'_> {
     /// The settings file Export… writes: the preferences file's contents and
     /// the shortcut library in use, together.
     pub fn settings_file_bytes(&self) -> Result<Vec<u8>, String> {
-        let preferences = encode(
-            &Values::of(
-                self.workbench,
-                self.platform,
-                *self.browser_spoken_feedback,
-                &self.model.preferences,
-            ),
-            &self.file.envelope,
-        )?;
+        let preferences = encode(&Values::of(
+            self.workbench,
+            self.platform,
+            *self.browser_spoken_feedback,
+            &self.model.preferences,
+        ))?;
         let shortcuts = serde_json::to_value(self.model.preferences.shortcut_profiles())
             .map_err(|error| format!("the keyboard shortcuts could not be encoded: {error}"))?;
         crate::workbench::shortcuts::artifacts::canonical_json_bytes(serde_json::json!({
@@ -766,12 +718,7 @@ impl PreferencesFileParts<'_> {
             return;
         }
         self.apply_personal_settings(staged.settings);
-        let preset = self
-            .model
-            .preferences
-            .workspace()
-            .map(crate::workbench::WorkspacePreferences::preset)
-            .unwrap_or_default();
+        let preset = self.model.preferences.workspace().preset();
         self.workbench.set_workspace_preset(preset);
         self.flush_preferences_file();
         let message = format!("Settings imported from {}.", staged.source_name);
@@ -819,14 +766,10 @@ pub fn stage_settings_import(
     if file.get("format").and_then(Value::as_str) != Some(SETTINGS_FORMAT) {
         return Err("it is not an RSpice settings file".to_owned());
     }
-    if file
-        .get("version")
-        .and_then(Value::as_u64)
-        .is_none_or(|version| version < 1)
-    {
-        return Err("its version is missing or not a whole number".to_owned());
+    if file.get("version").and_then(Value::as_u64) != Some(SETTINGS_VERSION) {
+        return Err(format!("its version is not {SETTINGS_VERSION}"));
     }
-    let settings = decode(
+    let (settings, _) = decode(
         file.remove(PREFERENCES)
             .ok_or_else(|| "it holds no preferences".to_owned())?,
         true,

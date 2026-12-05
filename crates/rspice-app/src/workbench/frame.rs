@@ -19,9 +19,7 @@ use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_results::workbench::results::commands::ResultsCommand;
 use rspice_app_runs::workbench::preflight;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
-use rspice_app_state::workbench::preferences::{
-    BackgroundTaskAttention, TogglePreference, WorkspacePreferences,
-};
+use rspice_app_state::workbench::preferences::{BackgroundTaskAttention, TogglePreference};
 use rspice_app_workbench::ui::tokens::Tokens;
 use rspice_app_workbench::workbench::state::pane_focus::Pane;
 use rspice_app_workbench::workbench::tools;
@@ -660,8 +658,7 @@ fn announce_run_completion(ctx: &Context, app: &mut RSpiceApp) {
         .model
         .preferences
         .workspace()
-        .map(WorkspacePreferences::background_task_attention)
-        .unwrap_or_default();
+        .background_task_attention();
     // A browser reports no window focus, so there the page says whether the
     // reader is at it.
     let focused = ctx
@@ -2574,7 +2571,6 @@ mod tests {
                 .model
                 .preferences
                 .workspace_mut()
-                .unwrap()
                 .set_background_task_attention(attention);
             app.state.model.simulation.start_run().lifecycle = Lifecycle::Running;
             app.state.model.simulation.start_run().lifecycle = Lifecycle::Running;
@@ -2773,7 +2769,6 @@ mod tests {
                 .model
                 .preferences
                 .workspace_mut()
-                .unwrap()
                 .set_background_task_attention(attention);
             app.state.model.simulation.start_run().lifecycle = Lifecycle::Running;
             app.state.model.simulation.start_run().lifecycle = Lifecycle::Running;

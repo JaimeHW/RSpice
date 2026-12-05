@@ -151,12 +151,7 @@ fn apply_layout(state: &mut PreferencesDialogs<'_>, template: LayoutTemplate, sc
             LayoutScope::CurrentWorkspace => state.workbench.apply_workspace_preset(preset),
             LayoutScope::AllWorkspaces => state.workbench.apply_preset_to_all_workspaces(preset),
         }
-        state
-            .model
-            .preferences
-            .workspace_mut()
-            .expect("the manager opens only for a compatible Workspace preference domain")
-            .set_preset(preset);
+        state.model.preferences.workspace_mut().set_preset(preset);
     } else {
         match scope {
             LayoutScope::CurrentWorkspace => state.workbench.apply_results_review_layout(),

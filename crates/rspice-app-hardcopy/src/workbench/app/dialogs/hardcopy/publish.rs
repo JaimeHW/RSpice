@@ -1160,10 +1160,7 @@ pub fn stage_print_mapping_persistence(
                 .model
                 .preferences
                 .personal_print_mapping_presets()
-                .cloned()
-                .ok_or_else(|| {
-                    "Personal print mappings were written by an incompatible build.".to_owned()
-                })?;
+                .clone();
             catalog
                 .save(mapping.clone())
                 .map_err(|error| error.to_string())?;

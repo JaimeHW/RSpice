@@ -15,7 +15,6 @@ use crate::state::{
 
 use super::UserPreferences;
 
-const STORAGE_KEY: &str = "drawing-sheet";
 const MAX_PERSONAL_PRESETS: usize = crate::state::MAX_DRAWING_SHEET_PROJECT_PRESETS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -190,16 +189,15 @@ impl DrawingSheetPersonalPreferences {
 }
 
 impl UserPreferences {
-    /// Typed personal sheet preferences. An incompatible future payload stays
-    /// retained in the preference map while this build resolves safe defaults.
+    /// Typed personal sheet preferences; the defaults where the stored ones
+    /// do not validate.
     #[must_use]
     pub fn drawing_sheet_personal_preferences(&self) -> DrawingSheetPersonalPreferences {
-        self.unknown_domains
-            .get(STORAGE_KEY)
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .filter(|settings: &DrawingSheetPersonalPreferences| settings.validate().is_ok())
-            .unwrap_or_default()
+        if self.drawing_sheet.validate().is_ok() {
+            self.drawing_sheet.clone()
+        } else {
+            DrawingSheetPersonalPreferences::default()
+        }
     }
 
     /// Atomically replace the personal drawing-sheet preference domain.
@@ -215,13 +213,7 @@ impl UserPreferences {
             .map_err(|error| error.to_string())?;
         settings.normalize_default_preset_reference();
         settings.validate()?;
-        if settings == DrawingSheetPersonalPreferences::default() {
-            self.unknown_domains.remove(STORAGE_KEY);
-            return Ok(());
-        }
-        let value = serde_json::to_value(settings)
-            .map_err(|error| format!("Could not encode drawing-sheet preferences: {error}"))?;
-        self.unknown_domains.insert(STORAGE_KEY.to_owned(), value);
+        self.drawing_sheet = settings;
         Ok(())
     }
 }

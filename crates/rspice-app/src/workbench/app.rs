@@ -311,19 +311,13 @@ impl RSpiceApp {
             .model
             .preferences
             .workspace()
-            .map(rspice_app_state::workbench::preferences::WorkspacePreferences::console_on_launch)
-            .unwrap_or_default()
+            .console_on_launch()
             .is_open();
         state.workbench.apply_console_launch_behavior(console_open);
         // The retained snapshots above cover the workspaces this reader has
         // visited. Every other one opens from the preset, so the workbench
         // needs it before the first navigation resolves a layout.
-        let workspace_preset = state
-            .model
-            .preferences
-            .workspace()
-            .map(rspice_app_state::workbench::preferences::WorkspacePreferences::preset)
-            .unwrap_or_default();
+        let workspace_preset = state.model.preferences.workspace().preset();
         state.workbench.set_workspace_preset(workspace_preset);
         state
             .results

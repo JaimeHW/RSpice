@@ -23,6 +23,6 @@ pub use parse::{QuantityInputKind, UiNumberLocale, parse_ui_quantity};
 pub use preferences::{
     AngleDisplay, CopiedValueFormat, DecimalSeparatorInput, EngineeringSuffixPolicy,
     FrequencyDisplay, LayoutCoordinateDisplay, QuantityPresentationPolicy, TemperatureDisplay,
-    TimeFrequencyInput, UnitSystem, UnitsPreferences,
+    TimeFrequencyInput, UnitsPreferences,
 };
 pub use standard_series::ESeries;

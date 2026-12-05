@@ -105,12 +105,7 @@ impl CommandSet for SettingsCommand {
                 }
             }
             Self::WorkspaceLayouts => {
-                let preset = cx
-                    .model
-                    .preferences
-                    .workspace()
-                    .map(|workspace| workspace.preset())
-                    .unwrap_or_default();
+                let preset = cx.model.preferences.workspace().preset();
                 cx.state.workspace_layout_manager.open(preset);
             }
         }

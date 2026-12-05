@@ -1,14 +1,9 @@
 //! Unit display preferences.
 
-use std::collections::BTreeMap;
-
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-trait WirePreference:
-    Copy + Default + Eq + Serialize + DeserializeOwned + std::fmt::Debug + 'static
-{
+/// A unit preference, named by the key its setting has.
+trait UnitPreference: Copy + Default + Eq {
     const KEY: &'static str;
 }
 
@@ -39,21 +34,10 @@ macro_rules! wire_enum {
             }
         }
 
-        impl WirePreference for $name {
+        impl UnitPreference for $name {
             const KEY: &'static str = $key;
         }
     };
-}
-
-wire_enum! {
-    /// A presentation family an earlier build stored. Nothing reads it now:
-    /// it is kept so a stored value still decodes and survives a save.
-    pub enum UnitSystem for "unit-system" {
-        MixedEngineering,
-        Si,
-        ImperialLayout
-    }
-    default MixedEngineering;
 }
 
 wire_enum! {
@@ -135,121 +119,109 @@ wire_enum! {
     default LocaleAwareUiPortableFiles;
 }
 
-/// Forward-compatible wire domain for user unit preferences.
-///
-/// Known values have typed accessors. Unknown keys and future enum spellings
-/// remain byte-semantically represented as JSON values so a newer profile can
-/// pass through an older build without invalidating the recoverable session.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(transparent)]
+/// The user's unit preferences. A setting left at its default is not
+/// stored.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
 pub struct UnitsPreferences {
-    values: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "is_default")]
+    engineering_suffixes: EngineeringSuffixPolicy,
+    #[serde(skip_serializing_if = "is_default")]
+    frequency_display: FrequencyDisplay,
+    #[serde(skip_serializing_if = "is_default")]
+    temperature_display: TemperatureDisplay,
+    #[serde(skip_serializing_if = "is_default")]
+    copied_value_format: CopiedValueFormat,
+    #[serde(skip_serializing_if = "is_default")]
+    angle_display: AngleDisplay,
+    #[serde(skip_serializing_if = "is_default")]
+    layout_coordinate_display: LayoutCoordinateDisplay,
+    #[serde(skip_serializing_if = "is_default")]
+    time_frequency_input: TimeFrequencyInput,
+    #[serde(skip_serializing_if = "is_default")]
+    decimal_separator_input: DecimalSeparatorInput,
+}
+
+fn is_default<T: UnitPreference>(value: &T) -> bool {
+    *value == T::default()
 }
 
 impl UnitsPreferences {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
-    fn get<T: WirePreference>(&self) -> T {
-        self.values
-            .get(T::KEY)
-            .cloned()
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default()
-    }
-
-    fn set<T: WirePreference>(&mut self, value: T) {
-        if value == T::default() {
-            self.values.remove(T::KEY);
-        } else {
-            self.values.insert(
-                T::KEY.to_owned(),
-                serde_json::to_value(value).expect("unit preference enums always serialize"),
-            );
-        }
-    }
-
-    #[must_use]
-    pub fn unit_system(&self) -> UnitSystem {
-        self.get()
-    }
-
-    pub fn set_unit_system(&mut self, value: UnitSystem) {
-        self.set(value);
+        *self == Self::default()
     }
 
     #[must_use]
     pub fn engineering_suffixes(&self) -> EngineeringSuffixPolicy {
-        self.get()
+        self.engineering_suffixes
     }
 
     pub fn set_engineering_suffixes(&mut self, value: EngineeringSuffixPolicy) {
-        self.set(value);
+        self.engineering_suffixes = value;
     }
 
     #[must_use]
     pub fn frequency_display(&self) -> FrequencyDisplay {
-        self.get()
+        self.frequency_display
     }
 
     pub fn set_frequency_display(&mut self, value: FrequencyDisplay) {
-        self.set(value);
+        self.frequency_display = value;
     }
 
     #[must_use]
     pub fn temperature_display(&self) -> TemperatureDisplay {
-        self.get()
+        self.temperature_display
     }
 
     pub fn set_temperature_display(&mut self, value: TemperatureDisplay) {
-        self.set(value);
+        self.temperature_display = value;
     }
 
     #[must_use]
     pub fn copied_value_format(&self) -> CopiedValueFormat {
-        self.get()
+        self.copied_value_format
     }
 
     pub fn set_copied_value_format(&mut self, value: CopiedValueFormat) {
-        self.set(value);
+        self.copied_value_format = value;
     }
 
     #[must_use]
     pub fn angle_display(&self) -> AngleDisplay {
-        self.get()
+        self.angle_display
     }
 
     pub fn set_angle_display(&mut self, value: AngleDisplay) {
-        self.set(value);
+        self.angle_display = value;
     }
 
     #[must_use]
     pub fn layout_coordinate_display(&self) -> LayoutCoordinateDisplay {
-        self.get()
+        self.layout_coordinate_display
     }
 
     pub fn set_layout_coordinate_display(&mut self, value: LayoutCoordinateDisplay) {
-        self.set(value);
+        self.layout_coordinate_display = value;
     }
 
     #[must_use]
     pub fn time_frequency_input(&self) -> TimeFrequencyInput {
-        self.get()
+        self.time_frequency_input
     }
 
     pub fn set_time_frequency_input(&mut self, value: TimeFrequencyInput) {
-        self.set(value);
+        self.time_frequency_input = value;
     }
 
     #[must_use]
     pub fn decimal_separator_input(&self) -> DecimalSeparatorInput {
-        self.get()
+        self.decimal_separator_input
     }
 
     pub fn set_decimal_separator_input(&mut self, value: DecimalSeparatorInput) {
-        self.set(value);
+        self.decimal_separator_input = value;
     }
 
     /// Immutable policy snapshot suitable for one render, copy, or input
@@ -273,11 +245,6 @@ impl UnitsPreferences {
     /// converted at this boundary only.
     pub fn compatibility_index(&self, key: &str) -> Option<usize> {
         Some(match key {
-            UnitSystem::KEY => match self.unit_system() {
-                UnitSystem::MixedEngineering => 0,
-                UnitSystem::Si => 1,
-                UnitSystem::ImperialLayout => 2,
-            },
             EngineeringSuffixPolicy::KEY => match self.engineering_suffixes() {
                 EngineeringSuffixPolicy::StrictRspice => 0,
                 EngineeringSuffixPolicy::ClassicSpiceCompatibility => 1,
@@ -322,12 +289,6 @@ impl UnitsPreferences {
         index: usize,
     ) -> Option<Result<(), &'static str>> {
         match key {
-            UnitSystem::KEY => match index {
-                0 => self.set_unit_system(UnitSystem::MixedEngineering),
-                1 => self.set_unit_system(UnitSystem::Si),
-                2 => self.set_unit_system(UnitSystem::ImperialLayout),
-                _ => return Some(Err("unit system index is outside its domain")),
-            },
             EngineeringSuffixPolicy::KEY => match index {
                 0 => self.set_engineering_suffixes(EngineeringSuffixPolicy::StrictRspice),
                 1 => self
@@ -414,7 +375,7 @@ mod tests {
         assert_eq!(value["frequency-display"], "radians-per-second");
         assert_eq!(value["temperature-display"], "kelvin");
         assert_eq!(value["angle-display"], "radians");
-        assert!(value.get("unit-system").is_none());
+        assert!(value.get("copied-value-format").is_none());
 
         let restored: UnitsPreferences = serde_json::from_value(value).unwrap();
         assert_eq!(
@@ -423,20 +384,5 @@ mod tests {
         );
         assert_eq!(restored.temperature_display(), TemperatureDisplay::Kelvin);
         assert_eq!(restored.angle_display(), AngleDisplay::Radians);
-    }
-
-    #[test]
-    fn future_keys_and_known_key_variants_survive_an_older_reader() {
-        let source = serde_json::json!({
-            "frequency-display": "future-quantum-frequency",
-            "future-exact-copy": {"digits": 19}
-        });
-        let preferences: UnitsPreferences = serde_json::from_value(source.clone()).unwrap();
-
-        assert_eq!(
-            preferences.frequency_display(),
-            FrequencyDisplay::HertzEngineering
-        );
-        assert_eq!(serde_json::to_value(preferences).unwrap(), source);
     }
 }
