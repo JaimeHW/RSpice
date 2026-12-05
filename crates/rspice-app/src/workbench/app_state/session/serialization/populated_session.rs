@@ -572,12 +572,9 @@ fn a_populated_session_kept_without_its_runs_restores_everything_else() {
 /// value is seen once the populated session sets it.
 #[test]
 fn the_populated_session_moves_every_persisted_field_off_its_default() {
-    // These name the schema this build writes. A session holding any other
+    // This names the schema this build writes. A session holding any other
     // value is migrated as it is read, so it cannot round-trip.
-    const SCHEMA_VERSIONS: [&str; 2] = [
-        "workbench.navigation_schema_version",
-        "workbench.layout_schema_version",
-    ];
+    const SCHEMA_VERSIONS: [&str; 1] = ["workbench.layout_schema_version"];
 
     let default = serde_json::to_value(AppState::default()).expect("the session encodes");
     let populated = serde_json::to_value(populated_session()).expect("the session encodes");

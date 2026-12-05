@@ -289,8 +289,6 @@ pub(crate) struct WorkbenchWire {
     #[serde(default)]
     window_session: WindowSessionRegistry,
     #[serde(default)]
-    navigation_schema_version: u8,
-    #[serde(default)]
     layout_schema_version: u8,
     #[serde(default)]
     navigation: SurfaceNavigation,
@@ -387,8 +385,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     workspace: &'a Workspace,
     #[serde(default)]
     window_session: Cow<'a, WindowSessionRegistry>,
-    #[serde(default)]
-    navigation_schema_version: &'a u8,
     #[serde(default)]
     layout_schema_version: &'a u8,
     #[serde(default)]
@@ -522,7 +518,6 @@ impl<'a> WorkbenchWireRef<'a> {
         let WorkbenchSession {
             workspace,
             window_session,
-            navigation_schema_version,
             layout_schema_version,
             navigation,
             route_diagnostic: _,
@@ -579,7 +574,6 @@ impl<'a> WorkbenchWireRef<'a> {
         Self {
             workspace,
             window_session: Cow::Borrowed(window_session),
-            navigation_schema_version,
             layout_schema_version,
             navigation,
             navigator_visible,
@@ -627,7 +621,6 @@ impl<'a> WorkbenchWireRef<'a> {
         WorkbenchWire {
             workspace: *self.workspace,
             window_session: self.window_session.clone().into_owned(),
-            navigation_schema_version: *self.navigation_schema_version,
             layout_schema_version: *self.layout_schema_version,
             navigation: self.navigation.clone(),
             navigator_visible: *self.navigator_visible,
@@ -676,7 +669,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
         Self {
             workspace: &wire.workspace,
             window_session: Cow::Borrowed(&wire.window_session),
-            navigation_schema_version: &wire.navigation_schema_version,
             layout_schema_version: &wire.layout_schema_version,
             navigation: &wire.navigation,
             navigator_visible: &wire.navigator_visible,
@@ -752,7 +744,6 @@ impl WorkbenchWire {
         let WorkbenchSession {
             workspace,
             window_session,
-            navigation_schema_version,
             layout_schema_version,
             navigation,
             route_diagnostic: _,
@@ -808,7 +799,6 @@ impl WorkbenchWire {
         } = &mut *state.workbench;
         *workspace = self.workspace;
         *window_session = self.window_session;
-        *navigation_schema_version = self.navigation_schema_version;
         *layout_schema_version = self.layout_schema_version;
         *navigation = self.navigation;
         *navigator_visible = self.navigator_visible;
@@ -1045,15 +1035,13 @@ mod ui_session_tests {
     }
 }
 
-/// Workbench sessions saved and restored through the wire: missing fields,
-/// retired blocks and routes, and the layouts and pages a restore keeps.
+/// Workbench sessions saved and restored through the wire: the routes,
+/// layouts and pages a restore keeps.
 #[cfg(test)]
 mod workbench_session_tests {
     use super::*;
     use rspice_app_workbench::workbench::routing::{
-        navigation::{BrowserHistoryEffect, RouteTransitionSource},
-        surface_catalog::SurfaceId,
-        surface_route::SurfaceRoute,
+        navigation::RouteTransitionSource, surface_catalog::SurfaceId, surface_route::SurfaceRoute,
     };
 
     fn restore(wire: WorkbenchWire) -> AppState {
@@ -1096,30 +1084,6 @@ mod workbench_session_tests {
         assert_eq!(
             restored.project.library_cellview_page,
             LibraryCellviewPage::SymbolForm
-        );
-    }
-
-    #[test]
-    fn legacy_workspace_session_migrates_to_the_matching_primary_route() {
-        let mut state = restore(
-            serde_json::from_str(r#"{"workspace":"Results"}"#).expect("legacy workbench restores"),
-        );
-        assert_eq!(
-            state.workbench.current_route().surface_id(),
-            SurfaceId::Design
-        );
-
-        state.workbench.reconcile_restored_navigation();
-        assert_eq!(state.workbench.workspace, Workspace::Results);
-        assert_eq!(
-            state.workbench.current_route().surface_id(),
-            SurfaceId::Results
-        );
-        assert_eq!(
-            state.workbench.take_browser_history_effect(),
-            Some(BrowserHistoryEffect::Replace(SurfaceRoute::surface(
-                SurfaceId::Results
-            )))
         );
     }
 

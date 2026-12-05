@@ -28,7 +28,6 @@ use crate::workbench::routing::navigation::{
 use crate::workbench::routing::surface_catalog::SurfaceId;
 use crate::workbench::routing::surface_route::SurfaceRoute;
 
-const NAVIGATION_SCHEMA_VERSION: u8 = 1;
 /// Device-local shell geometry schema.
 ///
 /// Version 1 adopts the redesigned workbench's responsive dock proportions.
@@ -507,9 +506,6 @@ pub struct WorkbenchSession {
     /// document ownership. Engineering documents remain owned by their
     /// project stores; this registry only controls where each is presented.
     pub window_session: crate::workbench::lifecycle::window_session::WindowSessionRegistry,
-    /// Version marker used to distinguish sessions that predate canonical
-    /// routes from sessions whose current route is intentionally Design.
-    pub navigation_schema_version: u8,
     /// Version marker for persisted device-local dock geometry. This is kept
     /// independent from navigation because a visual-shell migration must not
     /// rewrite the user's current route or engineering state.
@@ -688,7 +684,6 @@ impl Default for WorkbenchSession {
             workspace: Workspace::Design,
             window_session:
                 crate::workbench::lifecycle::window_session::WindowSessionRegistry::default(),
-            navigation_schema_version: NAVIGATION_SCHEMA_VERSION,
             layout_schema_version: LAYOUT_SCHEMA_VERSION,
             navigation: SurfaceNavigation::default(),
             route_diagnostic: None,
@@ -893,7 +888,6 @@ impl WorkbenchSession {
         if let Some(workspace) = route.surface_id().owner_workspace() {
             self.workspace = workspace;
         }
-        self.navigation_schema_version = NAVIGATION_SCHEMA_VERSION;
         self.close_drawer();
         Ok(transition)
     }
@@ -912,14 +906,12 @@ impl WorkbenchSession {
         if let Some(workspace) = route.surface_id().owner_workspace() {
             self.workspace = workspace;
         }
-        self.navigation_schema_version = NAVIGATION_SCHEMA_VERSION;
         self.close_drawer();
         Ok(())
     }
 
-    /// Reconcile a restored session. Legacy sessions are migrated from the
-    /// persisted workspace; current sessions treat the canonical route as the
-    /// source of truth and keep the workspace only as a render projection.
+    /// Reconcile a restored session. The canonical route is the source of
+    /// truth; the workspace is kept only as a render projection.
     pub fn reconcile_restored_navigation(&mut self) {
         // A workspace being rebuilt is not open to the user, so a session
         // left on that workspace's own surface comes back on the default
@@ -955,26 +947,17 @@ impl WorkbenchSession {
             );
             self.navigation.acknowledge_recovery();
         }
-        if self.navigation_schema_version != NAVIGATION_SCHEMA_VERSION {
+        let current = self.navigation.current();
+        if let Err(error) = crate::workbench::routing::availability::require_available(current) {
+            self.route_diagnostic = Some(format!(
+                "The restored route was not opened because its executor is unavailable: {error}"
+            ));
             self.navigation.replace(
                 SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace)),
                 RouteTransitionSource::Restore,
             );
-            self.navigation_schema_version = NAVIGATION_SCHEMA_VERSION;
-        } else {
-            let current = self.navigation.current();
-            if let Err(error) = crate::workbench::routing::availability::require_available(current)
-            {
-                self.route_diagnostic = Some(format!(
-                    "The restored route was not opened because its executor is unavailable: {error}"
-                ));
-                self.navigation.replace(
-                    SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace)),
-                    RouteTransitionSource::Restore,
-                );
-            } else if let Some(workspace) = current.surface_id().owner_workspace() {
-                self.workspace = workspace;
-            }
+        } else if let Some(workspace) = current.surface_id().owner_workspace() {
+            self.workspace = workspace;
         }
         let removed = self.navigation.retain_history(|route| {
             crate::workbench::routing::availability::route_availability(route).can_open()
