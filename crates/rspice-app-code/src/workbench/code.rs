@@ -345,9 +345,7 @@ impl CommandSet for SourceCommand {
                 reads.wb.workspace != Workspace::Netlist || !toolbar::missing_deck_in_front(reads),
                 "the deck's file is missing",
             ),
-            Self::ImportVerilogA | Self::ExportBillOfMaterials | Self::GenerateNetlist => {
-                (true, UNAVAILABLE)
-            }
+            Self::ImportVerilogA | Self::GenerateNetlist => (true, UNAVAILABLE),
             // The locator owns every reason the jump cannot be made, so the
             // disabled explanation is the one the execution would have hit.
             Self::ShowInNetlist if !schematic_in_front(reads) => {
@@ -536,9 +534,6 @@ impl CommandSet for SourceCommand {
             }
             Self::ImportQspiceSchematic => {
                 cx.wb.outbox.push(SourceRequest::ImportQspiceSchematic);
-            }
-            Self::ExportBillOfMaterials => {
-                cx.wb.outbox.push(SourceRequest::ExportBillOfMaterials);
             }
             Self::GenerateNetlist => cx.wb.outbox.push(SourceRequest::GenerateNetlist),
             Self::ShowInNetlist => cx.wb.outbox.push(SourceRequest::ShowInNetlist),

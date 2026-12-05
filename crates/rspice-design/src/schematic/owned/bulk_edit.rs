@@ -4,7 +4,6 @@ use super::super::tolerance::{
     DISTRIBUTION_KEY, TOLERANCE_KEY, ToleranceDistribution, supports_tolerance,
 };
 use super::super::{
-    bom::BomField,
     component::{Component, ComponentDisplayMode},
     replacement::{
         format_replacement_parameters, parse_replacement_parameters_strict,
@@ -112,7 +111,6 @@ pub enum SelectionBulkProperty {
     ToleranceDistribution,
     Display,
     ParameterOverride,
-    Bom(BomField),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -259,18 +257,6 @@ pub fn mutate_component(
             };
             mutate_parameter(component, key, normalized, unset, restore)
         }
-        SelectionBulkProperty::Bom(field) => {
-            let current = component.bom.get_mut(field);
-            if unset == SelectionBulkUnsetBehavior::LeaveUnchanged && current.is_empty() {
-                return Ok(false);
-            }
-            let next = if restore { "" } else { normalized };
-            if current == next {
-                return Ok(false);
-            }
-            next.clone_into(current);
-            Ok(true)
-        }
         SelectionBulkProperty::Display => {
             if unset == SelectionBulkUnsetBehavior::LeaveUnchanged
                 && component.display_mode == ComponentDisplayMode::Inherit
@@ -384,8 +370,6 @@ pub fn validate_bulk_value(
         SelectionBulkProperty::ToleranceDistribution => ToleranceDistribution::parse(value)
             .map(|distribution| distribution.keyword().to_owned())
             .ok_or_else(|| "Distribution must be gauss or uniform.".to_owned()),
-        // Purchasing text is kept as the datasheet writes it.
-        SelectionBulkProperty::Bom(_) => Ok(value.to_owned()),
         SelectionBulkProperty::Display => ComponentDisplayMode::parse(value)
             .map(|mode| mode.label().to_owned())
             .ok_or_else(|| {

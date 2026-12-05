@@ -73,7 +73,7 @@ pub fn render_tabbed_property_dialog(
 /// Carry the draft onto the source function `target`, as the Function row
 /// asks: the form becomes the new function's, starting from what the part
 /// holds as that function (as it was opened, when it is its own; a fresh
-/// part's defaults, with its own name and purchasing fields, otherwise), and
+/// part's defaults, with its own name, otherwise), and
 /// every value of the draft the new function takes by name carries over as
 /// an edit, the values the inspector's Function row carries. The part itself
 /// changes only when the draft is applied.

@@ -660,11 +660,10 @@ fn display_override_changes_durable_component_state() {
     );
 }
 
-/// A part number set across a selection lands on each part's BOM record,
-/// and clearing it restores the blank; a distribution is stored as its
-/// keyword, and only on parts a tolerance applies to.
+/// A distribution is stored as its keyword, and only on parts a tolerance
+/// applies to.
 #[test]
-fn bom_and_distribution_bulk_edits_reach_the_parts_they_apply_to() {
+fn a_distribution_bulk_edit_reaches_the_parts_it_applies_to() {
     let mut schematic = SchematicState::default();
     schematic.document_mut_for_test().components = vec![
         Component::new(1, ComponentType::Resistor, Point::new(0, 0)).with_name_value("R1", "1k"),
@@ -674,33 +673,6 @@ fn bom_and_distribution_bulk_edits_reach_the_parts_they_apply_to() {
     let edit = |schematic: &mut SchematicState, property, value: &str, unset| {
         apply_bulk_edit(schematic, &ids, property, value, unset, None).expect("bulk edit")
     };
-    edit(
-        &mut schematic,
-        SelectionBulkProperty::Bom(BomField::Mpn),
-        " RC0603FR-0710KL ",
-        SelectionBulkUnsetBehavior::SetExplicitValue,
-    );
-    assert!(
-        schematic
-            .document()
-            .components
-            .iter()
-            .all(|part| part.bom.mpn == "RC0603FR-0710KL" && part.params.is_empty())
-    );
-    edit(
-        &mut schematic,
-        SelectionBulkProperty::Bom(BomField::Mpn),
-        "",
-        SelectionBulkUnsetBehavior::RestoreInheritedValue,
-    );
-    assert!(
-        schematic
-            .document()
-            .components
-            .iter()
-            .all(|part| part.bom.mpn.is_empty())
-    );
-
     edit(
         &mut schematic,
         SelectionBulkProperty::ToleranceDistribution,
@@ -1006,11 +978,11 @@ fn ports_and_grounds_are_not_listed() {
     assert_eq!(names(&rows), ["R1"]);
 }
 
-/// A manufacturer or a display mode changes no analysis, so neither the
-/// impact pane nor the status line counts analyses for it. Both reported
-/// every enabled analysis as affected whatever the property.
+/// A display mode changes no analysis, so neither the impact pane nor the
+/// status line counts analyses for it. It reported every enabled analysis as
+/// affected whatever the property.
 #[test]
-fn a_bom_edit_reports_no_analyses_affected() {
+fn a_display_edit_reports_no_analyses_affected() {
     let mut state = DesignTestHost::default();
     let mut part = Component::new(1, ComponentType::Resistor, Point::new(0, 0));
     part.name = "R1".to_owned();
@@ -1037,8 +1009,8 @@ fn a_bom_edit_reports_no_analyses_affected() {
         &state.design.schematic_bulk_edit_filters,
         &state.model,
     );
-    state.design.selection_bulk_edit.property = SelectionBulkProperty::Bom(BomField::Manufacturer);
-    state.design.selection_bulk_edit.new_value = "Vishay".to_owned();
+    state.design.selection_bulk_edit.property = SelectionBulkProperty::Display;
+    state.design.selection_bulk_edit.new_value = "value only".to_owned();
     assert!(!changes_the_circuit(
         state.design.selection_bulk_edit.property
     ));
@@ -1048,7 +1020,7 @@ fn a_bom_edit_reports_no_analyses_affected() {
         &mut state.model,
         &mut state.workbench,
     )
-    .expect("the manufacturer applies");
+    .expect("the display mode applies");
     assert_eq!(
         state
             .workbench

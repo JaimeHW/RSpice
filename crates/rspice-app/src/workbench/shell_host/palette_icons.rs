@@ -39,7 +39,6 @@ pub(super) fn feature_palette_icon(key: CommandKey) -> Option<Icon> {
         return match command {
             SourceCommand::ImportVerilogA
             | SourceCommand::ExportNetlist
-            | SourceCommand::ExportBillOfMaterials
             | SourceCommand::ExportDeck
             | SourceCommand::ExportDeckFiles => Some(Icon::File),
             _ => None,

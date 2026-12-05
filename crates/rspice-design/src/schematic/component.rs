@@ -612,9 +612,6 @@ pub struct Component {
     /// definition has moved on — both by comparison, so neither can go stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stimulus_provenance: Option<super::stimulus_provenance::StimulusProvenance>,
-    /// Purchasing data for the bill of materials.
-    #[serde(default, skip_serializing_if = "super::bom::BomFields::is_empty")]
-    pub bom: super::bom::BomFields,
 
     /// The pins the author marked as meant to stay open, by terminal name.
     ///
@@ -672,8 +669,6 @@ struct PersistedComponent {
     #[serde(default)]
     stimulus_provenance: Option<super::stimulus_provenance::StimulusProvenance>,
     #[serde(default)]
-    bom: super::bom::BomFields,
-    #[serde(default)]
     no_connect_pins: std::collections::BTreeSet<String>,
     #[serde(default)]
     excluded_from_simulation: bool,
@@ -716,7 +711,6 @@ impl From<PersistedComponent> for Component {
             library_cell: persisted.library_cell,
             multiplicity: persisted.multiplicity,
             stimulus_provenance: persisted.stimulus_provenance,
-            bom: persisted.bom,
             no_connect_pins: persisted.no_connect_pins,
             excluded_from_simulation: persisted.excluded_from_simulation,
         };
@@ -755,7 +749,6 @@ impl Component {
             library_cell: None,
             multiplicity: None,
             stimulus_provenance: None,
-            bom: super::bom::BomFields::default(),
             no_connect_pins: std::collections::BTreeSet::new(),
             excluded_from_simulation: false,
         }

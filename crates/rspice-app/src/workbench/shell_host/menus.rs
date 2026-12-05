@@ -234,11 +234,6 @@ const EXPORT_MENU: &[MenuEntry] = &[
         "Result dataset\u{2026}",
     )
     .access('D'),
-    MenuEntry::command_as(
-        SourceCommand::ExportBillOfMaterials.key(),
-        "Bill of materials (CSV)\u{2026}",
-    )
-    .access('B'),
     MenuEntry::command_as(SourceCommand::ExportDeck.key(), "Deck\u{2026}").access('K'),
     MenuEntry::command_as(
         SourceCommand::ExportDeckFiles.key(),

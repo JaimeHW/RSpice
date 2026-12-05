@@ -19,7 +19,7 @@ use crate::workbench::framework::requests::StandardCommand;
 use crate::workbench::state::Workspace;
 
 /// Carry out what the source feature raised, in its context `cx`: export the
-/// deck from outside the netlist page, export the bill of materials, open
+/// deck from outside the netlist page, open
 /// the generated deck, open the source editor's find, validation and
 /// document tools, language navigation from the caret, the Verilog-A
 /// compile and its build settings, and what the feature's dialogs,
@@ -38,13 +38,6 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
         SourceRequest::ImportQspiceSchematic => return Some(CodeHandOff::ImportQspiceSchematic),
         SourceRequest::ExportNetlist => {
             crate::workbench::menu_bar::netlist_actions::action_export_netlist_with_io(
-                cx.model,
-                cx.wb,
-                cx.handles.export_io,
-            );
-        }
-        SourceRequest::ExportBillOfMaterials => {
-            crate::workbench::menu_bar::bom_export::action_export_bill_of_materials_with_io(
                 cx.model,
                 cx.wb,
                 cx.handles.export_io,

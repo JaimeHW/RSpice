@@ -1002,8 +1002,8 @@ fn source_function_row(
 /// level becomes an AC source's DC bias and back. Anything the new function
 /// does not take is dropped, which the change reports and an undo restores.
 /// This is how Virtuoso's source cell keeps its common fields when its
-/// source type changes. The name, position, wiring and purchasing fields
-/// are the instance's and stay.
+/// source type changes. The name, position and wiring are the instance's
+/// and stay.
 pub fn source_function_target(
     registry: &crate::properties::PropertyEditorSchema,
     component: &Component,

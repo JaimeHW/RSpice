@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use egui::{Align, Context, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
-use rspice_design::schematic::bom::BomField;
 use rspice_design::schematic::tolerance::{DISTRIBUTION_KEY, TOLERANCE_KEY};
 use rspice_design::schematic::tolerance::{ToleranceDistribution, supports_tolerance};
 use rspice_ui_kit::icons::Icon;
@@ -42,7 +41,7 @@ use crate::workbench::state::WorkbenchSession;
 pub const TITLE: &str = "Bulk edit";
 pub const PRIMARY: &str = "Apply";
 
-const BULK_PROPERTIES: [SelectionBulkProperty; 14] = [
+const BULK_PROPERTIES: [SelectionBulkProperty; 7] = [
     SelectionBulkProperty::Value,
     SelectionBulkProperty::ModelSection,
     SelectionBulkProperty::Temperature,
@@ -50,13 +49,6 @@ const BULK_PROPERTIES: [SelectionBulkProperty; 14] = [
     SelectionBulkProperty::ToleranceDistribution,
     SelectionBulkProperty::Display,
     SelectionBulkProperty::ParameterOverride,
-    SelectionBulkProperty::Bom(BomField::Manufacturer),
-    SelectionBulkProperty::Bom(BomField::Mpn),
-    SelectionBulkProperty::Bom(BomField::Description),
-    SelectionBulkProperty::Bom(BomField::Package),
-    SelectionBulkProperty::Bom(BomField::VoltageRating),
-    SelectionBulkProperty::Bom(BomField::CurrentRating),
-    SelectionBulkProperty::Bom(BomField::PowerRating),
 ];
 
 const fn bulk_property_label(value: SelectionBulkProperty) -> &'static str {
@@ -68,7 +60,6 @@ const fn bulk_property_label(value: SelectionBulkProperty) -> &'static str {
         SelectionBulkProperty::ToleranceDistribution => "Tolerance distribution",
         SelectionBulkProperty::Display => "Display",
         SelectionBulkProperty::ParameterOverride => "Parameter override",
-        SelectionBulkProperty::Bom(field) => field.label(),
     }
 }
 
@@ -716,7 +707,6 @@ fn reading(component: &Component, property: SelectionBulkProperty, key: Option<&
             mode => Reading::Held(mode.label().to_owned()),
         },
         SelectionBulkProperty::ParameterOverride => key.map_or(Reading::Empty, parameter),
-        SelectionBulkProperty::Bom(field) => held(component.bom.get(field)),
     }
 }
 
@@ -972,14 +962,12 @@ fn new_value_control(rows: &mut FormRows<'_>, dialog: &mut SelectionBulkEditDial
         SelectionBulkProperty::Value
         | SelectionBulkProperty::Temperature
         | SelectionBulkProperty::Tolerance
-        | SelectionBulkProperty::ParameterOverride
-        | SelectionBulkProperty::Bom(_) => {
+        | SelectionBulkProperty::ParameterOverride => {
             let hint = match dialog.property {
-                SelectionBulkProperty::Value => "",
                 SelectionBulkProperty::Temperature => "27, or default",
                 SelectionBulkProperty::Tolerance => "5%, or default",
                 SelectionBulkProperty::ParameterOverride => "name = value",
-                _ => "text, or default",
+                _ => "",
             };
             rows.text(
                 label,
@@ -1120,10 +1108,7 @@ fn drawing_label(key: &str) -> String {
 /// Whether `property` reaches the netlist, so that an edit of it changes
 /// what the enabled analyses compute.
 const fn changes_the_circuit(property: SelectionBulkProperty) -> bool {
-    !matches!(
-        property,
-        SelectionBulkProperty::Display | SelectionBulkProperty::Bom(_)
-    )
+    !matches!(property, SelectionBulkProperty::Display)
 }
 
 /// Whether `value` asks for the inherited default: the word itself, or for
@@ -1530,15 +1515,9 @@ fn component_named_property(component: &Component, name: &str) -> Option<String>
             .or_else(|| Some(component.value.clone())),
         "value" => Some(component.value.clone()),
         "name" | "part" => Some(component.name.clone()),
-        other => match BomField::ALL
-            .into_iter()
-            .find(|field| field.label().eq_ignore_ascii_case(other))
-        {
-            Some(field) => Some(component.bom.get(field).to_owned()),
-            None => parse_replacement_parameters_strict(&component.params)
-                .ok()
-                .and_then(|parameters| parameters.get(other).cloned()),
-        },
+        other => parse_replacement_parameters_strict(&component.params)
+            .ok()
+            .and_then(|parameters| parameters.get(other).cloned()),
     }
 }
 

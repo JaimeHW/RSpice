@@ -8,7 +8,6 @@
 
 use super::*;
 use crate::workbench::framework::command_registry::ids;
-use rspice_design::schematic::bom::BomField;
 use rspice_vocabulary::property::{deck_number_spelling, list_elements};
 
 /// Whether `key` is the choice of symbol a family part is drawn with, which
@@ -36,14 +35,10 @@ pub fn field_value(component: &Component, field: &InlineEditField) -> String {
             component.symbol_variant.clone().unwrap_or_default()
         }
         // Parameter text is keyed case-insensitively, and stored lower-case.
-        // A purchasing field is read from the typed BOM record instead.
-        InlineEditField::Parameter(key) => match BomField::from_key(key) {
-            Some(bom) => component.bom.get(bom).to_owned(),
-            None => crate::state::parse_params_string(&component.params)
-                .get(&key.to_ascii_lowercase())
-                .cloned()
-                .unwrap_or_default(),
-        },
+        InlineEditField::Parameter(key) => crate::state::parse_params_string(&component.params)
+            .get(&key.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_default(),
     }
 }
 
@@ -344,36 +339,31 @@ fn edited_component(
             }
             component.symbol_variant = variant;
         }
-        InlineEditField::Parameter(key) => match BomField::from_key(key) {
-            Some(bom) => candidate.trim().clone_into(component.bom.get_mut(bom)),
-            None => {
-                component.params = crate::state::params_string::set_parameter_value(
+        InlineEditField::Parameter(key) => {
+            component.params = crate::state::params_string::set_parameter_value(
+                &component.params,
+                key,
+                candidate,
+            )?;
+            // Choosing a functional part's preset fills its parameters in.
+            if let Some(descriptor) = component
+                .library_cell
+                .as_ref()
+                .filter(|binding| binding.is_builtin_functional())
+                .and_then(|binding| crate::state::validate_builtin_functional_binding(binding).ok())
+                .filter(|descriptor| {
+                    descriptor
+                        .preset
+                        .is_some_and(|preset| preset.name.eq_ignore_ascii_case(key))
+                })
+            {
+                component.params = crate::state::apply_functional_preset(
+                    descriptor,
                     &component.params,
-                    key,
-                    candidate,
+                    candidate.trim(),
                 )?;
-                // Choosing a functional part's preset fills its parameters in.
-                if let Some(descriptor) = component
-                    .library_cell
-                    .as_ref()
-                    .filter(|binding| binding.is_builtin_functional())
-                    .and_then(|binding| {
-                        crate::state::validate_builtin_functional_binding(binding).ok()
-                    })
-                    .filter(|descriptor| {
-                        descriptor
-                            .preset
-                            .is_some_and(|preset| preset.name.eq_ignore_ascii_case(key))
-                    })
-                {
-                    component.params = crate::state::apply_functional_preset(
-                        descriptor,
-                        &component.params,
-                        candidate.trim(),
-                    )?;
-                }
             }
-        },
+        }
     }
     // A gate is redrawn with the input count its parameters now set.
     crate::state::conform_functional_inputs(&mut component)?;

@@ -43,7 +43,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-mod bill_of_materials;
 mod materialize;
 mod occurrences;
 pub mod port_fit;

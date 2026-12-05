@@ -1,7 +1,6 @@
 //! The commands the source feature declares, as the registry lists them:
 //! opening, importing, exporting and generating a netlist, importing an
-//! LTspice or QSPICE schematic, exporting the bill of materials, a new
-//! Verilog-A device, where an instance sits in the generated deck, the Code
+//! LTspice or QSPICE schematic, a new Verilog-A device, where an instance sits in the generated deck, the Code
 //! workspace's find, its run deck and document tools, the source editor's
 //! line, navigation, finding and folding commands, the generated deck's
 //! revision comparison, the Verilog-A compiler, its build settings and the
@@ -43,7 +42,6 @@ pub enum SourceCommand {
     ImportLtspiceSchematic,
     ImportQspiceSchematic,
     ExportNetlist,
-    ExportBillOfMaterials,
     /// Export deck…: the deck the project keeps as text, alone, as a file.
     ExportDeck,
     /// Export deck and files (ZIP)…: the deck the project keeps as text and
@@ -115,7 +113,7 @@ pub enum SourceCommand {
 /// whole application as the shell's table once did in place: opening and
 /// importing a netlist or a Verilog-A file through the file workflow,
 /// importing an LTspice or QSPICE schematic, exporting the deck from outside
-/// the netlist page, exporting the bill of materials, the generated deck, the
+/// the netlist page, the generated deck, the
 /// selected instance's line in it, the source editor's
 /// find and document tools, language navigation from
 /// the caret, the Verilog-A compile, its build settings and the symbol of
@@ -144,7 +142,6 @@ pub enum SourceRequest {
     ImportLtspiceSchematic,
     ImportQspiceSchematic,
     ExportNetlist,
-    ExportBillOfMaterials,
     ExportDeck,
     ExportDeckFiles,
     GenerateNetlist,
@@ -481,7 +478,7 @@ pub const fn new_deck_label(browser: bool) -> &'static str {
 
 impl SourceCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 47] = [
         Self::NewVerilogADevice,
         Self::OpenNetlist,
         Self::NewDeck,
@@ -491,7 +488,6 @@ impl SourceCommand {
         Self::ImportLtspiceSchematic,
         Self::ImportQspiceSchematic,
         Self::ExportNetlist,
-        Self::ExportBillOfMaterials,
         Self::ExportDeck,
         Self::ExportDeckFiles,
         Self::GenerateNetlist,
@@ -544,7 +540,6 @@ impl SourceCommand {
             Self::ImportLtspiceSchematic => CommandKey::new("import-ltspice-schematic"),
             Self::ImportQspiceSchematic => CommandKey::new("import-qspice-schematic"),
             Self::ExportNetlist => CommandKey::new("export-netlist-spice"),
-            Self::ExportBillOfMaterials => CommandKey::new("export-bill-of-materials"),
             Self::ExportDeck => CommandKey::new("export-deck"),
             Self::ExportDeckFiles => CommandKey::new("export-deck-files"),
             Self::GenerateNetlist => CommandKey::new("generated-netlist"),
@@ -741,7 +736,6 @@ impl SourceCommand {
             }
             Self::ImportQspiceSchematic => ("Import QSPICE schematic\u{2026}", "File", opens_file),
             Self::ExportNetlist => ("Export netlist\u{2026}", "File", open),
-            Self::ExportBillOfMaterials => ("Export bill of materials\u{2026}", "File", open),
             Self::ExportDeck => ("Export deck\u{2026}", "File", open),
             Self::ExportDeckFiles => ("Export deck and files (ZIP)\u{2026}", "File", open),
             Self::GenerateNetlist => (

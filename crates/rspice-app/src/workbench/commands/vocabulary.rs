@@ -354,7 +354,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     CloudCommand::LiveSession.key(),
     CloudCommand::PublishToWeb.key(),
     SourceCommand::ExportNetlist.key(),
-    SourceCommand::ExportBillOfMaterials.key(),
     SourceCommand::ExportDeck.key(),
     SourceCommand::ExportDeckFiles.key(),
     SheetsCommand::SheetProperties.key(),
