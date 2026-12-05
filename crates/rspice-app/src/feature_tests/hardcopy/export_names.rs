@@ -1,5 +1,6 @@
 //! The name File ▸ Export suggests for a drawing of the design: the name its
-//! netlist is suggested under, with the sheet where it is one of several.
+//! netlist is suggested under, with the sheet where it is one of several and
+//! the pages where a range of them is exported.
 
 use crate::workbench::app::veriloga_flow_tests::User;
 use rspice_app_code::workbench::code::commands::SourceCommand;
@@ -161,5 +162,52 @@ fn a_drawing_is_suggested_under_its_netlists_name() {
         suggested_by_save(&mut user, &suggestions),
         format!("{design}-Sheet-1.pdf"),
         "one sheet of two"
+    );
+}
+
+/// Every sheet together is the design, suggested under its name, and a range
+/// of the pages adds them: the second page of two alone is "top-page-2.pdf",
+/// where it was suggested under the name of the file holding both.
+#[test]
+fn a_range_of_pages_is_suggested_with_its_pages() {
+    let suggestions = Suggestions::default();
+    let mut user = opamp(true);
+    user.app.export_workflow_io = Box::new(suggestions.clone());
+    user.app
+        .execute_command_key(SourceCommand::ExportNetlist.key());
+    user.settle();
+    let netlist = suggestions.last();
+    let design = netlist.strip_suffix(".spice").expect("a SPICE netlist");
+    open_export(&mut user);
+    user.click("This sheet");
+    user.click("Every sheet");
+    user.wait_for("every sheet", |app| {
+        let dialog = &app.state.hardcopy.hardcopy;
+        !dialog.busy
+            && dialog
+                .preview_plan
+                .as_ref()
+                .is_some_and(|plan| plan.pagination().pages().len() == 2)
+    });
+    assert_eq!(
+        suggested_by_save(&mut user, &suggestions),
+        format!("{design}.pdf"),
+        "every sheet"
+    );
+
+    user.app.state.hardcopy.hardcopy.page_range = Some((2, 2));
+    user.app.state.hardcopy.hardcopy.refresh_preview();
+    user.wait_for("the second page alone", |app| {
+        let dialog = &app.state.hardcopy.hardcopy;
+        !dialog.busy
+            && dialog
+                .preview_plan
+                .as_ref()
+                .is_some_and(|plan| plan.pagination().pages().len() == 1)
+    });
+    assert_eq!(
+        suggested_by_save(&mut user, &suggestions),
+        format!("{design}-page-2.pdf"),
+        "pages 2 to 2"
     );
 }

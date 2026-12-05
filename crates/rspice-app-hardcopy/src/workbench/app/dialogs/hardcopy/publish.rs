@@ -1467,11 +1467,15 @@ fn publish_print(
 /// of the design is named as its netlist is, by the cell with the view where
 /// that is not the schematic, and by the sheet where it is one of several, as
 /// KiCad names a sheet's plot ("top-Sheet-2"); anything else by its own
-/// title.
-fn export_file_stem(parts: &HardcopyParts<'_>, source: &ResolvedHardcopyDocument) -> String {
+/// title. A range of the pages adds them: "top-pages-2-3".
+fn export_file_stem(
+    parts: &HardcopyParts<'_>,
+    source: &ResolvedHardcopyDocument,
+    plan: &HardcopyPlan,
+) -> String {
     let titled = rspice_hardcopy::render::safe_file_stem(source.authority().display_name());
     let key = source.source_key();
-    if key.contains(":cell-view:") {
+    let mut stem = if key.contains(":cell-view:") {
         let content = &parts.model.workspace.content;
         let drawing = parts.model.drawing_file_stem(&content.active_view, &titled);
         let sheet = content
@@ -1493,7 +1497,19 @@ fn export_file_stem(parts: &HardcopyParts<'_>, source: &ResolvedHardcopyDocument
         }
     } else {
         titled
+    };
+    let pagination = plan.pagination();
+    if let Some(range) = plan.setup().page_range()
+        && u32::try_from(pagination.pages().len()).unwrap_or(u32::MAX)
+            < pagination.total_page_count()
+    {
+        stem.push_str(&if range.first() == range.last() {
+            format!("-page-{}", range.first())
+        } else {
+            format!("-pages-{}-{}", range.first(), range.last())
+        });
     }
+    stem
 }
 
 fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion, String> {
@@ -1511,7 +1527,10 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
     } else {
         format_file_contract(format)?
     };
-    let default_name = format!("{}.{extension}", export_file_stem(parts, &initial_source));
+    let default_name = format!(
+        "{}.{extension}",
+        export_file_stem(parts, &initial_source, &draft_plan)
+    );
     let Some(mut path) = parts.export_io.show_save_dialog(SaveDialogConfig {
         title: "Export",
         default_name: &default_name,
