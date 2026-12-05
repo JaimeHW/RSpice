@@ -272,33 +272,7 @@ fn fresh_browser_session_keeps_route_but_drops_restored_traversal() {
 }
 
 #[test]
-fn restored_route_reconciliation_is_idempotent_across_two_passes() {
-    let mut state = WorkbenchSession::default();
-    state.navigation = serde_json::from_str(
-        r#"{
-                "current":"?view=design",
-                "back":["?surface=release-cockpit","?surface=not-a-surface"],
-                "forward":[],
-                "recent":[]
-            }"#,
-    )
-    .expect("navigation wire recovers malformed entries");
-
-    state.reconcile_restored_navigation();
-    let first = state
-        .take_route_diagnostic()
-        .expect("first pass reports malformed recovery");
-    assert!(first.contains("Malformed routes"));
-    assert!(state.navigation.back_entries().is_empty());
-    assert!(!state.navigation.recovered_invalid_routes());
-
-    state.reconcile_restored_navigation();
-    assert_eq!(state.take_route_diagnostic(), None);
-    assert!(!state.navigation.recovered_invalid_routes());
-}
-
-#[test]
-fn unavailable_history_removal_is_reported_once_without_malformed_flag() {
+fn unavailable_history_removal_is_reported_once() {
     let mut state = WorkbenchSession::default();
     state.navigation = serde_json::from_str(
         r#"{
@@ -315,7 +289,6 @@ fn unavailable_history_removal_is_reported_once_without_malformed_flag() {
         .take_route_diagnostic()
         .expect("first pass reports unavailable removal");
     assert!(first.contains("Unavailable routes"));
-    assert!(!state.navigation.recovered_invalid_routes());
 
     state.reconcile_restored_navigation();
     assert_eq!(state.take_route_diagnostic(), None);

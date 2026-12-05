@@ -915,13 +915,6 @@ impl WorkbenchSession {
                 RouteTransitionSource::Restore,
             );
         }
-        if self.navigation.recovered_invalid_routes() {
-            self.route_diagnostic = Some(
-                "Malformed routes were removed from restored task history; project and document state were preserved."
-                    .to_owned(),
-            );
-            self.navigation.acknowledge_recovery();
-        }
         let current = self.navigation.current();
         if let Err(error) = crate::workbench::routing::availability::require_available(current) {
             self.route_diagnostic = Some(format!(

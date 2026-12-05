@@ -48,12 +48,7 @@ pub struct RouteTransition {
     pub changed: bool,
 }
 
-/// Versioned navigation state stored inside the application session.
-///
-/// Invalid historical entries are quarantined during deserialization rather
-/// than causing the entire engineering session to be discarded. The current
-/// route then recovers to Design and `recovered_invalid_routes()` remains true
-/// until the application has surfaced the recovery boundary.
+/// Navigation state stored inside the application session.
 #[derive(Debug, Clone, Serialize)]
 pub struct SurfaceNavigation {
     current: SurfaceRoute,
@@ -64,8 +59,6 @@ pub struct SurfaceNavigation {
     pending_browser_effects: VecDeque<BrowserHistoryEffect>,
     #[serde(skip)]
     browser_effect_queue_overflowed: bool,
-    #[serde(skip)]
-    recovered_invalid_routes: bool,
 }
 
 impl Default for SurfaceNavigation {
@@ -78,7 +71,6 @@ impl Default for SurfaceNavigation {
             recent: vec![current],
             pending_browser_effects: VecDeque::new(),
             browser_effect_queue_overflowed: false,
-            recovered_invalid_routes: false,
         }
     }
 }
@@ -88,66 +80,27 @@ impl<'de> Deserialize<'de> for SurfaceNavigation {
     where
         D: Deserializer<'de>,
     {
-        #[derive(Default)]
-        struct PresentRoute(Option<String>);
-
-        impl<'de> Deserialize<'de> for PresentRoute {
-            fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-            where
-                D: Deserializer<'de>,
-            {
-                String::deserialize(deserializer).map(|route| Self(Some(route)))
-            }
-        }
-
-        #[derive(Deserialize, Default)]
+        #[derive(Deserialize)]
         struct Wire {
-            #[serde(default)]
-            current: PresentRoute,
-            #[serde(default)]
-            back: Vec<String>,
-            #[serde(default)]
-            forward: Vec<String>,
-            #[serde(default)]
-            recent: Vec<String>,
+            current: SurfaceRoute,
+            back: Vec<SurfaceRoute>,
+            forward: Vec<SurfaceRoute>,
+            recent: Vec<SurfaceRoute>,
         }
 
-        fn parse_routes(values: Vec<String>, invalid: &mut bool) -> Vec<SurfaceRoute> {
-            values
-                .into_iter()
-                .filter_map(|value| match value.parse() {
-                    Ok(route) => Some(route),
-                    Err(_) => {
-                        *invalid = true;
-                        None
-                    }
-                })
-                .collect()
-        }
-
-        let wire = Wire::deserialize(deserializer)?;
-        let mut invalid = false;
-        let current = match wire.current.0 {
-            Some(value) => match value.parse() {
-                Ok(route) => route,
-                Err(_) => {
-                    invalid = true;
-                    SurfaceRoute::surface(SurfaceId::Design)
-                }
-            },
-            None => {
-                invalid = true;
-                SurfaceRoute::surface(SurfaceId::Design)
-            }
-        };
+        let Wire {
+            current,
+            back,
+            forward,
+            recent,
+        } = Wire::deserialize(deserializer)?;
         let mut state = Self {
             current,
-            back: parse_routes(wire.back, &mut invalid),
-            forward: parse_routes(wire.forward, &mut invalid),
-            recent: parse_routes(wire.recent, &mut invalid),
+            back,
+            forward,
+            recent,
             pending_browser_effects: VecDeque::new(),
             browser_effect_queue_overflowed: false,
-            recovered_invalid_routes: invalid,
         };
         state.normalize();
         Ok(state)
@@ -196,15 +149,6 @@ impl SurfaceNavigation {
     #[cfg(test)]
     pub const fn can_go_forward(&self) -> bool {
         !self.forward.is_empty()
-    }
-
-    #[must_use]
-    pub const fn recovered_invalid_routes(&self) -> bool {
-        self.recovered_invalid_routes
-    }
-
-    pub fn acknowledge_recovery(&mut self) {
-        self.recovered_invalid_routes = false;
     }
 
     /// Commit a route selected inside the application.
@@ -851,21 +795,6 @@ mod tests {
             [route(SurfaceId::NotificationCenter)]
         );
         assert_eq!(navigation.take_browser_effect(), None);
-    }
-
-    #[test]
-    fn invalid_persisted_route_is_quarantined_without_losing_navigation_state() {
-        let json = r#"{
-            "current":"?surface=not-a-surface",
-            "back":["?view=results","?surface=bad"],
-            "forward":[],
-            "recent":["?view=simulate"]
-        }"#;
-        let restored: SurfaceNavigation =
-            serde_json::from_str(json).expect("invalid route is recoverable");
-        assert_eq!(restored.current(), route(SurfaceId::Design));
-        assert_eq!(restored.back_entries(), &[route(SurfaceId::Results)]);
-        assert!(restored.recovered_invalid_routes());
     }
 
     impl SurfaceNavigation {
