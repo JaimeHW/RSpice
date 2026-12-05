@@ -150,14 +150,12 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                         .map_err(|error| error.to_string())?;
                         retain_hardcopy_receipt(parts, receipt)?;
                         commit_print_mapping_persistence(parts, publication.staged_mapping)?;
+                        let (label, detail) =
+                            exported_words(plan.setup().render().format(), page_count, true);
                         Ok(export_completion_message(
-                            "hardcopy",
+                            &label,
                             &path,
-                            Some(format!(
-                                "{} page{} \u{00b7} deterministic ZIP package",
-                                page_count,
-                                if page_count == 1 { "" } else { "s" },
-                            )),
+                            detail,
                             parts.export_io,
                         ))
                     })
@@ -184,19 +182,12 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                             .map_err(|error| error.to_string())?;
                             retain_hardcopy_receipt(parts, receipt)?;
                             commit_print_mapping_persistence(parts, publication.staged_mapping)?;
+                            let (label, detail) =
+                                exported_words(rendered.format(), rendered.page_count(), false);
                             Ok(export_completion_message(
-                                "hardcopy",
+                                &label,
                                 &path,
-                                Some(format!(
-                                    "{} page{} \u{00b7} {}",
-                                    rendered.page_count(),
-                                    if rendered.page_count() == 1 { "" } else { "s" },
-                                    if rendered.format().is_vector() {
-                                        "vector"
-                                    } else {
-                                        "raster"
-                                    }
-                                )),
+                                detail,
                                 parts.export_io,
                             ))
                         })

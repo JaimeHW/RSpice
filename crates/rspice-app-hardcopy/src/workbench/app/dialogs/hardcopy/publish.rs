@@ -1466,14 +1466,14 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
     let multi_part = matches!(format, OutputFormat::SvgVector | OutputFormat::Png { .. })
         && draft_plan.pagination().pages().len() > 1;
     let (extension, media_type, filter_name) = if multi_part {
-        ("zip", "application/zip", "ZIP hardcopy package")
+        ("zip", "application/zip", "ZIP archive")
     } else {
         format_file_contract(format)?
     };
     let stem = safe_filename(initial_source.authority().display_name());
     let default_name = format!("{stem}.{extension}");
     let Some(mut path) = parts.export_io.show_save_dialog(SaveDialogConfig {
-        title: "Export active view",
+        title: "Export",
         default_name: &default_name,
         filter_name,
         filter_extensions: &[extension],
@@ -1689,20 +1689,11 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                 .map_err(|error| error.to_string())?;
                 retain_hardcopy_receipt(parts, receipt)?;
                 commit_print_mapping_persistence(parts, publication.staged_mapping)?;
+                let (label, detail) = exported_words(format, page_count, multi_part);
                 Ok(export_completion_message(
-                    "hardcopy",
+                    &label,
                     &path,
-                    Some(format!(
-                        "{page_count} page{} \u{00b7} {}",
-                        if page_count == 1 { "" } else { "s" },
-                        if multi_part {
-                            "deterministic ZIP package"
-                        } else if format.is_vector() {
-                            "vector"
-                        } else {
-                            "raster"
-                        }
-                    )),
+                    detail,
                     parts.export_io,
                 ))
             })(),
@@ -1835,6 +1826,28 @@ fn export_bytes_and_identity(
         part.bytes().to_vec(),
         publication.identity().map_err(|error| error.to_string())?,
     ))
+}
+
+/// What the status line says an export wrote: "3 pages as SVG files in a
+/// ZIP", or a single file's format with its pages, "PDF (3 pages)".
+pub(super) fn exported_words(
+    format: OutputFormat,
+    page_count: u32,
+    multi_part: bool,
+) -> (String, Option<String>) {
+    let kind = format_file_contract(format).map_or_else(
+        |_| "file".to_owned(),
+        |(extension, ..)| extension.to_uppercase(),
+    );
+    let pages = format!(
+        "{page_count} page{}",
+        if page_count == 1 { "" } else { "s" }
+    );
+    if multi_part {
+        (format!("{pages} as {kind} files in a ZIP"), None)
+    } else {
+        (kind, Some(pages))
+    }
 }
 
 pub fn format_file_contract(

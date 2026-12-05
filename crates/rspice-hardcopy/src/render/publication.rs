@@ -942,12 +942,8 @@ fn expected_worker_part(
             Ok(ExpectedWorkerPart {
                 media_type,
                 filename_extension,
-                suggested_filename: format!(
-                    "page-{:04}-{}.{}",
-                    page.number(),
-                    page.coordinate(),
-                    filename_extension
-                ),
+                // Numbered as the Print dialog numbers its pages.
+                suggested_filename: format!("page-{:04}.{filename_extension}", page.number()),
                 first_page: page.number(),
                 page_count: 1,
             })
