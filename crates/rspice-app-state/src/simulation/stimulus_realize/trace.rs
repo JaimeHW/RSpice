@@ -214,7 +214,7 @@ pub fn sample_trace(
     let shape = transient_part(spec);
     let pitch = span / (window.samples - 1) as f64;
     let period = resolution_period(shape, timing);
-    if period.is_some_and(|period| period < ENVELOPE_COLUMNS_PER_CYCLE * pitch) {
+    if period.is_some_and(|period| repeats_too_fast(period, window)) {
         return envelope(spec, shape, window, timing, period, pitch);
     }
     let merged = breakpoints_between(
@@ -228,6 +228,16 @@ pub fn sample_trace(
         return envelope(spec, shape, window, timing, period, pitch);
     }
     curve(spec, window, timing, &merged.times)
+}
+
+/// Whether a waveform repeating every `period` repeats too often for `window`
+/// to draw it as a line: fewer than [`ENVELOPE_COLUMNS_PER_CYCLE`] of the
+/// window's columns to a cycle.
+pub(super) fn repeats_too_fast(period: f64, window: PreviewWindow) -> bool {
+    let span = window.stop - window.start;
+    window.samples >= 2
+        && span > 0.0
+        && period < ENVELOPE_COLUMNS_PER_CYCLE * span / (window.samples - 1) as f64
 }
 
 /// The uniform grid with the window's own breakpoints merged into it.

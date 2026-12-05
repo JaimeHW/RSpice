@@ -657,24 +657,30 @@ fn preview_pane(
         .show(ui, |ui| {
             ui.set_width(width - 2.0 * f32::from(shell::PANE_INSET));
             ui.spacing_mut().item_spacing.y = 0.0;
-            let now =
-                source_preview::source_curve(component, session.timing, session.instance_tables());
             // The candidate carries the picked definition's card, so its table
             // is found with that definition's retained copy, not the one the
             // instance may have adopted before.
             let picked_table = picked
                 .and_then(|definition| definition.pwl_file.as_ref())
                 .and_then(|table| crate::simulation::table_route::materialized(table).ok());
-            let next = after.map(|candidate| {
-                source_preview::source_curve(
+            let mut specs = vec![source_preview::preview_spec(
+                component,
+                session.instance_tables(),
+            )];
+            specs.extend(after.map(|candidate| {
+                source_preview::preview_spec(
                     candidate,
-                    session.timing,
                     crate::simulation::table_route::TableSources {
                         retained: picked_table.as_deref(),
                         ..session.instance_tables()
                     },
                 )
-            });
+            }));
+            // Both rows over one part of the run, so an edge in one stands over
+            // the same time in the other.
+            let curves = source_preview::source_curves(&specs, session.timing);
+            let now = &curves.curves[0];
+            let next = curves.curves.get(1);
             let after_caption = picked.map(|definition| {
                 format!(
                     "After adoption \u{00b7} {} r{} \u{00b7} {}",
@@ -685,13 +691,13 @@ fn preview_pane(
             });
             let now_caption = format!("Now \u{00b7} {family}");
             let mut strips = vec![source_preview::Strip {
-                curve: &now,
+                curve: now,
                 unit,
                 accent: false,
                 caption: &now_caption,
                 label: "the waveform this instance carries now",
             }];
-            if let (Some(next), Some(caption)) = (next.as_ref(), after_caption.as_deref()) {
+            if let (Some(next), Some(caption)) = (next, after_caption.as_deref()) {
                 strips.push(source_preview::Strip {
                     curve: next,
                     unit,
@@ -705,7 +711,7 @@ fn preview_pane(
                 &source_preview::Instrument {
                     strips: &strips,
                     row_height: source_preview::STRIP_ROW,
-                    stop: session.timing.tstop,
+                    span: curves.span,
                     window: Some(session.timing),
                 },
             );

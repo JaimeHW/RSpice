@@ -264,13 +264,14 @@ fn source_preview_card(
     let unit = component
         .as_ref()
         .map_or("V", crate::simulation::placed_sources::source_unit);
-    let curve = component
+    let spec = component
         .ok_or_else(|| "This editor has no instance to evaluate.".to_owned())
         .and_then(|component| {
             let tables = preview_tables(preview, &component);
-            crate::properties::source_preview::source_curve(&component, timing, tables)
+            crate::properties::source_preview::preview_spec(&component, tables)
         });
-    crate::properties::source_preview::paint_preview_card(ui, &curve, timing, unit);
+    let curves = crate::properties::source_preview::source_curves(&[spec], timing);
+    crate::properties::source_preview::paint_preview_card(ui, &curves, timing, unit);
 }
 
 /// The instance as the draft currently describes it.
@@ -527,6 +528,8 @@ mod tests {
             state.preview_timing,
             crate::simulation::table_route::TableSources::default(),
         )
+        .curves
+        .remove(0)
         .expect("curve")
     }
 

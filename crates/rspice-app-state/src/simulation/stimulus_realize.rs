@@ -413,7 +413,9 @@ mod derived;
 mod trace;
 
 pub(crate) use derived::design_variable;
-pub use derived::{Guide, SpanChoice, StimulusRealization, names_design_variable, shape_trace};
+pub use derived::{
+    Guide, SpanChoice, StimulusRealization, legible_window, names_design_variable, shape_trace,
+};
 pub use trace::{EnvelopeColumn, TraceReading, WaveformTrace, sample_trace};
 
 #[cfg(test)]

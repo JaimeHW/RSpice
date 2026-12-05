@@ -25,6 +25,7 @@
 use rspice_core::circuit::VoltageSources;
 use rspice_core::netlist::SourceSpec;
 
+use super::trace::repeats_too_fast;
 use super::{
     DETACHED_NETS, PreviewTiming, PreviewWindow, WaveformReadouts, WaveformTrace, preview_defect,
     sample_trace, source_spec, transient_part,
@@ -347,6 +348,97 @@ pub fn shape_trace(
         },
         timing,
     ))
+}
+
+/// How many periods a preview shows of a waveform that repeats too often for
+/// the run to be drawn as a line.
+const SHORT_SPAN_PERIODS: f64 = 3.0;
+
+/// The part of the run a preview of these waveforms draws, so that each reads
+/// as a line rather than as the band a thousand cycles fill.
+///
+/// The whole run, where every waveform repeats slowly enough over it.
+/// Otherwise a short span: three periods past the waveform's delay, counted
+/// from the start of the run, or from one period before the delay ends where
+/// the delay alone would squeeze the periods into a sliver. PSpice's Stimulus
+/// Editor does the same, drawing a stimulus over a short window of its own
+/// rather than over the run. Where several waveforms share the window, as the
+/// link dialog's before and after do, it is the longest short span every one
+/// of them still reads as a line over, else the shortest.
+///
+/// What repeats is the period [`sample_trace`] tests: an `SFFM`'s carrier, but
+/// an `AM` source's modulation, because the band an `AM` carrier fills traces
+/// its modulation, which is the picture of `AM` a scope gives.
+pub fn legible_window(
+    specs: &[&SourceSpec],
+    timing: PreviewTiming,
+    samples: usize,
+) -> PreviewWindow {
+    let run = timing.window(samples);
+    let rows = specs
+        .iter()
+        .map(|spec| {
+            let shape = transient_part(spec);
+            (drawn_period(shape, timing), onset(shape, timing))
+        })
+        .collect::<Vec<_>>();
+    let short = rows
+        .iter()
+        .filter_map(|(period, onset)| {
+            let period = (*period)?;
+            if !repeats_too_fast(period, run) || *onset >= run.stop {
+                return None;
+            }
+            let stop = (onset + SHORT_SPAN_PERIODS * period).min(run.stop);
+            let start = if repeats_too_fast(period, PreviewWindow { stop, ..run }) {
+                (stop - (SHORT_SPAN_PERIODS + 1.0) * period).max(0.0)
+            } else {
+                0.0
+            };
+            Some(PreviewWindow { start, stop, ..run })
+        })
+        .collect::<Vec<_>>();
+    let span = |window: &&PreviewWindow| window.stop - window.start;
+    let reads_as_lines = |window: &&PreviewWindow| {
+        rows.iter()
+            .all(|(period, _)| period.is_none_or(|period| !repeats_too_fast(period, **window)))
+    };
+    short
+        .iter()
+        .filter(reads_as_lines)
+        .max_by(|left, right| span(left).total_cmp(&span(right)))
+        .or_else(|| {
+            short
+                .iter()
+                .min_by(|left, right| span(left).total_cmp(&span(right)))
+        })
+        .copied()
+        .unwrap_or(run)
+}
+
+/// The period that decides whether a run can draw this waveform as a line.
+fn drawn_period(spec: &SourceSpec, timing: PreviewTiming) -> Option<f64> {
+    match spec {
+        SourceSpec::Am { .. } => fundamental_period(spec, timing),
+        other => resolution_period(other, timing),
+    }
+}
+
+/// When this waveform starts doing what it repeats: its delay.
+fn onset(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
+    let delay = match spec {
+        SourceSpec::Pulse { .. } => pulse_timing(spec, timing).map_or(0.0, |timing| timing.0),
+        SourceSpec::Sin { delay, .. }
+        | SourceSpec::Sffm { delay, .. }
+        | SourceSpec::Am { delay, .. }
+        | SourceSpec::Pat { delay, .. } => *delay,
+        _ => 0.0,
+    };
+    if delay.is_finite() {
+        delay.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// The variable a `{NAME}` level names, if the text is one.
@@ -1416,6 +1508,94 @@ mod tests {
 
         assert_eq!(realization.span, 2e-6);
         assert_eq!(realization.trace.caption(), None);
+    }
+
+    fn spec_of(kind: ComponentType, value: &str, params: &str) -> SourceSpec {
+        let record = definition(kind, value, params);
+        source_spec(&crate::simulation::stimulus_realize::definition_preview_component(&record))
+            .expect("the card parses")
+    }
+
+    fn spans(window: PreviewWindow) -> (f64, f64) {
+        (window.start, window.stop)
+    }
+
+    fn close(actual: (f64, f64), expected: (f64, f64)) -> bool {
+        (actual.0 - expected.0).abs() < 1e-12 && (actual.1 - expected.1).abs() < 1e-12
+    }
+
+    /// A 1 MHz sine over a 1 ms run is a thousand cycles, which a preview can
+    /// only paint as a solid band. It is drawn over its first three periods
+    /// instead, as a line that swings its whole amplitude.
+    #[test]
+    fn a_sine_the_run_holds_a_thousand_cycles_of_is_drawn_over_three_periods() {
+        let spec = spec_of(ComponentType::VoltageSourceSin, "0", "va=1 freq=1Meg");
+        let window = legible_window(&[&spec], timing(1e-3), 96);
+
+        assert!(close(spans(window), (0.0, 3e-6)), "{window:?}");
+        let trace = sample_trace(&spec, window, timing(1e-3));
+        assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
+        let readouts = trace.readouts().expect("readouts");
+        assert!((readouts.maximum - 1.0).abs() < 1e-2, "{readouts:?}");
+        assert!((readouts.minimum + 1.0).abs() < 1e-2, "{readouts:?}");
+    }
+
+    /// Ten cycles over the run draw as a line, so the run is what is drawn.
+    #[test]
+    fn a_sine_the_run_holds_ten_cycles_of_keeps_the_whole_run() {
+        let spec = spec_of(ComponentType::VoltageSourceSin, "0", "va=1 freq=10k");
+        let window = legible_window(&[&spec], timing(1e-3), 96);
+
+        assert_eq!(window, timing(1e-3).window(96));
+    }
+
+    /// A delay that would squeeze three periods into a sliver of the span
+    /// moves the span up to the end of the delay, one period before it.
+    #[test]
+    fn a_long_delay_starts_the_span_one_period_before_the_waveform() {
+        let spec = spec_of(
+            ComponentType::VoltageSourceSin,
+            "0",
+            "va=1 freq=1Meg td=500u",
+        );
+        let window = legible_window(&[&spec], timing(1e-3), 96);
+
+        assert!(close(spans(window), (499e-6, 503e-6)), "{window:?}");
+        let trace = sample_trace(&spec, window, timing(1e-3));
+        assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
+    }
+
+    /// A short delay is part of the span: the first periods are counted from
+    /// the start of the run, after it.
+    #[test]
+    fn a_pulse_trains_span_runs_three_periods_past_a_short_delay() {
+        let spec = spec_of(
+            ComponentType::VoltageSourcePulse,
+            "0",
+            "v2=5 td=1u tr=1n tf=1n pw=1u per=2u",
+        );
+        let window = legible_window(&[&spec], timing(1e-3), 96);
+
+        assert!(close(spans(window), (0.0, 7e-6)), "{window:?}");
+    }
+
+    /// Two waveforms drawn one over the other share one span: the longest one
+    /// both still read as lines over, here the pulse train's.
+    #[test]
+    fn two_fast_waveforms_share_the_longest_span_both_read_over() {
+        let pulse = spec_of(
+            ComponentType::VoltageSourcePulse,
+            "5",
+            "v2=1 tr=1n tf=1n pw=1u per=2u",
+        );
+        let sine = spec_of(ComponentType::VoltageSourceSin, "0", "va=1 freq=1Meg");
+        let window = legible_window(&[&pulse, &sine], timing(1e-3), 96);
+
+        assert!(close(spans(window), (0.0, 6e-6)), "{window:?}");
+        for spec in [&pulse, &sine] {
+            let trace = sample_trace(spec, window, timing(1e-3));
+            assert!(matches!(trace, WaveformTrace::Curve(_)), "{trace:?}");
+        }
     }
 
     /// Period falls back to the fit span for a family with no fundamental, so

@@ -13,7 +13,7 @@
 
 use egui::{Sense, Ui, vec2};
 
-use crate::properties::source_preview;
+use crate::properties::source_preview::{self, SourceCurves};
 use crate::simulation::placed_sources;
 use crate::simulation::stimulus_realize::WaveformTrace;
 use crate::state::Component;
@@ -79,7 +79,7 @@ pub(super) fn render(
                 provenance: session.provenance,
             },
         );
-        let curve = source_curve(component, session);
+        let curves = source_curve(component, session);
         let body_height = body_height(ui);
         let mut focus = None;
         shell::panes(
@@ -97,7 +97,7 @@ pub(super) fn render(
                     select_name,
                 ));
             },
-            |ui| definition_pane(ui, session, component, &curve),
+            |ui| definition_pane(ui, session, component, &curves),
         );
         focus
     });
@@ -128,12 +128,9 @@ pub(super) fn render(
     }
 }
 
-/// The shape this definition publishes, over the window a stored shape is drawn
-/// against.
-fn source_curve(
-    component: &Component,
-    session: &StimulusLinkDialogState,
-) -> Result<WaveformTrace, String> {
+/// The shape this definition publishes, over the part of the run it reads as
+/// a line over.
+fn source_curve(component: &Component, session: &StimulusLinkDialogState) -> SourceCurves {
     source_preview::source_curve(component, session.timing, session.instance_tables())
 }
 
@@ -266,11 +263,14 @@ fn definition_pane(
     ui: &mut Ui,
     session: &StimulusLinkDialogState,
     component: &Component,
-    curve: &Result<WaveformTrace, String>,
+    curves: &SourceCurves,
 ) {
     let width = ui.available_width();
     let unit = placed_sources::source_unit(component);
     let window = session.timing;
+    let Some(curve) = curves.curves.first() else {
+        return;
+    };
     egui::Frame::NONE
         .inner_margin(egui::Margin::same(shell::PANE_INSET))
         .show(ui, |ui| {
@@ -287,7 +287,7 @@ fn definition_pane(
                         label: "the waveform this definition publishes",
                     }],
                     row_height: STRIP_HEIGHT,
-                    stop: window.tstop,
+                    span: curves.span,
                     window: Some(window),
                 },
             );

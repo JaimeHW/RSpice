@@ -603,6 +603,38 @@ fn nothing_the_dialog_paints_is_exponent_notation() {
     }
 }
 
+/// A pulse train the run holds five hundred cycles of is previewed over its
+/// first three periods, both rows over that one span, and the caption says
+/// which part of the run it is. Over the whole run it painted a solid band.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_fast_source_is_previewed_over_its_first_periods() {
+    let painted = painted(
+        Scene::Adopt(Some("clock")),
+        egui::vec2(1024.0, 640.0),
+        Mode::Dark,
+    );
+    let runs = painted.text.lines().collect::<Vec<_>>();
+    assert!(
+        runs.iter()
+            .any(|run| run.starts_with("Now \u{b7} PULSE \u{b7} first 6 ") && run.ends_with('s')),
+        "the caption never said what part of the run it shows: {runs:?}"
+    );
+    assert!(
+        runs.iter().any(|run| run.starts_with("TRAN 1ms")),
+        "the run's own window left the header: {runs:?}"
+    );
+    assert!(
+        runs.iter()
+            .any(|run| run.starts_with("6 ") && run.ends_with('s')),
+        "the time axis does not end at the span's end: {runs:?}"
+    );
+    assert!(
+        !runs.iter().any(|run| run.contains("envelope")),
+        "a row was still drawn as a band: {runs:?}"
+    );
+}
+
 /// Whether a painted run holds a number in exponent notation. Spelled out
 /// rather than matched on `e-`, because `re-places` is a word this dialog says.
 #[cfg(not(target_arch = "wasm32"))]

@@ -18,8 +18,11 @@
 //! is to say what a source does.
 
 use egui::{Align2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use rspice_core::netlist::SourceSpec;
 
-use crate::simulation::stimulus_realize::{self, PreviewTiming, WaveformReadouts, WaveformTrace};
+use crate::simulation::stimulus_realize::{
+    self, PreviewTiming, PreviewWindow, WaveformReadouts, WaveformTrace,
+};
 use crate::simulation::table_route::TableSources;
 use crate::state::Component;
 use crate::state::stimulus_library::definition::{StimulusDefinition, StimulusFamily};
@@ -108,7 +111,17 @@ pub fn ensure_minis(
 pub(crate) static NO_MINI: std::sync::LazyLock<Result<WaveformTrace, String>> =
     std::sync::LazyLock::new(|| Ok(WaveformTrace::Curve(Vec::new())));
 
-/// This source's waveform over `timing`, or why the engine cannot draw one.
+/// The waveforms one instrument draws, and the part of the run they share.
+pub(crate) struct SourceCurves {
+    /// The part of the run every row is drawn over: the whole run, or a short
+    /// span of it where a waveform repeats too often to read over the run.
+    pub span: PreviewWindow,
+    /// Each source's waveform over the span, or why the engine cannot draw
+    /// one, in the order the sources were given.
+    pub curves: Vec<Result<WaveformTrace, String>>,
+}
+
+/// This source's specification as the engine reads it, or why it cannot.
 ///
 /// The generator's and the parser's refusals already name the component and
 /// the field, so they are carried through unrewritten: a preview that reworded
@@ -116,21 +129,48 @@ pub(crate) static NO_MINI: std::sync::LazyLock<Result<WaveformTrace, String>> =
 ///
 /// `tables` is what a file-backed source's table can be found with here, so
 /// the preview reads the file the run would.
-pub(crate) fn source_curve(
+pub(crate) fn preview_spec(
     component: &Component,
-    timing: PreviewTiming,
     tables: TableSources<'_>,
-) -> Result<WaveformTrace, String> {
+) -> Result<SourceSpec, String> {
     let component = stimulus_realize::reading_reachable_table(component, tables);
     let spec = stimulus_realize::source_spec(&component)?;
     match stimulus_realize::preview_defect(&spec) {
         Some(defect) => Err(defect),
-        None => Ok(stimulus_realize::sample_trace(
-            &spec,
-            timing.window(PREVIEW_SAMPLES),
-            timing,
-        )),
+        None => Ok(spec),
     }
+}
+
+/// Each of these sources' waveforms over the one part of the run every one of
+/// them reads as a line over.
+pub(crate) fn source_curves(
+    specs: &[Result<SourceSpec, String>],
+    timing: PreviewTiming,
+) -> SourceCurves {
+    let drawable = specs
+        .iter()
+        .filter_map(|spec| spec.as_ref().ok())
+        .collect::<Vec<_>>();
+    let span = stimulus_realize::legible_window(&drawable, timing, PREVIEW_SAMPLES);
+    SourceCurves {
+        span,
+        curves: specs
+            .iter()
+            .map(|spec| {
+                let spec = spec.as_ref().map_err(Clone::clone)?;
+                Ok(stimulus_realize::sample_trace(spec, span, timing))
+            })
+            .collect(),
+    }
+}
+
+/// This source's waveform over `timing`, as a one-row instrument draws it.
+pub(crate) fn source_curve(
+    component: &Component,
+    timing: PreviewTiming,
+    tables: TableSources<'_>,
+) -> SourceCurves {
+    source_curves(&[preview_spec(component, tables)], timing)
 }
 
 /// One row of a stacked waveform instrument.
@@ -162,8 +202,9 @@ pub(crate) struct Instrument<'a> {
     /// How tall each plotted area is. One number for every row: a taller
     /// "after" over a shorter "now" reads as two unrelated pictures.
     pub row_height: f32,
-    /// The last sample time, which the shared time axis is spread across.
-    pub stop: f64,
+    /// The part of the run every row was drawn over, which the shared time
+    /// axis is spread across.
+    pub span: PreviewWindow,
     /// The transient every row was drawn over, stated once and right-aligned
     /// in the first caption row, because it is a fact about the instrument
     /// rather than about any one row of it.
@@ -268,12 +309,16 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
         + GUTTER_GAP;
 
     let height = instrument_height(strips.len(), instrument.row_height);
+    let part = part_of_run(instrument);
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let announcement = strips
         .iter()
         .zip(&plans)
-        .map(|(strip, plan)| plan.announcement(strip))
+        .enumerate()
+        .map(|(index, (strip, plan))| {
+            plan.announcement(strip, part.as_deref().filter(|_| index == 0))
+        })
         .collect::<Vec<_>>()
         .join(". ");
     response
@@ -312,7 +357,7 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
         // under its window.
         let middle = row.caption.center().y;
         let room = row.caption.width() - 2.0 * CAPTION_INSET;
-        let caption = row_caption(strip);
+        let caption = row_caption(strip, part.as_deref().filter(|_| index == 0));
         let caption_width = measured_text_width(ui, &caption, caption_font.clone());
         let window = instrument
             .window
@@ -351,7 +396,7 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
             galley,
             t.color.text,
         );
-        let window = (0.0, instrument.stop);
+        let window = (instrument.span.start, instrument.span.stop);
         paint_row(ui, &t, row.plot, window, strip, &plans[index], font.clone());
     }
     // The border last, so no gridline or trace lies on top of the frame.
@@ -361,7 +406,28 @@ pub(crate) fn paint_instrument(ui: &mut Ui, instrument: &Instrument<'_>) {
         Stroke::new(1.0, t.color.border),
         egui::StrokeKind::Inside,
     );
-    paint_time_axis(ui, frame, instrument.stop);
+    paint_time_axis(ui, frame, instrument.span);
+}
+
+/// What part of the run the rows show, where it is not the whole of it: the
+/// first few microseconds of a fast source, or the stretch around a long
+/// delay's end. The run itself is the window stated beside it.
+fn part_of_run(instrument: &Instrument<'_>) -> Option<String> {
+    let span = instrument.span;
+    let run = instrument.window?.window(span.samples);
+    if span.start <= run.start && span.stop >= run.stop {
+        return None;
+    }
+    let digits = tick_digits(span.stop - span.start);
+    Some(if span.start <= 0.0 {
+        format!("first {}", axis_label(span.stop, "s", digits))
+    } else {
+        format!(
+            "{} to {}",
+            axis_label(span.start, "s", digits),
+            axis_label(span.stop, "s", digits)
+        )
+    })
 }
 
 /// What one row will print, worked out before anything is painted so the stack
@@ -406,9 +472,9 @@ impl RowPlan {
         }
     }
 
-    fn announcement(&self, strip: &Strip<'_>) -> String {
+    fn announcement(&self, strip: &Strip<'_>, part: Option<&str>) -> String {
         match (strip.curve, self.readouts) {
-            (Ok(_), Some(_)) => format!("{}: {}", row_caption(strip), strip.label),
+            (Ok(_), Some(_)) => format!("{}: {}", row_caption(strip, part), strip.label),
             (Ok(_), None) => format!("{}: no curve", strip.caption),
             (Err(reason), _) => format!("{}: {reason}", strip.caption),
         }
@@ -480,16 +546,19 @@ fn paint_row(
     paint_trace(ui.painter(), trace, &placement, ink, 1.5);
 }
 
-/// A row's caption, with what its trace calls itself where that is not simply
-/// a curve.
+/// A row's caption, with the part of the run it shows where that is not the
+/// whole run, and what its trace calls itself where that is not simply a
+/// curve.
 ///
 /// A band says it is one in the row that draws it: read as a curve, it is a
 /// waveform with a period nobody authored.
-fn row_caption(strip: &Strip<'_>) -> String {
-    match strip.curve.as_ref().ok().and_then(WaveformTrace::caption) {
-        Some(kind) => format!("{} \u{b7} {kind}", strip.caption),
-        None => strip.caption.to_owned(),
-    }
+fn row_caption(strip: &Strip<'_>, part: Option<&str>) -> String {
+    let kind = strip.curve.as_ref().ok().and_then(WaveformTrace::caption);
+    std::iter::once(strip.caption)
+        .chain(part)
+        .chain(kind.as_deref())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
 /// Where a trace's times and values land on screen.
@@ -571,10 +640,11 @@ fn extent(trace: &WaveformTrace) -> (f64, f64) {
 }
 
 /// The shared time axis, labelled once under the whole frame.
-fn paint_time_axis(ui: &Ui, frame: Rect, stop: f64) {
+fn paint_time_axis(ui: &Ui, frame: Rect, span: PreviewWindow) {
     let t = Tokens::get(ui.ctx());
-    let digits = tick_digits(stop);
-    for (fraction, value) in [(0.0_f32, 0.0), (0.5, stop * 0.5), (1.0, stop)] {
+    let (start, stop) = (span.start, span.stop);
+    let digits = tick_digits(stop - start);
+    for (fraction, value) in [(0.0_f32, start), (0.5, (start + stop) * 0.5), (1.0, stop)] {
         let x = egui::lerp(frame.left()..=frame.right(), fraction);
         let align = match fraction {
             f if f <= 0.0 => Align2::LEFT_TOP,
@@ -937,10 +1007,13 @@ fn paint_boundary_mark(
 /// link dialog composes the same painter into a two-row one.
 pub(crate) fn paint_preview_card(
     ui: &mut Ui,
-    curve: &Result<WaveformTrace, String>,
+    curves: &SourceCurves,
     timing: PreviewTiming,
     unit: &str,
 ) {
+    let Some(curve) = curves.curves.first() else {
+        return;
+    };
     paint_instrument(
         ui,
         &Instrument {
@@ -952,7 +1025,7 @@ pub(crate) fn paint_preview_card(
                 label: "the waveform this source produces",
             }],
             row_height: 104.0,
-            stop: timing.tstop,
+            span: curves.span,
             window: Some(timing),
         },
     );
