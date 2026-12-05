@@ -493,8 +493,8 @@ pub(crate) const fn periodic_capability_descriptor(
         },
         F::Bjt => PeriodicCapabilityDescriptor {
             residual_jacobian: Restricted(
-                "native Gummel-Poon electrical states and complete VBIC physical states; \
-                 legacy GP thermal/excess-phase extensions are not represented",
+                "native Gummel-Poon electrical states with the exact PTF transport delay, and \
+                 complete VBIC physical states; the legacy GP thermal extension is not represented",
             ),
             dynamic_state: Restricted(
                 "legacy GP PTF delay is not a finite rational G+sC descriptor",
@@ -1057,14 +1057,14 @@ fn periodic_residual_gaps_in_context(circuit: &CircuitData, carrier: bool) -> Ve
         }
     }
 
+    // A PTF excess phase is an exact transport delay of the HB/QPSS system;
+    // TD is VBIC's and does nothing in a Gummel-Poon card.
     for bjt in &circuit.bjts.devices {
-        if bjt.uses_legacy_gummel_poon()
-            && (bjt.node_rth != 0 || bjt.td > 0.0 || bjt.legacy_excess_phase_delay() != 0.0)
-        {
+        if bjt.uses_legacy_gummel_poon() && bjt.node_rth != 0 {
             gaps.push(CapabilityGap::new(
                 F::Bjt,
                 format!(
-                    "BJT '{}' legacy Gummel-Poon thermal and TD/PTF excess-phase HB equations are not represented",
+                    "BJT '{}' legacy Gummel-Poon thermal HB equations are not represented",
                     bjt.name
                 ),
             ));
@@ -1423,13 +1423,11 @@ pub(in crate::engine) fn pss_state_gaps(circuit: &CircuitData) -> Vec<Capability
                     }
                     if circuit.bjts.devices.iter().any(|bjt| {
                         bjt.uses_legacy_gummel_poon()
-                            && (bjt.node_rth != 0
-                                || bjt.td > 0.0
-                                || bjt.legacy_excess_phase_delay() != 0.0)
+                            && (bjt.node_rth != 0 || bjt.legacy_excess_phase_delay() != 0.0)
                     }) {
                         gaps.push(CapabilityGap::new(
                             family,
-                            "legacy Gummel-Poon thermal and TD/PTF excess-phase model states",
+                            "legacy Gummel-Poon thermal and PTF excess-phase model states",
                         ));
                     }
                 }
@@ -1528,9 +1526,7 @@ pub(in crate::engine) fn envelope_gaps(circuit: &CircuitData) -> Vec<CapabilityG
                 } else if family == F::Bjt
                     && circuit.bjts.devices.iter().any(|bjt| {
                         bjt.uses_legacy_gummel_poon()
-                            && (bjt.node_rth != 0
-                                || bjt.td > 0.0
-                                || bjt.legacy_excess_phase_delay() != 0.0)
+                            && (bjt.node_rth != 0 || bjt.legacy_excess_phase_delay() != 0.0)
                     })
                 {
                     gaps.push(CapabilityGap::new(
@@ -2055,6 +2051,31 @@ mod tests {
             let gaps = pss_state_gaps(&circuit);
             assert_eq!(gaps.is_empty(), expected, "{couplings}: {gaps:?}");
         }
+    }
+
+    /// HB and QPSS carry a GP card's PTF delay and ignore its TD, which is
+    /// VBIC's. Netlist construction allocates no GP thermal node, so the
+    /// guard that names thermal is reached here by setting one by hand.
+    #[test]
+    fn gp_residual_admits_ptf_and_td_and_guards_only_thermal() {
+        let netlist = crate::Netlist::parse(
+            "GP phase\nV1 b 0 SIN(0.7 0.01 1meg)\nVC c 0 5\nQ1 c b 0 qmod\n\
+             .model qmod npn (level=1 is=1e-16 bf=100 tf=1n ptf=21 td=1n)\n.end\n",
+        )
+        .unwrap();
+        let mut circuit = crate::engine::Engine::default()
+            .build_circuit(&netlist)
+            .unwrap();
+        assert!(periodic_residual_gaps(&circuit).is_empty());
+        assert!(!pss_state_gaps(&circuit).is_empty());
+        assert!(!envelope_gaps(&circuit).is_empty());
+        circuit.bjts.devices[0].node_rth = 1;
+        let gaps = periodic_residual_gaps(&circuit);
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert_eq!(
+            gaps[0].detail,
+            "BJT 'Q1' legacy Gummel-Poon thermal HB equations are not represented"
+        );
     }
 
     #[test]

@@ -29,6 +29,7 @@ impl HbSolver {
                     .flat_map(|cap| cap.expression.integral_names()),
             )
             .chain(self.periodic_capacitors.iter().map(|cap| cap.rate_name()))
+            .chain(self.bjt_transport_names())
             .chain(
                 self.native_bsim3
                     .iter()
@@ -98,6 +99,7 @@ impl HbSolver {
         state.current_equation_branches = (0..self.exact_mna_branches().len())
             .filter(|branch| {
                 self.is_capacitor_current_row(self.num_nodes + branch)
+                    || self.is_bjt_transport_row(self.num_nodes + branch)
                     || self.is_ac_response_current_row(self.num_nodes + branch)
             })
             .collect();

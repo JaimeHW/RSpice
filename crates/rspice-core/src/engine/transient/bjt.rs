@@ -131,7 +131,8 @@ impl Engine {
     /// Validate causality before startup effects or checkpoint publication.
     /// Exact transport and the ngspice Weil operator both require a finite,
     /// nonnegative nominal delay. Zero retains the ordinary GP equations.
-    pub(in crate::engine) fn ensure_bjt_transient_phase_support(
+    /// HB and QPSS, which delay transport exactly, refuse the same decks.
+    pub(in crate::engine) fn ensure_bjt_phase_causality(
         circuit: &crate::circuit::CircuitData,
         abort: &dyn AbortSignal,
     ) -> Result<(), SimulationError> {
@@ -144,7 +145,7 @@ impl Engine {
             let delay = bjt.legacy_excess_phase_delay();
             if delay < 0.0 {
                 return Err(SimulationError::ParameterDomain(format!(
-                    "BJT '{}': transient GP PTF and nominal TF must define a finite, nonnegative causal delay; found {delay:.17e} s",
+                    "BJT '{}': GP PTF and nominal TF must define a finite, nonnegative causal delay; found {delay:.17e} s",
                     bjt.name
                 )));
             }

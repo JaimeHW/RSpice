@@ -91,6 +91,18 @@ rl d 0 10k
 ",
         ),
         (
+            "legacy GP BJT with a PTF excess phase and an inert TD",
+            "\
+* the PTF delay is exact in HB; TD is VBIC's and does nothing here
+vin in 0 sin(0 0.2 1meg)
+r1 in b 10k
+q1 c b 0 qmod
+vcc c 0 dc 5
+.model qmod npn (level=1 is=1e-16 bf=100 tf=1n ptf=21 td=1n)
+.end
+",
+        ),
+        (
             "non-hysteretic voltage switch inside its declared restriction",
             "\
 * declared-restricted switch, inside the restriction
@@ -113,30 +125,6 @@ r1 mid 0 1k
 #[test]
 fn harmonic_balance_names_the_missing_residual_capability() {
     let cases = [
-        (
-            "\
-* legacy GP excess phase has no qualified HB state
-vin in 0 sin(0 0.2 1meg)
-r1 in b 10k
-q1 c b 0 qmod
-vcc c 0 dc 5
-.model qmod npn (level=1 is=1e-16 bf=100 td=1n)
-.end
-",
-            "legacy Gummel-Poon thermal and TD/PTF excess-phase HB equations are not represented",
-        ),
-        (
-            "\
-* authored GP PTF also requires phase-aware HB equations
-vin in 0 sin(0 0.2 1meg)
-r1 in b 10k
-q1 c b 0 qmod
-vcc c 0 dc 5
-.model qmod npn (level=1 is=1e-16 bf=100 tf=1n ptf=21)
-.end
-",
-            "legacy Gummel-Poon thermal and TD/PTF excess-phase HB equations are not represented",
-        ),
         (
             "\
 * a hysteretic switch has no exact periodic state evolution
@@ -260,6 +248,43 @@ c1 out 0 100p
             "the rejection must name the uncaptured state '{expected}': {message}"
         );
     }
+}
+
+/// TD is VBIC's excess-phase delay and does nothing in a Gummel-Poon card, so
+/// PSS runs such a card to the bit of the card without it. PTF has no
+/// period-map state, and PSS still refuses it.
+#[test]
+fn pss_runs_a_gummel_poon_card_whose_td_is_inert_and_refuses_ptf() {
+    let deck = |extra: &str| {
+        parse(&format!(
+            "GP amplifier\nvin in 0 sin(0.76 0.01 1meg)\nrb in b 1k\nq1 c b 0 qmod\n\
+             rc vcc c 2k\nvcc vcc 0 dc 5\n\
+             .model qmod npn (level=1 is=1e-16 bf=100 tf=1n cje=1p cjc=0.5p{extra})\n.end\n"
+        ))
+    };
+    let config = PssConfig::new(F0)
+        .with_harmonics(4)
+        .with_points_per_period(32)
+        .with_tstab_periods(2)
+        .with_tolerance(1.0e-9);
+    let plain = engine().run_pss(&deck(""), config.clone()).unwrap().result;
+    let inert = engine()
+        .run_pss(&deck(" td=1n"), config.clone())
+        .expect("a GP card's TD is inert and PSS runs it")
+        .result;
+    assert_eq!(inert.time, plain.time);
+    for (with_td, without) in inert.waveforms.iter().zip(&plain.waveforms) {
+        assert_eq!(with_td.values, without.values);
+    }
+    let message = engine()
+        .run_pss(&deck(" ptf=21"), config)
+        .expect_err("PSS has no PTF excess-phase state")
+        .to_string();
+    assert!(
+        message.contains("PSS state evolution is unavailable")
+            && message.contains("PTF excess-phase model states"),
+        "{message}"
+    );
 }
 
 #[test]

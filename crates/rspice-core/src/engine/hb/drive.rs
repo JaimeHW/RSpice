@@ -1159,6 +1159,15 @@ impl Engine {
                     .count(),
             )
             .saturating_mul(3)
+            // A GP PTF excess phase carries its undelayed forward current.
+            .saturating_add(
+                circuit
+                    .bjts
+                    .devices
+                    .iter()
+                    .filter(|bjt| bjt.legacy_excess_phase_delay() > 0.0)
+                    .count(),
+            )
             .saturating_add(Self::hb_veriloga_operator_auxiliary_count(circuit))
             .saturating_add(Self::hb_generated_operator_auxiliary_count(circuit))
     }

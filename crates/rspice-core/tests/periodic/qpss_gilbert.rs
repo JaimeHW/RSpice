@@ -1,6 +1,6 @@
 //! The Gilbert cell mixer of tests/xyce/Netlists/HB/gilbert_cell_hb.cir as a
-//! two-tone .QPSS: an LO at the deck's 50 mV and a 10 mV RF tone. The deck's
-//! PTF excess phase is left out, as .HB and .QPSS do not represent it.
+//! two-tone .QPSS: an LO at the deck's 50 mV and a 10 mV RF tone, with the
+//! deck's PTF excess phase, which .HB and .QPSS carry as an exact delay.
 
 use rspice_core::Complex64;
 use rspice_core::abort_signal::NoAbort;
@@ -20,7 +20,7 @@ V5 15 10 {rf}\nR7 5 17 1500\nR8 3 17 1500\nV3 17 0 DC 8V\nV2 1 0 DC 6V\n\
 ISE=8.49314E-15 NE=1.3186316 BR=38.9531224 NR=0.9833179 VAR=28.5119855 IKR=4.632395E-3 \
 ISC=4.624043E-14 NC=1.225899 RB=2.0158781 IRB=0.0227681 RBM=0.9730261 RE=0.0501513 RC=0.6333 \
 CJE=2.369655E-11 VJE=0.6884357 MJE=0.3054743 TF=5.3E-10 XTF=48.5321578 VTF=5.3020062 ITF=1.1 \
-CJC=8.602583E-12 VJC=0.4708887 MJC=0.3063885 XCJC=1 TR=74E-9 CJS=1e-12 VJS=.75 MJS=0 \
+PTF=14.6099207 CJC=8.602583E-12 VJC=0.4708887 MJC=0.3063885 XCJC=1 TR=74E-9 CJS=1e-12 VJS=.75 MJS=0 \
 XTB=0.87435 EG=1.11 XTI=5.825 KF=0 AF=1 FC=0.5)\n{analysis}\n.end\n"
     )
 }
@@ -79,7 +79,10 @@ fn the_gilbert_mixer_qpss_converges_from_its_default_start() {
 
 /// With the RF tone at zero, the QPSS is the LO's periodic steady state:
 /// on .HB's own grid (8 samples for 3 harmonics) and with both solves
-/// tightened, every shared harmonic agrees with .HB to 1e-9 relative. A
+/// tightened, every shared harmonic agrees with .HB to 5e-9 relative. The
+/// largest difference, 2.1e-9 at v(5) harmonic 2 (6e-10 without the PTF),
+/// does not move when either solve is tightened to 1e-12, so it lies in the
+/// two discretizations, not in convergence. A
 /// harmonic five decades below its node's 6.7 V bias is resolved only to the
 /// double-precision floor of that node's waveform, so each comparison also
 /// allows 32 ulp of the node's largest coefficient.
@@ -124,7 +127,7 @@ fn the_gilbert_mixer_lo_only_qpss_matches_harmonic_balance() {
             let actual = point.spectra()[row][grid.index_of(&[k as i32, 0]).unwrap()] * scale;
             let error = (actual - expected).norm();
             assert!(
-                error <= 1e-9 * expected.norm() + floor,
+                error <= 5e-9 * expected.norm() + floor,
                 "v({node}) harmonic {k}: QPSS {actual:?} HB {expected:?} relative {:e}",
                 error / expected.norm()
             );

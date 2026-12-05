@@ -306,6 +306,7 @@ impl Engine {
         grid: &QuasiPeriodicGrid,
         response: bool,
     ) -> Result<HbSolver, SimulationError> {
+        Self::ensure_bjt_phase_causality(circuit, &crate::abort_signal::NoAbort)?;
         let gaps = if response {
             [
                 periodic_capability::periodic_residual_gaps(circuit),

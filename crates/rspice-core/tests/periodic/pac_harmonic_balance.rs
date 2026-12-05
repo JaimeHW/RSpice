@@ -177,6 +177,60 @@ fn at_rest_a_biased_diode_and_mos_stage_convert_nothing_and_match_ordinary_ac() 
     }
 }
 
+/// A biased GP stage with a PTF excess phase. HB delays its forward transport
+/// current exactly, by TF*PTF*pi/180; `.AC` rotates dIc/dVbe by the same
+/// phase, as ngspice does. With a constant base charge (no VAF, VAR, IKF or
+/// IKR) the forward current depends on Vbe alone and the two are one
+/// transfer.
+#[test]
+fn at_rest_a_gp_stage_with_excess_phase_is_ordinary_ac() {
+    let (netlist, ac_netlist) = at_rest(
+        "* GP stage with excess phase, its steady state at rest\n\
+         vcc vcc 0 dc 5\nvlo b0 0 sin(0.78 0 1meg)\nvrf in b0 dc 0 {ac}\n\
+         rb in b 200\nq1 out b 0 qm\nrl vcc out 2k\ncl out 0 1p\n\
+         .model qm npn(is=1e-16 bf=100 br=2 tf=1n ptf=40 cje=1p cjc=.5p rb=50 rc=5 re=2)\n",
+    );
+    let carrier = steady_state(&netlist, 8);
+    let result = hbac(&netlist, &carrier, sweep(1.0e5, 9.0e5, 9, 2, "vrf"));
+    assert_at_rest_is_ordinary_ac(&ac_netlist, &result, 1e-9);
+}
+
+/// With VAF the base charge moves with Vbc, so the forward current does too:
+/// HB delays that Early-effect part of it with the rest, and `.AC`, which
+/// rotates only dIc/dVbe, does not, which puts this stage's periodic AC
+/// 8.8e-4 away from `.AC` at 2.9 MHz. Without PTF the two agree.
+#[test]
+fn at_rest_a_gp_stage_whose_base_charge_moves_departs_from_ac_by_its_excess_phase() {
+    let template = "* GP stage with Early effect and high injection, at rest\n\
+         vcc vcc 0 dc 5\nvlo b0 0 sin(0.78 0 1meg)\nvrf in b0 dc 0 {ac}\n\
+         rb in b 200\nq1 out b 0 qm\nrl vcc out 2k\ncl out 0 1p\n\
+         .model qm npn(is=1e-16 bf=100 br=2 vaf=20 ikf=2m tf=1n cje=1p cjc=.5p rb=50 rc=5 \
+         re=2{ptf})\n";
+    let undelayed = template.replace("{ptf}", "");
+    let (netlist, ac_netlist) = at_rest(&undelayed);
+    let carrier = steady_state(&netlist, 8);
+    let result = hbac(&netlist, &carrier, sweep(1.0e5, 9.0e5, 9, 2, "vrf"));
+    assert_at_rest_is_ordinary_ac(&ac_netlist, &result, 1e-9);
+
+    let delayed = template.replace("{ptf}", " ptf=40");
+    let (netlist, ac_netlist) = at_rest(&delayed);
+    let carrier = steady_state(&netlist, 8);
+    let result = hbac(&netlist, &carrier, sweep(1.0e5, 9.0e5, 9, 2, "vrf"));
+    let mut departure: f64 = 0.0;
+    for (index, &offset) in result.frequencies.iter().enumerate() {
+        for m in -2..=2 {
+            let signed = f64::from(m).mul_add(F0, offset);
+            let expected = ac_at(&ac_netlist, signed);
+            let actual = result.conversion_matrix.get(index, m, m).unwrap();
+            departure = departure.max((actual - expected).norm() / expected.norm());
+        }
+    }
+    assert!(
+        (5e-4..=1.5e-3).contains(&departure),
+        "periodic AC departs from .AC by {departure:e}"
+    );
+}
+
 /// `V(out) = K*V(lo)*V(rf)` with `V(lo) = A*sin(w0*t)`: a small signal at the
 /// input appears at sidebands +1 and -1 as `+/- K*A/(2j)` and nowhere else.
 #[test]

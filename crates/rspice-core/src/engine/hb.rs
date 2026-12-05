@@ -2189,6 +2189,7 @@ impl Engine {
             return Err(SimulationError::Circuit("Circuit has no nodes".to_string()));
         }
 
+        Self::ensure_bjt_phase_causality(&circuit, abort)?;
         // No reactive-element gate: junction devices carry their own charge
         // storage, and HB on a resistive nonlinear circuit is legitimate
         // distortion analysis (every harmonic system is solvable regardless).

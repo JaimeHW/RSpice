@@ -18,6 +18,7 @@ mod envelope_rlc;
 mod envelope_transmission_line;
 mod envelope_vbic;
 mod hb_behavioral;
+mod hb_bjt_excess_phase;
 mod hb_bsim3;
 mod hb_bsim4;
 mod hb_capacitor_expression;

@@ -293,6 +293,7 @@ impl HbSolver {
                 }
             }
         }
+        let mut transport = self.num_nodes + self.bjt_transport_start();
         for device in &self.native_bjts {
             for row in device.mna_coupling_nodes() {
                 for col in device.mna_coupling_nodes() {
@@ -300,6 +301,16 @@ impl HbSolver {
                         insert(row - 1, col - 1)?;
                     }
                 }
+            }
+            // A delayed forward current's row reads the device's bias.
+            if device.legacy_excess_phase_delay() > 0.0 {
+                insert(transport, transport)?;
+                for col in device.mna_coupling_nodes() {
+                    if col > 0 {
+                        insert(transport, col - 1)?;
+                    }
+                }
+                transport += 1;
             }
         }
         for device in &self.native_bsim3 {

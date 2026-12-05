@@ -1748,14 +1748,29 @@ impl Bjt {
 
     /// Authored lead F/Q at the unlimited periodic bias most recently sampled.
     /// Keep terminal identities before global node stamping merges tied leads.
+    ///
+    /// `transport_delay` is what a GP PTF excess phase adds to the forward
+    /// transport current in this sample, `I_F(t - τ) - I_F(t)`. It flows from
+    /// collector to emitter and enters a lead the transport reaches directly,
+    /// as the transient's accepted lead currents carry it; behind a series
+    /// resistance, that resistance's current already holds it.
     #[doc(hidden)]
     pub fn periodic_lead_fq(
         &self,
         solution: &[Value],
+        transport_delay: Value,
     ) -> Result<([Value; EXTERNAL_DIM], [Value; EXTERNAL_DIM]), String> {
         self.mna_eval
             .ok_or_else(|| format!("BJT '{}' has no periodic bias", self.name))?;
-        let current = self.mna_terminal_currents_at_solution(solution);
+        let mut current = self.mna_terminal_currents_at_solution(solution);
+        if transport_delay != 0.0 {
+            if let (_, Some(index)) = self.legacy_charge_collector_terminal() {
+                current[index] += transport_delay;
+            }
+            if let (_, Some(index)) = self.legacy_charge_emitter_terminal() {
+                current[index] -= transport_delay;
+            }
+        }
         let mut charge = [0.0; EXTERNAL_DIM];
         for (index, branch) in self.mna_charge_state().0.iter().enumerate() {
             let value = self.charge_branch_polarity(index) * branch.charge;

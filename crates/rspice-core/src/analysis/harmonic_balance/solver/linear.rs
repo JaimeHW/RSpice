@@ -278,6 +278,33 @@ impl ExactPeriodicNetwork {
                     add(*output, *input, -coefficient)?;
                 }
             }
+            Self::GpTransportDelay {
+                name,
+                collector,
+                emitter,
+                transport,
+                delay,
+            } => {
+                if name.trim().is_empty()
+                    || !delay.is_finite()
+                    || *delay <= 0.0
+                    || collector == emitter
+                {
+                    return Err(HbError::InvalidCircuit(format!(
+                        "periodic GP transport delay '{name}' is malformed"
+                    )));
+                }
+                // The -1 of exp(-jωτ) - 1 drops out of a difference.
+                let coefficient = match difference {
+                    None => transport_delay_coefficient(omega, *delay),
+                    Some(_) => wave_coefficient(omega, *delay, difference),
+                };
+                for (node, sign) in [(*collector, 1.0), (*emitter, -1.0)] {
+                    if node > 0 {
+                        add(node - 1, *transport, coefficient * sign)?;
+                    }
+                }
+            }
             Self::LosslessCpl {
                 name,
                 near_nodes,
@@ -439,6 +466,13 @@ fn operator_coefficient(
             Some(_) => Complex64::new(1.0, 0.0),
         },
     }))
+}
+
+/// `exp(-jωτ) - 1`, what a delay `τ` adds to the current it delays, with
+/// its real part in half-angle form so that a small `ωτ` keeps its digits.
+pub(super) fn transport_delay_coefficient(omega: Value, delay: Value) -> Complex64 {
+    let phase = omega * delay;
+    Complex64::new(-2.0 * (0.5 * phase).sin().powi(2), -phase.sin())
 }
 
 fn wave_coefficient(omega: Value, delay: Value, difference: Option<Value>) -> Complex64 {

@@ -702,6 +702,7 @@ impl Circuit for HbSolver {
     fn voltage_equation(&self, row: usize) -> bool {
         row >= self.num_nodes
             && !self.is_capacitor_current_row(row)
+            && !self.is_bjt_transport_row(row)
             && !self.is_ac_response_current_row(row)
             && self
                 .periodic_mna_branches

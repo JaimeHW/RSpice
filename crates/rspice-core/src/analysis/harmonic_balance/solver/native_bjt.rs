@@ -201,9 +201,86 @@ fn record_native_terms(
     Ok(())
 }
 
+/// The unknown a legacy Gummel-Poon BJT's PTF excess phase adds: its
+/// undelayed forward transport current.
+fn bjt_transport_name(bjt: &crate::device::Bjt) -> String {
+    format!("Q:{}:forward_transport", bjt.name)
+}
+
+/// Whether `bjt` delays its forward transport by a PTF excess phase, and so
+/// owns a transport unknown and a [`ExactPeriodicNetwork::GpTransportDelay`].
+fn bjt_delays_transport(bjt: &crate::device::Bjt) -> bool {
+    bjt.legacy_excess_phase_delay() > 0.0
+}
+
+/// Stamp `u - I_F = 0` on the row of `bjt`'s transport unknown `u` (zero
+/// based `row`), with the forward current `I_F` evaluated at the bias the
+/// device's own stamp just took. With `carried`, that bias is a limited one
+/// and `I_F` is carried from it to `solution` along its linearization, as the
+/// device's own terms are.
+fn stamp_bjt_transport_row(
+    bjt: &crate::device::Bjt,
+    solution: &[Value],
+    row: usize,
+    carried: bool,
+    f: &mut NativeStamp,
+) -> Result<(), HbError> {
+    let internal = bjt.mna_internal_state();
+    let branch = bjt
+        .legacy_forward_transport_branch(&internal)
+        .filter(|branch| branch.d_external.iter().all(|&derivative| derivative == 0.0))
+        .ok_or_else(|| {
+            HbError::InvalidCircuit(format!(
+                "BJT '{}' has no internal GP forward transport to delay",
+                bjt.name
+            ))
+        })?;
+    let equation = row + 1;
+    let mut current = branch.current;
+    for (index, &derivative) in branch.d_internal.iter().enumerate() {
+        if derivative == 0.0 {
+            continue;
+        }
+        let node = bjt.mna_internal_node(index);
+        if carried {
+            let voltage = if node == 0 { 0.0 } else { solution[node - 1] };
+            current += derivative * (voltage - internal[index]);
+        }
+        f.stamp(equation, node, -derivative);
+    }
+    f.stamp_rhs(equation, current);
+    f.stamp_rhs(equation, -solution[row]);
+    f.stamp(equation, equation, 1.0);
+    Ok(())
+}
+
 impl HbSolver {
-    pub(super) fn ac_response_branch_start(&self) -> usize {
+    /// The first BJT forward-transport unknown, one for each BJT with a PTF
+    /// excess phase, in device order after the capacitor rates.
+    pub(super) fn bjt_transport_start(&self) -> usize {
         self.capacitor_rate_start() + self.periodic_capacitors.len()
+    }
+
+    pub(super) fn ac_response_branch_start(&self) -> usize {
+        self.bjt_transport_start()
+            + self
+                .native_bjts
+                .iter()
+                .filter(|bjt| bjt_delays_transport(bjt))
+                .count()
+    }
+
+    /// Whether `row` holds a BJT's undelayed forward transport current.
+    pub(super) fn is_bjt_transport_row(&self, row: usize) -> bool {
+        let start = self.num_nodes + self.bjt_transport_start();
+        row >= start && row < self.num_nodes + self.ac_response_branch_start()
+    }
+
+    pub(super) fn bjt_transport_names(&self) -> impl Iterator<Item = String> + '_ {
+        self.native_bjts
+            .iter()
+            .filter(|bjt| bjt_delays_transport(bjt))
+            .map(bjt_transport_name)
     }
 
     pub(super) fn mos_rate_branch_start(&self) -> usize {
@@ -479,12 +556,51 @@ impl HbSolver {
                 bjt.name
             )));
         }
+        let delay = bjt.legacy_excess_phase_delay();
+        if !delay.is_finite() || delay < 0.0 {
+            return Err(HbError::InvalidCircuit(format!(
+                "BJT '{}' PTF excess phase has no causal delay",
+                bjt.name
+            )));
+        }
+        let transport = if bjt_delays_transport(&bjt) {
+            let (Some(nodes), true) = (
+                bjt.legacy_forward_transport_nodes(),
+                self.exact_mna_branches().len() == self.ac_response_branch_start(),
+            ) else {
+                return Err(HbError::InvalidCircuit(format!(
+                    "BJT '{}' forward transport has no periodic coordinates",
+                    bjt.name
+                )));
+            };
+            Some(nodes)
+        } else {
+            None
+        };
         for node in [bjt.node_rth, bjt.node_xf1, bjt.node_xf2] {
             if node != 0
                 && let Err(index) = self.non_electrical_nodes.binary_search(&(node - 1))
             {
                 self.non_electrical_nodes.insert(index, node - 1);
             }
+        }
+        if let Some((collector, emitter)) = transport {
+            let name = bjt_transport_name(&bjt);
+            let branch_ordinal = self.exact_mna_branches().len() + 1;
+            self.try_push_periodic_mna_branch(
+                ExactMnaBranch::AuxiliaryState {
+                    branch_ordinal,
+                    canonical: false,
+                },
+                &name,
+            )?;
+            self.try_add_exact_periodic_network(ExactPeriodicNetwork::GpTransportDelay {
+                name,
+                collector,
+                emitter,
+                transport: self.num_nodes + branch_ordinal - 1,
+                delay,
+            })?;
         }
         self.kept_small_signal_spectra = None;
         self.native_bjts.push(bjt);
@@ -686,11 +802,17 @@ impl HbSolver {
         }
         f.clear();
         q.clear();
+        let mut transport = self.num_nodes + self.bjt_transport_start();
         for (index, bjt) in self.native_bjts.iter_mut().enumerate() {
+            let transport_row = bjt_delays_transport(bjt).then(|| {
+                transport += 1;
+                transport - 1
+            });
             if selected.is_some_and(|rows| {
                 !bjt.mna_coupling_nodes()
                     .iter()
                     .any(|&node| node > 0 && rows[node - 1])
+                    && !transport_row.is_some_and(|row| rows[row])
             }) {
                 continue;
             }
@@ -714,6 +836,9 @@ impl HbSolver {
             match bias {
                 Some(bias) => bjt.stamp_periodic_fq_at_bias(solution, &bias, f, q),
                 None => bjt.stamp_periodic_fq(solution, f, q),
+            }
+            if let Some(row) = transport_row {
+                stamp_bjt_transport_row(bjt, solution, row, bias.is_some(), f)?;
             }
             NativeStamp::verdict(f, q, || format!("BJT '{}'", bjt.name))?;
         }

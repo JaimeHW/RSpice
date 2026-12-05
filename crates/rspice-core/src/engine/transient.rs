@@ -4414,7 +4414,7 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        Self::ensure_bjt_transient_phase_support(circuit, abort)?;
+        Self::ensure_bjt_phase_causality(circuit, abort)?;
         Self::admitted_transient_checkpoint_capability_for_circuit(circuit, abort)
     }
 
@@ -4962,7 +4962,7 @@ impl Engine {
         ),
         SimulationError,
     > {
-        Self::ensure_bjt_transient_phase_support(&prepared.circuit, abort)?;
+        Self::ensure_bjt_phase_causality(&prepared.circuit, abort)?;
         // Only a checkpoint states the run's identity, and stating it reads the whole netlist
         // (on a million devices, seconds before the operating point that Stop could not
         // interrupt): a run that keeps no checkpoint never computes it.

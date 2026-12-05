@@ -533,7 +533,7 @@ impl Engine {
         }
         for bjt in &circuit.bjts.devices {
             if bjt.uses_legacy_gummel_poon()
-                && (bjt.node_rth != 0 || bjt.td > 0.0 || bjt.legacy_excess_phase_delay() != 0.0)
+                && (bjt.node_rth != 0 || bjt.legacy_excess_phase_delay() != 0.0)
             {
                 return Err(SimulationError::Circuit(format!(
                     "BJT '{}' has no periodic history initializer",

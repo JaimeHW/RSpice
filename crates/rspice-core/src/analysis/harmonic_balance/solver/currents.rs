@@ -38,6 +38,38 @@ impl HbSolver {
             .collect()
     }
 
+    /// `I_F(t - τ) - I_F(t)` in each time sample, from the spectrum of the
+    /// transport unknown in branch `branch`: what the PTF excess phase adds
+    /// to the forward current the BJT carries.
+    fn transport_delay_waveform(
+        &mut self,
+        state: &HbSolverState,
+        branch: usize,
+        delay: Value,
+    ) -> Result<Vec<Value>, HbError> {
+        let omega0 = std::f64::consts::TAU * self.config.fundamental_freq;
+        let spectrum: Vec<_> = state
+            .mna_branch_currents
+            .get(branch)
+            .ok_or_else(|| {
+                HbError::InvalidCircuit("BJT forward-transport unknown is missing".into())
+            })?
+            .iter()
+            .enumerate()
+            .map(|(harmonic, &value)| {
+                super::linear::transport_delay_coefficient(harmonic as Value * omega0, delay)
+                    * value
+            })
+            .collect();
+        let waveform = self.fft.to_time_domain(&spectrum);
+        if waveform.len() != self.fft.size() || waveform.iter().any(|value| !value.is_finite()) {
+            return Err(HbError::NonFiniteSample(
+                "BJT delayed forward-transport waveform is invalid".into(),
+            ));
+        }
+        Ok(waveform)
+    }
+
     pub(crate) fn nonlinear_lead_spectra(
         &mut self,
         state: &HbSolverState,
@@ -96,9 +128,17 @@ impl HbSolver {
             let count = self.fft.size();
             let waves = self.native_state_waveforms(state)?;
             let mut solution = vec![0.0; waves.len()];
+            let mut transport = self.bjt_transport_start();
             for index in 0..self.native_bjts.len() {
                 let mut device = self.native_bjts[index].clone();
                 let name = device.name.to_string();
+                let delay = device.legacy_excess_phase_delay();
+                let transport_delay = if delay > 0.0 {
+                    transport += 1;
+                    Some(self.transport_delay_waveform(state, transport - 1, delay)?)
+                } else {
+                    None
+                };
                 let mut f = vec![vec![0.0; count]; 4];
                 let mut q = f.clone();
                 for time in 0..count {
@@ -110,7 +150,10 @@ impl HbSolver {
                     }
                     device.update_mna_static_probe(&solution);
                     let (currents, charges) = device
-                        .periodic_lead_fq(&solution)
+                        .periodic_lead_fq(
+                            &solution,
+                            transport_delay.as_ref().map_or(0.0, |wave| wave[time]),
+                        )
                         .map_err(HbError::InvalidCircuit)?;
                     for terminal in 0..4 {
                         f[terminal][time] = currents[terminal];

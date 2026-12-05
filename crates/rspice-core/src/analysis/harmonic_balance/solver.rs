@@ -1001,6 +1001,20 @@ pub(crate) enum ExactPeriodicNetwork {
         output: usize,
         transfer: HbOperatorTransfer,
     },
+    /// A legacy Gummel-Poon BJT's forward transport delayed by its PTF
+    /// excess phase. `transport` is an unknown whose row the BJT's sampler
+    /// holds at the undelayed forward current `I_F(t)`. The device carries
+    /// `I_F(t - delay)` from `collector` to `emitter` in its place, so this
+    /// adds `(exp(-jω delay) - 1) I_F` to the collector row and takes it
+    /// from the emitter row: the transient's exact delay, harmonic by
+    /// harmonic.
+    GpTransportDelay {
+        name: String,
+        collector: usize,
+        emitter: usize,
+        transport: usize,
+        delay: Value,
+    },
     LosslessCpl {
         name: String,
         near_nodes: Vec<usize>,
