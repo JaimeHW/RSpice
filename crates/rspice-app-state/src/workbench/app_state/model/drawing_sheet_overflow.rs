@@ -2,15 +2,15 @@
 //! prints.
 //!
 //! The canvas paints the overflow advisories, the Problems page states them
-//! as one finding for the sheet, and the review dialog lists and reaches
-//! them. The advisories are held while the drawing and the sheet stand
+//! as one finding for each sheet of the drawing, and the review dialog lists
+//! and reaches them. The advisories are held while the drawing and the sheet stand
 //! still, so all three report one answer and only one of them pays for it.
 
 use std::sync::Arc;
 
 use super::{Model, SlotFacts};
 use crate::product::ContentDigest;
-use crate::state::overflow_memo::OverflowKey;
+use crate::state::overflow_memo::{OverflowKey, SheetOverflow, SheetsOverflowKey};
 use crate::state::transform_preview_memo::DrawingInputs;
 use crate::state::{CellViewRef, SheetId, ViewType};
 use crate::workbench::app_state::design_checks::model_design_view;
@@ -20,7 +20,7 @@ use crate::workbench::app_state::diagnostic_store::{
 };
 use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_schematic_editor::view::drawing_sheet::{
-    self as sheet_view, ActiveDrawingSheet, DrawingSheetOverflowSummary,
+    self as sheet_view, ActiveDrawingSheet, DrawingSheetGeometry, DrawingSheetOverflowSummary,
     DrawingSheetOverflowTarget, DrawingSheetPrintablePreview,
 };
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
@@ -32,15 +32,16 @@ const SHEET_PRODUCER: &str = "rspice.design.drawing-sheet";
 const OUTSIDE_DRAWING_AREA: &str = "SHEET-OVERFLOW";
 
 impl Model {
-    /// Keep the Problems page's one finding for the sheet in front of the
-    /// reader in step with what of it stands outside its drawing area: one
-    /// finding however many objects it counts, and none once the sheet is
-    /// clear.
+    /// Keep the Problems page's findings for the open drawing in step with
+    /// what of each of its sheets stands outside its drawing area: one
+    /// finding for a sheet however many objects it counts, none for a sheet
+    /// that is clear, and none for a sheet the drawing no longer has.
     ///
-    /// Asked every frame. The advisories are the ones the canvas holds, found
-    /// only when nothing is held for the drawing and sheet as they stand, and
-    /// stated again only when they moved or the store no longer holds them
-    /// current. Through a canvas gesture nothing is stated; the drop is.
+    /// Asked every frame. Every sheet is found again only when the drawing,
+    /// its catalog or the default format moved, the sheet in front through
+    /// the advisories the canvas holds, and stated again only when they moved
+    /// or the store no longer holds them current. Through a canvas gesture
+    /// nothing is stated; the drop is.
     pub fn refresh_sheet_overflow(&mut self, facts: SlotFacts) {
         if !self.project_open.is_open()
             || self.canvas_gesture_in_progress()
@@ -52,31 +53,71 @@ impl Model {
             return;
         }
         let symbol_context = self.frame_symbol_context();
-        let sheet = self.active_drawing_sheet();
-        let key = self.overflow_key(&symbol_context, &sheet);
         let subject = self.workspace.content.active_schematic_reference();
-        let sheet_id = self.active_sheet_id();
-        let inputs = DiagnosticInputs::SheetOverflow {
-            subject: subject.clone(),
-            sheet: sheet_id,
+        let drawing = DrawingInputs {
+            active_sheet: None,
+            ..self.drawing_inputs(&symbol_context)
         };
-        if let Some(summary) = self.schematic.session.overflow_summary.reported(&key) {
-            let stands = match self.diagnostics.batch(&inputs) {
-                Some(batch) => {
-                    !summary.is_clear() && self.diagnostic_batch_standing(batch, facts).is_current()
-                }
-                None => summary.is_clear(),
-            };
-            if stands {
-                return;
-            }
+        let default_format = &self
+            .workspace
+            .content
+            .design_management
+            .drawing_sheet_settings()
+            .default_format;
+        let held =
+            self.schematic
+                .session
+                .overflow_summary
+                .sheets(&subject, &drawing, default_format);
+        if let Some((sheets, true)) = held
+            && sheets
+                .iter()
+                .all(|sheet| self.sheet_overflow_stands(&subject, sheet, facts))
+        {
+            return;
         }
-        self.hold_overflow_summary(facts.review_markers, &symbol_context, &sheet);
-        let summary = self.held_overflow_summary(facts.review_markers, &symbol_context, &sheet);
-        if summary.is_clear() {
-            self.withdraw_diagnostics(&inputs);
-        } else {
-            let record = self.sheet_overflow_record(&subject, sheet_id, &sheet, &summary);
+        let sheets = match held {
+            Some((sheets, _)) => sheets.to_vec(),
+            None => {
+                let key = SheetsOverflowKey {
+                    subject: subject.clone(),
+                    drawing,
+                    default_format: default_format.clone(),
+                };
+                let sheets = self.sheet_overflows(facts.review_markers, &symbol_context);
+                self.schematic
+                    .session
+                    .overflow_summary
+                    .store_sheets(key, sheets.clone());
+                sheets
+            }
+        };
+        // A sheet deleted, or a catalog made or dropped, leaves no row.
+        let owner = owner_key(&subject);
+        let gone: Vec<DiagnosticInputs> = self
+            .diagnostics
+            .batches()
+            .filter(|batch| match &batch.inputs {
+                DiagnosticInputs::SheetOverflow { subject, sheet } => {
+                    owner_key(subject) == owner && sheets.iter().all(|held| held.sheet != *sheet)
+                }
+                _ => false,
+            })
+            .map(|batch| batch.inputs.clone())
+            .collect();
+        for inputs in &gone {
+            self.withdraw_diagnostics(inputs);
+        }
+        for sheet in &sheets {
+            let inputs = DiagnosticInputs::SheetOverflow {
+                subject: subject.clone(),
+                sheet: sheet.sheet,
+            };
+            if sheet.summary.is_clear() {
+                self.withdraw_diagnostics(&inputs);
+                continue;
+            }
+            let record = self.sheet_overflow_record(&subject, sheet);
             // The digest reads the drawing through the design's projection;
             // a design that does not project states nothing until it does.
             if self
@@ -89,18 +130,82 @@ impl Model {
         self.schematic.session.overflow_summary.mark_reported();
     }
 
-    /// The one finding for `sheet_id` of `subject`, printed on `sheet`:
-    /// how many objects stand outside its drawing area, where, and the way
-    /// to the first of them and to the review of them all.
+    /// Whether the store states `sheet` of `subject` as it was found: its
+    /// finding current, or no finding for a sheet that is clear.
+    fn sheet_overflow_stands(
+        &self,
+        subject: &CellViewRef,
+        sheet: &SheetOverflow,
+        facts: SlotFacts,
+    ) -> bool {
+        let inputs = DiagnosticInputs::SheetOverflow {
+            subject: subject.clone(),
+            sheet: sheet.sheet,
+        };
+        match self.diagnostics.batch(&inputs) {
+            Some(batch) => {
+                !sheet.summary.is_clear()
+                    && self.diagnostic_batch_standing(batch, facts).is_current()
+            }
+            None => sheet.summary.is_clear(),
+        }
+    }
+
+    /// What of each sheet of the open drawing stands outside its drawing
+    /// area, in the catalog's order: the sheet in front through the
+    /// advisories the canvas holds, every other sheet on the format it prints
+    /// on. A drawing without a catalog is its one sheet.
+    fn sheet_overflows(
+        &mut self,
+        review_markers: SchematicReviewMarkerVisibility,
+        symbol_context: &SchematicSymbolContext,
+    ) -> Vec<SheetOverflow> {
+        let in_front = self.active_drawing_sheet();
+        self.hold_overflow_summary(review_markers, symbol_context, &in_front);
+        let in_front_id = self.active_sheet_id();
+        let shown = SheetOverflow {
+            sheet: in_front_id,
+            size: in_front.format.authored_size.label().to_owned(),
+            summary: self.held_overflow_summary(review_markers, symbol_context, &in_front),
+        };
+        let (Some(catalog), Some(_)) = (self.active_sheet_catalog(), in_front_id) else {
+            return vec![shown];
+        };
+        let view = model_design_view(self, review_markers);
+        catalog
+            .sheets()
+            .iter()
+            .map(|sheet| {
+                if Some(sheet.id()) == in_front_id {
+                    return shown.clone();
+                }
+                let format = self.sheet_print_format(sheet);
+                let summary = sheet_view::catalog_sheet_overflow_summary(
+                    &view,
+                    symbol_context,
+                    sheet.id(),
+                    &DrawingSheetGeometry::from_format(&format),
+                );
+                SheetOverflow {
+                    sheet: Some(sheet.id()),
+                    size: format.authored_size.label().to_owned(),
+                    summary: Arc::new(summary),
+                }
+            })
+            .collect()
+    }
+
+    /// The one finding for `sheet` of `subject`: how many objects stand
+    /// outside its drawing area, where, and the way to the first of them and
+    /// to the review of them all.
     fn sheet_overflow_record(
         &self,
         subject: &CellViewRef,
-        sheet_id: Option<SheetId>,
-        sheet: &ActiveDrawingSheet,
-        summary: &DrawingSheetOverflowSummary,
+        sheet: &SheetOverflow,
     ) -> DiagnosticRecord {
         let project = self.workspace.content.project.id();
         let revision = self.workspace.content.project.revision().get();
+        let sheet_id = sheet.sheet;
         // A drawing without a catalog is the one sheet it would be named as.
         let name = sheet_id.map_or_else(|| "Sheet 1".to_owned(), |id| self.sheet_name(id));
         let key = FindingKey::new(
@@ -121,10 +226,10 @@ impl Model {
             canonical,
             DiagnosticLevel::Warning,
             DiagnosticSubject::new(project, name).in_cell_view(subject.clone()),
-            overflow_message(summary, sheet.format.authored_size.label()),
+            overflow_message(&sheet.summary, &sheet.size),
         )
         .keyed(key)
-        .with_details(overflow_breakdown(summary))
+        .with_details(overflow_breakdown(&sheet.summary))
         .with_verbs(vec![
             FindingVerb {
                 label: "Show first".to_owned(),
@@ -340,8 +445,9 @@ impl Model {
     }
 }
 
-/// How many objects stand outside the drawing area of a sheet of `size`, as
-/// the row states it: `71 objects lie outside the drawing area of ISO A4.`
+/// How many objects stand outside the drawing area of a sheet of `size`, or
+/// on its title block, as the row states it: `71 objects lie outside the
+/// drawing area of ISO A4.`
 fn overflow_message(summary: &DrawingSheetOverflowSummary, size: &str) -> String {
     let count = summary.finding_count();
     let (objects, lie) = if count == 1 {
@@ -349,7 +455,18 @@ fn overflow_message(summary: &DrawingSheetOverflowSummary, size: &str) -> String
     } else {
         ("objects", "lie")
     };
-    format!("{count} {objects} {lie} outside the drawing area of {size}.")
+    let block = if summary.title_block_collisions > 0 {
+        " or on its title block"
+    } else {
+        ""
+    };
+    format!("{count} {objects} {lie} outside the drawing area of {size}{block}.")
+}
+
+/// The owner a store files a drawing's findings under, whatever case its
+/// names are written in.
+fn owner_key(subject: &CellViewRef) -> crate::state::CanonicalCellViewOwnerKey {
+    crate::state::canonical_cell_view_owner_key(&subject.library, &subject.cell, &subject.view)
 }
 
 /// Where they stand, in full: outside the border and how many of those

@@ -1216,7 +1216,9 @@ fn the_change_reference_is_typed_with_the_documents_values() {
 
 /// What a size leaves outside the drawing area is one finding on the
 /// Problems page, with the way to the first object and to the review of them
-/// all, and nothing under the size: Size reads as a plain row.
+/// all, and nothing under the size: Size reads as a plain row. Every sheet of
+/// the drawing is checked, a sheet never shown too, and a sheet deleted takes
+/// its finding with it.
 #[test]
 fn content_outside_the_drawing_area_is_a_problem_not_a_line_under_the_size() {
     let mut app = RSpiceApp::test_instance();
@@ -1265,6 +1267,94 @@ fn content_outside_the_drawing_area_is_a_problem_not_a_line_under_the_size() {
     assert!(
         !painted.contains("outside the drawing area") && !painted.contains("Review all"),
         "{painted}"
+    );
+
+    // A second sheet, never shown, with an object of its own outside its
+    // border.
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .wires
+        .push(rspice_app_state::state::Wire::new(
+            32,
+            vec![
+                rspice_app_state::state::Point::new(-92, 140),
+                rspice_app_state::state::Point::new(-88, 140),
+            ],
+        ));
+    let key = app
+        .state
+        .model
+        .workspace
+        .content
+        .active_schematic_reference()
+        .key();
+    let designs = &mut app.state.model.workspace.content.design_management;
+    let first = designs
+        .bootstrap_for_cell_view(&key, "Sheet 1", [31, 32])
+        .expect("first sheet");
+    let catalog = designs.sheet_catalog_mut(&key).expect("sheet catalog");
+    let second = catalog
+        .create_sheet(
+            SheetDefinition {
+                name: "Sheet 2".to_owned(),
+            },
+            Some(first),
+        )
+        .expect("second sheet");
+    catalog
+        .assign_objects(catalog.revision(), second, [32])
+        .expect("the wire goes to Sheet 2");
+    catalog.set_active(first).expect("Sheet 1 in front");
+    let facts = app.state.slot_facts();
+    app.state.model.refresh_sheet_overflow(facts);
+    let rows = |state: &AppState| {
+        let listed =
+            rspice_app_state::workbench::app_state::diagnostic_store::listing::listing(state);
+        let mut rows = (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .map(|row| (row.subject.clone(), row.message.to_owned()))
+            .collect::<Vec<_>>();
+        rows.sort();
+        rows
+    };
+    let one = "1 object lies outside the drawing area of ISO A4.".to_owned();
+    assert_eq!(
+        rows(&app.state),
+        [
+            ("Sheet 1".to_owned(), one.clone()),
+            ("Sheet 2".to_owned(), one)
+        ],
+        "each sheet is one finding, Sheet 2 though it was never shown"
+    );
+
+    // Deleting Sheet 2 moves its wire to Sheet 1: Sheet 2's finding goes,
+    // and Sheet 1 counts both.
+    let catalog = app
+        .state
+        .model
+        .workspace
+        .content
+        .design_management
+        .sheet_catalog_mut(&key)
+        .expect("sheet catalog");
+    catalog
+        .delete_sheet(
+            catalog.revision(),
+            second,
+            rspice_app_state::state::SheetDeleteResolution::MoveObjectsTo(first),
+        )
+        .expect("Sheet 2 is deleted");
+    let facts = app.state.slot_facts();
+    app.state.model.refresh_sheet_overflow(facts);
+    assert_eq!(
+        rows(&app.state),
+        [(
+            "Sheet 1".to_owned(),
+            "2 objects lie outside the drawing area of ISO A4.".to_owned()
+        )],
+        "a deleted sheet leaves no finding"
     );
 }
 

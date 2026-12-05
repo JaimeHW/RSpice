@@ -238,9 +238,10 @@ fn a_finding_a_runs_log_states_offers_that_line_and_one_no_line_states_offers_no
     );
 }
 
-/// A sheet with objects outside its drawing area is one finding, however many
-/// objects lie outside it: one row, counted once. Its detail region states
-/// the breakdown in full and offers Show first and Review all where other
+/// A sheet with objects outside its drawing area or on its title block is one
+/// finding, however many objects it counts: one row, counted once, whose
+/// headline names the title block. Its detail region states the breakdown in
+/// full and offers Show first and Review all where other
 /// findings offer Follow. The finding goes stale by the store's own rule when
 /// the drawing moves under it, and leaves the page once the sheet is clear.
 #[test]
@@ -260,17 +261,32 @@ fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_act
                 .expect("the wire is added")
         })
         .collect();
+    // And one on the title block, inside the drawing area.
+    let (block_min_x, block_min_y, block_max_x, block_max_y) = state
+        .model
+        .active_drawing_sheet()
+        .geometry
+        .title_block
+        .expect("the sheet has a title block")
+        .as_tuple();
+    let (x, y) = (
+        ((block_min_x + block_max_x) / 2.0) as i32,
+        ((block_min_y + block_max_y) / 2.0) as i32,
+    );
+    outside.push(
+        state
+            .model
+            .schematic
+            .add_wire(vec![Point::new(x - 2, y), Point::new(x + 2, y)])
+            .expect("the wire is added"),
+    );
     state.sync_active_schematic_to_workspace();
     let facts = state.slot_facts();
     state.model.refresh_sheet_overflow(facts);
 
     let (show_first, review_all) = {
         let listed = listing(&state);
-        assert_eq!(
-            listed.len(),
-            1,
-            "three objects outside the area are one row"
-        );
+        assert_eq!(listed.len(), 1, "four objects are one row");
         let counts = listed.counts();
         assert_eq!(
             (counts.errors, counts.warnings, counts.notes()),
@@ -280,9 +296,12 @@ fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_act
         let row = listed.row(0).expect("the sheet's finding");
         assert_eq!(
             row.message,
-            "3 objects lie outside the drawing area of ISO A4."
+            "4 objects lie outside the drawing area of ISO A4 or on its title block."
         );
-        assert_eq!(row.details, "3 lie outside the border.");
+        assert_eq!(
+            row.details,
+            "3 lie outside the border, and 1 overlaps the title block."
+        );
         let routes: Vec<_> = row.verbs.iter().map(|verb| verb.route.clone()).collect();
         assert!(
             matches!(
@@ -316,7 +335,7 @@ fn a_sheet_with_objects_outside_its_drawing_area_is_one_finding_with_its_own_act
     harness.settle(&mut state);
     let drawn = harness.frame(&mut state, sized(egui::RawInput::default()));
     assert!(
-        drawn.has("3 lie outside the border."),
+        drawn.has("3 lie outside the border, and 1 overlaps the title block."),
         "the detail region states the breakdown: {:?}",
         drawn.texts,
     );

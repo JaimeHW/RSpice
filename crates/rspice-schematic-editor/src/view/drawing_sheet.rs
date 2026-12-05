@@ -33,8 +33,8 @@ use rspice_design_model::design_management::{
     DrawingSheetGeometry as AuthoredDrawingSheetGeometry, DrawingSheetLettering,
     DrawingSheetOwnerLogo, DrawingSheetRect, DrawingSheetTitleAlign, DrawingSheetTitleLettering,
     DrawingSheetTitleLetteringRole, DrawingSheetTitleMeasure, DrawingSheetZoneLayout,
-    ResolvedDrawingSheetTitleField, SchematicSheetFormat, drawing_sheet_mono_em_um,
-    drawing_sheet_title_layout_with_owner_logo,
+    ResolvedDrawingSheetTitleField, SchematicSheetFormat, SheetCatalog, SheetId,
+    drawing_sheet_mono_em_um, drawing_sheet_title_layout_with_owner_logo,
 };
 use rspice_ui_kit::theme;
 use rspice_ui_kit::tokens::{Mode, Tokens};
@@ -945,7 +945,33 @@ pub fn drawing_sheet_overflow_summary(
     symbol_context: &SchematicSymbolContext,
     sheet: &ActiveDrawingSheet,
 ) -> DrawingSheetOverflowSummary {
-    let items = overflow_items(view, symbol_context, &sheet.geometry);
+    overflow_summary(overflow_items(view, symbol_context, &sheet.geometry))
+}
+
+/// The advisories of `sheet` of the view's catalog, drawn on `geometry`,
+/// whichever sheet is in front: the objects the catalog assigns to it, and,
+/// where it is the sheet in front, the objects it assigns to none.
+pub fn catalog_sheet_overflow_summary(
+    view: &DesignView<'_>,
+    symbol_context: &SchematicSymbolContext,
+    sheet: SheetId,
+    geometry: &DrawingSheetGeometry,
+) -> DrawingSheetOverflowSummary {
+    let catalog = view.sheet_catalog;
+    let active = catalog.and_then(SheetCatalog::active_sheet_id);
+    let on_sheet = |object_id| {
+        catalog
+            .and_then(|catalog| catalog.sheet_for_object(object_id))
+            .or(active)
+            == Some(sheet)
+    };
+    overflow_summary(overflow_items_among(
+        object_bounds(view, symbol_context, on_sheet),
+        geometry,
+    ))
+}
+
+fn overflow_summary(items: Vec<DrawingSheetOverflowItem>) -> DrawingSheetOverflowSummary {
     DrawingSheetOverflowSummary {
         outside_border: items.iter().filter(|item| item.outside_border).count(),
         off_paper: items.iter().filter(|item| item.off_paper).count(),
@@ -1071,7 +1097,14 @@ fn overflow_items(
     symbol_context: &SchematicSymbolContext,
     geometry: &DrawingSheetGeometry,
 ) -> Vec<DrawingSheetOverflowItem> {
-    active_object_bounds(view, symbol_context)
+    overflow_items_among(active_object_bounds(view, symbol_context), geometry)
+}
+
+fn overflow_items_among(
+    objects: Vec<PrintableObjectBounds<'_>>,
+    geometry: &DrawingSheetGeometry,
+) -> Vec<DrawingSheetOverflowItem> {
+    objects
         .into_iter()
         .filter_map(|object| {
             let outside_border = !object.is_contained_by(geometry.content_area);
@@ -1109,7 +1142,15 @@ fn active_object_bounds<'a>(
     view: &DesignView<'a>,
     symbol_context: &SchematicSymbolContext,
 ) -> Vec<PrintableObjectBounds<'a>> {
-    let visible = view.visibility_test();
+    object_bounds(view, symbol_context, view.visibility_test())
+}
+
+/// The printable extent of every object of the drawing `visible` keeps.
+fn object_bounds<'a>(
+    view: &DesignView<'a>,
+    symbol_context: &SchematicSymbolContext,
+    visible: impl Fn(u64) -> bool,
+) -> Vec<PrintableObjectBounds<'a>> {
     let mut bounds = Vec::new();
     for component in &view.document.components {
         if visible(component.id) {
