@@ -508,6 +508,115 @@ fn a_pane_whose_analysis_the_new_run_lacks_stays_on_its_run() {
     );
 }
 
+/// A newer run followed while it runs takes the panes of the analyses it
+/// has solved; once it grows to solve the rest, they move onto it too and
+/// the older run goes.
+#[test]
+fn a_run_followed_while_running_takes_each_pane_as_it_solves_its_analysis() {
+    let TwoAnalyses {
+        mut document,
+        tran,
+        ac,
+    } = two_analyses();
+    let partial = binding(5);
+    document
+        .transact(
+            document.revision(),
+            vec![DocumentEdit::FollowRun {
+                next: run(partial, &[(tran, AnalysisType::Transient, &["V(out)"])]),
+            }],
+        )
+        .expect("the view follows what the run has solved so far");
+    let finished = DatasetBinding::new(partial.dataset_id, ContentDigest::from_bytes([6; 32]));
+    document
+        .transact(
+            document.revision(),
+            vec![DocumentEdit::FollowRun {
+                next: run(
+                    finished,
+                    &[
+                        (tran, AnalysisType::Transient, &["V(out)"]),
+                        (ac, AnalysisType::Ac, &["V(out)", "V(mid)"]),
+                    ],
+                ),
+            }],
+        )
+        .expect("the view reads the finished run");
+    for analysis in [tran, ac] {
+        assert_eq!(
+            document
+                .pane_of_analysis(analysis)
+                .and_then(|pane| pane.binding)
+                .map(|binding| binding.dataset),
+            Some(finished)
+        );
+    }
+    assert!(
+        document
+            .traces()
+            .iter()
+            .all(|trace| trace.binding == finished)
+    );
+    assert_eq!(
+        document
+            .datasets()
+            .iter()
+            .map(SourceDataset::binding)
+            .collect::<Vec<_>>(),
+        [finished],
+        "the older run goes"
+    );
+}
+
+/// A run of a run set that gained an axis solves only new analyses: no pane
+/// moves onto it, the panes stay on their run, and a pane made over one of
+/// its analyses in the same edit reads it.
+#[test]
+fn a_run_that_solves_none_of_the_views_analyses_is_held_for_its_new_panes() {
+    let TwoAnalyses {
+        mut document,
+        tran,
+        ac,
+    } = two_analyses();
+    let first = document.datasets()[0].binding();
+    let point = AnalysisInstanceId::new();
+    let next = binding(4);
+    let page_id = document.pages()[0].id;
+    let anchor_pane_id = document.pane_of_analysis(ac).unwrap().id;
+    document
+        .transact(
+            document.revision(),
+            vec![
+                DocumentEdit::FollowRun {
+                    next: run(next, &[(point, AnalysisType::Transient, &["V(out)"])]),
+                },
+                DocumentEdit::AddViewPane(NewPane {
+                    page_id,
+                    title: "Transient at 85 \u{b0}C".to_owned(),
+                    kind: PaneKind::Cartesian,
+                    viewer_id: "viewer-waveform".to_owned(),
+                    binding: Some(PaneDataBinding {
+                        analysis_id: point,
+                        dataset: next,
+                    }),
+                    placement: PanePlacement::Below { anchor_pane_id },
+                    plotted: Vec::new(),
+                }),
+            ],
+        )
+        .expect("the view holds the run its new pane reads");
+    let reads = |analysis| {
+        document
+            .pane_of_analysis(analysis)
+            .and_then(|pane| pane.binding)
+            .map(|binding| binding.dataset)
+    };
+    assert_eq!(reads(point), Some(next));
+    assert_eq!(reads(tran), Some(first));
+    assert_eq!(reads(ac), Some(first));
+    assert_eq!(document.datasets().len(), 2);
+}
+
 /// Saving a working view as a document copies the whole view: a hidden
 /// trace stays hidden, the log axis and the marker stay, and so does the
 /// choice to follow the plan's newest run. The copy is a saved document of

@@ -129,7 +129,8 @@ pub enum DocumentEdit {
     /// Read `next`, a newer run, in place of the run each pane reads the
     /// same analysis of: a view following its plan. A trace whose signal
     /// `next` lacks stays, marked missing; a pane whose analysis `next` does
-    /// not solve stays on its run.
+    /// not solve stays on its run. The document holds `next` even when no
+    /// pane moves onto it, so a pane added later in the edit can read it.
     FollowRun {
         next: SourceDataset,
     },

@@ -346,31 +346,14 @@ impl VisualizationDocument {
     /// analysis of another: each pane onto that analysis of `next` and each
     /// trace onto its signal of the same name, a trace whose signal `next`
     /// lacks kept and marked missing. A pane whose analysis `next` does not
-    /// solve stays on the run it reads. `next` may be the run the document
+    /// solve stays on the run it reads, and the document holds `next` even
+    /// when it solves none of the analyses the panes draw, so a pane can be
+    /// made over each of its analyses. `next` may be the run the document
     /// reads already, grown since (it kept running, or finished): it is read
-    /// again in place, with the signals it has now.
+    /// again in place, with the signals it has now, and the panes still on
+    /// an older run move onto the analyses it has solved since.
     pub(super) fn follow_run(&mut self, next: SourceDataset) -> Result<(), VisualizationError> {
         let next_binding = next.binding();
-        if let Some(held) = self.datasets.iter().position(|dataset| {
-            dataset.binding.dataset_id == next_binding.dataset_id && dataset.binding != next_binding
-        }) {
-            next.validate()?;
-            if self.datasets[held].run.is_none() || next.run.is_none() {
-                return Err(VisualizationError::InvalidValue {
-                    field: "visualization-document.datasets",
-                    message: "a view follows a run reference".to_owned(),
-                });
-            }
-            let grown_from = self.datasets[held].binding;
-            self.datasets.edit()[held] = next;
-            return self.rebind_consumers(
-                grown_from,
-                next_binding,
-                |analysis| analysis,
-                "grown",
-                apply::RebindMode::Follow,
-            );
-        }
         let solved: HashSet<AnalysisInstanceId> = next
             .run
             .as_ref()
@@ -382,6 +365,28 @@ impl VisualizationDocument {
             .iter()
             .map(RunSourceAnalysis::id)
             .collect();
+        let mut next = Some(next);
+        if let Some(held) = self.datasets.iter().position(|dataset| {
+            dataset.binding.dataset_id == next_binding.dataset_id && dataset.binding != next_binding
+        }) && let Some(grown) = next.take()
+        {
+            grown.validate()?;
+            if self.datasets[held].run.is_none() {
+                return Err(VisualizationError::InvalidValue {
+                    field: "visualization-document.datasets",
+                    message: "a view follows a run reference".to_owned(),
+                });
+            }
+            let grown_from = self.datasets[held].binding;
+            self.datasets.edit()[held] = grown;
+            self.rebind_consumers(
+                grown_from,
+                next_binding,
+                |analysis| analysis,
+                "grown",
+                apply::RebindMode::Follow,
+            )?;
+        }
         let mut previous: Vec<DatasetBinding> = self
             .panes
             .iter()
@@ -394,17 +399,19 @@ impl VisualizationDocument {
             .collect();
         previous.sort_by_key(|binding| binding.dataset_id.as_uuid());
         previous.dedup();
-        if previous.is_empty() {
-            return Ok(());
-        }
-        if self
-            .datasets
-            .iter()
-            .any(|dataset| dataset.binding.dataset_id == next_binding.dataset_id)
-        {
-            self.merge_dataset_projection(next)?;
-        } else {
-            self.attach_dataset(next)?;
+        if let Some(next) = next {
+            if !self
+                .datasets
+                .iter()
+                .any(|dataset| dataset.binding.dataset_id == next_binding.dataset_id)
+            {
+                // Held even when no pane moves onto it: a run set that gained
+                // an axis solves every point as a new analysis, and the panes
+                // made over its analyses read it.
+                self.attach_dataset(next)?;
+            } else if !previous.is_empty() {
+                self.merge_dataset_projection(next)?;
+            }
         }
         for previous in previous {
             self.rebind_consumers(
