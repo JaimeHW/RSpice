@@ -213,16 +213,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("project.check_and_save")),
     },
     DialogSpec {
-        key: DialogKey("design.connectivity_manager"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| {
-            features::dialog_open(state, DialogKey("design.connectivity_manager"))
-        }),
-        render: |app, ctx| {
-            features::render_dialog(app, ctx, DialogKey("design.connectivity_manager"))
-        },
-    },
-    DialogSpec {
         key: DialogKey("sheets.delete_sheet"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("sheets.delete_sheet"))),

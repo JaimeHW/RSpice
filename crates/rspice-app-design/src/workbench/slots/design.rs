@@ -13,9 +13,9 @@ use crate::workbench::app::actions::workspace::{
 use crate::workbench::app::dialogs::grid_snap_routing::{self, GridSnapRoutingCommitError};
 use crate::workbench::app::dialogs::visibility_options::{self, SchematicVisibilityRecovery};
 use crate::workbench::app::{
-    ConnectivityManagerDialogState, CreateModelBoundSymbolDialogState,
-    DesignReviewCommentsDialogState, FloatingCopyParts, PropertyFormParts,
-    SelectionBulkEditDialogState, SymbolImportDialogState, SymbolParameterFormDialogState,
+    CreateModelBoundSymbolDialogState, DesignReviewCommentsDialogState, FloatingCopyParts,
+    PropertyFormParts, SelectionBulkEditDialogState, SymbolImportDialogState,
+    SymbolParameterFormDialogState,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CanvasGesturePort, DesignPort};
@@ -107,9 +107,6 @@ pub struct DesignState {
 
     /// The project's design-rule deck.
     pub rule_setup: crate::workbench::app::dialogs::rule_setup::RuleSetupDialogState,
-
-    /// Live connectivity, typed-bus, and reviewed repair manager.
-    pub connectivity_manager: Box<ConnectivityManagerDialogState>,
 
     /// Filtered selection query and atomic active-owner property transaction.
     pub selection_bulk_edit: Box<SelectionBulkEditDialogState>,

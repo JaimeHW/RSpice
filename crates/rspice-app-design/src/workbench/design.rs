@@ -53,10 +53,6 @@ use crate::workbench::app::actions::workspace::{
     selected_instance_veriloga_source,
 };
 use crate::workbench::app::actions::{activate_symbol_tool, edit_selected_symbol_items, stimulus};
-use crate::workbench::app::dialogs::connectivity_manager::{
-    ConnectivityManager, RevealTarget, apply_selected_connectivity_repairs,
-    open_connectivity_manager, reveal_connectivity_target,
-};
 use crate::workbench::app::dialogs::design_review_comments::{
     ReviewComments, open_design_review_comments,
 };
@@ -277,7 +273,6 @@ impl CommandSet for DesignCommand {
             Self::GridDots | Self::GridLines | Self::GridOff => {
                 (!schematic).then_some("open a schematic or testbench")
             }
-            Self::ConnectivityManager => (!schematic).then_some("open a schematic or testbench"),
             Self::SelectionBulkEdit | Self::ReviewComments => {
                 (!schematic).then_some("open a schematic project")
             }
@@ -796,12 +791,6 @@ impl CommandSet for DesignCommand {
                 );
             }
             Self::PinTable => open_pin_table_dialog(&mut cx.state.pin_table),
-            Self::ConnectivityManager => open_connectivity_manager(
-                &mut cx.state.connectivity_manager,
-                cx.model,
-                cx.wb,
-                cx.platform,
-            ),
             Self::SelectionBulkEdit => bulk_edit::open_selection_bulk_edit_dialog(
                 &mut cx.state.selection_bulk_edit,
                 &cx.state.schematic_bulk_edit_filters,
@@ -1568,11 +1557,6 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_create_hierarchy_dialog,
     },
     FeatureDialog {
-        key: DialogKey("design.connectivity_manager"),
-        is_open: |design| design.connectivity_manager.open,
-        render: DesignFeature::render_connectivity_manager_dialog,
-    },
-    FeatureDialog {
         key: DialogKey("design.selection_bulk_edit"),
         is_open: |design| design.selection_bulk_edit.open,
         render: DesignFeature::render_selection_bulk_edit_dialog,
@@ -1780,29 +1764,6 @@ impl DesignFeature {
     pub fn descend(cx: &mut Cx<'_, Self>, choice: DescendHierarchy) {
         cx.state.descend_hierarchy.close();
         descend::answer_descend_hierarchy(navigation(cx), choice);
-    }
-
-    /// Close the connectivity manager and show `target`, the object a row of
-    /// it names.
-    pub fn reveal_connectivity(cx: &mut Cx<'_, Self>, target: RevealTarget) {
-        cx.state.connectivity_manager.close();
-        reveal_connectivity_target(navigation(cx), target);
-    }
-
-    /// Apply the repairs the connectivity manager has selected, or hold on
-    /// the manager why they cannot apply.
-    pub fn apply_connectivity_repairs(cx: &mut Cx<'_, Self>) {
-        let review_markers = cx.state.schematic_visibility.review_markers;
-        if let Err(error) = apply_selected_connectivity_repairs(
-            &mut cx.state.connectivity_manager,
-            cx.model,
-            cx.wb,
-            cx.runs,
-            cx.handles.run_controller,
-            review_markers,
-        ) {
-            cx.state.connectivity_manager.error = Some(error);
-        }
     }
 
     /// Create the hierarchy Create hierarchy describes, or hold on the
@@ -2014,17 +1975,6 @@ impl DesignFeature {
             workbench: cx.wb,
         }
         .render_property_dialog(ctx);
-    }
-
-    /// The connectivity and bus manager, over its draft. Revealing a finding,
-    /// opening the source map and applying reviewed repairs go to the shell.
-    fn render_connectivity_manager_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        ConnectivityManager {
-            dialog: &mut cx.state.connectivity_manager,
-            model: cx.model,
-            workbench: cx.wb,
-        }
-        .render_connectivity_manager_dialog(ctx);
     }
 
     /// Create hierarchy, over its draft and the model it checks the draft

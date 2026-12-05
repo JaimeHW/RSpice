@@ -1207,7 +1207,6 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "app"),
             ("lib.rs", "app_state"),
             ("lib.rs", "chrome"),
-            ("lib.rs", "connectivity_manager"),
             ("lib.rs", "create_model_bound_symbol"),
             ("lib.rs", "cross_probe"),
             ("lib.rs", "design"),

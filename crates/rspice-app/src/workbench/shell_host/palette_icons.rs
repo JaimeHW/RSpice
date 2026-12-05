@@ -46,7 +46,6 @@ pub(super) fn feature_palette_icon(key: CommandKey) -> Option<Icon> {
     }
     if let Some(command) = DesignCommand::from_key(key) {
         return match command {
-            DesignCommand::ConnectivityManager => Some(Icon::Bus),
             DesignCommand::RuleSetup => Some(Icon::Check),
             DesignCommand::SelectTool => Some(Icon::Select),
             // Placing an instance picks one from the library.

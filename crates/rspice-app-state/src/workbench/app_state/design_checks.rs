@@ -1256,8 +1256,8 @@ impl Model {
     /// The configuration `subject` is checked under in this project.
     ///
     /// The one authority for it. The Check command, the digest that decides
-    /// whether its findings are current, preflight, check-and-save, the
-    /// connectivity manager, hierarchy extraction and the run gate all take
+    /// whether its findings are current, preflight, check-and-save,
+    /// hierarchy extraction and the run gate all take
     /// their configuration from here. Each used to build its own, so the
     /// project's rule deck changed what the Problems page said and not what
     /// the run refused, and the gate checked every root under the shipped

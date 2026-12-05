@@ -184,21 +184,6 @@ fn configurations_opens_the_project_configuration_page() {
 }
 
 #[test]
-fn connectivity_manager_supports_read_only_inspection() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.workbench.workspace = Workspace::Design;
-    app.state.model.schematic.session.read_only = true;
-    assert!(app.command_key_enabled(DesignCommand::ConnectivityManager.key()));
-    app.execute_command_key(DesignCommand::ConnectivityManager.key());
-    assert!(app.state.design.connectivity_manager.open);
-    assert!(app.state.dialog_modal_open());
-
-    app.state.design.connectivity_manager.open = false;
-    app.state.close_project_session();
-    assert!(!app.command_key_enabled(DesignCommand::ConnectivityManager.key()));
-}
-
-#[test]
 fn selection_bulk_edit_supports_read_only_inspection() {
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.workspace = Workspace::Design;

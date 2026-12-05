@@ -34,9 +34,8 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::commands::vocabulary::ShellCommand;
 use crate::workbench::commands::{
     active_schematic_editor, answer_project_request, answer_surface_request,
-    carry_out_code_hand_off, file_action, open_connectivity_source_map, plot_probed_difference,
-    plot_probed_trace, run_project_file_action, show_signal_in_its_occurrence,
-    source_editor_redirect,
+    carry_out_code_hand_off, file_action, plot_probed_difference, plot_probed_trace,
+    run_project_file_action, show_signal_in_its_occurrence, source_editor_redirect,
 };
 use crate::workbench::diagnostic_routes::open_in_verify;
 use crate::workbench::features;
@@ -775,8 +774,7 @@ fn answer_code_request(app: &mut RSpiceApp, request: SourceRequest) {
 impl RSpiceApp {
     /// Carry out what a design dialog handed over, as the dialog once did in
     /// place: in design's context, except reopening the component editor,
-    /// which the shell's property form opens, and the source map, which
-    /// opens the source feature's netlist page.
+    /// which the shell's property form opens.
     pub(crate) fn answer_design_request(&mut self, request: DesignRequest) {
         match request {
             DesignRequest::Descend(choice) => {
@@ -784,18 +782,6 @@ impl RSpiceApp {
             }
             DesignRequest::ReopenPropertyEditor(component_id) => {
                 self.state.open_property_editor(component_id);
-            }
-            DesignRequest::RevealConnectivity(target) => {
-                DesignFeature::reveal_connectivity(&mut features::cx(self), target);
-            }
-            DesignRequest::OpenSourceMap(net) => {
-                rspice_app_code::workbench::surfaces::netlist::generation::show_generated_netlist(
-                    &mut features::cx::<SourceFeature>(self),
-                );
-                open_connectivity_source_map(&mut self.state, &net);
-            }
-            DesignRequest::ApplyConnectivityRepairs => {
-                DesignFeature::apply_connectivity_repairs(&mut features::cx(self));
             }
             DesignRequest::CreateHierarchy => {
                 DesignFeature::create_hierarchy(&mut features::cx(self));

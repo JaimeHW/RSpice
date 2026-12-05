@@ -399,9 +399,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("check_and_save", |dialogs| {
         dialogs.project.check_and_save.open = true
     }),
-    ("connectivity_manager", |dialogs| {
-        dialogs.design.connectivity_manager.open = true;
-    }),
     ("delete_sheet", |dialogs| {
         dialogs.sheets.delete_sheet = Some(
             rspice_app_sheets::workbench::app::dialogs::delete_sheet::PendingSheetDelete {

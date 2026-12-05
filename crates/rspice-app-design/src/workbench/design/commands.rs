@@ -48,8 +48,6 @@ pub enum DesignCommand {
     VisibilityOptions,
     /// Open the pin table of the symbol in front.
     PinTable,
-    /// Open the connectivity and bus manager.
-    ConnectivityManager,
     /// Open Bulk edit over the selection.
     SelectionBulkEdit,
     /// Open Design rule setup.
@@ -471,7 +469,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 123] = [
+    pub const ALL: [Self; 122] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -483,7 +481,6 @@ impl DesignCommand {
         Self::GridSnapRouting,
         Self::VisibilityOptions,
         Self::PinTable,
-        Self::ConnectivityManager,
         Self::SelectionBulkEdit,
         Self::RuleSetup,
         Self::ReviewComments,
@@ -611,7 +608,6 @@ impl DesignCommand {
             Self::GridSnapRouting => CommandKey::new("grid-snap-routing"),
             Self::VisibilityOptions => CommandKey::new("visibility-options"),
             Self::PinTable => CommandKey::new("pin-table"),
-            Self::ConnectivityManager => CommandKey::new("design-connectivity-tools"),
             Self::SelectionBulkEdit => CommandKey::new("design-bulk-tools"),
             Self::RuleSetup => CommandKey::new("design-rule-setup"),
             Self::ReviewComments => CommandKey::new("review-comments"),
@@ -891,13 +887,6 @@ impl DesignCommand {
             ),
             Self::VisibilityOptions => ("Display options\u{2026}", "View", palette, design, NONE),
             Self::PinTable => ("Pin table\u{2026}", "Design", palette, global, PIN_TABLE),
-            Self::ConnectivityManager => (
-                "Connectivity and buses\u{2026}",
-                "Design",
-                project,
-                design,
-                NONE,
-            ),
             Self::SelectionBulkEdit => ("Bulk edit\u{2026}", "Edit", project, design, NONE),
             Self::RuleSetup => ("Design rule setup\u{2026}", "Design", project, design, NONE),
             Self::ReviewComments => ("Review comments\u{2026}", "Design", project, design, NONE),

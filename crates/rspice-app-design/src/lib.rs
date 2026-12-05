@@ -93,7 +93,6 @@ pub mod workbench {
             },
             sync_active_schematic, veriloga_master_of_component, veriloga_source_for_component,
         };
-        pub(crate) use dialogs::connectivity_manager::ConnectivityManagerDialogState;
         pub(crate) use dialogs::create_model_bound_symbol::CreateModelBoundSymbolDialogState;
         pub(crate) use dialogs::design_review_comments::DesignReviewCommentsDialogState;
         pub(crate) use dialogs::placement::net_label::{
@@ -172,7 +171,6 @@ pub mod workbench {
         pub mod dialogs {
             pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
 
-            pub mod connectivity_manager;
             pub mod create_model_bound_symbol;
             pub mod design_request;
             pub mod design_review_comments;

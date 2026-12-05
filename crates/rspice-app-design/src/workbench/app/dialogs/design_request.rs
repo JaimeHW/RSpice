@@ -1,6 +1,5 @@
 //! What the design feature's dialogs hand the shell.
 
-use crate::workbench::app::dialogs::connectivity_manager::RevealTarget;
 use crate::workbench::app::dialogs::hierarchy::descend::DescendHierarchy;
 use crate::workbench::framework::requests::{Drain, Request};
 
@@ -15,12 +14,6 @@ pub enum DesignRequest {
     /// Open the component editor again on one instance, whose card a
     /// re-adopted stimulus has just replaced.
     ReopenPropertyEditor(u64),
-    /// Reveal one finding of the connectivity report on the canvas.
-    RevealConnectivity(RevealTarget),
-    /// Open the generated netlist at the first card that connects the net.
-    OpenSourceMap(String),
-    /// Apply the connectivity repairs and policy the manager has under review.
-    ApplyConnectivityRepairs,
     /// Extract the selection into the new cell Create hierarchy describes.
     CreateHierarchy,
 }

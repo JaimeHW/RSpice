@@ -477,7 +477,6 @@ const DESIGN_MENU: &[MenuEntry] = &[
     ),
     Separator,
     design(DesignCommand::RenumberParts).access('N'),
-    design(DesignCommand::ConnectivityManager).access('Y'),
     design(DesignCommand::HighlightNet).access('T'),
     design(DesignCommand::ReviewComments).access('R'),
     // A symbol's pins, one row each. Its only free letter is B.

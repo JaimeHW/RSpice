@@ -140,18 +140,13 @@ fn project_owned_subcommands_cannot_bypass_the_closed_project_boundary() {
             .contains(CommandFlags::REQUIRES_OPEN_PROJECT),
         "missing closed-project boundary: FindInDesign"
     );
-    for command in [
-        DesignCommand::SelectionBulkEdit,
-        DesignCommand::ConnectivityManager,
-    ] {
-        assert!(
-            command
-                .declared_spec()
-                .flags
-                .contains(CommandFlags::REQUIRES_OPEN_PROJECT),
-            "missing closed-project boundary: {command:?}"
-        );
-    }
+    assert!(
+        DesignCommand::SelectionBulkEdit
+            .declared_spec()
+            .flags
+            .contains(CommandFlags::REQUIRES_OPEN_PROJECT),
+        "missing closed-project boundary: SelectionBulkEdit"
+    );
     for command in [
         SourceCommand::ImportVerilogA,
         SourceCommand::ExportNetlist,

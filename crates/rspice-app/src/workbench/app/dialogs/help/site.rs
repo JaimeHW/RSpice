@@ -123,7 +123,6 @@ const DIALOG_TOPICS: &[(&str, DocsTopic)] = &[
     ("design.array_selection", DocsTopic::SchematicEntry),
     ("design.replace_instance", DocsTopic::SchematicEntry),
     ("design.create_hierarchy", DocsTopic::SchematicEntry),
-    ("design.connectivity_manager", DocsTopic::SchematicEntry),
     ("design.selection_bulk_edit", DocsTopic::SchematicEntry),
     ("design.object_properties", DocsTopic::SchematicEntry),
     ("design.rename_selection", DocsTopic::SchematicEntry),
