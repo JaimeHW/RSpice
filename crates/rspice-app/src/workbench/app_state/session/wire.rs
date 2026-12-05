@@ -2,17 +2,12 @@
 //! session state.
 //!
 //! [`WorkbenchSession`] and the feature slots hold runtime state beside what a
-//! session keeps. The kept part of each is declared here, field for field,
-//! with the names, serde attributes and order sessions have always been
-//! written with. A saved session is read back by those names, so a field that
-//! moves to another owner must not move here: if it did, every session saved
-//! before the move would lose it.
+//! session keeps. The kept part of each is declared here, field for field.
 //!
 //! The workbench is saved every few minutes, so it is written from a borrowed
 //! view, [`WorkbenchWireRef`], and read into the owned [`WorkbenchWire`]. The
-//! two declare the same fields with the same attributes. The legacy project
-//! identity is a hash of the workbench as JSON, so they also write the same
-//! JSON: a difference would give every such project a new identity.
+//! two declare the same fields with the same attributes, so what one writes
+//! the other reads.
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -53,11 +48,7 @@ use rspice_app_workbench::workbench::state::workbench_session::{
 /// workbench and the design, results, platform and settings slots hold.
 /// Responsive layout is persisted by the workbench wire; transient document
 /// interaction signals are not.
-///
-/// The serde name is the one sessions were first written under, so a reader
-/// that checks struct names reads them.
 #[derive(Serialize, Deserialize)]
-#[serde(rename = "UiSessionStateSer")]
 pub(in crate::workbench) struct UiSessionWire {
     #[serde(default)]
     theme: Theme,
@@ -249,7 +240,6 @@ impl UiSessionWire {
 /// of the slots that own the rest of what it keeps, which is what
 /// [`Self::default`] holds.
 #[derive(Deserialize)]
-#[serde(rename = "WorkbenchState")]
 pub(crate) struct WorkbenchWire {
     #[serde(default)]
     workspace: Workspace,
@@ -340,7 +330,6 @@ pub(crate) struct WorkbenchWire {
 /// model-editor recovery, held as `Option<&_>` rather than `&Option<_>` so
 /// that `Option::is_none` takes it as it is.
 #[derive(Serialize)]
-#[serde(rename = "WorkbenchState")]
 pub(crate) struct WorkbenchWireRef<'a> {
     #[serde(default)]
     workspace: &'a Workspace,
