@@ -1,7 +1,9 @@
 //! The editor's rows and range, to the run set's axis and back.
 
 use super::{Spacing, ValuesDraft};
-use rspice_simulation_contract::run_set::{RangeSpacing, RunSetDimensionKind, WrittenValues};
+use rspice_simulation_contract::run_set::{
+    RangeSpacing, RunSetDimensionKind, RunSetState, RunSetTargets, WrittenValues,
+};
 
 const PART: RunSetDimensionKind = RunSetDimensionKind::InstanceParameter;
 
@@ -149,4 +151,24 @@ fn a_list_turned_into_a_range_starts_from_its_ends() {
     assert!(!sections.takes_range());
     sections.set_range(true);
     assert!(!sections.range);
+}
+
+/// The line counting the points names the other axes it multiplies by, and
+/// has their counts alone for a card too narrow to name them.
+#[test]
+fn the_points_line_names_the_other_axes_or_counts_them_alone() {
+    let trial = RunSetState::pvt_fixture();
+    let at = trial
+        .dimensions
+        .iter()
+        .position(|axis| axis.kind() == RunSetDimensionKind::Temperature)
+        .expect("the fixture sweeps temperature");
+    let mut draft = ValuesDraft::of(None, "-40", RunSetDimensionKind::Temperature);
+    draft.values = vec!["-40".into(), "27".into(), "85".into(), "125".into()];
+    let reckoning = draft.reckon(trial, at, &RunSetTargets::unchecked());
+    assert_eq!(
+        reckoning.line,
+        "4 \u{d7} 3 of Process section \u{d7} 3 of Supply voltage = 36 points"
+    );
+    assert_eq!(reckoning.counts, "4 \u{d7} 3 \u{d7} 3 = 36 points");
 }

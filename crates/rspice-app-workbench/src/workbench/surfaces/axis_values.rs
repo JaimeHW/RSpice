@@ -211,10 +211,10 @@ impl ValuesDraft {
 
     /// What the run set makes with the draft written on the axis `at` of
     /// `trial`, read against `targets`: the line counting its points, with
-    /// the other axes' when any are on ("4 × 4 of C2 = 16 points", short
-    /// enough for one line of a card), and the values the axis runs; or why
-    /// the values cannot be written, a row that does not read before the run
-    /// set's refusal, the machine's budget named when there are too many.
+    /// the other axes' when any are on ("4 × 4 of C2 = 16 points"), and the
+    /// values the axis runs; or why the values cannot be written, a row that
+    /// does not read before the run set's refusal, the machine's budget
+    /// named when there are too many.
     #[must_use]
     pub fn reckon(&self, mut trial: RunSetState, at: usize, targets: &RunSetTargets) -> Reckoning {
         let problems = self.problems();
@@ -226,8 +226,9 @@ impl ValuesDraft {
             Some(count(&mut trial, at, &written, targets))
         };
         match counted {
-            Some(Ok((line, runs))) => Reckoning {
+            Some(Ok((line, counts, runs))) => Reckoning {
                 line,
+                counts,
                 runs,
                 writes: unread.is_none(),
                 refusal: unread,
@@ -250,8 +251,12 @@ impl ValuesDraft {
 /// What a draft makes, as [`ValuesDraft::reckon`] finds it.
 #[derive(Debug, Clone, Default)]
 pub struct Reckoning {
-    /// The points it makes; empty when it makes none.
+    /// The points it makes, naming the other axes it multiplies by; empty
+    /// when it makes none.
     pub line: String,
+    /// [`Self::line`] with the other axes' counts alone, for a card too
+    /// narrow to name them ("4 × 3 × 3 = 36 points").
+    pub counts: String,
     /// The values the axis runs.
     pub runs: Vec<RunSetValue>,
     /// Why the values cannot be written, if they cannot.
@@ -263,13 +268,14 @@ pub struct Reckoning {
 }
 
 /// The axis `at` of `trial` written with `written`, switched as it is, and
-/// what the run set then makes: the counting line and the axis's values.
+/// what the run set then makes: the counting line, naming the other axes and
+/// with their counts alone, and the axis's values.
 fn count(
     trial: &mut RunSetState,
     at: usize,
     written: &str,
     targets: &RunSetTargets,
-) -> Result<(String, Vec<RunSetValue>), String> {
+) -> Result<(String, String, Vec<RunSetValue>), String> {
     let axis = trial
         .dimensions
         .get_mut(at)
@@ -309,18 +315,22 @@ fn count(
         .collect();
     let total = run_set::forecast_point_count(trial);
     let product = others.iter().map(|(count, _)| *count).product::<usize>() * own;
-    let line = if others.is_empty() && total == own {
-        points(own)
+    let (line, counts) = if others.is_empty() && total == own {
+        (points(own), points(own))
     } else if total == product {
-        let mut line = own.to_string();
+        let mut named = own.to_string();
+        let mut counted = own.to_string();
         for (count, name) in &others {
-            line.push_str(&format!(" \u{d7} {count} of {name}"));
+            named.push_str(&format!(" \u{d7} {count} of {name}"));
+            counted.push_str(&format!(" \u{d7} {count}"));
         }
-        format!("{line} = {}", points(total))
+        let total = points(total);
+        (format!("{named} = {total}"), format!("{counted} = {total}"))
     } else {
-        format!("{}; the run set makes {}", points(own), points(total))
+        let line = format!("{}; the run set makes {}", points(own), points(total));
+        (line.clone(), line)
     };
-    Ok((line, runs))
+    Ok((line, counts, runs))
 }
 
 /// A value the axis runs as a plot's legend names its point, `1.77828k`,
@@ -336,7 +346,9 @@ fn shown_value(value: &RunSetValue) -> String {
 /// axis takes a range; the list's table, its wells named `name` and their
 /// row's number and holding values in `unit`, or the range's fields and,
 /// in their column, the values it runs; then the line counting the points
-/// `reckoning` found. `caret` names the row of the list that takes the keyboard next.
+/// `reckoning` found, on one line: naming the other axes where that fits,
+/// their counts alone where it does not, since the table beside the card
+/// names them. `caret` names the row of the list that takes the keyboard next.
 /// Escape, from any of its fields, is the card's. Returns the field that
 /// takes the caret as the card opens, where a range has one.
 pub fn edit(
@@ -398,7 +410,7 @@ pub fn edit(
         });
         (None, listed.focused)
     };
-    rows.derived_flush(&reckoning.line);
+    rows.derived_flush_fitting(&reckoning.line, &reckoning.counts);
     // Escape is the card's: it closes the card, and whatever is selected
     // behind it stays as it was.
     if let Some(response) = &typing {

@@ -273,12 +273,25 @@ impl<'u> CanvasEntryRows<'u> {
         self.derived_from(text, 0.0);
     }
 
+    /// [`Self::derived_flush`] of `text` where it fits one line, of
+    /// `shorter` where it does not.
+    pub fn derived_flush_fitting(&mut self, text: &str, shorter: &str) {
+        let font = derived_font();
+        let fits = self.ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER)
+                .size()
+                .x
+        }) <= self.ui.available_width();
+        self.derived_from(if fits { text } else { shorter }, 0.0);
+    }
+
     fn derived_from(&mut self, text: &str, indent: f32) {
         let t = Tokens::get(self.ui.ctx());
         self.ui.add_space(4.0);
         let full_width = self.ui.available_width();
         let width = (full_width - indent).max(1.0);
-        let font = theme::mono(tokens::FS_0, FontWeight::Regular);
+        let font = derived_font();
         let mut job = egui::text::LayoutJob::single_section(
             text.to_owned(),
             egui::TextFormat {
@@ -310,6 +323,11 @@ impl<'u> CanvasEntryRows<'u> {
             node.set_value(value.clone());
         });
     }
+}
+
+/// The face of a derived line.
+fn derived_font() -> egui::FontId {
+    theme::mono(tokens::FS_0, FontWeight::Regular)
 }
 
 /// One in-canvas entry, anchored at the click that opened it.
@@ -866,6 +884,54 @@ mod tests {
         assert!(
             raised.bottom() <= stage.bottom(),
             "pulled up onto the stage: {raised:?}"
+        );
+    }
+
+    /// A derived line that would wrap at the card's width gives way to its
+    /// shorter form; one that fits stays whole.
+    #[test]
+    fn a_derived_line_too_long_for_one_line_gives_way_to_its_shorter_form() {
+        let ctx = Context::default();
+        crate::Theme::default().apply(&ctx);
+        let painted = |text: &str, shorter: &str| -> Vec<String> {
+            let mut shapes = Vec::new();
+            for _ in 0..3 {
+                shapes = ctx
+                    .run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(1024.0, 640.0),
+                            )),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            CanvasEntry::new("test.derived", "Derived", egui::pos2(100.0, 100.0))
+                                .show(ctx, |rows| {
+                                    rows.derived_flush_fitting(text, shorter);
+                                    None
+                                });
+                        },
+                    )
+                    .shapes;
+            }
+            shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let named = "11 \u{d7} 4 of R1 = 44 points";
+        assert_eq!(painted(named, "11 \u{d7} 4 = 44 points"), [named]);
+        let counts = "4 \u{d7} 3 \u{d7} 3 = 36 points";
+        assert_eq!(
+            painted(
+                "4 \u{d7} 3 of Process section \u{d7} 3 of Supply voltage = 36 points",
+                counts
+            ),
+            [counts]
         );
     }
 
