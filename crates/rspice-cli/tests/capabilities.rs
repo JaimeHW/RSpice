@@ -48,7 +48,7 @@ fn discovery_includes_unexposed_analyses_and_separates_control_support() {
     let expected = rspice_core::execution::AnalysisKind::ALL.map(|kind| kind.tag());
     assert_eq!(entries.len(), expected.len());
     assert_eq!(ids, expected.into_iter().collect());
-    for id in ["optimize", "psp", "hbsp", "hbnoise"] {
+    for id in ["optimize", "hbnoise"] {
         let entry = row(&document, id);
         assert_eq!(entry["execution"]["status"], "partial");
         assert!(
@@ -65,7 +65,7 @@ fn discovery_includes_unexposed_analyses_and_separates_control_support() {
         assert_eq!(row(&document, id)["control"]["status"], "supported");
         assert_eq!(row(&document, id)["control_command"], id);
     }
-    for id in ["pss", "hb", "pac", "pnoise", "mc", "qpss"] {
+    for id in ["pss", "hb", "pac", "pnoise", "mc", "qpss", "psp", "hbsp"] {
         assert_eq!(row(&document, id)["execution"]["status"], "supported");
         assert_eq!(row(&document, id)["control"]["status"], "unsupported");
     }
