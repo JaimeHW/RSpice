@@ -70,7 +70,6 @@ impl DrawingSheetTitleFieldId {
             Self::Organization => 16,
             // ISO 7200's document identifier is 16 characters.
             Self::DocumentId => 16,
-            Self::Scale => 3,
         }
     }
 

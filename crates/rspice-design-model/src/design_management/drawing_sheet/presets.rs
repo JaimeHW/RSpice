@@ -499,12 +499,9 @@ impl DrawingSheetTransactionReceipt {
 }
 
 impl DrawingSheetPreset {
-    /// Canonicalize a preset at an authority boundary.
-    ///
-    /// This is also the bounded migration path for legacy presets that stored
-    /// a standard-size enum or repeated sheet title values. The resulting
-    /// preset always owns an explicit custom snapshot whose identity exactly
-    /// matches the containing preset.
+    /// Canonicalize a preset at an authority boundary. The resulting preset
+    /// always owns an explicit custom snapshot whose identity exactly matches
+    /// the containing preset, and carries no title values.
     pub fn normalized_for_storage(mut self) -> Result<Self, DesignManagementError> {
         let (portrait_width_um, portrait_height_um) =
             self.format.authored_size.portrait_dimensions_um();
@@ -651,17 +648,17 @@ pub fn drawing_sheet_revision_advisory(revision: &str) -> Option<&'static str> {
 /// Project-owned document-control authority projected into every drawing
 /// sheet title block and frozen into hardcopy publication identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct DrawingSheetDocumentControl {
     /// The revision index, such as `B`. Empty until the document is issued
     /// one; where it stands meanwhile is `status`.
     pub revision: String,
     /// Exact UTC calendar date in `YYYY-MM-DD` form. Empty means the document
     /// has not been dated for review or release.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub revision_date_utc: String,
     pub status: DrawingSheetReleaseStatus,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub change_reference: String,
 }
 
@@ -725,16 +722,10 @@ impl DrawingSheetDocumentControl {
     }
 
     /// The revision index a title block letters: empty until the document is
-    /// issued one. Builds that had no Document status field stored the word
-    /// `DRAFT` here in place of an index, and that placeholder reads as no
-    /// index rather than as one.
+    /// issued one.
     #[must_use]
     pub fn revision_index(&self) -> &str {
-        if self.revision.eq_ignore_ascii_case("draft") {
-            ""
-        } else {
-            &self.revision
-        }
+        &self.revision
     }
 
     /// What ISO 7200 advises against in the revision index, if anything
@@ -803,27 +794,22 @@ pub(super) fn is_exact_iso_calendar_date(value: &str) -> bool {
 pub struct DrawingSheetProjectSettings {
     pub default_format: SchematicSheetFormat,
     pub presets: Vec<DrawingSheetPreset>,
-    #[serde(default)]
     pub document_control: DrawingSheetDocumentControl,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub preset_import_receipts: Vec<DrawingSheetPresetImportReceipt>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub transaction_receipts: Vec<DrawingSheetTransactionReceipt>,
     /// Canonical project-owned title-block values. Sheets own visibility for
     /// these fields, but never duplicate their values. Beside them, the
     /// names the project gives every sheet that types none of its own
     /// ([`DrawingSheetTitleFieldId::PROJECT_DEFAULTED`]), once one is given.
-    #[serde(default = "default_project_title_block_field_values")]
     pub title_block_field_values: BTreeMap<DrawingSheetTitleFieldId, String>,
-    #[serde(default)]
     pub new_sheet_policy: DrawingSheetNewSheetPolicy,
-    #[serde(default)]
     pub remember_last_explicit_format: bool,
-    #[serde(default)]
     pub last_explicit_format: Option<SchematicSheetFormat>,
     /// The logo every title block seats in the cell that names the legal
     /// owner, like the owner's name a value of the project's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_logo: Option<DrawingSheetOwnerLogo>,
 }
 
@@ -847,41 +833,24 @@ impl Default for DrawingSheetProjectSettings {
     }
 }
 
+/// The settings as they are written, validated as they are read. Only the
+/// receipts and the owner logo are left out when there are none.
 #[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 struct DrawingSheetProjectSettingsWire {
     default_format: SchematicSheetFormat,
     presets: Vec<DrawingSheetPreset>,
     document_control: DrawingSheetDocumentControl,
+    #[serde(default)]
     preset_import_receipts: Vec<DrawingSheetPresetImportReceipt>,
+    #[serde(default)]
     transaction_receipts: Vec<DrawingSheetTransactionReceipt>,
-    title_block_field_values: PresentField<BTreeMap<DrawingSheetTitleFieldId, String>>,
+    title_block_field_values: BTreeMap<DrawingSheetTitleFieldId, String>,
     new_sheet_policy: DrawingSheetNewSheetPolicy,
     remember_last_explicit_format: bool,
     last_explicit_format: Option<SchematicSheetFormat>,
+    #[serde(default)]
     owner_logo: Option<DrawingSheetOwnerLogo>,
-}
-
-impl Default for DrawingSheetProjectSettingsWire {
-    fn default() -> Self {
-        let settings = DrawingSheetProjectSettings::default();
-        Self {
-            default_format: settings.default_format,
-            presets: settings.presets,
-            document_control: settings.document_control,
-            preset_import_receipts: settings.preset_import_receipts,
-            transaction_receipts: settings.transaction_receipts,
-            // The wrapper is the schema-presence sentinel. A missing field
-            // belongs to the legacy format and must migrate project-owned
-            // values from `default_format`; a present map retains its direct
-            // serialized shape in both RON and self-describing formats.
-            title_block_field_values: PresentField::default(),
-            new_sheet_policy: settings.new_sheet_policy,
-            remember_last_explicit_format: settings.remember_last_explicit_format,
-            last_explicit_format: settings.last_explicit_format,
-            owner_logo: settings.owner_logo,
-        }
-    }
 }
 
 impl<'de> Deserialize<'de> for DrawingSheetProjectSettings {
@@ -890,45 +859,18 @@ impl<'de> Deserialize<'de> for DrawingSheetProjectSettings {
         D: Deserializer<'de>,
     {
         let wire = DrawingSheetProjectSettingsWire::deserialize(deserializer)?;
-        let mut default_format = wire.default_format;
-        let presets = wire
-            .presets
-            .into_iter()
-            .map(DrawingSheetPreset::normalized_for_storage)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(D::Error::custom)?;
-        let mut title_block_field_values = wire.title_block_field_values.0.unwrap_or_else(|| {
-            let mut migrated = default_project_title_block_field_values();
-            for id in DrawingSheetTitleFieldId::PROJECT_OWNED {
-                if let Some(field) = default_format.title_block.fields.get(&id) {
-                    migrated.insert(id, field.value.clone());
-                }
-            }
-            migrated
-        });
-        // A project saved before it kept a field, such as the language
-        // code, holds no value for it yet.
-        for id in DrawingSheetTitleFieldId::PROJECT_OWNED {
-            title_block_field_values.entry(id).or_default();
-        }
-        clear_project_owned_title_values(&mut default_format);
-        let mut last_explicit_format = wire.last_explicit_format;
-        if let Some(format) = &mut last_explicit_format {
-            clear_project_owned_title_values(format);
-        }
-        let mut settings = Self {
-            default_format,
-            presets,
+        let settings = Self {
+            default_format: wire.default_format,
+            presets: wire.presets,
             document_control: wire.document_control,
             preset_import_receipts: wire.preset_import_receipts,
             transaction_receipts: wire.transaction_receipts,
-            title_block_field_values,
+            title_block_field_values: wire.title_block_field_values,
             new_sheet_policy: wire.new_sheet_policy,
             remember_last_explicit_format: wire.remember_last_explicit_format,
-            last_explicit_format,
+            last_explicit_format: wire.last_explicit_format,
             owner_logo: wire.owner_logo,
         };
-        settings.normalize_preset_references();
         settings.validate().map_err(D::Error::custom)?;
         Ok(settings)
     }

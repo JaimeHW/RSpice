@@ -1,8 +1,7 @@
 //! Exact, durable drawing-sheet authority for governed schematics.
 //!
-//! Physical values are integer micrometres. `SchematicSheetSize` remains the
-//! compatibility projection consumed by hardcopy; `authored_size` preserves
-//! the complete standard identity or custom snapshot.
+//! Physical values are integer micrometres. `authored_size` holds the
+//! complete standard identity or custom snapshot.
 
 use super::*;
 use serde::de::Error as _;
@@ -23,28 +22,6 @@ pub const DRAWING_SHEET_MANAGED_LOGO_COORDINATE_BASIS: u16 = 10_000;
 pub const MAX_DRAWING_SHEET_MANAGED_LOGO_PRIMITIVES: usize = 64;
 pub const MAX_DRAWING_SHEET_MANAGED_LOGO_POINTS_PER_PRIMITIVE: usize = 256;
 pub const MAX_DRAWING_SHEET_MANAGED_LOGO_POINTS: usize = 4_096;
-
-/// Compatibility projection consumed by existing hardcopy code.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-pub enum SchematicSheetSize {
-    Standard {
-        size: SchematicPageSize,
-    },
-    Custom {
-        name: String,
-        portrait_width_um: u64,
-        portrait_height_um: u64,
-    },
-}
-
-impl Default for SchematicSheetSize {
-    fn default() -> Self {
-        Self::Standard {
-            size: SchematicPageSize::A4,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -234,11 +211,9 @@ pub struct CustomDrawingSheetSnapshot {
     pub portrait_width_um: u64,
     pub portrait_height_um: u64,
     /// Keeps a captured preset publishable after its source is unavailable.
-    #[serde(default)]
     pub source_preset_unavailable: bool,
     /// The standard series the size was started from, whose frame and zone
-    /// convention it keeps. A size started from none, and every size saved
-    /// before this was recorded, is framed to ISO 5457.
+    /// convention it keeps. A size started from none is framed to ISO 5457.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_from: Option<DrawingSheetStandardSeries>,
 }
@@ -317,7 +292,7 @@ impl AuthoredDrawingSheetSize {
     /// What a custom size taken from this one records as the series it was
     /// started from: the series whose frame it keeps. ISO 5457 is what a
     /// custom size without a record is framed to, so a size taken from an
-    /// ISO or JIS sheet records nothing and is stored as it always was.
+    /// ISO or JIS sheet records nothing.
     #[must_use]
     pub const fn series_for_custom_size(&self) -> Option<DrawingSheetStandardSeries> {
         match self {
@@ -333,44 +308,6 @@ impl AuthoredDrawingSheetSize {
         match self {
             Self::Standard { .. } => Ok(()),
             Self::Custom { snapshot } => snapshot.validate(),
-        }
-    }
-
-    fn legacy_projection(&self) -> SchematicSheetSize {
-        match self {
-            Self::Standard {
-                standard: DrawingSheetStandard::IsoA4,
-            } => SchematicSheetSize::Standard {
-                size: SchematicPageSize::A4,
-            },
-            Self::Standard {
-                standard: DrawingSheetStandard::IsoA3,
-            } => SchematicSheetSize::Standard {
-                size: SchematicPageSize::A3,
-            },
-            Self::Standard {
-                standard: DrawingSheetStandard::AnsiA,
-            } => SchematicSheetSize::Standard {
-                size: SchematicPageSize::UsLetter,
-            },
-            Self::Standard {
-                standard: DrawingSheetStandard::AnsiB,
-            } => SchematicSheetSize::Standard {
-                size: SchematicPageSize::UsLedger,
-            },
-            Self::Standard { standard } => {
-                let (portrait_width_um, portrait_height_um) = standard.portrait_dimensions_um();
-                SchematicSheetSize::Custom {
-                    name: standard.designation().to_owned(),
-                    portrait_width_um,
-                    portrait_height_um,
-                }
-            }
-            Self::Custom { snapshot } => SchematicSheetSize::Custom {
-                name: snapshot.name.clone(),
-                portrait_width_um: snapshot.portrait_width_um,
-                portrait_height_um: snapshot.portrait_height_um,
-            },
         }
     }
 }
@@ -495,9 +432,7 @@ pub enum DrawingSheetTitleBlockTemplate {
     #[default]
     Standard,
     /// A 110 × 32 mm block of the fields a schematic is read by, each
-    /// caption inline before its value. Written `compact-form`: the retired
-    /// 130 mm block was written `compact` (see the `title_block_wire`
-    /// module).
+    /// caption inline before its value.
     #[serde(rename = "compact-form")]
     Compact,
     OrganizationManaged,
@@ -842,26 +777,6 @@ impl DrawingSheetManagedTemplateSnapshot {
             content_digest: ContentDigest::from_bytes([0; 32]),
         };
         snapshot.validate_shape()?;
-        // A stored snapshot may name a retired field, or lack one the product
-        // has gained since it was sealed; a new one is sealed with exactly the
-        // current fields.
-        if snapshot.field_order.len() != DrawingSheetTitleFieldId::ALL.len()
-            || snapshot
-                .field_order
-                .iter()
-                .any(|field| !DrawingSheetTitleFieldId::ALL.contains(field))
-        {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed template field order",
-            ));
-        }
-        // Every row must seat the block's lettering. A template sealed
-        // before that was asked of it still loads.
-        if !drawing_sheet_title_row_holds_lettering(snapshot.height_um / u64::from(snapshot.rows)) {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet managed template rows",
-            ));
-        }
         snapshot.content_digest = snapshot.compute_content_digest()?;
         Ok(snapshot)
     }
@@ -897,12 +812,20 @@ impl DrawingSheetManagedTemplateSnapshot {
                 "drawing sheet managed template geometry",
             ));
         }
-        // The order is sealed by the digest, so one captured before a field
-        // was retired still names it, and one captured before a field was
-        // added lacks it. It must name no field twice; wherever it is read, a
-        // retired field is skipped and a missing one placed after the rest.
+        // Every row must seat the block's lettering.
+        if !drawing_sheet_title_row_holds_lettering(self.height_um / u64::from(self.rows)) {
+            return Err(DesignManagementError::NumericRange(
+                "drawing sheet managed template rows",
+            ));
+        }
+        // The order names every field the product has, each once.
         let distinct = self.field_order.iter().copied().collect::<BTreeSet<_>>();
-        if distinct.len() != self.field_order.len() {
+        if distinct.len() != self.field_order.len()
+            || distinct.len() != DrawingSheetTitleFieldId::ALL.len()
+            || DrawingSheetTitleFieldId::ALL
+                .iter()
+                .any(|field| !distinct.contains(field))
+        {
             return Err(DesignManagementError::NumericRange(
                 "drawing sheet managed template field order",
             ));
@@ -965,21 +888,9 @@ impl DrawingSheetManagedTemplateSnapshot {
         self.rows as usize
     }
 
-    /// The template's field order, less any field the product has since
-    /// retired, followed by any field it has gained since the template was
-    /// sealed, in the product's order. The seal is the record of what was
-    /// released, so a field it never named goes after every field it did
-    /// rather than moving them.
+    /// The template's field order.
     pub fn field_order(&self) -> impl Iterator<Item = DrawingSheetTitleFieldId> + '_ {
-        let sealed = self
-            .field_order
-            .iter()
-            .copied()
-            .filter(|field| !DrawingSheetTitleFieldId::RETIRED.contains(field));
-        let gained = DrawingSheetTitleFieldId::ALL
-            .into_iter()
-            .filter(|field| !self.field_order.contains(field));
-        sealed.chain(gained)
+        self.field_order.iter().copied()
     }
 
     #[must_use]
@@ -1000,11 +911,9 @@ impl DrawingSheetManagedTemplateSnapshot {
 
 /// A sheet's title block. Both standards put it upright in the lower right
 /// corner of the drawing area, ISO 5457 4.1 and ASME Y14.1 6.1 alike, so it
-/// stands nowhere else; a sheet saved placing it elsewhere loads placed
-/// there (see the `title_block_wire` module). It declares no scale: a
-/// schematic is not drawn to one, and a sheet saved declaring one loads
-/// without it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// stands nowhere else. It declares no scale: a schematic is not drawn to
+/// one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DrawingSheetTitleBlock {
     pub template: DrawingSheetTitleBlockTemplate,
@@ -1038,27 +947,6 @@ impl Default for DrawingSheetTitleBlock {
 }
 
 impl DrawingSheetTitleBlock {
-    /// Bring an authored field set to exactly the fields the product has.
-    ///
-    /// A sheet written before a field was withdrawn still carries it, and
-    /// one written before a field existed is missing it. Dropping the first
-    /// and supplying the second means a renderer always sees the current set,
-    /// and neither retiring nor adding a field costs an operator their saved
-    /// sheet. Retired fields are never written back.
-    fn normalize_title_field_set(&mut self) {
-        for retired in DrawingSheetTitleFieldId::RETIRED {
-            self.fields.remove(&retired);
-        }
-        for field in DrawingSheetTitleFieldId::ALL {
-            self.fields
-                .entry(field)
-                .or_insert_with(|| DrawingSheetTitleFieldState {
-                    visible: field.visible_by_default(),
-                    ..DrawingSheetTitleFieldState::default()
-                });
-        }
-    }
-
     fn normalize_managed_template(&mut self) {
         if self.template == DrawingSheetTitleBlockTemplate::OrganizationManaged {
             self.managed_template.get_or_insert_with(Default::default);
@@ -1134,7 +1022,6 @@ pub enum DrawingSheetInheritance {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchematicSheetFormat {
-    pub size: SchematicSheetSize,
     pub orientation: SchematicPageOrientation,
     pub authored_size: AuthoredDrawingSheetSize,
     pub display_unit: DrawingSheetDisplayUnit,
@@ -1152,9 +1039,8 @@ pub struct SchematicSheetFormat {
 
 /// Canonical editable payload for a sheet's format.
 ///
-/// It deliberately omits the legacy `size` projection. Applying this draft
-/// derives that projection from `authored_size` and validates the complete
-/// physical layout before returning a new immutable value.
+/// Applying this draft validates the complete physical layout before
+/// returning a new immutable value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchematicSheetFormatDraft {
@@ -1217,12 +1103,10 @@ impl Default for SchematicSheetFormat {
     }
 }
 
-/// A sheet's format as it is written: the title block is read against the
-/// format's frame convention (see [`DrawingSheetTitleBlockWire`]).
+/// A sheet's format as it is written, validated as it is read.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SchematicSheetFormatWire {
-    size: SchematicSheetSize,
     orientation: SchematicPageOrientation,
     authored_size: AuthoredDrawingSheetSize,
     display_unit: DrawingSheetDisplayUnit,
@@ -1231,34 +1115,8 @@ struct SchematicSheetFormatWire {
     border: DrawingSheetBorderTemplate,
     zones: DrawingSheetZones,
     marks: DrawingSheetMarks,
-    title_block: DrawingSheetTitleBlockWire,
+    title_block: DrawingSheetTitleBlock,
     inheritance: DrawingSheetInheritance,
-}
-
-/// Records whether a field existed without changing its serialized shape.
-///
-/// `Option<T>` is not suitable for this wire role: self-describing formats
-/// such as JSON accept a direct `T`, while RON correctly requires `Some(T)`.
-/// A field written directly is read through this so a RON session written by
-/// RSpice stays readable; a missing field defaults to `None`.
-struct PresentField<T>(Option<T>);
-
-impl<T> Default for PresentField<T> {
-    fn default() -> Self {
-        Self(None)
-    }
-}
-
-impl<'de, T> Deserialize<'de> for PresentField<T>
-where
-    T: Deserialize<'de>,
-{
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        T::deserialize(deserializer).map(|value| Self(Some(value)))
-    }
 }
 
 impl<'de> Deserialize<'de> for SchematicSheetFormat {
@@ -1267,9 +1125,7 @@ impl<'de> Deserialize<'de> for SchematicSheetFormat {
         D: Deserializer<'de>,
     {
         let wire = SchematicSheetFormatWire::deserialize(deserializer)?;
-        let convention = wire.authored_size.frame_convention();
-        let mut format = Self {
-            size: wire.size,
+        let format = Self {
             orientation: wire.orientation,
             authored_size: wire.authored_size,
             display_unit: wire.display_unit,
@@ -1277,10 +1133,9 @@ impl<'de> Deserialize<'de> for SchematicSheetFormat {
             border: wire.border,
             zones: wire.zones,
             marks: wire.marks,
-            title_block: wire.title_block.into_title_block(convention),
+            title_block: wire.title_block,
             inheritance: wire.inheritance,
         };
-        format.title_block.normalize_title_field_set();
         format.validate().map_err(D::Error::custom)?;
         Ok(format)
     }
@@ -1297,9 +1152,7 @@ impl SchematicSheetFormat {
         mut draft: SchematicSheetFormatDraft,
     ) -> Result<Self, DesignManagementError> {
         draft.title_block.normalize_managed_template();
-        draft.title_block.normalize_title_field_set();
         let mut format = Self {
-            size: draft.authored_size.legacy_projection(),
             orientation: draft.orientation,
             authored_size: draft.authored_size,
             display_unit: draft.display_unit,
@@ -1400,7 +1253,6 @@ impl SchematicSheetFormat {
     ) -> Self {
         let authored_size = AuthoredDrawingSheetSize::Standard { standard };
         let mut format = Self {
-            size: authored_size.legacy_projection(),
             orientation,
             authored_size,
             display_unit: DrawingSheetDisplayUnit::Millimetres,
@@ -1442,7 +1294,6 @@ impl SchematicSheetFormat {
             DrawingSheetBorderTemplate::None
         };
         let mut format = Self {
-            size: authored_size.legacy_projection(),
             orientation,
             marks: authored_size.frame_convention().default_marks(border),
             authored_size,
@@ -1466,11 +1317,6 @@ impl SchematicSheetFormat {
         self.authored_size.validate()?;
         let (width, height) = self.portrait_dimensions_um();
         validate_physical_dimensions(width, height, "drawing sheet dimensions")?;
-        if self.size != self.authored_size.legacy_projection() {
-            return Err(DesignManagementError::NumericRange(
-                "drawing sheet compatibility projection",
-            ));
-        }
         if self.binding_margin && !self.can_bind() {
             return Err(DesignManagementError::NumericRange(
                 "drawing sheet binding margin",
@@ -2041,6 +1887,3 @@ pub use compact_form::*;
 
 pub(super) mod asme_y14_1_form;
 pub use asme_y14_1_form::*;
-
-pub(super) mod title_block_wire;
-use title_block_wire::DrawingSheetTitleBlockWire;

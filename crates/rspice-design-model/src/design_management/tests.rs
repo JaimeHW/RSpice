@@ -58,7 +58,7 @@ fn drawing_sheet_preset(
 }
 
 #[test]
-fn governed_sheet_page_format_is_revisioned_and_legacy_safe() {
+fn governed_sheet_page_format_is_revisioned() {
     let mut catalog = SheetCatalog::default();
     let id = catalog.create_sheet(sheet("Input"), None).unwrap();
     let original_sheet_revision = catalog.find(id).unwrap().revision();
@@ -98,17 +98,6 @@ fn governed_sheet_page_format_is_revisioned_and_legacy_safe() {
             .update_sheet_page_format(id, original_sheet_revision, custom)
             .is_err(),
         "stale sheet revision must fail closed"
-    );
-
-    let mut legacy = serde_json::to_value(&catalog).unwrap();
-    legacy["sheets"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("page_format");
-    let restored: SheetCatalog = serde_json::from_value(legacy).unwrap();
-    assert_eq!(
-        restored.find(id).unwrap().page_format(),
-        &SchematicSheetFormat::default()
     );
 }
 
@@ -243,14 +232,6 @@ fn drawing_sheet_title_contract_matches_field_provenance_and_required_visibility
         DrawingSheetTitleFieldId::Date.policy().value_authority,
         DrawingSheetTitleFieldValueAuthority::Automatic
     );
-    // A schematic is not drawn to scale, and ISO 7200 keeps scale out of the
-    // title block, so a sheet carries no Scale field at all.
-    assert!(
-        !format
-            .title_block
-            .fields
-            .contains_key(&DrawingSheetTitleFieldId::Scale)
-    );
     assert_eq!(DrawingSheetDisplayUnit::Inches.format_um(25_400), "1");
     assert_eq!(
         DrawingSheetDisplayUnit::Millimetres.format_size_um(210_000, 297_000),
@@ -340,13 +321,14 @@ fn drawing_sheet_title_resolution_is_one_renderer_independent_authority() {
                 .get_mut(&DrawingSheetTitleFieldId::ApprovedBy)
                 .unwrap()
                 .visible = false;
-            // Legacy project-owned storage remains a migration fallback only.
+            // A sheet's own value for a project-owned field yields to the
+            // project's.
             draft
                 .title_block
                 .fields
                 .get_mut(&DrawingSheetTitleFieldId::Organization)
                 .unwrap()
-                .value = "Legacy Labs".to_owned();
+                .value = "Sheet Labs".to_owned();
         })
         .unwrap();
     let authority_values = [
@@ -354,7 +336,6 @@ fn drawing_sheet_title_resolution_is_one_renderer_independent_authority() {
         (DrawingSheetTitleFieldId::CellView, "analog/top/schematic"),
         (DrawingSheetTitleFieldId::Page, "2 of 4"),
         (DrawingSheetTitleFieldId::Revision, "B"),
-        (DrawingSheetTitleFieldId::Scale, "1:1"),
         (DrawingSheetTitleFieldId::Date, "2026-08-04"),
         (DrawingSheetTitleFieldId::Organization, "RSpice Engineering"),
     ]
@@ -384,11 +365,6 @@ fn drawing_sheet_title_resolution_is_one_renderer_independent_authority() {
         Some("RSpice Engineering")
     );
     assert_eq!(value(DrawingSheetTitleFieldId::ApprovedBy), None);
-    assert_eq!(
-        value(DrawingSheetTitleFieldId::Scale),
-        None,
-        "a retired field resolves to nothing even when a value is offered"
-    );
     assert_eq!(
         DrawingSheetTitleFieldId::SheetTitle.display_label(),
         "Title"
@@ -768,7 +744,7 @@ fn drawing_sheet_title_block_substitution_is_visible_and_non_destructive() {
 }
 
 #[test]
-fn drawing_sheet_drafts_derive_compatibility_and_reject_invalid_edits_atomically() {
+fn drawing_sheet_drafts_reject_invalid_edits_atomically() {
     let original = SchematicSheetFormat::default();
     let arch = original
         .try_update(|draft| {
@@ -779,14 +755,6 @@ fn drawing_sheet_drafts_derive_compatibility_and_reject_invalid_edits_atomically
         })
         .unwrap();
     assert_eq!(arch.portrait_dimensions_um(), (609_600, 914_400));
-    assert!(matches!(
-        &arch.size,
-        SchematicSheetSize::Custom {
-            name,
-            portrait_width_um: 609_600,
-            portrait_height_um: 914_400,
-        } if name == "ARCH D"
-    ));
 
     let invalid = original.try_update(|draft| {
         draft.authored_size = AuthoredDrawingSheetSize::Custom {
@@ -869,17 +837,6 @@ fn project_drawing_sheet_defaults_and_presets_are_revision_guarded() {
             .drawing_sheet_settings()
             .find_preset("review-board")
             .is_none()
-    );
-
-    let mut legacy = serde_json::to_value(&catalog).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("drawing_sheet_settings");
-    let restored: DesignManagementCatalog = serde_json::from_value(legacy).unwrap();
-    assert_eq!(
-        restored.drawing_sheet_settings(),
-        &DrawingSheetProjectSettings::default()
     );
 }
 
@@ -1201,14 +1158,6 @@ fn drawing_sheet_preset_import_receipts_are_bounded_and_serde_compatible() {
         serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
     assert_eq!(restored.preset_import_receipts, vec![receipt]);
 
-    let mut legacy = serde_json::to_value(DrawingSheetProjectSettings::default()).unwrap();
-    legacy
-        .as_object_mut()
-        .unwrap()
-        .remove("preset_import_receipts");
-    let restored_legacy: DrawingSheetProjectSettings = serde_json::from_value(legacy).unwrap();
-    assert!(restored_legacy.preset_import_receipts.is_empty());
-
     let over_limit = DrawingSheetProjectSettings {
         preset_import_receipts: vec![
             DrawingSheetPresetImportReceipt {
@@ -1307,58 +1256,6 @@ fn preset_storage_strips_authored_values_and_canonicalizes_custom_identity() {
 }
 
 #[test]
-fn legacy_scale_mirror_and_missing_preset_references_normalize_safely() {
-    // Builds that lettered a Scale cell declared a scale and mirrored it
-    // into its field string; both are retired now, so a sheet saved with
-    // them loads without either and is written without them.
-    let mut legacy_format = serde_json::to_value(SchematicSheetFormat::default()).unwrap();
-    legacy_format["title_block"]["scale"] =
-        serde_json::json!({ "kind": "ratio", "drawing_units": 99, "reality_units": 1 });
-    legacy_format["title_block"]["fields"]["scale"] =
-        serde_json::json!({ "value": "stale 99:1", "visible": true });
-    let restored_format: SchematicSheetFormat = serde_json::from_value(legacy_format).unwrap();
-    assert!(
-        !restored_format
-            .title_block
-            .fields
-            .contains_key(&DrawingSheetTitleFieldId::Scale)
-    );
-    assert_eq!(restored_format, SchematicSheetFormat::default());
-    let rewritten = serde_json::to_value(&restored_format).unwrap();
-    assert!(rewritten["title_block"].get("scale").is_none());
-    assert!(rewritten["title_block"]["fields"].get("scale").is_none());
-
-    let missing = SchematicSheetFormat::try_custom(
-        "Missing review strip",
-        210_000,
-        594_000,
-        SchematicPageOrientation::Landscape,
-    )
-    .unwrap()
-    .try_update(|draft| {
-        draft.inheritance = DrawingSheetInheritance::ProjectDefault;
-        let AuthoredDrawingSheetSize::Custom { snapshot } = &mut draft.authored_size else {
-            unreachable!();
-        };
-        snapshot.preset_id = Some("missing-review-strip".to_owned());
-        snapshot.source_preset_unavailable = false;
-    })
-    .unwrap();
-    let settings = DrawingSheetProjectSettings {
-        default_format: missing,
-        ..DrawingSheetProjectSettings::default()
-    };
-    let restored: DrawingSheetProjectSettings =
-        serde_json::from_value(serde_json::to_value(settings).unwrap()).unwrap();
-    let AuthoredDrawingSheetSize::Custom { snapshot } = &restored.default_format.authored_size
-    else {
-        panic!("missing custom reference must retain its captured geometry");
-    };
-    assert_eq!(snapshot.preset_id.as_deref(), Some("missing-review-strip"));
-    assert!(snapshot.source_preset_unavailable);
-}
-
-#[test]
 fn a_sheet_title_may_be_cleared_and_is_read_back_as_stored() {
     let mut catalog = SheetCatalog::default();
     let id = catalog.create_sheet(sheet("Control"), None).unwrap();
@@ -1420,7 +1317,7 @@ fn import_conflict_resolution_must_match_its_durable_outcome() {
 }
 
 #[test]
-fn project_title_block_values_have_one_canonical_authority_and_migrate_legacy_defaults() {
+fn project_title_block_values_have_one_canonical_authority() {
     let mut settings = DrawingSheetProjectSettings::default();
     settings.title_block_field_values.insert(
         DrawingSheetTitleFieldId::Organization,
@@ -1442,31 +1339,13 @@ fn project_title_block_values_have_one_canonical_authority_and_migrate_legacy_de
     let mut invalid = settings.clone();
     invalid
         .title_block_field_values
-        .insert(DrawingSheetTitleFieldId::Scale, "2:1".to_owned());
+        .insert(DrawingSheetTitleFieldId::Page, "2".to_owned());
     assert!(matches!(
         invalid.validate(),
         Err(DesignManagementError::NumericRange(
             "project drawing sheet title field ownership"
         ))
     ));
-
-    let mut legacy = serde_json::to_value(DrawingSheetProjectSettings::default()).unwrap();
-    let legacy_object = legacy.as_object_mut().unwrap();
-    legacy_object.remove("title_block_field_values");
-    legacy_object["default_format"]["title_block"]["fields"]["organization"]["value"] =
-        serde_json::Value::String("Legacy organization".to_owned());
-    let migrated: DrawingSheetProjectSettings = serde_json::from_value(legacy).unwrap();
-    assert_eq!(
-        migrated
-            .title_block_field_values
-            .get(&DrawingSheetTitleFieldId::Organization)
-            .map(String::as_str),
-        Some("Legacy organization")
-    );
-    assert_eq!(
-        migrated.default_format.title_block.fields[&DrawingSheetTitleFieldId::Organization].value,
-        ""
-    );
 }
 
 fn annotation_object(id: u64, reference: &str, x: i64) -> AnnotationObject {
@@ -1817,7 +1696,7 @@ fn cell_view_sheet_ownership_and_reviewed_publish_are_deterministic() {
     assert_eq!(
         live.sheet_for_object_or_active("PROJECT/TOP/SCHEMATIC", 500),
         Some(sheet_id),
-        "legacy unassigned objects inherit active/first sheet without mutation"
+        "unassigned objects inherit active/first sheet without mutation"
     );
     let original_revision = live.revision();
     let mut candidate = live.clone();
@@ -2170,136 +2049,7 @@ fn drawing_sheet_title_cell_budget_is_physical() {
 }
 
 #[test]
-fn a_sheet_authored_before_a_field_retired_still_loads_without_it() {
-    let format = SchematicSheetFormat::default();
-    let mut wire = serde_json::to_value(&format).unwrap();
-    // Reintroduce the withdrawn field exactly as an older build wrote it.
-    wire["title_block"]["fields"]["scale"] = serde_json::json!({ "value": "", "visible": true });
-    let restored: SchematicSheetFormat = serde_json::from_value(wire).unwrap();
-    assert!(
-        !restored
-            .title_block
-            .fields
-            .contains_key(&DrawingSheetTitleFieldId::Scale),
-        "a retired field must be dropped rather than refused or rendered"
-    );
-    assert_eq!(
-        restored.title_block.fields.len(),
-        DrawingSheetTitleFieldId::ALL.len()
-    );
-    assert!(restored.validate().is_ok());
-    assert!(
-        !resolve_drawing_sheet_title_fields(&restored, &BTreeMap::new())
-            .iter()
-            .any(|field| field.id == DrawingSheetTitleFieldId::Scale)
-    );
-
-    // A sheet missing a field the product has gained is filled in, so the
-    // same normalization covers both directions.
-    let mut sparse = serde_json::to_value(&format).unwrap();
-    sparse["title_block"]["fields"]
-        .as_object_mut()
-        .unwrap()
-        .remove("document-id");
-    let filled: SchematicSheetFormat = serde_json::from_value(sparse).unwrap();
-    assert!(filled.validate().is_ok());
-    assert!(
-        filled
-            .title_block
-            .fields
-            .contains_key(&DrawingSheetTitleFieldId::DocumentId)
-    );
-}
-
-#[test]
-fn an_organization_template_sealed_before_a_field_retired_still_loads() {
-    let managed = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-        })
-        .unwrap();
-    // The built-in template exactly as a build that still offered a Scale
-    // cell sealed it: fourteen fields, and a digest over all fourteen.
-    let sealed_order = [
-        "project",
-        "cell-view",
-        "sheet-title",
-        "page",
-        "revision",
-        "format",
-        "scale",
-        "drawn-by",
-        "checked-by",
-        "approved-by",
-        "date",
-        "organization",
-        "document-id",
-        "classification",
-    ];
-    let sealed_digest = "51714aad10ff2f84fb2bb451212d0e39659310c069b00ff49f40afdde92b300d";
-    let mut wire = serde_json::to_value(&managed).unwrap();
-    wire["title_block"]["fields"]["scale"] = serde_json::json!({ "value": "", "visible": true });
-    wire["title_block"]["managed_template"]["field_order"] = serde_json::json!(sealed_order);
-    wire["title_block"]["managed_template"]["content_digest"] = serde_json::json!(sealed_digest);
-
-    let restored: SchematicSheetFormat = serde_json::from_value(wire).unwrap();
-    let snapshot = restored.title_block.managed_template.as_ref().unwrap();
-    assert_eq!(
-        snapshot.content_digest().to_string(),
-        sealed_digest,
-        "the seal is the record of what was released, so loading must not re-seal it"
-    );
-    // The retired field keeps its place in the seal and nowhere else, and a
-    // field the seal predates follows every field it names.
-    let gained = [
-        DrawingSheetTitleFieldId::DocumentType,
-        DrawingSheetTitleFieldId::DocumentStatus,
-        DrawingSheetTitleFieldId::Language,
-        DrawingSheetTitleFieldId::CageCode,
-        DrawingSheetTitleFieldId::Engineer,
-        DrawingSheetTitleFieldId::DrawnDate,
-        DrawingSheetTitleFieldId::CheckedDate,
-        DrawingSheetTitleFieldId::EngineerDate,
-        DrawingSheetTitleFieldId::ApprovedDate,
-        DrawingSheetTitleFieldId::ContractNumber,
-    ];
-    let mut expected = DrawingSheetTitleFieldId::ALL
-        .into_iter()
-        .filter(|field| !gained.contains(field))
-        .collect::<Vec<_>>();
-    expected.extend(gained);
-    assert_eq!(restored.title_block_field_order(), expected);
-    assert!(!restored.title_block.fields[&DrawingSheetTitleFieldId::Language].visible);
-    assert!(
-        !resolve_drawing_sheet_title_fields(&restored, &BTreeMap::new())
-            .iter()
-            .any(|field| field.id == DrawingSheetTitleFieldId::Scale)
-    );
-    let rewritten = serde_json::to_value(&restored).unwrap();
-    assert_eq!(
-        rewritten["title_block"]["managed_template"]["field_order"],
-        serde_json::json!(sealed_order)
-    );
-    assert_eq!(
-        serde_json::from_value::<SchematicSheetFormat>(rewritten).unwrap(),
-        restored
-    );
-
-    let mut with_retired = DrawingSheetTitleFieldId::ALL.to_vec();
-    with_retired.push(DrawingSheetTitleFieldId::Scale);
-    assert!(
-        DrawingSheetManagedTemplateSnapshot::try_new(
-            "example.release-title-block",
-            "2026.10",
-            180_000,
-            50_000,
-            5,
-            with_retired,
-            Vec::new(),
-        )
-        .is_err(),
-        "a template sealed today must not name a field the product withdrew"
-    );
+fn an_organization_template_names_each_field_once() {
     let mut repeated = DrawingSheetTitleFieldId::ALL.to_vec();
     repeated.push(DrawingSheetTitleFieldId::Page);
     assert!(
@@ -2571,41 +2321,5 @@ fn a_title_block_letters_at_one_height_on_every_sheet() {
         )
         .is_err(),
         "6 mm rows cannot seat 2.5 mm values under 1.8 mm captions"
-    );
-
-    // One sealed before that was asked of it still loads.
-    let managed = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-        })
-        .unwrap();
-    let mut wire = serde_json::to_value(&managed).unwrap();
-    let template = &mut wire["title_block"]["managed_template"];
-    template["template_id"] = serde_json::json!("example.shallow-title-block");
-    template["revision"] = serde_json::json!("1");
-    template["height_um"] = serde_json::json!(30_000);
-    template["field_order"] = serde_json::json!([
-        "project",
-        "cell-view",
-        "sheet-title",
-        "page",
-        "revision",
-        "format",
-        "scale",
-        "drawn-by",
-        "checked-by",
-        "approved-by",
-        "date",
-        "organization",
-        "document-id",
-        "classification",
-    ]);
-    template["locked_fields"] = serde_json::json!([]);
-    template["content_digest"] =
-        serde_json::json!("cbf756a281c949ca600bf5c2c3a92186ca7b8970a5e1ef17f8b79c6bc623ce9d");
-    let restored: SchematicSheetFormat = serde_json::from_value(wire).unwrap();
-    assert_eq!(
-        restored.title_block_dimensions_um(DrawingSheetTitleBlockTemplate::OrganizationManaged),
-        Some((180_000, 30_000))
     );
 }

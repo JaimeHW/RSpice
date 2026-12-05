@@ -91,20 +91,12 @@ pub struct RenumberPreview {
     pub semantic_digest: ContentDigest,
 }
 
-/// The accepted action that assigned these references. Omitted on legacy
-/// renumber entries to preserve their serialized content and semantic digest.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The accepted action that assigned these references.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AnnotationJournalOrigin {
-    #[default]
     ReviewedRenumbering,
     ManualEdit,
-}
-
-impl AnnotationJournalOrigin {
-    fn is_renumbering(&self) -> bool {
-        *self == Self::ReviewedRenumbering
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,10 +106,6 @@ pub struct AnnotationJournalEntry {
     sequence: u64,
     request_digest: ContentDigest,
     mappings: BTreeMap<SchematicObjectKey, AnnotationMapping>,
-    #[serde(
-        default,
-        skip_serializing_if = "AnnotationJournalOrigin::is_renumbering"
-    )]
     origin: AnnotationJournalOrigin,
     semantic_digest: ContentDigest,
 }
@@ -179,7 +167,6 @@ struct AnnotationJournalMaterial<'a> {
     sequence: u64,
     request_digest: ContentDigest,
     mappings: &'a BTreeMap<SchematicObjectKey, AnnotationMapping>,
-    #[serde(skip_serializing_if = "AnnotationJournalOrigin::is_renumbering")]
     origin: AnnotationJournalOrigin,
 }
 
@@ -220,9 +207,7 @@ pub struct AnnotationState {
 #[serde(deny_unknown_fields)]
 struct AnnotationStateWire {
     schema_version: u16,
-    #[serde(default)]
     journal: Vec<AnnotationJournalEntry>,
-    #[serde(default)]
     object_authorities: BTreeMap<SchematicObjectKey, AnnotationObjectAuthority>,
 }
 

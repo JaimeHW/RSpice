@@ -53,7 +53,6 @@ impl SheetTextVariable {
                 DrawingSheetTitleFieldId::Page => "SHEET",
                 DrawingSheetTitleFieldId::Revision => "REVISION",
                 DrawingSheetTitleFieldId::PaperSize => "PAPER",
-                DrawingSheetTitleFieldId::Scale => "SCALE",
                 DrawingSheetTitleFieldId::DrawnBy => "CREATED_BY",
                 DrawingSheetTitleFieldId::CheckedBy => "CHECKED_BY",
                 DrawingSheetTitleFieldId::ApprovedBy => "APPROVED_BY",

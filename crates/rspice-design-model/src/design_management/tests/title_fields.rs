@@ -46,13 +46,6 @@ fn paper_size_names_the_sheet_as_iso_7200_writes_it() {
     )
     .unwrap();
     assert_eq!(custom.authored_size.paper_size(), "Review strip");
-
-    // The field is stored under the name it was saved with before it was
-    // withdrawn, so those sheets name it the same way.
-    assert_eq!(
-        serde_json::to_value(field).unwrap(),
-        serde_json::json!("format")
-    );
 }
 
 #[test]
@@ -417,39 +410,6 @@ fn a4_portrait_carries_the_whole_iso_7200_block() {
 }
 
 #[test]
-fn a_sheet_saved_placing_its_block_elsewhere_loads_upright_in_the_lower_right_corner() {
-    // Both standards put the title block upright in the lower right corner
-    // of the drawing area. A sheet saved anchoring it elsewhere, turning it
-    // or offsetting it loads with it there, its choices otherwise kept.
-    let format = SchematicSheetFormat::default();
-    let placed = format.geometry().unwrap().title_block.unwrap();
-    for (anchor, rotation, offset_um) in [
-        ("bottom-left", "upright", 0),
-        ("bottom-strip", "clockwise90", -4_000),
-        ("top-right", "counter-clockwise90", 6_000),
-        ("bottom-right", "upright", 0),
-    ] {
-        let mut saved = serde_json::to_value(&format).unwrap();
-        saved["title_block"]["anchor"] = serde_json::json!(anchor);
-        saved["title_block"]["rotation"] = serde_json::json!(rotation);
-        saved["title_block"]["offset_x_um"] = serde_json::json!(offset_um);
-        saved["title_block"]["offset_y_um"] = serde_json::json!(-offset_um);
-        let reopened: SchematicSheetFormat = serde_json::from_value(saved).unwrap();
-        assert_eq!(reopened, format, "{anchor} {rotation}");
-        assert_eq!(reopened.geometry().unwrap().title_block.unwrap(), placed);
-        // Saved again, it is written without them.
-        let rewritten = serde_json::to_value(&reopened).unwrap();
-        for key in ["anchor", "rotation", "offset_x_um", "offset_y_um"] {
-            assert!(rewritten["title_block"].get(key).is_none(), "{key}");
-        }
-    }
-    // A placement the product never wrote is still refused.
-    let mut unknown = serde_json::to_value(&format).unwrap();
-    unknown["title_block"]["anchor"] = serde_json::json!("middle");
-    assert!(serde_json::from_value::<SchematicSheetFormat>(unknown).is_err());
-}
-
-#[test]
 fn the_language_code_is_an_optional_project_field() {
     let field = DrawingSheetTitleFieldId::Language;
     assert!(DrawingSheetTitleFieldId::ALL.contains(&field));
@@ -467,27 +427,9 @@ fn the_language_code_is_an_optional_project_field() {
         serde_json::json!("language")
     );
 
-    // A sheet saved before the field existed loads with it hidden.
+    // A new sheet hides it.
     let format = iso_a4();
-    let mut wire = serde_json::to_value(&format).unwrap();
-    wire["title_block"]["fields"]
-        .as_object_mut()
-        .unwrap()
-        .remove("language");
-    let restored: SchematicSheetFormat = serde_json::from_value(wire).unwrap();
-    assert!(!restored.title_block.fields[&field].visible);
-    assert_eq!(restored, format);
-
-    // So does a project that kept three values of its own.
-    let settings = DrawingSheetProjectSettings::default();
-    let mut wire = serde_json::to_value(&settings).unwrap();
-    wire["title_block_field_values"]
-        .as_object_mut()
-        .unwrap()
-        .remove("language");
-    let restored: DrawingSheetProjectSettings = serde_json::from_value(wire).unwrap();
-    assert_eq!(restored.title_block_field_values[&field], "");
-    restored.validate().unwrap();
+    assert!(!format.title_block.fields[&field].visible);
 
     // Shown, the form letters it in its own cell beside the sheet number.
     let shown = format
@@ -543,93 +485,10 @@ fn a_revision_index_iso_7200_advises_against_is_flagged_not_refused() {
     };
     control.validate().unwrap();
     assert!(control.revision_advisory().is_some());
-    // The placeholder older builds stored reads as no index, and no advice.
-    let draft = DrawingSheetDocumentControl {
-        revision: "DRAFT".to_owned(),
-        ..DrawingSheetDocumentControl::default()
-    };
-    assert_eq!(draft.revision_advisory(), None);
 }
 
 #[test]
-fn an_organization_template_sealed_while_paper_size_was_withdrawn_still_loads() {
-    let managed = SchematicSheetFormat::default()
-        .try_update(|draft| {
-            draft.title_block.template = DrawingSheetTitleBlockTemplate::OrganizationManaged;
-        })
-        .unwrap();
-    // The built-in template exactly as the build that withdrew Format sealed
-    // it: thirteen fields with no paper size, and a digest over those.
-    let sealed_order = [
-        "project",
-        "cell-view",
-        "sheet-title",
-        "page",
-        "revision",
-        "scale",
-        "drawn-by",
-        "checked-by",
-        "approved-by",
-        "date",
-        "organization",
-        "document-id",
-        "classification",
-    ];
-    let sealed_digest = "565da65b96c4e40484340e3fabe9f898b4f3a3392bc291a296853a1730e4ae2b";
-    let mut wire = serde_json::to_value(&managed).unwrap();
-    wire["title_block"]["fields"]
-        .as_object_mut()
-        .unwrap()
-        .remove("format");
-    wire["title_block"]["managed_template"]["field_order"] = serde_json::json!(sealed_order);
-    wire["title_block"]["managed_template"]["content_digest"] = serde_json::json!(sealed_digest);
-
-    let restored: SchematicSheetFormat = serde_json::from_value(wire).unwrap();
-    assert_eq!(
-        restored
-            .title_block
-            .managed_template
-            .as_ref()
-            .unwrap()
-            .content_digest()
-            .to_string(),
-        sealed_digest,
-        "loading must not re-seal what was released"
-    );
-    // Every field the seal names keeps its sealed place, and the ones it never
-    // named follow them in the product's order.
-    let gained = [
-        DrawingSheetTitleFieldId::DocumentType,
-        DrawingSheetTitleFieldId::PaperSize,
-        DrawingSheetTitleFieldId::DocumentStatus,
-        DrawingSheetTitleFieldId::Language,
-        DrawingSheetTitleFieldId::CageCode,
-        DrawingSheetTitleFieldId::Engineer,
-        DrawingSheetTitleFieldId::DrawnDate,
-        DrawingSheetTitleFieldId::CheckedDate,
-        DrawingSheetTitleFieldId::EngineerDate,
-        DrawingSheetTitleFieldId::ApprovedDate,
-        DrawingSheetTitleFieldId::ContractNumber,
-    ];
-    let mut expected = DrawingSheetTitleFieldId::ALL
-        .into_iter()
-        .filter(|field| !gained.contains(field))
-        .collect::<Vec<_>>();
-    expected.extend(gained);
-    assert_eq!(restored.title_block_field_order(), expected);
-    assert!(!restored.title_block.fields[&DrawingSheetTitleFieldId::PaperSize].visible);
-
-    let rewritten = serde_json::to_value(&restored).unwrap();
-    assert_eq!(
-        rewritten["title_block"]["managed_template"]["field_order"],
-        serde_json::json!(sealed_order)
-    );
-    assert_eq!(
-        serde_json::from_value::<SchematicSheetFormat>(rewritten).unwrap(),
-        restored
-    );
-
-    // A template sealed today names every current field.
+fn an_organization_template_names_every_current_field() {
     let mut missing = DrawingSheetTitleFieldId::ALL.to_vec();
     missing.retain(|field| *field != DrawingSheetTitleFieldId::PaperSize);
     assert!(

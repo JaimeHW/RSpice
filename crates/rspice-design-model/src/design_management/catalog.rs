@@ -35,11 +35,8 @@ pub struct DesignManagementCatalog {
 struct DesignManagementCatalogWire {
     schema_version: u16,
     revision: u64,
-    #[serde(default)]
     sheet_catalogs: BTreeMap<String, SheetCatalog>,
-    #[serde(default)]
     annotation: AnnotationState,
-    #[serde(default)]
     drawing_sheet_settings: DrawingSheetProjectSettings,
 }
 
@@ -49,14 +46,13 @@ impl<'de> Deserialize<'de> for DesignManagementCatalog {
         D: Deserializer<'de>,
     {
         let wire = DesignManagementCatalogWire::deserialize(deserializer)?;
-        let mut value = Self {
+        let value = Self {
             schema_version: wire.schema_version,
             revision: wire.revision,
             sheet_catalogs: wire.sheet_catalogs,
             annotation: wire.annotation,
             drawing_sheet_settings: wire.drawing_sheet_settings,
         };
-        value.normalize_drawing_sheet_preset_references();
         value.validate().map_err(serde::de::Error::custom)?;
         Ok(value)
     }
@@ -433,9 +429,9 @@ impl DesignManagementCatalog {
         Ok(self.sheet_catalogs.entry(key).or_default())
     }
 
-    /// Bootstrap one real sheet for a legacy schematic buffer. An empty
-    /// catalog remains the canonical representation until a sheet workflow is
-    /// first used, so loading an older project never mutates it implicitly.
+    /// Give a schematic with no sheet catalog its first sheet, holding every
+    /// object named. A schematic has no catalog until a sheet workflow first
+    /// needs one, so loading a project never creates one.
     pub fn bootstrap_for_cell_view(
         &mut self,
         cell_view_key: &str,

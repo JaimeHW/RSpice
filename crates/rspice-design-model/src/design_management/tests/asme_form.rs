@@ -908,38 +908,6 @@ fn the_approval_date_reads_the_date_of_issue_until_the_sheet_gives_one() {
 }
 
 #[test]
-fn a_project_saved_before_the_cage_code_and_contract_number_loads_without_them() {
-    let mut settings = serde_json::to_value(DrawingSheetProjectSettings::default()).unwrap();
-    let values = settings["title_block_field_values"]
-        .as_object_mut()
-        .unwrap();
-    values.remove("cage-code");
-    values.remove("contract-number");
-    let restored: DrawingSheetProjectSettings = serde_json::from_value(settings).unwrap();
-    for field in [Field::CageCode, Field::ContractNumber] {
-        assert!(field.is_project_owned());
-        assert_eq!(restored.title_block_field_values[&field], "");
-    }
-    // A sheet saved before them loads with them, unseen on every block but
-    // the ASME form.
-    let mut saved = serde_json::to_value(SchematicSheetFormat::default()).unwrap();
-    let fields = saved["title_block"]["fields"].as_object_mut().unwrap();
-    for name in [
-        "cage-code",
-        "engineer",
-        "drawn-date",
-        "checked-date",
-        "engineer-date",
-        "approved-date",
-        "contract-number",
-    ] {
-        assert!(fields.remove(name).is_some(), "{name}");
-    }
-    let loaded: SchematicSheetFormat = serde_json::from_value(saved).unwrap();
-    assert_eq!(loaded, SchematicSheetFormat::default());
-}
-
-#[test]
 fn fields_with_no_asme_block_stand_in_a_strip_above_it_never_inside_it() {
     use DrawingSheetStandard::{AnsiB, AnsiD, ArchD};
     let every = ASME_Y14_1_SUPPLEMENTARY_FIELDS;

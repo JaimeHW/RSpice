@@ -18,27 +18,17 @@ use super::UserPreferences;
 const MAX_PERSONAL_PRESETS: usize = crate::state::MAX_DRAWING_SHEET_PROJECT_PRESETS;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct DrawingSheetPersonalPreferences {
     pub default_format: SchematicSheetFormat,
     pub presets: Vec<DrawingSheetPreset>,
 }
 
 #[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 struct DrawingSheetPersonalPreferencesWire {
     default_format: SchematicSheetFormat,
     presets: Vec<DrawingSheetPreset>,
-}
-
-impl Default for DrawingSheetPersonalPreferencesWire {
-    fn default() -> Self {
-        let value = DrawingSheetPersonalPreferences::default();
-        Self {
-            default_format: value.default_format,
-            presets: value.presets,
-        }
-    }
 }
 
 impl<'de> Deserialize<'de> for DrawingSheetPersonalPreferences {
@@ -47,16 +37,10 @@ impl<'de> Deserialize<'de> for DrawingSheetPersonalPreferences {
         D: Deserializer<'de>,
     {
         let wire = DrawingSheetPersonalPreferencesWire::deserialize(deserializer)?;
-        let mut value = Self {
+        let value = Self {
             default_format: wire.default_format,
-            presets: wire
-                .presets
-                .into_iter()
-                .map(DrawingSheetPreset::normalized_for_storage)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(serde::de::Error::custom)?,
+            presets: wire.presets,
         };
-        value.normalize_default_preset_reference();
         value.validate().map_err(serde::de::Error::custom)?;
         Ok(value)
     }

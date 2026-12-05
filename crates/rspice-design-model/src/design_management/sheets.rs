@@ -44,7 +44,6 @@ pub struct DesignSheet {
     pub(super) revision: u64,
     pub(super) semantic_digest: ContentDigest,
     pub(super) definition: SheetDefinition,
-    #[serde(default)]
     pub(super) page_format: SchematicSheetFormat,
 }
 
@@ -55,7 +54,6 @@ struct DesignSheetWire {
     revision: u64,
     semantic_digest: ContentDigest,
     definition: SheetDefinition,
-    #[serde(default)]
     page_format: SchematicSheetFormat,
 }
 
@@ -334,13 +332,9 @@ pub struct SheetCatalog {
 struct SheetCatalogWire {
     schema_version: u16,
     revision: u64,
-    #[serde(default)]
     sheets: Vec<DesignSheet>,
-    #[serde(default)]
     active_sheet_id: Option<SheetId>,
-    #[serde(default)]
     object_assignments: BTreeMap<u64, SheetId>,
-    #[serde(default)]
     cross_sheet_ports: Vec<CrossSheetPortContract>,
 }
 
@@ -1018,8 +1012,8 @@ impl SheetCatalog {
     }
 
     /// Reconcile persisted membership against the owning schematic's live
-    /// stable object identities. This is the cleanup path used after undo,
-    /// delete, or legacy migration: missing live objects are assigned
+    /// stable object identities. This is the cleanup path used after undo or
+    /// delete: missing live objects are assigned
     /// deterministically, deleted objects are removed, and a port whose
     /// physical anchor disappeared is removed in the same atomic commit.
     ///
@@ -1043,7 +1037,7 @@ impl SheetCatalog {
     /// Reconcile membership while honoring a sheet recorded per object.
     ///
     /// `recorded` is the schematic's own memory of where an object lived, as
-    /// an undo, a paste, or a legacy migration restores it. It outranks the
+    /// an undo or a paste restores it. It outranks the
     /// default sheet so a restored object returns to its own sheet instead of
     /// piling onto whichever sheet happens to be active. A recorded sheet that
     /// this catalog no longer contains is a stale hint, not a fault: those

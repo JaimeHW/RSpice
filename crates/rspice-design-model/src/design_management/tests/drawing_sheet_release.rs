@@ -23,26 +23,13 @@ fn sheet_page_numbers_follow_catalog_order() {
 }
 
 #[test]
-fn drawing_sheet_document_control_is_backward_compatible_and_calendar_strict() {
-    let mut legacy = serde_json::to_value(DrawingSheetProjectSettings::default()).unwrap();
-    legacy.as_object_mut().unwrap().remove("document_control");
-    let restored: DrawingSheetProjectSettings = serde_json::from_value(legacy).unwrap();
-    assert_eq!(
-        restored.document_control,
-        DrawingSheetDocumentControl::default()
-    );
+fn drawing_sheet_document_control_is_calendar_strict() {
     // An unreleased document has no revision index and no date yet; its
     // Document status says where it stands.
-    assert_eq!(restored.document_control.revision_index(), "");
-    assert_eq!(restored.document_control.revision_date_utc, "");
-    restored.document_control.validate().unwrap();
-    // A project saved when the index held the word DRAFT letters no index.
-    let placeholder = DrawingSheetDocumentControl {
-        revision: "DRAFT".to_owned(),
-        ..DrawingSheetDocumentControl::default()
-    };
-    placeholder.validate().unwrap();
-    assert_eq!(placeholder.revision_index(), "");
+    let control = DrawingSheetDocumentControl::default();
+    assert_eq!(control.revision_index(), "");
+    assert_eq!(control.revision_date_utc, "");
+    control.validate().unwrap();
 
     let invalid_date = DrawingSheetDocumentControl {
         revision: "A".to_owned(),
@@ -83,18 +70,15 @@ fn drawing_sheet_document_control_is_backward_compatible_and_calendar_strict() {
     released.validate().unwrap();
     assert_eq!(released.revision_index(), "B");
 
-    // A released document must name its index, and the old placeholder is
-    // not one.
-    for revision in ["", "DRAFT"] {
-        let unindexed = DrawingSheetDocumentControl {
-            revision: revision.to_owned(),
-            ..released.clone()
-        };
-        assert!(matches!(
-            unindexed.validate(),
-            Err(DesignManagementError::DocumentControl(message)) if message.contains("revision")
-        ));
-    }
+    // A released document must name its index.
+    let unindexed = DrawingSheetDocumentControl {
+        revision: String::new(),
+        ..released.clone()
+    };
+    assert!(matches!(
+        unindexed.validate(),
+        Err(DesignManagementError::DocumentControl(message)) if message.contains("revision")
+    ));
 }
 
 /// A size name is refused in the words the person naming the size can act

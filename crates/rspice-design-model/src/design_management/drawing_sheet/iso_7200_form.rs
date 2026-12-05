@@ -264,7 +264,6 @@ pub const fn iso_7200_typical_chars(field: DrawingSheetTitleFieldId) -> Option<u
         Field::Organization
         | Field::Classification
         | Field::Project
-        | Field::Scale
         | Field::CageCode
         | Field::Engineer
         | Field::DrawnDate

@@ -693,8 +693,7 @@ fn a_custom_size_keeps_the_frame_of_the_series_it_was_started_from() {
     // Framed 0.50 in in from the trim, as ASME Y14.1 frames ANSI sheets.
     assert_eq!(ansi.geometry().unwrap().drawing_area.x_um, 12_700);
     // A size started from no series is framed to ISO 5457, and one with no
-    // record writes none, so a sheet saved before the record existed reads
-    // back byte for byte.
+    // record writes none.
     let plain = SchematicSheetFormat::try_custom(
         "Panel",
         300_000,

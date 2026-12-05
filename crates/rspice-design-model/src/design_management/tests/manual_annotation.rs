@@ -1,4 +1,4 @@
-//! Manual assignment receipts, legacy digest compatibility and ownership refusal.
+//! Manual assignment receipts and ownership refusal.
 
 use super::*;
 
@@ -65,15 +65,9 @@ fn reference_projection_accepts_recorded_lineage_and_refuses_unrelated_names() {
 }
 
 #[test]
-fn manual_assignment_retains_legacy_evidence_and_allows_future_annotation() {
+fn manual_assignment_retains_earlier_evidence_and_allows_future_annotation() {
     let (mut state, mut request) = annotated();
     let retained = state.journal()[0].clone();
-    let legacy = serde_json::to_value(&state).unwrap();
-    assert!(legacy["journal"][0].get("origin").is_none());
-    assert_eq!(
-        serde_json::from_value::<AnnotationState>(legacy).unwrap(),
-        state
-    );
 
     state
         .commit_manual_reference_edit(object_key(1), "R1", "R10")

@@ -65,8 +65,7 @@ fn a_project_keeps_its_logo_in_its_file_as_it_was_imported() {
     assert_eq!(loaded.owner_logo.as_ref(), Some(&logo));
     assert_eq!(loaded.owner_logo.unwrap().png(), png_head(300, 100));
 
-    // A project with no logo writes none, and one saved before logos
-    // existed loads without one.
+    // A project with no logo writes none and reads back without one.
     let plain = serde_json::to_string(&DrawingSheetProjectSettings::default()).unwrap();
     assert!(!plain.contains("owner_logo"), "{plain}");
     let loaded: DrawingSheetProjectSettings = serde_json::from_str(&plain).unwrap();
