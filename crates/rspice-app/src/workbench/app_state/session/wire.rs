@@ -289,8 +289,6 @@ pub(crate) struct WorkbenchWire {
     #[serde(default)]
     window_session: WindowSessionRegistry,
     #[serde(default)]
-    layout_schema_version: u8,
-    #[serde(default)]
     navigation: SurfaceNavigation,
     #[serde(default = "default_true")]
     navigator_visible: bool,
@@ -385,8 +383,6 @@ pub(crate) struct WorkbenchWireRef<'a> {
     workspace: &'a Workspace,
     #[serde(default)]
     window_session: Cow<'a, WindowSessionRegistry>,
-    #[serde(default)]
-    layout_schema_version: &'a u8,
     #[serde(default)]
     navigation: &'a SurfaceNavigation,
     #[serde(default = "default_true")]
@@ -518,7 +514,6 @@ impl<'a> WorkbenchWireRef<'a> {
         let WorkbenchSession {
             workspace,
             window_session,
-            layout_schema_version,
             navigation,
             route_diagnostic: _,
             run_press_route: _,
@@ -574,7 +569,6 @@ impl<'a> WorkbenchWireRef<'a> {
         Self {
             workspace,
             window_session: Cow::Borrowed(window_session),
-            layout_schema_version,
             navigation,
             navigator_visible,
             inspector_visible,
@@ -621,7 +615,6 @@ impl<'a> WorkbenchWireRef<'a> {
         WorkbenchWire {
             workspace: *self.workspace,
             window_session: self.window_session.clone().into_owned(),
-            layout_schema_version: *self.layout_schema_version,
             navigation: self.navigation.clone(),
             navigator_visible: *self.navigator_visible,
             inspector_visible: *self.inspector_visible,
@@ -669,7 +662,6 @@ impl<'a> From<&'a WorkbenchWire> for WorkbenchWireRef<'a> {
         Self {
             workspace: &wire.workspace,
             window_session: Cow::Borrowed(&wire.window_session),
-            layout_schema_version: &wire.layout_schema_version,
             navigation: &wire.navigation,
             navigator_visible: &wire.navigator_visible,
             inspector_visible: &wire.inspector_visible,
@@ -744,7 +736,6 @@ impl WorkbenchWire {
         let WorkbenchSession {
             workspace,
             window_session,
-            layout_schema_version,
             navigation,
             route_diagnostic: _,
             run_press_route: _,
@@ -799,7 +790,6 @@ impl WorkbenchWire {
         } = &mut *state.workbench;
         *workspace = self.workspace;
         *window_session = self.window_session;
-        *layout_schema_version = self.layout_schema_version;
         *navigation = self.navigation;
         *navigator_visible = self.navigator_visible;
         *inspector_visible = self.inspector_visible;

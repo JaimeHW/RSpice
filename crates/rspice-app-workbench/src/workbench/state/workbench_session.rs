@@ -28,13 +28,6 @@ use crate::workbench::routing::navigation::{
 use crate::workbench::routing::surface_catalog::SurfaceId;
 use crate::workbench::routing::surface_route::SurfaceRoute;
 
-/// Device-local shell geometry schema.
-///
-/// Version 1 adopts the redesigned workbench's responsive dock proportions.
-/// Older sessions may contain explicit widths captured from the retired shell;
-/// those values must not distort the redesigned schematic workspace forever.
-pub const LAYOUT_SCHEMA_VERSION: u8 = 1;
-
 /// Device-local dock composition retained independently for each workspace.
 /// Engineering documents and project state never enter this presentation
 /// snapshot.
@@ -506,10 +499,6 @@ pub struct WorkbenchSession {
     /// document ownership. Engineering documents remain owned by their
     /// project stores; this registry only controls where each is presented.
     pub window_session: crate::workbench::lifecycle::window_session::WindowSessionRegistry,
-    /// Version marker for persisted device-local dock geometry. This is kept
-    /// independent from navigation because a visual-shell migration must not
-    /// rewrite the user's current route or engineering state.
-    pub layout_schema_version: u8,
     /// Canonical current route plus bounded back/forward/recent task history.
     pub navigation: SurfaceNavigation,
     /// Recovery or deep-link diagnostic awaiting presentation in the activity
@@ -684,7 +673,6 @@ impl Default for WorkbenchSession {
             workspace: Workspace::Design,
             window_session:
                 crate::workbench::lifecycle::window_session::WindowSessionRegistry::default(),
-            layout_schema_version: LAYOUT_SCHEMA_VERSION,
             navigation: SurfaceNavigation::default(),
             route_diagnostic: None,
             navigator_visible: true,
@@ -926,19 +914,6 @@ impl WorkbenchSession {
                 SurfaceRoute::surface(SurfaceId::from_workspace(self.workspace)),
                 RouteTransitionSource::Restore,
             );
-        }
-        if self.layout_schema_version != LAYOUT_SCHEMA_VERSION {
-            self.navigator_width = default_navigator_width();
-            self.navigator_width_custom = false;
-            self.inspector_width = default_inspector_width();
-            self.inspector_width_custom = false;
-            for layout in self.workspace_layouts.values_mut() {
-                layout.navigator_width = default_navigator_width();
-                layout.navigator_width_custom = false;
-                layout.inspector_width = default_inspector_width();
-                layout.inspector_width_custom = false;
-            }
-            self.layout_schema_version = LAYOUT_SCHEMA_VERSION;
         }
         if self.navigation.recovered_invalid_routes() {
             self.route_diagnostic = Some(
