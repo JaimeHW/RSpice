@@ -124,11 +124,21 @@ pub fn keep_browser_view(state: &mut ResultsParts<'_>) {
     }
 }
 
-/// The tab of the browser's view, named for the run it shows.
+/// The tab of the browser's view, named for the run it shows. Every tab's
+/// text says what kind of document it holds: a run named by its number
+/// already says it is a run, and one the reader renamed says so after its
+/// name, so it reads apart from a result document's tab.
 fn browser_view_tab(run: &SimulationRun) -> WorkspaceDocument {
+    let name = run.name();
+    let number = format!("Run {}", run.id);
+    let numbered = name == number || name.starts_with(&format!("{number} \u{b7} "));
     WorkspaceDocument {
         id: WorkspaceDocumentId::ResultDataset(run.dataset_id),
-        label: run.name().to_owned(),
+        label: if numbered {
+            name.to_owned()
+        } else {
+            format!("{name} \u{b7} run")
+        },
         dirty: false,
     }
 }
