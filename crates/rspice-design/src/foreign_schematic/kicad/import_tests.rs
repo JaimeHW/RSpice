@@ -733,11 +733,13 @@ fn a_kicad_text_box_is_a_note_in_its_box() {
         .iter()
         .map(|note| (note.text.as_str(), note.pos))
         .collect::<Vec<_>>();
+    // In by the box's margins, then raised so the first line's baseline
+    // falls where KiCad draws it.
     assert_eq!(
         notes,
         [
-            ("boxed note", sheet_point(102.87, 52.07)),
-            (".param r=1k", sheet_point(102.87, 77.47))
+            ("boxed note", sheet_point(102.87, 51.56)),
+            (".param r=1k", sheet_point(102.87, 76.96))
         ]
     );
     let lettering = imported.document.design_notes[0]
@@ -927,7 +929,8 @@ fn rail(lib_id: &str, reference: &str, name: &str, at: &str, value: &str) -> Str
 fn a_power_symbol_draws_kicad_s_artwork_and_letters_its_name_where_kicad_does() {
     use crate::schematic::label_layout::{
         IMPORTED_TEXT_WORLD, LINE_BOX_EM, LayoutPoint, NET_LABEL_FONT_WORLD,
-        NET_LABEL_GLYPH_WIDTH_WORLD, net_label_fills, net_label_layout, supply_glyph_marks,
+        NET_LABEL_GLYPH_WIDTH_WORLD, TEXT_ASCENT_EM, net_label_fills, net_label_layout,
+        supply_glyph_marks,
     };
     use crate::schematic::net_label::NetLabelKind;
 
@@ -1007,8 +1010,10 @@ fn a_power_symbol_draws_kicad_s_artwork_and_letters_its_name_where_kicad_does() 
         .to_vec();
     corners.sort_unstable();
     assert_eq!(corners, [(-3, 5), (0, 10), (3, 5)]);
-    // The name stands centred on the value's point at KiCad's value size,
-    // as a KiCad label of that size is lettered, with no attachment mark.
+    // The name stands centred across the value's point at KiCad's value
+    // size, as a KiCad label of that size is lettered, with no attachment
+    // mark, its baseline where KiCad draws it: 0.58 mm below the point of a
+    // centred 1.27 mm value.
     for (label, value) in [(vdd, (101.6, 47.244)), (vss, (101.6, 67.056))] {
         let layout = net_label_layout(label);
         assert_eq!(layout.font_size, f32::from(IMPORTED_TEXT_WORLD) * 0.48);
@@ -1016,16 +1021,63 @@ fn a_power_symbol_draws_kicad_s_artwork_and_letters_its_name_where_kicad_does() 
         assert_eq!(layout.diamond_half, 0.0);
         assert!(!layout.upward);
         let width = 3.0 * NET_LABEL_GLYPH_WIDTH_WORLD / NET_LABEL_FONT_WORLD * layout.font_size;
-        let middle = LayoutPoint::new(
+        let baseline = LayoutPoint::new(
             layout.corner.x + width * 0.5,
-            layout.corner.y - layout.font_size * LINE_BOX_EM * 0.5,
+            layout.corner.y - layout.font_size * (LINE_BOX_EM - TEXT_ASCENT_EM),
         );
-        let expected = (value.0 * 10_000.0 / 2_540.0, value.1 * 10_000.0 / 2_540.0);
+        let expected = (value.0 / 0.254, (value.1 + 0.58) / 0.254);
         assert!(
-            (f64::from(middle.x) - expected.0).abs() < 0.01
-                && (f64::from(middle.y) - expected.1).abs() < 0.01,
-            "{} stands at {middle:?}, not {expected:?}",
+            (f64::from(baseline.x) - expected.0).abs() < 0.01
+                && (f64::from(baseline.y) - expected.1).abs() < 0.2,
+            "{} stands at {baseline:?}, not {expected:?}",
             label.name
+        );
+    }
+}
+
+/// Where KiCad 10 draws the first baseline of a 1.524 mm text, as its own
+/// SVG export measures it: a free text hung from, centred on or standing on
+/// its point, and a text box's text hung from its top margin.
+#[test]
+fn a_kicad_text_s_lines_stand_where_kicad_draws_them() {
+    use crate::schematic::label_layout::{LINE_BOX_EM, TEXT_ASCENT_EM};
+
+    let free = |text: &str, x: f64, justify: &str| {
+        format!(
+            r#"(text "{text}" (exclude_from_sim yes) (at {x} 50 0) (effects (font (size 1.524 1.524)) (justify {justify})))"#
+        )
+    };
+    let text = schematic(&[
+        free("hung", 50.0, "left top"),
+        free("centred", 80.0, "left"),
+        free("standing", 110.0, "left bottom"),
+        r#"(text_box "boxed\nsecond" (exclude_from_sim yes) (at 50 110 0) (size 15 9) (margins 1.143 1.143 1.143 1.143)
+			(stroke (width 0) (type default)) (fill (type none))
+			(effects (font (size 1.524 1.524)) (justify left top)))"#
+            .to_owned(),
+    ]);
+    let imported = import(&text);
+    for (text, kicad) in [
+        ("hung", 51.339),
+        ("centred", 50.447),
+        ("standing", 49.556),
+        ("boxed\nsecond", 112.731),
+    ] {
+        let note = imported
+            .document
+            .design_notes
+            .iter()
+            .find(|note| note.text == text)
+            .unwrap_or_else(|| panic!("no note {text:?}"));
+        let lettering = note.lettering.expect("lettered as KiCad letters it");
+        let size = note.lettered_size_world();
+        let (first, _) = note.lettered_lines(lettering, &note.text)[0];
+        let baseline = first.anchor.y - size * LINE_BOX_EM * 0.5 + size * TEXT_ASCENT_EM;
+        // Within half a world unit, the step a note's point is placed on.
+        assert!(
+            (f64::from(baseline) * 0.254 - kicad).abs() < 0.14,
+            "{text:?}: first baseline at {:.3} mm, KiCad's at {kicad} mm",
+            f64::from(baseline) * 0.254
         );
     }
 }

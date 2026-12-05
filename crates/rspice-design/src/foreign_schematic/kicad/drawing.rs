@@ -21,7 +21,10 @@ use crate::foreign_schematic::{
     ForeignStyle, ForeignSymbol, ForeignSymbolDefinition, ForeignText, ForeignTextKind,
     ForeignTitleBlock, ForeignTool, ForeignValuePiece, ForeignWindow,
 };
-use crate::schematic::label_layout::{CAP_HEIGHT_EM, IMPORTED_TEXT_WORLD, TextEdge};
+use crate::schematic::design_note::lettered_note_line_advance;
+use crate::schematic::label_layout::{
+    CAP_HEIGHT_EM, IMPORTED_TEXT_WORLD, LINE_BOX_EM, TEXT_ASCENT_EM, TextEdge,
+};
 
 /// The longest straight piece a Bézier is flattened into: 0.25 mm.
 const BEZIER_STEP: f64 = 2_500.0;
@@ -130,17 +133,18 @@ impl KicadSchematic {
                     .property("Value")
                     .filter(|field| !field.effects.hidden)
                 {
+                    let lettering = field_lettering(
+                        &field_window(symbol.at, placed.orientation, field, 3),
+                        placed.orientation,
+                    );
                     drawing.texts.push(ForeignText {
-                        position: field.at,
+                        position: kicad_text_point(field.at, &lettering, 1, KicadText::FieldOrBox),
                         kind: ForeignTextKind::Comment,
                         text: attribute(&placed.attributes, "Value")
                             .unwrap_or_default()
                             .to_owned(),
                         line: symbol.line,
-                        lettering: field_lettering(
-                            &field_window(symbol.at, placed.orientation, field, 3),
-                            placed.orientation,
-                        ),
+                        lettering,
                     });
                 }
                 continue;
@@ -196,7 +200,17 @@ impl KicadSchematic {
                 // The name stands where the symbol letters its value.
                 let shown = symbol
                     .property("Value")
-                    .filter(|field| !field.effects.hidden);
+                    .filter(|field| !field.effects.hidden)
+                    .map(|field| {
+                        let lettering = field_lettering(
+                            &field_window(symbol.at, placed.orientation, field, 3),
+                            placed.orientation,
+                        );
+                        (
+                            kicad_text_point(field.at, &lettering, 1, KicadText::FieldOrBox),
+                            lettering,
+                        )
+                    });
                 drawing.flags.push(ForeignFlag {
                     position: placed
                         .position
@@ -204,14 +218,9 @@ impl KicadSchematic {
                     name,
                     kind: ForeignFlagKind::Power {
                         symbol: drawing.symbols.len(),
-                        value: shown.map(|field| field.at),
+                        value: shown.map(|(point, _)| point),
                     },
-                    lettering: shown.map(|field| {
-                        field_lettering(
-                            &field_window(symbol.at, placed.orientation, field, 3),
-                            placed.orientation,
-                        )
-                    }),
+                    lettering: shown.map(|(_, lettering)| lettering),
                     ..ForeignFlag::default()
                 });
             }
@@ -231,8 +240,14 @@ impl KicadSchematic {
         }
         for text in &self.texts {
             let directive = text.text.trim_start().starts_with('.') && !text.exclude_from_sim;
+            let lettering = lettering(&text.effects, text.angle);
             drawing.texts.push(ForeignText {
-                position: text.at,
+                position: kicad_text_point(
+                    text.at,
+                    &lettering,
+                    line_count(&text.text),
+                    KicadText::Free,
+                ),
                 kind: if directive {
                     ForeignTextKind::Directive
                 } else {
@@ -240,15 +255,21 @@ impl KicadSchematic {
                 },
                 text: text.text.clone(),
                 line: text.line,
-                lettering: lettering(&text.effects, text.angle),
+                lettering,
             });
         }
         // A text box is a note in its box: SPICE directives when its text
         // is, as KiCad's netlist reads a box's text as it reads a text's.
         for boxed in &self.text_boxes {
             let directive = boxed.text.trim_start().starts_with('.') && !boxed.exclude_from_sim;
+            let lettering = lettering(&boxed.effects, boxed.angle);
             drawing.texts.push(ForeignText {
-                position: text_box_point(boxed),
+                position: kicad_text_point(
+                    text_box_point(boxed),
+                    &lettering,
+                    line_count(&boxed.text),
+                    KicadText::FieldOrBox,
+                ),
                 kind: if directive {
                     ForeignTextKind::Directive
                 } else {
@@ -256,7 +277,7 @@ impl KicadSchematic {
                 },
                 text: boxed.text.clone(),
                 line: boxed.line,
-                lettering: lettering(&boxed.effects, boxed.angle),
+                lettering,
             });
             if boxed.border {
                 drawing.shapes.push(ForeignShape::Rectangle(
@@ -417,6 +438,72 @@ pub(super) fn lettering(effects: &Effects, angle: i32) -> ForeignLettering {
         justification: (across, down),
         by_first_line: false,
         upward,
+    }
+}
+
+/// Which of KiCad's texts a text is: a free text, which KiCad draws a
+/// quarter of a millimetre higher than its other texts
+/// (`SCH_TEXT::GetSchematicTextOffset`), or a field or text box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KicadText {
+    Free,
+    FieldOrBox,
+}
+
+/// How many lines KiCad draws a text in: a closing line break starts none.
+fn line_count(text: &str) -> usize {
+    text.trim().lines().count().max(1)
+}
+
+/// The point RSpice stands a text on so its lines land where KiCad draws
+/// them from `point`. KiCad draws the first baseline 22/21 of the text's
+/// height below the point when the text hangs from it, its glyphs sitting
+/// a twenty-first below the line; less half of, or all of, the first
+/// line's 1.17 heights and the pitch of the lines after it when the text
+/// is centred on the point or stands on it (`FONT::getLinePositions`).
+/// RSpice stands the top, middle or bottom of its lines' boxes on the point
+/// instead, so the point moves across the lines by the difference.
+fn kicad_text_point(
+    point: ForeignPoint,
+    lettering: &ForeignLettering,
+    lines: usize,
+    text: KicadText,
+) -> ForeignPoint {
+    let em = f64::from(IMPORTED_TEXT_WORLD) * f64::from(lettering.size_percent) / 100.0;
+    let height = em * f64::from(CAP_HEIGHT_EM);
+    let beyond = lines.saturating_sub(1) as f64;
+    // KiCad's line pitch: 1.68 heights, by its stroke font's 0.9583.
+    let (first, pitch) = (height * 1.17, height * 1.68 * 0.9583);
+    let raised = match text {
+        // 0.25 mm in world units of 0.254 mm.
+        KicadText::Free => 0.25 / 0.254,
+        KicadText::FieldOrBox => 0.0,
+    };
+    let kicad = height * 22.0 / 21.0
+        - raised
+        - match lettering.justification.1 {
+            TextEdge::Start => 0.0,
+            TextEdge::Center => (first + beyond * pitch) / 2.0,
+            TextEdge::End => first + beyond * pitch,
+        };
+    let (line_box, advance) = (
+        em * f64::from(LINE_BOX_EM),
+        f64::from(lettered_note_line_advance(lettering.size_percent)),
+    );
+    let rspice = em * f64::from(TEXT_ASCENT_EM)
+        - match lettering.justification.1 {
+            TextEdge::Start => 0.0,
+            TextEdge::Center => (line_box + beyond * advance) / 2.0,
+            TextEdge::End => line_box + beyond * advance,
+        };
+    let units_per_world = f64::from(ForeignTool::Kicad.units_per_grid()) / 10.0;
+    let shift = ((kicad - rspice) * units_per_world).round() as i32;
+    // Down a level text's lines is down the page; down an upward one's,
+    // to the right.
+    if lettering.upward {
+        ForeignPoint::new(point.x + shift, point.y)
+    } else {
+        ForeignPoint::new(point.x, point.y + shift)
     }
 }
 
