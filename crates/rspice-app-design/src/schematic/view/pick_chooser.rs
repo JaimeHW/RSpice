@@ -250,8 +250,7 @@ pub(super) fn open_chooser_at(
         return;
     }
     let rows = chooser_rows(state.model, &candidates);
-    if let Some(chooser) = PickChooser::open(position, rows, pointer_target::canvas_touch_mode(ctx))
-    {
+    if let Some(chooser) = PickChooser::open(position, rows) {
         ctx.data_mut(|data| {
             data.remove::<PickCycle>(cycle_id());
             data.insert_temp(chooser_id(), chooser);

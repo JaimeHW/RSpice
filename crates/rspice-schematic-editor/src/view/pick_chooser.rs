@@ -17,7 +17,6 @@ use super::pointer_target::PointerTarget;
 /// rest and asks for a closer zoom.
 pub const MAX_ROWS: usize = 10;
 const ROW_HEIGHT: f32 = 22.0;
-const TOUCH_ROW_HEIGHT: f32 = 44.0;
 const KIND_WIDTH: f32 = 64.0;
 const SIDE_PADDING: f32 = 8.0;
 const MIN_WIDTH: f32 = 160.0;
@@ -72,19 +71,16 @@ pub struct PickChooser {
     pub rows: Vec<ChooserRow>,
     /// The focused row, which the canvas pre-highlights.
     pub focused: usize,
-    /// Rows sized for a finger.
-    pub touch: bool,
 }
 
 impl PickChooser {
     /// A chooser over `rows` with the first row focused, or none when fewer
     /// than two objects compete (that is an ordinary click).
-    pub fn open(anchor: Pos2, rows: Vec<ChooserRow>, touch: bool) -> Option<Self> {
+    pub fn open(anchor: Pos2, rows: Vec<ChooserRow>) -> Option<Self> {
         (rows.len() >= 2).then_some(Self {
             anchor,
             rows,
             focused: 0,
-            touch,
         })
     }
 
@@ -156,11 +152,6 @@ impl PickChooser {
         let t = Tokens::get(ctx);
         let kind_font = theme::sans(FONT_SIZE, FontWeight::Regular);
         let identity_font = theme::mono(FONT_SIZE, FontWeight::Regular);
-        let row_height = if self.touch {
-            TOUCH_ROW_HEIGHT
-        } else {
-            ROW_HEIGHT
-        };
         let overflow = self.overflow_text();
         let identity_width = ctx.fonts_mut(|fonts| {
             self.rows[..self.choosable()]
@@ -210,7 +201,7 @@ impl PickChooser {
             let mut list_rect = Rect::NOTHING;
             let mut current = None;
             for (index, row) in self.rows[..choosable].iter().enumerate() {
-                let (_, rect) = ui.allocate_space(Vec2::new(width, row_height));
+                let (_, rect) = ui.allocate_space(Vec2::new(width, ROW_HEIGHT));
                 list_rect = list_rect.union(rect);
                 // A row senses the pointer and takes no focus: the list is
                 // the one keyboard stop, and the arrows move within it.
@@ -252,7 +243,7 @@ impl PickChooser {
             }
             if let Some(text) = &overflow {
                 let (rect, response) =
-                    ui.allocate_exact_size(Vec2::new(width, row_height), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
                 response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
                 paint_row(
                     ui.painter(),
@@ -385,8 +376,8 @@ mod tests {
     /// with the first, which a plain click takes, focused.
     #[test]
     fn the_chooser_opens_only_over_competing_objects() {
-        assert_eq!(PickChooser::open(Pos2::ZERO, rows(1), false), None);
-        let chooser = PickChooser::open(Pos2::ZERO, rows(2), false).expect("two compete");
+        assert_eq!(PickChooser::open(Pos2::ZERO, rows(1)), None);
+        let chooser = PickChooser::open(Pos2::ZERO, rows(2)).expect("two compete");
         assert_eq!(chooser.focused_target(), Some(PointerTarget::Component(1)));
     }
 
@@ -394,7 +385,7 @@ mod tests {
     /// object, Shift+Enter toggles it, Esc closes with no change.
     #[test]
     fn keys_move_the_focus_with_wrap_and_choose() {
-        let mut chooser = PickChooser::open(Pos2::ZERO, rows(3), false).expect("chooser");
+        let mut chooser = PickChooser::open(Pos2::ZERO, rows(3)).expect("chooser");
         assert_eq!(key(&mut chooser, Key::ArrowUp, Modifiers::NONE), None);
         assert_eq!(chooser.focused_target(), Some(PointerTarget::Component(3)));
         assert_eq!(key(&mut chooser, Key::ArrowDown, Modifiers::NONE), None);
@@ -418,12 +409,12 @@ mod tests {
     /// the rest; the focus never lands on it.
     #[test]
     fn more_than_ten_candidates_list_nine_and_count_the_rest() {
-        let mut chooser = PickChooser::open(Pos2::ZERO, rows(14), false).expect("chooser");
+        let mut chooser = PickChooser::open(Pos2::ZERO, rows(14)).expect("chooser");
         assert_eq!(chooser.choosable(), 9);
         assert_eq!(chooser.overflow_text().as_deref(), Some("5 more · zoom in"));
         key(&mut chooser, Key::ArrowUp, Modifiers::NONE);
         assert_eq!(chooser.focused_target(), Some(PointerTarget::Component(9)));
-        let ten = PickChooser::open(Pos2::ZERO, rows(10), false).expect("chooser");
+        let ten = PickChooser::open(Pos2::ZERO, rows(10)).expect("chooser");
         assert_eq!((ten.choosable(), ten.overflow_text()), (10, None));
     }
 
@@ -557,8 +548,7 @@ mod tests {
         let ctx = Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
-        let mut chooser =
-            PickChooser::open(Pos2::new(100.0, 100.0), rows(3), false).expect("chooser");
+        let mut chooser = PickChooser::open(Pos2::new(100.0, 100.0), rows(3)).expect("chooser");
 
         let _ = shown(&ctx, &mut chooser, Vec::new());
         let opened = shown(&ctx, &mut chooser, Vec::new());
@@ -579,8 +569,7 @@ mod tests {
         assert!(!pressed.list_focused, "a press gives the list no focus");
         assert!(pressed.rings.is_empty(), "a press frames nothing");
         let _ = shown(&ctx, &mut chooser, pointer(Pos2::new(500.0, 500.0), false));
-        let mut chooser =
-            PickChooser::open(Pos2::new(100.0, 100.0), rows(3), false).expect("chooser");
+        let mut chooser = PickChooser::open(Pos2::new(100.0, 100.0), rows(3)).expect("chooser");
         let _ = shown(&ctx, &mut chooser, Vec::new());
 
         // egui gives the popup's own frame a stop of its own, so the walk is
