@@ -462,18 +462,19 @@ const fn runtime_print_label() -> &'static str {
     }
 }
 
+/// Copies only for a printer: a file is written once.
 fn copies_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
-    let job = draft
-        .printer_job
-        .clone()
-        .filter(|_| draft.format == OutputFormat::NativePrinter);
+    let printer = draft.format == OutputFormat::NativePrinter;
+    let job = draft.printer_job.clone().filter(|_| printer);
     let mut copies = job.as_ref().map_or(1, |job| u32::from(job.copies()));
-    let changed = rows.row("Copies", |ui, _| {
-        ui.add_enabled_ui(job.is_some(), |ui| {
-            whole_number(ui, &mut copies, 1..=999, "Copies")
+    let changed = rows
+        .row_when(printer, "Copies", |ui, _| {
+            ui.add_enabled_ui(job.is_some(), |ui| {
+                whole_number(ui, &mut copies, 1..=999, "Copies")
+            })
+            .inner
         })
-        .inner
-    });
+        .unwrap_or(false);
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     if changed && let (Some(job), Some(capabilities)) = (job, draft.printer_capabilities.clone()) {
         let copies = u16::try_from(copies).unwrap_or(1);
