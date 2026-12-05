@@ -1743,7 +1743,7 @@ impl<'a> SemanticSceneCompiler<'a> {
         let Some(sections) = sections else {
             return;
         };
-        let section = sections.pages[page as usize];
+        let section = &sections.pages[page as usize];
         let (x, y) = section.origin();
         self.aggregate_sections.push(AggregateSection {
             ordinal: section.ordinal(),

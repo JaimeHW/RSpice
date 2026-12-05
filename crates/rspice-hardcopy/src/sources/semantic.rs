@@ -799,6 +799,7 @@ impl ResolvedHardcopyDocument {
                     extent,
                     child.page_break_before,
                 )
+                .map(|section| section.named(child.display_name.as_str()))
                 .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))
             })
             .collect()

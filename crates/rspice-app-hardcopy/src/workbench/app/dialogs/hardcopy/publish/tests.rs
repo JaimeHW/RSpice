@@ -6,13 +6,6 @@
 use super::*;
 
 #[test]
-fn artifact_names_are_portable_and_nonempty() {
-    assert_eq!(safe_filename("top / schematic"), "top-schematic");
-    assert_eq!(safe_filename("***"), "rspice-hardcopy");
-    assert_eq!(safe_filename("afe--out"), "afe-out");
-}
-
-#[test]
 fn file_contract_does_not_misrepresent_print_targets() {
     assert_eq!(format_file_contract(OutputFormat::PdfA).unwrap().0, "pdf");
     assert!(format_file_contract(OutputFormat::NativePrinter).is_err());

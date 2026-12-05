@@ -811,8 +811,9 @@ impl RenderedHardcopyPublication {
         }
         let mut aggregate_bytes = 0_u64;
         let mut parts = Vec::with_capacity(payloads.len());
+        let stems = page_file_stems(plan);
         for (index, (part_manifest, bytes)) in manifest.parts.iter().zip(payloads).enumerate() {
-            let expected = expected_worker_part(plan, index)?;
+            let expected = expected_worker_part(plan, index, &stems)?;
             if part_manifest.ordinal != index as u32
                 || part_manifest.byte_length != bytes.len() as u64
                 || part_manifest.media_type != expected.media_type
@@ -921,19 +922,89 @@ fn publication_worker_part_count(plan: &HardcopyPlan) -> usize {
     }
 }
 
+/// What each file of a one-file-per-page export is called, without its
+/// extension, in page order: its section's name as a file name, such as
+/// `user-top-schematic-Sheet-2` for the sheet `Sheet 2` of
+/// `user/top/schematic`, as KiCad names a plotted sheet after its project
+/// and sheet, and numbered where the section spans several pages;
+/// `page-0001` for a page of no named section, as the Print dialog numbers
+/// its pages. No two are the same.
+fn page_file_stems(plan: &HardcopyPlan) -> Vec<String> {
+    let sections = plan.pagination().sections();
+    let pages = plan.pagination().pages();
+    let mut spans: BTreeMap<u32, usize> = BTreeMap::new();
+    for page in pages {
+        *spans.entry(page.section_ordinal()).or_default() += 1;
+    }
+    let mut seen: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut taken: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut stems: Vec<String> = Vec::with_capacity(pages.len());
+    for page in pages {
+        let ordinal = page.section_ordinal();
+        let position = {
+            let seen = seen.entry(ordinal).or_default();
+            *seen += 1;
+            *seen
+        };
+        let stem = match sections
+            .get(ordinal as usize)
+            .map(rspice_hardcopy_contract::HardcopyContentSection::name)
+            .filter(|name| !name.is_empty())
+        {
+            Some(name) if spans[&ordinal] > 1 => format!("{}-{position}", safe_file_stem(name)),
+            Some(name) => safe_file_stem(name),
+            None => format!("page-{:04}", page.number()),
+        };
+        let stem = if taken.contains(&stem) {
+            format!("{stem}-{:04}", page.number())
+        } else {
+            stem
+        };
+        taken.insert(stem.clone());
+        stems.push(stem);
+    }
+    stems
+}
+
+/// `value` as the stem of a file name any system takes: ASCII letters,
+/// digits, `-` and `_`, every other run of characters one `-`.
+pub fn safe_file_stem(value: &str) -> String {
+    let mut name = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect::<String>();
+    while name.contains("--") {
+        name = name.replace("--", "-");
+    }
+    let name = name.trim_matches('-');
+    if name.is_empty() {
+        "rspice-hardcopy".to_owned()
+    } else {
+        name.to_owned()
+    }
+}
+
 fn expected_worker_part(
     plan: &HardcopyPlan,
     index: usize,
+    stems: &[String],
 ) -> Result<ExpectedWorkerPart, HardcopyRenderError> {
     let page_count = plan.pagination().pages().len() as u32;
     let format = plan.setup().render().format();
     match format {
         OutputFormat::SvgVector | OutputFormat::Png { .. } => {
-            let page = plan.pagination().pages().get(index).ok_or_else(|| {
-                HardcopyRenderError::PublicationWorkerTransfer(
+            let (Some(page), Some(stem)) = (plan.pagination().pages().get(index), stems.get(index))
+            else {
+                return Err(HardcopyRenderError::PublicationWorkerTransfer(
                     "publication has more page parts than the immutable plan".to_owned(),
-                )
-            })?;
+                ));
+            };
             let (media_type, filename_extension) = match format {
                 OutputFormat::SvgVector => ("image/svg+xml", "svg"),
                 OutputFormat::Png { .. } => ("image/png", "png"),
@@ -942,8 +1013,7 @@ fn expected_worker_part(
             Ok(ExpectedWorkerPart {
                 media_type,
                 filename_extension,
-                // Numbered as the Print dialog numbers its pages.
-                suggested_filename: format!("page-{:04}.{filename_extension}", page.number()),
+                suggested_filename: format!("{stem}.{filename_extension}"),
                 first_page: page.number(),
                 page_count: 1,
             })
@@ -995,8 +1065,9 @@ fn validate_publication_worker_contract(
         ));
     }
     let mut aggregate_bytes = 0_u64;
+    let stems = page_file_stems(plan);
     for (index, part) in publication.parts.iter().enumerate() {
-        let expected = expected_worker_part(plan, index)?;
+        let expected = expected_worker_part(plan, index, &stems)?;
         if part.media_type != expected.media_type
             || part.filename_extension != expected.filename_extension
             || part.suggested_filename != expected.suggested_filename
@@ -1383,12 +1454,13 @@ impl HardcopyRenderer {
                     return Err(HardcopyRenderError::SvgTextOutliningUnsupported);
                 }
                 let mut parts = Vec::with_capacity(plan.pagination().pages().len());
-                for page in plan.pagination().pages() {
+                let stems = page_file_stems(plan);
+                for (page, stem) in plan.pagination().pages().iter().zip(stems) {
                     parts.push(make_part(
                         render_page_svg(plan, scene, page, PageFonts::InPage)?.into_bytes(),
                         "image/svg+xml",
                         "svg",
-                        format!("page-{:04}-{}.svg", page.number(), page.coordinate()),
+                        format!("{stem}.svg"),
                         page.number(),
                         1,
                     )?);
@@ -1405,13 +1477,14 @@ impl HardcopyRenderer {
                 }
                 validate_raster_working_set(largest_page, 1, PNG_BYTES_PER_PIXEL)?;
                 let mut parts = Vec::with_capacity(plan.pagination().pages().len());
-                for page in plan.pagination().pages() {
+                let stems = page_file_stems(plan);
+                for (page, stem) in plan.pagination().pages().iter().zip(stems) {
                     let pixels = rasterize_page(plan, scene, page, dpi)?;
                     parts.push(make_part(
                         encode_png(&pixels, dpi)?,
                         "image/png",
                         "png",
-                        format!("page-{:04}-{}.png", page.number(), page.coordinate()),
+                        format!("{stem}.png"),
                         page.number(),
                         1,
                     )?);
@@ -2525,7 +2598,7 @@ fn validate_aggregate_pagination(
     if planned.len() != rendered.len() {
         return Err(HardcopyRenderError::AggregatePaginationMismatch);
     }
-    for (planned, rendered) in planned.iter().copied().zip(rendered) {
+    for (planned, rendered) in planned.iter().zip(rendered) {
         let (origin_x, origin_y) = planned.origin();
         if planned.ordinal() != rendered.ordinal
             || planned.content_digest() != rendered.content_digest

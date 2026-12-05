@@ -1470,7 +1470,7 @@ fn publish_export(parts: &mut HardcopyParts<'_>) -> Result<PublicationCompletion
     } else {
         format_file_contract(format)?
     };
-    let stem = safe_filename(initial_source.authority().display_name());
+    let stem = rspice_hardcopy::render::safe_file_stem(initial_source.authority().display_name());
     let default_name = format!("{stem}.{extension}");
     let Some(mut path) = parts.export_io.show_save_dialog(SaveDialogConfig {
         title: "Export",
@@ -1864,28 +1864,6 @@ pub fn format_file_contract(
             "Printer formats cannot be exported as files; choose an artifact output format."
                 .to_owned(),
         ),
-    }
-}
-
-fn safe_filename(value: &str) -> String {
-    let mut name = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                character
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    while name.contains("--") {
-        name = name.replace("--", "-");
-    }
-    let name = name.trim_matches('-');
-    if name.is_empty() {
-        "rspice-hardcopy".to_owned()
-    } else {
-        name.to_owned()
     }
 }
 

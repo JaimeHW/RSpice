@@ -247,7 +247,8 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
             portrait_extent,
             false,
         )
-        .unwrap(),
+        .unwrap()
+        .named("user/top/schematic \u{00b7} Sheet 1"),
         HardcopyContentSection::try_new(
             1,
             digest(0x11),
@@ -256,7 +257,8 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
             landscape_extent,
             true,
         )
-        .unwrap(),
+        .unwrap()
+        .named("user/top/schematic \u{00b7} Sheet 2"),
     ];
     let plan = HardcopyPlan::compile_with_id_and_sections(
         HardcopyPlanId::try_from_uuid(Uuid::from_u128(0x29)).unwrap(),
@@ -964,12 +966,35 @@ fn tiled_svg_is_a_complete_numbered_multi_part_publication() {
     assert_eq!(publication.page_count(), publication.parts().len() as u32);
     for (index, part) in publication.parts().iter().enumerate() {
         assert_eq!(part.first_page(), index as u32 + 1);
-        assert!(
-            part.suggested_filename()
-                .starts_with(&format!("page-{:04}", index + 1))
+        assert_eq!(
+            part.suggested_filename(),
+            format!("page-{:04}.svg", index + 1)
         );
         assert_eq!(part.page_count(), 1);
     }
+}
+
+/// Each sheet of an export to one file per page is a file named after its
+/// drawing and sheet, as KiCad names a plotted sheet; a name no file system
+/// would take is made portable.
+#[test]
+fn each_sheet_exported_is_a_file_named_after_the_sheet() {
+    let (plan, scene) = aggregate_plan_and_scene(OutputFormat::SvgVector);
+    let publication = HardcopyRenderer::render(&plan, &scene).unwrap();
+    assert_eq!(
+        publication
+            .parts()
+            .iter()
+            .map(|part| part.suggested_filename())
+            .collect::<Vec<_>>(),
+        [
+            "user-top-schematic-Sheet-1.svg",
+            "user-top-schematic-Sheet-2.svg"
+        ]
+    );
+    assert_eq!(safe_file_stem("top / schematic"), "top-schematic");
+    assert_eq!(safe_file_stem("***"), "rspice-hardcopy");
+    assert_eq!(safe_file_stem("afe--out"), "afe-out");
 }
 
 #[test]

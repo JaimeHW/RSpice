@@ -1008,7 +1008,7 @@ pub struct ContentExtent {
 /// The origin maps local `(0, 0)` into the aggregate source coordinate space;
 /// every section is paginated independently so a required break is never
 /// inferred from a geometric gap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HardcopyContentSection {
     ordinal: u32,
     content_digest: ContentDigest,
@@ -1016,6 +1016,9 @@ pub struct HardcopyContentSection {
     origin_y: Length,
     extent: ContentExtent,
     page_break_before: bool,
+    /// What the section is called, such as a sheet's name; empty for a
+    /// section with no name of its own.
+    name: String,
 }
 
 impl HardcopyContentSection {
@@ -1039,31 +1042,45 @@ impl HardcopyContentSection {
             origin_y,
             extent,
             page_break_before,
+            name: String::new(),
         })
     }
 
+    /// The same section called `name`.
     #[must_use]
-    pub const fn ordinal(self) -> u32 {
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    #[must_use]
+    pub const fn ordinal(&self) -> u32 {
         self.ordinal
     }
 
     #[must_use]
-    pub const fn content_digest(self) -> ContentDigest {
+    pub const fn content_digest(&self) -> ContentDigest {
         self.content_digest
     }
 
     #[must_use]
-    pub const fn origin(self) -> (Length, Length) {
+    pub const fn origin(&self) -> (Length, Length) {
         (self.origin_x, self.origin_y)
     }
 
+    /// What the section is called; empty where it has no name of its own.
     #[must_use]
-    pub const fn extent(self) -> ContentExtent {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub const fn extent(&self) -> ContentExtent {
         self.extent
     }
 
     #[must_use]
-    pub const fn page_break_before(self) -> bool {
+    pub const fn page_break_before(&self) -> bool {
         self.page_break_before
     }
 }
@@ -1589,7 +1606,7 @@ impl PreviewPagination {
         let mut first_steps = None;
         let mut scaled_right = 0_u64;
         let mut scaled_bottom = 0_u64;
-        for (index, section) in sections.iter().copied().enumerate() {
+        for (index, section) in sections.iter().enumerate() {
             if section.ordinal != index as u32 || section.page_break_before != (index != 0) {
                 return Err(HardcopyError::InvalidContentSections(
                     "ordinals and required breaks must match canonical order",
