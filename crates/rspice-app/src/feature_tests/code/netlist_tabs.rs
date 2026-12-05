@@ -151,7 +151,7 @@ fn the_pinned_tabs_lead_the_strip_when_the_deck_opened_first() {
 
     let strip = visible_documents(&app.state)
         .into_iter()
-        .map(|tab| tab.label)
+        .map(|tab| tab.label())
         .collect::<Vec<_>>();
     assert_eq!(strip, ["Generated netlist", "Added lines", "deck.cir"]);
 }

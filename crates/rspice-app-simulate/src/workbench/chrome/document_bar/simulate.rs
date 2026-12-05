@@ -8,7 +8,9 @@ use crate::workbench::state::workbench_session::WorkspaceDocument;
 pub fn verification_documents() -> Vec<WorkspaceDocument> {
     vec![WorkspaceDocument {
         id: WorkspaceDocumentId::Verification,
-        label: Workspace::Verify.label().to_owned(),
+        library: None,
+        name: Workspace::Verify.label().to_owned(),
+        kind: None,
         dirty: false,
     }]
 }

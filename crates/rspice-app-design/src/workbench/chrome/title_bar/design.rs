@@ -25,7 +25,7 @@ pub fn design_title_cell(model: &Model) -> String {
                         })
                 )
             },
-            |document| document.label,
+            |document| document.label(),
         )
 }
 

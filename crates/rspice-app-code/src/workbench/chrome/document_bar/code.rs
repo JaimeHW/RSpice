@@ -42,19 +42,25 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
     if nothing_generated_in_front(model, netlist) {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistGenerated(nothing_generated_tab_id()),
-            label: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
+            library: None,
+            name: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
+            kind: None,
             dirty: false,
         });
     }
     if let Some(generated) = model.netlist_artifacts.generated_document.as_ref() {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistGenerated(generated.id()),
-            label: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
+            library: None,
+            name: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
+            kind: None,
             dirty: false,
         });
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistAddedLines,
-            label: messages.text(crate::workbench::MessageId::NetlistAddedLinesDocument),
+            library: None,
+            name: messages.text(crate::workbench::MessageId::NetlistAddedLinesDocument),
+            kind: None,
             dirty: false,
         });
         documents.extend(generated.dependencies().iter().filter_map(|dependency| {
@@ -68,10 +74,12 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             }
             Some(WorkspaceDocument {
                 id,
-                label: messages.format(
+                library: None,
+                name: messages.format(
                     crate::workbench::MessageId::NetlistGeneratedInclude,
                     &[("name", dependency.locator().display_name())],
                 ),
+                kind: None,
                 dirty: false,
             })
         }));
@@ -85,7 +93,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         let root = deck.tab_id();
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistOwned(root),
-            label: deck.root.name(),
+            library: None,
+            name: deck.root.name(),
+            kind: None,
             dirty: deck.root.dirty,
         });
         documents.extend(deck.includes.iter().filter_map(|file| {
@@ -95,7 +105,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             };
             open_documents.contains(&id).then(|| WorkspaceDocument {
                 id,
-                label: file.name(),
+                library: None,
+                name: file.name(),
+                kind: None,
                 dirty: file.dirty,
             })
         }));
@@ -109,7 +121,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             id: WorkspaceDocumentId::NetlistOwned(
                 crate::workbench::documents::deck_files::deck_tab_id(missing.id),
             ),
-            label: missing.name,
+            library: None,
+            name: missing.name,
+            kind: None,
             dirty: false,
         });
     } else if let Some((id, name)) =
@@ -122,7 +136,9 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             id: WorkspaceDocumentId::NetlistOwned(
                 crate::workbench::documents::deck_files::deck_tab_id(id),
             ),
-            label: name,
+            library: None,
+            name,
+            kind: None,
             dirty: false,
         });
     }
@@ -130,14 +146,18 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
     if let Some((left, right)) = netlist.comparison_sides {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistComparison,
-            label: comparison_label(model, netlist, messages, left, right),
+            library: None,
+            name: comparison_label(model, netlist, messages, left, right),
+            kind: None,
             dirty: false,
         });
     }
     if let Some((run, point)) = netlist.open_run_input {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistRunInput { run, point },
-            label: run_input_label(model, messages, run, point),
+            library: None,
+            name: run_input_label(model, messages, run, point),
+            kind: None,
             dirty: false,
         });
     }
@@ -279,7 +299,9 @@ fn nothing_generated_tab_id() -> crate::state::NetlistDocumentId {
 fn deck_document(model: &Model) -> WorkspaceDocument {
     WorkspaceDocument {
         id: WorkspaceDocumentId::NetlistSource,
-        label: crate::workbench::documents::source_editing::active_document_label(&model.workspace),
+        library: None,
+        name: crate::workbench::documents::source_editing::active_document_label(&model.workspace),
+        kind: None,
         dirty: model.workspace.content.decks_dirty,
     }
 }

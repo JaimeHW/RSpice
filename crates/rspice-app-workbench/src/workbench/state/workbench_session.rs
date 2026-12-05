@@ -147,8 +147,31 @@ impl WorkspaceDocumentId {
 #[derive(Debug, Clone)]
 pub struct WorkspaceDocument {
     pub id: WorkspaceDocumentId,
-    pub label: String,
+    /// The library a cell comes from, named before it when a cell of that
+    /// name is open from another library too. A tab cut short gives it up
+    /// before the name.
+    pub library: Option<String>,
+    /// What the document is called: its cell, file, run or title.
+    pub name: String,
+    /// The kind of document it is, "schematic" or "symbol", when its name
+    /// does not say. A tab cut short keeps it whole.
+    pub kind: Option<String>,
     pub dirty: bool,
+}
+
+impl WorkspaceDocument {
+    /// What its tab and the window list call it: its library and name,
+    /// then its kind after a middle dot, "vendor/filter · symbol".
+    pub fn label(&self) -> String {
+        let name = match &self.library {
+            Some(library) => format!("{library}/{}", self.name),
+            None => self.name.clone(),
+        };
+        match &self.kind {
+            Some(kind) => format!("{name} \u{b7} {kind}"),
+            None => name,
+        }
+    }
 }
 
 /// Device-local open-document session. Engineering content continues to live

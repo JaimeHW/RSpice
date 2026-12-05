@@ -32,18 +32,15 @@ pub fn design_documents(model: &Model) -> Vec<WorkspaceDocument> {
     open.iter()
         .map(|document| {
             let reference = &document.reference;
-            let kind = document.view_type.caption_for(&reference.view);
             let elsewhere = open.iter().any(|other| {
                 other.reference.cell == reference.cell
                     && other.reference.library != reference.library
             });
             WorkspaceDocument {
                 id: WorkspaceDocumentId::CellView(reference.clone()),
-                label: if elsewhere {
-                    format!("{}/{} · {kind}", reference.library, reference.cell)
-                } else {
-                    format!("{} · {kind}", reference.cell)
-                },
+                library: elsewhere.then(|| reference.library.clone()),
+                name: reference.cell.clone(),
+                kind: Some(document.view_type.caption_for(&reference.view).to_owned()),
                 dirty: document.dirty,
             }
         })

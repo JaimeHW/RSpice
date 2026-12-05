@@ -53,7 +53,7 @@ fn tabs_that_would_read_alike_name_their_library() {
     let documents = design_documents(&state.model);
     let labels = documents
         .iter()
-        .map(|document| document.label.as_str())
+        .map(|document| document.label())
         .collect::<Vec<_>>();
     assert_eq!(
         labels,
@@ -580,6 +580,79 @@ fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
     );
 }
 
+/// Crowded, a tab is cut in its name and keeps its kind whole, so the
+/// schematic and the symbol of one block still read apart: "class… ·
+/// schematic" and "class… · symbol", each name keeping its first
+/// characters. Cut from its end, the two read "class_ab · sc…" and
+/// "class_ab · s…", or less. With the block's symbol open from a vendor
+/// library too, every view of it names its library, and the library gives
+/// way before the block's name: the tabs still read "class… · schematic",
+/// not the library's first characters.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_crowded_strip_cuts_a_tabs_name_and_keeps_its_kind_whole() {
+    use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
+    use rspice_app_state::state::CellViewRef;
+
+    fn painted(shape: &egui::epaint::Shape, texts: &mut Vec<String>) {
+        match shape {
+            egui::epaint::Shape::Text(shape) => texts.push(shape.galley.text().to_owned()),
+            egui::epaint::Shape::Vec(shapes) => {
+                shapes.iter().for_each(|shape| painted(shape, texts));
+            }
+            _ => {}
+        }
+    }
+    for from_two_libraries in [false, true] {
+        let ctx = egui::Context::default();
+        rspice_app_workbench::ui::Theme::default().apply(&ctx);
+        let mut app = block_session();
+        if from_two_libraries {
+            let top = app.state.model.workspace.content.active_view.clone();
+            app.state.model.workspace.open_view(
+                CellViewRef::new("vendor", "class_ab", "symbol"),
+                ViewType::Symbol,
+            );
+            app.state.model.workspace.content.active_view = top;
+            let library = &app.state.model.workspace.content.project.root_library;
+            let qualified = format!("{library}/class_ab \u{b7} schematic");
+            assert!(
+                design_documents(&app.state.model)
+                    .iter()
+                    .any(|document| document.label() == qualified),
+                "the block's schematic names its library"
+            );
+        }
+        let mut output = strip_frame_across(&ctx, &mut app, Vec::new(), 981.0);
+        for _ in 0..60 {
+            output = strip_frame_across(&ctx, &mut app, Vec::new(), 981.0);
+        }
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            painted(&clipped.shape, &mut texts);
+        }
+        for kind in ["schematic", "symbol"] {
+            let suffix = format!(" \u{b7} {kind}");
+            let name = texts
+                .iter()
+                .find_map(|text| {
+                    text.strip_suffix(&suffix)
+                        .filter(|name| name.starts_with("clas"))
+                })
+                .unwrap_or_else(|| {
+                    panic!("no tab reads class_ab's {kind} whole ({from_two_libraries}): {texts:?}")
+                });
+            let kept = name
+                .strip_suffix('\u{2026}')
+                .unwrap_or_else(|| panic!("the {kind} tab is cut in its name: {name}"));
+            assert!(
+                kept.chars().count() >= 4,
+                "the {kind} tab keeps its name's first characters: {name}"
+            );
+        }
+    }
+}
+
 /// Every tab stands on the strip's top, the row under the toolbar's line,
 /// and runs down to its hairline: no strip shows above a tab.
 #[cfg(not(target_arch = "wasm32"))]
@@ -781,11 +854,13 @@ fn a_strip_of_two_hundred_tabs_lists_its_documents_once_and_draws_only_what_it_s
             _ => false,
         }
     }
+    // The active tab, the one Verilog-A view, keeps its kind however far
+    // its name is cut.
     assert!(
         output
             .shapes
             .iter()
-            .any(|clipped| says(&clipped.shape, "testdev")),
+            .any(|clipped| says(&clipped.shape, "\u{b7} Verilog-A")),
         "the active tab is drawn"
     );
 }

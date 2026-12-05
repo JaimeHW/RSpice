@@ -8,7 +8,9 @@ use crate::workbench::state::workbench_session::WorkspaceDocument;
 pub fn models_documents() -> Vec<WorkspaceDocument> {
     vec![WorkspaceDocument {
         id: WorkspaceDocumentId::Models,
-        label: "Models & PDKs".to_owned(),
+        library: None,
+        name: "Models & PDKs".to_owned(),
+        kind: None,
         dirty: false,
     }]
 }

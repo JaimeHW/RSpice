@@ -134,11 +134,9 @@ fn browser_view_tab(run: &SimulationRun) -> WorkspaceDocument {
     let numbered = name == number || name.starts_with(&format!("{number} \u{b7} "));
     WorkspaceDocument {
         id: WorkspaceDocumentId::ResultDataset(run.dataset_id),
-        label: if numbered {
-            name.to_owned()
-        } else {
-            format!("{name} \u{b7} run")
-        },
+        library: None,
+        name: name.to_owned(),
+        kind: (!numbered).then(|| "run".to_owned()),
         dirty: false,
     }
 }
@@ -205,7 +203,9 @@ pub fn result_documents(state: ResultsReads<'_>) -> Vec<WorkspaceDocument> {
         .into_iter()
         .map(|document| WorkspaceDocument {
             id: WorkspaceDocumentId::VisualizationDocument(document.id),
-            label: document.title,
+            library: None,
+            name: document.title,
+            kind: None,
             dirty: document.dirty,
         });
     view.into_iter().chain(documents).chain(elsewhere).collect()
