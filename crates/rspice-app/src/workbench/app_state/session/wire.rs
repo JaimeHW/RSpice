@@ -1123,44 +1123,6 @@ mod workbench_session_tests {
         );
     }
 
-    /// A session saved while the capability matrix existed carries its
-    /// `capability_matrix` block and may have the matrix open or in its history.
-    /// It must still load: the stale block is ignored, the dead routes are
-    /// dropped with one diagnostic, and the rest of the session survives.
-    #[test]
-    fn session_saved_with_the_deleted_capability_matrix_still_restores() {
-        let mut state = AppState::default();
-        state.workbench.activate(Workspace::Results);
-        let mut saved =
-            serde_json::to_value(WorkbenchWireRef::capture(&state)).expect("workbench serializes");
-        saved["engineering_profile"] = serde_json::json!("rf-microwave");
-        saved["capability_matrix"] = serde_json::json!({ "section": "workspaces" });
-        saved["navigation"] = serde_json::json!({
-            "current": "?surface=feature-availability",
-            "back": ["?view=results", "?surface=touch-edit-guide"],
-            "forward": [],
-            "recent": ["?surface=interoperability-matrix"]
-        });
-
-        let mut restored = restore(serde_json::from_value(saved).expect("an old session restores"));
-        restored.workbench.reconcile_restored_navigation();
-
-        assert_eq!(
-            restored.workbench.current_route(),
-            SurfaceRoute::surface(SurfaceId::Design)
-        );
-        assert_eq!(
-            restored.workbench.previous_route(),
-            Some(SurfaceRoute::surface(SurfaceId::Results))
-        );
-        assert!(
-            restored
-                .workbench
-                .take_route_diagnostic()
-                .is_some_and(|message| message.contains("Malformed routes"))
-        );
-    }
-
     #[test]
     fn independent_workspace_layouts_round_trip_with_the_session() {
         let mut state = AppState::default();

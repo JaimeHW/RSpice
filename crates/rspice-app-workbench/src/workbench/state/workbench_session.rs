@@ -507,8 +507,6 @@ pub struct WorkbenchSession {
     /// document ownership. Engineering documents remain owned by their
     /// project stores; this registry only controls where each is presented.
     pub window_session: crate::workbench::lifecycle::window_session::WindowSessionRegistry,
-    // An `engineering_profile` key from older sessions is ignored: the
-    // profile only ever narrowed one specialist tool list and is retired.
     /// Version marker used to distinguish sessions that predate canonical
     /// routes from sessions whose current route is intentionally Design.
     pub navigation_schema_version: u8,
