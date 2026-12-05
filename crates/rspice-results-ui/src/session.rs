@@ -503,12 +503,9 @@ pub struct WindowResultsView {
     pub run: Option<DatasetId>,
     /// The shown run's analysis, by its place in the run.
     pub analysis: Option<usize>,
-    /// The sheet; `None` until the window has shown Results, and for a
-    /// sheet this build does not have.
-    #[serde(deserialize_with = "known_viewer")]
+    /// The sheet; `None` until the window has shown Results.
     pub viewer: Option<ResultViewer>,
     /// The quick view's sheet while the window shows a saved document's.
-    #[serde(deserialize_with = "known_viewer")]
     pub quick_view_viewer: Option<ResultViewer>,
     /// The run the browser's view showed while the window shows a saved
     /// document's.
@@ -529,24 +526,6 @@ pub struct WindowResultsView {
     pub selected_result_artifact: Option<ResultArtifactPresentationKey>,
     #[serde(skip)]
     pub active_wave_pane: Option<WavePanePresentationKey>,
-}
-
-/// A saved sheet, or none for one this build does not have.
-fn known_viewer<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<ResultViewer>, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum Saved {
-        Known(ResultViewer),
-        Other(serde::de::IgnoredAny),
-    }
-    Ok(
-        match <Option<Saved> as serde::Deserialize>::deserialize(deserializer)? {
-            Some(Saved::Known(viewer)) => Some(viewer),
-            Some(Saved::Other(_)) | None => None,
-        },
-    )
 }
 
 impl WindowResultsView {
