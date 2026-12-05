@@ -16,10 +16,10 @@ use super::{
     LibSymbol, Mirror, Pin, PinShape, PinType, Property, Sheet, SheetPin, Stroke, Symbol, TextBox,
 };
 use crate::foreign_schematic::{
-    ForeignAttribute, ForeignFlag, ForeignFlagKind, ForeignImage, ForeignLabelShape,
-    ForeignLettering, ForeignOrientation, ForeignPaper, ForeignPin, ForeignPoint, ForeignSchematic,
-    ForeignShape, ForeignStyle, ForeignSymbol, ForeignSymbolDefinition, ForeignTable, ForeignText,
-    ForeignTextKind, ForeignTitleBlock, ForeignTool, ForeignValuePiece, ForeignWindow,
+    ForeignAttribute, ForeignFlag, ForeignFlagKind, ForeignLabelShape, ForeignLettering,
+    ForeignOrientation, ForeignPaper, ForeignPin, ForeignPoint, ForeignSchematic, ForeignShape,
+    ForeignStyle, ForeignSymbol, ForeignSymbolDefinition, ForeignText, ForeignTextKind,
+    ForeignTitleBlock, ForeignTool, ForeignValuePiece, ForeignWindow,
 };
 use crate::schematic::label_layout::{CAP_HEIGHT_EM, IMPORTED_TEXT_WORLD, TextEdge};
 
@@ -261,27 +261,19 @@ impl KicadSchematic {
         drawing
             .symbols
             .extend(self.sheets.iter().map(|sheet| sheet_symbol(sheet, path)));
-        drawing.images = self
-            .images
-            .iter()
-            .map(|image| ForeignImage {
-                position: image.at,
-                scale: image.scale,
-                data: image.data.clone(),
-            })
-            .collect();
-        drawing.tables = self
-            .tables
-            .iter()
-            .map(|table| ForeignTable {
-                columns: table.column_count,
-                cells: table
-                    .cells
-                    .iter()
-                    .map(|cell| (cell.at, cell.size, cell.text.clone()))
-                    .collect(),
-            })
-            .collect();
+        // RSpice draws no pictures or tables on a sheet.
+        if !self.images.is_empty() {
+            notices.push(format!(
+                "{} image(s) were left out; RSpice draws no images on a sheet.",
+                self.images.len()
+            ));
+        }
+        if !self.tables.is_empty() {
+            notices.push(format!(
+                "{} table(s) were left out; RSpice draws no tables on a sheet.",
+                self.tables.len()
+            ));
+        }
         drawing.title_block = self.title_block.as_ref().map(|block| ForeignTitleBlock {
             title: block.title.clone(),
             date: block.date.clone(),

@@ -451,26 +451,6 @@ pub struct ForeignDataFlag {
     pub expression: String,
 }
 
-/// A bitmap placed on the drawing.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ForeignImage {
-    /// The image's centre.
-    pub position: ForeignPoint,
-    pub scale: f64,
-    /// The PNG, base64-encoded.
-    pub data: String,
-}
-
-// The scale is a finite number the reader checked.
-impl Eq for ForeignImage {}
-
-/// A table of text cells, each with its top-left corner and size.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForeignTable {
-    pub columns: u32,
-    pub cells: Vec<(ForeignPoint, ForeignPoint, String)>,
-}
-
 /// The fields a drawing's title block letters.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ForeignTitleBlock {
@@ -510,8 +490,6 @@ pub struct ForeignSchematic {
     pub buses: Vec<(ForeignPoint, ForeignPoint)>,
     /// Points the drawing marks as meant to join nothing.
     pub no_connects: Vec<ForeignPoint>,
-    pub images: Vec<ForeignImage>,
-    pub tables: Vec<ForeignTable>,
     pub title_block: Option<ForeignTitleBlock>,
     pub paper: Option<ForeignPaper>,
     /// Model files the parts read their models from, beside the drawing,
@@ -536,8 +514,6 @@ impl ForeignSchematic {
             bus_taps: Vec::new(),
             buses: Vec::new(),
             no_connects: Vec::new(),
-            images: Vec::new(),
-            tables: Vec::new(),
             title_block: None,
             paper: None,
             model_files: Vec::new(),

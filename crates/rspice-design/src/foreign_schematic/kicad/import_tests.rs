@@ -765,3 +765,29 @@ fn a_kicad_text_box_is_a_note_in_its_box() {
         }]
     );
 }
+
+/// KiCad's images and tables have no place on an RSpice sheet: each kind
+/// is left out and the import report says how many.
+#[test]
+fn images_and_tables_are_left_out_and_counted() {
+    let text = schematic(&[
+        r#"(image (at 150 150) (scale 0.5) (uuid "r") (data "iVBORw0KGgo=" "AAAA"))"#.to_owned(),
+        r#"(table (column_count 1) (column_widths 10) (row_heights 5)
+			(cells (table_cell "a" (at 160 160 0) (size 10 5) (span 1 1) (fill (type none)) (effects (font (size 1.27 1.27)) (justify left top)) (uuid "s")))
+			(uuid "u"))"#
+            .to_owned(),
+    ]);
+    let imported = import(&text);
+    let notices = imported
+        .notices
+        .iter()
+        .map(|notice| notice.message.as_str())
+        .collect::<Vec<_>>();
+    for said in [
+        "1 image(s) were left out; RSpice draws no images on a sheet.",
+        "1 table(s) were left out; RSpice draws no tables on a sheet.",
+    ] {
+        assert!(notices.contains(&said), "{notices:?}");
+    }
+    assert!(imported.document.design_notes.is_empty());
+}
