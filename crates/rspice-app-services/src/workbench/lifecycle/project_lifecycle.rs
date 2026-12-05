@@ -1351,8 +1351,10 @@ pub enum AfterResultsKept {
 }
 
 /// A save in its first phase: the results it names being kept beside its file, on a thread of
-/// their own. It holds the lifecycle's transaction, so no other save, open or close starts
-/// meanwhile, and the project stays as unsaved as it was until the file is written.
+/// their own. A save the reader asked for holds the lifecycle's transaction, so no other save,
+/// open or close starts meanwhile, and the project stays as unsaved as it was until the file is
+/// written. The results' own write holds none: the reader goes on working while it places them,
+/// and a save, close or quit stops it first.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone)]
 pub struct ResultsSave {
@@ -1369,6 +1371,17 @@ pub fn begin_results_save(
     path: &Path,
     then: AfterResultsKept,
 ) -> Result<Option<TransactionId>, ProjectLifecycleError> {
+    let own_write = matches!(
+        then,
+        AfterResultsKept::Save {
+            scope: SaveScope::Results,
+            ..
+        }
+    );
+    if !own_write {
+        // The save the reader asked for writes the results with the rest.
+        results_writes::stop_results_write(state)?;
+    }
     let state = &mut state.lifecycle_parts();
     require_open_project(state.platform)?;
     let authority = match &then {
@@ -1391,7 +1404,11 @@ pub fn begin_results_save(
     if plan.is_empty() {
         return Ok(None);
     }
-    let transaction = state.platform.project_lifecycle.authority.begin_save()?;
+    let transaction = if own_write {
+        TransactionId::new()
+    } else {
+        state.platform.project_lifecycle.authority.begin_save()?
+    };
     state.platform.results_save = Some(ResultsSave {
         transaction,
         then,

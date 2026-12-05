@@ -130,7 +130,9 @@ pub fn results_write_failed(state: &mut dyn LifecycleSourceMut, error: &ProjectL
 /// it, or RSpice quits. A write still placing its results off the frame is
 /// stopped first and made here. Returns whether it wrote.
 pub fn keep_results_now(state: &mut dyn LifecycleHost) -> Result<bool, ProjectLifecycleError> {
-    stop_write_in_flight(state);
+    // A write that would not stop is still placing its results, and the
+    // project has no destination for this one.
+    let _ = stop_results_write(state);
     let Some(path) = destination(state) else {
         return Ok(false);
     };
@@ -149,12 +151,15 @@ pub fn keep_results_before_leaving(state: &mut dyn LifecycleHost) {
 }
 
 /// Stop the results' own write placing its results off the frame, waiting
-/// for the thread to take back what it placed, so the write can be made at
-/// once.
-fn stop_write_in_flight(state: &mut dyn LifecycleSourceMut) {
+/// for the thread to take back what it placed, so another write can be made
+/// at once: this one, or a save's, which writes the results with the rest.
+/// A write that does not stop in time leaves the project busy.
+pub(super) fn stop_results_write(
+    state: &mut dyn LifecycleSourceMut,
+) -> Result<(), ProjectLifecycleError> {
     let parts = state.lifecycle_parts();
     let Some(save) = &parts.platform.results_save else {
-        return;
+        return Ok(());
     };
     if !matches!(
         save.then,
@@ -163,11 +168,13 @@ fn stop_write_in_flight(state: &mut dyn LifecycleSourceMut) {
             ..
         }
     ) {
-        return;
+        return Ok(());
     }
-    if save.placement.cancel_and_wait(STOP_PATIENCE) {
-        let _ = take_finished_results_save(parts.platform);
+    if !save.placement.cancel_and_wait(STOP_PATIENCE) {
+        return Err(ProjectLifecycleError::TransactionInProgress);
     }
+    let _ = take_finished_results_save(parts.platform);
+    Ok(())
 }
 
 /// Write the result history once it has settled: when a run ends, or when
