@@ -264,6 +264,77 @@ fn undo_and_remove_each_take_the_sweep_away_in_one_step() {
     assert!(!painted(&user, "1k\u{2026}2k (2)"));
 }
 
+/// Where the last frame lettered `text`.
+fn lettered_at(user: &User, text: &str) -> Option<egui::Rect> {
+    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Text(run) if run.galley.text() == text => {
+                Some(shape.visual_bounding_rect())
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+            _ => None,
+        }
+    }
+    user.shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, text))
+}
+
+/// Where the canvas draws the part `name`'s body.
+fn body_on_screen(user: &User, name: &str) -> egui::Rect {
+    let id = part_id(user, name);
+    let (x0, y0, x1, y1) = user.component(id).bounding_box();
+    let canvas = user.expect("Schematic canvas");
+    let editor = &user.app.state.model.schematic.session.editor;
+    let zoom = editor.zoom as f32;
+    let at = |x: i32, y: i32| {
+        canvas.min
+            + egui::vec2(
+                editor.pan.0 as f32 + x as f32 * zoom,
+                editor.pan.1 as f32 + y as f32 * zoom,
+            )
+    };
+    egui::Rect::from_two_pos(at(x0, y0), at(x1, y1))
+}
+
+/// Where the open card stands.
+fn card(user: &User) -> egui::Rect {
+    user.ctx
+        .memory(|memory| memory.area_rect(egui::Id::new(("rspice.canvas-entry", "part-sweep"))))
+        .expect("the card is open")
+}
+
+/// The card opens beside R1, clear of its body, its name and its value,
+/// and, opened again once R1 is swept, clear of the swept values the canvas
+/// letters in the value's place.
+#[test]
+fn the_card_stands_beside_the_part_clear_of_its_body_and_texts() {
+    let mut user = divider();
+    sweep_value_on(&mut user, "R1");
+    let open = card(&user);
+    let body = body_on_screen(&user, "R1");
+    assert!(!open.intersects(body), "{open:?} covers R1's body {body:?}");
+    for text in ["R1", "10k"] {
+        let lettered = lettered_at(&user, text).expect("R1 letters its name and value");
+        assert!(
+            !open.intersects(lettered),
+            "{open:?} covers {text} at {lettered:?}"
+        );
+    }
+    assert!(
+        open.left() >= body.right() || open.right() <= body.left(),
+        "beside the part, not over or under it: {open:?}"
+    );
+
+    type_values(&mut user, "1k, 2k, 4k");
+    enter_and_run(&mut user);
+    sweep_value_on(&mut user, "R1");
+    let open = card(&user);
+    let swept = lettered_at(&user, "1k\u{2026}4k (3)").expect("R1 letters its swept values");
+    assert!(!open.intersects(swept), "{open:?} covers {swept:?}");
+    assert!(!open.intersects(body_on_screen(&user, "R1")));
+}
+
 /// The most points a run set may make on `machine`.
 fn capacity(machine: RunSetMachine) -> usize {
     let (mut fits, mut over) = (1_usize, 1_usize << 40);

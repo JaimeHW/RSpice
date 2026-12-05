@@ -12,12 +12,12 @@
 
 use super::parts::{CanvasFacts, CanvasParts, canvas_design_view};
 use super::{DesignState, Model, SchematicSymbolContext, viewport::Viewport};
-use crate::state::{Component, ComponentType, Point};
+use crate::state::{Component, ComponentType};
 use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice};
 use crate::workbench::framework::requests::{Drain, Request};
 use rspice_design::schematic::label_position::InstanceText;
 use rspice_schematic_editor::view::design_view::DesignView;
-use rspice_schematic_editor::view::instance_text::instance_texts_at;
+use rspice_schematic_editor::view::instance_text::{instance_texts_at, lettered_box, screen_rect};
 use rspice_schematic_editor::view::pointer_target::PointerTarget;
 use rspice_simulation_contract::run_set::{
     self, PRINCIPAL_VALUE, RunSetDimension, RunSetDimensionKind, RunSetState, RunSetTargets,
@@ -249,15 +249,32 @@ fn reckon(
     })
 }
 
-/// Where the card stands: beside the part's top right corner, wherever the
-/// view has moved since it opened.
-fn anchor_of(
+/// What the card keeps clear of: the part's body with its name and value
+/// as the canvas letters them, its swept values in its value's place, on
+/// the screen wherever the view has moved since the card opened.
+fn footprint(
+    view: &DesignView<'_>,
     part: &Component,
+    swept: Option<String>,
     viewport: &Viewport,
     symbols: &SchematicSymbolContext,
-) -> egui::Pos2 {
+) -> egui::Rect {
     let (min, max) = symbols.component_bounds(part);
-    viewport.schematic_to_screen(Point { x: max.x, y: min.y })
+    let mut footprint = egui::Rect::from_two_pos(
+        viewport.schematic_to_screen(min),
+        viewport.schematic_to_screen(max),
+    );
+    let mut lettered = part.clone();
+    if let Some(text) = swept {
+        lettered.value = text;
+        lettered.value_pieces.clear();
+    }
+    for text in [InstanceText::Name, InstanceText::Value] {
+        if let Some((world, _)) = lettered_box(&lettered, symbols, view.parameter_labels, text) {
+            footprint = footprint.union(screen_rect(viewport, world));
+        }
+    }
+    footprint
 }
 
 /// Show the open card, if one is open, and act on what the reader did.
@@ -311,7 +328,14 @@ pub(crate) fn show(
         Some(Err(reason)) => ("", Some(reason.as_str())),
         None => ("", None),
     };
-    let anchor = anchor_of(&part, viewport, symbols);
+    let footprint = footprint(
+        &state.design_view(),
+        &part,
+        swept_texts(state.model).remove(&part.id),
+        viewport,
+        symbols,
+    );
+    let anchor = footprint.right_top();
     let field = egui::Id::new("schematic.part-sweep.values");
     let Some(entry) = state.design.interaction.part_sweep.as_mut() else {
         return;
@@ -324,6 +348,7 @@ pub(crate) fn show(
         .map(|(name, _)| parameter_noun(&part, name))
         .collect();
     let choice = CanvasEntry::new("part-sweep", &title, anchor)
+        .beside(footprint, viewport.bounds)
         .commit_enabled(matches!(reckoned, Some(Ok(_))))
         .status(refusal.map_or(Ok(None), Err))
         .buttons("Cancel", "Run")

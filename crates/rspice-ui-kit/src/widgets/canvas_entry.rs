@@ -255,6 +255,9 @@ pub struct CanvasEntry<'a> {
     commit_enabled: bool,
     /// Cancel's and commit's labels, when the card has buttons at its foot.
     buttons: Option<(&'a str, &'a str)>,
+    /// The object the card stands beside and keeps clear of, and the stage
+    /// it stays on, when it opens on an object rather than at a click.
+    beside: Option<(egui::Rect, egui::Rect)>,
 }
 
 impl<'a> CanvasEntry<'a> {
@@ -268,7 +271,18 @@ impl<'a> CanvasEntry<'a> {
             status: Ok(None),
             commit_enabled: true,
             buttons: None,
+            beside: None,
         }
+    }
+
+    /// Open beside `object`, the screen box of what the card edits with
+    /// everything it letters, in place of at the click: to its right, or to
+    /// its left where the right has no room on `stage`, its top level with
+    /// the object's and pulled up when it would run past the stage's foot.
+    /// It covers neither the object nor its words while the reader types.
+    pub fn beside(mut self, object: egui::Rect, stage: egui::Rect) -> Self {
+        self.beside = Some((object, stage));
+        self
     }
 
     /// Buttons across the card's foot, under the status slot, each as wide as
@@ -303,7 +317,12 @@ impl<'a> CanvasEntry<'a> {
     ) -> CanvasEntryChoice {
         let t = Tokens::get(ctx);
         let area_id = Id::new(("rspice.canvas-entry", self.id_salt));
-        let position = placed_at(ctx, self.anchor, self.buttons.is_some());
+        let position = match self.beside {
+            Some((object, stage)) => {
+                placed_beside(ctx, area_id, object, stage, self.buttons.is_some())
+            }
+            None => placed_at(ctx, self.anchor, self.buttons.is_some()),
+        };
         let status = self.status;
         let label = self.label;
         let buttons = self.buttons;
@@ -390,22 +409,57 @@ impl<'a> CanvasEntry<'a> {
 /// the click was near an edge.
 fn placed_at(ctx: &Context, anchor: egui::Pos2, buttons: bool) -> egui::Pos2 {
     let screen = ctx.viewport_rect();
-    // The height is not known until the card is laid out, so the vertical
-    // clamp uses the tallest card this widget builds: a heading, two rows, a
-    // derived line, the status slot and the buttons under it.
-    let control = Tokens::get(ctx).metrics.ctl_h;
-    let foot = if buttons { STATUS_GAP + control } else { 0.0 };
-    let height = 4.0 * (control + ROW_GAP)
-        + STATUS_GAP
-        + LINE_H * STATUS_LINES as f32
-        + foot
-        + f32::from(CARD_PADDING) * 2.0;
+    let height = tallest(ctx, buttons);
     let x = (anchor.x + ANCHOR_OFFSET).min(screen.right() - CARD_WIDTH - SCREEN_MARGIN);
     let y = (anchor.y + ANCHOR_OFFSET).min(screen.bottom() - height - SCREEN_MARGIN);
     egui::pos2(
         x.max(screen.left() + SCREEN_MARGIN),
         y.max(screen.top() + SCREEN_MARGIN),
     )
+}
+
+/// The height of the tallest card this widget builds, for placing a card
+/// before it is laid out: a heading, two rows, a derived line, the status
+/// slot and the buttons under it.
+fn tallest(ctx: &Context, buttons: bool) -> f32 {
+    let control = Tokens::get(ctx).metrics.ctl_h;
+    let foot = if buttons { STATUS_GAP + control } else { 0.0 };
+    4.0 * (control + ROW_GAP)
+        + STATUS_GAP
+        + LINE_H * STATUS_LINES as f32
+        + foot
+        + f32::from(CARD_PADDING) * 2.0
+}
+
+/// Where a card opened on `object` sits: clear of it on its right, or on
+/// its left at the stage's right edge, top level with it, and inside the
+/// stage. Its height is the one it was laid out at last frame, once it has
+/// been.
+fn placed_beside(
+    ctx: &Context,
+    area_id: Id,
+    object: egui::Rect,
+    stage: egui::Rect,
+    buttons: bool,
+) -> egui::Pos2 {
+    let stage = stage.intersect(ctx.viewport_rect()).shrink(SCREEN_MARGIN);
+    let height = ctx
+        .memory(|memory| memory.area_rect(area_id))
+        .map_or_else(|| tallest(ctx, buttons), |laid_out| laid_out.height());
+    let right = object.right() + ANCHOR_OFFSET;
+    let left = object.left() - ANCHOR_OFFSET - CARD_WIDTH;
+    let x = if right + CARD_WIDTH <= stage.right() {
+        right
+    } else if left >= stage.left() {
+        left
+    } else if stage.right() - object.right() >= object.left() - stage.left() {
+        // Room on neither side: the roomier one, on the stage.
+        stage.right() - CARD_WIDTH
+    } else {
+        stage.left()
+    };
+    let y = object.top().min(stage.bottom() - height).max(stage.top());
+    egui::pos2(x.max(stage.left()), y)
 }
 
 /// Cancel and commit at the card's right, each as wide as the wider label
@@ -644,6 +698,62 @@ mod tests {
         assert!(
             screen.contains_rect(corner),
             "the card left the screen: {corner:?}"
+        );
+    }
+
+    /// The card opened on an object stands beside it, clear of it and level
+    /// with its top, and on its left when the object is at the stage's right
+    /// edge.
+    #[test]
+    fn a_card_opened_on_an_object_stands_clear_of_it_and_flips_at_the_edge() {
+        let ctx = Context::default();
+        crate::Theme::default().apply(&ctx);
+        let stage = egui::Rect::from_min_max(egui::pos2(0.0, 40.0), egui::pos2(900.0, 640.0));
+        let card = |object: egui::Rect| {
+            let mut name = String::new();
+            for _ in 0..2 {
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1024.0, 640.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CanvasEntry::new("test.beside", "Sweep", object.right_top())
+                            .beside(object, stage)
+                            .buttons("Cancel", "Run")
+                            .show(ctx, |rows| {
+                                let id = Id::new("test.beside.values");
+                                rows.text("Values", id, &mut name, "1k, 2k");
+                                Some(id)
+                            });
+                    },
+                );
+            }
+            ctx.memory(|memory| memory.area_rect(Id::new(("rspice.canvas-entry", "test.beside"))))
+                .expect("the card was laid out")
+        };
+
+        let object = egui::Rect::from_min_size(egui::pos2(300.0, 200.0), egui::vec2(120.0, 60.0));
+        let right = card(object);
+        assert!(!right.intersects(object), "{right:?} covers {object:?}");
+        assert!(right.left() > object.right(), "on the right: {right:?}");
+        assert_eq!(right.top(), object.top(), "level with the object's top");
+
+        let at_edge = object.translate(egui::vec2(500.0, 0.0));
+        let left = card(at_edge);
+        assert!(!left.intersects(at_edge), "{left:?} covers {at_edge:?}");
+        assert!(left.right() < at_edge.left(), "on the left: {left:?}");
+        assert!(stage.contains_rect(left), "{left:?} left the stage");
+
+        let low = object.translate(egui::vec2(0.0, 360.0));
+        let raised = card(low);
+        assert!(!raised.intersects(low), "{raised:?} covers {low:?}");
+        assert!(
+            raised.bottom() <= stage.bottom(),
+            "pulled up onto the stage: {raised:?}"
         );
     }
 }
