@@ -2348,7 +2348,14 @@ impl Builder<'_> {
                 self.document.components.push(port);
             } else {
                 let mut label = NetLabel::new(id, at, flag.name.clone());
-                label.drawing = NetLabelDrawing::Lettered;
+                let kicad = self.drawing.tool == ForeignTool::Kicad;
+                label.drawing = NetLabelDrawing::Lettered {
+                    size_percent: flag
+                        .lettering
+                        .filter(|_| kicad)
+                        .map_or(100, |lettering| lettering.size_percent),
+                    over_wire: kicad,
+                };
                 let run = flag.facing.or_else(|| self.away_from_attachment(at));
                 // A flag the wires reach from more than one side letters its
                 // name over its point, or under it when a wire comes down to
@@ -2370,6 +2377,18 @@ impl Builder<'_> {
                     (None, false) if under => NetLabelSide::Below,
                     _ => NetLabelSide::Above,
                 };
+                // A KiCad label reads the way its turn says: right or left
+                // of its point, or up from it or to it. Its name stands on
+                // the wire, bottom-justified; turned half round, the reader
+                // states it top-justified.
+                if kicad && let Some(lettering) = flag.lettering {
+                    label.side = match (lettering.upward, lettering.justification.1) {
+                        (false, TextEdge::Start) => NetLabelSide::Left,
+                        (false, _) => NetLabelSide::Right,
+                        (true, TextEdge::Start) => NetLabelSide::RisingBelow,
+                        (true, _) => NetLabelSide::RisingAbove,
+                    };
+                }
                 if let ForeignFlagKind::Power { symbol } = flag.kind
                     && let Some(placed) = self.drawing.symbols.get(symbol)
                 {

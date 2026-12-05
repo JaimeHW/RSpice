@@ -297,3 +297,42 @@ fn reference_and_value_stand_where_kicad_letters_them() {
     // quarter turn points left on the page: the text ends at its point.
     assert_eq!(horizontal, TextEdge::End);
 }
+
+#[test]
+fn a_kicad_label_letters_its_name_over_the_wire_at_kicad_s_height() {
+    use crate::schematic::net_label::{NetLabelDrawing, NetLabelSide};
+
+    let text = schematic(&[
+        wire((50.8, 50.8), (63.5, 50.8)),
+        r#"(label "left" (at 50.8 50.8 180) (effects (font (size 1.27 1.27)) (justify right bottom)))"#
+            .to_owned(),
+        r#"(label "right" (at 63.5 50.8 0) (effects (font (size 2.54 2.54)) (justify left bottom)))"#
+            .to_owned(),
+    ]);
+    let imported = import(&text);
+    let label = |name: &str| {
+        imported
+            .document
+            .net_labels
+            .iter()
+            .find(|label| label.name == name)
+            .unwrap_or_else(|| panic!("no label {name}"))
+    };
+    assert_eq!(label("left").side, NetLabelSide::Left);
+    assert_eq!(label("right").side, NetLabelSide::Right);
+    // KiCad's 50 mil standard height is about half an LTspice flag's.
+    assert_eq!(
+        label("left").drawing,
+        NetLabelDrawing::Lettered {
+            size_percent: 48,
+            over_wire: true
+        }
+    );
+    assert_eq!(
+        label("right").drawing,
+        NetLabelDrawing::Lettered {
+            size_percent: 96,
+            over_wire: true
+        }
+    );
+}

@@ -196,8 +196,12 @@ pub enum NetLabelDrawing {
     #[default]
     Native,
     /// A flag from another tool's drawing: the name at the wire end and
-    /// nothing else, at the size that drawing letters it.
-    Lettered,
+    /// nothing else, at the size that drawing letters it, in percent of an
+    /// imported drawing's standard lettering. A name `over_wire` stands on
+    /// the wire from its point, as KiCad letters a label; otherwise it is
+    /// centred on the wire's line just past the point, as LTspice letters
+    /// a flag.
+    Lettered { size_percent: u16, over_wire: bool },
     /// A pin another tool's drawing leaves open and its simulator ties to
     /// this net: the open-pin square and nothing else.
     OpenPin,

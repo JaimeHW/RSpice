@@ -4374,7 +4374,15 @@ fn an_imported_net_flag_letters_its_name_at_the_wire_end_with_no_diamond() {
     let drawing = parse_asc("Version 4\nWIRE 0 0 160 0\nFLAG 160 0 OUT\nFLAG 0 0 VCC\n").unwrap();
     let imported = import_foreign_schematic(&drawing, "work", &Library::default());
     for label in &imported.document.net_labels {
-        assert_eq!(label.drawing, NetLabelDrawing::Lettered, "{}", label.name);
+        assert_eq!(
+            label.drawing,
+            NetLabelDrawing::Lettered {
+                size_percent: 100,
+                over_wire: false
+            },
+            "{}",
+            label.name
+        );
         assert_eq!(net_label_layout(label).diamond_half, 0.0, "{}", label.name);
         assert!(supply_glyph_marks(label).is_empty(), "{}", label.name);
         assert_eq!(net_label_font_world(label), f32::from(IMPORTED_TEXT_WORLD));

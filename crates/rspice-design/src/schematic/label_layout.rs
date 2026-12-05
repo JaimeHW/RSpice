@@ -59,6 +59,9 @@ const LETTERED_NAME_ABOVE_WORLD: f32 = 3.0;
 /// Plex's cap height and descent, in em.
 pub(crate) const CAP_HEIGHT_EM: f32 = 0.698;
 const DESCENT_EM: f32 = 0.275;
+/// How far clear of its wire KiCad stands a label's name, in capitals:
+/// its text offset, 0.15 of the height, and its pen.
+const OVER_WIRE_CLEARANCE: f32 = 0.27;
 /// How far a supply symbol's stem runs from its pin: one grid pitch.
 pub const SUPPLY_STEM_WORLD: f32 = 10.0;
 /// Half the width of a supply symbol's bar.
@@ -777,6 +780,25 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
         / NET_LABEL_FONT_WORLD
         * size;
     let height = size * LINE_BOX_EM;
+    if let NetLabelDrawing::Lettered {
+        over_wire: true, ..
+    } = label.drawing
+    {
+        // KiCad stands a label's name on the wire from its point, about a
+        // quarter of a capital clear of the line, reading upward on a
+        // vertical wire with its foot at the point or its end there.
+        let clear = size * CAP_HEIGHT_EM * OVER_WIRE_CLEARANCE - size * DESCENT_EM;
+        return match label.side {
+            NetLabelSide::Left => LayoutPoint::new(x - width, y - clear),
+            NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
+                LayoutPoint::new(x - clear, y)
+            }
+            NetLabelSide::RisingBelow => LayoutPoint::new(x - clear, y + width),
+            NetLabelSide::Above => LayoutPoint::new(x - width * 0.5, y - clear),
+            NetLabelSide::Below => LayoutPoint::new(x - width * 0.5, y + clear + height),
+            NetLabelSide::Right | NetLabelSide::BelowRight => LayoutPoint::new(x, y - clear),
+        };
+    }
     match label.side {
         NetLabelSide::Right | NetLabelSide::BelowRight => {
             LayoutPoint::new(x + LETTERED_NAME_ACROSS_WORLD, y + height * 0.5)
@@ -809,10 +831,12 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
 
 /// A net label's type size, in world units.
 pub fn net_label_font_world(label: &NetLabel) -> f32 {
-    if label.drawing == NetLabelDrawing::Native {
-        NET_LABEL_FONT_WORLD
-    } else {
-        f32::from(IMPORTED_TEXT_WORLD)
+    match label.drawing {
+        NetLabelDrawing::Native => NET_LABEL_FONT_WORLD,
+        NetLabelDrawing::Lettered { size_percent, .. } => {
+            f32::from(IMPORTED_TEXT_WORLD) * f32::from(size_percent) / 100.0
+        }
+        NetLabelDrawing::OpenPin => f32::from(IMPORTED_TEXT_WORLD),
     }
 }
 
@@ -920,11 +944,11 @@ pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
         upward: label.drawing != NetLabelDrawing::Native && label.side.reads_upward(),
         diamond_half: match label.drawing {
             NetLabelDrawing::Native => NET_LABEL_DIAMOND_HALF_WORLD,
-            NetLabelDrawing::Lettered | NetLabelDrawing::OpenPin => 0.0,
+            NetLabelDrawing::Lettered { .. } | NetLabelDrawing::OpenPin => 0.0,
         },
         open_pin_half: match label.drawing {
             NetLabelDrawing::OpenPin => OPEN_PIN_HALF_WORLD,
-            NetLabelDrawing::Native | NetLabelDrawing::Lettered => 0.0,
+            NetLabelDrawing::Native | NetLabelDrawing::Lettered { .. } => 0.0,
         },
         tab,
     }

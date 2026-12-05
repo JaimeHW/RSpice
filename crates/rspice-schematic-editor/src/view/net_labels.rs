@@ -481,7 +481,7 @@ pub fn draw_net_label_attached(
                 Stroke::NONE,
             ));
         }
-        NetLabelDrawing::Lettered => {}
+        NetLabelDrawing::Lettered { .. } => {}
         NetLabelDrawing::OpenPin => {
             let side = lod::open_pin_side_pt(viewport.zoom);
             painter.rect_stroke(
