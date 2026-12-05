@@ -1400,6 +1400,16 @@ fn format_percent(hundredths_percent: u32) -> String {
     }
 }
 
+/// The finest step a margin is read in: a hundredth of an inch, as a
+/// printer's printable area reads, or a tenth of a millimetre, as the
+/// printer's own refusal does.
+const fn margin_step_um(unit: LengthUnit) -> u64 {
+    match unit {
+        LengthUnit::Inches => 254,
+        LengthUnit::Millimetres => 100,
+    }
+}
+
 fn format_length(value: Length, unit: LengthUnit) -> String {
     let (divisor, fractional_digits) = match unit {
         LengthUnit::Inches => (25_400_u64, 6_u32),

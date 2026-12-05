@@ -70,7 +70,7 @@ impl HardcopyDialogState {
         let physical = sheet.laid_out.physical_page();
         let Ok(page) = PhysicalPageSetup::try_new(
             physical.paper().clone(),
-            PageMargins::uniform(widest_unprintable_margin(geometry, dpi)),
+            PageMargins::uniform(widest_unprintable_margin(geometry, dpi, self.display_unit)),
             physical.bleed(),
             physical.orientation(),
         ) else {
@@ -313,8 +313,13 @@ fn fitted_to(
 }
 
 /// The widest strip on any side of the page the driver cannot print,
-/// rounded up to a tenth of a millimetre.
-pub(super) fn widest_unprintable_margin(geometry: PrinterRasterGeometry, dpi: u16) -> Length {
+/// rounded up to the step a margin is read in `unit`, so the margin fields
+/// read it as typed (0.17 in, not 0.169291) and it still clears the strip.
+pub(super) fn widest_unprintable_margin(
+    geometry: PrinterRasterGeometry,
+    dpi: u16,
+    unit: LengthUnit,
+) -> Length {
     let (width, height) = geometry.physical_size_px();
     let (x, y, printable_width, printable_height) = geometry.printable_rect_px();
     let widest = [
@@ -327,5 +332,6 @@ pub(super) fn widest_unprintable_margin(geometry: PrinterRasterGeometry, dpi: u1
     .max()
     .unwrap_or(0);
     let micrometres = (u64::from(widest) * 25_400).div_ceil(u64::from(dpi.max(1)));
-    Length::from_micrometres(micrometres.div_ceil(100) * 100)
+    let step = super::margin_step_um(unit);
+    Length::from_micrometres(micrometres.div_ceil(step) * step)
 }

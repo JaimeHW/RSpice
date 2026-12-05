@@ -370,16 +370,17 @@ fn fits_on(papers: &[(i16, &str, u64, u64)], default_paper: Option<i16>, expecte
     let page = setup.physical_page();
     assert_eq!(page.paper(), &PaperSize::Standard(expected));
     assert_eq!(page.orientation(), Orientation::Landscape);
-    // 50 px at 300 dpi is 4.234 mm, rounded up to the tenth.
+    // 50 px at 300 dpi is 4.234 mm, rounded up to the hundredth of an inch
+    // the dialog reads its margins in: 0.17 in.
     assert_eq!(
         page.margins(),
-        PageMargins::uniform(Length::from_micrometres(4_300))
+        PageMargins::uniform(Length::from_micrometres(4_318))
     );
     assert_eq!(setup.scale(), ScaleMode::FitPrintableArea);
     assert!(!setup.decorations().includes_header());
     let fit = f64::min(
-        f64::from(width_um - 8_600) / 420_000.0,
-        f64::from(height_um - 8_600) / 297_000.0,
+        f64::from(width_um - 8_636) / 420_000.0,
+        f64::from(height_um - 8_636) / 297_000.0,
     );
     let scale = dialog
         .preview_plan

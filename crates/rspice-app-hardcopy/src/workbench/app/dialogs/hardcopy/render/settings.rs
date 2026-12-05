@@ -680,7 +680,7 @@ fn orientation_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
 /// The margins a preset names, top, right, bottom and left. Narrow margins
 /// are as near the edge as the chosen printer prints, where it says; a
 /// quarter inch otherwise.
-fn preset_margins(draft: &HardcopyDialogState, narrow: bool) -> [Length; 4] {
+pub(super) fn preset_margins(draft: &HardcopyDialogState, narrow: bool) -> [Length; 4] {
     if narrow {
         let printer = draft
             .printer_job
@@ -695,6 +695,7 @@ fn preset_margins(draft: &HardcopyDialogState, narrow: bool) -> [Length; 4] {
                 super::super::unsaved_sheet::widest_unprintable_margin(
                     job.raster_geometry(),
                     job.resolution_dpi(),
+                    draft.display_unit,
                 )
             });
         [printer.unwrap_or(Length::from_micrometres(NARROW_MARGIN_UM)); 4]
@@ -716,7 +717,7 @@ fn draft_margins(draft: &HardcopyDialogState) -> Option<[Length; 4]> {
     ])
 }
 
-fn set_margins(draft: &mut HardcopyDialogState, margins: [Length; 4]) {
+pub(super) fn set_margins(draft: &mut HardcopyDialogState, margins: [Length; 4]) {
     let [top, right, bottom, left] =
         margins.map(|margin| format_length_local(margin, draft.display_unit));
     draft.margin_top = top;
@@ -725,9 +726,10 @@ fn set_margins(draft: &mut HardcopyDialogState, margins: [Length; 4]) {
     draft.margin_left = left;
 }
 
-fn margins_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
+/// Which of Normal, Narrow and Custom the margins are.
+pub(super) fn margins_choice(draft: &HardcopyDialogState) -> usize {
     let current = draft_margins(draft);
-    let mut index = if draft.margins_custom {
+    if draft.margins_custom {
         2
     } else if current == Some(preset_margins(draft, false)) {
         0
@@ -735,7 +737,11 @@ fn margins_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
         1
     } else {
         2
-    };
+    }
+}
+
+fn margins_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
+    let mut index = margins_choice(draft);
     let changed = rows.row("Margins", |ui, width| {
         sized(ui, width, |ui| {
             segmented(
@@ -1363,14 +1369,10 @@ const fn color_mapping_short_label(mapping: ColorMapping) -> &'static str {
     }
 }
 
-/// A length as a sentence states it: hundredths of an inch, as the printable
-/// area reads, or tenths of a millimetre, as the printer's own refusal does.
-/// `up` rounds away from zero, else toward it.
+/// A length as a sentence states it, in the step a margin is read in. `up`
+/// rounds away from zero, else toward it.
 fn readable_length(micrometres: u64, unit: LengthUnit, up: bool) -> String {
-    let step = match unit {
-        LengthUnit::Inches => 254,
-        LengthUnit::Millimetres => 100,
-    };
+    let step = super::super::margin_step_um(unit);
     let steps = if up {
         micrometres.div_ceil(step)
     } else {

@@ -225,8 +225,16 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
             if draft.display_unit != old_unit {
                 let target = draft.display_unit;
                 draft.display_unit = old_unit;
+                // Narrow margins are read to each unit's own step, so they
+                // are set again in the new one and stay Narrow.
+                let narrow = super::settings::margins_choice(draft) == 1;
                 if let Err(error) = draft.set_display_unit(target) {
                     draft.error = Some(error.to_string());
+                } else if narrow {
+                    super::settings::set_margins(
+                        draft,
+                        super::settings::preset_margins(draft, true),
+                    );
                 }
             }
             enum_combo(
