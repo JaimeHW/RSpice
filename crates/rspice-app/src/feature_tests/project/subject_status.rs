@@ -182,15 +182,16 @@ fn the_overview_names_a_configuration_only_where_the_inspector_does_not() {
     }
 }
 
-/// A run that failed reads failed, marked; before any run the table's line
-/// offers the plan's Run.
+/// A run that failed reads failed, marked; before any run the fact says
+/// there is none yet, and the table's line offers the plan's Run.
 #[test]
 fn the_latest_run_reads_its_outcome() {
     use rspice_app_state::state::{SimulationRunLifecycle, SimulationRunProvenance};
 
     let mut app = schematic_project();
     let before = snapshot(&mut app);
-    assert_eq!(before.fact("Latest run"), None);
+    let none = before.fact("Latest run").expect("the fact before any run");
+    assert_eq!((none.value.as_str(), none.absent), ("None yet", true));
     let Outputs::NoRun(_, run) = before.outputs else {
         panic!("no run yet: {:?}", before.outputs);
     };
@@ -297,7 +298,7 @@ fn a_netlist_first_overview_states_the_deck_and_no_drawing() {
         does.contains("front_end.sp") && does.contains(".op") && !does.contains("plan"),
         "{does}"
     );
-    for label in ["Plan", "Hierarchy", "Devices", "Checks", "Configuration"] {
+    for label in ["Plan", "Hierarchy", "Checks", "Configuration"] {
         assert_eq!(
             snapshot.fact(label),
             None,

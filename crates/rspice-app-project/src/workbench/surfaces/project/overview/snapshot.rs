@@ -5,7 +5,7 @@
 //! # Derived on change, not on a frame
 //!
 //! What has to walk the design, a catalogue or a text to be known — the
-//! device census, the dependency statuses, the model files, the deck's
+//! design's census, the dependency statuses, the model files, the deck's
 //! include lines — is derived once and kept in the frame context beside the
 //! identity of what it was derived from. A frame in which none of those
 //! moved derives nothing, so the page costs the same on a project of eight
@@ -70,6 +70,9 @@ pub struct SummaryFact {
     pub value: String,
     pub tone: Tone,
     pub link: Option<Action>,
+    /// The fact has nothing to state yet, and its value says so: the
+    /// latest run before any run.
+    pub absent: bool,
 }
 
 impl SummaryFact {
@@ -79,6 +82,15 @@ impl SummaryFact {
             value: value.into(),
             tone: Tone::Neutral,
             link: None,
+            absent: false,
+        }
+    }
+
+    /// A fact with nothing to state yet, its value saying so.
+    fn absent(label: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            absent: true,
+            ..Self::new(label, value)
         }
     }
 
@@ -152,6 +164,28 @@ pub enum Outputs {
     Unmeasured(Action),
 }
 
+impl Outputs {
+    /// Verify's verdicts counted, as the table's head states them: how
+    /// many specifications, then how many fail and how many are near
+    /// their limit, where any are. "40 · 4 fail · 9 near".
+    pub fn tally(&self) -> Option<String> {
+        let Self::Judged { rows, .. } = self else {
+            return None;
+        };
+        let mut said = vec![rows.len().to_string()];
+        for (verdict, word) in [("Fail", "fail"), ("Near", "near")] {
+            let count = rows
+                .iter()
+                .filter(|line| line.verdict.is_some_and(|(said, _)| said == verdict))
+                .count();
+            if count > 0 {
+                said.push(format!("{count} {word}"));
+            }
+        }
+        Some(said.join(" \u{b7} "))
+    }
+}
+
 /// The Overview, as it stands this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverviewSnapshot {
@@ -173,9 +207,16 @@ impl OverviewSnapshot {
         let deck = (netlist_first || !model.workspace.content.decks.is_empty())
             .then(|| deck_summary(ctx, model, cx.peers.code()))
             .flatten();
+        // The band states the design first, then the plan and its runs. A
+        // deck-driven project keeps its top cell pristine: it has no
+        // hierarchy or drawing to check until it has a schematic.
+        let mut facts = Vec::new();
+        if !netlist_first && let Some(census) = design_census(ctx, model) {
+            facts.push(SummaryFact::new("Hierarchy", census.hierarchy_text()));
+        }
         // A deck-driven project runs its deck as written, not the plan. The
         // plan named opens where it is edited.
-        let mut facts = vec![if netlist_first {
+        let plan = if netlist_first {
             SummaryFact::new(
                 "Runs",
                 deck.as_deref()
@@ -190,7 +231,7 @@ impl OverviewSnapshot {
                     command_gate(cx, simulate),
                 ),
             ))
-        }];
+        };
         // The inspector names the configuration the project marks for runs;
         // the page says which one runs only where that is not it, or where
         // it cannot run.
@@ -213,12 +254,6 @@ impl OverviewSnapshot {
                 );
             }
         }
-        // A deck-driven project keeps its top cell pristine: it has no
-        // hierarchy or drawing to check until it has a schematic.
-        if !netlist_first && let Some(census) = design_census(ctx, model) {
-            facts.push(SummaryFact::new("Hierarchy", census.hierarchy_text()));
-            facts.push(SummaryFact::new("Devices", census.devices_text()));
-        }
         if netlist_first || !model.workspace.content.decks.is_empty() {
             let includes = deck.as_ref().map(|deck| deck.includes.len());
             let deck = command_gate(cx, ids::open_workspace(Workspace::Netlist));
@@ -228,11 +263,12 @@ impl OverviewSnapshot {
                 )),
             );
         }
-        facts.push(dependencies(ctx, cx));
         if !netlist_first {
             facts.push(checks(cx));
         }
-        facts.extend(latest_run(cx));
+        facts.push(dependencies(ctx, cx));
+        facts.push(plan);
+        facts.extend(latest_run(cx, netlist_first));
         let (note, outputs) = outputs(cx, netlist_first.then_some(deck.as_deref()));
         Self {
             netlist_first,
@@ -371,12 +407,26 @@ fn checks(cx: &Cx<'_, ProjectFeature>) -> SummaryFact {
 }
 
 /// The newest run: how it went, when and for how long, which opens it in
-/// Results; what it analysed; and the engine it ran on. Nothing before the
-/// first run.
-fn latest_run(cx: &Cx<'_, ProjectFeature>) -> Vec<SummaryFact> {
+/// Results, and what it analysed. Before the first run, that there is
+/// none yet, and what the plan will analyse; a deck's Runs fact says what
+/// it will.
+fn latest_run(cx: &Cx<'_, ProjectFeature>, netlist_first: bool) -> Vec<SummaryFact> {
     let model = &*cx.model;
     let Some(run) = model.simulation.retained.runs.first() else {
-        return Vec::new();
+        let mut facts = vec![SummaryFact::absent("Latest run", "None yet")];
+        if !netlist_first {
+            let planned = model
+                .sim_setup
+                .enabled_analysis_instances()
+                .map(|analysis| analysis.display_name())
+                .collect::<Vec<_>>();
+            facts.push(if planned.is_empty() {
+                SummaryFact::absent("Analyses", "None")
+            } else {
+                SummaryFact::new("Analyses", planned.join(" \u{b7} "))
+            });
+        }
+        return facts;
     };
     let now_ms = u64::try_from(crate::time_compat::unix_epoch().as_millis()).unwrap_or(u64::MAX);
     let mut ended = health::lifecycle_label(run.lifecycle, run.success).to_owned();
@@ -408,9 +458,6 @@ fn latest_run(cx: &Cx<'_, ProjectFeature>) -> Vec<SummaryFact> {
             .collect::<Vec<_>>()
             .join(" \u{b7} ");
         facts.push(SummaryFact::new("Analyses", analyses));
-    }
-    if let Some(target) = run.execution_target {
-        facts.push(SummaryFact::new("Engine", target.label()));
     }
     facts
 }

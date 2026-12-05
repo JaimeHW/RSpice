@@ -7,6 +7,7 @@ use rspice_design::drc::{DrcLocation, DrcResult, DrcSeverity, DrcViolation, DrcV
 use super::surface::populated_project_app;
 use crate::workbench::examples::hierarchy_reference;
 use crate::workbench::{RSpiceApp, features};
+use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::surfaces::project::overview::{
     Action, Outputs, OverviewIntent, OverviewSnapshot, SummaryFact, Tone,
 };
@@ -92,22 +93,42 @@ fn a_deck_driven_project_opens_its_deck() {
     assert_eq!(app.state.workbench.workspace, Workspace::Netlist);
 }
 
-/// The design's devices are counted through every instance of its
-/// hierarchy, each kind by its palette name.
+/// The design's parts are counted through every instance of its
+/// hierarchy, in the Hierarchy fact after its levels and cells.
 #[test]
-fn the_band_counts_the_devices_every_instance_places() {
+fn the_band_counts_the_parts_every_instance_places() {
     let mut app = RSpiceApp::test_instance();
     app.state = hierarchy_reference::build().state;
     let snapshot = snapshot_of(&mut app);
     // The top's source drives two amplifiers and two filters, a user's and
     // a vendor's, each a resistor and a capacitor.
     assert_eq!(
-        fact(&snapshot, "Devices").value,
-        "4 Resistors \u{b7} 4 Capacitors \u{b7} 1 Voltage Source"
-    );
-    assert_eq!(
         fact(&snapshot, "Hierarchy").value,
-        "2 levels \u{b7} 4 cells"
+        "2 levels \u{b7} 4 cells \u{b7} 9 parts"
+    );
+    assert_eq!(snapshot.fact("Devices"), None);
+}
+
+/// The outputs table's head counts the verdicts: how many
+/// specifications, then how many fail and how many are near their limit.
+#[test]
+fn the_outputs_head_counts_the_verdicts() {
+    let mut app = RSpiceApp::test_instance();
+    seed_corner(&mut app.state.model);
+    let tally = snapshot_of(&mut app)
+        .outputs
+        .tally()
+        .expect("the corner run is judged");
+    assert_eq!(tally, "4 \u{b7} 1 fail \u{b7} 2 near");
+
+    app.state.project.project_page = ProjectPage::Overview;
+    let text = super::surface::painted_project_page(egui::vec2(1600.0, 900.0), |ui| {
+        super::surface::show(ui, &mut app);
+    });
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("Output") && line.ends_with(&tally)),
+        "the head counts {tally:?}:\n{text}"
     );
 }
 

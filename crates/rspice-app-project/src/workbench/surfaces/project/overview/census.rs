@@ -1,5 +1,5 @@
-//! What the design is made of: its devices by kind, flattened through every
-//! instance, and how deep and how wide its hierarchy is.
+//! How big the design is: how deep and how wide its hierarchy is, and how
+//! many parts it holds, flattened through every instance.
 //!
 //! Read from the elaborated design the next run netlists — the projection
 //! of the plan's configuration over the open drawings — so a count is the
@@ -7,8 +7,7 @@
 //! projection is shared and kept until an input changes, so the census is
 //! kept against it and counted again only when the design changes.
 
-use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use rspice_design::hierarchy::HierarchyOccurrences;
@@ -20,12 +19,7 @@ use crate::workbench::project::configuration_state::count_scan;
 
 use super::super::derived::derived;
 
-/// What a leaf instance of a cell with no schematic is counted as: a
-/// subcircuit the engine reads from its own netlist or model. It is listed
-/// after every part.
-const SUBCIRCUIT: &str = "Subcircuit";
-
-/// What the design is made of.
+/// How big the design is.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DesignCensus {
     /// How many levels its deepest instance sits under the top, the top
@@ -33,68 +27,21 @@ pub struct DesignCensus {
     pub levels: usize,
     /// How many distinct cell views it places, the top among them.
     pub cells: usize,
-    /// How many devices of each kind it holds, flattened, each kind named
-    /// as the palette names it and listed in the palette's order, then the
-    /// subcircuits; kinds it holds none of are left out.
-    pub devices: Vec<(Cow<'static, str>, usize)>,
+    /// How many parts it holds, flattened: a cell placed twice counts its
+    /// parts twice, and a leaf instance of a cell with no schematic counts
+    /// as the one subcircuit the engine reads for it.
+    pub parts: usize,
 }
 
 impl DesignCensus {
-    /// "2 levels · 4 cells".
+    /// "3 levels · 6 cells · 134 parts".
     pub fn hierarchy_text(&self) -> String {
         format!(
-            "{} \u{b7} {}",
+            "{} \u{b7} {} \u{b7} {}",
             counted(self.levels, "level", "levels"),
-            counted(self.cells, "cell", "cells")
+            counted(self.cells, "cell", "cells"),
+            counted(self.parts, "part", "parts")
         )
-    }
-
-    /// "12 NMOS · 8 Resistors · 4 Capacitors · 3 Voltage Sources", or
-    /// "None" for a design that places nothing that simulates.
-    pub fn devices_text(&self) -> String {
-        if self.devices.is_empty() {
-            return "None".to_owned();
-        }
-        self.devices
-            .iter()
-            .map(|(kind, count)| {
-                if *count == 1 {
-                    format!("1 {kind}")
-                } else {
-                    format!("{count} {}", plural(kind))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" \u{b7} ")
-    }
-}
-
-/// Several of the part a palette name names: its noun made plural, before
-/// any qualifier in brackets ("NPN BJTs (substrate)"). An initialism that
-/// ends in S stands for several as it is ("NMOS").
-fn plural(name: &str) -> String {
-    let (noun, qualifier) = name
-        .split_once(" (")
-        .map_or((name, None), |(noun, qualifier)| (noun, Some(qualifier)));
-    let last = noun.rsplit([' ', '-']).next().unwrap_or(noun);
-    let initialism = last.chars().all(|c| !c.is_ascii_lowercase());
-    let many = if initialism && last.ends_with('S') {
-        noun.to_owned()
-    } else if initialism {
-        format!("{noun}s")
-    } else if ["s", "x", "ch", "sh"].iter().any(|end| noun.ends_with(end)) {
-        format!("{noun}es")
-    } else if let Some(stem) = noun
-        .strip_suffix('y')
-        .filter(|stem| !stem.ends_with(['a', 'e', 'o', 'u']))
-    {
-        format!("{stem}ies")
-    } else {
-        format!("{noun}s")
-    };
-    match qualifier {
-        Some(qualifier) => format!("{many} ({qualifier}"),
-        None => many,
     }
 }
 
@@ -131,15 +78,14 @@ impl PartialEq for Counted {
 }
 
 /// Every context the hierarchy resolved, each once: a cell placed many
-/// times counts its devices once per placement through its multiplicity.
+/// times counts its parts once per placement through its multiplicity.
 fn census(projection: &DesignProjection) -> DesignCensus {
     let resolution = projection.hierarchy_resolution();
     let occurrences = &resolution.occurrences;
     let Some(root) = occurrences.root() else {
         return DesignCensus::default();
     };
-    let mut counts = BTreeMap::<(usize, Cow<'static, str>), usize>::new();
-    let mut subcircuits = 0_usize;
+    let mut parts = 0_usize;
     let mut cells = HashSet::new();
     let mut seen = HashSet::new();
     let mut stack = vec![root];
@@ -157,16 +103,15 @@ fn census(projection: &DesignProjection) -> DesignCensus {
         }
         match reference.and_then(|reference| schematic(projection, reference)) {
             Some(schematic) => {
-                for component in &schematic.document().components {
-                    if let Some(kind) = kind_of(component) {
-                        let count = counts.entry((palette_rank(&kind), kind)).or_default();
-                        *count = count.saturating_add(multiplicity);
-                    }
-                }
+                let own = schematic
+                    .document()
+                    .components
+                    .iter()
+                    .filter(|component| is_part(component))
+                    .count();
+                parts = parts.saturating_add(own.saturating_mul(multiplicity));
             }
-            None if node != root => {
-                subcircuits = subcircuits.saturating_add(multiplicity);
-            }
+            None if node != root => parts = parts.saturating_add(multiplicity),
             None => {}
         }
         stack.extend(occurrences.placed(node).map(|(_, child)| child));
@@ -175,11 +120,7 @@ fn census(projection: &DesignProjection) -> DesignCensus {
     DesignCensus {
         levels: depth(occurrences, root, &mut depths),
         cells: cells.len(),
-        devices: counts
-            .into_iter()
-            .map(|((_, kind), count)| (kind, count))
-            .chain((subcircuits > 0).then_some((Cow::Borrowed(SUBCIRCUIT), subcircuits)))
-            .collect(),
+        parts,
     }
 }
 
@@ -223,97 +164,41 @@ fn schematic<'a>(
     })
 }
 
-/// The kind a placed component is counted under: the name the palette
-/// gives it ("Resistor", "Zener Diode"). `None` for what the deck writes no
-/// element for, and for a cell instance, whose devices are counted in its
-/// own cell.
-fn kind_of(component: &Component) -> Option<Cow<'static, str>> {
+/// Whether a placed component is a part the deck writes an element for:
+/// not a probe, a port or a ground, which are the circuit's furniture, and
+/// not a cell instance, whose parts are counted in its own cell.
+fn is_part(component: &Component) -> bool {
     match component.kind {
         ComponentType::LoopProbe
         | ComponentType::DiffLoopProbe
         | ComponentType::RfPort
         | ComponentType::Ground
         | ComponentType::Port
-        | ComponentType::CellInstance => None,
-        kind if kind.spice_prefix().is_empty() => None,
-        _ => Some(component.kind_name()),
+        | ComponentType::CellInstance => false,
+        kind => !kind.spice_prefix().is_empty(),
     }
-}
-
-/// Where the palette lists the part `name` names, so the census reads in
-/// the shelf's order; a name no row carries follows every row.
-fn palette_rank(name: &str) -> usize {
-    rspice_schematic_editor::component_palette()
-        .iter()
-        .flat_map(|section| section.entries)
-        .position(|entry| entry.label == name)
-        .unwrap_or(usize::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The Hierarchy fact counts the parts after the levels and cells, one
+    /// part said as one.
     #[test]
-    fn a_device_is_counted_under_its_palette_name() {
-        let named = |kind, skin: Option<&str>| {
-            let mut component =
-                Component::new(1, kind, crate::state::Point::new(0, 0)).with_name_value("X1", "");
-            component.symbol_variant = skin.map(str::to_owned);
-            kind_of(&component)
+    fn the_hierarchy_fact_counts_its_parts() {
+        let census = |levels, cells, parts| DesignCensus {
+            levels,
+            cells,
+            parts,
         };
-        assert_eq!(named(ComponentType::Nmos, None).as_deref(), Some("NMOS"));
         assert_eq!(
-            named(ComponentType::Diode, Some("zener")).as_deref(),
-            Some("Zener Diode")
+            census(3, 6, 134).hierarchy_text(),
+            "3 levels \u{b7} 6 cells \u{b7} 134 parts"
         );
         assert_eq!(
-            named(ComponentType::PnpBjt4, None).as_deref(),
-            Some("PNP BJT (substrate)")
+            census(1, 1, 1).hierarchy_text(),
+            "1 level \u{b7} 1 cell \u{b7} 1 part"
         );
-        assert_eq!(
-            named(ComponentType::VoltageSourcePulse, None).as_deref(),
-            Some("Pulse Voltage Source")
-        );
-        assert_eq!(
-            named(ComponentType::Transformer, None).as_deref(),
-            Some("Transformer")
-        );
-        // A probe and a port are the circuit's furniture, not its devices;
-        // an instance is counted through its cell.
-        assert_eq!(named(ComponentType::LoopProbe, None), None);
-        assert_eq!(named(ComponentType::Ground, None), None);
-        assert_eq!(named(ComponentType::CellInstance, None), None);
-    }
-
-    #[test]
-    fn the_census_reads_its_counts_in_one_line() {
-        let census = DesignCensus {
-            levels: 2,
-            cells: 1,
-            devices: vec![
-                (Cow::Borrowed("Resistor"), 4),
-                (Cow::Borrowed("Voltage Source"), 1),
-                (Cow::Borrowed("NMOS"), 2),
-                (Cow::Borrowed("NPN BJT (substrate)"), 3),
-                (Cow::Borrowed("Battery"), 2),
-                (Cow::Borrowed("V-Switch (S)"), 2),
-                (Cow::Borrowed(SUBCIRCUIT), 2),
-            ],
-        };
-        assert_eq!(census.hierarchy_text(), "2 levels \u{b7} 1 cell");
-        assert_eq!(
-            census.devices_text(),
-            "4 Resistors \u{b7} 1 Voltage Source \u{b7} 2 NMOS \u{b7} 3 NPN BJTs (substrate) \
-             \u{b7} 2 Batteries \u{b7} 2 V-Switches (S) \u{b7} 2 Subcircuits"
-        );
-        assert_eq!(DesignCensus::default().devices_text(), "None");
-    }
-
-    #[test]
-    fn the_census_lists_kinds_in_the_palettes_order() {
-        assert!(palette_rank("Resistor") < palette_rank("Voltage Source"));
-        assert!(palette_rank("Voltage Source") < palette_rank("Zener Diode"));
-        assert_eq!(palette_rank("Subcircuit"), usize::MAX);
     }
 }

@@ -1,17 +1,21 @@
 //! The Overview's page: a band of facts over the latest run's outputs.
 //!
-//! The band stands under the tab strip, its facts in columns read down each
-//! column, as many columns as the page has room for. Each column is as wide
-//! as its labels and its widest value, and the columns pack from the left
-//! with the kit's gap between them, the room they leave after the last;
-//! where the page is short of room the widest give way and their values
-//! elide. Every fact is one row, and every column sets its values on one
-//! edge, the one its widest label leaves. One rule closes the band across
-//! the page. The outputs table fills the rest of the page, flush on all
-//! four sides; its head row is its title. Before any run the kit's empty
-//! state stands in the table's place and offers the plan's Run; after a
-//! run that measured nothing it says where outputs are added and offers
-//! Verify.
+//! The band stands under the tab strip in two equal halves: the design's
+//! facts in the first, the plan's and its runs' in the second. Both halves
+//! set their labels on one label column, so every value starts on one of
+//! two edges whatever the project's state, and every fact is one row at the
+//! panel's row height. A value's parts are joined by faint dots; a linked
+//! value is underlined only under the pointer or the keyboard. One rule
+//! closes the band across the page.
+//!
+//! The outputs table fills the rest of the page, its head row its title and
+//! the verdicts counted in its first head where the page has room. Each
+//! column of figures is as wide as its widest figure and reads from the
+//! right; each column of words is as wide as its widest words; what the
+//! columns leave stays after the last one, where the head's band and the
+//! row rules run on to the page's edge. Before any run the kit's empty
+//! state stands in the table's place and offers the plan's Run; after a run
+//! that measured nothing it says where outputs are added and offers Verify.
 //!
 //! A linked value takes its action on a click or Enter; a row takes its
 //! action on Enter or a double-click, and its context menu offers the same
@@ -20,30 +24,31 @@
 use egui::{Align, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use crate::ui::panels::{
-    FACT_GROUP_GAP, FACT_MARK_ROOM, Fact, PANEL_INSET, WorkbenchIcon, elide_text,
-    empty_state_with_actions, fact_label_width, fact_row_width, fact_rows_on, property_row_height,
+    FACT_MARK_ROOM, PANEL_INSET, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, WorkbenchIcon, elide_text,
+    empty_state_with_actions, fact_label_width, paint_problem_mark, property_row_height,
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::Button;
 use crate::ui::widgets::table::{
-    Align as Side, Cell, Column, DataTable, TABLE_EDGE_INSET, TableResponse, TableState,
-    Tone as Ink,
+    Cell, Column, DataTable, TABLE_EDGE_INSET, TableResponse, TableState, Tone as Ink,
+    fitted_standard_width,
 };
 
 use super::snapshot::{Action, Outputs, OverviewSnapshot, SpecificationLine, SummaryFact};
 use super::{OverviewIntent, Tone};
 
-/// The width the band counts a column at when it sets as many columns as
-/// the page has room for, up to [`BAND_COLUMNS_MOST`].
-const BAND_COLUMN: f32 = 400.0;
-const BAND_COLUMNS_MOST: usize = 4;
 /// Room above and below the band's rows, so they sit clear of the rules.
 const BAND_PAD: f32 = 4.0;
-/// The least width of a column of the outputs table. Every column has the
-/// same least and the same share of what is over, so the columns stand
-/// equal across the page, none stretched alone.
-const COLUMN_LEAST: f32 = 96.0;
+/// The facts the band sets in its second half: the plan, or the deck a
+/// deck-driven project runs, and its runs. Every other fact is the
+/// design's, in the first half.
+const RUN_FACTS: [&str; 4] = ["Plan", "Runs", "Latest run", "Analyses"];
+/// The gap between the band's label column and its values, as the kit's
+/// fact rows keep it.
+const LABEL_GAP: f32 = 8.0;
+/// What stands between one fact's parts.
+const PART_JOIN: &str = " \u{b7} ";
 
 /// The page, and what the reader asked of it.
 pub(super) fn page(
@@ -67,16 +72,29 @@ pub(super) fn page(
         note(&mut child, text);
     }
     match &snapshot.outputs {
-        Outputs::Judged { spread, rows } => judged(&mut child, *spread, rows, table, &mut asked),
+        Outputs::Judged { spread, rows } => {
+            let tally = snapshot.outputs.tally().unwrap_or_default();
+            judged(&mut child, *spread, rows, &tally, table, &mut asked);
+        }
         Outputs::Measured(rows) => {
-            let columns = [words("Output"), numbers("Value")];
+            let cells = rows
+                .iter()
+                .map(|line| [Cell::text(&line.output), Cell::number(&line.value)])
+                .collect::<Vec<_>>();
+            let fitted = |index: usize, head: &str| {
+                fitted_standard_width(&child, head, cells.iter().map(|row| &row[index]))
+            };
+            let columns = [
+                Column::name("Output", fitted(0, "Output")).unsortable(),
+                Column::number("Value", fitted(1, "Value")).unsortable(),
+            ];
+            let height = child.available_height().max(1.0);
             let response = DataTable::new(TABLE, &columns, rows.len())
                 .state(table)
-                .max_height(child.available_height().max(1.0))
-                .show(&mut child, |row| {
-                    let line = &rows[row];
-                    vec![Cell::text(&line.output), Cell::number(&line.value)]
-                });
+                .standard_rows()
+                .row_height(property_row_height(&child))
+                .max_height(height)
+                .show(&mut child, |row| cells[row].to_vec());
             asked.rows(&response, |row| {
                 rows.get(row).map(|line| line.action.clone())
             });
@@ -103,52 +121,34 @@ pub(super) fn page(
 
 const TABLE: &str = "workbench.project.overview.outputs";
 
-/// The band of `facts` across the top of `page`, closed by its rule; the
-/// rect it stands in.
+/// The band of `facts` across the top of `page`, in its two halves, closed
+/// by its rule; the rect it stands in.
 fn band(ui: &mut Ui, page: Rect, facts: &[SummaryFact], asked: &mut Asked) -> Rect {
-    let fit = (page.width() / BAND_COLUMN).floor() as usize;
-    let columns = fit.clamp(1, BAND_COLUMNS_MOST).min(facts.len().max(1));
-    let rows = facts.len().div_ceil(columns).max(1);
-    let height = rows as f32 * property_row_height(ui) + 2.0 * BAND_PAD;
-    let band = Rect::from_min_size(page.min, vec2(page.width(), height));
-    let columns = facts.chunks(rows).collect::<Vec<_>>();
-    // Each column's label column, as wide as its widest label with room for
-    // a mark, so every value in a column starts on one edge, marked or not,
-    // whatever the project's state.
-    let labels = columns
+    let (run, design): (Vec<&SummaryFact>, Vec<&SummaryFact>) = facts
         .iter()
-        .map(|column| fact_label_width(ui, column.iter().map(|fact| fact.label)) + FACT_MARK_ROOM)
-        .collect::<Vec<_>>();
-    let widths = column_widths(ui, &columns, &labels, page.width());
-    let mut left = page.left();
-    for (index, ((column, label_width), width)) in
-        columns.iter().zip(labels).zip(widths).enumerate()
-    {
-        let rect = Rect::from_min_max(
-            pos2(left, band.top() + BAND_PAD),
-            pos2(left + width, band.bottom() - BAND_PAD),
-        );
-        left += width + COLUMN_STEP;
-        let mut child = ui.new_child(
-            UiBuilder::new()
-                .id_salt(("workbench.project.overview.band", index))
-                .max_rect(rect)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        child.spacing_mut().item_spacing = Vec2::ZERO;
-        let shown = column
-            .iter()
-            .map(|fact| {
-                let link = fact.link.as_ref().filter(|link| link.enabled);
-                Fact::new(fact.label, &fact.value)
-                    .marked(fact.tone.problem())
-                    .linked(link.map(|link| link.label))
-            })
-            .collect::<Vec<_>>();
-        if let Some(followed) = fact_rows_on(&mut child, &shown, label_width)
-            && let Some(link) = &column[followed].link
-        {
-            asked.take(link);
+        .partition(|fact| RUN_FACTS.contains(&fact.label));
+    let row = property_row_height(ui);
+    let rows = design.len().max(run.len()).max(1);
+    let band = Rect::from_min_size(
+        page.min,
+        vec2(page.width(), rows as f32 * row + 2.0 * BAND_PAD),
+    );
+    // One label column for both halves, with room for a mark, so a marked
+    // value starts where a plain one does.
+    let label_width = fact_label_width(ui, facts.iter().map(|fact| fact.label)) + FACT_MARK_ROOM;
+    let middle = (page.left() + page.width() / 2.0).round();
+    for (half, left, right) in [
+        (&design, page.left(), middle),
+        (&run, middle, page.right()),
+    ] {
+        for (line, fact) in half.iter().enumerate() {
+            let top = band.top() + BAND_PAD + line as f32 * row;
+            let rect = Rect::from_min_max(pos2(left, top), pos2(right, top + row));
+            if band_fact(ui, rect, label_width, fact)
+                && let Some(link) = &fact.link
+            {
+                asked.take(link);
+            }
         }
     }
     let t = Tokens::get(ui.ctx());
@@ -160,84 +160,121 @@ fn band(ui: &mut Ui, page: Rect, facts: &[SummaryFact], asked: &mut Asked) -> Re
     band
 }
 
-/// What separates one column of the band from the next: each column's rows
-/// keep the panel's inset on both sides, and the kit's gap stands between
-/// one column's values and the next column's labels.
-const COLUMN_STEP: f32 = FACT_GROUP_GAP - 2.0 * PANEL_INSET;
-
-/// Each of the band's `columns` as wide as its label column, `labels`, and
-/// its widest value whole, on the panel's insets. Where the page's `room`
-/// is short, the widest columns give way to one width and their values
-/// elide.
-fn column_widths(ui: &Ui, columns: &[&[SummaryFact]], labels: &[f32], room: f32) -> Vec<f32> {
-    let fitted = columns
-        .iter()
-        .zip(labels)
-        .map(|(column, label)| {
-            // A value is set in its label's face.
-            let value = fact_label_width(ui, column.iter().map(|fact| fact.value.as_str()));
-            fact_row_width(*label, value)
-        })
-        .collect::<Vec<_>>();
-    let room = (room - COLUMN_STEP * columns.len().saturating_sub(1) as f32).max(0.0);
-    if fitted.iter().sum::<f32>() <= room {
-        return fitted;
+/// One fact in `rect`: its label on the label column `label_width` wide,
+/// its mark hung in front of its value, and its value, its parts joined by
+/// faint dots and the whole of it faint when it has nothing to state yet.
+/// Whether its linked value was followed, by a click or by Enter on it.
+fn band_fact(ui: &mut Ui, rect: Rect, label_width: f32, fact: &SummaryFact) -> bool {
+    let t = Tokens::get(ui.ctx());
+    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let left = rect.left() + PANEL_INSET;
+    let label = elide_text(ui, fact.label, &font, label_width);
+    painter.text(
+        pos2(left, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        t.color.text_dim,
+    );
+    let value_left = left + label_width + LABEL_GAP;
+    if let Some(problem) = fact.tone.problem() {
+        paint_problem_mark(
+            &painter,
+            Rect::from_center_size(
+                pos2(
+                    value_left - PROBLEM_MARK_GAP - PROBLEM_MARK_SIDE * 0.5,
+                    rect.center().y,
+                ),
+                Vec2::splat(PROBLEM_MARK_SIDE),
+            ),
+            problem,
+        );
     }
-    let mut ascending = fitted.clone();
-    ascending.sort_by(f32::total_cmp);
-    let mut rest = room;
-    let mut most = rest;
-    for (index, width) in ascending.iter().enumerate() {
-        let share = rest / (ascending.len() - index) as f32;
-        if *width > share {
-            most = share;
-            break;
+    let ink = if fact.absent {
+        t.color.text_faint
+    } else {
+        t.color.text
+    };
+    let mut job = egui::text::LayoutJob::default();
+    for (index, part) in fact.value.split(PART_JOIN).enumerate() {
+        if index > 0 {
+            job.append(
+                PART_JOIN,
+                0.0,
+                egui::TextFormat::simple(font.clone(), t.color.text_faint),
+            );
         }
-        rest -= width;
+        job.append(part, 0.0, egui::TextFormat::simple(font.clone(), ink));
     }
-    fitted.into_iter().map(|width| width.min(most)).collect()
+    job.wrap = egui::text::TextWrapping {
+        max_width: (rect.right() - PANEL_INSET - value_left).max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('\u{2026}'),
+    };
+    let galley = painter.layout_job(job);
+    let cut = galley.elided;
+    let at = pos2(value_left, rect.center().y - galley.size().y * 0.5);
+    let words = Rect::from_min_size(at, galley.size());
+    painter.galley(at, galley, t.color.text);
+
+    let id = ui.id().with(("workbench.project.overview.fact", fact.label));
+    let response = ui.interact(rect, id, Sense::hover());
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(fact.label);
+        node.set_value(fact.value.as_str());
+        if let Some(problem) = fact.tone.problem() {
+            // The mark is the row's only statement of severity, and a
+            // screen reader cannot see it.
+            node.set_description(problem.announcement());
+        }
+    });
+    if cut {
+        response.on_hover_text(format!("{}: {}", fact.label, fact.value));
+    }
+    let Some(link) = fact.link.as_ref().filter(|link| link.enabled) else {
+        return false;
+    };
+    let link = ui
+        .interact(words.intersect(rect), id.with("link"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(link.label);
+    link.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), &fact.value)
+    });
+    if link.hovered() || link.has_focus() {
+        painter.hline(
+            words.x_range(),
+            words.bottom() - 0.5,
+            Stroke::new(1.0, t.color.text),
+        );
+    }
+    theme::paint_focus_ring(ui, &link, link.rect);
+    link.clicked()
 }
 
 /// Verify's verdicts, one row a specification: a swept run's spread, its
 /// least and greatest values and where the worst was, headed by `spread`;
-/// else a run's one value.
+/// else a run's one value. `tally` counts the verdicts in the first head
+/// where the page has room for it.
 fn judged(
     ui: &mut Ui,
     spread: Option<&str>,
     rows: &[SpecificationLine],
+    tally: &str,
     table: &mut TableState,
     asked: &mut Asked,
 ) {
-    let columns = match spread {
-        Some(worst) => vec![
-            words("Output"),
-            numbers("Spec"),
-            numbers("Min"),
-            numbers("Max"),
-            words(worst),
-            numbers("Margin"),
-            words("Verdict"),
-        ],
-        None => vec![
-            words("Output"),
-            numbers("Value"),
-            numbers("Spec"),
-            numbers("Margin"),
-            words("Verdict"),
-        ],
-    };
-    let response = DataTable::new(TABLE, &columns, rows.len())
-        .state(table)
-        .max_height(ui.available_height().max(1.0))
-        .show(ui, |row| {
-            let line = &rows[row];
+    let number = |text: &Option<String>| text.as_ref().map_or_else(Cell::absent, Cell::number);
+    let cells = rows
+        .iter()
+        .map(|line| {
             let output = Cell::text(&line.output);
             let output = match &line.measurement {
                 Some(measurement) => output.hint(format!("Measurement {measurement}")),
                 None => output,
             };
-            let number =
-                |text: &Option<String>| text.as_ref().map_or_else(Cell::absent, Cell::number);
             let verdict = line.verdict.map_or_else(Cell::absent, |(word, tone)| {
                 let cell = Cell::text(word);
                 match tone {
@@ -264,22 +301,63 @@ fn judged(
                     verdict,
                 ],
             }
-        });
+        })
+        .collect::<Vec<_>>();
+    // Each head, and whether its column holds figures.
+    let heads = match spread {
+        Some(worst) => vec![
+            ("Output", false),
+            ("Spec", true),
+            ("Min", true),
+            ("Max", true),
+            (worst, false),
+            ("Margin", true),
+            ("Verdict", false),
+        ],
+        None => vec![
+            ("Output", false),
+            ("Value", true),
+            ("Spec", true),
+            ("Margin", true),
+            ("Verdict", false),
+        ],
+    };
+    let fitted = |index: usize, head: &str| {
+        fitted_standard_width(ui, head, cells.iter().map(|row| &row[index]))
+    };
+    let widths = heads
+        .iter()
+        .enumerate()
+        .map(|(index, (head, _))| fitted(index, head))
+        .collect::<Vec<_>>();
+    let counted = Column::name("Output", 0.0).note(tally);
+    let counted_width = fitted(0, &counted.head_words());
+    let fits = widths.iter().sum::<f32>() - widths[0] + counted_width
+        <= ui.available_width() - 2.0 * PANEL_INSET;
+    let columns = heads
+        .iter()
+        .zip(widths)
+        .enumerate()
+        .map(|(index, ((head, figures), width))| {
+            let column = if index == 0 && fits {
+                Column::name(*head, counted_width).note(tally)
+            } else if *figures {
+                Column::number(*head, width)
+            } else {
+                Column::name(*head, width)
+            };
+            column.unsortable()
+        })
+        .collect::<Vec<_>>();
+    let response = DataTable::new(TABLE, &columns, rows.len())
+        .state(table)
+        .standard_rows()
+        .row_height(property_row_height(ui))
+        .max_height(ui.available_height().max(1.0))
+        .show(ui, |row| cells[row].clone());
     asked.rows(&response, |row| {
         rows.get(row).map(|line| line.action.clone())
     });
-}
-
-/// A column of words, as wide as every other column of the table.
-fn words(head: &str) -> Column {
-    Column::name(head, COLUMN_LEAST).unsortable()
-}
-
-/// A column of numbers, right-aligned, as wide as every other column.
-fn numbers(head: &str) -> Column {
-    Column::name(head, COLUMN_LEAST)
-        .align(Side::Right)
-        .unsortable()
 }
 
 /// What the reader asked of the page this frame: an action to take now,

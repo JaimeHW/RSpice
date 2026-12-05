@@ -1,13 +1,15 @@
 //! The Project Overview: the project's summary, as a band of facts over
 //! one table.
 //!
-//! The band states the plan, what the design is made of, what it depends
-//! on, how its checks went, and the latest run: how it went, what it
-//! analysed and on what engine. A fact whose value leads somewhere links
-//! there. The table under it is the latest run's outputs, each judged as
-//! Verify judges it, and each row opens Verify on its specification. What
-//! the inspector beside the page holds, and edits — the top cell, the
-//! configuration runs use, the technology — the page does not say again.
+//! The band states the design in one half — how deep and wide its
+//! hierarchy is and how many parts it holds, how its checks went, what it
+//! depends on — and the plan and its runs in the other: the plan, how the
+//! latest run went, and what it analysed. A fact whose value leads
+//! somewhere links there. The table under it is the latest run's outputs,
+//! each judged as Verify judges it, the verdicts counted in its head, and
+//! each row opens Verify on its specification. What the inspector beside
+//! the page holds, and edits — the top cell, the configuration runs use,
+//! the technology — the page does not say again.
 //!
 //! This surface is a projection of authoritative project, lifecycle, design,
 //! validation, simulation, and model state. It deliberately does not infer

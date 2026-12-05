@@ -397,7 +397,7 @@ fn netlist_first_project_app() -> RSpiceApp {
     app
 }
 
-fn painted_project_page(size: egui::Vec2, mut pass: impl FnMut(&mut Ui)) -> String {
+pub(super) fn painted_project_page(size: egui::Vec2, mut pass: impl FnMut(&mut Ui)) -> String {
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let output = ctx.run_ui(
@@ -437,12 +437,12 @@ fn the_overview_states_the_project_from_live_state() {
         for (expected, times) in [
             ("Plan", 1),
             ("Hierarchy", 1),
-            ("Devices", 1),
+            ("Devices", 0),
             ("Dependencies", 2),
             ("Checks", 1),
             ("Latest run", 1),
             ("Analyses", 1),
-            ("Engine", 1),
+            ("Engine", 0),
             ("1 error \u{b7} 1 warning", 1),
             ("R3 has an unconnected pin", 0),
             ("Output", 1),
