@@ -368,14 +368,14 @@ fn focused_keyboard_context_row_activates_with_enter_or_space() {
 
         let _ = ctx.run_ui(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                render_context_contents(ui, state, &symbol_context, 27.0, true);
+                render_context_contents(ui, state, &symbol_context, true);
             });
         });
 
         let mut key_still_available = true;
         let _ = ctx.run_ui(context_key_input(key), |root| {
             egui::CentralPanel::default().show(root, |ui| {
-                render_context_contents(ui, state, &symbol_context, 27.0, false);
+                render_context_contents(ui, state, &symbol_context, false);
                 key_still_available = ui
                     .ctx()
                     .input_mut(|input| input.consume_key(Modifiers::NONE, key));
@@ -429,7 +429,7 @@ fn the_arrows_reach_a_greyed_canvas_row_and_it_says_why() {
         let mut left = false;
         let output = ctx.run_ui(input, |root| {
             egui::CentralPanel::default().show(root, |ui| {
-                render_context_contents(ui, state, &symbol_context, 27.0, focus_first);
+                render_context_contents(ui, state, &symbol_context, focus_first);
                 left = key.is_some_and(|key| {
                     ui.ctx()
                         .input_mut(|input| input.consume_key(Modifiers::NONE, key))
@@ -908,13 +908,10 @@ fn render_context_contents(
     ui: &mut Ui,
     state: &mut AppState,
     symbol_context: &SchematicSymbolContext,
-    row_height: f32,
     focus_first: bool,
 ) {
     let view = context_menu_view(state, symbol_context, ui.ctx()).expect("context target");
-    if let Some(request) =
-        context_surface::render_context_contents(ui, &view, row_height, focus_first)
-    {
+    if let Some(request) = context_surface::render_context_contents(ui, &view, focus_first) {
         apply_context_request(state, request, symbol_context);
     }
 }
@@ -1985,7 +1982,7 @@ fn a_pin_ends_no_connection_row_marks_the_pin_and_clears_it() {
             },
             |root| {
                 egui::CentralPanel::default().show(root, |ui| {
-                    render_context_contents(ui, &mut app.state, &symbol_context, 27.0, false);
+                    render_context_contents(ui, &mut app.state, &symbol_context, false);
                 });
             },
         );

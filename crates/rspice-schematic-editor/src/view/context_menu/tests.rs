@@ -46,7 +46,7 @@ fn a_menu_with_nothing_to_name_has_no_header() {
         rspice_ui_kit::Theme::default().apply(&ctx);
         let view = one_row_view(summary);
         ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = render_context_contents(ui, &view, DESKTOP_ROW_HEIGHT, false);
+            let _ = render_context_contents(ui, &view, false);
         })
         .shapes
         .into_iter()

@@ -23,8 +23,9 @@ const DESKTOP_WIDTH: f32 = 286.0;
 /// From the window's edges to a menu's, which is as tall as its rows up to
 /// the window's height less these.
 const DESKTOP_VIEWPORT_INSET: f32 = 6.0;
-/// Every menu's row under a fine pointer.
-const DESKTOP_ROW_HEIGHT: f32 = tokens::MENU_ROW_HEIGHT;
+/// Every row's height, under a pointer or a finger: a menu a long press
+/// opens is as dense as one a right-click opens.
+const ROW_HEIGHT: f32 = tokens::MENU_ROW_HEIGHT;
 const DESKTOP_RADIUS: u8 = 3;
 /// The widest a menu a long press opens grows, about the width iPadOS gives
 /// a context menu; one whose rows need less is as wide as they need.
@@ -32,7 +33,6 @@ const TOUCH_MAX_WIDTH: f32 = 280.0;
 const TOUCH_VIEWPORT_INSET: f32 = 8.0;
 const TOUCH_MAX_HEIGHT: f32 = 560.0;
 const TOUCH_VIEWPORT_FRACTION: f32 = 0.70;
-const TOUCH_ROW_HEIGHT: f32 = 44.0;
 const TOUCH_RADIUS: u8 = 7;
 /// A fingertip's breadth. A menu a long press opens keeps this much of the
 /// screen around the press clear, so the finger hides none of it.
@@ -551,7 +551,7 @@ pub fn show<B: MenuBinding, A: MenuAction>(
         .show(ui, |ui| {
             ui.set_min_width(content_width);
             ui.set_max_width(content_width);
-            request = render_context_contents(ui, view, geometry.row_height, opened_this_frame);
+            request = render_context_contents(ui, view, opened_this_frame);
         });
     });
     if let Some(popup_response) = &popup_response {
@@ -580,7 +580,6 @@ struct ContextRow {
 pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
     ui: &mut Ui,
     view: &ContextMenuView<B, A>,
-    row_height: f32,
     focus_first: bool,
 ) -> Option<ContextMenuRequest<B, A>> {
     if let Some(summary) = &view.summary {
@@ -613,7 +612,6 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
                     },
                     true,
                     "",
-                    row_height,
                 )
             })
             .inner;
@@ -630,7 +628,7 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
         let selected = view.binding.holds(choice.target);
         let response = ui
             .push_id(("schematic-context-choice", index), |ui| {
-                choice_item(ui, choice, selected, row_height)
+                choice_item(ui, choice, selected)
             })
             .inner;
         let activated = menu_row_keyboard_activated(ui, &response) || response.clicked();
@@ -665,7 +663,6 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
                             },
                             enabled,
                             reason,
-                            row_height,
                         )
                     })
                     .inner;
@@ -921,7 +918,6 @@ fn menu_item(
     item: MenuItem<'_>,
     enabled: bool,
     disabled_reason: &'static str,
-    row_height: f32,
 ) -> Response {
     let MenuItem {
         icon,
@@ -933,7 +929,7 @@ fn menu_item(
     // walk every row a reader can see, as the menu bar's do, and the row
     // says why it is grey.
     let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), row_height),
+        vec2(ui.available_width(), ROW_HEIGHT),
         if enabled {
             Sense::click()
         } else {
@@ -971,9 +967,9 @@ fn menu_item(
 
 /// One object under a long press: its name, its kind at the right end,
 /// and a check when it is the selection.
-fn choice_item(ui: &mut Ui, choice: &ChooserRow, selected: bool, row_height: f32) -> Response {
+fn choice_item(ui: &mut Ui, choice: &ChooserRow, selected: bool) -> Response {
     let (rect, response) =
-        ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
+        ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let kind = kind_label(choice.target);
     let name = format!("{kind} {}", choice.identity).trim_end().to_owned();
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, &name));
@@ -1247,7 +1243,6 @@ impl ContextIcon {
 struct SurfaceGeometry {
     width: f32,
     max_height: f32,
-    row_height: f32,
     radius: u8,
     header: f32,
     /// How many rows and rules the menu being placed is made of.
@@ -1280,7 +1275,6 @@ impl SurfaceGeometry {
             Self {
                 width: (viewport.x - 2.0 * TOUCH_VIEWPORT_INSET).clamp(1.0, TOUCH_MAX_WIDTH),
                 max_height: (viewport.y * TOUCH_VIEWPORT_FRACTION).min(TOUCH_MAX_HEIGHT),
-                row_height: TOUCH_ROW_HEIGHT,
                 radius: TOUCH_RADIUS,
                 header: HEADER_HEIGHT,
                 commands,
@@ -1290,7 +1284,6 @@ impl SurfaceGeometry {
             Self {
                 width: DESKTOP_WIDTH,
                 max_height: (viewport.y - 2.0 * DESKTOP_VIEWPORT_INSET).max(1.0),
-                row_height: DESKTOP_ROW_HEIGHT,
                 radius: DESKTOP_RADIUS,
                 header: HEADER_HEIGHT,
                 commands,
@@ -1301,7 +1294,7 @@ impl SurfaceGeometry {
 
     fn outer_height(self) -> f32 {
         (self.header
-            + self.commands as f32 * self.row_height
+            + self.commands as f32 * ROW_HEIGHT
             + self.separators as f32 * SEPARATOR_HEIGHT
             + SURFACE_BORDER_WIDTH)
             .min(self.max_height)
