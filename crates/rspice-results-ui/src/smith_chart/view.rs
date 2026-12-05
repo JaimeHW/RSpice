@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use num_complex::Complex64;
+use rspice_results::smith::smith_trace_inks;
 use rspice_results::{network_matrix::impedance_from_gamma, waveform::HeldColumn};
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_column_reading};
@@ -1050,23 +1051,17 @@ pub fn show(
     })
 }
 
-/// The ink each trace is drawn in: the colour of its place among the traces
-/// the chart draws, so the loci a reader adds never repeat a colour before
-/// the palette runs out. A trace the chart does not draw has none.
+/// The ink each trace is drawn in, by [`smith_trace_inks`]: the terms the
+/// chart opens with keep the first colours, so none changes colour when
+/// another is added or taken off, and every other trace drawn takes the next.
+/// A trace the chart does not draw has none.
 fn drawn_inks(
     traces: &[SmithPlotTrace<'_>],
     palette: &[egui::Color32],
 ) -> Vec<Option<egui::Color32>> {
-    let mut drawn = 0;
-    traces
-        .iter()
-        .map(|trace| {
-            trace.visible.then(|| {
-                let ink = palette[drawn % palette.len()];
-                drawn += 1;
-                ink
-            })
-        })
+    smith_trace_inks(traces.iter().map(|trace| (trace.name, trace.visible)))
+        .into_iter()
+        .map(|ink| ink.map(|ink| palette[ink % palette.len()]))
         .collect()
 }
 

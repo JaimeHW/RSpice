@@ -39,6 +39,38 @@ pub fn network_term_order(term: &str) -> (bool, u8, &str) {
     (term.contains('['), mode, term)
 }
 
+/// The place in the trace colours of each locus a Smith chart draws, from
+/// each trace's name and whether the chart draws it, in the chart's order;
+/// `None` for a trace not drawn. The network terms the chart opens with keep
+/// the first colours, drawn or not, so neither taking one off nor adding a
+/// term recolours them; every other trace drawn takes the next colours in
+/// order.
+#[must_use]
+pub fn smith_trace_inks<'a>(
+    traces: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Vec<Option<usize>> {
+    let traces = traces.into_iter().collect::<Vec<_>>();
+    let opening = traces
+        .iter()
+        .filter(|(name, _)| network_term_opens_drawn(name))
+        .count();
+    let (mut first, mut rest) = (0, opening);
+    traces
+        .into_iter()
+        .map(|(name, drawn)| {
+            let next = if network_term_opens_drawn(name) {
+                &mut first
+            } else if drawn {
+                &mut rest
+            } else {
+                return None;
+            };
+            *next += 1;
+            drawn.then_some(*next - 1)
+        })
+        .collect()
+}
+
 /// The modes a mixed-mode term is spelled with, `('d', 'c')` for `Sdc21`;
 /// `None` for a physical term.
 fn mode_pair(term: &str) -> Option<(char, char)> {
@@ -175,6 +207,36 @@ mod tests {
         assert!(network_term_opens_drawn("S11[k=(1,-1),m=(1,-1)]"));
         assert!(!network_term_opens_drawn("S11[k=(1,-1),m=(0,0)]"));
         assert!(!network_term_opens_drawn("V(out)"));
+    }
+
+    /// The terms a network opens with keep the first colours, drawn or not,
+    /// and every other locus drawn takes the next colours in order.
+    #[test]
+    fn the_terms_a_chart_opens_with_keep_the_first_colours() {
+        let two_port = |drawn: [bool; 4]| {
+            smith_trace_inks(["S11", "S12", "S21", "S22"].into_iter().zip(drawn))
+        };
+        assert_eq!(
+            two_port([true, false, false, true]),
+            [Some(0), None, None, Some(1)]
+        );
+        assert_eq!(
+            two_port([false, false, true, true]),
+            [None, None, Some(2), Some(1)],
+            "S22 keeps its colour with S11 off and S21 added"
+        );
+        assert_eq!(
+            smith_trace_inks(
+                ["Sdd11", "Sdd12", "Sdd22", "Sdc21", "Scc11", "Scc22"]
+                    .into_iter()
+                    .zip([true, false, true, true, true, true])
+            ),
+            [Some(0), None, Some(1), Some(4), Some(2), Some(3)]
+        );
+        assert_eq!(
+            smith_trace_inks([("V(out)", true), ("V(in)/I(V1)", true)]),
+            [Some(0), Some(1)]
+        );
     }
 
     /// A differential network lists its differential terms first, then each

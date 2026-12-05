@@ -225,8 +225,7 @@ fn drawn_loci(plot: &SemanticPlot) -> Vec<String> {
 
 /// A network prints the terms its sheet draws: reflection terms, not
 /// transmission terms, each switched as the reader switched it, and each in
-/// the colour of its place among the loci drawn, as the sheet's legend lists
-/// them.
+/// the colour it has on the sheet, where the reflections keep the first two.
 #[test]
 fn a_smith_print_draws_the_network_terms_the_sheet_draws() {
     let run = completed(
@@ -254,12 +253,12 @@ fn a_smith_print_draws_the_network_terms_the_sheet_draws() {
     let plot = quick_smith_plot(&source, &switched).unwrap();
     assert_eq!(drawn_loci(&plot), ["S21", "S22"]);
     assert_eq!(plot.captions[0].text, "Z\u{2080} = 75 \u{3a9}");
-    assert_eq!(plot.trace_slots(), [0, 1]);
+    assert_eq!(plot.trace_slots(), [2, 1], "S22 keeps its colour");
 }
 
 /// A mixed-mode network prints the reflections of its two pure modes,
 /// differential first, as its sheet opens; a conversion the reader added
-/// prints in its place among them.
+/// prints in its place among them, in a colour of its own.
 #[test]
 fn a_mixed_mode_smith_print_draws_the_pure_mode_reflections() {
     let mut waveforms = Vec::new();
@@ -289,6 +288,7 @@ fn a_mixed_mode_smith_print_draws_the_pure_mode_reflections() {
         drawn_loci(&plot),
         ["Sdd11", "Sdd22", "Sdc21", "Scc11", "Scc22"]
     );
+    assert_eq!(plot.trace_slots(), [0, 1, 4, 2, 3]);
 }
 
 /// The admittance grid is the impedance grid reflected through the centre;

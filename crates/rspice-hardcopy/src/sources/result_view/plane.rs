@@ -11,7 +11,7 @@ use rspice_results::nyquist::{
     LOOP_GAIN_LOCUS_LABEL, NyquistData, NyquistMargin, loop_gain_traces,
 };
 use rspice_results::smith::{
-    ResponseReading, SmithGrid, network_term_opens_drawn, network_term_order,
+    ResponseReading, SmithGrid, network_term_opens_drawn, network_term_order, smith_trace_inks,
 };
 
 /// The plot area every plane fills, in micrometres.
@@ -201,6 +201,9 @@ struct Locus {
     label: String,
     points: Vec<(f64, f64)>,
     companion: bool,
+    /// Its place in the sheet's trace colours, when the sheet keeps it one
+    /// that does not follow its place among the loci drawn.
+    palette_slot: Option<u16>,
 }
 
 /// The plane's page: its loci over its rulings.
@@ -226,9 +229,7 @@ fn plane_plot(
                     .map(|(re, im)| (re.to_bits(), im.to_bits()))
                     .collect(),
                 companion: locus.companion,
-                // Each takes the colour of its place among the loci drawn, as
-                // the sheet colours them.
-                palette_slot: None,
+                palette_slot: locus.palette_slot,
                 key: None,
             })
         })
@@ -330,6 +331,7 @@ fn polar_loci<W: AsRef<RetainedWaveform>>(
                 label: waveform.name.clone(),
                 points,
                 companion: false,
+                palette_slot: None,
             }))
         })
         .collect()
@@ -406,10 +408,10 @@ struct SmithLoci {
 /// What the Smith sheet draws from one analysis. A network draws its terms
 /// as the chart opens them, each port's reflection in one mode on and every
 /// other term off, each switched as the reader switched it, in the sheet's
-/// order; each takes the colour of its place among the loci drawn, as the
-/// sheet's legend lists them. Any other analysis draws the responses the
-/// reader listed, in order, each read through the sheet's Γ, Z or Y reading
-/// against its Z₀.
+/// order; each takes the colour it has on the sheet, where the terms the
+/// chart opens with keep the first colours. Any other analysis draws the
+/// responses the reader listed, in order, each read through the sheet's Γ, Z
+/// or Y reading against its Z₀.
 fn smith_loci<W: AsRef<RetainedWaveform>>(
     active: &RetainedQuickViewSource<'_, W>,
     sheet: &QuickSmithSettings,
@@ -426,6 +428,7 @@ fn smith_loci<W: AsRef<RetainedWaveform>>(
         waveforms.sort_by(|left, right| {
             network_term_order(&left.name).cmp(&network_term_order(&right.name))
         });
+        let mut terms = Vec::new();
         for waveform in waveforms {
             let Some(identity) = rspice_results::network_matrix::trace_identity(&waveform.name)
             else {
@@ -455,10 +458,20 @@ fn smith_loci<W: AsRef<RetainedWaveform>>(
                 } else {
                     &waveform.name
                 };
-            if network_term_opens_drawn(name) == sheet.toggled.iter().any(|toggled| toggled == name)
-            {
+            let drawn = network_term_opens_drawn(name)
+                != sheet.toggled.iter().any(|toggled| toggled == name);
+            terms.push((waveform, complex, name, identity, drawn));
+        }
+        // Each takes the colour it has on the sheet.
+        let inks = smith_trace_inks(
+            terms
+                .iter()
+                .map(|(_, _, name, _, drawn)| (name.as_str(), *drawn)),
+        );
+        for ((waveform, complex, name, identity, _), ink) in terms.into_iter().zip(inks) {
+            let Some(ink) = ink else {
                 continue;
-            }
+            };
             if identity.output_port == identity.input_port && identity.physical_ports {
                 references.extend(
                     identity
@@ -475,6 +488,7 @@ fn smith_loci<W: AsRef<RetainedWaveform>>(
                 label: name.clone(),
                 points: complex_points(name, &complex.real, &complex.imag)?,
                 companion: false,
+                palette_slot: Some(u16::try_from(ink).unwrap_or(u16::MAX)),
             });
         }
         return Ok(SmithLoci {
@@ -523,6 +537,7 @@ fn smith_loci<W: AsRef<RetainedWaveform>>(
             label: text.clone(),
             points,
             companion: false,
+            palette_slot: None,
         });
     }
     Ok(SmithLoci {
@@ -754,12 +769,14 @@ fn nyquist_loci<W: AsRef<RetainedWaveform>>(
             label: label.to_owned(),
             points: points.clone(),
             companion: false,
+            palette_slot: None,
         });
         loci.push(Locus {
             identity: identity(mirror),
             label: mirror.to_owned(),
             points: points.iter().map(|(re, im)| (*re, -im)).collect(),
             companion: true,
+            palette_slot: None,
         });
     };
     if let Some((real, imaginary)) = loop_gain_traces(analysis.analysis_type, &analysis.waveforms) {

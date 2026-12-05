@@ -364,8 +364,8 @@ fn a_gain_circle_is_drawn_where_its_formula_puts_it() {
 }
 
 /// The legend lists exactly the loci the chart draws, each in the ink its
-/// curve is drawn in: the colour of its place among them, so no two share
-/// one while the palette lasts.
+/// curve is drawn in. The loci it opens with take the first colours, and a
+/// term the reader adds takes a later one without recolouring them.
 #[test]
 fn the_legend_lists_exactly_the_loci_drawn_in_their_inks() {
     let owned = ["Sdd11", "Sdd12", "Sdd21", "Sdd22", "Scc11", "Scc22"]
@@ -407,4 +407,22 @@ fn the_legend_lists_exactly_the_loci_drawn_in_their_inks() {
     );
     assert_eq!(inks[1], None);
     assert_eq!(inks[2], None);
+
+    let added = owned
+        .iter()
+        .enumerate()
+        .map(|(index, trace)| SmithPlotTrace {
+            visible: drawn[index] || index == 2,
+            ..trace.view(index)
+        })
+        .collect::<Vec<_>>();
+    let added = drawn_inks(&added, &palette);
+    assert_eq!(
+        added[2],
+        Some(palette[4 % palette.len()]),
+        "Sdd21 takes a later colour"
+    );
+    for slot in [0, 3, 4, 5] {
+        assert_eq!(added[slot], inks[slot], "adding Sdd21 recolours nothing");
+    }
 }
