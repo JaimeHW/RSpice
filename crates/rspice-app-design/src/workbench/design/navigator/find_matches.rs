@@ -12,8 +12,8 @@ use super::{DesignNavigatorSection, nav_row_indented_mono_response, navigator_se
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Button;
 use crate::workbench::app::dialogs::find_replace::{
-    DocumentMatches, FindState, find_hits, hits, replace_refusal, replace_ticked, replaceable,
-    replaced_summary, select_all_hits, show_hit,
+    DocumentMatches, FindState, hits, replace_refusal, replace_ticked, replaceable,
+    replaced_summary, select_all_hits, show_hit, shown_hits,
 };
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
@@ -37,10 +37,13 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         return;
     }
     cx.state.find_replace.follow(&find);
+    let shown;
+    let empty = Err("Type the text to find in the search box.".to_owned());
     let found = if find.is_empty() {
-        Err("Type the text to find in the search box.".to_owned())
+        &empty
     } else {
-        find_hits(&find, &cx.state.find_replace, cx.model)
+        shown = shown_hits(&find, &mut cx.state.find_replace, cx.model);
+        &*shown
     };
     let total = found.as_ref().map_or(0, |found| hits(found).count());
     let position = found
@@ -58,7 +61,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     options_row(ui, &mut cx.state.find_replace);
     if cx.state.find_replace.replacing {
         let edit_in_progress = cx.state.schematic_edit_in_progress(cx.model);
-        let refusal = replace_refusal(&cx.state.find_replace, &found, edit_in_progress, cx.model);
+        let refusal = replace_refusal(&cx.state.find_replace, found, edit_in_progress, cx.model);
         if replace_row(ui, &mut cx.state.find_replace.replace, refusal.as_deref()) {
             let outcome = replace_ticked(
                 &mut cx.state.find_replace,
@@ -77,7 +80,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     let found = match found {
         Ok(found) => found,
         Err(reason) => {
-            empty_navigator_row(ui, &reason);
+            empty_navigator_row(ui, reason);
             return;
         }
     };
@@ -85,10 +88,10 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         empty_navigator_row(ui, "No matches");
         return;
     }
-    if let Some((document, hit)) = hit_rows(ui, &cx.state.find_replace, &found, position) {
+    if let Some((document, hit)) = hit_rows(ui, &cx.state.find_replace, found, position) {
         match hit {
             Pick::Show(at) => {
-                let Some((_, found_hit)) = hits(&found).nth(at) else {
+                let Some((_, found_hit)) = hits(found).nth(at) else {
                     return;
                 };
                 cx.state.find_replace.current = Some(document.hit_key(found_hit));
@@ -106,7 +109,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         0,
     );
     if response.clicked() {
-        select_all_hits(cx.model, cx.wb, &found);
+        select_all_hits(cx.model, cx.wb, found);
     }
 }
 

@@ -203,6 +203,42 @@ fn replace_acts_on_the_ticked_hits() {
     assert_eq!(values(&state), ["12k", "10k"]);
 }
 
+/// The Navigator keeps the hits it found while nothing they are read from
+/// changes, and finds again once a drawing does: after Replace, the hits it
+/// lists are the new values'.
+#[test]
+fn the_hits_listed_follow_an_edit() {
+    fn listed(state: &mut AppState) -> ShownHits {
+        let find = find_text(state);
+        shown_hits(&find, &mut state.design.find_replace, &state.model)
+    }
+    fn count(found: &Result<Vec<DocumentMatches>, String>) -> usize {
+        found
+            .as_ref()
+            .expect("query")
+            .iter()
+            .map(|document| document.matches.len())
+            .sum()
+    }
+    let mut state = AppState::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components = vec![part(1, "R1", "10k"), part(2, "R2", "10k")];
+    document.wires.clear();
+    state.model.schematic.init_undo_history();
+    ask(&mut state, "10k", "12k");
+    let first = listed(&mut state);
+    assert_eq!(count(&first), 2);
+    assert!(
+        std::sync::Arc::ptr_eq(&first, &listed(&mut state)),
+        "nothing changed, so nothing is searched again"
+    );
+
+    assert_eq!(replace_all(&mut state), Ok((2, 1)));
+    assert_eq!(count(&listed(&mut state)), 0);
+    ask(&mut state, "12k", "");
+    assert_eq!(count(&listed(&mut state)), 2);
+}
+
 /// An untick belongs to the search it was made in: another text or another
 /// project starts every hit ticked again, and a new project opens with an
 /// empty search box rather than the last project's search running.

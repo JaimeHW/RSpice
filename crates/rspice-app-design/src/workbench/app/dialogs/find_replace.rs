@@ -12,6 +12,7 @@
 //! them is legal. A master, a bus or a note is found, never replaced.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::find_replace::{
@@ -20,6 +21,7 @@ use rspice_design::schematic::find_replace::{
 use rspice_design::schematic::selection::Selection;
 
 use crate::schematic::view::sheet_visibility::object_is_on_active_sheet;
+use crate::state::workspace::DocumentOccurrence;
 use crate::state::{CellViewRef, InstancePath, Point};
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
@@ -42,6 +44,53 @@ pub struct FindState {
     pub(crate) unticked: BTreeSet<HitKey>,
     /// The text and options the ticks and the current hit belong to.
     searched: Option<(String, FindOptions)>,
+    /// The hits the Navigator shows, with what they were read from.
+    shown: Option<(HitsRead, ShownHits)>,
+}
+
+/// Every hit of a search, or why the text cannot be searched for, shared by
+/// the frames that show it.
+pub type ShownHits = Arc<Result<Vec<DocumentMatches>, String>>;
+
+/// Everything a search's hits are read from: the texts and options, where
+/// the design is entered, and the stamp of every drawing and of what makes
+/// one read-only. Equal reads find equal hits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HitsRead {
+    find: String,
+    replace: String,
+    options: FindOptions,
+    active: CellViewRef,
+    occurrence: DocumentOccurrence,
+    drawings: u64,
+    read_only: (bool, bool, u64),
+}
+
+impl HitsRead {
+    fn of(find: &str, form: &FindState, model: &Model) -> Self {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        let content = &model.workspace.content;
+        // Every buffer folds in alike, so the map's order does not matter;
+        // a stamp names one content for the life of the process.
+        let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+        let drawings = content.schematic_buffers.iter().fold(
+            model.schematic.editor_ref().design.content_stamp(),
+            |fold, (key, buffer)| fold ^ hasher.hash_one((key, buffer.content_stamp())),
+        );
+        Self {
+            find: find.to_owned(),
+            replace: form.replace.clone(),
+            options: form.options,
+            active: content.active_schematic_reference(),
+            occurrence: content.active_occurrence_or_root(),
+            drawings,
+            read_only: (
+                model.safe_mode.project_read_only(),
+                model.schematic_edit_read_only(),
+                model.library_manager.catalog().stamp(),
+            ),
+        }
+    }
 }
 
 /// One hit, across frames: which text of which object of which cell view.
@@ -159,6 +208,21 @@ pub fn find_hits(
         }
     }
     Ok(found)
+}
+
+/// [`find_hits`], for the Navigator, which asks every frame while its
+/// search box holds text: the hits are found again only once the search or
+/// anything they are read from changes.
+pub fn shown_hits(find: &str, form: &mut FindState, model: &Model) -> ShownHits {
+    let read = HitsRead::of(find, form, model);
+    match &form.shown {
+        Some((shown, found)) if *shown == read => Arc::clone(found),
+        _ => {
+            let found = Arc::new(find_hits(find, form, model));
+            form.shown = Some((read, Arc::clone(&found)));
+            found
+        }
+    }
 }
 
 /// The cell views Find reaches, each once with the first occurrence that
