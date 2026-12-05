@@ -342,6 +342,81 @@ impl Bjt {
         (charge, derivative.max(0.0))
     }
 
+    /// Normalized B-C depletion charge, intrinsic (Vbci) or parasitic (Vbep),
+    /// and its voltage derivative. VBIC 1.3 holds the capacitance constant
+    /// past the reach-through voltage VRT (vbic_1p3.va `qjrt_z`): regionally
+    /// for AJC <= 0, and through an ART-smoothed blend for AJC > 0.
+    pub(in crate::device::semiconductor::bjt) fn vbic_bc_depletion_charge_and_derivative(
+        &self,
+        junction_voltage_eff: Value,
+    ) -> (Value, Value) {
+        let (phi, grading, smoothing) = (self.vjc.max(1e-12), self.mjc, self.ajc);
+        let reach_through = self.vbic_13 && self.vrt > 0.0;
+        if !reach_through || (smoothing > 0.0 && self.art <= 0.0) {
+            return self.vbic_depletion_charge_and_derivative(
+                junction_voltage_eff,
+                phi,
+                grading,
+                self.fc,
+                smoothing,
+            );
+        }
+        let vrt = self.vrt;
+        let fc = self.fc.clamp(0.0, 0.999_999);
+        // Constant capacitance beyond reach-through, relative to zero bias.
+        let c_reach = (1.0 + vrt / phi).powf(-grading);
+
+        if smoothing <= 0.0 {
+            if junction_voltage_eff - phi * fc > 0.0 || junction_voltage_eff >= -vrt {
+                return self.vbic_depletion_charge_and_derivative(
+                    junction_voltage_eff,
+                    phi,
+                    grading,
+                    self.fc,
+                    smoothing,
+                );
+            }
+            let charge = Self::depletion_charge_base(phi, grading, -vrt)
+                + (junction_voltage_eff + vrt) * c_reach;
+            return (charge, c_reach);
+        }
+
+        let dv0 = -phi * fc;
+        let span = vrt - dv0;
+        let aj2 = 4.0 * smoothing * smoothing;
+        let art2 = 4.0 * self.art * self.art;
+        // vnl maps the normalized voltage onto (-1, 1): -1 past reach-through,
+        // +1 past the forward linearization point.
+        let limited = |vn: Value| {
+            let lower = ((vn - 1.0) * (vn - 1.0) + aj2).sqrt();
+            let upper = ((vn + 1.0) * (vn + 1.0) + art2).sqrt();
+            let sum = lower + upper;
+            let vnl = 2.0 * vn / sum;
+            let dvnl_dvn =
+                2.0 / sum - 2.0 * vn * ((vn - 1.0) / lower + (vn + 1.0) / upper) / (sum * sum);
+            (vnl, dvnl_dvn)
+        };
+        let (vnl0, _) = limited((vrt + dv0) / span);
+        let vl0 = 0.5 * (vnl0 * span - vrt - dv0);
+        let qlo0 = Self::depletion_charge_base(phi, grading, vl0);
+
+        let (vnl, dvnl_dvn) = limited((2.0 * junction_voltage_eff + vrt + dv0) / span);
+        let dvnl_dv = dvnl_dvn * 2.0 / span;
+        let vl = 0.5 * (vnl * span - vrt - dv0);
+        let dvl_dv = 0.5 * span * dvnl_dv;
+        let qlo = Self::depletion_charge_base(phi, grading, vl);
+        let dqlo_dvl = Self::depletion_capacitance_factor(phi, grading, vl);
+
+        let c_max = (1.0 - fc).max(1e-18).powf(-grading);
+        let select = 0.5 * (vnl + 1.0);
+        let c_blend = (1.0 - select) * c_reach + select * c_max;
+        let dc_blend_dv = (c_max - c_reach) * 0.5 * dvnl_dv;
+        let linear = junction_voltage_eff - vl + vl0;
+        let charge = linear * c_blend + qlo - qlo0;
+        let derivative = (1.0 - dvl_dv) * c_blend + linear * dc_blend_dv + dqlo_dvl * dvl_dv;
+        (charge, derivative.max(0.0))
+    }
+
     #[inline]
     pub(in crate::device::semiconductor::bjt) fn series_active(resistance: Value) -> bool {
         resistance.is_finite() && resistance > 0.0

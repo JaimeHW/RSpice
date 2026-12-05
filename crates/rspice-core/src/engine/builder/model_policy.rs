@@ -933,6 +933,44 @@ pub(super) fn validate_bjt_model_level(
         }
     }
 
+    // VBIC 1.3 reach-through, quasi-neutral recombination, SiGe kink and
+    // shared resistance exponents. Older VBIC levels keep ignoring them, as
+    // ngspice's VBIC 1.2 parses VRT and ART but never reads them.
+    if level.is_some_and(|value| value == 11.0 || value == 12.0) {
+        for name in [
+            "VRT", "ART", "QNIBEIR", "VPTE", "IBK0", "ABK", "BBK", "XRB", "XRC",
+        ] {
+            let authored = params.contains_key(name)
+                || expr_params
+                    .iter()
+                    .chain(string_params.iter())
+                    .any(|(key, _)| key.eq_ignore_ascii_case(name));
+            if !authored {
+                continue;
+            }
+            let valid = params.get(name).is_some_and(|value| {
+                value.is_finite()
+                    && match name {
+                        "VRT" | "VPTE" | "IBK0" | "BBK" => *value >= 0.0,
+                        "ART" | "ABK" => *value > 0.0,
+                        "QNIBEIR" => (0.0..=1.0).contains(value),
+                        _ => true,
+                    }
+            });
+            if !valid {
+                return Err(SimulationError::Circuit(format!(
+                    "BJT '{element_name}': model '{model}' parameter {name} must be a finite scalar{}",
+                    match name {
+                        "VRT" | "VPTE" | "IBK0" | "BBK" => " greater than or equal to zero",
+                        "ART" | "ABK" => " greater than zero",
+                        "QNIBEIR" => " in [0, 1]",
+                        _ => "",
+                    }
+                )));
+            }
+        }
+    }
+
     for name in ["XTI", "PT", "EG"] {
         let authored = params.contains_key(name)
             || expr_params

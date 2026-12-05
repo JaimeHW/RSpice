@@ -426,11 +426,28 @@ impl Bjt {
             } else {
                 0.0
             };
-            let d_ibc = -avalanche * d_transport;
+            // The kink follows Itzf, and quasi-neutral recombination q1.
+            let kink_slope = model.vbic_base_current_kink(transport, vbc_eff).3;
+            let d_ibc = -avalanche * d_transport - p * kink_slope * early.itzf;
+            let recombination_slope = model.vbic_quasi_neutral_recombination(transport.q1).1;
+            let d_ibe = if recombination_slope > 0.0 {
+                let ideal = model
+                    .vbic_diode_iv(
+                        model.ibei,
+                        vbe_eff,
+                        model.nei,
+                        model.vbic_junction_limits.ibei,
+                    )
+                    .0;
+                p * model.wbe * ideal * recombination_slope * early.q1
+            } else {
+                0.0
+            };
             evaluated.iciei.d_internal[IDX_VRTH] += d_transport;
             evaluated.ibc.d_internal[IDX_VRTH] += d_ibc;
+            evaluated.ibe.d_internal[IDX_VRTH] += d_ibe;
             evaluated.linearized.dic_dvrth += d_transport - d_ibc;
-            evaluated.linearized.dib_dvrth += d_ibc;
+            evaluated.linearized.dib_dvrth += d_ibc + d_ibe;
             evaluated.linearized.dqb_dvrth += early.qb;
             if rbi_current.is_none() && Self::series_active(model.rbi) {
                 evaluated.irbi.d_internal[IDX_VRTH] +=

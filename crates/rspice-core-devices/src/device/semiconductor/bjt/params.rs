@@ -439,6 +439,15 @@ impl Bjt {
         self.avcx2 = 0.0;
         self.tavcx = 0.0;
         self.mcx = 0.33;
+        self.vrt = 0.0;
+        self.art = 0.1;
+        self.qnibeir = 0.0;
+        self.vpte = 0.0;
+        self.ibk0_nominal = 0.0;
+        self.ibk0 = 0.0;
+        self.abk = 1.0;
+        self.bbk_nominal = 0.0;
+        self.bbk = 0.0;
         self.vbic_maxexp = 1e22;
         self.vbic_model_pnjmaxi = None;
         self.avc2 = 0.0;
@@ -1440,6 +1449,10 @@ impl Bjt {
             self.nbbe_nominal.max(1e-12)
         };
         self.ibbe = (self.ibbe_nominal * scale).max(0.0);
+        // The kink compares the scaled Itzf with IBK0, and its current
+        // joins the scaled Ibc, so both carry the instance scale.
+        self.ibk0 = self.ibk0_nominal * scale;
+        self.bbk = self.bbk_nominal * scale;
         self.ebbe = (-self.vbbe / (self.nbbe * vt.max(1e-18)))
             .clamp(-80.0, 80.0)
             .exp();
@@ -2317,9 +2330,42 @@ impl Bjt {
                 ("TCVER", &mut self.tcver),
                 ("MCX", &mut self.mcx),
                 ("MAXEXP", &mut self.vbic_maxexp),
+                ("VRT", &mut self.vrt),
+                ("ART", &mut self.art),
+                ("QNIBEIR", &mut self.qnibeir),
+                ("VPTE", &mut self.vpte),
+                ("IBK0", &mut self.ibk0_nominal),
+                ("ABK", &mut self.abk),
+                ("BBK", &mut self.bbk_nominal),
             ] {
                 if let Some(&value) = params.get(name).filter(|value| value.is_finite()) {
                     *destination = value;
+                }
+            }
+            // XRB is the exponent of RBX and RBI, and XRC that of RCX, RCI
+            // and RBP, wherever the card does not name the resistor's own.
+            for (shared, own) in [
+                (
+                    "XRB",
+                    [("XRBX", &mut self.xrbx), ("XRBI", &mut self.xrbi)].as_mut_slice(),
+                ),
+                (
+                    "XRC",
+                    [
+                        ("XRCX", &mut self.xrcx),
+                        ("XRCI", &mut self.xrci),
+                        ("XRBP", &mut self.xrbp),
+                    ]
+                    .as_mut_slice(),
+                ),
+            ] {
+                let Some(&value) = params.get(shared).filter(|value| value.is_finite()) else {
+                    continue;
+                };
+                for (name, destination) in own.iter_mut() {
+                    if !params.contains_key(*name) {
+                        **destination = value;
+                    }
                 }
             }
             if let Some(&v) = params.get("TCRTH").filter(|v| v.is_finite()) {

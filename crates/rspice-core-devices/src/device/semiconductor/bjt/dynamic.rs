@@ -258,10 +258,8 @@ impl Bjt {
             .vbic_depletion_charge_and_derivative(vbe_eff, self.vje, self.mje, self.fc, self.aje);
         let (qdbex, dqdbex_dvbex_eff) = self
             .vbic_depletion_charge_and_derivative(vbex_eff, self.vje, self.mje, self.fc, self.aje);
-        let (qdbc, dqdbc_dvbc_eff) = self
-            .vbic_depletion_charge_and_derivative(vbc_eff, self.vjc, self.mjc, self.fc, self.ajc);
-        let (qdbep, dqdbep_dvbep_eff) = self
-            .vbic_depletion_charge_and_derivative(vbep_eff, self.vjc, self.mjc, self.fc, self.ajc);
+        let (qdbc, dqdbc_dvbc_eff) = self.vbic_bc_depletion_charge_and_derivative(vbc_eff);
+        let (qdbep, dqdbep_dvbep_eff) = self.vbic_bc_depletion_charge_and_derivative(vbep_eff);
         let (qdbcp, dqdbcp_dvbcp_eff) = self
             .vbic_depletion_charge_and_derivative(vbcp_eff, self.ps, self.ms, self.fc, self.ajs);
 

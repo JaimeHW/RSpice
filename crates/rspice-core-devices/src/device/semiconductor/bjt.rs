@@ -189,6 +189,7 @@ impl std::fmt::Debug for MnaTerminalRows {
 /// charge entry differentiates If*(1+QTF*q1)/qb before transit-time modulation.
 #[derive(Debug, Clone, Copy, Default)]
 struct VbicEarlyThermalDerivatives {
+    q1: Value,
     qb: Value,
     itzf: Value,
     itzr: Value,
@@ -1283,6 +1284,22 @@ pub struct Bjt {
     avcx2: Value,
     tavcx: Value,
     mcx: Value,
+    /// VBIC 1.3 reach-through voltage, beyond which the intrinsic and
+    /// parasitic B-C depletion capacitances stay constant (0 = off).
+    vrt: Value,
+    /// VBIC 1.3 smoothing of the reach-through transition (AJC > 0 only).
+    art: Value,
+    /// VBIC 1.3 quasi-neutral base recombination share of IBEI.
+    qnibeir: Value,
+    /// VBIC 1.3 SiGe base current kink: Vbci reference voltage (0 = off),
+    /// reference current, exponent and current factor. The two currents
+    /// carry the instance scale once temperature-mapped.
+    vpte: Value,
+    ibk0_nominal: Value,
+    ibk0: Value,
+    abk: Value,
+    bbk_nominal: Value,
+    bbk: Value,
     /// General exponential transition value for VBIC 1.3.
     vbic_maxexp: Value,
     vbic_model_pnjmaxi: Option<Value>,
@@ -2263,6 +2280,15 @@ impl Bjt {
             avcx2: 0.0,
             tavcx: 0.0,
             mcx: 0.33,
+            vrt: 0.0,
+            art: 0.1,
+            qnibeir: 0.0,
+            vpte: 0.0,
+            ibk0_nominal: 0.0,
+            ibk0: 0.0,
+            abk: 1.0,
+            bbk_nominal: 0.0,
+            bbk: 0.0,
             vbic_maxexp: 1e22,
             vbic_model_pnjmaxi: None,
             vbic_global_pnjmaxi: 1.0,

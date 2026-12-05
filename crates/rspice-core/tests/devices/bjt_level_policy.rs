@@ -6158,3 +6158,138 @@ fn legacy_private_collector_preserves_external_bc_storage_and_checkpoint() {
         }
     }
 }
+
+/// Every VBIC 1.3 parameter `vbic_1p3.va` adds over VBIC 1.2 changes the
+/// native LEVEL=11/12 result as Xyce 7.10's ADMS vbic13/vbic13_4t compute it.
+/// Live Xyce 7.10, 2026-12-05: Vc=5 V, `.PRINT DC PRECISION=15`, temperature
+/// through `.OPTIONS DEVICE TEMP`. Before these parameters were read, the
+/// native model was 1% to 87% away on every row; each now agrees to 1e-6.
+#[test]
+fn vbic13_reach_through_recombination_kink_and_shared_exponents_match_xyce710() {
+    const CARD: &str = "IS=1e-16 IBEI=1e-18 IBCI=1e-18 RCX=10 RCI=2 RBX=5 RBI=3 RE=1 \
+                        CJE=1p CJC=1p TNOM=27";
+    // (label, base card, added parameters, Vb, Celsius, Xyce I(VC) and I(VB)
+    // at LEVEL=11, then at LEVEL=12).
+    let rows: [(&str, &str, &str, f64, f64, [[f64; 2]; 2]); 9] = [
+        (
+            "VRT regional",
+            CARD,
+            "VEF=5 VER=3 VRT=2",
+            0.75,
+            27.0,
+            [
+                [-5.101330784206330e-4, -3.836341703325915e-6],
+                [-5.101330834112069e-4, -3.836341703326571e-6],
+            ],
+        ),
+        (
+            "VRT smooth",
+            CARD,
+            "VEF=5 VER=3 AJC=0.1 VRT=2 ART=0.3",
+            0.75,
+            27.0,
+            [
+                [-5.125979194691320e-4, -3.835965500652266e-6],
+                [-5.125979244596959e-4, -3.835965500652909e-6],
+            ],
+        ),
+        (
+            "ART",
+            CARD,
+            "VEF=5 VER=3 AJC=0.1 VRT=2 ART=0.05",
+            0.75,
+            27.0,
+            [
+                [-5.098640246743607e-4, -3.836382770573963e-6],
+                [-5.098640296649440e-4, -3.836382770574617e-6],
+            ],
+        ),
+        (
+            "QNIBEIR",
+            CARD,
+            "VEF=5 VER=3 QNIBEIR=0.5",
+            0.75,
+            27.0,
+            [
+                [-4.912928286270058e-4, -3.420479390687058e-6],
+                [-4.912928336187972e-4, -3.420479390697751e-6],
+            ],
+        ),
+        (
+            "IBK0 BBK",
+            CARD,
+            "IBK0=1e-6 BBK=1e-9 ABK=1",
+            0.8,
+            27.0,
+            [
+                [-2.447293866091362e-3, -2.200463916590954e-5],
+                [-2.447293871066890e-3, -2.200463916590954e-5],
+            ],
+        ),
+        (
+            "ABK VPTE",
+            CARD,
+            "IBK0=1e-6 BBK=1e-12 ABK=2 VPTE=5",
+            0.8,
+            27.0,
+            [
+                [-2.446163814180257e-3, -2.267049901486387e-5],
+                [-2.446163819155819e-3, -2.267049901484464e-5],
+            ],
+        ),
+        (
+            "XRB XRC hot",
+            CARD,
+            "IBEIP=1e-17 RBP=30 XRB=1.5 XRC=2",
+            0.9,
+            125.0,
+            [
+                [-9.764781535531150e-2, -9.764781494785504e-4],
+                [-9.764781535859332e-2, -9.764781494785508e-4],
+            ],
+        ),
+        (
+            "XRB XRC cold",
+            CARD,
+            "IBEIP=1e-17 RBP=30 XRB=1.5 XRC=2",
+            0.9,
+            -40.0,
+            [
+                [-4.209444736785175e-3, -4.209443692278679e-5],
+                [-4.209444741759776e-3, -4.209443692278679e-5],
+            ],
+        ),
+        (
+            "XRBI XRCX override",
+            CARD,
+            "IBEIP=1e-17 RBP=30 XRB=1.5 XRBI=0.5 XRC=2 XRCX=-1",
+            0.9,
+            125.0,
+            [
+                [-9.839672095207055e-2, -9.839672025092386e-4],
+                [-9.839672095632879e-2, -9.839672025092386e-4],
+            ],
+        ),
+    ];
+    for (label, card, extra, vb, celsius, expected) in rows {
+        for (level, [ic, ib]) in [11, 12].into_iter().zip(expected) {
+            let substrate = if level == 12 { " 0" } else { "" };
+            let deck = format!(
+                "VBIC13 parameter oracle\nvc c 0 5\nvb b 0 {vb}\nq1 c b 0{substrate} qm\n\
+                 .model qm NPN (LEVEL={level} {card} {extra})\n.op\n.end\n"
+            );
+            let config = SimulationConfig {
+                temperature: celsius + 273.15,
+                ..SimulationConfig::default()
+            };
+            for (branch, value) in [("vc", ic), ("vb", ib)] {
+                assert_rel_close(
+                    &format!("LEVEL={level} {label} I({branch})"),
+                    branch_current_with_config(&deck, branch, config.clone()),
+                    value,
+                    1e-6,
+                );
+            }
+        }
+    }
+}
