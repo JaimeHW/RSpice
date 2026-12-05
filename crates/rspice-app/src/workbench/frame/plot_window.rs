@@ -4,36 +4,39 @@
 //!
 //! It holds the plot alone. It is not an application window: it takes no
 //! documents, is not one of Window's windows and draws none of the
-//! workbench's chrome. It opens without taking the keyboard from the page.
-//! The keys typed into it act on the plot, as on a sheet in Results, and Run
-//! and the application's other keys act from it as from the main window;
-//! the drawing's own keys act only from there.
+//! workbench's chrome. It opens without taking the keyboard from the page,
+//! and stays beside every page, Results included, until the reader closes
+//! it or docks the plot. The keys typed into it act on the plot, as on a
+//! sheet in Results, and Run and the application's other keys act from it
+//! as from the main window; the drawing's own keys act only from there.
 
 use egui::{Context, ViewportBuilder, ViewportCommand};
 use rspice_app_results::workbench::documents::result_document::note_plot_window_focus;
+use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::ui::tokens::Tokens;
 use rspice_app_workbench::workbench::docks::console::CONSOLE_BODY_PADDING_TOP;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::state::workbench_session::PlotWindow;
+use rspice_results_ui::session::WindowResultsView;
 
 use crate::workbench::RSpiceApp;
 
 impl RSpiceApp {
     /// Draw the plot's own window while the plot stands in it, the reader
-    /// has not closed it and the page in front has a plot to show. A frame
-    /// that does not draw it closes it; the next one that does opens it
-    /// where it last stood.
+    /// has not closed it and the project holds a result to plot, in front
+    /// of whatever page the main window shows. A frame that does not draw
+    /// it closes it; the next one that does opens it where it last stood.
     pub(crate) fn render_plot_window(&mut self, ctx: &Context) {
-        let workbench = &self.state.workbench;
-        let offered = workbench.offers_plot(
-            self.state.platform.project_lifecycle.is_open(),
-            self.state
+        let shown = self.state.workbench.plot_window_open()
+            && self.state.platform.project_lifecycle.is_open()
+            && self
+                .state
                 .model
                 .simulation
                 .retained
-                .has_retained_result_dataset(),
-        );
-        if !(workbench.plot_window_open() && offered) {
+                .has_retained_result_dataset();
+        if !shown {
+            self.state.workbench.plot_window_results = None;
             return;
         }
         let id = PlotWindow::viewport_id();
@@ -61,6 +64,7 @@ impl RSpiceApp {
         // stands. Neither gives it the keyboard.
         let restore = std::mem::take(&mut self.state.workbench.plot_window_restore);
         let run_plan = self.command_availability(ids::RUN_SIMULATION);
+        let results_sheet = self.enter_plot_window_view();
         self.state.workbench.drawing_plot_window = true;
         let info = ctx.show_viewport_immediate(id, builder, |ui, class| {
             let info = ui
@@ -86,6 +90,7 @@ impl RSpiceApp {
             info
         });
         self.state.workbench.drawing_plot_window = false;
+        self.leave_plot_window_view(results_sheet);
         let Some(info) = info else {
             return;
         };
@@ -100,7 +105,51 @@ impl RSpiceApp {
             workbench.close_plot_window();
         }
     }
+
+    /// Put the plot window's own place in Results on screen for it while
+    /// Results draws its sheet in the main window from the same result
+    /// state, and return Results' place to put back once the window is
+    /// drawn. The window plots the run Results shows, so a run that lands
+    /// meanwhile lands in both. Beside any other page the window and the
+    /// main window read one place, the window's.
+    fn enter_plot_window_view(&mut self) -> Option<(WindowResultsView, PaneContext)> {
+        let simulation = &mut self.state.model.simulation;
+        let results = &mut self.state.results.results;
+        let kept = self.state.workbench.plot_window_results.take();
+        if self.state.workbench.workspace != Workspace::Results {
+            if let Some(view) = kept {
+                results.show_window_view(simulation, &view);
+            }
+            return None;
+        }
+        let sheet = results.window_view(simulation);
+        let pane = results.session.persistent_pane_context;
+        let mut view = kept.unwrap_or_else(|| sheet.clone());
+        if view.run != sheet.run {
+            view.run = sheet.run;
+            view.analysis = sheet.analysis;
+        }
+        results.show_window_view(simulation, &view);
+        Some((sheet, pane))
+    }
+
+    /// Keep the plot window's place in Results and put back the place
+    /// [`Self::enter_plot_window_view`] returned, when it returned one.
+    fn leave_plot_window_view(&mut self, sheet: Option<(WindowResultsView, PaneContext)>) {
+        let Some((sheet, pane)) = sheet else {
+            return;
+        };
+        let simulation = &mut self.state.model.simulation;
+        let results = &mut self.state.results.results;
+        self.state.workbench.plot_window_results = Some(results.window_view(simulation));
+        results.show_window_view(simulation, &sheet);
+        results.session.persistent_pane_context = pane;
+    }
 }
+
+/// The pane of a saved result document Results reads through, which the
+/// plot, a quick view of the run, lets go of as it draws.
+type PaneContext = Option<rspice_results_ui::session::PersistentPaneContext>;
 
 /// The window's one page: the Plot page, on the dock's well, inset at its
 /// top as the dock insets it under its strip.

@@ -2095,3 +2095,42 @@ fn the_plot_page_pressed_takes_the_plot_keys_until_the_drawing_is_pressed() {
     type_into_the_main_window(&mut user, egui::Key::C);
     assert_eq!(cursors_armed(&user), armed, "C is the drawing's again");
 }
+
+/// Once popped out, the plot's window is the reader's own: it stays beside
+/// Results, plotting while Results shows a sheet of its own, and is still
+/// there, plotting, back on the drawing.
+#[test]
+fn the_plot_window_stays_beside_results_on_a_sheet_of_its_own() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+
+    user.click("Open in Results");
+    user.app.state.results.results.session.viewer = ResultViewer::Table;
+    user.settle();
+
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Results);
+    assert!(plot_window_shown(&user), "the window stays beside Results");
+    assert_eq!(
+        user.app.state.results.results.session.viewer,
+        ResultViewer::Table,
+        "Results keeps the sheet it shows"
+    );
+    assert!(
+        user.find("Waves result viewer").is_some(),
+        "the window plots the waveforms"
+    );
+
+    user.app.state.workbench.activate(Workspace::Verify);
+    user.settle();
+    assert!(plot_window_shown(&user), "and stays beside any other page");
+
+    user.app.state.workbench.activate(Workspace::Design);
+    user.settle();
+    assert!(
+        plot_window_shown(&user),
+        "and is still there on the drawing"
+    );
+    assert_eq!(plots_drawn(&user), 1, "the one plot, in its window");
+}

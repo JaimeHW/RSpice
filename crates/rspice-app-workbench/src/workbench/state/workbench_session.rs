@@ -634,6 +634,10 @@ pub struct WorkbenchSession {
     /// reads the run it plots, and its keys act on it, whatever page the main
     /// window shows.
     pub drawing_plot_window: bool,
+    /// The plot window's own place in Results, its sheet, cursors and zoom,
+    /// kept while Results draws its sheet in the main window from the same
+    /// result state. Beside any other page the two are one.
+    pub plot_window_results: Option<rspice_results_ui::session::WindowResultsView>,
     /// Current viewport full-screen intent. Runtime-owned because the host
     /// window, browser, or mobile shell decides whether the request can be
     /// honored and must never restore a stale platform window state.
@@ -804,6 +808,7 @@ impl Default for WorkbenchSession {
             plot_window_restore: false,
             plot_page_pressed: false,
             drawing_plot_window: false,
+            plot_window_results: None,
             full_screen: false,
             full_screen_presentation: false,
             coarse_pointer: false,
