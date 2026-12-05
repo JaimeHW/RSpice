@@ -21,8 +21,6 @@ pub enum BrowserTextImportKind {
     ResultDataset,
     Schematic,
     ShortcutProfile,
-    #[cfg_attr(any(test, feature = "test-support"), allow(dead_code))]
-    EngineeringTableView,
     SymbolDefinition,
     VerilogA,
 }
@@ -36,7 +34,6 @@ impl BrowserTextImportKind {
             Self::ResultDataset => "result dataset",
             Self::Schematic => "schematic",
             Self::ShortcutProfile => "shortcut profile",
-            Self::EngineeringTableView => "engineering table view",
             Self::SymbolDefinition => "symbol definition",
             Self::VerilogA => "Verilog-A/AMS source",
         }
@@ -46,7 +43,6 @@ impl BrowserTextImportKind {
     pub(crate) const fn max_bytes(self) -> u64 {
         match self {
             Self::ShortcutProfile => crate::io::file_exchange::MAX_SHORTCUT_PROFILE_BYTES,
-            Self::EngineeringTableView => 512 * 1024,
             Self::ResultDataset => crate::io::file_exchange::BROWSER_PAGE_BYTES,
             Self::SymbolDefinition => crate::io::file_exchange::MAX_SYMBOL_DEFINITION_IMPORT_BYTES,
             Self::Netlist | Self::Project | Self::Schematic | Self::VerilogA => {

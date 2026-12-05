@@ -25,7 +25,6 @@ mod design_review_comments;
 mod design_surface_drawn;
 mod documentation_shapes_drawn;
 mod drag_work;
-mod engineering_table_drawn;
 mod find_replace;
 mod gestures;
 mod gestures_drawn;
@@ -636,15 +635,6 @@ fn bulk_edit_opens_and_draws_in_the_frame() {
     app.execute_command_key(DesignCommand::SelectionBulkEdit.key());
     assert!(draws_dialog(&mut app, "Bulk edit"));
     assert!(app.state.design.selection_bulk_edit.open);
-}
-
-#[test]
-fn engineering_table_view_opens_and_draws_in_the_frame() {
-    let mut app = design_app();
-    resistor(&mut app, Point::new(100, 100));
-    app.execute_command_key(DesignCommand::EngineeringTableView.key());
-    assert!(draws_dialog(&mut app, "Object table"));
-    assert!(app.state.design.engineering_table.open);
 }
 
 #[test]

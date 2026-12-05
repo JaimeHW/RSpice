@@ -1,36 +1,9 @@
-//! Arrow IPC and Parquet codecs for numeric results and selected tables.
+//! Arrow IPC and Parquet decoding of numeric results.
 
 use std::io::Cursor;
-use std::sync::Arc;
-
-use crate::table::EngineeringTableSource;
 
 #[cfg(test)]
 mod unit_tests;
-
-#[derive(Debug)]
-pub enum ParquetTableError {
-    Arrow(arrow_schema::ArrowError),
-    Parquet(parquet::errors::ParquetError),
-}
-
-impl std::fmt::Display for ParquetTableError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Arrow(source) => source.fmt(f),
-            Self::Parquet(source) => source.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for ParquetTableError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(match self {
-            Self::Arrow(source) => source,
-            Self::Parquet(source) => source,
-        })
-    }
-}
 
 /// A columnar decoder failure with the caller's source-format identity.
 #[derive(Debug)]
@@ -165,69 +138,6 @@ impl std::error::Error for ColumnarReadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.reason)
     }
-}
-
-/// Encode an already-selected table as Parquet, preserving nullable numeric
-/// and text columns and caller-supplied provenance metadata.
-pub fn encode_parquet_table(
-    source: &impl EngineeringTableSource,
-    metadata: Option<Vec<(String, Option<String>)>>,
-) -> Result<Vec<u8>, ParquetTableError> {
-    use arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray};
-    use arrow_schema::{DataType, Field, Schema};
-    use parquet::arrow::ArrowWriter;
-    use parquet::file::metadata::KeyValue;
-    use parquet::file::properties::WriterProperties;
-
-    let fields = (0..source.column_count())
-        .map(|column| {
-            Field::new(
-                source.column_id(column),
-                if source.column_is_numeric(column) {
-                    DataType::Float64
-                } else {
-                    DataType::Utf8
-                },
-                true,
-            )
-            .with_metadata([
-                ("label", source.column_label(column)),
-                ("unit", source.column_unit(column).unwrap_or_default()),
-            ])
-        })
-        .collect::<Vec<_>>();
-    let schema = Arc::new(Schema::new(fields));
-    let arrays = (0..source.column_count())
-        .map(|column| {
-            if schema.field(column).data_type() == &DataType::Float64 {
-                Arc::new(Float64Array::from(
-                    (0..source.row_count())
-                        .map(|row| source.numeric_value(row, column))
-                        .collect::<Vec<_>>(),
-                )) as ArrayRef
-            } else {
-                Arc::new(StringArray::from(
-                    (0..source.row_count())
-                        .map(|row| source.display_value(row, column))
-                        .collect::<Vec<_>>(),
-                )) as ArrayRef
-            }
-        })
-        .collect::<Vec<_>>();
-    let batch = RecordBatch::try_new(schema.clone(), arrays).map_err(ParquetTableError::Arrow)?;
-    let metadata = metadata.map(|items| {
-        items
-            .into_iter()
-            .map(|(key, value)| KeyValue { key, value })
-            .collect()
-    });
-    let properties = WriterProperties::builder()
-        .set_key_value_metadata(metadata)
-        .build();
-    let mut writer = ArrowWriter::try_new(Vec::new(), schema, Some(properties))
-        .map_err(ParquetTableError::Parquet)?;
-    writer.write(&batch).map_err(ParquetTableError::Parquet)?;
-    writer.into_inner().map_err(ParquetTableError::Parquet)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -662,10 +572,9 @@ fn numeric_values(
 mod tests {
     use super::{
         ColumnarLimits, ColumnarReadFailure, DecodedColumnarTable, decode_arrow_batches,
-        encode_parquet_table, finish_columnar_table,
+        finish_columnar_table,
     };
-    use crate::table::EngineeringTableSource;
-    use arrow_array::{Array, ArrayRef, Float64Array, Int64Array, RecordBatch, StringArray};
+    use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch};
     use arrow_schema::{DataType, Field, Metadata, Schema};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use std::sync::Arc;
@@ -1049,95 +958,6 @@ mod tests {
             error.to_string(),
             "arrow_ipc import: the table has 4 rows; the limit is 3"
         );
-    }
-
-    struct SelectedTable {
-        rows: usize,
-        missing_numbers: bool,
-    }
-
-    impl EngineeringTableSource for SelectedTable {
-        fn column_count(&self) -> usize {
-            2
-        }
-        fn row_count(&self) -> usize {
-            self.rows
-        }
-        fn column_id(&self, column: usize) -> &str {
-            ["time", "label"][column]
-        }
-        fn column_label(&self, column: usize) -> &str {
-            ["Time", "Label"][column]
-        }
-        fn column_unit(&self, column: usize) -> Option<&str> {
-            (column == 0).then_some("s")
-        }
-        fn column_is_numeric(&self, column: usize) -> bool {
-            column == 0
-        }
-        fn numeric_value(&self, row: usize, column: usize) -> Option<f64> {
-            (column == 0 && !self.missing_numbers).then_some(row as f64)
-        }
-        fn display_value(&self, row: usize, column: usize) -> Option<&str> {
-            (column == 1 && row == 0).then_some("first")
-        }
-    }
-
-    #[test]
-    fn parquet_writer_preserves_numeric_text_and_null_columns() {
-        let bytes = encode_parquet_table(
-            &SelectedTable {
-                rows: 2,
-                missing_numbers: false,
-            },
-            Some(vec![(
-                "rspice.grid_id".to_owned(),
-                Some("fixture".to_owned()),
-            )]),
-        )
-        .expect("Parquet bytes");
-        let mut reader = ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes))
-            .expect("Parquet metadata")
-            .build()
-            .expect("Parquet reader");
-        let batch = reader.next().expect("batch").expect("batch values");
-        assert_eq!(batch.schema().field(0).metadata().get("unit").unwrap(), "s");
-        let time = batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .unwrap();
-        assert_eq!(time.values(), &[0.0, 1.0]);
-        let label = batch
-            .column(1)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-        assert_eq!(label.value(0), "first");
-        assert!(label.is_null(1));
-    }
-
-    #[test]
-    fn parquet_writer_keeps_numeric_schema_for_empty_and_all_null_columns() {
-        for rows in [0, 2] {
-            let bytes = encode_parquet_table(
-                &SelectedTable {
-                    rows,
-                    missing_numbers: true,
-                },
-                None,
-            )
-            .unwrap();
-            let builder =
-                ParquetRecordBatchReaderBuilder::try_new(bytes::Bytes::from(bytes)).unwrap();
-            assert_eq!(builder.schema().field(0).data_type(), &DataType::Float64);
-            assert_eq!(builder.schema().field(1).data_type(), &DataType::Utf8);
-            assert_eq!(builder.metadata().file_metadata().num_rows(), rows as i64);
-            for batch in builder.build().unwrap() {
-                let batch = batch.unwrap();
-                assert_eq!(batch.column(0).null_count(), batch.num_rows());
-            }
-        }
     }
 
     #[test]

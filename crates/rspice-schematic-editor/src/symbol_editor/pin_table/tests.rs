@@ -51,11 +51,6 @@ fn every_column_reads_the_field_the_inspector_shows() {
     );
     // An unplaced pin has no coordinates to show.
     assert_eq!(row(3)[2..4], ["", ""]);
-    assert_eq!(PinTableColumn::X.number(&document, 3), None);
-    assert_eq!(PinTableColumn::NetlistOrder.number(&document, 3), Some(4.0));
-    for column in PinTableColumn::ALL {
-        assert_eq!(PinTableColumn::from_id(column.id()), Some(column));
-    }
 }
 
 #[test]

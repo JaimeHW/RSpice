@@ -216,7 +216,6 @@ def violations(
     direct: dict[str, set[str]], closures: dict[str, set[str]],
     portable_formats: set[str] | None = None,
     native_bundle_formats: set[str] | None = None,
-    table_schema_formats: set[str] | None = None,
     normal_direct: dict[str, set[str]] | None = None,
     named: dict[str, set[str]] | None = None,
 ) -> list[str]:
@@ -289,7 +288,6 @@ def violations(
     for label, dependencies in (
         ("without optional features", portable_formats),
         ("with only native-bundle", native_bundle_formats),
-        ("with only table-schema", table_schema_formats),
     ):
         for dep in sorted(dependencies or set()):
             if dep in ENGINE_PACKAGES or dep.startswith("rspice-veriloga-model-"):
@@ -342,7 +340,7 @@ def main() -> int:
         }
     portable_formats = {}
     if "rspice-formats" in direct:
-        for feature in ("", "native-bundle", "table-schema"):
+        for feature in ("", "native-bundle"):
             selection = ("--features", feature) if feature else ()
             tree = run(
                 "cargo", "tree", "--locked", "-p", "rspice-formats", "--no-default-features",
@@ -355,7 +353,7 @@ def main() -> int:
             }
     issues = violations(
         direct, closures, portable_formats.get(""), portable_formats.get("native-bundle"),
-        portable_formats.get("table-schema"), normal_direct, named,
+        normal_direct, named,
     )
     if issues:
         print("\n".join(issues))

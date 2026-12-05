@@ -1,6 +1,7 @@
 use super::*;
 use arrow_array::{ArrayRef, Float64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
+use std::sync::Arc;
 
 fn field(name: &str, unit: Option<&str>) -> Field {
     Field::new(name, DataType::Float64, false).with_metadata(

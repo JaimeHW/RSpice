@@ -176,11 +176,11 @@ pub mod workbench {
             pub mod create_model_bound_symbol;
             pub mod design_request;
             pub mod design_review_comments;
-            pub mod engineering_table;
             pub mod find_replace;
             pub mod grid_snap_routing;
             pub mod hierarchy;
             pub mod object_properties;
+            pub mod pin_table;
             pub mod placement;
             pub mod property_dialog;
             pub mod renumber;
@@ -295,9 +295,5 @@ pub mod workbench {
         pub use rspice_app_workbench::workbench::surfaces::*;
 
         pub mod stimulus;
-    }
-
-    mod workflows {
-        pub(crate) use rspice_app_services::workbench::workflows::export_workflow;
     }
 }

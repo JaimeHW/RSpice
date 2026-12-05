@@ -26,7 +26,7 @@ rspice-results-ui.workspace = true
 rspice-design = { workspace = true, features = ["symbol-artwork"] }
 rspice-project.workspace = true
 rspice-results = { workspace = true, features = ["engine-evidence"] }
-rspice-formats = { workspace = true, features = ["columnar", "fst", "hdf5", "native-bundle", "project-results", "result-csv", "result-digital", "result-hdf5", "result-vcd", "result-waveform", "spice-raw", "table-schema", "xlsx"] }
+rspice-formats = { workspace = true, features = ["columnar", "fst", "hdf5", "native-bundle", "project-results", "result-csv", "result-digital", "result-hdf5", "result-vcd", "result-waveform", "spice-raw"] }
 rspice-simulation-contract.workspace = true
 rspice-simulation.workspace = true
 rspice-veriloga = { path = "../rspice-veriloga", version = "0.1.0" }

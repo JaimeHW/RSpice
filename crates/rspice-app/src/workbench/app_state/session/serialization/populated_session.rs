@@ -186,21 +186,6 @@ fn populate_ui_session(state: &mut AppState) {
     state.design.schematic_routing_mode = rspice_app_state::state::WireRoutingMode::FortyFiveDegree;
     state.design.duplicate_external_nets =
         rspice_app_state::state::DuplicateExternalNets::PreserveNamedNetAttachment;
-    let dataset =
-        rspice_app_state::state::engineering_table::active_schematic_dataset(&Default::default());
-    let view =
-        rspice_app_state::state::engineering_table::EngineeringTableView::for_dataset(&dataset);
-    state
-        .design
-        .engineering_table_views
-        .save(
-            "My device view",
-            rspice_app_state::state::engineering_table::EngineeringViewScope::Personal,
-            view,
-            true,
-            &dataset,
-        )
-        .expect("valid personal view");
     state.platform.autosave_minutes = 10;
     let wheel = rspice_app_state::workbench::preferences::TogglePreference::InvertWheelZoom;
     let inverted = !state.model.preferences.toggle(wheel);

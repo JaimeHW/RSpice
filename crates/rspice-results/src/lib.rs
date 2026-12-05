@@ -26,7 +26,6 @@ pub mod display_preferences;
 pub mod document_creation;
 #[cfg(feature = "engine-evidence")]
 pub mod engine_evidence;
-pub mod engineering_table;
 #[cfg(feature = "engine-evidence")]
 pub mod events;
 pub mod executed_deck;

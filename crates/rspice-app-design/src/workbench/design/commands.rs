@@ -45,7 +45,7 @@ pub enum DesignCommand {
     GridSnapRouting,
     /// Open Display options.
     VisibilityOptions,
-    /// Open the object table.
+    /// Open the pin table of the symbol in front.
     EngineeringTableView,
     /// Open the connectivity and bus manager.
     ConnectivityManager,
@@ -769,7 +769,7 @@ impl DesignCommand {
     /// What the command declares about itself. Every Stimulus Library verb
     /// needs an open project and keeps the global shortcut context; only
     /// Apply has a chord of its own. The project dialogs also wait for a
-    /// project operation, and every schematic dialog but the object table is
+    /// project operation, and every schematic dialog but the pin table is
     /// a chord of the design workspace. Rename, Replace instance and Create
     /// hierarchy edit the drawing, so each commits the inspector's pending
     /// edit and is refused on a read-only schematic. A symbol from a model or

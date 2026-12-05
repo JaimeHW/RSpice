@@ -123,11 +123,6 @@ pub struct ProjectWorkspace {
     /// embedded in `hardcopy_setups` for reproducible publication.
     #[serde(default)]
     pub project_print_mappings: rspice_hardcopy_contract::PrintMappingPresetCatalog,
-    /// Project-owned named engineering-table views. Working and personal
-    /// views are device preferences; only explicitly project-scoped views
-    /// participate in project revisioning and collaboration.
-    #[serde(default)]
-    pub engineering_table_views: rspice_results::engineering_table::EngineeringTableViewStore,
     /// Ordered, exact source aggregates used by all-sheets/all-panes and
     /// named print-set publication. Every member pins its document revision
     /// and content digest; stale members fail closed when resolved.
@@ -247,8 +242,6 @@ impl Default for ProjectWorkspace {
             project_print_mappings: rspice_hardcopy_contract::PrintMappingPresetCatalog::new(
                 rspice_hardcopy_contract::PrintMappingCatalogOwner::Project,
             ),
-            engineering_table_views:
-                rspice_results::engineering_table::EngineeringTableViewStore::default(),
             hardcopy_source_sets: Vec::new(),
             report_documents: Vec::new(),
             visualization_documents: Vec::new(),

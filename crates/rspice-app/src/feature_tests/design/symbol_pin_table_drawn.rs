@@ -1,5 +1,5 @@
 //! The pin table drawn through a whole application: the symbol's pins as
-//! the engineering table's rows, edited in place, several at once.
+//! rows, edited in place, several at once.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -222,7 +222,7 @@ fn a_cell_edited_in_the_pin_table_sets_every_selected_pin_as_one_step() {
     let history = &replay.app.state.design.symbol.history;
     assert_eq!(history.undo_depth(&key), 1, "one edit, one step");
     assert_eq!(history.undo_step(&key), Some("Set side of 3 pins"));
-    assert!(replay.app.state.design.engineering_table.open);
+    assert!(replay.app.state.design.pin_table.open);
     assert_eq!(
         selected_pins(&replay).len(),
         3,
@@ -256,10 +256,10 @@ fn a_name_cell_takes_typed_text_and_escape_drops_it() {
     replay.type_text("DROPPED");
     replay.key(Key::Escape, Modifiers::NONE);
     assert!(
-        replay.app.state.design.engineering_table.open,
+        replay.app.state.design.pin_table.open,
         "Escape left the table open"
     );
-    assert!(replay.app.state.design.engineering_table.pin_edit.is_none());
+    assert!(replay.app.state.design.pin_table.pin_edit.is_none());
     assert_eq!(document(&replay).pins[2].name, "OUT");
 
     let controls = table(&mut replay);

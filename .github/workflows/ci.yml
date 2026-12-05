@@ -110,7 +110,6 @@ jobs:
           python3 tools/ci/check_app_crate_dependencies.py
           cargo test --locked -p rspice-results --no-default-features --lib
           cargo test --locked -p rspice-formats --no-default-features --lib
-          cargo test --locked -p rspice-formats --no-default-features --features table-schema --lib
           cargo test --locked -p rspice-formats --no-default-features --features native-bundle --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-csv --lib
           cargo test --locked -p rspice-formats --no-default-features --features result-vcd --lib
@@ -124,7 +123,6 @@ jobs:
           cargo test --locked -p rspice-formats --no-default-features --features fst --lib
           cargo test --locked -p rspice-formats --no-default-features --features hdf5 --lib
           cargo test --locked -p rspice-formats --no-default-features --features spice-raw --lib
-          cargo test --locked -p rspice-formats --no-default-features --features xlsx --lib
           cargo test --locked -p rspice-vocabulary -p rspice-results -p rspice-hardcopy-contract -p rspice-hardcopy -p rspice-model-library -p rspice-formats -p rspice-simulation-contract -p rspice-simulation -p rspice-design -p rspice-project-contract -p rspice-project --lib
       - name: Engine crate family manifests
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
@@ -862,9 +860,9 @@ jobs:
           cargo check --locked -p rspice-simulation --features browser-worker --tests --target wasm32-unknown-unknown
       - name: Check standalone engineering formats
         run: |
-          for features in "" table-schema native-bundle result-csv result-vcd result-digital \
+          for features in "" native-bundle result-csv result-vcd result-digital \
             result-digital,fst result-waveform result-hdf5 \
-            native-bundle,result-waveform result-waveform,fst columnar fst hdf5 spice-raw xlsx; do
+            native-bundle,result-waveform result-waveform,fst columnar fst hdf5 spice-raw; do
             cargo check --locked -p rspice-formats --no-default-features --features "$features" \
               --lib --tests --target wasm32-unknown-unknown
           done

@@ -59,10 +59,8 @@ pub struct DesignState {
     pub descend_hierarchy:
         crate::workbench::app::dialogs::hierarchy::descend::DescendHierarchyDialogState,
 
-    /// Universal engineering data-grid view, named-view, copy, and export
-    /// transaction.
-    pub engineering_table:
-        crate::workbench::app::dialogs::engineering_table::EngineeringTableDialogState,
+    /// The pin table over the symbol in front.
+    pub pin_table: crate::workbench::app::dialogs::pin_table::PinTableDialogState,
 
     /// Typed interface-port placement transaction.
     pub pin_port: crate::workbench::app::dialogs::placement::pin_port::PinPortDialogState,
@@ -215,10 +213,6 @@ pub struct DesignState {
     /// and retained-result highlights are presentation state, not project
     /// data or a durable preference value.
     pub schematic_cross_probe: crate::workbench::cross_probe::SchematicCrossProbeRuntime,
-    /// Device-local working and named engineering-table views. Project-owned
-    /// named views live in `ProjectWorkspace`; this store is the personal
-    /// preference authority restored on desktop, web, and tablet hosts.
-    pub engineering_table_views: crate::state::engineering_table::EngineeringTableViewStore,
     /// Runtime state for the Schematic-family symbol editor surface.
     pub symbol: crate::workbench::app::actions::workspace::symbol_document::SymbolUiState,
 

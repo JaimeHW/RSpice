@@ -5951,7 +5951,6 @@ dependencies = [
  "rspice-results",
  "rspice-results-store",
  "rspice-vocabulary",
- "rust_xlsxwriter",
  "rustyhdf5",
  "serde",
  "serde_json",
@@ -6820,15 +6819,6 @@ dependencies = [
  "wasm-bindgen-test",
  "web-sys",
  "web-time",
-]
-
-[[package]]
-name = "rust_xlsxwriter"
-version = "0.100.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c44904ffb6c57b148ffcc8ce3011c28bc49b97e1a8343b2d632283cd566e1393"
-dependencies = [
- "zip",
 ]
 
 [[package]]
@@ -9702,7 +9692,6 @@ dependencies = [
  "memchr",
  "nix",
  "typed-path",
- "zopfli",
 ]
 
 [[package]]
@@ -9716,18 +9705,6 @@ name = "zmij"
 version = "1.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
-
-[[package]]
-name = "zopfli"
-version = "0.8.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f05cd8797d63865425ff89b5c4a48804f35ba0ce8d125800027ad6017d2b5249"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
 
 [[package]]
 name = "zune-core"

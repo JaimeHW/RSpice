@@ -8,7 +8,6 @@ pub mod command_catalog;
 use rspice_design::configuration_set;
 pub mod code_diagnostics;
 use rspice_design::connectivity_contract;
-pub mod engineering_table;
 mod events;
 pub(crate) mod library_browser;
 mod model_bound_symbol;
@@ -64,11 +63,6 @@ pub use text_snapshot::{TextSnapshot, preferred_newline};
 #[cfg(any(test, feature = "test-support"))]
 pub use connectivity_contract::{
     ConnectivityAliasGroup, DialectAliasCatalog, TechnologyGlobalNetCatalog,
-};
-pub use engineering_table::{
-    EngineeringDataset, EngineeringFilterGrammar, EngineeringSortRule, EngineeringTableView,
-    EngineeringViewScope, EngineeringVirtualizationPolicy, FrozenIdentifierPolicy,
-    SavedEngineeringTableView, SortDirection,
 };
 pub use events::{RunEvent, RunEventSink};
 pub use library_browser::{

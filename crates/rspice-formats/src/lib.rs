@@ -27,13 +27,9 @@ pub mod result_import;
 #[cfg(feature = "spice-raw")]
 pub mod spice_raw;
 pub mod table;
-#[cfg(feature = "table-schema")]
-pub mod table_schema;
 #[cfg(feature = "result-vcd")]
 pub mod vcd;
 pub mod waveform_io;
-#[cfg(feature = "xlsx")]
-pub mod xlsx;
 pub mod zip;
 
 pub use waveform_io::{

@@ -479,7 +479,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Connectivity and buses… | design-connectivity-tools |  | on",
             "Highlight net | highlight-net | ` | off: select a wire, a net label or a pin",
             "Review comments… | review-comments |  | on",
-            "Object table… | engineering-table-manager | Ctrl+Shift+T | on",
+            "Object table… | engineering-table-manager | Ctrl+Shift+T | off: open a symbol",
             "---",
             "Check cellview | check-cellview | Ctrl+E | on",
             "Check design | check-design |  | on",

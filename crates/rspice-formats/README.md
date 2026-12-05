@@ -1,14 +1,14 @@
 # rspice-formats
 
 Portable engineering-data codecs for the RSpice application: bounded decoders
-for waveform, digital and tabular result files, encoders for selected tables
-and retained results, the native RSpice result and dataset bundles, and the
+for waveform, digital and tabular result files, encoders for retained
+results, the native RSpice result and dataset bundles, and the
 versioned result history a project file persists. Codecs over retained
 results or the engine, and those with large third-party dependencies (Arrow and
-Parquet, HDF5, FST, XLSX), sit behind their own features, so a consumer links
+Parquet, HDF5, FST), sit behind their own features, so a consumer links
 only the codecs it uses. Without optional features, and with only
-`native-bundle` or only `table-schema`, the crate reaches no simulator
-package; `tools/ci/check_app_crate_dependencies.py` checks those three builds,
+`native-bundle`, the crate reaches no simulator package;
+`tools/ci/check_app_crate_dependencies.py` checks those two builds,
 allows the crate only `rspice-vocabulary`, `rspice-results` and
 `rspice-model-library` among the application crates, and refuses egui,
 eframe, winit, wgpu and rfd in its closure.
@@ -24,10 +24,10 @@ eframe, winit, wgpu and rfd in its closure.
 | `matlab` | A MAT-file Level 5 writer built to MathWorks' published layout, and a bounded Level 5 reader. MATLAB 7.3 files are HDF5 and are read by `hdf5` |
 | `numpy` | NPY encoding of real and complex arrays, NPZ archives, and bounded NPY decoding |
 | `hdf5` | HDF5 and MATLAB 7.3 decoding; with `result-hdf5`, HDF5 export through the writer `rspice-core` shares with the CLI |
-| `columnar` | Arrow IPC and Parquet decoding of numeric results, and Parquet encoding of selected tables |
+| `columnar` | Arrow IPC and Parquet decoding of numeric results |
 | `fst`, `digital`, `vcd` | Bounded FST framing and event decoding; VCD and FST import into retained event evidence with a sampled projection; VCD encoding of retained digital and real events through the projection and writer the CLI also uses |
 | `numeric` | Decoded numeric columns, nullable samples, and exact integer-to-`f64` conversion bounded by `MAX_EXACT_F64_INTEGER` |
-| `table`, `table_schema`, `xlsx` | `EngineeringTableSource` and delimited encoding of an already-selected table, its versioned schema JSON, and XLSX encoding |
+| `table` | CSV field escaping, typed-result CSV to TSV conversion, and the merger of labelled CSV tables |
 | `result_csv` | CSV and exact text encoders over selected retained records: typed results, spectra, histograms, eye measurements, specifications, optimization, correlation, network matrices, and noise and operating-point reports |
 | `result_import` | `identify_result_import_format`: identification by extension and file signature, refusing an extension the signature contradicts |
 | `native_bundle`, `zip` | The native result and dataset bundles; deterministic stored ZIP32 encoding |
@@ -56,8 +56,6 @@ eframe, winit, wgpu and rfd in its closure.
 - `read_touchstone_bytes`, and
   `WaveformWriter::new(format).write_text(&dataset)`.
 - `native_bundle::encode_native_bundle(kind, &dataset, max_bytes)`.
-- `table::encode_delimited_table`, `xlsx::encode_xlsx_table` and
-  `columnar::encode_parquet_table` for a selected table.
 - `project_results::ProjectSimulationResults` for retained history.
 
 ## File contracts
@@ -76,7 +74,6 @@ eframe, winit, wgpu and rfd in its closure.
 | :--- | :--- |
 | `project-results` | Builds `project_results`, pulling in `rspice-results`, `rspice-core`, `rspice-design-model`, `rspice-model-library` and `rspice-vocabulary`. Enabled by `rspice-project`, `rspice-hardcopy`, `rspice-cli` and `rspice-app` |
 | `result-validation-observation` | Implies `project-results` and exposes `project_results::RESULT_VALIDATIONS`, a per-thread count of result validations. Enabled by `rspice-app`'s dev-dependency |
-| `table-schema` | Builds `table_schema` |
 | `result-csv` | Builds `result_csv` |
 | `result-digital` | Builds `digital` |
 | `result-vcd` | Builds `vcd` |
@@ -88,7 +85,6 @@ eframe, winit, wgpu and rfd in its closure.
 | `fst` | Adds FST decoding to `fst` and `digital` |
 | `hdf5` | Builds `hdf5` decoding |
 | `spice-raw` | Builds `spice_raw` |
-| `xlsx` | Builds `xlsx` |
 
 ## Testing
 

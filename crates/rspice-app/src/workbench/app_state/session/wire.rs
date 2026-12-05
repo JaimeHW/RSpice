@@ -70,8 +70,6 @@ pub(in crate::workbench) struct UiSessionWire {
     schematic_routing_mode: rspice_app_state::state::WireRoutingMode,
     #[serde(default)]
     duplicate_external_nets: rspice_app_state::state::DuplicateExternalNets,
-    #[serde(default)]
-    engineering_table_views: rspice_app_state::state::engineering_table::EngineeringTableViewStore,
     // `theme` and the next three fields belong to the preferences file, which
     // is read over this copy at launch (`app_state::session::preferences_file`).
     // The copy keeps them on a machine with no settings folder, serves a
@@ -179,7 +177,6 @@ impl UiSessionWire {
             schematic_snap: design.schematic_snap.clone(),
             schematic_routing_mode: design.schematic_routing_mode,
             duplicate_external_nets: design.duplicate_external_nets,
-            engineering_table_views: design.engineering_table_views.clone(),
             autosave_minutes: platform.autosave_minutes,
             preferences: preferences.clone(),
             browser_spoken_feedback: settings.browser_spoken_feedback,
@@ -220,7 +217,6 @@ impl UiSessionWire {
         state.design.schematic_snap = ser.schematic_snap;
         state.design.schematic_routing_mode = ser.schematic_routing_mode;
         state.design.duplicate_external_nets = ser.duplicate_external_nets;
-        state.design.engineering_table_views = ser.engineering_table_views;
         state.platform.autosave_minutes = ser.autosave_minutes;
         state.settings.browser_spoken_feedback = ser.browser_spoken_feedback;
         state.workbench.text_locale = ser.text_locale;
@@ -846,38 +842,6 @@ mod ui_session_tests {
         assert_eq!(
             restored.design.schematic_bulk_edit_filters,
             session.design.schematic_bulk_edit_filters
-        );
-    }
-
-    #[test]
-    fn personal_engineering_table_views_round_trip_with_the_ui_session() {
-        let mut session = AppState::default();
-        let dataset = rspice_app_state::state::engineering_table::active_schematic_dataset(
-            &Default::default(),
-        );
-        let view =
-            rspice_app_state::state::engineering_table::EngineeringTableView::for_dataset(&dataset);
-        session
-            .design
-            .engineering_table_views
-            .save(
-                "My device view",
-                rspice_app_state::state::engineering_table::EngineeringViewScope::Personal,
-                view,
-                true,
-                &dataset,
-            )
-            .expect("valid personal view");
-
-        let serialized =
-            serde_json::to_value(UiSessionWire::from(&session)).expect("serialize session");
-        let restored = AppState::from(
-            serde_json::from_value::<UiSessionWire>(serialized).expect("deserialize session"),
-        );
-
-        assert_eq!(
-            restored.design.engineering_table_views,
-            session.design.engineering_table_views
         );
     }
 

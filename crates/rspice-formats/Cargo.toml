@@ -16,7 +16,6 @@ project-results = [
     "dep:rspice-model-library", "dep:rspice-results", "dep:uuid",
 ]
 result-validation-observation = ["project-results"]
-table-schema = []
 # Hidden helpers that only the dependents' tests call.
 test-support = []
 # Reuse canonical retained results without enabling the engine in default codecs.
@@ -31,7 +30,6 @@ columnar = ["dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema", "dep:bytes",
 fst = ["dep:fst-reader"]
 hdf5 = ["dep:rustyhdf5"]
 spice-raw = ["dep:rspice-core"]
-xlsx = ["dep:rust_xlsxwriter"]
 
 [dependencies]
 arrow-array = { version = "60", optional = true }
@@ -59,7 +57,6 @@ parquet = { version = "60", default-features = false, features = [
     "flate2-rust_backend",
 ], optional = true }
 rustyhdf5 = { version = "1.93", default-features = false, optional = true }
-rust_xlsxwriter = { version = "0.100", default-features = false, optional = true }
 rspice-vocabulary = { workspace = true, optional = true }
 rspice-core = { path = "../rspice-core", version = "0.1.0", default-features = false, optional = true }
 rspice-design-model = { workspace = true, optional = true }

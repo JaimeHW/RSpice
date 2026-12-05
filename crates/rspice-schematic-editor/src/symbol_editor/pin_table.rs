@@ -14,10 +14,6 @@ use rspice_ui_kit::accessibility::counted;
 
 use super::inspector::{lead_length_accepted, pin_name_accepted};
 
-/// The pin table's identity among the engineering tables, which its saved
-/// views are kept under.
-pub const PIN_TABLE_GRID_ID: &str = "symbol-pins";
-
 /// The Show name column's value for a pin whose name is lettered.
 pub const NAME_SHOWN: &str = "shown";
 /// The Show name column's value for a pin whose name is not lettered.
@@ -96,18 +92,6 @@ impl PinTableColumn {
         }
     }
 
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|column| column.id() == id)
-    }
-
-    /// Whether the column holds numbers, which sort and filter as numbers.
-    pub const fn numeric(self) -> bool {
-        matches!(
-            self,
-            Self::X | Self::Y | Self::LeadLength | Self::NetlistOrder
-        )
-    }
-
     /// What the column's numbers are counted in, where they are lengths.
     pub const fn unit(self) -> Option<&'static str> {
         match self {
@@ -156,19 +140,6 @@ impl PinTableColumn {
             }
             .to_owned(),
             Self::NetlistOrder => (index + 1).to_string(),
-        }
-    }
-
-    /// The column's value for the pin at `index` as a number, where it is
-    /// one.
-    pub fn number(self, document: &SymbolDocument, index: usize) -> Option<f64> {
-        let pin = &document.pins[index];
-        match self {
-            Self::X => pin.position.map(|tip| f64::from(tip.x)),
-            Self::Y => pin.position.map(|tip| f64::from(tip.y)),
-            Self::LeadLength => Some(f64::from(pin.length)),
-            Self::NetlistOrder => Some((index + 1) as f64),
-            _ => None,
         }
     }
 }

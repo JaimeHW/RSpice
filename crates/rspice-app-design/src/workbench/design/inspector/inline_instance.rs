@@ -91,28 +91,7 @@ pub fn prepare_field_edit(
     field: &InlineEditField,
     source: &str,
 ) -> Result<Component, String> {
-    prepare_field_edit_with(
-        &design.property_registry,
-        model,
-        wb,
-        component,
-        field,
-        source,
-    )
-}
-
-/// [`prepare_field_edit`] over the property sheets alone, for a surface
-/// that edits the inspector's fields away from the inspector, such as the
-/// Object table: its values pass the same gate and are refused for the same
-/// reasons.
-pub fn prepare_field_edit_with(
-    registry: &crate::properties::PropertyEditorSchema,
-    model: &Model,
-    wb: &WorkbenchSession,
-    component: &Component,
-    field: &InlineEditField,
-    source: &str,
-) -> Result<Component, String> {
+    let registry = &design.property_registry;
     let mut authored = source.to_owned();
     let mut typed_value = None;
     // The part's value is its sheet's primary property, and is held to that
@@ -491,7 +470,7 @@ fn restore_edit_focus(ctx: &egui::Context, cx: &Cx<'_, DesignFeature>) {
     }
 }
 
-pub fn edit_description(field: &InlineEditField) -> String {
+fn edit_description(field: &InlineEditField) -> String {
     match field {
         InlineEditField::Instance => "rename instance".to_owned(),
         InlineEditField::Value => "edit instance value".to_owned(),

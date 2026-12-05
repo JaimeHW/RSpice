@@ -59,15 +59,13 @@ use crate::workbench::app::dialogs::connectivity_manager::{
 use crate::workbench::app::dialogs::design_review_comments::{
     ReviewComments, open_design_review_comments,
 };
-use crate::workbench::app::dialogs::engineering_table::{
-    EngineeringTable, open_engineering_table_dialog,
-};
 use crate::workbench::app::dialogs::grid_snap_routing::open_grid_snap_routing_dialog;
 use crate::workbench::app::dialogs::hierarchy::create::{
     CreateHierarchy, commit_create_hierarchy, open_create_hierarchy_dialog,
 };
 use crate::workbench::app::dialogs::hierarchy::descend::{self, DescendHierarchy};
 use crate::workbench::app::dialogs::hierarchy::subcircuit_source;
+use crate::workbench::app::dialogs::pin_table::{PinTable, open_pin_table_dialog};
 use crate::workbench::app::dialogs::placement::builtin_xspice::BuiltinXspicePlacement;
 use crate::workbench::app::dialogs::placement::bus_tap::open_bus_tap;
 use crate::workbench::app::dialogs::placement::pin_port::open_create_pins;
@@ -268,12 +266,12 @@ impl CommandSet for DesignCommand {
             Self::GridSnapRouting | Self::VisibilityOptions | Self::FitSchematicContent => {
                 (!schematic).then_some("open a schematic or testbench")
             }
-            Self::SelectTool
-            | Self::CycleGrid
-            | Self::CheckCellview
-            | Self::EngineeringTableView => {
+            Self::SelectTool | Self::CycleGrid | Self::CheckCellview => {
                 let symbol = routed::symbol_editor(reads.wb.workspace, reads.model);
                 (!schematic && !symbol).then_some("open a schematic, testbench or symbol")
+            }
+            Self::EngineeringTableView => {
+                (!routed::symbol_editor(reads.wb.workspace, reads.model)).then_some("open a symbol")
             }
             Self::GridDots | Self::GridLines | Self::GridOff => {
                 (!schematic).then_some("open a schematic or testbench")
@@ -789,13 +787,7 @@ impl CommandSet for DesignCommand {
                     cx.state.drawing_sheet_layers,
                 );
             }
-            Self::EngineeringTableView => {
-                open_engineering_table_dialog(
-                    &mut cx.state.engineering_table,
-                    &cx.state.engineering_table_views,
-                    cx.model,
-                );
-            }
+            Self::EngineeringTableView => open_pin_table_dialog(&mut cx.state.pin_table),
             Self::ConnectivityManager => open_connectivity_manager(
                 &mut cx.state.connectivity_manager,
                 cx.model,
@@ -1506,9 +1498,9 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_descend_hierarchy_dialog,
     },
     FeatureDialog {
-        key: DialogKey("design.engineering_table"),
-        is_open: |design| design.engineering_table.open,
-        render: DesignFeature::render_engineering_table_dialog,
+        key: DialogKey("design.pin_table"),
+        is_open: |design| design.pin_table.open,
+        render: DesignFeature::render_pin_table_dialog,
     },
     FeatureDialog {
         key: DialogKey("design.pin_port"),
@@ -1950,19 +1942,15 @@ impl DesignFeature {
         );
     }
 
-    /// Engineering table view, over its draft and the views saved on this
-    /// device.
-    fn render_engineering_table_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        EngineeringTable {
-            dialog: &mut cx.state.engineering_table,
-            views: &mut cx.state.engineering_table_views,
+    /// The pin table over the symbol in front.
+    fn render_pin_table_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
+        PinTable {
+            dialog: &mut cx.state.pin_table,
             model: cx.model,
             symbol: &mut cx.state.symbol,
-            platform: cx.platform,
             workbench: cx.wb,
-            registry: &cx.state.property_registry,
         }
-        .render_engineering_table_dialog(ctx);
+        .render_pin_table_dialog(ctx);
     }
 
     /// Adopt a stimulus definition onto a placed source, or save its card as
