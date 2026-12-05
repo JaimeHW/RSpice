@@ -10,7 +10,6 @@ use super::documentation_shape::DocumentationShape;
 use super::net_label::{Junction, NetLabel};
 use super::port::PortSpec;
 use super::probe::SchematicProbe;
-use super::validated_revision::ValidatedRevisionJournal;
 use super::wire::{Wire, WireConnection};
 use crate::drc::DrcWaivers;
 use rspice_design_model::Point;
@@ -63,14 +62,6 @@ pub struct SchematicDocument {
     /// Wire-to-terminal connections (for rubber-banding)
     pub connections: Vec<WireConnection>,
 
-    /// Durable, append-only evidence for validated schematic saves.
-    ///
-    /// Legacy schematic documents predate this journal and deserialize with
-    /// an empty history. Records own exact design snapshots; transient editor
-    /// state and undo history are intentionally excluded.
-    #[serde(default)]
-    pub validated_revisions: ValidatedRevisionJournal,
-
     /// The design-rule findings this cellview's team has accepted as they
     /// stand, stored with the cellview so they travel with its library.
     ///
@@ -98,7 +89,6 @@ impl Default for SchematicDocument {
             net_labels: Vec::new(),
             junctions: Vec::new(),
             connections: Vec::new(),
-            validated_revisions: ValidatedRevisionJournal::default(),
             waivers: DrcWaivers::default(),
         }
     }

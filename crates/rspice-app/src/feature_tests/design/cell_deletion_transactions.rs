@@ -1,60 +1,7 @@
-//! Copying a cell leaves its review history behind and deleting one takes its layouts,
-//! run through the whole application.
+//! Deleting a cell takes its layouts, run through the whole application.
 
 use super::state_with_work_cell;
-use rspice_app_state::state::{
-    CellViewRef, ComponentType, Point, ValidatedRevisionJournal, View, ViewType,
-};
-
-#[test]
-fn copy_cell_resets_the_validated_revision_journal() {
-    let mut state = state_with_work_cell("amp");
-    state
-        .model
-        .schematic
-        .add_component(ComponentType::Resistor, Point::new(10, 10));
-    let project_id = state.model.workspace.content.project.id().to_string();
-    let accepted = state.model.schematic.clone();
-    state
-        .model
-        .schematic
-        .seed_accepted_revision_baseline(&accepted, &project_id, 1, "work/amp/schematic")
-        .expect("the source cell has been reviewed once");
-
-    state
-        .copy_cell("work", "amp", "work", "amp_copy")
-        .expect("a reviewed cell can be copied");
-
-    let source = state
-        .model
-        .workspace
-        .content
-        .schematic_buffers
-        .get(&CellViewRef::new("work", "amp", "schematic").key())
-        .expect("the source buffer survives the copy");
-    assert_eq!(
-        source.document().validated_revisions.records().len(),
-        1,
-        "copying must not disturb the original's review history"
-    );
-    let copy = state
-        .model
-        .workspace
-        .content
-        .schematic_buffers
-        .get(&CellViewRef::new("work", "amp_copy", "schematic").key())
-        .expect("the copy carries the drawn content");
-    assert_eq!(
-        copy.document().components.len(),
-        source.document().components.len(),
-        "the copy is the same drawing"
-    );
-    assert_eq!(
-        copy.document().validated_revisions,
-        ValidatedRevisionJournal::default(),
-        "a copy has been reviewed by nobody and starts its own history"
-    );
-}
+use rspice_app_state::state::{CellViewRef, View, ViewType};
 
 #[test]
 fn deleting_a_cell_removes_the_physical_layout_of_every_view_it_owned() {

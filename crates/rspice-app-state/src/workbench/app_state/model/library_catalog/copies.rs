@@ -231,16 +231,14 @@ impl Model {
                 .edit_library(target_library)
                 .ok_or_else(|| format!("Library '{target_library}' disappeared during the copy"))?
                 .add_cell(record);
-            // The drawn content lives in the workspace buffers. The
-            // validation journal does not travel: a copy has been reviewed
-            // by nobody.
+            // The drawn content lives in the workspace buffers.
             for view in view_names {
                 let from = CellViewRef::new(library, cell, view.as_str()).key();
                 let to = CellViewRef::new(target_library, target_cell, view.as_str()).key();
                 if let Some(mut buffer) = self
                     .workspace
                     .schematic_editor(&from)
-                    .map(|source| source.copy_without_validated_revisions())
+                    .map(|source| source.clone_editor())
                 {
                     if repoint {
                         for (from, to) in &pairs {
@@ -419,7 +417,7 @@ impl Model {
         if let Some(buffer) = self
             .workspace
             .schematic_editor(&source.key())
-            .map(|original| original.copy_without_validated_revisions())
+            .map(|original| original.clone_editor())
         {
             self.workspace.insert_schematic_editor(target.key(), buffer);
         }
@@ -553,7 +551,7 @@ impl Model {
             if let Some(mut buffer) = self
                 .workspace
                 .schematic_editor(&key)
-                .map(|original| original.copy_without_validated_revisions())
+                .map(|original| original.clone_editor())
             {
                 buffer.rename_library_bindings(library, new_name);
                 let tail = &key[prefix.len()..];

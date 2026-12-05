@@ -27,7 +27,6 @@ fn schematic_wire_layout_and_loaded_runtime_defaults_are_stable() {
         "net_labels",
         "junctions",
         "connections",
-        "validated_revisions",
     ];
     let value: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(value.as_object().unwrap().len(), fields.len());
@@ -113,7 +112,6 @@ fn schematic_readers_preserve_legacy_fields_and_reject_missing_or_duplicate_data
                 restored.design.document().probes.is_empty()
                     && restored.design.document().net_labels.is_empty()
             );
-            assert!(restored.design.document().validated_revisions.is_empty());
             assert_eq!(restored.session.editor.zoom, 1.0);
             assert_eq!(restored.identity_cursor(), 0);
             assert_eq!(

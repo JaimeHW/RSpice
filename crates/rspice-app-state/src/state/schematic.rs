@@ -59,7 +59,6 @@ pub mod symbol_context_cache;
 pub mod transform_preview_memo;
 use rspice_schematic_editor::session::tool;
 mod undo_history;
-mod validated_revision;
 mod vector_display;
 use rspice_schematic_editor::session::visibility;
 use rspice_schematic_editor::session::wire;
@@ -139,12 +138,6 @@ pub use state::{
 pub(crate) use state::{SchematicEditorMut, SchematicEditorRef, SchematicSession};
 pub use tool::Tool;
 pub use undo_history::{SchematicSnapshot, UndoSequence, next_undo_sequence, one_undo_step};
-pub use validated_revision::{
-    AdvisoryDisposition, MAX_VALIDATED_REVISION_NOTE_LEN, ValidatedRevisionChange,
-    ValidatedRevisionChangeKind, ValidatedRevisionDependency, ValidatedRevisionDomain,
-    ValidatedRevisionJournal, ValidatedRevisionRequest, ValidatedRevisionSemanticDelta,
-    ValidatedSchematicRevision, ValidatedSchematicRevisionId, ValidationFindingCounts,
-};
 pub use vector_display::{BusNotations, bus_notations};
 pub use visibility::{
     DrawingSheetLayerVisibility, GridStyle, SchematicAnnotationVisibility,

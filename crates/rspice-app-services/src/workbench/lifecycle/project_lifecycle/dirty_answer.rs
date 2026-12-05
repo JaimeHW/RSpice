@@ -490,34 +490,14 @@ fn settle(
 /// Whether the working project is one a save could write, as a capture
 /// validates it. A capture answers when anything but the editor's drawing
 /// and the result views moved since the last one; when only those moved,
-/// under a valid project, only the drawing's own record is checked again: a
-/// view's transaction checks what it changed and keeps a valid view valid.
+/// under a valid project, the project stays valid: a view's transaction
+/// checks what it changed and keeps a valid view valid.
 fn validity(state: &LifecycleView<'_>, stamp: &WorkingStamp) -> Result<(), String> {
     let held = &state.platform.project_lifecycle.dirty_answer.validity;
     if held.borrow().as_ref().is_some_and(|(then, valid)| {
         valid.is_ok() && then.differs_only_in_the_drawing_or_views(stamp)
     }) {
-        let workspace = &state.model.workspace.content;
-        if !matches!(
-            workspace.active_view_type(),
-            Some(ViewType::Schematic | ViewType::Testbench)
-        ) {
-            return Ok(());
-        }
-        return state
-            .model
-            .schematic
-            .editor_ref()
-            .design
-            .document()
-            .validated_revisions
-            .validate()
-            .map_err(|error| {
-                format!(
-                    "workspace schematic buffer '{}' has invalid validated revision history: {error}",
-                    workspace.active_key()
-                )
-            });
+        return Ok(());
     }
     let valid = headers_snapshot(state)
         .map(drop)

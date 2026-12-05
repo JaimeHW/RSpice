@@ -4,7 +4,6 @@ use std::rc::Rc;
 
 use super::{PersistenceBinding, ProjectDocumentId, ProjectLifecycleError, ProjectLifecycleState};
 use crate::io::ProjectSnapshot;
-use crate::state::SchematicState;
 
 impl ProjectLifecycleState {
     pub fn accept_project(
@@ -49,12 +48,6 @@ impl ProjectLifecycleState {
             file: accepted.baseline().clone(),
             workspace_session: (*self.accepted_session).clone(),
         })
-    }
-
-    pub fn accepted_schematic_editor(&self, key: &str) -> Option<SchematicState> {
-        let accepted = self.authority.accepted()?;
-        self.accepted_session
-            .clone_schematic_editor(&accepted.baseline().workspace, key)
     }
 
     /// The accepted project with `ids` taken from `working`: what saving

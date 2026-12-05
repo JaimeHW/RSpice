@@ -474,7 +474,6 @@ fn schematic_has_authored_content(
         || !schematic.net_labels.is_empty()
         || !schematic.junctions.is_empty()
         || !schematic.connections.is_empty()
-        || !schematic.validated_revisions.is_empty()
 }
 
 /// What model code reads of the features' state.

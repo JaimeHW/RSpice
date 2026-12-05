@@ -1,7 +1,7 @@
 //! Runtime design-check evidence keyed by exact project cell/view identity.
 //!
-//! Interactive checks are derived evidence: they do not dirty project bytes or
-//! masquerade as a validated save. Each receipt binds the checker profile and
+//! Interactive checks are derived evidence: they do not dirty project bytes.
+//! Each receipt binds the checker profile and
 //! everything its check read, so switching documents can never relabel
 //! another cell's findings as current, and drawing in a cellview the check
 //! never read never stales them.

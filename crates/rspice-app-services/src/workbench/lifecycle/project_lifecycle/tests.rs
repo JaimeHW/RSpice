@@ -206,7 +206,12 @@ fn save_active_overlays_only_active_document_on_accepted_baseline() {
     );
 
     assert_eq!(
-        accepted_active_schematic(&state.model, &state.platform)
+        state
+            .platform
+            .project_lifecycle
+            .accepted_snapshot()
+            .expect("accepted project")
+            .clone_schematic_editor(&state.model.workspace.content.active_view.key())
             .expect("accepted active design")
             .session
             .editor

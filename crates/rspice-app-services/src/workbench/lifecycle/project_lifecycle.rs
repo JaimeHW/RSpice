@@ -196,20 +196,6 @@ pub fn effective_save_scope(platform: &PlatformState, requested: SaveScope) -> S
         .effective_save_scope(requested, platform.project_lifecycle.binding().is_some())
 }
 
-/// Exact active schematic from the currently accepted canonical project.
-/// This is used only to seed the validated-save journal when an older project
-/// predates that journal. A missing canonical binding or a newly created view
-/// has no predecessor and therefore returns `None`.
-pub fn accepted_active_schematic(
-    model: &Model,
-    platform: &PlatformState,
-) -> Option<crate::state::SchematicState> {
-    platform.project_lifecycle.binding()?;
-    platform
-        .project_lifecycle
-        .accepted_schematic_editor(&model.workspace.content.active_view.key())
-}
-
 /// Monotonic identity of the accepted canonical baseline. Validation receipts
 /// bind this value so a save opened against one baseline cannot publish after
 /// a different save, import, or binding restoration has completed.

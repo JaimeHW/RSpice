@@ -28,7 +28,6 @@ pub mod references;
 pub mod sheet_topology;
 mod stimuli;
 mod symbols;
-mod validated_revisions;
 mod waivers;
 mod wires;
 

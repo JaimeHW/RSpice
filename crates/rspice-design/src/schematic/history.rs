@@ -148,7 +148,7 @@ impl SchematicSnapshot {
     }
 
     /// Restore undoable document fields and report whether electrical content changed.
-    /// The validated-save journal and project sheet catalog are not restored.
+    /// The project sheet catalog is not restored.
     pub fn apply(&self, state: &mut super::document::SchematicDocument) -> bool {
         let electrical_changed = self.document_policy != state.document_policy
             || self.grid_size != state.grid_size

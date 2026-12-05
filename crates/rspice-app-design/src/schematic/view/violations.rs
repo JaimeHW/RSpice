@@ -21,10 +21,9 @@ use rspice_schematic_editor::view::violations as markers;
 ///
 /// Every surface that offers "go to this finding" resolves through here or,
 /// for a finding in another cell view, through [`model_location_anchor`] —
-/// the canvas badges, the console's per-finding rows, the validated-save
-/// report, which carries a location rather than a whole violation, and the
-/// published rule findings. One resolver keeps them from sending the author
-/// to three different places for one location.
+/// the canvas badges, the console's per-finding rows and the published rule
+/// findings. One resolver keeps them from sending the author to different
+/// places for one location.
 pub(crate) fn location_anchor(
     model: &Model,
     location: &DrcLocation,
