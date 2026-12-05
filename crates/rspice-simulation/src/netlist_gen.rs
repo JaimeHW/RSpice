@@ -2198,23 +2198,28 @@ mod tests {
         assert!(line("vt=1").ends_with(" sw_S1"), "{}", line("vt=1"));
     }
 
-    /// The lossy line emits an O element with an LTRA card (G=0) by
-    /// default and a TXL card when selected.
+    /// The lossy line's values choose its card: LTRA for a line with no
+    /// shunt conductance and for an RG line, TXL for a line that needs G
+    /// with L and C.
     #[test]
     fn lossy_line_emits_ltra_or_txl_card() {
-        let mut ltra = Component::new(1, ComponentType::LossyTransmissionLine, Point::origin())
-            .with_name_value("O1", "");
-        ltra.params = "r=12.45 l=8.972n c=0.468p len=16".to_owned();
-        let mut txl = Component::new(2, ComponentType::LossyTransmissionLine, Point::new(200, 0))
-            .with_name_value("O2", "");
-        txl.params = "kind=txl g=1u".to_owned();
-        let netlist = netlist_for(vec![ltra, txl]);
-        let line = netlist
+        let line = |id: u64, at: Point, name: &str, params: &str| {
+            let mut line = Component::new(id, ComponentType::LossyTransmissionLine, at)
+                .with_name_value(name, "");
+            line.params = params.to_owned();
+            line
+        };
+        let netlist = netlist_for(vec![
+            line(1, Point::origin(), "O1", "r=12.45 l=8.972n c=0.468p len=16"),
+            line(2, Point::new(200, 0), "O2", "g=1u"),
+            line(3, Point::new(400, 0), "O3", "r=10 l=0 g=1m c=0"),
+        ]);
+        let element = netlist
             .lines()
             .find(|l| l.starts_with("O1 "))
             .expect("ltra line");
-        assert_eq!(line.split_whitespace().count(), 6, "{netlist}");
-        assert!(line.ends_with(" ltra_O1"), "{netlist}");
+        assert_eq!(element.split_whitespace().count(), 6, "{netlist}");
+        assert!(element.ends_with(" ltra_O1"), "{netlist}");
         assert!(
             netlist.contains(".MODEL ltra_O1 LTRA (R=12.45 L=8.972n C=0.468p G=0 LEN=16)"),
             "{netlist}"
@@ -2222,6 +2227,52 @@ mod tests {
         assert!(
             netlist.contains(".MODEL txl_O2 TXL (R=1 L=250n G=1u C=100p LENGTH=1)"),
             "{netlist}"
+        );
+        assert!(
+            netlist.contains(".MODEL ltra_O3 LTRA (R=10 L=0 C=0 G=1m LEN=1)"),
+            "{netlist}"
+        );
+    }
+
+    /// A line naming a library model runs that model as its own type, with
+    /// no card generated from its values.
+    #[test]
+    fn lossy_line_naming_a_library_model_keeps_its_type() {
+        let mut line = Component::new(1, ComponentType::LossyTransmissionLine, Point::origin())
+            .with_name_value("O1", "");
+        line.params = "model=cable_txl g=1u".to_owned();
+        let netlist = netlist_for(vec![line]);
+        assert!(
+            netlist
+                .lines()
+                .any(|l| l.starts_with("O1 ") && l.ends_with(" cable_txl")),
+            "{netlist}"
+        );
+        assert!(model_cards(&netlist).is_empty(), "{netlist}");
+    }
+
+    /// A line whose values neither LTRA nor TXL solves is refused before the
+    /// run, saying which values it sets and what each line takes.
+    #[test]
+    fn lossy_line_neither_line_solves_is_refused() {
+        let mut line = Component::new(1, ComponentType::LossyTransmissionLine, Point::origin())
+            .with_name_value("O1", "");
+        line.params = "r=5 l=0 c=0".to_owned();
+        let mut state = Schematic::default();
+        state.document_mut_for_test().components = vec![line];
+        let generated = generate_netlist(&state);
+        assert!(
+            !generated.netlist.lines().any(|l| l.starts_with("O1 ")),
+            "{}",
+            generated.netlist
+        );
+        assert!(
+            generated.errors.iter().any(|error| {
+                error.starts_with("Lossy transmission line 'O1' sets R alone")
+                    && error.contains("TXL solves G with L and C")
+            }),
+            "{:?}",
+            generated.errors
         );
     }
 

@@ -93,7 +93,9 @@ impl PropertyCatalog {
     }
 
     /// Register the lossy transmission line (O element + LTRA/TXL card).
-    /// R/L/G/C are per-length values; the physical length scales them.
+    /// R/L/G/C are per-length values; the physical length scales them. The
+    /// values choose the card: LTRA for the lines it solves, TXL for a line
+    /// that needs G with L and C.
     pub(in super::super) fn register_lossy_transmission_line(&mut self) {
         let mut sheet = PropertySheet::new();
 
@@ -114,20 +116,6 @@ impl PropertyCatalog {
                 .with_default(PropertyValue::string(""))
                 .with_order(9)
                 .with_category("Model"),
-        );
-        sheet.add(
-            PropertyDefinition::new("kind")
-                .with_display_name("Model kind")
-                .with_description(
-                    "LTRA (convolution, requires G=0) or TXL (lumped approximation, allows G)",
-                )
-                .with_type(PropertyType::Enum)
-                .with_default(PropertyValue::enumeration(
-                    "ltra",
-                    vec!["ltra".to_string(), "txl".to_string()],
-                ))
-                .with_order(10)
-                .with_category("Electrical"),
         );
         sheet.add(
             PropertyDefinition::new("r")
@@ -159,7 +147,7 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("g")
                 .with_display_name("Conductance / length")
-                .with_description("Shunt loss (TXL only; the native LTRA runtime requires G=0)")
+                .with_description("Shunt loss per length; with L and C it runs the line as TXL")
                 .with_type(PropertyType::Expression)
                 .with_default(PropertyValue::number(0.0))
                 .with_unit("S/m")

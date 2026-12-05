@@ -808,7 +808,7 @@ fn lossy_txl_line_bench_solves_op() {
         0,
         "O1",
         "",
-        "kind=txl r=1 l=1n g=0 c=1p len=1",
+        "r=1 l=1n g=1u c=1p len=1",
     );
     let rl = bench.place(ComponentType::Resistor, 400, 0, "RL", "50", "");
     bench.connect((v, 0), (line, 0));

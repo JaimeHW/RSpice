@@ -168,43 +168,52 @@ impl<'a> NetlistGenerator<'a> {
         model_name
     }
 
-    /// Get a lossy transmission-line model card (LTRA by default, TXL when
-    /// selected) carrying the per-length RLGC values.
+    /// The lossy transmission line's model: the library model it names, kept
+    /// as its own type, or a card generated from its per-length RLGC values
+    /// for the engine's line that solves them (see [`lossy_line_card`]).
+    /// `None`, with the reason recorded, when neither line solves them.
     pub(super) fn get_lossy_tline_model(
         &mut self,
         component: &Component,
         explicit_model: Option<&str>,
-    ) -> String {
+    ) -> Option<String> {
         if let Some(model_name) = explicit_model.map(str::trim).filter(|s| !s.is_empty()) {
-            return model_name.to_string();
+            return Some(model_name.to_string());
         }
 
         let params = rspice_design::parameters::parse_params_string(&component.params);
-        let txl = params.get("kind").is_some_and(|kind| kind == "txl");
-        let model_name = format!("{}_{}", if txl { "txl" } else { "ltra" }, component.name);
-
+        let r = Self::get_param_owned(&params, "r", "", "1");
+        let l = Self::get_param_owned(&params, "l", "", "250n");
+        let g = Self::get_param_owned(&params, "g", "", "0");
+        let c = Self::get_param_owned(&params, "c", "", "100p");
+        let len = Self::get_param_owned(&params, "len", "", "1");
+        let card = match lossy_line_card(&r, &l, &g, &c) {
+            Ok(card) => card,
+            Err(reason) => {
+                self.errors.push(format!(
+                    "Lossy transmission line '{}' {reason}",
+                    component.name
+                ));
+                return None;
+            }
+        };
+        let model_name = match card {
+            LossyLineCard::Ltra => format!("ltra_{}", component.name),
+            LossyLineCard::Txl => format!("txl_{}", component.name),
+        };
         if !self.models.contains_key(&model_name) {
-            let r = Self::get_param_owned(&params, "r", "", "1");
-            let l = Self::get_param_owned(&params, "l", "", "250n");
-            let c = Self::get_param_owned(&params, "c", "", "100p");
-            let len = Self::get_param_owned(&params, "len", "", "1");
-            let card = if txl {
-                let g = Self::get_param_owned(&params, "g", "", "0");
-                format!(
-                    ".MODEL {} TXL (R={} L={} G={} C={} LENGTH={})",
-                    model_name, r, l, g, c, len
-                )
-            } else {
-                // The native LTRA runtime requires G=0.
-                format!(
-                    ".MODEL {} LTRA (R={} L={} C={} G=0 LEN={})",
-                    model_name, r, l, c, len
-                )
+            let card = match card {
+                LossyLineCard::Ltra => {
+                    format!(".MODEL {model_name} LTRA (R={r} L={l} C={c} G={g} LEN={len})")
+                }
+                LossyLineCard::Txl => {
+                    format!(".MODEL {model_name} TXL (R={r} L={l} G={g} C={c} LENGTH={len})")
+                }
             };
             self.models.insert(model_name.clone(), card);
         }
 
-        model_name
+        Some(model_name)
     }
 
     /// Get a two-conductor CPL model card. R/L/C/G are upper-triangle
@@ -368,6 +377,45 @@ impl<'a> NetlistGenerator<'a> {
             for model_line in self.models.values() {
                 self.lines.push(model_line.clone());
             }
+        }
+    }
+}
+
+/// The engine's line a lossy transmission line runs as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LossyLineCard {
+    Ltra,
+    Txl,
+}
+
+/// The line that solves per-length `r`, `l`, `g` and `c`: LTRA for the lines
+/// it solves (R, L and C with no shunt conductance, or L and C alone; R and C
+/// alone; R and G alone), TXL for a line that needs G together with L and C.
+/// No simulator asks this of the part: PSpice's T takes RLGC, and LTspice's
+/// and QSPICE's O element is LTRA. A value written as an expression counts as
+/// set, since only the run evaluates it. `Err` says why neither solves the
+/// line.
+pub(super) fn lossy_line_card(r: &str, l: &str, g: &str, c: &str) -> Result<LossyLineCard, String> {
+    let set = |text: &str| rspice_vocabulary::quantity::parse_engineering_value(text) != Ok(0.0);
+    match (set(r), set(l), set(g), set(c)) {
+        (_, true, false, true) | (true, false, false, true) | (true, false, true, false) => {
+            Ok(LossyLineCard::Ltra)
+        }
+        (_, true, true, true) => Ok(LossyLineCard::Txl),
+        (r, l, g, c) => {
+            let named = [(r, "R"), (l, "L"), (g, "G"), (c, "C")]
+                .into_iter()
+                .filter_map(|(set, name)| set.then_some(name))
+                .collect::<Vec<_>>();
+            let sets = match named.as_slice() {
+                [] => "sets none of R, L, G and C".to_owned(),
+                [one] => format!("sets {one} alone"),
+                [first @ .., last] => format!("sets {} and {last} alone", first.join(", ")),
+            };
+            Err(format!(
+                "{sets}, a line neither LTRA nor TXL solves. LTRA solves R, L and C with G = 0, \
+                 L and C alone, R and C alone, or R and G alone; TXL solves G with L and C."
+            ))
         }
     }
 }

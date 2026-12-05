@@ -525,11 +525,12 @@ impl<'a> NetlistGenerator<'a> {
             }
 
             // Lossy transmission line: O name a+ a- b+ b- <model>, with a
-            // generated LTRA or TXL card carrying the per-length RLGC data.
+            // generated LTRA or TXL card carrying the per-length RLGC data,
+            // whichever solves the values.
             ComponentType::LossyTransmissionLine => {
                 let nodes = self.format_nodes(&node_names, 4);
                 let (explicit_model, _) = Self::extract_model_override(component);
-                let model = self.get_lossy_tline_model(component, explicit_model.as_deref());
+                let model = self.get_lossy_tline_model(component, explicit_model.as_deref())?;
                 Some(format!("{} {} {}", instance_name, nodes, model))
             }
 
