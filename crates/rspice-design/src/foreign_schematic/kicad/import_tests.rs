@@ -793,3 +793,56 @@ fn images_and_tables_are_left_out_and_counted() {
     }
     assert!(imported.document.design_notes.is_empty());
 }
+
+/// A pin name KiCad letters inside the body reads up a lead that runs up
+/// and down, from the body's side of the lead's inner end: down into the
+/// body from a pin at the top, up into it from one at the bottom. A name on
+/// a lead that runs across reads across, as before.
+#[test]
+fn an_inside_pin_name_on_an_upright_lead_reads_up_it_as_kicad_letters_it() {
+    let text = format!(
+        "(kicad_sch (version 20250114) (generator \"eeschema\") (paper \"A4\")\n{}\n{}\n)",
+        r##"(lib_symbols
+		(symbol "Test:AMP" (pin_names (offset 1.016))
+			(property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27))))
+			(symbol "AMP_0_1" (rectangle (start -5.08 -5.08) (end 5.08 5.08) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "AMP_1_1"
+				(pin power_in line (at 0 8.89 270) (length 3.81) (name "V+" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+				(pin power_in line (at 0 -8.89 90) (length 3.81) (name "V-" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 1.27 1.27)))))
+				(pin input line (at -7.62 0 0) (length 2.54) (name "IN" (effects (font (size 1.27 1.27)))) (number "3" (effects (font (size 1.27 1.27))))))))"##,
+        placed("Test:AMP", "U1", "AMP", "101.6 101.6 0"),
+    );
+    let imported = import(&text);
+    let [cell] = imported.cells.as_slice() else {
+        panic!("one cell, not {:?}", imported.cells);
+    };
+    let mut names = cell
+        .symbol
+        .pins
+        .iter()
+        .map(|pin| {
+            (
+                pin.name.clone(),
+                pin.name_at
+                    .as_ref()
+                    .map(|at| (at.offset, at.reach, at.upward)),
+            )
+        })
+        .collect::<Vec<_>>();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    // 3.81 mm of lead and 1.016 mm of offset are 19 world units.
+    assert_eq!(
+        names,
+        [
+            ("IN".to_owned(), None),
+            (
+                "V+".to_owned(),
+                Some((Point::new(0, 19), Point::new(0, 1), true))
+            ),
+            (
+                "V-".to_owned(),
+                Some((Point::new(0, -19), Point::new(0, -1), true))
+            ),
+        ]
+    );
+}

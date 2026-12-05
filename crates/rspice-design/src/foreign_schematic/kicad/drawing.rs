@@ -917,9 +917,15 @@ fn pin_numbers<'a>(pins: impl Iterator<Item = &'a Pin>, library: &LibSymbol) -> 
 fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
     let lead = lead(pin);
     let offset = name_offset(library);
-    // Inside the body a name starts this far from the tip; outside, it
-    // stands over the lead's middle, or beside it reading up.
-    let (name_offset, name_at) = if offset > 0 {
+    // Inside the body a name starts this far from the tip, reading up a
+    // lead that runs up and down (`SCH_PIN::PlotPinTexts`): down into the
+    // body from a pin at the top, up into it from one at the bottom.
+    // Outside, it stands over the lead's middle, or beside it reading up.
+    let (name_offset, name_at) = if offset > 0 && lead.y != 0 {
+        let inward = ForeignPoint::new(0, lead.y.signum());
+        let anchor = ForeignPoint::new(0, inward.y * (pin.length + offset));
+        (None, Some((anchor, inward)))
+    } else if offset > 0 {
         (Some(pin.length + offset), None)
     } else {
         let middle = ForeignPoint::new(lead.x / 2, lead.y / 2);
@@ -948,7 +954,7 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         name_hidden: pin.hidden || library.pin_names_hidden || pin.name.trim().is_empty(),
         name_offset,
         name_at,
-        name_upward: lead.y != 0 && offset == 0,
+        name_upward: lead.y != 0,
         lead: Some(lead),
         decoration: match pin.shape {
             PinShape::Inverted | PinShape::InputLow | PinShape::OutputLow => {
