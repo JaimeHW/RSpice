@@ -19,6 +19,23 @@ fn smoothness_property(order: i32) -> PropertyDefinition {
         .advanced()
 }
 
+/// The state a switch starts the operating point in, shared by all three
+/// switch families: written as ON or OFF after the switch's model, where the
+/// engine reads it; auto writes nothing and leaves the engine to decide. It
+/// stands with the thresholds and resistances it qualifies.
+fn initial_state_property() -> PropertyDefinition {
+    PropertyDefinition::new("state")
+        .with_display_name("Initial state")
+        .with_description("DC operating-point starting state hint")
+        .with_type(PropertyType::Enum)
+        .with_default(PropertyValue::enumeration(
+            "auto",
+            vec!["auto".to_owned(), "on".to_owned(), "off".to_owned()],
+        ))
+        .with_order(20)
+        .with_category("Electrical")
+}
+
 impl PropertyCatalog {
     pub(in super::super) fn register_controlled_sources(&mut self) {
         self.register_vcvs();
@@ -118,17 +135,7 @@ impl PropertyCatalog {
                 .with_order(16)
                 .with_category("Electrical"),
         );
-        sheet.add(
-            PropertyDefinition::new("state")
-                .with_display_name("Initial state")
-                .with_type(PropertyType::Enum)
-                .with_default(PropertyValue::enumeration(
-                    "auto",
-                    vec!["auto".to_owned(), "on".to_owned(), "off".to_owned()],
-                ))
-                .with_order(20)
-                .with_category("Initial conditions"),
-        );
+        sheet.add(initial_state_property());
         sheet.add(
             PropertyDefinition::new("model")
                 .with_display_name("Model")
@@ -196,18 +203,7 @@ impl PropertyCatalog {
                 .with_category("Electrical"),
         );
         sheet.add(smoothness_property(15));
-        sheet.add(
-            PropertyDefinition::new("state")
-                .with_display_name("Initial state")
-                .with_description("DC operating-point starting state hint")
-                .with_type(PropertyType::Enum)
-                .with_default(PropertyValue::enumeration(
-                    "auto",
-                    vec!["auto".to_string(), "on".to_string(), "off".to_string()],
-                ))
-                .with_order(20)
-                .with_category("Initial conditions"),
-        );
+        sheet.add(initial_state_property());
 
         self.sheets.insert(ComponentType::ISwitch, sheet);
     }
@@ -380,6 +376,7 @@ impl PropertyCatalog {
                 .with_category("Electrical"),
         );
         sheet.add(smoothness_property(14));
+        sheet.add(initial_state_property());
 
         self.sheets.insert(ComponentType::VSwitch, sheet);
     }

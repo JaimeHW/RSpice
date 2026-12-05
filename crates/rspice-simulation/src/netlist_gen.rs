@@ -2165,6 +2165,39 @@ mod tests {
         );
     }
 
+    /// A voltage-controlled switch's initial state follows its model on the
+    /// S line, where the engine reads it; auto writes nothing.
+    #[test]
+    fn vswitch_writes_its_initial_state_after_its_model() {
+        let line = |params: &str| {
+            let mut switch = Component::new(1, ComponentType::VSwitch, Point::origin())
+                .with_name_value("S1", "");
+            switch.params = params.to_owned();
+            let netlist = netlist_for(vec![switch]);
+            netlist
+                .lines()
+                .find(|line| line.starts_with("S1 "))
+                .unwrap_or_else(|| panic!("no switch line: {netlist}"))
+                .to_owned()
+        };
+        assert!(
+            line("state=on").ends_with(" sw_S1 ON"),
+            "{}",
+            line("state=on")
+        );
+        assert!(
+            line("state=off").ends_with(" sw_S1 OFF"),
+            "{}",
+            line("state=off")
+        );
+        assert!(
+            line("state=auto").ends_with(" sw_S1"),
+            "{}",
+            line("state=auto")
+        );
+        assert!(line("vt=1").ends_with(" sw_S1"), "{}", line("vt=1"));
+    }
+
     /// The lossy line emits an O element with an LTRA card (G=0) by
     /// default and a TXL card when selected.
     #[test]

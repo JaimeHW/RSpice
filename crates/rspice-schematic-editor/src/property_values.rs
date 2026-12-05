@@ -510,7 +510,9 @@ pub fn editor_source_text(
 /// Enum editor — chips while the whole option set fits the cell, the
 /// design-system select once it does not. The symbol a part of `kind` is
 /// drawn with names each drawing as the palette names the part it draws
-/// ("Zener Diode"), and stores its key.
+/// ("Zener Diode"), and stores its key; a switch's initial state names each
+/// state in a word. A choice of words is the select in the form's own type,
+/// as the Function choice is a select.
 fn render_enum_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
@@ -523,18 +525,19 @@ fn render_enum_editor(
         _ => (current.display_string(), vec![current.display_string()]),
     };
     let skins = kind.filter(|kind| def.name == "symbol" && *kind != ComponentType::CellInstance);
-    let named = |option: &String| {
-        skins.map_or_else(
-            || option.clone(),
-            |kind| crate::part_kind_name(kind, Some(option)).into_owned(),
-        )
+    let states = def.name == "state";
+    let named = |option: &String| match skins {
+        Some(kind) => crate::part_kind_name(kind, Some(option)).into_owned(),
+        None if states => initial_state_word(option).unwrap_or(option).to_owned(),
+        None => option.clone(),
     };
     let labels = options.iter().map(named).collect::<Vec<_>>();
+    let words = skins.is_some() || states;
 
     let mut new_selected = selected.clone();
     let control_id;
 
-    if chips_fit(ui, &labels, width) {
+    if !states && chips_fit(ui, &labels, width) {
         let t = Tokens::get(ui.ctx());
         let mut first = None;
         ui.allocate_ui_with_layout(
@@ -553,9 +556,10 @@ fn render_enum_editor(
         );
         control_id = first;
     } else {
-        // A drawing's name is words, set as the inspector's Symbol row sets
-        // it; any other option is a token the netlist reads.
-        let select = if skins.is_some() {
+        // A drawing's name and a switch's state are words, set as the
+        // inspector's Symbol row sets them; any other option is a token the
+        // netlist reads.
+        let select = if words {
             select_with_response
         } else {
             select_mono_with_response
@@ -582,6 +586,18 @@ fn render_enum_editor(
         control_id,
         numeric_text: None,
         parse_error: None,
+    }
+}
+
+/// A switch's initial state in a word: what the deck's `ON` and `OFF` after
+/// the model say, and Auto where nothing is written and the controlling
+/// value decides.
+fn initial_state_word(option: &str) -> Option<&'static str> {
+    match option {
+        "auto" => Some("Auto"),
+        "on" => Some("On"),
+        "off" => Some("Off"),
+        _ => None,
     }
 }
 

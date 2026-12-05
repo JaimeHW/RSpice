@@ -408,7 +408,14 @@ impl<'a> NetlistGenerator<'a> {
                 let nodes = self.format_nodes(&node_names, 4);
                 let (explicit_model, _) = Self::extract_model_override(component);
                 let model = self.get_switch_model(component, explicit_model.as_deref());
-                Some(format!("{} {} {}", instance_name, nodes, model))
+                let params = rspice_design::parameters::parse_params_string(&component.params);
+                Some(format!(
+                    "{} {} {}{}",
+                    instance_name,
+                    nodes,
+                    model,
+                    initial_state(&params)
+                ))
             }
 
             // Xyce expression-controlled generic switch:
@@ -442,14 +449,13 @@ impl<'a> NetlistGenerator<'a> {
                     .map(str::trim)
                     .filter(|model| !model.is_empty());
                 let model = self.get_generic_switch_model(component, explicit_model);
-                let state = match params.get("state").map(String::as_str) {
-                    Some("on") => " ON",
-                    Some("off") => " OFF",
-                    _ => "",
-                };
                 Some(format!(
                     "{} {} {}{} CONTROL={{{}}}",
-                    instance_name, nodes, model, state, expression
+                    instance_name,
+                    nodes,
+                    model,
+                    initial_state(&params),
+                    expression
                 ))
             }
 
@@ -473,14 +479,14 @@ impl<'a> NetlistGenerator<'a> {
                 let (explicit_model, _) = Self::extract_model_override(component);
                 let model = self.get_iswitch_model(component, explicit_model.as_deref());
                 let params = rspice_design::parameters::parse_params_string(&component.params);
-                let state = match params.get("state").map(String::as_str) {
-                    Some("on") => " ON",
-                    Some("off") => " OFF",
-                    _ => "",
-                };
                 Some(format!(
                     "{} {} {} {} {}{}",
-                    instance_name, node_names[0], node_names[1], sense_name, model, state
+                    instance_name,
+                    node_names[0],
+                    node_names[1],
+                    sense_name,
+                    model,
+                    initial_state(&params)
                 ))
             }
 
@@ -1400,6 +1406,16 @@ impl<'a> NetlistGenerator<'a> {
                 "{instance_name} {nodes} {subckt_name}{params}{multiplicity}"
             ))
         }
+    }
+}
+
+/// A switch's initial state as its element line carries it after the model:
+/// ` ON` or ` OFF` when one is chosen, nothing for auto.
+fn initial_state(params: &std::collections::HashMap<String, String>) -> &'static str {
+    match params.get("state").map(String::as_str) {
+        Some("on") => " ON",
+        Some("off") => " OFF",
+        _ => "",
     }
 }
 
