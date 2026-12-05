@@ -161,3 +161,79 @@ fn a_spice_export_moved_whole_runs_as_the_application_runs_the_design() {
         );
     }
 }
+
+/// The analysis cards of `deck`, as written.
+fn analysis_cards(deck: &str) -> Vec<String> {
+    deck.lines()
+        .filter(|line| {
+            line.split_whitespace().next().is_some_and(|card| {
+                [".tran", ".op", ".ac", ".dc", ".noise", ".tf"]
+                    .iter()
+                    .any(|analysis| card.eq_ignore_ascii_case(analysis))
+            })
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Exported before the first Run, the deck runs the analysis that Run
+/// chooses from the drawing's sources, not the placeholder transient a plan
+/// nobody has edited holds: five periods of a 1 kHz sine, and an operating
+/// point where nothing changes with time. The cards are the run's own.
+#[test]
+fn an_export_before_the_first_run_runs_the_analysis_run_chooses() {
+    use crate::workbench::app::veriloga_flow_tests::User;
+    use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+    use std::time::{Duration, Instant};
+
+    for (example, chosen) in [
+        ("Opamp Inverting Amplifier", ".tran 0.000005 0.005"),
+        ("Voltage Divider", ".op"),
+    ] {
+        let mut app = crate::RSpiceApp::test_instance();
+        app.state.open_project_session();
+        rspice_app_state::workbench::examples::load_example(
+            example,
+            &mut app.state.model.schematic,
+        );
+        app.state.sync_active_schematic_to_workspace();
+        let mut user = User::new(app);
+        let folder =
+            std::env::temp_dir().join(format!("rspice_first_export_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("design.spice");
+        export_spice(&mut user.app, &path);
+        let exported = std::fs::read_to_string(&path).expect("the deck is written");
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let runs_before = user.app.state.model.simulation.retained.runs.len();
+        user.app.execute_command_key(SimulateCommand::Run.key());
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let mut ran = None;
+        loop {
+            if let Some((deck, _)) = user.app.simulation_controller.retained_run_deck() {
+                ran = Some(deck.to_owned());
+            }
+            let state = &user.app.state;
+            if state.model.simulation.retained.runs.len() > runs_before
+                && !state.model.simulation.execution.has_active_execution()
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{example}: the run finishes");
+            std::thread::sleep(Duration::from_millis(5));
+            user.frame(Vec::new());
+        }
+        let ran = ran.unwrap_or_else(|| panic!("{example}: Run prepares a deck"));
+        assert_eq!(
+            analysis_cards(&ran),
+            [chosen],
+            "{example}: Run chooses from the sources:\n{ran}"
+        );
+        assert_eq!(
+            analysis_cards(&exported),
+            analysis_cards(&ran),
+            "{example}: the exported deck runs what Run runs:\n{exported}"
+        );
+    }
+}

@@ -18,7 +18,7 @@
 //! meanwhile leaves the verdict stale rather than racing it.
 
 mod engine_refusals;
-mod first_run;
+pub(crate) mod first_run;
 
 use crate::diagnostics::{LogSeverity, LogSource};
 use crate::simulation::controller::{

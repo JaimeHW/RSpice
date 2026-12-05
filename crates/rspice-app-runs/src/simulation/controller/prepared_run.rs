@@ -664,10 +664,17 @@ impl SimulationController {
         #[cfg(target_arch = "wasm32")]
         let design = deck.source.clone();
         let mut source = Self::append_plan_measurements_to_generated_netlist(model, &design)?;
-        let plan = model
-            .sim_setup
-            .stable_analysis_plan()
-            .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?;
+        // A plan nobody has edited runs what its first Run chooses from the
+        // drawing's sources, so the deck carries that choice, not the
+        // placeholder transient the plan holds until then.
+        let first_run = crate::workbench::preflight::first_run::first_analysis_plan(model);
+        let plan = match &first_run {
+            Some((plan, _)) => plan,
+            None => model
+                .sim_setup
+                .stable_analysis_plan()
+                .map_err(|error| PreparationError::new(PreparationStage::AnalysisPlan, error))?,
+        };
         let inputs = analysis_inputs(model);
         let mut cards = Vec::new();
         for instance in plan

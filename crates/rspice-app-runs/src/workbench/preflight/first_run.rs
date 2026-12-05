@@ -15,6 +15,7 @@ use rspice_app_state::workbench::app_state::model::Model;
 use rspice_design::parameters::{carries_source_value, parse_params_string};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::analysis_kind::AnalysisKind;
+use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_vocabulary::quantity::{format_engineering_value, parse_engineering_value};
 
 /// How many periods of the slowest source the first transient shows.
@@ -145,16 +146,12 @@ fn period(component: &Component) -> Option<f64> {
     seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0)
 }
 
-/// Choose the first run's analysis when nobody has edited the active plan,
-/// and write it into the plan as one step the reader can undo. Returns what
-/// the status line says of the choice, or `None` when the plan was edited
-/// before or the design places nothing yet.
-pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
-    if !model
-        .sim_setup
-        .stable_analysis_plan()
-        .is_ok_and(|plan| plan.is_untouched())
-    {
+/// The plan the first Run of an untouched plan runs, chosen from the design's
+/// sources and left unapplied, and what the status line says of the choice.
+/// `None` when the plan was edited before or the design places nothing yet.
+pub(crate) fn first_analysis_plan(model: &Model) -> Option<(SimulationPlan, String)> {
+    let plan = model.sim_setup.stable_analysis_plan().ok()?;
+    if !plan.is_untouched() {
         return None;
     }
     // The design the run starts from, not the sheet on screen: a reader
@@ -169,8 +166,6 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
         }
         first_run(components)
     };
-    let step = model.setup_snapshot(SetupParts::ANALYSES);
-    let plan = model.sim_setup.stable_analysis_plan_mut().ok()?;
     // Every step lands on a copy, and only a copy that took them all becomes
     // the plan: a refused step leaves the plan as nobody edited it.
     let mut candidate = plan.clone();
@@ -213,7 +208,17 @@ pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
                 .to_owned()
         }
     };
-    *plan = candidate;
+    Some((candidate, words))
+}
+
+/// Choose the first run's analysis when nobody has edited the active plan,
+/// and write it into the plan as one step the reader can undo. Returns what
+/// the status line says of the choice, or `None` when the plan was edited
+/// before or the design places nothing yet.
+pub(crate) fn choose_first_analysis(model: &mut Model) -> Option<String> {
+    let (candidate, words) = first_analysis_plan(model)?;
+    let step = model.setup_snapshot(SetupParts::ANALYSES);
+    *model.sim_setup.stable_analysis_plan_mut().ok()? = candidate;
     model.record_setup_change("first analysis", step);
     Some(words)
 }
