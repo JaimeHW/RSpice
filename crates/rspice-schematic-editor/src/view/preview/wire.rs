@@ -195,9 +195,11 @@ fn draw_wire_snap_feedback(
     painter.galley(origin + egui::vec2(4.0, 2.5), galley, palette.text);
 }
 
-/// Copy shown beside the live acquisition marker. Net names are included only
-/// when an authored label proves them; unknown nets are never guessed from IDs
-/// or a potentially stale generated-net cache.
+/// Copy shown beside the live acquisition marker: what the route would join
+/// ("Pin R7.1", "Wire end", "On wire"), and the net after a dot when an
+/// authored label proves it. Unknown nets are never guessed from a
+/// potentially stale generated-net cache, and the document's internal numbers
+/// are never shown: they name nothing the reader can find.
 fn wire_snap_feedback_copy(view: &PreviewView<'_>, result: &SnapResult) -> Option<String> {
     if !result.show_indicator {
         return None;
@@ -214,27 +216,22 @@ fn wire_snap_feedback_copy(view: &PreviewView<'_>, result: &SnapResult) -> Optio
                 .components
                 .iter()
                 .find(|component| component.id == *component_id);
-            let owner = component
-                .filter(|component| !component.name.trim().is_empty())
-                .map(|component| component.name.as_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("component #{component_id}"));
-            format!("Pin {owner}.{terminal_name}")
+            match component.filter(|component| !component.name.trim().is_empty()) {
+                Some(component) => format!("Pin {}.{terminal_name}", component.name.trim()),
+                None => component.map_or_else(
+                    || format!("Pin {terminal_name}"),
+                    |component| format!("Pin {terminal_name} of {}", component.kind_name()),
+                ),
+            }
         }
         SnapTargetType::Junction => "Junction".to_owned(),
-        SnapTargetType::WireEndpoint { wire_id, is_start } => format!(
-            "Wire #{wire_id} {} endpoint",
-            if *is_start { "start" } else { "end" }
-        ),
-        SnapTargetType::WireSegment {
-            wire_id,
-            segment_index,
-        } => format!("Wire #{wire_id} segment {}", segment_index + 1),
+        SnapTargetType::WireEndpoint { .. } => "Wire end".to_owned(),
+        SnapTargetType::WireSegment { .. } => "On wire".to_owned(),
         SnapTargetType::Grid => return None,
     };
 
     Some(match net_name_at_snap_target(view, target.position) {
-        Some(net_name) => format!("{target_copy} | net {net_name}"),
+        Some(net_name) => format!("{target_copy} \u{00b7} {net_name}"),
         None => target_copy,
     })
 }
@@ -366,7 +363,7 @@ mod tests {
             |_| None,
         );
         let expected = format!(
-            "Pin R7.{} | net VOUT",
+            "Pin R7.{} \u{00b7} VOUT",
             terminal.terminal_name().expect("terminal target")
         );
         assert_eq!(
@@ -384,7 +381,9 @@ mod tests {
         );
         let copy = wire_snap_feedback_copy(&preview(&document, &editor), &unknown_wire)
             .expect("target copy");
-        assert_eq!(copy, "Wire #41 end endpoint");
-        assert!(!copy.contains("net"));
+        assert_eq!(
+            copy, "Wire end",
+            "no internal number, and no net it cannot prove"
+        );
     }
 }
