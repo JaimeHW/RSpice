@@ -137,10 +137,7 @@ fn band(ui: &mut Ui, page: Rect, facts: &[SummaryFact], asked: &mut Asked) -> Re
     // value starts where a plain one does.
     let label_width = fact_label_width(ui, facts.iter().map(|fact| fact.label)) + FACT_MARK_ROOM;
     let middle = (page.left() + page.width() / 2.0).round();
-    for (half, left, right) in [
-        (&design, page.left(), middle),
-        (&run, middle, page.right()),
-    ] {
+    for (half, left, right) in [(&design, page.left(), middle), (&run, middle, page.right())] {
         for (line, fact) in half.iter().enumerate() {
             let top = band.top() + BAND_PAD + line as f32 * row;
             let rect = Rect::from_min_max(pos2(left, top), pos2(right, top + row));
@@ -219,7 +216,9 @@ fn band_fact(ui: &mut Ui, rect: Rect, label_width: f32, fact: &SummaryFact) -> b
     let words = Rect::from_min_size(at, galley.size());
     painter.galley(at, galley, t.color.text);
 
-    let id = ui.id().with(("workbench.project.overview.fact", fact.label));
+    let id = ui
+        .id()
+        .with(("workbench.project.overview.fact", fact.label));
     let response = ui.interact(rect, id, Sense::hover());
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_label(fact.label);
