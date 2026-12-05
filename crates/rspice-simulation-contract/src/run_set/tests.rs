@@ -1493,6 +1493,32 @@ fn values_that_do_not_read_are_refused_saying_how_to_write_them() {
     assert!(reason.contains("26.85"), "{reason}");
 }
 
+/// A value that does not read is refused in the user's words, never the
+/// parser's, and a decimal comma is told it takes a point.
+#[test]
+fn a_value_that_does_not_read_says_so_in_the_users_words() {
+    use RunSetDimensionKind::{InstanceParameter, Supply};
+    for (text, kind, expected) in [
+        ("1.2.3", InstanceParameter, "1.2.3 is not a number."),
+        ("2*(", InstanceParameter, "2*( is not a number."),
+        (
+            "4,7k",
+            InstanceParameter,
+            "4,7k is not a number; decimals take a point: 4.7k",
+        ),
+        (
+            "1,8 V",
+            Supply,
+            "1,8 V is not a number; decimals take a point: 1.8 V",
+        ),
+    ] {
+        assert_eq!(
+            read_value(text, kind).expect_err("it does not read"),
+            expected
+        );
+    }
+}
+
 /// A stored axis keeps its values as they were written, and reads back the
 /// same points.
 #[test]

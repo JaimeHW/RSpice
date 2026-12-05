@@ -161,8 +161,10 @@ pub enum NumberRefusal {
     Unit(String),
     /// It names a variable, so it is a number only once the plan resolves it.
     NamesVariable,
-    /// The engine cannot read it; the reason says why.
-    Unreadable(String),
+    /// It does not read as a number. The hint, when there is one, says in
+    /// the reader's words what to write instead; the parser's own reason is
+    /// never shown, since it names the parser's workings, not the value.
+    Unreadable(Option<String>),
 }
 
 /// `text` as the one number it writes for a value of `quantity`, read as the
@@ -176,16 +178,35 @@ pub fn read_number(text: &str, quantity: DesignVariableQuantity) -> Result<f64, 
     if let Some(reason) = unit_refusal(text, quantity) {
         return Err(NumberRefusal::Unit(reason));
     }
+    let unreadable = || NumberRefusal::Unreadable(decimal_point_hint(text, quantity));
     let expression = parse_expression(&crate::design_variable::deck_text(text, quantity))
-        .map_err(|error| NumberRefusal::Unreadable(error.to_string()))?;
+        .map_err(|_| unreadable())?;
     match evaluate(&expression, &ParamContext::new()) {
         Ok(value) if value.is_finite() => Ok(value),
-        Ok(_) => Err(NumberRefusal::Unreadable(
-            "it is not a finite number".to_owned(),
-        )),
         Err(ExprError::UndefinedParam(_)) => Err(NumberRefusal::NamesVariable),
-        Err(error) => Err(NumberRefusal::Unreadable(error.to_string())),
+        Ok(_) | Err(_) => Err(unreadable()),
     }
+}
+
+/// "decimals take a point: 4.7k" for `4,7k`: text that writes a decimal
+/// comma, a comma between two digits, and reads as a number once each such
+/// comma is a point. `None` for any other text that does not read.
+fn decimal_point_hint(text: &str, quantity: DesignVariableQuantity) -> Option<String> {
+    let text = text.trim();
+    let characters: Vec<char> = text.chars().collect();
+    let digit_at = |index: usize| characters.get(index).is_some_and(char::is_ascii_digit);
+    let mut pointed = String::with_capacity(text.len());
+    let mut commas = false;
+    for (index, &character) in characters.iter().enumerate() {
+        if character == ',' && index > 0 && digit_at(index - 1) && digit_at(index + 1) {
+            pointed.push('.');
+            commas = true;
+        } else {
+            pointed.push(character);
+        }
+    }
+    (commas && read_number(&pointed, quantity).is_ok())
+        .then(|| format!("decimals take a point: {pointed}"))
 }
 
 /// `text` without `unit` at its end, or `None` when it does not end in it.

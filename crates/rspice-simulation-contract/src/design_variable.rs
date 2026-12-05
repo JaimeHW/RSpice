@@ -125,7 +125,7 @@ impl DesignVariable {
         validate_single_line_expression("expression", &self.expression)
             .map_err(tag(Defect::Dimension))?;
         let value = standalone_value(&self.expression, self.quantity)
-            .map_err(|error| format!("the value {} does not read: {error}", self.expression))
+            .map_err(|hint| does_not_read("value", &self.expression, hint))
             .map_err(tag(Defect::Dimension))?;
         if let Some(range) = &self.allowed_range {
             validate_single_line_expression("allowed-range minimum", &range.minimum)
@@ -133,10 +133,10 @@ impl DesignVariable {
             validate_single_line_expression("allowed-range maximum", &range.maximum)
                 .map_err(tag(Defect::Bounds))?;
             let minimum = standalone_value(&range.minimum, self.quantity)
-                .map_err(|error| format!("the minimum {} does not read: {error}", range.minimum))
+                .map_err(|hint| does_not_read("minimum", &range.minimum, hint))
                 .map_err(tag(Defect::Dimension))?;
             let maximum = standalone_value(&range.maximum, self.quantity)
-                .map_err(|error| format!("the maximum {} does not read: {error}", range.maximum))
+                .map_err(|hint| does_not_read("maximum", &range.maximum, hint))
                 .map_err(tag(Defect::Dimension))?;
             // A bound or a value that names another variable is checked
             // where the plan resolves them all; one that stands alone is
@@ -214,14 +214,26 @@ fn expression_text(text: &str) -> String {
 
 /// What `text` resolves to with no other variable known: the number, `None`
 /// when it names another variable or is written in a unit its label refuses
-/// (the plan resolves and reports those), or why the engine cannot read it.
-fn standalone_value(text: &str, quantity: DesignVariableQuantity) -> Result<Option<f64>, String> {
+/// (the plan resolves and reports those), or, when it does not read, the hint
+/// that says what to write instead, if there is one.
+fn standalone_value(
+    text: &str,
+    quantity: DesignVariableQuantity,
+) -> Result<Option<f64>, Option<String>> {
     use crate::design_variable_quantity::{NumberRefusal, read_number};
 
     match read_number(text, quantity) {
         Ok(value) => Ok(Some(value)),
         Err(NumberRefusal::Unit(_) | NumberRefusal::NamesVariable) => Ok(None),
-        Err(NumberRefusal::Unreadable(reason)) => Err(reason),
+        Err(NumberRefusal::Unreadable(hint)) => Err(hint),
+    }
+}
+
+/// "the value 4,7k does not read", with the hint after it when there is one.
+fn does_not_read(what: &str, text: &str, hint: Option<String>) -> String {
+    match hint {
+        Some(hint) => format!("the {what} {text} does not read; {hint}"),
+        None => format!("the {what} {text} does not read"),
     }
 }
 
@@ -271,7 +283,15 @@ mod tests {
         assert_eq!(variable.netlist_statement(), ".param RLOAD={2*RBASE}");
 
         variable.expression = "2*(RBASE".to_owned();
-        assert!(variable.validate().is_err());
+        assert_eq!(
+            variable.validate().unwrap_err(),
+            "the value 2*(RBASE does not read"
+        );
+        variable.expression = "4,7k".to_owned();
+        assert_eq!(
+            variable.validate().unwrap_err(),
+            "the value 4,7k does not read; decimals take a point: 4.7k"
+        );
     }
 
     #[test]
