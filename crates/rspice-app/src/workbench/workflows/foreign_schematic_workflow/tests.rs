@@ -515,7 +515,7 @@ fn stepped_runs_are_run_set_axes_and_measurements_are_plan_measurements() {
     assert_eq!(kept.len(), 4, "{kept:?}");
     assert!(kept[0].1.contains("model parameter"), "{kept:?}");
     assert!(kept[1].1.contains("already steps"), "{kept:?}");
-    assert!(kept[2].1.contains("`V9`"), "{kept:?}");
+    assert!(kept[2].1.contains("\u{201c}V9\u{201d}"), "{kept:?}");
     assert!(kept[3].1.contains("no AC analysis"), "{kept:?}");
 }
 

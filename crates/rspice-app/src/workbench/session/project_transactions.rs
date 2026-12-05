@@ -379,10 +379,12 @@ impl AppState {
 
         let library = self.model.workspace.content.active_view.library.clone();
         let Some(existing) = self.model.library_manager.get_library(&library) else {
-            return Err(format!("library `{library}` is not in this project"));
+            return Err(format!(
+                "library \u{201c}{library}\u{201d} is not in this project"
+            ));
         };
         if existing.read_only {
-            return Err(format!("library `{library}` is read only"));
+            return Err(format!("library \u{201c}{library}\u{201d} is read only"));
         }
         let name = file_workflow::unique_cell_name(
             existing,
@@ -392,7 +394,9 @@ impl AppState {
         cell.add_view(View::new("schematic", ViewType::Schematic));
         let mut candidate_libraries = self.model.library_manager.clone();
         let Some(mut candidate_library) = candidate_libraries.edit_library(&library) else {
-            return Err(format!("library `{library}` is not in this project"));
+            return Err(format!(
+                "library \u{201c}{library}\u{201d} is not in this project"
+            ));
         };
         candidate_library.add_cell(cell);
         let mutation =

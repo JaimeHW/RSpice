@@ -222,7 +222,7 @@ fn sweep(card: &ForeignCard, document: &SchematicDocument) -> Result<RunSetDimen
         }
         [source, ..] if is_source_name(source) => {
             return Err(format!(
-                "a stepped source sets its DC value, and `{source}` is not a drawn source with one"
+                "a stepped source sets its DC value, and \u{201c}{source}\u{201d} is not a drawn source with one"
             ));
         }
         _ => {
@@ -590,7 +590,7 @@ fn assignments(text: &str) -> Result<Vec<(String, String)>, String> {
         rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
         let length = value_length(rest);
         if length == 0 {
-            return Err(format!("`{name}` is given no value"));
+            return Err(format!("\u{201c}{name}\u{201d} is given no value"));
         }
         pairs.push((name.to_owned(), rest[..length].to_owned()));
         rest = rest[length..].trim_start();

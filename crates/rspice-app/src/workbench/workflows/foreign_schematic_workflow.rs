@@ -670,7 +670,7 @@ fn resolve_includes(
                 notices.push((
                     ForeignNoticeSeverity::Refusal,
                     format!(
-                        "`{}` is encrypted, so only its vendor's simulator can read it; the models it holds are unresolved.",
+                        "\u{201c}{}\u{201d} is encrypted, so only its vendor's simulator can read it; the models it holds are unresolved.",
                         model.path.display()
                     ),
                 ));
@@ -687,7 +687,7 @@ fn resolve_includes(
                 notices.push((
                     ForeignNoticeSeverity::Refusal,
                     format!(
-                        "`{file}` was not found beside the schematic or in the source program's library; the models it holds are unresolved."
+                        "\u{201c}{file}\u{201d} was not found beside the schematic or in the source program's library; the models it holds are unresolved."
                     ),
                 ));
                 plan.kept
@@ -848,7 +848,7 @@ fn add_symbol_cells(
     let mut candidate = state.model.library_manager.clone();
     let mut edit = candidate
         .edit_library(library)
-        .ok_or_else(|| format!("library `{library}` is not in this project"))?;
+        .ok_or_else(|| format!("library \u{201c}{library}\u{201d} is not in this project"))?;
     let mut blocks = Vec::new();
     for (cell, schematic) in cells.drain(..) {
         let mut entry = Cell::new(&cell.cell);
@@ -1272,7 +1272,7 @@ fn add_model_libraries(
             Ok(name) => {
                 notices.push((
                     ForeignNoticeSeverity::Notice,
-                    format!("The schematic's model text is the project's model library `{name}`."),
+                    format!("The schematic's model text is the project's model library \u{201c}{name}\u{201d}."),
                 ));
                 libraries.push(name);
             }
@@ -1331,7 +1331,9 @@ fn add_model_libraries(
                 Err(error) => {
                     notices.push((
                         ForeignNoticeSeverity::Refusal,
-                        format!("Model library `{name}` cannot join the test: {error}"),
+                        format!(
+                            "Model library \u{201c}{name}\u{201d} cannot join the test: {error}"
+                        ),
                     ));
                     None
                 }
