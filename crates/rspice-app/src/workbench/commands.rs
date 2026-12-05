@@ -116,6 +116,12 @@ impl ShellCommand {
                 }
             }
             Self::RevertActiveDocument => file_action(app, FileMenuAction::RevertActiveDocument),
+            // Typed into the plot's own window, Close closes that window, as
+            // its title bar's close button does and as Close closes the front
+            // window in every desktop application.
+            Self::CloseActiveDocument if app.state.workbench.drawing_plot_window => {
+                app.state.workbench.close_plot_window();
+            }
             // In Results, Close closes the tab in front, as every tabbed
             // tool does; elsewhere it closes the active cell view.
             Self::CloseActiveDocument => match results_front_tab(&app.state) {

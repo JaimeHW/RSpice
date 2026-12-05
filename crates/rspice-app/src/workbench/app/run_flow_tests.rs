@@ -2163,6 +2163,45 @@ fn keys_typed_into_the_plot_window_act_on_the_plot() {
     assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
 }
 
+/// Close's key typed into the plot's window closes that window, as its
+/// title bar's close button does, and leaves the main window's documents
+/// as they were.
+#[test]
+fn close_typed_into_the_plot_window_closes_it() {
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    pop_out_the_plot(&mut user);
+    let typed = host_the_plot_window_natively(&mut user);
+    let documents = |user: &User| {
+        rspice_app_workbench::workbench::chrome::document_bar::document_descriptors(&user.app.state)
+            .into_iter()
+            .filter(|document| document.open)
+            .map(|document| document.label)
+            .collect::<Vec<_>>()
+    };
+    let open = documents(&user);
+    assert!(user.app.state.workbench.plot_window_open());
+
+    for event in key_frames(egui::Key::W, egui::Modifiers::COMMAND) {
+        typed.borrow_mut().push(event);
+        user.frame(Vec::new());
+    }
+    user.settle();
+
+    assert!(
+        !user.app.state.workbench.plot_window_open(),
+        "Close closes the plot's window"
+    );
+    assert_eq!(plots_drawn(&user), 0, "and does not dock the plot");
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+    assert_eq!(
+        documents(&user),
+        open,
+        "the main window keeps its documents"
+    );
+}
+
 /// A press on the dock's Plot page gives it the window's keys, which then
 /// act on the plot as on a sheet in Results; a press on the drawing takes
 /// them back.

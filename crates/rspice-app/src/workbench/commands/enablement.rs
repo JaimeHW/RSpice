@@ -23,8 +23,10 @@ impl ShellCommand {
                     )
                     && !state.model.simulation.execution.has_active_execution()
             }
+            // Typed into the plot's own window, Close closes that window.
             Self::CloseActiveDocument => {
-                rspice_app_services::workbench::lifecycle::project_lifecycle::can_close_active_document(state)
+                state.workbench.drawing_plot_window
+                    || rspice_app_services::workbench::lifecycle::project_lifecycle::can_close_active_document(state)
                     || results_front_tab(state).is_some()
             }
             Self::RepeatLastCommand => {
