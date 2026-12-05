@@ -36,7 +36,7 @@ use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_settings::workbench::slots::settings::SettingsState;
 use rspice_app_simulate::workbench::slots::simulate::SimulateState;
 use rspice_app_simulate::workbench::state::simulate_session::VerificationSessionState;
-use rspice_app_state::state::{GridStyle, SchematicVisibilityPolicy, SchematicWireRoutingStyle};
+use rspice_app_state::state::{GridStyle, SchematicVisibilityPolicy};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::preferences::UserPreferences;
 use rspice_app_state::workbench::preferences::WorkspacePreset;
@@ -64,7 +64,7 @@ pub(in crate::workbench) struct UiSessionWire {
     #[serde(default)]
     grid_style: GridStyle,
     #[serde(default)]
-    grid_restore_style: Option<GridStyle>,
+    grid_restore_style: GridStyle,
     #[serde(default)]
     schematic_selection_filter: rspice_app_state::state::SchematicSelectionFilter,
     #[serde(default)]
@@ -76,7 +76,7 @@ pub(in crate::workbench) struct UiSessionWire {
     #[serde(default)]
     schematic_snap: rspice_app_state::state::SnapEngine,
     #[serde(default)]
-    schematic_routing_mode: Option<rspice_app_state::state::WireRoutingMode>,
+    schematic_routing_mode: rspice_app_state::state::WireRoutingMode,
     #[serde(default)]
     duplicate_external_nets: rspice_app_state::state::DuplicateExternalNets,
     #[serde(default)]
@@ -174,19 +174,19 @@ impl UiSessionWire {
         Self {
             theme: workbench.theme,
             grid_style: design.grid,
-            grid_restore_style: Some(if design.grid_restore_style.visible() {
+            grid_restore_style: if design.grid_restore_style.visible() {
                 design.grid_restore_style
             } else if design.grid.visible() {
                 design.grid
             } else {
                 GridStyle::Dots
-            }),
+            },
             schematic_selection_filter: design.schematic_selection_filter,
             schematic_bulk_edit_filters: design.schematic_bulk_edit_filters.clone(),
             schematic_visibility: design.schematic_visibility,
             drawing_sheet_layers: design.drawing_sheet_layers,
             schematic_snap: design.schematic_snap.clone(),
-            schematic_routing_mode: Some(design.schematic_routing_mode),
+            schematic_routing_mode: design.schematic_routing_mode,
             duplicate_external_nets: design.duplicate_external_nets,
             engineering_table_views: design.engineering_table_views.clone(),
             autosave_minutes: platform.autosave_minutes,
@@ -210,29 +210,15 @@ impl UiSessionWire {
     pub(in crate::workbench) fn scatter(self, state: &mut AppState) {
         let ser = self;
         let grid = ser.grid_style;
-        let grid_restore_style = ser
-            .grid_restore_style
-            .filter(|style| style.visible())
-            .unwrap_or(if grid.visible() {
-                grid
-            } else {
-                GridStyle::Dots
-            });
+        let grid_restore_style = if ser.grid_restore_style.visible() {
+            ser.grid_restore_style
+        } else if grid.visible() {
+            grid
+        } else {
+            GridStyle::Dots
+        };
         let mut preferences = ser.preferences;
         preferences.normalize();
-        let schematic_routing_mode =
-            ser.schematic_routing_mode
-                .unwrap_or(match ser.schematic_visibility.wire_routing {
-                    SchematicWireRoutingStyle::Orthogonal => {
-                        rspice_app_state::state::WireRoutingMode::HorizontalFirst
-                    }
-                    SchematicWireRoutingStyle::FortyFiveDegree => {
-                        rspice_app_state::state::WireRoutingMode::FortyFiveDegree
-                    }
-                    SchematicWireRoutingStyle::FreeAngle => {
-                        rspice_app_state::state::WireRoutingMode::Diagonal
-                    }
-                });
         state.workbench.theme = ser.theme;
         state.design.grid = grid;
         state.design.grid_restore_style = grid_restore_style;
@@ -241,7 +227,7 @@ impl UiSessionWire {
         state.design.schematic_visibility = ser.schematic_visibility;
         state.design.drawing_sheet_layers = ser.drawing_sheet_layers;
         state.design.schematic_snap = ser.schematic_snap;
-        state.design.schematic_routing_mode = schematic_routing_mode;
+        state.design.schematic_routing_mode = ser.schematic_routing_mode;
         state.design.duplicate_external_nets = ser.duplicate_external_nets;
         state.design.engineering_table_views = ser.engineering_table_views;
         state.platform.autosave_minutes = ser.autosave_minutes;
@@ -817,6 +803,7 @@ mod ui_session_tests {
     use rspice_app_state::state::{
         SchematicAnnotationVisibility, SchematicBackAnnotationContent, SchematicNetHighlighting,
         SchematicParameterLabelVisibility, SchematicReviewMarkerVisibility,
+        SchematicWireRoutingStyle,
     };
 
     #[test]
