@@ -11,7 +11,9 @@ use rspice_design::schematic::design_note::{
 use rspice_design::schematic::documentation_shape::{
     DocumentationShape, SymbolDash, SymbolFill, SymbolStroke,
 };
-use rspice_design::schematic::net_label::{NetLabel, NetLabelKind, NetLabelSide, SupplyGlyph};
+use rspice_design::schematic::net_label::{
+    NetLabel, NetLabelKind, NetLabelSide, SupplyDirection, SupplyGlyph,
+};
 use rspice_design_model::design_management::CrossSheetPortDirection;
 
 /// One choice row: `all` named by `name`, with `current` chosen. Returns the
@@ -241,9 +243,7 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
             LabelRole::OffSheet => NetLabelKind::OffSheet {
                 direction: CrossSheetPortDirection::InOut,
             },
-            LabelRole::Supply => NetLabelKind::Supply {
-                glyph: SupplyGlyph::for_name(&label.name),
-            },
+            LabelRole::Supply => NetLabelKind::supply(SupplyGlyph::for_name(&label.name)),
         };
     }
     match kind {
@@ -260,7 +260,7 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 kind = NetLabelKind::OffSheet { direction };
             }
         }
-        NetLabelKind::Supply { glyph } => {
+        NetLabelKind::Supply { glyph, rotation } => {
             if let Some(glyph) = choice_row(
                 ui,
                 "Symbol",
@@ -270,7 +270,22 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 glyph,
                 writable,
             ) {
-                kind = NetLabelKind::Supply { glyph };
+                kind = NetLabelKind::Supply { glyph, rotation };
+            }
+            // The way the symbol points from its pin, as Rotate leaves it.
+            if let Some(direction) = choice_row(
+                ui,
+                "Orientation",
+                ("label-orientation", label.id),
+                &SupplyDirection::ALL,
+                SupplyDirection::label,
+                SupplyDirection::of(glyph, rotation),
+                writable,
+            ) {
+                kind = NetLabelKind::Supply {
+                    glyph,
+                    rotation: direction.rotation_for(glyph),
+                };
             }
         }
         NetLabelKind::Local => {}
@@ -331,9 +346,7 @@ mod tests {
         state.model.schematic.init_undo_history();
         let topology = state.model.schematic.topology_version();
 
-        let supply = NetLabelKind::Supply {
-            glyph: SupplyGlyph::Bar,
-        };
+        let supply = NetLabelKind::supply(SupplyGlyph::Bar);
         assert_eq!(
             state
                 .model

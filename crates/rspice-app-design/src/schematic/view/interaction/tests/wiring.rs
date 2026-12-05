@@ -120,9 +120,9 @@ fn a_label_click_off_every_signal_places_nothing_and_says_what_to_click() {
         .pending_net_label_sequence = Some(
         rspice_schematic_editor::session::net_label_sequence::NetLabelSequence::repeating(
             "VDD",
-            rspice_design::schematic::net_label::NetLabelKind::Supply {
-                glyph: rspice_design::schematic::net_label::SupplyGlyph::Bar,
-            },
+            rspice_design::schematic::net_label::NetLabelKind::supply(
+                rspice_design::schematic::net_label::SupplyGlyph::Bar,
+            ),
         ),
     );
     handle_net_label_click(

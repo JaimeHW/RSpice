@@ -3782,7 +3782,7 @@ fn an_imported_rail_turns_its_glyph_away_from_what_reaches_it() {
             .find(|label| label.name == name)
             .unwrap_or_else(|| panic!("no label {name}"));
         match label.kind {
-            NetLabelKind::Supply { glyph } => glyph,
+            NetLabelKind::Supply { glyph, .. } => glyph,
             kind => panic!("{name} is a {kind:?}, not a rail"),
         }
     };

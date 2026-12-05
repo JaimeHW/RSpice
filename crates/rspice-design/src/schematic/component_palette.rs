@@ -54,9 +54,7 @@ impl SupplyPaletteEntry {
 
     /// The label kind the row places.
     pub fn kind(&self) -> NetLabelKind {
-        NetLabelKind::Supply {
-            glyph: self.glyph(),
-        }
+        NetLabelKind::supply(self.glyph())
     }
 }
 

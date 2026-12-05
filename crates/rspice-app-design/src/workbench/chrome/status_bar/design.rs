@@ -564,9 +564,7 @@ mod tests {
         );
         editor.pending_net_label_sequence = Some(NetLabelSequence::repeating(
             "VDD",
-            NetLabelKind::Supply {
-                glyph: rspice_design::schematic::net_label::SupplyGlyph::Bar,
-            },
+            NetLabelKind::supply(rspice_design::schematic::net_label::SupplyGlyph::Bar),
         ));
         assert_eq!(
             tool_hint(&editor, &DesignState::default(), false).as_deref(),

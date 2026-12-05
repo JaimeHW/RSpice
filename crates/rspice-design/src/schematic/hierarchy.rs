@@ -2182,9 +2182,7 @@ mod tests {
         assert_eq!(mid.kind, NetLabelKind::Local);
         assert_eq!(
             child("VDD").kind,
-            NetLabelKind::Supply {
-                glyph: super::super::net_label::SupplyGlyph::Arrow
-            }
+            NetLabelKind::supply(super::super::net_label::SupplyGlyph::Arrow)
         );
         let out = child("out");
         assert_eq!(out.kind, NetLabelKind::Local);

@@ -160,9 +160,7 @@ fn labelled_sheet(names: &[&str]) -> SchematicState {
         ));
     }
     let mut rail = NetLabel::new(99, Point::new(200, 0), "vdd".to_owned());
-    rail.kind = NetLabelKind::Supply {
-        glyph: SupplyGlyph::Bar,
-    };
+    rail.kind = NetLabelKind::supply(SupplyGlyph::Bar);
     labels.push(rail);
     sheet
 }

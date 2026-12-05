@@ -1757,9 +1757,7 @@ impl Builder<'_> {
                 let mut label = NetLabel::new(id, tie.terminal, net.clone());
                 label.drawing = NetLabelDrawing::OpenPin;
                 if is_supply_rail(&net) {
-                    label.kind = NetLabelKind::Supply {
-                        glyph: SupplyGlyph::for_name(&net),
-                    };
+                    label.kind = NetLabelKind::supply(SupplyGlyph::for_name(&net));
                 }
                 self.document.net_labels.push(label);
                 continue;
@@ -2500,25 +2498,19 @@ impl Builder<'_> {
                     } else {
                         NetLabelDrawing::Native
                     };
-                    label.kind = NetLabelKind::Supply {
-                        glyph: kicad_rail_glyph(placed, flag.position),
-                    };
+                    label.kind = NetLabelKind::supply(kicad_rail_glyph(placed, flag.position));
                 } else if is_supply_rail(&flag.name) {
                     let reaches = match flag.facing {
                         Some(facing) => vec![ForeignPoint::new(-facing.x, -facing.y)],
                         None => self.reaches(at),
                     };
-                    label.kind = NetLabelKind::Supply {
-                        glyph: rail_glyph(&flag.name, &reaches),
-                    };
+                    label.kind = NetLabelKind::supply(rail_glyph(&flag.name, &reaches));
                 }
                 // A KiCad global label joins its name on every sheet and in
                 // every cell, as a rail does, inside KiCad's outline, running
                 // the way its turn says.
                 if kicad && let ForeignFlagKind::Global { shape } = flag.kind {
-                    label.kind = NetLabelKind::Supply {
-                        glyph: SupplyGlyph::default(),
-                    };
+                    label.kind = NetLabelKind::supply(SupplyGlyph::default());
                     label.drawing = NetLabelDrawing::Outlined {
                         size_percent: flag
                             .lettering

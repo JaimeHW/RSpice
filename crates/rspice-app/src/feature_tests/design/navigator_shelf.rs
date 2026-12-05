@@ -305,7 +305,7 @@ fn a_supply_row_places_its_global_rail_on_every_click() {
         assert_eq!(labels.len(), 2, "{name}: one label per click");
         for label in labels {
             assert_eq!(label.name, name);
-            assert_eq!(label.kind, NetLabelKind::Supply { glyph });
+            assert_eq!(label.kind, NetLabelKind::supply(glyph));
             assert_eq!(label.global_declaration(), Some(format!("{name}!")));
         }
         let armed = ShelfEntry::Supply(name.to_owned());

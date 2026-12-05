@@ -1478,3 +1478,76 @@ fn a_label_probe_or_dot_turned_on_its_own_stays_on_what_it_sits_on() {
         assert_nets_kept(&schematic, &before, &format!("{transform:?} of the probe"));
     }
 }
+
+/// A supply symbol turns as every symbol does: a VDD standing on the lower
+/// end of a wire, turned on its own twice, points its stem down, away from
+/// the wire, and stays on it; a flip along its stem turns it end for end
+/// and one across it leaves it. Its strokes and its name turn with it, so
+/// it draws, and is hit, below its pin.
+#[test]
+fn a_supply_symbol_turns_and_flips_like_any_symbol() {
+    use rspice_design::schematic::component_edit::SelectionTransform::{
+        MirrorHorizontal, MirrorVertical, RotateClockwise, RotateCounterClockwise,
+    };
+    use rspice_design::schematic::label_layout::{net_label_name_corner, supply_glyph_rect};
+    use rspice_design::schematic::net_label::{NetLabel, SupplyDirection, SupplyGlyph};
+    let mut schematic = SchematicState::default();
+    let document = schematic.design.document_mut_for_test();
+    document
+        .wires
+        .push(Wire::segment(10, Point::new(100, 40), Point::new(100, 100)));
+    document.net_labels.push(NetLabel::supply(
+        20,
+        Point::new(100, 100),
+        "VDD",
+        SupplyGlyph::Bar,
+    ));
+    let label = |schematic: &SchematicState| schematic.design.document().net_labels[0].clone();
+    assert_eq!(
+        label(&schematic).kind.supply_direction(),
+        Some(SupplyDirection::Up),
+        "it stands over its own wire"
+    );
+    for (step, (transform, points)) in [
+        (RotateClockwise, SupplyDirection::Right),
+        (RotateClockwise, SupplyDirection::Down),
+        (MirrorHorizontal, SupplyDirection::Down),
+        (MirrorVertical, SupplyDirection::Up),
+        (RotateCounterClockwise, SupplyDirection::Left),
+        (MirrorHorizontal, SupplyDirection::Right),
+        (RotateClockwise, SupplyDirection::Down),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let selection = &mut schematic.session.editor.selection;
+        selection.clear();
+        selection.net_labels.insert(20);
+        assert!(transform_on_one_sheet(
+            &mut schematic,
+            transform,
+            Point::new(100, 100)
+        ));
+        let turned = label(&schematic);
+        assert_eq!(
+            turned.pos,
+            Point::new(100, 100),
+            "{step}: {transform:?} kept it on its wire"
+        );
+        assert_eq!(
+            turned.kind.supply_direction(),
+            Some(points),
+            "{step}: {transform:?}"
+        );
+    }
+    let down = label(&schematic);
+    let glyph = supply_glyph_rect(&down).expect("a supply draws its symbol");
+    assert!(
+        glyph.min.y >= 100.0 && glyph.max.y > 100.0,
+        "the symbol hangs below its pin, clear of the wire: {glyph:?}"
+    );
+    assert!(
+        net_label_name_corner(&down).y > glyph.max.y,
+        "the name stands under the bar"
+    );
+}

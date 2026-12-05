@@ -21,7 +21,7 @@ use rspice_design::schematic::{
         self, CONNECTOR_TAB_GAP_WORLD, CONNECTOR_TAB_WIDTH_WORLD, LayoutPoint, LayoutRect,
         NET_LABEL_GLYPH_WIDTH_WORLD as LABEL_GLYPH_WIDTH_WORLD,
     },
-    net_label::{NetLabel, NetLabelDrawing},
+    net_label::{NetLabel, NetLabelDrawing, SupplyDirection},
 };
 use rspice_design_model::{Point, design_management::CrossSheetPortDirection};
 use rspice_ui_kit::palette::Palette;
@@ -137,10 +137,23 @@ fn screen_layout(
             (LabelText::Greeked(bar), rect)
         }
     };
-    // A supply's name is centred on its pin by the shaped width, which the
-    // shared layout can only estimate.
-    let (text, text_rect) = if label.kind.supply_glyph().is_some() && label.drawing.is_native() {
-        let shift = vec2(anchor.x - text_rect.center().x, 0.0);
+    // A supply's name is centred on its pin, or ends short of a symbol
+    // pointing left, by the shaped width, which the shared layout can only
+    // estimate; past a symbol pointing right it starts where the layout says.
+    let direction = label
+        .kind
+        .supply_direction()
+        .filter(|_| label.drawing.is_native());
+    let (text, text_rect) = if let Some(direction) = direction {
+        let estimated_right =
+            corner.x + display_name(label).chars().count() as f32 * LABEL_GLYPH_WIDTH_WORLD * zoom;
+        let shift = match direction {
+            SupplyDirection::Up | SupplyDirection::Down => {
+                vec2(anchor.x - text_rect.center().x, 0.0)
+            }
+            SupplyDirection::Right => egui::Vec2::ZERO,
+            SupplyDirection::Left => vec2(estimated_right - text_rect.right(), 0.0),
+        };
         let text = match text {
             LabelText::Greeked(bar) => LabelText::Greeked(bar.translate(shift)),
             shaped @ LabelText::Shaped(_) => shaped,
@@ -859,47 +872,56 @@ mod tests {
     }
 
     /// A supply symbol's stem and bar or arrow stand inside the one rect hit
-    /// testing reads, its name is centred on the pin, and the marquee and fit
-    /// bounds reach the glyph's far end.
+    /// testing reads, whichever way it is turned; its name stands level past
+    /// the bar or arrow, centred on the pin above or below it or beside it;
+    /// and the marquee and fit bounds reach the glyph's far end.
     #[test]
     fn a_supply_glyph_is_inside_the_decoration_rect_and_the_world_bounds() {
-        use rspice_design::schematic::net_label::SupplyGlyph;
+        use rspice_design::schematic::net_label::{NetLabelKind, SupplyDirection, SupplyGlyph};
+        use rspice_design::schematic::rotation::Rotation;
         let ctx = initialized_context();
         let viewport = viewport();
         let color = Tokens::get(&ctx).color.net_label;
         for glyph in [SupplyGlyph::Bar, SupplyGlyph::Arrow, SupplyGlyph::Down] {
-            let label = NetLabel::supply(9, Point::new(50, 40), "VDD", glyph);
-            let layout = screen_layout(&ctx, &viewport, &label, color);
-            assert!(
-                layout.supply_glyph.len() >= 2,
-                "{glyph:?}: a stem and a bar or arrow"
-            );
-            for point in layout.supply_glyph.iter().flatten() {
+            for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+                let mut label = NetLabel::supply(9, Point::new(50, 40), "VDD", glyph);
+                label.kind = NetLabelKind::Supply { glyph, rotation };
+                let case = format!("{glyph:?} turned {rotation:?}");
+                let layout = screen_layout(&ctx, &viewport, &label, color);
                 assert!(
-                    layout.decoration_rect.contains(*point),
-                    "{glyph:?}: {point:?}"
+                    layout.supply_glyph.len() >= 2,
+                    "{case}: a stem and a bar or arrow"
                 );
+                for point in layout.supply_glyph.iter().flatten() {
+                    assert!(layout.decoration_rect.contains(*point), "{case}: {point:?}");
+                }
+                let stem_end = layout.supply_glyph[0][1];
+                let text = layout.text_rect;
+                let pin = layout.attachment;
+                match SupplyDirection::of(glyph, rotation) {
+                    SupplyDirection::Up => assert!(
+                        (text.center().x - pin.x).abs() < 0.5 && text.bottom() < stem_end.y,
+                        "{case}: the name is centred over the symbol"
+                    ),
+                    SupplyDirection::Down => assert!(
+                        (text.center().x - pin.x).abs() < 0.5 && text.top() > stem_end.y,
+                        "{case}: the name is centred under the symbol"
+                    ),
+                    SupplyDirection::Right => assert!(
+                        text.left() > stem_end.x && text.top() < pin.y && text.bottom() > pin.y,
+                        "{case}: the name stands right of the symbol"
+                    ),
+                    SupplyDirection::Left => assert!(
+                        text.right() < stem_end.x && text.top() < pin.y && text.bottom() > pin.y,
+                        "{case}: the name stands left of the symbol"
+                    ),
+                }
+                let (min, max) = world_bounds(&label);
+                let glyph_rect =
+                    label_layout::supply_glyph_rect(&label).expect("a supply has a glyph");
+                assert!(min.x as f32 <= glyph_rect.min.x && max.x as f32 >= glyph_rect.max.x);
+                assert!(min.y as f32 <= glyph_rect.min.y && max.y as f32 >= glyph_rect.max.y);
             }
-            assert!(
-                (layout.text_rect.center().x - layout.attachment.x).abs() < 0.5,
-                "{glyph:?}: the name is centred on the pin"
-            );
-            let stem_end = layout.supply_glyph[0][1];
-            if glyph == SupplyGlyph::Down {
-                assert!(
-                    layout.text_rect.top() > stem_end.y,
-                    "a negative rail's name is below its bar"
-                );
-            } else {
-                assert!(
-                    layout.text_rect.bottom() < stem_end.y,
-                    "{glyph:?}: the name is above the symbol"
-                );
-            }
-            let (min, max) = world_bounds(&label);
-            let glyph_rect = label_layout::supply_glyph_rect(&label).expect("a supply has a glyph");
-            assert!(min.x as f32 <= glyph_rect.min.x && max.x as f32 >= glyph_rect.max.x);
-            assert!(min.y as f32 <= glyph_rect.min.y && max.y as f32 >= glyph_rect.max.y);
         }
         let plain = NetLabel::new(9, Point::new(50, 40), "VDD");
         assert!(

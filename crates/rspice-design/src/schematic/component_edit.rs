@@ -9,7 +9,7 @@ use super::{
     documentation_shape::DocumentationShapeGeometry,
     identity::SchematicIdentity,
     movement::orthogonal_route_for_corresponding_points,
-    net_label::{NetLabel, NetLabelDrawing, NetLabelSide},
+    net_label::{NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyDirection},
     rotation::Rotation,
     selection::Selection,
     wire::WireSegment,
@@ -214,6 +214,24 @@ fn turned_side(label: &NetLabel, transform: SelectionTransform) -> NetLabelSide 
     }
 }
 
+/// `kind` turned or flipped with its label: a supply symbol turns as every
+/// symbol does, a quarter turn turning it and a flip across its stem
+/// turning it end for end; any other kind is unchanged.
+fn turned_kind(kind: NetLabelKind, transform: SelectionTransform) -> NetLabelKind {
+    let NetLabelKind::Supply { glyph, rotation } = kind else {
+        return kind;
+    };
+    let vertical = SupplyDirection::of(glyph, rotation).is_vertical();
+    let rotation = match transform {
+        SelectionTransform::RotateClockwise => rotation.rotate_cw(),
+        SelectionTransform::RotateCounterClockwise => rotation.rotate_ccw(),
+        SelectionTransform::MirrorHorizontal if !vertical => rotation.combine(Rotation::R180),
+        SelectionTransform::MirrorVertical if vertical => rotation.combine(Rotation::R180),
+        SelectionTransform::MirrorHorizontal | SelectionTransform::MirrorVertical => rotation,
+    };
+    NetLabelKind::Supply { glyph, rotation }
+}
+
 /// Turn or flip everything `selection` holds about `pivot` as one rigid body:
 /// parts (position and orientation), wires, buses, junctions, bus taps, net
 /// labels, notes, shapes and probes. A wire left out of the selection that
@@ -363,6 +381,7 @@ pub fn transform_selection(
         } else {
             label.pos = map(label.pos);
         }
+        label.kind = turned_kind(label.kind, transform);
     }
     for note in document
         .design_notes
@@ -388,6 +407,12 @@ pub fn transform_selection(
     }
 
     attached.carry(document, |_, point| map(point));
+    // A supply symbol carried on a turned pin or wire turns with it.
+    for label in &mut document.net_labels {
+        if attached.net_labels.contains_key(&label.id) {
+            label.kind = turned_kind(label.kind, transform);
+        }
+    }
 
     remaps.retain(|(before, after)| before != after);
     let relaid = follow_with_unselected_wires(document, selection, &remaps);
@@ -436,6 +461,7 @@ pub fn transform_clipboard(clipboard: &mut ClipboardData, transform: SelectionTr
     }
     for label in &mut clipboard.net_labels {
         label.pos = map(label.pos);
+        label.kind = turned_kind(label.kind, transform);
     }
     for note in &mut clipboard.design_notes {
         let to = map(note.pos);

@@ -7,6 +7,7 @@ use rspice_design_model::design_management::CrossSheetPortDirection;
 use serde::{Deserialize, Serialize};
 
 use super::label_layout::TextEdge;
+use super::rotation::Rotation;
 
 // =============================================================================
 // Net Label
@@ -30,7 +31,75 @@ pub enum NetLabelKind {
 
     /// A supply rail. Placing one declares its name global: it joins every
     /// sheet and every cell of the design, and the deck writes `.GLOBAL`.
-    Supply { glyph: SupplyGlyph },
+    /// The symbol turns as any symbol does, `rotation` clockwise from the
+    /// way its glyph stands.
+    Supply {
+        glyph: SupplyGlyph,
+        #[serde(default, skip_serializing_if = "is_upright")]
+        rotation: Rotation,
+    },
+}
+
+fn is_upright(rotation: &Rotation) -> bool {
+    *rotation == Rotation::R0
+}
+
+/// The way a supply symbol's stem points from its pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupplyDirection {
+    Up,
+    Right,
+    Down,
+    Left,
+}
+
+impl SupplyDirection {
+    /// Clockwise from up.
+    pub const ALL: [Self; 4] = [Self::Up, Self::Right, Self::Down, Self::Left];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Up => "Up",
+            Self::Right => "Right",
+            Self::Down => "Down",
+            Self::Left => "Left",
+        }
+    }
+
+    /// Quarter turns clockwise from up to the way `glyph` stands upright.
+    const fn upright(glyph: SupplyGlyph) -> usize {
+        match glyph {
+            SupplyGlyph::Bar | SupplyGlyph::Arrow => 0,
+            SupplyGlyph::Down => 2,
+        }
+    }
+
+    /// The way `glyph` points once turned clockwise by `rotation`.
+    pub fn of(glyph: SupplyGlyph, rotation: Rotation) -> Self {
+        let turns = Self::upright(glyph) + rotation.degrees().unsigned_abs() as usize / 90;
+        Self::ALL[turns % 4]
+    }
+
+    /// The turn that points `glyph` this way.
+    pub fn rotation_for(self, glyph: SupplyGlyph) -> Rotation {
+        let turns = (self as usize + 4 - Self::upright(glyph)) % 4;
+        Rotation::from_degrees(turns as i32 * 90)
+    }
+
+    /// One world unit along the stem, away from the pin.
+    pub const fn step(self) -> (f32, f32) {
+        match self {
+            Self::Up => (0.0, -1.0),
+            Self::Right => (1.0, 0.0),
+            Self::Down => (0.0, 1.0),
+            Self::Left => (-1.0, 0.0),
+        }
+    }
+
+    /// Whether the stem runs up or down the sheet.
+    pub const fn is_vertical(self) -> bool {
+        matches!(self, Self::Up | Self::Down)
+    }
 }
 
 /// How a supply symbol is drawn. Ground keeps its own symbol.
@@ -120,10 +189,26 @@ impl NetLabelSide {
 }
 
 impl NetLabelKind {
+    /// A supply symbol drawn with `glyph`, standing as the glyph stands.
+    pub const fn supply(glyph: SupplyGlyph) -> Self {
+        Self::Supply {
+            glyph,
+            rotation: Rotation::R0,
+        }
+    }
+
+    /// The way a supply symbol's stem points, or `None` for any other label.
+    pub fn supply_direction(self) -> Option<SupplyDirection> {
+        match self {
+            Self::Supply { glyph, rotation } => Some(SupplyDirection::of(glyph, rotation)),
+            Self::Local | Self::OffSheet { .. } => None,
+        }
+    }
+
     /// A supply symbol's glyph, or `None` for any other label.
     pub const fn supply_glyph(self) -> Option<SupplyGlyph> {
         match self {
-            Self::Supply { glyph } => Some(glyph),
+            Self::Supply { glyph, .. } => Some(glyph),
             Self::Local | Self::OffSheet { .. } => None,
         }
     }
@@ -306,7 +391,7 @@ impl NetLabel {
             id,
             pos,
             name: name.into(),
-            kind: NetLabelKind::Supply { glyph },
+            kind: NetLabelKind::supply(glyph),
             side: NetLabelSide::Right,
             drawing: NetLabelDrawing::Native,
         }

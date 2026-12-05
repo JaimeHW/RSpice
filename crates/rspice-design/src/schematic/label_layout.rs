@@ -16,8 +16,8 @@ use super::{
     ground_glyph::OPEN_PIN_HALF_WORLD,
     label_position::InstanceText,
     net_label::{
-        ARTWORK_UNITS_PER_WORLD, LabelOutline, NetLabel, NetLabelDrawing, NetLabelKind,
-        NetLabelSide, SupplyGlyph,
+        ARTWORK_UNITS_PER_WORLD, LabelOutline, NetLabel, NetLabelDrawing, NetLabelSide,
+        SupplyDirection, SupplyGlyph,
     },
 };
 use crate::symbol::SymbolDocument;
@@ -744,16 +744,16 @@ pub fn net_label_display_name(label: &NetLabel) -> &str {
 /// text box.
 ///
 /// The name stands off its point on the label's side, the same distance
-/// whichever side that is. A supply symbol's name is centred on its pin,
-/// over the bar or arrow of a positive rail and under the bar of a negative
-/// one.
+/// whichever side that is. A supply symbol's name stands level past its
+/// bar or arrow, whichever way the symbol points: centred on its pin above
+/// or below it, or beside it, centred on the stem.
 pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
     let (x, y) = (label.pos.x as f32, label.pos.y as f32);
     if label.drawing != NetLabelDrawing::Native {
         return lettered_name_corner(label);
     }
     let width = net_label_display_name(label).chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD;
-    let NetLabelKind::Supply { glyph } = label.kind else {
+    let Some(direction) = label.kind.supply_direction() else {
         let (across, down) = (NET_LABEL_OFFSET.x, -NET_LABEL_OFFSET.y);
         return match label.side {
             NetLabelSide::Right => LayoutPoint::new(x + across, y - down),
@@ -771,13 +771,15 @@ pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
             }
         };
     };
+    // Past the bar or arrow, level, wherever the symbol points.
     let reach = SUPPLY_STEM_WORLD + SUPPLY_NAME_GAP_WORLD;
-    let baseline = if glyph == SupplyGlyph::Down {
-        y + reach + NET_LABEL_FONT_WORLD * LINE_BOX_EM
-    } else {
-        y - reach
-    };
-    LayoutPoint::new(x - width * 0.5, baseline)
+    let height = NET_LABEL_FONT_WORLD * LINE_BOX_EM;
+    match direction {
+        SupplyDirection::Up => LayoutPoint::new(x - width * 0.5, y - reach),
+        SupplyDirection::Down => LayoutPoint::new(x - width * 0.5, y + reach + height),
+        SupplyDirection::Right => LayoutPoint::new(x + reach, y + height * 0.5),
+        SupplyDirection::Left => LayoutPoint::new(x - reach - width, y + height * 0.5),
+    }
 }
 
 /// The corner of a name lettered as another tool's drawing letters it: at the
@@ -921,8 +923,8 @@ pub fn net_label_fills(label: &NetLabel) -> Vec<[LayoutPoint; 3]> {
 }
 
 /// A supply symbol's strokes, in world units: the stem from its pin, then
-/// the bar across its end, the arrowhead whose tip it is, or the bar below
-/// the pin of a negative rail; for a power symbol from a drawing, the
+/// the bar across its end or the arrowhead whose tip it is, pointing the
+/// way the symbol is turned; for a power symbol from a drawing, the
 /// strokes that symbol draws. Any other label draws none.
 pub fn supply_glyph_marks(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
     if let NetLabelDrawing::Artwork(artwork) = &label.drawing {
@@ -933,29 +935,31 @@ pub fn supply_glyph_marks(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
             .map(|pair| [artwork_point(label, pair[0]), artwork_point(label, pair[1])])
             .collect();
     }
-    let NetLabelKind::Supply { glyph } = label.kind else {
+    let (Some(glyph), Some(direction)) = (label.kind.supply_glyph(), label.kind.supply_direction())
+    else {
         return Vec::new();
     };
     if label.drawing != NetLabelDrawing::Native {
         return Vec::new();
     }
+    // Drawn along the stem from the pin and across it, then turned the way
+    // the symbol points.
     let (x, y) = (label.pos.x as f32, label.pos.y as f32);
-    let end = if glyph == SupplyGlyph::Down {
-        y + SUPPLY_STEM_WORLD
-    } else {
-        y - SUPPLY_STEM_WORLD
+    let (dx, dy) = direction.step();
+    let point = |along: f32, across: f32| {
+        LayoutPoint::new(x + along * dx - across * dy, y + along * dy + across * dx)
     };
-    let point = LayoutPoint::new;
-    let mut marks = vec![[point(x, y), point(x, end)]];
+    let end = SUPPLY_STEM_WORLD;
+    let mut marks = vec![[point(0.0, 0.0), point(end, 0.0)]];
     match glyph {
         SupplyGlyph::Bar | SupplyGlyph::Down => marks.push([
-            point(x - SUPPLY_BAR_HALF_WORLD, end),
-            point(x + SUPPLY_BAR_HALF_WORLD, end),
+            point(end, -SUPPLY_BAR_HALF_WORLD),
+            point(end, SUPPLY_BAR_HALF_WORLD),
         ]),
         SupplyGlyph::Arrow => {
-            let base = end + SUPPLY_ARROW_DEPTH_WORLD;
-            marks.push([point(x - SUPPLY_ARROW_HALF_WORLD, base), point(x, end)]);
-            marks.push([point(x, end), point(x + SUPPLY_ARROW_HALF_WORLD, base)]);
+            let base = end - SUPPLY_ARROW_DEPTH_WORLD;
+            marks.push([point(base, -SUPPLY_ARROW_HALF_WORLD), point(end, 0.0)]);
+            marks.push([point(end, 0.0), point(base, SUPPLY_ARROW_HALF_WORLD)]);
         }
     }
     marks

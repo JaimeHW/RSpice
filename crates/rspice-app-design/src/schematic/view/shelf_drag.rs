@@ -870,9 +870,7 @@ mod tests {
         let pin = state.model.schematic.document().components[0].terminal_positions()[0].1;
         let payload = SchematicShelfDragPayload::Supply {
             name: "VDD",
-            kind: NetLabelKind::Supply {
-                glyph: rspice_design::schematic::net_label::SupplyGlyph::Bar,
-            },
+            kind: NetLabelKind::supply(rspice_design::schematic::net_label::SupplyGlyph::Bar),
         };
 
         assert_eq!(
