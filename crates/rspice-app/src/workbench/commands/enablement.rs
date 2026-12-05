@@ -72,6 +72,7 @@ impl ShellCommand {
                 .window_session
                 .secondary_window_ids()
                 .is_empty(),
+            Self::DockPlot => state.workbench.plot_in_window(),
             Self::PreviousDocument | Self::NextDocument => {
                 rspice_app_workbench::workbench::chrome::document_bar::document_descriptors(state)
                     .iter()

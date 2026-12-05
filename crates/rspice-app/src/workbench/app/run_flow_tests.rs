@@ -1892,3 +1892,30 @@ fn dock_puts_the_plot_back_under_the_drawing() {
     assert!(plot_pane_shown(&user), "the dock opens on Plot");
     assert_eq!(plots_drawn(&user), 1);
 }
+
+/// Window ▸ Dock plot docks the plot from a window the reader closed, so the
+/// way back needs no trip through the window; with the plot docked it is
+/// off.
+#[test]
+fn window_dock_plot_docks_the_plot_from_a_closed_window() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    let dock_plot = ShellCommand::DockPlot.key();
+    assert!(
+        !user.app.command_key_enabled(dock_plot),
+        "the plot is docked"
+    );
+    pop_out_the_plot(&mut user);
+    close_the_plot_window(&mut user);
+
+    assert!(user.app.command_key_enabled(dock_plot));
+    user.app.execute_command_key(dock_plot);
+    user.settle();
+
+    assert!(plot_pane_shown(&user), "the dock opens on Plot");
+    assert!(!plot_window_shown(&user));
+    assert!(!user.app.command_key_enabled(dock_plot));
+}

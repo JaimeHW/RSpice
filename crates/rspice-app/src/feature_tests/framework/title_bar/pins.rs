@@ -661,6 +661,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "Reattach document | reattach-document |  | off: the active document is already in the main window",
             "Merge all windows… | consolidate-windows |  | off: there are no detached application windows",
             "Recover off-screen windows… | monitor-recovery |  | off: there are no secondary application windows to recover",
+            "Dock plot | dock-plot |  | off: the plot is in the dock",
             "---",
             "Workspace >",
             "  Project | project | Alt+1 | on",

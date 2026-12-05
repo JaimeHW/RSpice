@@ -69,6 +69,8 @@ pub enum ShellCommand {
     ReattachDocument,
     ConsolidateWindows,
     MonitorRecovery,
+    /// Put the plot back in the dock from its own window.
+    DockPlot,
     PreviousDocument,
     NextDocument,
     /// Move the keyboard to the next pane of the workbench. F6.
@@ -193,6 +195,7 @@ impl ShellCommand {
                 "Recover off-screen windows\u{2026}",
                 "Window",
             ),
+            Self::DockPlot => spec("dock-plot", "Dock plot", "Window"),
             Self::PreviousDocument => spec("previous-document", "Previous document", "Window"),
             Self::NextDocument => spec("next-document", "Next document", "Window"),
             Self::NextPane => spec("next-pane", "Next pane", "Window"),
@@ -302,6 +305,7 @@ impl ShellCommand {
         Self::ReattachDocument,
         Self::ConsolidateWindows,
         Self::MonitorRecovery,
+        Self::DockPlot,
         Self::PreviousDocument,
         Self::NextDocument,
         Self::NextPane,
@@ -493,6 +497,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ShellCommand::ReattachDocument.key(),
     ShellCommand::ConsolidateWindows.key(),
     ShellCommand::MonitorRecovery.key(),
+    ShellCommand::DockPlot.key(),
     ShellCommand::PreviousDocument.key(),
     ShellCommand::NextDocument.key(),
     ShellCommand::NextPane.key(),

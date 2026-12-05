@@ -252,6 +252,7 @@ impl ShellCommand {
             Self::ReattachDocument => "the active document is already in the main window",
             Self::ConsolidateWindows => "there are no detached application windows",
             Self::MonitorRecovery => "there are no secondary application windows to recover",
+            Self::DockPlot => "the plot is in the dock",
             Self::ConfigurationSets => "open a project",
             Self::RepeatLastCommand if app.state.workbench.last_repeatable_command.is_none() => {
                 "no placement or edit has run yet"
