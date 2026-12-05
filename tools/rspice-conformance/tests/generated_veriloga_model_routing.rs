@@ -200,11 +200,10 @@ m1 d g s b ekvmod w=1u l=1u
     );
 }
 
-// EKV3 302.00 is reached by model type, never by a LEVEL. LEVEL=301 belongs to
-// the native 150 nm slice, which is what the VA-Models and Xyce cards in the
-// wild select; a type spelling is the only route to the full model, and without
-// one the generated device would be reachable only by bare `X` instantiation,
-// which refuses model-scope parameters.
+// EKV3 302.00 by its own type name takes a card at the source's defaults. A
+// MOS LEVEL=301 card reaches the same module with Xyce's defaults; without a
+// card the generated device is reachable only by bare `X` instantiation, which
+// refuses model-scope parameters.
 #[test]
 fn mos_ekv3_model_type_routes_to_generated_ekv3_and_takes_a_card() {
     assert!(

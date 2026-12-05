@@ -27422,7 +27422,7 @@ fn bug402_release_710_temperature_option_contract_is_exact_and_executable() {
 
 #[test]
 fn typed_capability_refusals_are_expected_unsupported() {
-    // The EKV3 VANOISE boundary, as the noise analysis refuses it.
+    // A typed capability refusal, as an analysis raises it.
     let refusal = SimulationError::unsupported_capability(
         "analysis.noise.device.ekv3_vanoise",
         "unsupported EKV3 LEVEL=301 NOISE contract",
