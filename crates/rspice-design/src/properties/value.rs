@@ -12,7 +12,7 @@ pub fn parse_number_source(
     number_locale: UiNumberLocale,
 ) -> Result<PropertyValue, String> {
     let quantity_error = match parse_ui_quantity(
-        text,
+        &in_stated_unit(def, text),
         property_quantity_kind(def),
         quantity_policy,
         number_locale,
@@ -30,6 +30,27 @@ pub fn parse_number_source(
         return Err(quantity_error.to_string());
     }
     parse_expression_source(def, trimmed, quantity_policy, number_locale)
+}
+
+/// `text` as the quantity reader takes it in a field whose well states the
+/// field's unit after the value: a bare number is an angle or a temperature
+/// in that unit, which the reader refuses without one written. A time or a
+/// frequency is left to the reader's input preference.
+fn in_stated_unit<'a>(def: &PropertyDefinition, text: &'a str) -> std::borrow::Cow<'a, str> {
+    let trimmed = text.trim();
+    match def.unit.as_deref() {
+        Some(unit)
+            if matches!(
+                property_quantity_kind(def),
+                QuantityInputKind::Angle
+                    | QuantityInputKind::Temperature
+                    | QuantityInputKind::TemperatureDelta
+            ) && trimmed.parse::<f64>().is_ok() =>
+        {
+            std::borrow::Cow::Owned(format!("{trimmed}{unit}"))
+        }
+        _ => std::borrow::Cow::Borrowed(text),
+    }
 }
 
 fn has_incomplete_exponent(source: &str) -> bool {
@@ -51,7 +72,7 @@ pub fn parse_expression_source(
     number_locale: UiNumberLocale,
 ) -> Result<PropertyValue, String> {
     let quantity_error = match parse_ui_quantity(
-        text,
+        &in_stated_unit(def, text),
         property_quantity_kind(def),
         quantity_policy,
         number_locale,

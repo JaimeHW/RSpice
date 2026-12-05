@@ -359,7 +359,7 @@ impl ComponentPropertyDraft {
         self.show_advanced = show_advanced;
         for (name, value) in carried {
             // A number keeps the text it was shown in.
-            if let Some(definition) = sheet.get(name).filter(|definition| {
+            if sheet.get(name).is_some_and(|definition| {
                 matches!(
                     definition.prop_type,
                     PropertyType::Number | PropertyType::Expression
@@ -368,7 +368,7 @@ impl ComponentPropertyDraft {
                 let text = texts
                     .get(name)
                     .cloned()
-                    .unwrap_or_else(|| numeric_source_text(definition, value));
+                    .unwrap_or_else(|| numeric_source_text(value));
                 self.numeric_text_drafts.insert(name.clone(), text);
             }
             self.set_value(name, value.clone());
@@ -542,7 +542,7 @@ impl ComponentPropertyDraft {
             let text = self
                 .values
                 .get(&def.name)
-                .map(|value| numeric_source_text(def, value))
+                .map(numeric_source_text)
                 .unwrap_or_default();
             self.numeric_text_drafts
                 .insert(def.name.clone(), text.clone());
@@ -900,15 +900,19 @@ mod tests {
         assert!(validate_property_expression(&optional, &PropertyValue::expression("")).is_ok());
     }
 
+    /// A bare phase is in the degrees its well states; a phase is still held
+    /// to its range and to an angle's units.
     #[test]
-    fn real_registry_phase_expression_cannot_bypass_units_or_range() {
+    fn real_registry_phase_expression_reads_degrees_and_holds_its_range() {
         let registry = PropertyCatalog::new();
         let phase = registry
             .get(ComponentType::VoltageSource)
             .and_then(|sheet| sheet.get("acphase"))
             .expect("voltage-source AC phase definition");
 
-        assert!(validate_property_expression(phase, &PropertyValue::expression("90")).is_err());
+        assert!(validate_property_expression(phase, &PropertyValue::expression("90")).is_ok());
+        assert!(validate_property_expression(phase, &PropertyValue::expression("400")).is_err());
+        assert!(validate_property_expression(phase, &PropertyValue::expression("90 V")).is_err());
         assert!(
             validate_property_expression(phase, &PropertyValue::expression("400 deg")).is_err()
         );
@@ -930,7 +934,7 @@ mod tests {
 
         state.reset(component.kind, sheet, values);
 
-        let expected = format!("{} deg", stored);
+        let expected = stored.to_string();
         assert_eq!(state.numeric_text_draft("acphase"), Some(expected.as_str()));
     }
 

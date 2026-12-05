@@ -21,7 +21,7 @@ use rspice_ui_kit::widgets::{
 };
 use rspice_vocabulary::property::{DisplayMode, PropertyDefinition, PropertyType, PropertyValue};
 use rspice_vocabulary::quantity::{
-    ESeries, QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale,
+    ESeries, QuantityInputKind, QuantityPresentationPolicy, TimeFrequencyInput, UiNumberLocale,
     format_engineering_value,
 };
 
@@ -146,54 +146,41 @@ pub fn step_standard_value(
     true
 }
 
-/// Whether the editor's own text carries this property's unit.
-///
-/// The unit-safe parser reads these kinds by their unit, and refuses a bare
-/// number for them when the reader requires units, so the unit is part of the
-/// value's syntax rather than metadata about it. The well reads
-/// the same predicate and states no unit beside such a value, so the unit is
-/// presented exactly once.
-pub fn unit_is_part_of_value_text(definition: &PropertyDefinition) -> bool {
-    definition.prop_type == PropertyType::Number
-        && matches!(
-            definition.unit.as_deref(),
-            Some("s" | "Hz" | "°" | "deg" | "rad" | "K" | "°C" | "°F")
-        )
+/// Whether the editor's own text carries this property's unit: a time or a
+/// frequency while the reader's input preference requires every time and
+/// frequency to be typed with its unit, so that the value the field opens on
+/// is one the preference accepts. Every other unit is stated once, in the
+/// well after the bare value, and a bare value is read in it.
+pub fn unit_is_part_of_value_text(
+    definition: &PropertyDefinition,
+    quantity_policy: QuantityPresentationPolicy,
+) -> bool {
+    matches!(
+        definition.prop_type,
+        PropertyType::Number | PropertyType::Expression
+    ) && matches!(definition.unit.as_deref(), Some("s" | "Hz"))
+        && quantity_policy.time_frequency_input == TimeFrequencyInput::StrictUnitsRequired
 }
 
 /// The unit a field states inside its well's trailing edge: the schema's,
 /// unless the value's own text already carries it.
-pub fn unit_beside_value(definition: &PropertyDefinition) -> Option<&str> {
+pub fn unit_beside_value(
+    definition: &PropertyDefinition,
+    quantity_policy: QuantityPresentationPolicy,
+) -> Option<&str> {
     definition
         .unit
         .as_deref()
-        .filter(|_| !unit_is_part_of_value_text(definition))
-}
-
-/// Append the unit the value's own syntax must carry, if any.
-///
-/// One owner for the suffix so the exact form and the engineering form the
-/// editor offers can never disagree about it.
-fn unit_suffixed(definition: &PropertyDefinition, magnitude: &str) -> String {
-    match definition.unit.as_deref() {
-        Some("s") => format!("{magnitude} s"),
-        Some("Hz") => format!("{magnitude} Hz"),
-        Some("°" | "deg") => format!("{magnitude} deg"),
-        Some("rad") => format!("{magnitude} rad"),
-        Some("K") => format!("{magnitude} K"),
-        Some("°C") => format!("{magnitude} °C"),
-        Some("°F") => format!("{magnitude} °F"),
-        _ => magnitude.to_owned(),
-    }
+        .filter(|_| !unit_is_part_of_value_text(definition, quantity_policy))
 }
 
 /// Build the retained editor source from the schema value without applying a
-/// presentation-only precision limit. Quantity-aware fields receive an
-/// explicit base unit so merely opening their tab cannot turn a valid stored
-/// value into an invalid draft under the strict input policy.
-pub fn numeric_source_text(definition: &PropertyDefinition, value: &PropertyValue) -> String {
+/// presentation-only precision limit. The text is the bare value, read in the
+/// unit its well states; [`editor_source_text`] adds the unit where the
+/// reader's input preference requires it typed.
+pub fn numeric_source_text(value: &PropertyValue) -> String {
     match value {
-        PropertyValue::Number { value, .. } => unit_suffixed(definition, &value.to_string()),
+        PropertyValue::Number { value, .. } => value.to_string(),
         PropertyValue::Expression(expression) => expression.clone(),
         _ => value.display_string(),
     }
@@ -365,7 +352,7 @@ fn render_number_editor(
         &mut new_text,
         hint,
         width,
-        unit_beside_value(def),
+        unit_beside_value(def, quantity_policy),
     );
     let parse = |text: &str| {
         if text.trim().is_empty() && !def.required {
@@ -441,7 +428,7 @@ fn render_expression_editor(
         &mut new_text,
         hint,
         width,
-        unit_beside_value(def),
+        unit_beside_value(def, quantity_policy),
     );
 
     if response.changed() && new_text != text {
@@ -462,19 +449,29 @@ fn render_expression_editor(
 
 /// Editor text for a stored numeric value.
 ///
-/// The editor offers a compact form such as `1ns` for `0.000000001 s`. The
-/// text is also what a commit re-parses, and the
-/// engineering formatter rounds. The candidate is therefore run back through
-/// the real parser and used only when it reproduces the stored number bit for
-/// bit; anything lossy keeps the exact decimal. Temperatures and angles are
-/// left alone because SI prefixes are not idiomatic for them ("1m °C").
+/// The editor offers a compact form such as `1n` for `0.000000001 s`. The
+/// text is also what a commit re-parses, and the engineering formatter
+/// rounds. The candidate is therefore run back through the real parser and
+/// used only when it reproduces the stored number bit for bit; anything lossy
+/// keeps the exact decimal. Temperatures and angles are left alone because SI
+/// prefixes are not idiomatic for them ("1m °C").
 pub fn editor_source_text(
     def: &PropertyDefinition,
     value: &PropertyValue,
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
 ) -> String {
-    let exact = numeric_source_text(def, value);
+    // The engineering prefix has to abut its unit: the parser reads `1ns`,
+    // never `1n s`, because it strips the unit and then expects a bare prefix.
+    let unit = def
+        .unit
+        .as_deref()
+        .filter(|_| unit_is_part_of_value_text(def, quantity_policy))
+        .unwrap_or_default();
+    let exact = match value {
+        PropertyValue::Number { value, .. } if !unit.is_empty() => format!("{value} {unit}"),
+        _ => numeric_source_text(value),
+    };
     let PropertyValue::Number { value: number, .. } = value else {
         return exact;
     };
@@ -489,14 +486,7 @@ pub fn editor_source_text(
         return exact;
     }
 
-    // The engineering prefix has to abut its unit — the parser reads `1ns`,
-    // never `1n s`, because it strips the unit and then expects a bare prefix.
-    let magnitude = format_engineering_value(*number);
-    let candidate = match def.unit.as_deref() {
-        Some("s") => format!("{magnitude}s"),
-        Some("Hz") => format!("{magnitude}Hz"),
-        _ => magnitude,
-    };
+    let candidate = format!("{}{unit}", format_engineering_value(*number));
     if candidate == exact {
         return exact;
     }
@@ -684,7 +674,7 @@ mod tests {
         ];
 
         for (definition, stored) in cases {
-            let source = numeric_source_text(&definition, &PropertyValue::number(stored));
+            let source = numeric_source_text(&PropertyValue::number(stored));
             let parsed = parse_number_source(&definition, &source, policy, locale)
                 .unwrap_or_else(|error| panic!("{source:?} rejected: {error}"));
             let parsed = parsed.as_number().expect("retained number stays numeric");
@@ -697,7 +687,7 @@ mod tests {
 
         let scalar = PropertyDefinition::new("gain").with_unit("V");
         let stored = 1.234_567_890_123_456_7;
-        let source = numeric_source_text(&scalar, &PropertyValue::number(stored));
+        let source = numeric_source_text(&PropertyValue::number(stored));
         assert_eq!(source, stored.to_string());
         assert_eq!(
             parse_number_source(&scalar, &source, policy, locale),
@@ -713,9 +703,9 @@ mod tests {
             .and_then(|sheet| sheet.get("acphase"))
             .expect("voltage-source AC phase definition");
         let stored = 89.123_456_789_012_3;
-        let source = numeric_source_text(phase, &PropertyValue::number(stored));
+        let source = numeric_source_text(&PropertyValue::number(stored));
 
-        assert_eq!(source, format!("{} deg", stored));
+        assert_eq!(source, stored.to_string());
         assert_eq!(
             parse_expression_source(
                 phase,
@@ -748,7 +738,7 @@ mod tests {
                     definition.default_value,
                     PropertyValue::Expression(String::new())
                 );
-                let source = numeric_source_text(definition, &definition.default_value);
+                let source = numeric_source_text(&definition.default_value);
                 assert!(source.is_empty());
                 assert_eq!(
                     parse_expression_source(definition, &source, policy, locale),
@@ -769,14 +759,14 @@ mod tests {
             .with_unit("s");
         assert_eq!(
             editor_source_text(&rise, &PropertyValue::number(1e-9), policy, locale),
-            "1ns"
+            "1n"
         );
         // ... and one it cannot: the engineering formatter stops at three
         // decimals, so the exact decimal has to survive.
         let awkward = PropertyValue::number(1.234_567_89e-9);
         assert_eq!(
             editor_source_text(&rise, &awkward, policy, locale),
-            numeric_source_text(&rise, &awkward)
+            numeric_source_text(&awkward)
         );
 
         // Temperatures keep their plain form: "1m °C" is not how anyone
@@ -786,7 +776,57 @@ mod tests {
             .with_unit("°C");
         assert_eq!(
             editor_source_text(&dtemp, &PropertyValue::number(0.001), policy, locale),
-            "0.001 °C"
+            "0.001"
+        );
+    }
+
+    /// A field whose well states its unit shows the bare value before it:
+    /// a sine source's frequency reads 1Meg beside Hz, and an AC phase 45
+    /// beside the degree sign, each read back in that unit. Where the
+    /// reader's preference requires a time or a frequency typed with its
+    /// unit, the text carries it and the well states none.
+    #[test]
+    fn a_field_states_its_unit_once() {
+        let catalog = PropertyCatalog::new();
+        let locale = UiNumberLocale::default();
+        let inferred = QuantityPresentationPolicy::default();
+        let strict = QuantityPresentationPolicy {
+            time_frequency_input: TimeFrequencyInput::StrictUnitsRequired,
+            ..inferred
+        };
+        let frequency = catalog
+            .get(ComponentType::VoltageSourceSin)
+            .and_then(|sheet| sheet.get("freq"))
+            .expect("a sine source's frequency");
+        let megahertz = PropertyValue::number(1e6);
+
+        let text = editor_source_text(frequency, &megahertz, inferred, locale);
+        assert_eq!(text, "1Meg");
+        assert_eq!(unit_beside_value(frequency, inferred), Some("Hz"));
+        assert_eq!(
+            parse_expression_source(frequency, &text, inferred, locale),
+            Ok(megahertz.clone())
+        );
+
+        let text = editor_source_text(frequency, &megahertz, strict, locale);
+        assert_eq!(text, "1MegHz");
+        assert_eq!(unit_beside_value(frequency, strict), None);
+        assert_eq!(
+            parse_expression_source(frequency, &text, strict, locale),
+            Ok(megahertz)
+        );
+
+        let phase = catalog
+            .get(ComponentType::VoltageSourceSin)
+            .and_then(|sheet| sheet.get("acphase"))
+            .expect("a sine source's AC phase");
+        let degrees = PropertyValue::number(45.0);
+        let text = editor_source_text(phase, &degrees, strict, locale);
+        assert_eq!(text, "45");
+        assert_eq!(unit_beside_value(phase, strict), Some("°"));
+        assert_eq!(
+            parse_expression_source(phase, &text, strict, locale),
+            Ok(degrees)
         );
     }
 
