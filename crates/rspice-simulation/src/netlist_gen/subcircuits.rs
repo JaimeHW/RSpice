@@ -18,7 +18,7 @@ impl<'a> NetlistGenerator<'a> {
         ));
         self.record_defects(index.defects().to_vec());
         self.emission_map = index.emission_map().clone();
-        let emission = MasterIndex::emit(&index, hierarchy, self.source_data);
+        let emission = MasterIndex::emit(&index, hierarchy, self.source_data, self.part_sweeps);
         self.masters = Some(index);
         self.master_geometry = emission.geometry;
 

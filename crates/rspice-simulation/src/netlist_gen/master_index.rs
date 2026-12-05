@@ -349,13 +349,25 @@ impl<'a> MasterIndex<'a> {
         index: &Rc<Self>,
         hierarchy: &'a HierarchySource<'a>,
         source_data: NetlistSourceData<'a>,
+        part_sweeps: Option<&'a super::PartSweepRoutes>,
     ) -> MasterEmission {
         let mut emission = MasterEmission::default();
         for key in &index.order {
             let draft = &index.drafts[key];
             let name = &index.names[key];
-            let (parameters, parameter_names) =
+            let (mut parameters, parameter_names) =
                 index.declared_parameters(hierarchy, draft, &mut emission);
+            // A part swept in one copy of this cell is set through a formal
+            // every copy declares, at the part's own value.
+            if let Some(formals) = part_sweeps
+                .map(|routes| routes.formals(&draft.reference))
+                .filter(|formals| !formals.is_empty())
+            {
+                if parameters.is_empty() {
+                    parameters.push_str(" params:");
+                }
+                parameters.push_str(&formals);
+            }
 
             let mut nested = NetlistGenerator::with_master_index(
                 draft.schematic,
@@ -364,6 +376,7 @@ impl<'a> MasterIndex<'a> {
                 draft.reference.clone(),
                 Rc::clone(index),
                 source_data,
+                part_sweeps,
             );
             nested.extract_connectivity();
             // Bodies that differ only in parameters share one drawing, so the

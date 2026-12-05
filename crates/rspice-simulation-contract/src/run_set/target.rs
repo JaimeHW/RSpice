@@ -1,12 +1,14 @@
 //! What an axis varies, named by a typed reference.
 //!
 //! An axis is bound to the plan's temperature, to one of the test's
-//! variables, to one independent source of the design, to the design's supply
-//! sources, or to a model file's process sections. A name is checked against
-//! what the test and the design hold when it is typed, and again whenever the
-//! run set is checked, because the variable or the source it names can be
-//! removed afterwards.
+//! variables, to one independent source of the design, to one parameter of
+//! one part of the drawing, to the design's supply sources, or to a model
+//! file's process sections. A name is checked against what the test and the
+//! design hold when it is typed, and again whenever the run set is checked,
+//! because the variable, the source or the part it names can be removed
+//! afterwards.
 
+use rspice_vocabulary::hierarchy_path::InstancePath;
 use serde::{Deserialize, Serialize};
 
 use super::RunSetDimensionKind;
@@ -25,6 +27,16 @@ pub enum AxisTarget {
     /// One independent source of the design, by its deck name; `None` until
     /// one is named.
     Source { name: Option<String> },
+    /// One numeric parameter of one part of the drawing: the part by its
+    /// path from the design root (`/R3`, or `/amp/R3` for the R3 of the copy
+    /// `amp`), `None` until one is named, and the parameter by its name,
+    /// [`PRINCIPAL_VALUE`] for the part's value (a resistance, a capacitance,
+    /// a source's DC value). The drawing keeps the value it shows; the run
+    /// sets the part to each of the axis's values.
+    InstanceParameter {
+        part: Option<InstancePath>,
+        parameter: String,
+    },
     /// The design's supply sources, by their deck names; empty until named.
     Supply { sources: Vec<String> },
 }
@@ -38,6 +50,10 @@ impl AxisTarget {
             RunSetDimensionKind::ProcessSection => Self::ProcessSection,
             RunSetDimensionKind::Parameter => Self::Variable { name: None },
             RunSetDimensionKind::Source => Self::Source { name: None },
+            RunSetDimensionKind::InstanceParameter => Self::InstanceParameter {
+                part: None,
+                parameter: PRINCIPAL_VALUE.to_owned(),
+            },
             RunSetDimensionKind::Supply => Self::Supply {
                 sources: Vec::new(),
             },
@@ -52,6 +68,7 @@ impl AxisTarget {
             Self::ProcessSection => RunSetDimensionKind::ProcessSection,
             Self::Variable { .. } => RunSetDimensionKind::Parameter,
             Self::Source { .. } => RunSetDimensionKind::Source,
+            Self::InstanceParameter { .. } => RunSetDimensionKind::InstanceParameter,
             Self::Supply { .. } => RunSetDimensionKind::Supply,
         }
     }
@@ -61,7 +78,10 @@ impl AxisTarget {
     pub const fn takes_names(&self) -> bool {
         matches!(
             self,
-            Self::Variable { .. } | Self::Source { .. } | Self::Supply { .. }
+            Self::Variable { .. }
+                | Self::Source { .. }
+                | Self::InstanceParameter { .. }
+                | Self::Supply { .. }
         )
     }
 
@@ -70,6 +90,9 @@ impl AxisTarget {
     pub fn names_text(&self) -> String {
         match self {
             Self::Variable { name } | Self::Source { name } => name.clone().unwrap_or_default(),
+            Self::InstanceParameter { part, .. } => {
+                part.as_ref().map(ToString::to_string).unwrap_or_default()
+            }
             Self::Supply { sources } => sources.join(", "),
             Self::Temperature | Self::ProcessSection => String::new(),
         }
@@ -81,6 +104,7 @@ impl AxisTarget {
         match self {
             Self::Variable { .. } => "Variable",
             Self::Source { .. } => "Source",
+            Self::InstanceParameter { .. } => "Part",
             Self::Supply { .. } => "Sources",
             Self::Temperature | Self::ProcessSection => "",
         }
@@ -100,6 +124,18 @@ impl AxisTarget {
     pub fn source(&self) -> Option<&str> {
         match self {
             Self::Source { name } => name.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The part and the parameter of it this axis sets, when it sets one.
+    #[must_use]
+    pub fn instance_parameter(&self) -> Option<(&InstancePath, &str)> {
+        match self {
+            Self::InstanceParameter {
+                part: Some(part),
+                parameter,
+            } => Some((part, parameter)),
             _ => None,
         }
     }
@@ -127,6 +163,22 @@ impl AxisTarget {
                 let name = one_name(text, "source")?;
                 Ok(Self::Source {
                     name: Some(targets.source_named(&name)?),
+                })
+            }
+            Self::InstanceParameter { parameter, .. } => {
+                // `/amp/R3` keeps the parameter the axis sets; `/amp/R3:w`
+                // names it.
+                let name = one_name(text, "part")?;
+                let (name, parameter) = match name.rsplit_once(':') {
+                    Some((name, named)) if !named.trim().is_empty() => {
+                        (name.to_owned(), named.trim().to_ascii_lowercase())
+                    }
+                    _ => (name, parameter.clone()),
+                };
+                let part = targets.part_named(&name, &parameter)?;
+                Ok(Self::InstanceParameter {
+                    part: Some(part),
+                    parameter,
                 })
             }
             Self::Supply { .. } => {
@@ -160,6 +212,13 @@ impl AxisTarget {
             Self::Variable { name: Some(name) } => targets.variable_named(name).err(),
             Self::Source { name: None } => Some("Name the source this axis sets.".to_owned()),
             Self::Source { name: Some(name) } => targets.source_named(name).err(),
+            Self::InstanceParameter { part: None, .. } => {
+                Some("Name the part this axis sets.".to_owned())
+            }
+            Self::InstanceParameter {
+                part: Some(part),
+                parameter,
+            } => targets.part_named(&part.to_string(), parameter).err(),
             Self::Supply { sources } if sources.is_empty() => {
                 Some("Name the supply sources this axis sets.".to_owned())
             }
@@ -183,16 +242,30 @@ fn one_name(text: &str, noun: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-/// What an axis may name: the test's variables and the design's
-/// independent sources. A list the caller cannot say is `None`, and a name
-/// is then taken as written. Beside them, the quantity each variable is
-/// labelled with, which a unit written on its axis must agree with, and the
-/// machine the run set's points are held on, which bounds how many it may
-/// make.
+/// The name [`AxisTarget::InstanceParameter`] gives a part's principal
+/// value: the value its drawing shows beside it.
+pub const PRINCIPAL_VALUE: &str = "value";
+
+/// One part of the drawing an axis may sweep: its path from the design root
+/// and the numeric parameters it owns, [`PRINCIPAL_VALUE`] among them when
+/// its value is a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartTarget {
+    pub path: InstancePath,
+    pub parameters: Vec<String>,
+}
+
+/// What an axis may name: the test's variables, the design's independent
+/// sources and the drawing's parts. A list the caller cannot say is `None`,
+/// and a name is then taken as written. Beside them, the quantity each
+/// variable is labelled with, which a unit written on its axis must agree
+/// with, and the machine the run set's points are held on, which bounds how
+/// many it may make.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunSetTargets {
     pub variables: Option<Vec<String>>,
     pub sources: Option<Vec<String>>,
+    pub parts: Option<Vec<PartTarget>>,
     /// The quantity each of the test's variables is labelled with, by name.
     pub quantities: Vec<(String, DesignVariableQuantity)>,
     pub machine: super::RunSetMachine,
@@ -206,6 +279,7 @@ impl RunSetTargets {
         Self {
             variables: None,
             sources: None,
+            parts: None,
             quantities: Vec::new(),
             machine: super::RunSetMachine::unknown(),
         }
@@ -229,6 +303,7 @@ impl RunSetTargets {
                     .collect(),
             ),
             sources: None,
+            parts: None,
             quantities: quantities_of(variables),
             machine: super::RunSetMachine::unknown(),
         }
@@ -270,7 +345,8 @@ impl RunSetTargets {
             }
             AxisTarget::ProcessSection
             | AxisTarget::Source { name: None }
-            | AxisTarget::Variable { name: None } => return None,
+            | AxisTarget::Variable { name: None }
+            | AxisTarget::InstanceParameter { .. } => return None,
         };
         Some((quantity, format!("{owner} takes {}", quantity.noun())))
     }
@@ -283,6 +359,44 @@ impl RunSetTargets {
     /// The design's source `name`, spelled as the deck spells it.
     pub fn source_named(&self, name: &str) -> Result<String, String> {
         named(self.sources.as_deref(), name, "source", "design")
+    }
+
+    /// The part `name` names, a path from the design root (`/amp/R3`) or a
+    /// part of the root drawing by its name (`R3`), when it owns the
+    /// numeric `parameter`. A part the drawing no longer holds is refused by
+    /// its name, so a sweep left behind by a deleted part says which.
+    pub fn part_named(&self, name: &str, parameter: &str) -> Result<InstancePath, String> {
+        let written = name.trim();
+        let path = if written.starts_with('/') {
+            InstancePath::parse(written)
+        } else {
+            InstancePath::root().child(written)
+        }
+        .map_err(|_| format!("{written:?} does not name a part."))?;
+        let Some(parts) = self.parts.as_deref() else {
+            return Ok(path);
+        };
+        let shown = path.segments().last().map_or(written, String::as_str);
+        let part = parts
+            .iter()
+            .find(|part| {
+                part.path
+                    .to_string()
+                    .eq_ignore_ascii_case(&path.to_string())
+            })
+            .ok_or_else(|| format!("{shown} is not in the design any more."))?;
+        if !part
+            .parameters
+            .iter()
+            .any(|owned| owned.eq_ignore_ascii_case(parameter))
+        {
+            return Err(if parameter == PRINCIPAL_VALUE {
+                format!("{shown} has no numeric value to sweep.")
+            } else {
+                format!("{shown} has no parameter {parameter} to sweep.")
+            });
+        }
+        Ok(part.path.clone())
     }
 }
 
@@ -311,4 +425,55 @@ fn named(held: Option<&[String]>, name: &str, noun: &str, owner: &str) -> Result
                 format!("This {owner} has no {noun} {name}.")
             }
         })
+}
+
+/// One part parameter a run sets, as the run's deck binds it: the axis that
+/// sets it, the part and the parameter, and the deck parameter
+/// (`rspice_sweep_1`) the part's value is written as for the run, which each
+/// point then sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartSweep {
+    pub dimension_id: String,
+    pub part: InstancePath,
+    pub parameter: String,
+    pub deck_name: String,
+}
+
+impl PartSweep {
+    /// The name a point's results label this part by: the part's path below
+    /// the root (`R1`, `amp/R3`), then the parameter when it is not the
+    /// part's own value (`M1:w`).
+    #[must_use]
+    pub fn shown(&self) -> String {
+        let part = self.part.segments().join("/");
+        if self.parameter == PRINCIPAL_VALUE {
+            part
+        } else {
+            format!("{part}:{}", self.parameter)
+        }
+    }
+}
+
+/// Every part parameter the enabled axes of `state` set, in axis order, each
+/// with its own deck parameter.
+#[must_use]
+pub fn part_sweeps(state: &super::RunSetState) -> Vec<PartSweep> {
+    state
+        .dimensions
+        .iter()
+        .filter(|dimension| dimension.enabled)
+        .filter_map(|dimension| {
+            dimension
+                .target
+                .instance_parameter()
+                .map(|(part, parameter)| (dimension.id.clone(), part.clone(), parameter))
+        })
+        .enumerate()
+        .map(|(index, (dimension_id, part, parameter))| PartSweep {
+            dimension_id,
+            part,
+            parameter: parameter.to_owned(),
+            deck_name: format!("rspice_sweep_{}", index + 1),
+        })
+        .collect()
 }

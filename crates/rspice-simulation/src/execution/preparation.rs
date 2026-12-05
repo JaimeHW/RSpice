@@ -469,13 +469,48 @@ where
     let external_veriloga_runtimes = prepared_pdk_veriloga_runtimes(&sealed_models)?
         .try_merge(model_library_veriloga_runtimes)
         .map_err(|error| PreparationError::new(PreparationStage::ModelBindings, error))?;
-    let generated = crate::netlist_gen::generate_netlist_hierarchical_with_variables(
+    // A part the run set sweeps is written as a deck parameter of its own,
+    // which each point sets; the drawing keeps its value.
+    let part_sweeps =
+        rspice_simulation_contract::run_set::part_sweeps(&inputs.analysis.sim_setup.run_set);
+    let part_routes = if part_sweeps.is_empty() {
+        None
+    } else {
+        Some(
+            crate::netlist_gen::PartSweepRoutes::resolve(
+                &part_sweeps,
+                root_schematic.document(),
+                &root_reference,
+                &hierarchy,
+            )
+            .map_err(|refusal| {
+                let named = inputs
+                    .analysis
+                    .sim_setup
+                    .run_set
+                    .dimension(&refusal.dimension_id)
+                    .map_or(refusal.dimension_id.as_str(), |axis| axis.name.as_str());
+                PreparationError::new(
+                    PreparationStage::AnalysisPlan,
+                    format!(
+                        "Corners and sweeps will not run: {named}: {}",
+                        refusal.message
+                    ),
+                )
+                .about(crate::preparation::PreparationSubject::RunSet {
+                    dimension_id: Some(refusal.dimension_id.clone()),
+                })
+            })?,
+        )
+    };
+    let generated = crate::netlist_gen::generate_run_netlist(
         root_schematic,
         &analysis_lines,
         &hierarchy,
         &variables,
         &root_reference,
         &source_data,
+        part_routes.as_ref(),
     );
     let sim_setup = inputs.analysis.sim_setup;
     let mut defects = generated.defects.clone();

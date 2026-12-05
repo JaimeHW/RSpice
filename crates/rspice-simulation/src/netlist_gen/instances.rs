@@ -81,7 +81,24 @@ impl<'a> NetlistGenerator<'a> {
                 continue;
             }
 
-            if let Some(line) = self.generate_instance_line(component) {
+            // A swept part is written with its deck parameter in place of
+            // the value it is swept from, and an instance on the way down to
+            // one passes that parameter on.
+            let swept = self
+                .part_sweeps
+                .zip(self.cell_view.as_ref())
+                .and_then(|(routes, view)| routes.written(view, component));
+            let line = self
+                .generate_instance_line(swept.as_ref().unwrap_or(component))
+                .map(|mut line| {
+                    if component.kind == ComponentType::CellInstance
+                        && let Some((routes, view)) = self.part_sweeps.zip(self.cell_view.as_ref())
+                    {
+                        line.push_str(&routes.passed(view, &component.name));
+                    }
+                    line
+                });
+            if let Some(line) = line {
                 let nets = std::mem::take(&mut self.card_nets);
                 let origin = self.component_origin(component, nets);
                 self.lines.push_for(line, origin);

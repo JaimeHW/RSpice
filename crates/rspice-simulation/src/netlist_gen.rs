@@ -51,6 +51,7 @@ mod line_map;
 mod magnetics;
 mod master_index;
 mod models;
+mod part_sweeps;
 mod passives;
 mod sheet_geometry;
 mod source_tables;
@@ -71,6 +72,7 @@ pub use line_map::WrittenLine;
 use line_map::WrittenLines;
 pub use master_index::{EmissionMap, EmissionRow, NetlistDefect};
 use master_index::{MasterIndex, validate_occurrence_interface};
+pub use part_sweeps::{PartSweepRefusal, PartSweepRoutes};
 pub use rspice_design::connectivity::Net;
 use rspice_design::connectivity::deck_bit_name;
 use rspice_design::hierarchy::HierarchySource;
@@ -197,9 +199,39 @@ pub fn generate_netlist_hierarchical_with_variables(
     active_cell: &CellViewRef,
     source_data: &NetlistSourceData<'_>,
 ) -> NetlistResult {
+    generate_run_netlist(
+        schematic,
+        analysis_lines,
+        hierarchy,
+        variables,
+        active_cell,
+        source_data,
+        None,
+    )
+}
+
+/// [`generate_netlist_hierarchical_with_variables`] for a run that sweeps
+/// the parts' parameters `part_sweeps` names: each is written as its own
+/// deck parameter, which the run's points set.
+pub fn generate_run_netlist(
+    schematic: &impl AsRef<SchematicDocument>,
+    analysis_lines: &[String],
+    hierarchy: &HierarchySource<'_>,
+    variables: &[DesignVariable],
+    active_cell: &CellViewRef,
+    source_data: &NetlistSourceData<'_>,
+    part_sweeps: Option<&PartSweepRoutes>,
+) -> NetlistResult {
     let schematic = schematic.as_ref();
     let parameter_lines = match design_variable_parameter_lines(variables) {
-        Ok(lines) => lines,
+        Ok(mut lines) => {
+            lines.extend(
+                part_sweeps
+                    .map(PartSweepRoutes::parameter_lines)
+                    .unwrap_or_default(),
+            );
+            lines
+        }
         Err(errors) => {
             let mut result = NetlistGenerator::with_hierarchy(schematic, hierarchy, *source_data)
                 .finish(analysis_lines, &[]);
@@ -209,6 +241,7 @@ pub fn generate_netlist_hierarchical_with_variables(
     };
     let mut generator = NetlistGenerator::with_hierarchy(schematic, hierarchy, *source_data);
     generator.cell_view = Some(active_cell.clone());
+    generator.part_sweeps = part_sweeps;
     generator.finish(analysis_lines, &parameter_lines)
 }
 
@@ -347,6 +380,9 @@ pub struct NetlistGenerator<'a> {
     emission_map: EmissionMap,
     /// Each emitted master's net geometry, published by the definition pass.
     master_geometry: Vec<MasterNetGeometry>,
+    /// The parts' parameters a run sweeps, which the deck writes as deck
+    /// parameters; `None` writes every part as drawn.
+    part_sweeps: Option<&'a PartSweepRoutes>,
 }
 
 impl<'a> NetlistGenerator<'a> {
@@ -376,6 +412,7 @@ impl<'a> NetlistGenerator<'a> {
             unmodelled: BTreeMap::new(),
             emission_map: EmissionMap::default(),
             master_geometry: Vec::new(),
+            part_sweeps: None,
         }
     }
 
@@ -400,11 +437,13 @@ impl<'a> NetlistGenerator<'a> {
         master: CellViewRef,
         masters: std::rc::Rc<MasterIndex<'a>>,
         source_data: NetlistSourceData<'a>,
+        part_sweeps: Option<&'a PartSweepRoutes>,
     ) -> Self {
         let mut generator = Self::with_hierarchy(schematic, hierarchy, source_data);
         generator.cell_view = Some(master);
         generator.hierarchy_path = hierarchy_path;
         generator.masters = Some(masters);
+        generator.part_sweeps = part_sweeps;
         generator
     }
 

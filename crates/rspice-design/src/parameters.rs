@@ -348,9 +348,51 @@ pub fn source_value_is_zero_or_blank(value: &str) -> bool {
     )
 }
 
+/// The name [`numeric_parameters`] gives a part's own value, the one its
+/// drawing shows beside it.
+pub const OWN_VALUE: &str = "value";
+
+/// Every parameter of a part that holds a plain number, each with the text
+/// the drawing gives it: the part's own value first, named [`OWN_VALUE`],
+/// when it is a number, then each assignment of `params` that is one, by
+/// name. A value written as an expression (`{rload}`) is a variable's, and
+/// is not listed: the variable is what a sweep sets.
+#[must_use]
+pub fn numeric_parameters(value: &str, params: &str) -> Vec<(String, String)> {
+    let number = |text: &str| {
+        rspice_vocabulary::quantity::engineering::parse_engineering_value(text)
+            .is_ok_and(f64::is_finite)
+    };
+    let mut parameters = Vec::new();
+    if number(value) {
+        parameters.push((OWN_VALUE.to_owned(), value.trim().to_owned()));
+    }
+    let mut assigned: Vec<(String, String)> = parse_params_string(params)
+        .into_iter()
+        .filter(|(_, assigned)| number(assigned))
+        .collect();
+    assigned.sort();
+    parameters.extend(assigned);
+    parameters
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_parts_numbers_are_its_value_then_its_numeric_assignments() {
+        assert_eq!(
+            numeric_parameters("1k", "tc1=0.01 model=\"rpoly\" w={wn} l=2u"),
+            vec![
+                ("value".to_owned(), "1k".to_owned()),
+                ("l".to_owned(), "2u".to_owned()),
+                ("tc1".to_owned(), "0.01".to_owned()),
+            ]
+        );
+        assert!(numeric_parameters("{rload}", "").is_empty());
+        assert!(numeric_parameters("1N4148", "").is_empty());
+    }
 
     #[test]
     fn formatter_escapes_nested_quotes_and_backslashes_losslessly() {

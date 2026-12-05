@@ -44,6 +44,7 @@ pub(super) fn temperature_point(
         supply_source_names: Vec::new(),
         temperature_celsius,
         parameter_overrides: Vec::new(),
+        part_names: Vec::new(),
         source_overrides: Vec::new(),
         corner_contract: None,
         run_set_point_key: None,
@@ -63,12 +64,18 @@ pub(super) fn attributed_pvt_point(
     nominal: bool,
 ) -> Result<rspice_results::provenance::AnalysisResultPvtPoint, String> {
     use rspice_results::provenance::{AnalysisResultSweptAxis, AnalysisResultSweptValue};
+    // A swept part's value is labelled by the part, not by the deck
+    // parameter the run wrote it as.
     let swept = |axis, overrides: &[(String, String)]| {
         overrides
             .iter()
             .map(move |(name, value)| AnalysisResultSweptValue {
                 axis,
-                name: name.clone(),
+                name: point
+                    .part_names
+                    .iter()
+                    .find(|(deck, _)| deck == name)
+                    .map_or_else(|| name.clone(), |(_, shown)| shown.clone()),
                 value: value.clone(),
             })
             .collect::<Vec<_>>()

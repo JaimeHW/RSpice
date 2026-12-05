@@ -375,7 +375,9 @@ pub fn read_value(text: &str, kind: RunSetDimensionKind) -> Result<f64, String> 
         // quantity reads it, so the prefix before it is SI's (`1 MΩ` is a
         // million), and [`WrittenValues::disagreement`] holds it to the
         // quantity the axis's target carries.
-        RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => read_number(
+        RunSetDimensionKind::Parameter
+        | RunSetDimensionKind::Source
+        | RunSetDimensionKind::InstanceParameter => read_number(
             text,
             quantity_written(text).unwrap_or(DesignVariableQuantity::Dimensionless),
         )
@@ -389,9 +391,9 @@ const fn quantity_of(kind: RunSetDimensionKind) -> Option<DesignVariableQuantity
     match kind {
         RunSetDimensionKind::Temperature => Some(DesignVariableQuantity::Temperature),
         RunSetDimensionKind::Supply => Some(DesignVariableQuantity::Voltage),
-        RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {
-            Some(DesignVariableQuantity::Dimensionless)
-        }
+        RunSetDimensionKind::Parameter
+        | RunSetDimensionKind::Source
+        | RunSetDimensionKind::InstanceParameter => Some(DesignVariableQuantity::Dimensionless),
         RunSetDimensionKind::ProcessSection => None,
     }
 }

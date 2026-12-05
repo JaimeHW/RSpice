@@ -679,6 +679,10 @@ struct PreparedPvtPoint {
     /// These are materialized as `.param` cards in the authenticated task
     /// source before the task digest is frozen.
     parameter_overrides: Vec<(String, String)>,
+    /// The part each swept part's deck parameter among
+    /// `parameter_overrides` sets, by the name its results are labelled
+    /// with: `R1`, `amp/R3`, `M1:w`.
+    part_names: Vec<(String, String)>,
     /// Exact independent source values materialized into the task deck.
     source_overrides: Vec<(String, String)>,
     /// Exact corner contract that owns process-model and nominal-voltage
@@ -2497,6 +2501,7 @@ fn derive_pvt_points(
             None => ensure_pvt_point_capacity(0, points.len(), max_pvt_points)?,
         }
 
+        let part_sweeps = rspice_simulation_contract::run_set::part_sweeps(&run_set.state);
         let mut prepared = Vec::with_capacity(points.len());
         for point in points {
             let run_set_point_key = point.point_key();
@@ -2537,6 +2542,7 @@ fn derive_pvt_points(
             let mut supply_source_names = Vec::new();
             let mut temperature_celsius = reference_temperature_celsius;
             let mut parameter_overrides = Vec::new();
+            let mut part_names = Vec::new();
             let mut source_overrides = Vec::new();
             for (dimension, value) in point.coordinates {
                 let canonical = value.canonical.ok_or_else(|| {
@@ -2577,6 +2583,19 @@ fn derive_pvt_points(
                         let name = bound_name(dimension.target.source(), dimension)?;
                         source_overrides.push((name, deck_number(&value.lexical, canonical)));
                     }
+                    // The deck writes the part's value as its own parameter,
+                    // which the point sets like a variable.
+                    RunSetDimensionKind::InstanceParameter => {
+                        let sweep = part_sweeps
+                            .iter()
+                            .find(|sweep| sweep.dimension_id == dimension.id);
+                        let name =
+                            bound_name(sweep.map(|sweep| sweep.deck_name.as_str()), dimension)?;
+                        if let Some(sweep) = sweep {
+                            part_names.push((name.clone(), sweep.shown()));
+                        }
+                        parameter_overrides.push((name, deck_number(&value.lexical, canonical)));
+                    }
                 }
             }
             prepared.push(PreparedPvtPoint {
@@ -2585,6 +2604,7 @@ fn derive_pvt_points(
                 supply_source_names,
                 temperature_celsius,
                 parameter_overrides,
+                part_names,
                 source_overrides,
                 corner_contract: Some(run_set.corner_contract.clone()),
                 run_set_point_key: Some(run_set_point_key),
@@ -2696,6 +2716,7 @@ fn reference_pvt_point(process: ProcessCorner, temperature_celsius: f64) -> Prep
         supply_source_names: Vec::new(),
         temperature_celsius,
         parameter_overrides: Vec::new(),
+        part_names: Vec::new(),
         source_overrides: Vec::new(),
         corner_contract: None,
         run_set_point_key: None,

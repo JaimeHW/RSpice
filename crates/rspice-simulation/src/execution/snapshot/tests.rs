@@ -242,6 +242,7 @@ fn global_temperature_run_set(temperatures: &[&str]) -> PreparedRunSet {
         match dimension.kind() {
             RunSetDimensionKind::Parameter
             | RunSetDimensionKind::Source
+            | RunSetDimensionKind::InstanceParameter
             | RunSetDimensionKind::ProcessSection
             | RunSetDimensionKind::Supply => {
                 dimension.enabled = false;

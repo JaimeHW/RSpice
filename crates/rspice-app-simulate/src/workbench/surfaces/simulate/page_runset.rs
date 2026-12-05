@@ -757,6 +757,7 @@ pub fn run_set_targets(model: &Model) -> run_set::RunSetTargets {
     run_set::RunSetTargets {
         variables,
         sources: Some(sources.into_iter().map(|source| source.reference).collect()),
+        parts: None,
         quantities,
         machine: machine_here(),
     }

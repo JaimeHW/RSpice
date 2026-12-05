@@ -189,6 +189,9 @@ pub(super) fn reason(dimension: &RunSetDimension, error: &RunSetError) -> String
         RunSetDimensionKind::Source | RunSetDimensionKind::Supply => {
             Some("Place it in the design, or set the row to another source in its Kind cell.")
         }
+        RunSetDimensionKind::InstanceParameter => {
+            Some("Sweep another part from the drawing, or delete the row.")
+        }
         RunSetDimensionKind::Temperature | RunSetDimensionKind::ProcessSection => None,
     };
     match change {
@@ -207,6 +210,7 @@ pub(super) const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
         RunSetDimensionKind::Supply => "Supply",
         RunSetDimensionKind::Parameter => "Variable",
         RunSetDimensionKind::Source => "Source",
+        RunSetDimensionKind::InstanceParameter => "Part",
         RunSetDimensionKind::ProcessSection => "Model section",
     }
 }

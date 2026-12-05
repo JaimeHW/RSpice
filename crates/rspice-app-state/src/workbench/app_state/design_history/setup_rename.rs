@@ -333,6 +333,18 @@ fn moved_signal(expression: &str, paths: &PathMappings) -> Result<Option<String>
 
 /// The source names a run-set axis steps, moved. Whether one moved.
 fn moved_target(target: &mut AxisTarget, paths: &PathMappings) -> Result<bool, String> {
+    // A swept part follows its rename, wherever in the design it is.
+    if let AxisTarget::InstanceParameter {
+        part: Some(part), ..
+    } = target
+    {
+        let Some(moved) = moved_name(&part.to_string(), true, paths)? else {
+            return Ok(false);
+        };
+        *part = rspice_vocabulary::hierarchy_path::InstancePath::parse(&moved)
+            .map_err(|error| error.to_string())?;
+        return Ok(true);
+    }
     let names: Vec<&mut String> = match target {
         AxisTarget::Source { name: Some(name) } => vec![name],
         AxisTarget::Supply { sources } => sources.iter_mut().collect(),

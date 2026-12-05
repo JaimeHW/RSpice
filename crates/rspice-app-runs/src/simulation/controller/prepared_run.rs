@@ -1605,6 +1605,8 @@ mod design_variable_tests;
 #[cfg(test)]
 mod dispatch_parity_tests;
 #[cfg(test)]
+mod part_sweep_tests;
+#[cfg(test)]
 mod recorded_fft_tests;
 // Visible to the crate rather than private, because `runnable_state` is the
 // one fixture in this layer that produces a preparable project: the

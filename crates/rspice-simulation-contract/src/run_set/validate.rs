@@ -160,6 +160,7 @@ pub fn validate_with_task_count(
     let mut seen_kinds: Vec<RunSetDimensionKind> = Vec::new();
     let mut parameter_authorities: Vec<(&str, String)> = Vec::new();
     let mut source_authorities: Vec<(&str, String)> = Vec::new();
+    let mut part_authorities: Vec<(&str, String, String)> = Vec::new();
     let mut supply_authorities: Vec<(&str, Vec<String>)> = Vec::new();
 
     for dimension in &state.dimensions {
@@ -215,6 +216,9 @@ pub fn validate_with_task_count(
             if let Some(name) = dimension.target.source() {
                 source_authorities.push((id, name.to_owned()));
             }
+            if let Some((part, parameter)) = dimension.target.instance_parameter() {
+                part_authorities.push((id, part.to_string(), parameter.to_owned()));
+            }
             if dimension.kind() == RunSetDimensionKind::Supply {
                 supply_authorities.push((id, dimension.target.supply_sources().to_vec()));
             }
@@ -266,7 +270,9 @@ pub fn validate_with_task_count(
                 RunSetDimensionKind::Temperature => {
                     format!("{detail} is not a temperature above absolute zero.")
                 }
-                RunSetDimensionKind::Parameter | RunSetDimensionKind::Source => {
+                RunSetDimensionKind::Parameter
+                | RunSetDimensionKind::Source
+                | RunSetDimensionKind::InstanceParameter => {
                     format!("{detail} is not a finite SPICE quantity.")
                 }
             };
@@ -287,6 +293,20 @@ pub fn validate_with_task_count(
                 "RUNSET-AUTHORITY-COLLISION",
                 dimension_id,
                 format!("More than one enabled axis sets the variable {authority}; keep one."),
+            ));
+        }
+    }
+    for (index, (dimension_id, part, parameter)) in part_authorities.iter().enumerate() {
+        if part_authorities[..index]
+            .iter()
+            .any(|(_, other, other_parameter)| {
+                other.eq_ignore_ascii_case(part) && other_parameter.eq_ignore_ascii_case(parameter)
+            })
+        {
+            errors.push(RunSetError::about(
+                "RUNSET-AUTHORITY-COLLISION",
+                dimension_id,
+                format!("More than one enabled axis sets {part} {parameter}; keep one."),
             ));
         }
     }

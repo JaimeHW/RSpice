@@ -575,6 +575,7 @@ const fn kind_word(kind: RunSetDimensionKind) -> &'static str {
         RunSetDimensionKind::Supply => "Supply",
         RunSetDimensionKind::Parameter => "Variable",
         RunSetDimensionKind::Source => "Source",
+        RunSetDimensionKind::InstanceParameter => "Part",
         RunSetDimensionKind::ProcessSection => "Model section",
     }
 }

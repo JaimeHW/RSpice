@@ -699,6 +699,155 @@ fn a_cell_drawn_without_its_prefix_is_read_through_its_drawn_path() {
     );
 }
 
+/// Two copies of a divider cell, `amp1` and `amp2`, each fed 2 V at its
+/// `IN`: inside, `R1` 1k from `IN` to `n1` and `load` 1k from `n1` to ground.
+fn two_dividers() -> (
+    rspice_design::schematic::owned::Schematic,
+    std::collections::HashMap<String, Schematic>,
+) {
+    use rspice_design::schematic::component::LibraryCellInstance;
+
+    let mut amp = Bench::new();
+    let port = amp.place(ComponentType::Port, 0, 0, "", "IN", "");
+    let upper = amp.place(ComponentType::Resistor, 200, 0, "R1", "1k", "");
+    let lower = amp.place(ComponentType::Resistor, 400, 0, "load", "1k", "");
+    amp.connect((port, 0), (upper, 0));
+    amp.connect((upper, 1), (lower, 0));
+    amp.ground((lower, 1));
+    amp.label((upper, 1), "n1");
+
+    let mut top = Bench::new();
+    for (row, name) in ["amp1", "amp2"].into_iter().enumerate() {
+        let y = row as i32 * 400;
+        let source = top.place(
+            ComponentType::VoltageSource,
+            0,
+            y,
+            &format!("V{row}"),
+            "2",
+            "",
+        );
+        let mut binding = LibraryCellInstance::new("work", "amp", "schematic");
+        binding.terminal_order = vec!["IN".to_owned()];
+        let id = top.state.add_library_cell_component(
+            crate::netlist_gen::test_placement(Point::new(400, y)),
+            binding,
+        );
+        let instance = top
+            .state
+            .document()
+            .components
+            .iter()
+            .position(|component| component.id == id)
+            .expect("placed instance");
+        name.clone_into(&mut top.state.document_mut_for_test().components[instance].name);
+        top.next_id += 100;
+        top.connect((source, 0), (instance, 0));
+        top.ground((source, 1));
+    }
+    (
+        top.state,
+        std::collections::HashMap::from([("work/amp/schematic".to_owned(), amp.state)]),
+    )
+}
+
+/// A part swept in one copy of a cell is set in that copy only: `/amp1/R1`
+/// at 1k and 3k moves `amp1`'s midpoint to 1 V and 0.5 V, while `amp2`'s
+/// stays at 1 V at every point, and neither drawing changes.
+#[test]
+fn a_part_swept_in_one_copy_of_a_cell_leaves_the_other_copy_as_drawn() {
+    use rspice_simulation_contract::run_set::PartSweep;
+    use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
+
+    let (top, buffers) = two_dividers();
+    let hierarchy = rspice_design::hierarchy::HierarchySource::from_buffers(&buffers);
+    let root_view = rspice_design_model::cell_view::CellViewRef::new("work", "top", "schematic");
+    let routes = crate::netlist_gen::PartSweepRoutes::resolve(
+        &[PartSweep {
+            dimension_id: "sweep-r1".to_owned(),
+            part: InstancePath::parse("/amp1/R1").expect("a path"),
+            parameter: "value".to_owned(),
+            deck_name: "rspice_sweep_1".to_owned(),
+        }],
+        top.document(),
+        &root_view,
+        &hierarchy,
+    )
+    .expect("the part is in the design");
+    let generated = crate::netlist_gen::generate_run_netlist(
+        &top,
+        &[],
+        &hierarchy,
+        &[],
+        &root_view,
+        &crate::netlist_gen::NetlistSourceData::new(&crate::netlist_gen::FixtureSourceFiles),
+        Some(&routes),
+    );
+    assert!(
+        generated.errors.is_empty(),
+        "{:?}\n{}",
+        generated.errors,
+        generated.netlist
+    );
+    assert_eq!(
+        buffers["work/amp/schematic"].document().components[1].value,
+        "1k"
+    );
+    let node = |path: &str| {
+        ProbeTarget::parse(path)
+            .expect("drawn probe")
+            .engine_name()
+            .expect("engine node name")
+    };
+    for (value, swept) in [("1k", 1.0), ("3k", 0.5)] {
+        let deck = crate::netlist_preparation::splice_before_terminal_end_card(
+            &generated.netlist,
+            &format!(".param rspice_sweep_1={value}"),
+        );
+        let values = final_values(
+            &deck,
+            &[
+                format!("V({})", node("/amp1/n1")),
+                format!("V({})", node("/amp2/n1")),
+            ],
+        );
+        assert!(
+            (values[0] - swept).abs() < 1e-9,
+            "R1 = {value}: amp1 n1 = {}\n{deck}",
+            values[0]
+        );
+        assert!(
+            (values[1] - 1.0).abs() < 1e-9,
+            "R1 = {value}: amp2 n1 = {}\n{deck}",
+            values[1]
+        );
+    }
+}
+
+/// A sweep of a part that is gone is refused naming the part.
+#[test]
+fn a_sweep_of_a_part_that_is_gone_is_refused_naming_it() {
+    use rspice_simulation_contract::run_set::PartSweep;
+    use rspice_vocabulary::hierarchy_path::InstancePath;
+
+    let (top, buffers) = two_dividers();
+    let hierarchy = rspice_design::hierarchy::HierarchySource::from_buffers(&buffers);
+    let refusal = crate::netlist_gen::PartSweepRoutes::resolve(
+        &[PartSweep {
+            dimension_id: "sweep-r9".to_owned(),
+            part: InstancePath::parse("/amp2/R9").expect("a path"),
+            parameter: "value".to_owned(),
+            deck_name: "rspice_sweep_1".to_owned(),
+        }],
+        top.document(),
+        &rspice_design_model::cell_view::CellViewRef::new("work", "top", "schematic"),
+        &hierarchy,
+    )
+    .expect_err("R9 is not in the design");
+    assert_eq!(refusal.dimension_id, "sweep-r9");
+    assert_eq!(refusal.message, "R9 is not in the design any more.");
+}
+
 /// Every card the deck writes is parsed under the name the authority gives
 /// its component, whatever the drawing called it: a prefix added, a source
 /// lowered to a behavioural card, a reference resolved to what it names.

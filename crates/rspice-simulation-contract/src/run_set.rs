@@ -34,7 +34,9 @@ pub use participation::{nominal_point_key, participating_point_keys};
 pub use points::{
     RunSetPoint, compose, point_key_label, resolve, resolve_space, retained, trial_label,
 };
-pub use target::{AxisTarget, RunSetTargets, quantities_of};
+pub use target::{
+    AxisTarget, PRINCIPAL_VALUE, PartSweep, PartTarget, RunSetTargets, part_sweeps, quantities_of,
+};
 pub use transaction::{RunSetAction, RunSetTransaction, dispatch, dispatch_for_plan};
 pub use validate::{
     RunSetError, RunSetValidation, RunSetWarning, forecast_point_count, space_refusal, validate,
@@ -55,6 +57,9 @@ pub enum RunSetDimensionKind {
     Parameter,
     /// One independent source's value.
     Source,
+    /// One numeric parameter of one part of the drawing, in one copy of the
+    /// cell that holds it. The drawing keeps its value; the run sets it.
+    InstanceParameter,
     /// The process section the model files are read at: `tt`, `ss`, `ff`,
     /// `sf`, `fs`.
     ProcessSection,
@@ -66,9 +71,10 @@ pub enum RunSetDimensionKind {
 
 impl RunSetDimensionKind {
     /// Every kind, in the order the add menu offers them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Parameter,
         Self::Source,
+        Self::InstanceParameter,
         Self::Temperature,
         Self::ProcessSection,
         Self::Supply,
@@ -80,6 +86,7 @@ impl RunSetDimensionKind {
         match self {
             Self::Parameter => "parameter",
             Self::Source => "source",
+            Self::InstanceParameter => "instance-parameter",
             Self::ProcessSection => "process-section",
             Self::Supply => "supply",
             Self::Temperature => "temperature",
@@ -93,9 +100,11 @@ impl RunSetDimensionKind {
     pub fn value_type(self) -> RunSetValueType {
         match self {
             Self::ProcessSection => RunSetValueType::Reference,
-            Self::Parameter | Self::Source | Self::Supply | Self::Temperature => {
-                RunSetValueType::Quantity
-            }
+            Self::Parameter
+            | Self::Source
+            | Self::InstanceParameter
+            | Self::Supply
+            | Self::Temperature => RunSetValueType::Quantity,
         }
     }
 
@@ -103,7 +112,7 @@ impl RunSetDimensionKind {
     #[must_use]
     pub fn unit(self) -> Option<&'static str> {
         match self {
-            Self::ProcessSection | Self::Parameter | Self::Source => None,
+            Self::ProcessSection | Self::Parameter | Self::Source | Self::InstanceParameter => None,
             Self::Supply => Some("V"),
             Self::Temperature => Some("°C"),
         }
@@ -112,12 +121,15 @@ impl RunSetDimensionKind {
     /// Whether multiple dimensions of this kind may coexist when each owns a
     /// distinct engine authority.
     ///
-    /// A point can bind any number of named design variables and independent
-    /// sources. Process, supply, and temperature remain singleton physical
-    /// environments.
+    /// A point can bind any number of named design variables, independent
+    /// sources and part parameters. Process, supply, and temperature remain
+    /// singleton physical environments.
     #[must_use]
     pub const fn allows_multiple_authorities(self) -> bool {
-        matches!(self, Self::Parameter | Self::Source)
+        matches!(
+            self,
+            Self::Parameter | Self::Source | Self::InstanceParameter
+        )
     }
 
     #[must_use]
@@ -125,6 +137,7 @@ impl RunSetDimensionKind {
         match self {
             Self::Parameter => "Design parameter",
             Self::Source => "Source value",
+            Self::InstanceParameter => "Part value",
             Self::ProcessSection => "Process section",
             Self::Supply => "Supply voltage",
             Self::Temperature => "Temperature",

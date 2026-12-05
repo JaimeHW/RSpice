@@ -625,6 +625,7 @@ fn default_values(kind: RunSetDimensionKind) -> Vec<&'static str> {
     match kind {
         RunSetDimensionKind::Parameter => vec!["1"],
         RunSetDimensionKind::Source => vec!["0"],
+        RunSetDimensionKind::InstanceParameter => vec!["1"],
         RunSetDimensionKind::ProcessSection => vec!["TT", "SS", "FF"],
         RunSetDimensionKind::Supply => vec!["0.9", "1.0", "1.1"],
         RunSetDimensionKind::Temperature => vec!["-40", "25", "125"],
