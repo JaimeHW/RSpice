@@ -21,7 +21,8 @@ use rspice_design::{
         component_display::SchematicParameterLabelVisibility,
         component_type::ComponentType,
         label_layout::{
-            self, INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutRect, PlacedText, ValueClass,
+            self, INSTANCE_NAME_WORLD, INSTANCE_VALUE_WORLD, LayoutPoint, LayoutRect, PlacedText,
+            ValueClass,
         },
         label_position::InstanceText,
         value_label::{cell_instance_value, value_pieces},
@@ -135,6 +136,45 @@ pub fn lettered_box(
             }
         }
     }
+}
+
+/// The world boxes `component`'s name and value take as the canvas letters
+/// them under `labels`: a box a text, or a box a piece of a value an
+/// imported drawing lettered in several.
+pub fn lettering_boxes(
+    component: &Component,
+    symbols: &SchematicSymbolContext,
+    labels: SchematicParameterLabelVisibility,
+) -> Vec<LayoutRect> {
+    let mut boxes = [InstanceText::Name, InstanceText::Value]
+        .into_iter()
+        .filter_map(|text| lettered_box(component, symbols, labels, text))
+        .map(|(rect, _)| rect)
+        .collect::<Vec<_>>();
+    if let Some(pieces) = value_pieces(component) {
+        let shown = component.display_mode.show_value(labels)
+            && match lettering_symbol(component, symbols) {
+                Some(symbol) => !symbol.document().value_hidden,
+                None => label_layout::instance_value_class(component) == ValueClass::Value,
+            };
+        if shown {
+            let origin = LayoutPoint::new(component.pos.x as f32, component.pos.y as f32);
+            boxes.extend(
+                pieces
+                    .iter()
+                    .filter(|piece| !piece.text.trim().is_empty())
+                    .filter_map(|piece| {
+                        let placed = piece.position.placed_text(origin, 1.0)?;
+                        Some(label_layout::text_box(
+                            placed,
+                            &piece.text,
+                            piece.size_world(),
+                        ))
+                    }),
+            );
+        }
+    }
+    boxes
 }
 
 /// The names and values of `components` under `pointer`, topmost part first

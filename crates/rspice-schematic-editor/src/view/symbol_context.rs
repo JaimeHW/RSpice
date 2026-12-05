@@ -7,6 +7,7 @@ use rspice_design::{
     resolved_symbol::{ResolvedCellSymbol, ResolvedSymbolSource},
     schematic::{
         component::{Component, LibraryCellInstance},
+        component_display::SchematicParameterLabelVisibility,
         component_type::ComponentType,
         document::SchematicDocument,
         probe::SchematicProbe,
@@ -288,6 +289,18 @@ impl SchematicSymbolContext {
             if keep(BoundedObject::Component(component.id)) {
                 let (min, max) = self.component_bounds(component);
                 include(min, max);
+                // Its name and value too, as the canvas letters them when it
+                // shows both: what frames a drawing frames what it reads.
+                for rect in super::instance_text::lettering_boxes(
+                    component,
+                    self,
+                    SchematicParameterLabelVisibility::NamesAndValues,
+                ) {
+                    include(
+                        Point::new(rect.min.x.floor() as i32, rect.min.y.floor() as i32),
+                        Point::new(rect.max.x.ceil() as i32, rect.max.y.ceil() as i32),
+                    );
+                }
             }
         }
 
@@ -629,6 +642,38 @@ mod tests {
         document.components.push(component);
 
         assert_eq!(context.content_bounds(&document), Some((80, 10, 220, 90)));
+    }
+
+    /// A fit frames what the drawing letters: a part's value that runs past
+    /// its body stays in view.
+    #[test]
+    fn content_bounds_include_a_parts_name_and_value() {
+        let component = Component::new(1, ComponentType::Resistor, Point::new(100, 50))
+            .with_name_value("R1", "a value lettered well past the body");
+        let context = SchematicSymbolContext::default();
+        let (_, body_max) = context.component_bounds(&component);
+        let lettering = super::super::instance_text::lettering_boxes(
+            &component,
+            &context,
+            SchematicParameterLabelVisibility::NamesAndValues,
+        );
+        assert_eq!(lettering.len(), 2, "the name and the value");
+        let mut document = SchematicDocument::default();
+        document.components.push(component);
+
+        let (min_x, min_y, max_x, max_y) = context
+            .content_bounds(&document)
+            .expect("the part is drawn");
+        for rect in lettering {
+            assert!(
+                rect.min.x >= min_x as f32
+                    && rect.min.y >= min_y as f32
+                    && rect.max.x <= max_x as f32
+                    && rect.max.y <= max_y as f32,
+                "{rect:?} inside ({min_x}, {min_y})..({max_x}, {max_y})"
+            );
+        }
+        assert!(max_x > body_max.x, "the value reaches past the body");
     }
 
     #[test]

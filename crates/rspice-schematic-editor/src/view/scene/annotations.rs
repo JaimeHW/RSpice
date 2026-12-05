@@ -20,11 +20,9 @@ use rspice_design::schematic::{
     component::Component,
     design_note::{DesignNote, DesignNoteKind},
     drawing_metrics::{BUS_STRAND_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, WIRE_WIDTH_WORLD},
-    label_layout::{self, LayoutPoint, LayoutRect, ValueClass},
-    label_position::InstanceText,
+    label_layout::{self, LayoutRect},
     net_label::NetLabel,
     probe::SchematicProbe,
-    value_label::value_pieces,
     wire::Wire,
 };
 use rspice_design_model::Point;
@@ -696,43 +694,16 @@ fn layout_rect(rect: LayoutRect) -> Rect {
 }
 
 /// The world boxes an instance's name and value take as the canvas letters
-/// them: a box a text, or a box a piece of a value an imported drawing
-/// lettered in several.
+/// them.
 fn lettering_boxes(
     component: &Component,
     view: &DesignView<'_>,
     symbols: &SchematicSymbolContext,
 ) -> Vec<Rect> {
-    let labels = view.parameter_labels;
-    let mut boxes: Vec<Rect> = [InstanceText::Name, InstanceText::Value]
+    instance_text::lettering_boxes(component, symbols, view.parameter_labels)
         .into_iter()
-        .filter_map(|text| instance_text::lettered_box(component, symbols, labels, text))
-        .map(|(rect, _)| layout_rect(rect))
-        .collect();
-    if let Some(pieces) = value_pieces(component) {
-        let shown = component.display_mode.show_value(labels)
-            && match instance_text::lettering_symbol(component, symbols) {
-                Some(symbol) => !symbol.document().value_hidden,
-                None => label_layout::instance_value_class(component) == ValueClass::Value,
-            };
-        if shown {
-            let origin = LayoutPoint::new(component.pos.x as f32, component.pos.y as f32);
-            boxes.extend(
-                pieces
-                    .iter()
-                    .filter(|piece| !piece.text.trim().is_empty())
-                    .filter_map(|piece| {
-                        let placed = piece.position.placed_text(origin, 1.0)?;
-                        Some(layout_rect(label_layout::text_box(
-                            placed,
-                            &piece.text,
-                            piece.size_world(),
-                        )))
-                    }),
-            );
-        }
-    }
-    boxes
+        .map(layout_rect)
+        .collect()
 }
 
 /// The box a note's text takes. A property display's fields are read only

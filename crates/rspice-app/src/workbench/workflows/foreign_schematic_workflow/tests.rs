@@ -2059,3 +2059,85 @@ fn a_kicad_sheet_used_twice_is_one_cell_placed_per_sheet() {
         "{log:#?}"
     );
 }
+
+/// An imported drawing opens framed whole: every part's name and value is
+/// on the canvas, the value that runs right of the last part included, and
+/// the drawing fills the canvas rather than standing small on its paper.
+#[test]
+fn an_imported_drawing_opens_framed_whole_with_its_lettering() {
+    let folder = drawing_folder();
+    let file = folder.join("pair.kicad_sch");
+    std::fs::write(
+        &file,
+        r##"(kicad_sch (version 20250114) (generator "eeschema") (paper "A4")
+	(lib_symbols
+		(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))
+			(property "Reference" "R" (at 2.032 0 90) (effects (font (size 1.27 1.27))))
+			(symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "R_1_1"
+				(pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+				(pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))
+	(symbol (lib_id "Device:R") (at 101.6 50.8 0) (unit 1)
+		(property "Reference" "R1" (at 104.14 49.53 0) (effects (font (size 1.27 1.27)) (justify left)))
+		(property "Value" "1k" (at 104.14 52.07 0) (effects (font (size 1.27 1.27)) (justify left))))
+	(symbol (lib_id "Device:R") (at 127 50.8 0) (unit 1)
+		(property "Reference" "R2" (at 129.54 49.53 0) (effects (font (size 1.27 1.27)) (justify left)))
+		(property "Value" "100k" (at 129.54 52.07 0) (effects (font (size 1.27 1.27)) (justify left))))
+	(wire (pts (xy 101.6 46.99) (xy 127 46.99)))
+	(wire (pts (xy 101.6 54.61) (xy 127 54.61)))
+)"##,
+    )
+    .expect("schematic");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
+        .expect("the schematic imports");
+    std::fs::remove_dir_all(&folder).ok();
+
+    let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1_200.0, 800.0));
+    let ctx = egui::Context::default();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut output = None;
+    for time in [0.0, 1.0] {
+        output = Some(ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(canvas),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        rspice_app_design::schematic::view::render_schematic_view(
+                            ui,
+                            &mut app.state.canvas_frame(),
+                            None,
+                        );
+                    });
+            },
+        ));
+    }
+    let output = output.expect("a frame");
+    let mut painted = std::collections::HashMap::new();
+    for clipped in &output.shapes {
+        if let egui::Shape::Text(text) = &clipped.shape {
+            painted.insert(text.galley.text().to_owned(), text.visual_bounding_rect());
+        }
+    }
+    let lettered = ["R1", "1k", "R2", "100k"].map(|text| {
+        let rect = *painted
+            .get(text)
+            .unwrap_or_else(|| panic!("{text} is lettered: {:?}", painted.keys()));
+        assert!(
+            canvas.contains_rect(rect),
+            "{text} {rect:?} is on the canvas"
+        );
+        rect
+    });
+    let span = lettered[3].max.x - lettered[0].min.x;
+    assert!(
+        span > 0.4 * canvas.width(),
+        "the drawing fills the canvas, not a corner of its paper: {span}"
+    );
+}

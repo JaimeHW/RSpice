@@ -252,8 +252,12 @@ pub(crate) fn import_foreign_schematic_file(
         .iter()
         .map(|object| object.and_then(|id| object_place(&tree.document, id)))
         .collect::<Vec<_>>();
+    // The drawing opens framed whole, its lettering with it, as a file
+    // opened is.
+    let mut schematic = SchematicState::from_document(std::mem::take(&mut tree.document));
+    schematic.session.editor.needs_fit = true;
     let reference = app.state.import_loaded_schematic_as_cell_view(
-        SchematicState::from_document(std::mem::take(&mut tree.document)),
+        schematic,
         SchematicLoadOrigin::PersistentPath(path),
     )?;
     own_sheets.extend(top_sheet.map(|sheet| (reference.clone(), sheet)));
