@@ -43,8 +43,8 @@ use rspice_hardcopy::render::{HardcopyPublicationTimestamp, HardcopySceneMetadat
 #[cfg(target_arch = "wasm32")]
 use rspice_hardcopy_contract::HardcopyArtifactIdentity;
 use rspice_hardcopy_contract::{
-    DuplexMode, HardcopyFailureCode, HardcopyOutcome, HardcopyPlan, HardcopyReceipt, Orientation,
-    OutputFormat, PrinterJobSettings, PrinterMediaSource, ResolvedOrientation,
+    DuplexMode, HardcopyFailureCode, HardcopyOutcome, HardcopyPlan, HardcopyReceipt, LengthUnit,
+    Orientation, OutputFormat, PrinterJobSettings, PrinterMediaSource, ResolvedOrientation,
 };
 
 fn retain_hardcopy_receipt(
@@ -604,9 +604,10 @@ pub fn apply_open_resolved(
         .map(|saved| saved.setup().clone());
     let metadata = metadata_for(parts, &resolved).map_err(|error| error.to_string())?;
     let source_candidates = parts.dialog.source_candidates.clone();
+    let unit = project_length_unit(parts.model);
     parts
         .dialog
-        .open_resolved(workflow, resolved, saved.as_ref())
+        .open_resolved(workflow, resolved, saved.as_ref(), unit)
         .map_err(|error| error.to_string())?;
     parts.dialog.metadata = Some(metadata);
     parts.dialog.source_candidates = source_candidates;
@@ -618,6 +619,16 @@ pub fn apply_open_resolved(
         refresh_printer_catalog(parts);
     }
     Ok(())
+}
+
+/// The unit the dialog reads lengths in: the project's, as its drawing
+/// sheets are sized, so an ISO sheet's margins read in millimetres.
+pub(crate) fn project_length_unit(model: &crate::workbench::app_state::Model) -> LengthUnit {
+    match model.active_sheet_display_unit() {
+        crate::state::DrawingSheetDisplayUnit::Inches => LengthUnit::Inches,
+        crate::state::DrawingSheetDisplayUnit::Millimetres
+        | crate::state::DrawingSheetDisplayUnit::Centimetres => LengthUnit::Millimetres,
+    }
 }
 
 fn apply_selected_resolved(
@@ -635,9 +646,10 @@ fn apply_selected_resolved(
         .map(|saved| saved.setup().clone());
     let metadata = metadata_for(parts, &resolved).map_err(|error| error.to_string())?;
     let source_candidates = parts.dialog.source_candidates.clone();
+    let unit = project_length_unit(parts.model);
     parts
         .dialog
-        .open_resolved(workflow, resolved, saved.as_ref())
+        .open_resolved(workflow, resolved, saved.as_ref(), unit)
         .map_err(|error| error.to_string())?;
     parts.dialog.metadata = Some(metadata);
     parts.dialog.source_candidates = source_candidates;

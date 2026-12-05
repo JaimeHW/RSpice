@@ -623,7 +623,12 @@ fn a_fresh_print_dialog_previews_the_page_and_enables_print() {
         let name = page.authority().display_name().to_owned();
         let dialog = &mut app.state.hardcopy.hardcopy;
         dialog
-            .open_resolved(HardcopyWorkflow::Print, page.clone(), None)
+            .open_resolved(
+                HardcopyWorkflow::Print,
+                page.clone(),
+                None,
+                rspice_hardcopy_contract::LengthUnit::Inches,
+            )
             .expect("Print opens");
         assert_eq!(dialog.format, OutputFormat::NativePrinter, "{name}");
         assert!(

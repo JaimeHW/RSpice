@@ -85,7 +85,12 @@ pub fn copy_as_image(parts: &HardcopyParts<'_>) -> Result<CopiedImage, String> {
     // shows and in which inks; the picture takes those and its own page.
     let mut draft = HardcopyDialogState::default();
     draft
-        .open_resolved(HardcopyWorkflow::Export, document, saved.as_ref())
+        .open_resolved(
+            HardcopyWorkflow::Export,
+            document,
+            saved.as_ref(),
+            super::publish::project_length_unit(parts.model),
+        )
         .map_err(|error| error.to_string())?;
     // A picture of the view holds everything drawn on it, on the sheet or
     // off it: there is no paper to keep it to.

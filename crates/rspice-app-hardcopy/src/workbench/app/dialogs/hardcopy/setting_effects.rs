@@ -130,6 +130,7 @@ fn draft_on(document: ResolvedHardcopyDocument) -> HardcopyDialogState {
             HardcopyWorkflow::Export,
             document,
             Some(&HardcopySetup::default()),
+            LengthUnit::Inches,
         )
         .expect("the drawing sheet opens");
     draft.outside_sheet_content = OutsideSheetContentPolicy::ExtendOutput;
@@ -835,6 +836,7 @@ fn the_selected_source_reaches_the_sealed_plan() {
             HardcopyWorkflow::Export,
             sheet("hardcopy-setting-effects-b", 0x4834_0002, "Second sheet"),
             None,
+            LengthUnit::Inches,
         )
         .expect("second sheet opens");
     other.outside_sheet_content = OutsideSheetContentPolicy::ExtendOutput;

@@ -183,7 +183,7 @@ fn narrow_margins_stay_chosen_as_the_paper_changes() {
     .unwrap();
     let mut draft = HardcopyDialogState::default();
     draft
-        .open_resolved(HardcopyWorkflow::Print, sheet, None)
+        .open_resolved(HardcopyWorkflow::Print, sheet, None, LengthUnit::Inches)
         .unwrap();
     draft.format = OutputFormat::NativePrinter;
     draft.embed_fonts = false;

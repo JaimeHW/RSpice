@@ -30,6 +30,13 @@ use rspice_hardcopy_contract::{
 /// sheet, with nothing saved for its output, and the dialog opened on it for
 /// export the way the File menu opens it.
 fn exporting_an_a3_sheet() -> (RSpiceApp, ResolvedHardcopyDocument) {
+    exporting_an_a3_sheet_in(rspice_app_state::state::DrawingSheetDisplayUnit::Millimetres)
+}
+
+/// [`exporting_an_a3_sheet`], on a project whose sheets read in `unit`.
+fn exporting_an_a3_sheet_in(
+    unit: rspice_app_state::state::DrawingSheetDisplayUnit,
+) -> (RSpiceApp, ResolvedHardcopyDocument) {
     let mut app = RSpiceApp::test_instance();
     let reference = app.state.model.workspace.content.active_view.clone();
     app.state
@@ -45,6 +52,7 @@ fn exporting_an_a3_sheet() -> (RSpiceApp, ResolvedHardcopyDocument) {
                 standard: rspice_app_state::state::DrawingSheetStandard::IsoA3,
             };
             draft.orientation = rspice_app_state::state::SchematicPageOrientation::Landscape;
+            draft.display_unit = unit;
         })
         .unwrap();
     let revision = design.revision();
@@ -60,6 +68,29 @@ fn exporting_an_a3_sheet() -> (RSpiceApp, ResolvedHardcopyDocument) {
     )
     .unwrap();
     (app, resolved)
+}
+
+/// The dialog reads lengths in the project's unit, as its sheets are sized:
+/// a margin of 10 typed for a project in millimetres is 10 mm, and for one in
+/// inches 10 in.
+#[test]
+fn the_page_margins_read_in_the_projects_unit() {
+    use rspice_app_state::state::DrawingSheetDisplayUnit;
+    for (unit, left_um) in [
+        (DrawingSheetDisplayUnit::Millimetres, 10_000),
+        (DrawingSheetDisplayUnit::Centimetres, 10_000),
+        (DrawingSheetDisplayUnit::Inches, 254_000),
+    ] {
+        let (mut app, _) = exporting_an_a3_sheet_in(unit);
+        let dialog = &mut app.state.hardcopy.hardcopy;
+        "10".clone_into(&mut dialog.margin_left);
+        let setup = dialog.build_setup().expect("the margin reads");
+        assert_eq!(
+            setup.physical_page().margins().left,
+            Length::from_micrometres(left_um),
+            "{unit:?}"
+        );
+    }
 }
 
 /// The exported page is the A3 sheet: 420 × 297 mm in both the PDF and the
@@ -370,17 +401,17 @@ fn fits_on(papers: &[(i16, &str, u64, u64)], default_paper: Option<i16>, expecte
     let page = setup.physical_page();
     assert_eq!(page.paper(), &PaperSize::Standard(expected));
     assert_eq!(page.orientation(), Orientation::Landscape);
-    // 50 px at 300 dpi is 4.234 mm, rounded up to the hundredth of an inch
-    // the dialog reads its margins in: 0.17 in.
+    // 50 px at 300 dpi is 4.234 mm, rounded up to the tenth of a millimetre
+    // the dialog reads its margins in on a project in millimetres: 4.3 mm.
     assert_eq!(
         page.margins(),
-        PageMargins::uniform(Length::from_micrometres(4_318))
+        PageMargins::uniform(Length::from_micrometres(4_300))
     );
     assert_eq!(setup.scale(), ScaleMode::FitPrintableArea);
     assert!(!setup.decorations().includes_header());
     let fit = f64::min(
-        f64::from(width_um - 8_636) / 420_000.0,
-        f64::from(height_um - 8_636) / 297_000.0,
+        f64::from(width_um - 8_600) / 420_000.0,
+        f64::from(height_um - 8_600) / 297_000.0,
     );
     let scale = dialog
         .preview_plan

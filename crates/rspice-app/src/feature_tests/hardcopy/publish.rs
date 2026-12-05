@@ -141,7 +141,12 @@ fn publication_reuses_only_the_exact_sealed_preview_plan() {
     app.state
         .hardcopy
         .hardcopy
-        .open_resolved(HardcopyWorkflow::Export, resolved.clone(), None)
+        .open_resolved(
+            HardcopyWorkflow::Export,
+            resolved.clone(),
+            None,
+            rspice_hardcopy_contract::LengthUnit::Inches,
+        )
         .expect("dialog opens");
 
     let preview = app
@@ -186,7 +191,12 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
     app.state
         .hardcopy
         .hardcopy
-        .open_resolved(HardcopyWorkflow::Export, resolved.clone(), None)
+        .open_resolved(
+            HardcopyWorkflow::Export,
+            resolved.clone(),
+            None,
+            rspice_hardcopy_contract::LengthUnit::Inches,
+        )
         .expect("dialog opens");
     let plan = app
         .state

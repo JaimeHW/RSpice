@@ -764,11 +764,15 @@ impl HardcopyDialogState {
         }
     }
 
+    /// Open on `document`, laid out as `saved` says or, with nothing saved,
+    /// as the sheet is drawn, its lengths read in `display_unit`: the
+    /// project's unit, as the sheet's own size is.
     pub fn open_resolved(
         &mut self,
         workflow: HardcopyWorkflow,
         document: ResolvedHardcopyDocument,
         saved: Option<&HardcopySetup>,
+        display_unit: LengthUnit,
     ) -> Result<(), HardcopyError> {
         let authority = document.authority().clone();
         let extent = document.content_extent();
@@ -778,6 +782,7 @@ impl HardcopyDialogState {
         )?;
         let as_drawn = saved.is_none().then(|| sheet_as_drawn(&document)).flatten();
         self.open(workflow, authority, extent, saved.or(as_drawn.as_ref()));
+        self.set_display_unit(display_unit)?;
         self.resolved_document = Some(std::sync::Arc::new(document));
         self.print_mapping = mapping;
         self.unsaved_sheet = as_drawn.and_then(|as_drawn| {
@@ -1663,7 +1668,7 @@ mod tests {
         .unwrap();
         let mut draft = HardcopyDialogState::default();
         draft
-            .open_resolved(HardcopyWorkflow::Print, sheet, None)
+            .open_resolved(HardcopyWorkflow::Print, sheet, None, LengthUnit::Inches)
             .unwrap();
         draft.format = OutputFormat::NativePrinter;
         draft.embed_fonts = false;
@@ -2235,7 +2240,7 @@ mod tests {
             .unwrap();
             let mut draft = HardcopyDialogState::default();
             draft
-                .open_resolved(HardcopyWorkflow::Export, sheet, None)
+                .open_resolved(HardcopyWorkflow::Export, sheet, None, LengthUnit::Inches)
                 .unwrap();
             draft.build_setup().expect("the seeded draft compiles")
         };
@@ -2388,7 +2393,12 @@ mod tests {
 
         let mut draft = HardcopyDialogState::default();
         draft
-            .open_resolved(HardcopyWorkflow::Export, sheet(), Some(&loaded))
+            .open_resolved(
+                HardcopyWorkflow::Export,
+                sheet(),
+                Some(&loaded),
+                LengthUnit::Inches,
+            )
             .unwrap();
         assert_eq!(ink(&draft.print_mapping, FRAME), PrintColor::Black);
         assert_eq!(
