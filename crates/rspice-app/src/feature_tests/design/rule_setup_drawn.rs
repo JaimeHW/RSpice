@@ -198,3 +198,81 @@ fn an_applied_deck_restates_the_drawing_in_front() {
         Some(warned)
     );
 }
+
+/// A rule switched Off in Design rule setup reports nothing: its findings
+/// leave the Problems count and the canvas once the deck is applied, and the
+/// project's deck stores the rule as Off. Virtuoso's rule setup ignores a
+/// check and KiCad's sets it to Ignore; the lowest a rule went here was
+/// Info, which still listed and marked every finding.
+#[test]
+fn a_rule_switched_off_reports_nothing() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state
+        .workbench
+        .activate(rspice_app_state::workbench::workspace::Workspace::Design);
+    rspice_app_state::workbench::examples::load_example(
+        "RC Lowpass Filter",
+        &mut app.state.model.schematic,
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
+    // A loose resistor: two open legs, each a warning by default.
+    user.place(
+        rspice_app_state::state::ComponentType::Resistor,
+        rspice_app_state::state::Point::new(600, 600),
+    );
+    let warned = "Problems, 0 errors \u{b7} 2 warnings";
+    assert_eq!(
+        problems_tab_until(&mut user, warned).as_deref(),
+        Some(warned)
+    );
+
+    user.app.execute_command_key(
+        rspice_app_design::workbench::design::commands::DesignCommand::RuleSetup.key(),
+    );
+    user.settle();
+    let select = "Project severity for Unconnected pin";
+    let at = user.expect(select);
+    user.click(select);
+    // The list drops under the select it belongs to; the Lowest allowed
+    // column beside it says Off too.
+    let off = user
+        .named
+        .iter()
+        .find(|(name, rect)| {
+            name == "Off" && rect.min.y >= at.max.y && (rect.min.x - at.min.x).abs() < 20.0
+        })
+        .map(|(_, rect)| *rect)
+        .expect("the list offers Off");
+    user.press(off.center(), egui::PointerButton::Primary);
+    user.settle();
+    user.click(PRIMARY);
+    assert!(
+        !user.app.state.design.rule_setup.open,
+        "Apply closes the form"
+    );
+    assert_eq!(
+        user.app
+            .state
+            .model
+            .workspace
+            .content
+            .design_rules
+            .severity(DrcViolationType::UnconnectedPin),
+        Some(DrcSeverity::Off)
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let counted = |user: &crate::workbench::app::veriloga_flow_tests::User| {
+        user.named
+            .iter()
+            .map(|(name, _)| name.clone())
+            .find(|name| name.starts_with("Problems, "))
+    };
+    while counted(&user).is_some() && std::time::Instant::now() < deadline {
+        user.frame(Vec::new());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(counted(&user), None, "the open legs are no longer counted");
+    assert!(user.find("Problems").is_some(), "the Problems tab is drawn");
+}

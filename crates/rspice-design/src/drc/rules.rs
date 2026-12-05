@@ -12,15 +12,17 @@
 //! A rule whose finding means the deck cannot be built, or that the engine
 //! will refuse it, has a floor of Error and cannot be waived: demoting or
 //! waiving it would not let the run through, it would only move the failure
-//! from the Problems page to the run. Every other rule may be set as low as a
-//! note and waived one finding at a time.
+//! from the Problems page to the run. Every other rule but one that would
+//! simulate a value nobody entered may be switched off, as Virtuoso's rule
+//! setup ignores a check and KiCad's sets it to Ignore, and waived one
+//! finding at a time.
 //!
 //! Two rules refuse the run on some findings and not others: an empty or
 //! refused reference costs the deck its instance only where the netlister
 //! cannot write the instance under any name. Their floor says so, rather than
 //! holding every finding of the rule at the floor of the worst one: a deck
-//! may set them as low as a note, and a finding on an instance the deck cannot
-//! write is still reported as an error.
+//! may switch them off, and a finding on an instance the deck cannot write is
+//! still reported as an error.
 
 use super::types::{DrcSeverity, DrcViolationType};
 
@@ -80,17 +82,17 @@ impl DrcFloor {
 }
 
 const ENGINE_REFUSES: DrcFloor = DrcFloor::every(DrcSeverity::Error);
-const ANY: DrcFloor = DrcFloor::every(DrcSeverity::Info);
+const ANY: DrcFloor = DrcFloor::every(DrcSeverity::Off);
 /// The deck is built and runs, with a value nobody entered in place of the
 /// one the finding is about: never lower than a warning.
 const INVENTED_VALUE: DrcFloor = DrcFloor::every(DrcSeverity::Warning);
 /// The drawing does not say which of two nets an object joins, and the deck
 /// does not guess: the run waits until the author says.
 const AUTHOR_MUST_DECIDE: DrcFloor = DrcFloor::every(DrcSeverity::Error);
-/// A note on an instance the netlister still writes; the run is refused on
-/// one it cannot write under any name.
+/// Off on an instance the netlister still writes; the run is refused on one
+/// it cannot write under any name.
 const UNWRITTEN_REFUSES: DrcFloor = DrcFloor {
-    deck: DrcSeverity::Info,
+    deck: DrcSeverity::Off,
     unwritten_instance: DrcSeverity::Error,
 };
 
@@ -802,7 +804,7 @@ mod tests {
     fn a_reference_finding_is_held_at_an_error_only_on_an_unwritten_instance() {
         for rule in [DrcViolationType::EmptyName, DrcViolationType::InvalidName] {
             assert_eq!(rule.rule().floor, UNWRITTEN_REFUSES, "{rule:?}");
-            assert_eq!(rule.floor_for_instance(true), DrcSeverity::Info);
+            assert_eq!(rule.floor_for_instance(true), DrcSeverity::Off);
             assert_eq!(rule.floor_for_instance(false), DrcSeverity::Error);
             assert_eq!(rule.severity_for_instance(true), DrcSeverity::Warning);
             assert_eq!(rule.severity_for_instance(false), DrcSeverity::Error);

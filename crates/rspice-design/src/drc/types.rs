@@ -11,6 +11,11 @@ use crate::schematic::component::ModelRequirement;
 /// Severity level for DRC violations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum DrcSeverity {
+    /// The rule is switched off: the checker reports none of its findings,
+    /// so nothing is listed, counted or marked. A level a deck sets a rule
+    /// to, never one a finding carries; Virtuoso calls it ignored, KiCad
+    /// Ignore.
+    Off,
     /// Informational note (won't affect simulation)
     Info,
     /// Warning (may affect simulation results)
@@ -22,17 +27,25 @@ pub enum DrcSeverity {
 }
 
 impl DrcSeverity {
-    /// Every severity a rule can be reported at, weakest first.
+    /// Every level a rule can be set to, weakest first: off, then each
+    /// severity it can be reported at.
     ///
     /// Declared so a surface offering the choice offers all of it: a rule deck
     /// that could only promote, because the control listed three of the four,
     /// would be a deck a team cannot use to demote a finding they have
     /// reviewed and accepted.
-    pub const ALL: [Self; 4] = [Self::Info, Self::Warning, Self::Error, Self::Critical];
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Info,
+        Self::Warning,
+        Self::Error,
+        Self::Critical,
+    ];
 
     /// Get display name
     pub fn display_name(&self) -> &'static str {
         match self {
+            Self::Off => "Off",
             Self::Info => "Info",
             Self::Warning => "Warning",
             Self::Error => "Error",

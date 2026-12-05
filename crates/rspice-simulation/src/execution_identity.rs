@@ -1059,6 +1059,7 @@ fn drc_severity_tag(severity: DrcSeverity) -> u8 {
         DrcSeverity::Warning => 1,
         DrcSeverity::Error => 2,
         DrcSeverity::Critical => 3,
+        DrcSeverity::Off => 4,
     }
 }
 

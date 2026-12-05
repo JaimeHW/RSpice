@@ -135,7 +135,8 @@ fn severity_color(
     match severity {
         DrcSeverity::Critical | DrcSeverity::Error => palette.err,
         DrcSeverity::Warning => palette.warn,
-        DrcSeverity::Info => palette.text_dim,
+        // No finding is Off: the checker publishes none of an Off rule's.
+        DrcSeverity::Off | DrcSeverity::Info => palette.text_dim,
     }
 }
 

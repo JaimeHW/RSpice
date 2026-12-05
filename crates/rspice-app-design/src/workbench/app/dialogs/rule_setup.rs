@@ -317,27 +317,32 @@ mod tests {
     fn a_severity_below_the_floor_is_refused_with_the_reason() {
         assert_eq!(
             refused_options(DrcViolationType::DuplicateName),
-            vec![(1, REFUSES_THE_RUN), (2, REFUSES_THE_RUN)]
+            vec![
+                (1, REFUSES_THE_RUN),
+                (2, REFUSES_THE_RUN),
+                (3, REFUSES_THE_RUN)
+            ]
         );
         assert_eq!(
             refused_options(DrcViolationType::MissingParameter),
-            vec![(1, INVENTED_VALUE)]
+            vec![(1, INVENTED_VALUE), (2, INVENTED_VALUE)]
         );
         assert!(refused_options(DrcViolationType::DanglingWire).is_empty());
         // An unused cellview is a note about the libraries: nothing above a
         // warning may be picked for it.
         assert_eq!(
             refused_options(DrcViolationType::UnusedCellView),
-            vec![(3, NEVER_BLOCKS), (4, NEVER_BLOCKS)]
+            vec![(4, NEVER_BLOCKS), (5, NEVER_BLOCKS)]
         );
-        // An empty reference may be set to anything; the instance the deck
+        // An empty reference may be set to anything, Off too; the instance the deck
         // cannot write is held at an error by the checker, and the lowest
         // allowed column says so.
         assert!(refused_options(DrcViolationType::EmptyName).is_empty());
         assert_eq!(
             floor_cell(DrcViolationType::EmptyName),
-            "Info \u{00b7} Error if it cannot be netlisted"
+            "Off \u{00b7} Error if it cannot be netlisted"
         );
+        assert_eq!(floor_cell(DrcViolationType::DanglingWire), "Off");
         assert_eq!(floor_cell(DrcViolationType::DuplicateName), "Error");
     }
 }

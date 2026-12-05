@@ -120,7 +120,8 @@ impl From<rspice_design::drc::DrcSeverity> for DiagnosticLevel {
     fn from(severity: rspice_design::drc::DrcSeverity) -> Self {
         use rspice_design::drc::DrcSeverity;
         match severity {
-            DrcSeverity::Info => Self::Info,
+            // No finding is Off: the checker publishes none of an Off rule's.
+            DrcSeverity::Off | DrcSeverity::Info => Self::Info,
             DrcSeverity::Warning => Self::Warning,
             DrcSeverity::Error => Self::Error,
             DrcSeverity::Critical => Self::Critical,

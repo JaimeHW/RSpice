@@ -144,7 +144,8 @@ impl DrcChecker {
 
     /// Publish one finding through the configured severity policy. Keeping
     /// this at the checker boundary guarantees every enabled check, including
-    /// typed-bus checks, honors the same project override contract.
+    /// typed-bus checks, honors the same project override contract. A rule
+    /// the project switched off publishes nothing.
     fn add_violation(&self, result: &mut DrcResult, mut violation: DrcViolation) {
         if let Some(severity) = self
             .config
@@ -153,7 +154,9 @@ impl DrcChecker {
         {
             violation.severity = *severity;
         }
-        result.add_violation(violation);
+        if violation.severity != DrcSeverity::Off {
+            result.add_violation(violation);
+        }
     }
 
     /// Publish one finding about an emitted instance, `written` saying
@@ -179,7 +182,9 @@ impl DrcChecker {
             violation.severity =
                 (*severity).max(violation.violation_type.floor_for_instance(written));
         }
-        result.add_violation(violation);
+        if violation.severity != DrcSeverity::Off {
+            result.add_violation(violation);
+        }
     }
 
     /// Run every enabled rule over one extracted design.

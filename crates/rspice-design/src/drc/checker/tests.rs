@@ -1194,6 +1194,16 @@ fn a_deck_at_an_instance_rules_floor_promotes_no_structural_object() {
         unwritable_findings,
         [vec![DrcSeverity::Critical], vec![DrcSeverity::Critical]]
     );
+
+    // Switched off, an empty reference reports nothing on an instance the
+    // netlister still writes, and is still an error on one it cannot write,
+    // which the run refuses whatever the deck says.
+    let mut off = crate::drc::DesignRuleDeck::default();
+    off.set_severity(DrcViolationType::EmptyName, DrcSeverity::Off)
+        .expect("an empty reference may be switched off");
+    let (_, written_findings, unwritable_findings) = severities(&off);
+    assert_eq!(written_findings, Vec::<DrcSeverity>::new());
+    assert_eq!(unwritable_findings[0], vec![DrcSeverity::Error]);
 }
 
 #[test]
