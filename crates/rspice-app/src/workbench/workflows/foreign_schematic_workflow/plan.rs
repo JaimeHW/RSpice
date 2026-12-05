@@ -128,6 +128,9 @@ pub(super) fn plan_from_cards(
             ForeignCardRole::Include => plan.includes.push(card),
             // `.backanno` and `.end` tell the source program alone something.
             ForeignCardRole::SourceOnly => {}
+            ForeignCardRole::Control => plan
+                .kept
+                .push((card, "RSpice runs no control scripts".to_owned())),
             ForeignCardRole::Other if card.keyword() == ".wave" => waves.push(card),
             ForeignCardRole::Other => {
                 if matches!(

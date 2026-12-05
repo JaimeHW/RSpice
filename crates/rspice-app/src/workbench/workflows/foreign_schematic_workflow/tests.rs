@@ -1857,6 +1857,81 @@ fn a_kicad_schematic_imports_as_a_cell_and_a_plan_run_as_ngspice_runs_it() {
     );
 }
 
+/// A KiCad text box's ngspice control script never reaches the deck: RSpice
+/// runs no control scripts, so the block stays on the sheet as plain text and
+/// Problems names it once, while the `.options` beside it still sets the plan.
+#[test]
+fn a_kicad_control_block_stays_text_and_is_named_once_as_not_come_across() {
+    use rspice_app_state::workbench::app_state::diagnostic_store::listing::listing;
+
+    let folder = drawing_folder();
+    let file = folder.join("scripted.kicad_sch");
+    std::fs::write(
+        &file,
+        r##"(kicad_sch (version 20250114) (generator "eeschema") (paper "A4")
+	(lib_symbols
+		(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))
+			(property "Reference" "R" (at 2.032 0 90) (effects (font (size 1.27 1.27))))
+			(symbol "R_0_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "R_1_1"
+				(pin passive line (at 0 3.81 270) (length 1.27) (name "~") (number "1"))
+				(pin passive line (at 0 -3.81 90) (length 1.27) (name "~") (number "2")))))
+	(symbol (lib_id "Device:R") (at 101.6 50.8 0) (unit 1)
+		(property "Reference" "R1" (at 104 50 0) (effects (font (size 1.27 1.27))))
+		(property "Value" "1k" (at 104 52 0) (effects (font (size 1.27 1.27)))))
+	(text ".tran 1u 1m" (at 20.32 20.32 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+	(text_box ".options reltol=1m\n.control\nversion\n.endc" (exclude_from_sim no) (at 20.32 30.48 0) (size 20 12)
+		(margins 1.143 1.143 1.143 1.143) (stroke (width 0) (type default)) (fill (type none))
+		(effects (font (size 1.524 1.524)) (justify left top)))
+)"##,
+    )
+    .expect("schematic");
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
+        .expect("the schematic imports");
+    std::fs::remove_dir_all(&folder).ok();
+
+    let model = &app.state.model;
+    assert_eq!(model.sim_setup.options.reltol, 1e-3);
+    let content = &model.workspace.content;
+    assert_eq!(
+        rspice_design::added_lines::added_lines_of(&content.added_lines, &content.active_view),
+        None,
+        "no line of the script is added to the deck"
+    );
+    let notes = model
+        .schematic
+        .document()
+        .design_notes
+        .iter()
+        .map(|note| (note.kind, note.text.as_str()))
+        .collect::<Vec<_>>();
+    assert!(
+        notes.contains(&(
+            rspice_app_state::state::DesignNoteKind::PlainText,
+            ".control\nversion\n.endc"
+        )),
+        "{notes:?}"
+    );
+    assert!(
+        !notes
+            .iter()
+            .any(|(kind, _)| *kind == rspice_app_state::state::DesignNoteKind::SpiceDirective),
+        "{notes:?}"
+    );
+    let listed = listing(&app.state);
+    let rows = (0..listed.len())
+        .filter_map(|index| listed.row(index))
+        .map(|row| row.message)
+        .filter(|row| row.contains("control"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows,
+        ["`.control … .endc` stays on the sheet as text: RSpice runs no control scripts."]
+    );
+}
+
 /// A KiCad drawing is drawn on the paper it states, where KiCad put it on
 /// that paper, in RSpice's ISO block lettering its title; the project takes
 /// its revision, date and company, and its comments are listed as not come

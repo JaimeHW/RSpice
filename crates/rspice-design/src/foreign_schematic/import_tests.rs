@@ -991,6 +991,33 @@ fn directive_cards_sort_by_the_project_place_they_belong_in() {
     assert_eq!(defined_model_names(&cards), ["d1n", "half"]);
 }
 
+/// An ngspice control script is one card from its `.control` through its
+/// `.endc`, whatever its lines say, so none of them reads as a card of the
+/// deck.
+#[test]
+fn a_control_block_is_one_card_through_its_endc() {
+    let drawing = parse_asc(
+        "Version 4\n\
+         TEXT 0 0 Left 2 !.options reltol=1m\\n.control\\nset controlswait\\nrun\\n.endc\\n.tran 1m\n",
+    )
+    .unwrap();
+    let imported = import_foreign_schematic(&drawing, "work", &Library::default());
+    let cards = foreign_directive_cards(&imported.directives);
+    let roles = cards
+        .iter()
+        .map(|card| (card.keyword(), card.role))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        [
+            (".options".to_owned(), ForeignCardRole::Options),
+            (".control".to_owned(), ForeignCardRole::Control),
+            (".tran".to_owned(), ForeignCardRole::Analysis),
+        ]
+    );
+    assert_eq!(cards[1].text, ".control\nset controlswait\nrun\n.endc");
+}
+
 #[test]
 fn a_prefix_set_on_the_placed_symbol_decides_the_device_it_is() {
     // LTspice: `SYMATTR Prefix X` on an `npn` netlists XQ1 over the model.

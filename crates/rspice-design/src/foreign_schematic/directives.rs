@@ -34,6 +34,9 @@ pub enum ForeignCardRole {
     /// Read by the source program alone and meaningless to any other
     /// (`.backanno`, `.end`).
     SourceOnly,
+    /// A whole `.control` … `.endc` block: an ngspice control script, which
+    /// RSpice does not run.
+    Control,
     /// Anything else, which stays on the sheet.
     Other,
 }
@@ -107,12 +110,27 @@ fn push_block_cards(cards: &mut Vec<ForeignCard>, position: Point, text: &str) {
             }
         }
         let mut subcircuit: Option<(String, Vec<String>, usize)> = None;
+        let mut control: Option<(String, Vec<String>)> = None;
         for (text, joined) in logical {
             let tokens = card_tokens(&joined);
             let keyword = tokens
                 .first()
                 .map(|word| word.to_ascii_lowercase())
                 .unwrap_or_default();
+            if let Some((body, _)) = control.as_mut() {
+                body.push('\n');
+                body.push_str(&text);
+                if keyword == ".endc"
+                    && let Some((body, tokens)) = control.take()
+                {
+                    cards.push(card(ForeignCardRole::Control, body, tokens));
+                }
+                continue;
+            }
+            if keyword == ".control" {
+                control = Some((text, tokens));
+                continue;
+            }
             if let Some((body, _, depth)) = subcircuit.as_mut() {
                 body.push('\n');
                 body.push_str(&text);
@@ -134,9 +152,13 @@ fn push_block_cards(cards: &mut Vec<ForeignCard>, position: Point, text: &str) {
             }
             cards.push(card(role(&keyword), text, tokens));
         }
-        // A subcircuit the block never closes is still the block's text.
+        // A subcircuit the block never closes is still the block's text; a
+        // control script it never closes is still a control script.
         if let Some((body, tokens, _)) = subcircuit {
             cards.push(card(ForeignCardRole::Other, body, tokens));
+        }
+        if let Some((body, tokens)) = control {
+            cards.push(card(ForeignCardRole::Control, body, tokens));
         }
     }
 }

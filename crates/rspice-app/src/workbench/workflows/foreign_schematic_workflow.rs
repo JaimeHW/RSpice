@@ -773,12 +773,17 @@ fn note_cards_with_no_place(
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) {
     for (card, reason) in &plan.kept {
+        let first = card.text.lines().next().unwrap_or_default().trim();
+        // A control block is named by the lines that open and close it.
+        let named = match (card.role, card.text.lines().last()) {
+            (ForeignCardRole::Control, Some(last)) if last.trim() != first => {
+                format!("{first} … {}", last.trim())
+            }
+            _ => first.to_owned(),
+        };
         notices.push((
             ForeignNoticeSeverity::Refusal,
-            format!(
-                "`{}` stays on the sheet as text: {reason}.",
-                card.text.lines().next().unwrap_or_default()
-            ),
+            format!("`{named}` stays on the sheet as text: {reason}."),
         ));
     }
 }
