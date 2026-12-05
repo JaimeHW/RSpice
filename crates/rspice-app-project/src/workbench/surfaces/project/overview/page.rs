@@ -1,12 +1,11 @@
 //! The Overview's page: a band of facts over the latest run's outputs.
 //!
-//! The band stands under the tab strip in two equal halves: the design's
-//! facts in the first, the plan's and its runs' in the second. Both halves
-//! set their labels on one label column, so every value starts on one of
-//! two edges whatever the project's state, and every fact is one row at the
-//! panel's row height. A value's parts are joined by faint dots; a linked
-//! value is underlined only under the pointer or the keyboard. One rule
-//! closes the band across the page.
+//! The band stands under the tab strip in two equal halves, the design's
+//! facts in the first and the plan's and its runs' in the second, as the
+//! snapshot sorts them. Both halves are the kit's fact rows on one label
+//! column, so every value starts on one of two edges whatever the
+//! project's state, and every fact is one row at the panel's row height.
+//! One rule closes the band across the page.
 //!
 //! The outputs table fills the rest of the page, its head row its title and
 //! the verdicts counted in its first head where the page has room. Each
@@ -24,8 +23,8 @@
 use egui::{Align, Layout, Rect, Sense, Stroke, Ui, UiBuilder, Vec2, pos2, vec2};
 
 use crate::ui::panels::{
-    FACT_MARK_ROOM, PANEL_INSET, PROBLEM_MARK_GAP, PROBLEM_MARK_SIDE, WorkbenchIcon, elide_text,
-    empty_state_with_actions, fact_label_width, paint_problem_mark, property_row_height,
+    FACT_MARK_ROOM, Fact, PANEL_INSET, WorkbenchIcon, elide_text, empty_state_with_actions,
+    fact_label_width, fact_rows_on, property_row_height,
 };
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -40,15 +39,6 @@ use super::{OverviewIntent, Tone};
 
 /// Room above and below the band's rows, so they sit clear of the rules.
 const BAND_PAD: f32 = 4.0;
-/// The facts the band sets in its second half: the plan, or the deck a
-/// deck-driven project runs, and its runs. Every other fact is the
-/// design's, in the first half.
-const RUN_FACTS: [&str; 4] = ["Plan", "Runs", "Latest run", "Analyses"];
-/// The gap between the band's label column and its values, as the kit's
-/// fact rows keep it.
-const LABEL_GAP: f32 = 8.0;
-/// What stands between one fact's parts.
-const PART_JOIN: &str = " \u{b7} ";
 
 /// The page, and what the reader asked of it.
 pub(super) fn page(
@@ -58,7 +48,7 @@ pub(super) fn page(
 ) -> Option<OverviewIntent> {
     let page = ui.available_rect_before_wrap();
     let mut asked = Asked::default();
-    let band = band(ui, page, &snapshot.facts, &mut asked);
+    let band = band(ui, page, [&snapshot.design, &snapshot.runs], &mut asked);
     let body = Rect::from_min_max(pos2(page.left(), band.bottom()), page.max);
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -121,31 +111,52 @@ pub(super) fn page(
 
 const TABLE: &str = "workbench.project.overview.outputs";
 
-/// The band of `facts` across the top of `page`, in its two halves, closed
-/// by its rule; the rect it stands in.
-fn band(ui: &mut Ui, page: Rect, facts: &[SummaryFact], asked: &mut Asked) -> Rect {
-    let (run, design): (Vec<&SummaryFact>, Vec<&SummaryFact>) = facts
+/// The band across the top of `page`: its `halves`, the design's and the
+/// runs', each half the page wide, closed by its rule; the rect it stands
+/// in.
+fn band(ui: &mut Ui, page: Rect, halves: [&[SummaryFact]; 2], asked: &mut Asked) -> Rect {
+    let rows = halves
         .iter()
-        .partition(|fact| RUN_FACTS.contains(&fact.label));
-    let row = property_row_height(ui);
-    let rows = design.len().max(run.len()).max(1);
-    let band = Rect::from_min_size(
-        page.min,
-        vec2(page.width(), rows as f32 * row + 2.0 * BAND_PAD),
-    );
-    // One label column for both halves, with room for a mark, so a marked
-    // value starts where a plain one does.
-    let label_width = fact_label_width(ui, facts.iter().map(|fact| fact.label)) + FACT_MARK_ROOM;
+        .map(|half| half.len())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let height = rows as f32 * property_row_height(ui) + 2.0 * BAND_PAD;
+    let band = Rect::from_min_size(page.min, vec2(page.width(), height));
+    // One label column for both halves, with room for a mark, so every
+    // value starts on one of two edges, marked or not, whatever the
+    // project's state.
+    let labels = halves
+        .iter()
+        .flat_map(|half| half.iter().map(|fact| fact.label));
+    let label_width = fact_label_width(ui, labels) + FACT_MARK_ROOM;
     let middle = (page.left() + page.width() / 2.0).round();
-    for (half, left, right) in [(&design, page.left(), middle), (&run, middle, page.right())] {
-        for (line, fact) in half.iter().enumerate() {
-            let top = band.top() + BAND_PAD + line as f32 * row;
-            let rect = Rect::from_min_max(pos2(left, top), pos2(right, top + row));
-            if band_fact(ui, rect, label_width, fact)
-                && let Some(link) = &fact.link
-            {
-                asked.take(link);
-            }
+    let edges = [(page.left(), middle), (middle, page.right())];
+    for (index, (half, (left, right))) in halves.into_iter().zip(edges).enumerate() {
+        let rect = Rect::from_min_max(
+            pos2(left, band.top() + BAND_PAD),
+            pos2(right, band.bottom() - BAND_PAD),
+        );
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("workbench.project.overview.band", index))
+                .max_rect(rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        child.spacing_mut().item_spacing = Vec2::ZERO;
+        let shown = half
+            .iter()
+            .map(|fact| {
+                let link = fact.link.as_ref().filter(|link| link.enabled);
+                Fact::new(fact.label, &fact.value)
+                    .marked(fact.tone.problem())
+                    .linked(link.map(|link| link.label))
+            })
+            .collect::<Vec<_>>();
+        if let Some(followed) = fact_rows_on(&mut child, &shown, label_width)
+            && let Some(link) = &half[followed].link
+        {
+            asked.take(link);
         }
     }
     let t = Tokens::get(ui.ctx());
@@ -155,102 +166,6 @@ fn band(ui: &mut Ui, page: Rect, facts: &[SummaryFact], asked: &mut Asked) -> Re
         Stroke::new(1.0, t.color.border),
     );
     band
-}
-
-/// One fact in `rect`: its label on the label column `label_width` wide,
-/// its mark hung in front of its value, and its value, its parts joined by
-/// faint dots and the whole of it faint when it has nothing to state yet.
-/// Whether its linked value was followed, by a click or by Enter on it.
-fn band_fact(ui: &mut Ui, rect: Rect, label_width: f32, fact: &SummaryFact) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
-    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-    let left = rect.left() + PANEL_INSET;
-    let label = elide_text(ui, fact.label, &font, label_width);
-    painter.text(
-        pos2(left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        font.clone(),
-        t.color.text_dim,
-    );
-    let value_left = left + label_width + LABEL_GAP;
-    if let Some(problem) = fact.tone.problem() {
-        paint_problem_mark(
-            &painter,
-            Rect::from_center_size(
-                pos2(
-                    value_left - PROBLEM_MARK_GAP - PROBLEM_MARK_SIDE * 0.5,
-                    rect.center().y,
-                ),
-                Vec2::splat(PROBLEM_MARK_SIDE),
-            ),
-            problem,
-        );
-    }
-    let ink = if fact.absent {
-        t.color.text_faint
-    } else {
-        t.color.text
-    };
-    let mut job = egui::text::LayoutJob::default();
-    for (index, part) in fact.value.split(PART_JOIN).enumerate() {
-        if index > 0 {
-            job.append(
-                PART_JOIN,
-                0.0,
-                egui::TextFormat::simple(font.clone(), t.color.text_faint),
-            );
-        }
-        job.append(part, 0.0, egui::TextFormat::simple(font.clone(), ink));
-    }
-    job.wrap = egui::text::TextWrapping {
-        max_width: (rect.right() - PANEL_INSET - value_left).max(0.0),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('\u{2026}'),
-    };
-    let galley = painter.layout_job(job);
-    let cut = galley.elided;
-    let at = pos2(value_left, rect.center().y - galley.size().y * 0.5);
-    let words = Rect::from_min_size(at, galley.size());
-    painter.galley(at, galley, t.color.text);
-
-    let id = ui
-        .id()
-        .with(("workbench.project.overview.fact", fact.label));
-    let response = ui.interact(rect, id, Sense::hover());
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_label(fact.label);
-        node.set_value(fact.value.as_str());
-        if let Some(problem) = fact.tone.problem() {
-            // The mark is the row's only statement of severity, and a
-            // screen reader cannot see it.
-            node.set_description(problem.announcement());
-        }
-    });
-    if cut {
-        response.on_hover_text(format!("{}: {}", fact.label, fact.value));
-    }
-    let Some(link) = fact.link.as_ref().filter(|link| link.enabled) else {
-        return false;
-    };
-    let link = ui
-        .interact(words.intersect(rect), id.with("link"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(link.label);
-    link.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), &fact.value)
-    });
-    if link.hovered() || link.has_focus() {
-        painter.hline(
-            words.x_range(),
-            words.bottom() - 0.5,
-            Stroke::new(1.0, t.color.text),
-        );
-    }
-    theme::paint_focus_ring(ui, &link, link.rect);
-    link.clicked()
 }
 
 /// Verify's verdicts, one row a specification: a swept run's spread, its

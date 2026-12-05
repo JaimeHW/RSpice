@@ -41,7 +41,10 @@ fn take(app: &mut RSpiceApp, action: &Action) {
 fn fact(snapshot: &OverviewSnapshot, label: &str) -> SummaryFact {
     snapshot
         .fact(label)
-        .unwrap_or_else(|| panic!("the band states {label}: {:?}", snapshot.facts))
+        .unwrap_or_else(|| {
+            let facts = snapshot.facts().collect::<Vec<_>>();
+            panic!("the band states {label}: {facts:?}")
+        })
         .clone()
 }
 

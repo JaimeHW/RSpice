@@ -70,9 +70,6 @@ pub struct SummaryFact {
     pub value: String,
     pub tone: Tone,
     pub link: Option<Action>,
-    /// The fact has nothing to state yet, and its value says so: the
-    /// latest run before any run.
-    pub absent: bool,
 }
 
 impl SummaryFact {
@@ -82,15 +79,6 @@ impl SummaryFact {
             value: value.into(),
             tone: Tone::Neutral,
             link: None,
-            absent: false,
-        }
-    }
-
-    /// A fact with nothing to state yet, its value saying so.
-    fn absent(label: &'static str, value: impl Into<String>) -> Self {
-        Self {
-            absent: true,
-            ..Self::new(label, value)
         }
     }
 
@@ -191,8 +179,12 @@ impl Outputs {
 pub struct OverviewSnapshot {
     /// The project runs a deck and has no drawing of its own yet.
     pub netlist_first: bool,
-    /// The summary band's facts, in reading order.
-    pub facts: Vec<SummaryFact>,
+    /// The band's first half: what the design is, how its checks went and
+    /// what it depends on, in reading order.
+    pub design: Vec<SummaryFact>,
+    /// The band's second half: the plan, or the deck a deck-driven project
+    /// runs, and its runs, in reading order.
+    pub runs: Vec<SummaryFact>,
     /// What the reader has to know about the verdicts before reading them:
     /// that they are of another run, or why Verify cannot judge.
     pub note: Option<String>,
@@ -207,12 +199,12 @@ impl OverviewSnapshot {
         let deck = (netlist_first || !model.workspace.content.decks.is_empty())
             .then(|| deck_summary(ctx, model, cx.peers.code()))
             .flatten();
-        // The band states the design first, then the plan and its runs. A
-        // deck-driven project keeps its top cell pristine: it has no
-        // hierarchy or drawing to check until it has a schematic.
-        let mut facts = Vec::new();
+        // The band states the design in one half and the plan and its runs
+        // in the other. A deck-driven project keeps its top cell pristine:
+        // it has no hierarchy or drawing to check until it has a schematic.
+        let mut design = Vec::new();
         if !netlist_first && let Some(census) = design_census(ctx, model) {
-            facts.push(SummaryFact::new("Hierarchy", census.hierarchy_text()));
+            design.push(SummaryFact::new("Hierarchy", census.hierarchy_text()));
         }
         // A deck-driven project runs its deck as written, not the plan. The
         // plan named opens where it is edited.
@@ -245,7 +237,7 @@ impl OverviewSnapshot {
                 .map_or("Default", |configuration| configuration.name());
             if status.tone != Tone::Neutral || status.state != marked {
                 let page = ProjectCommand::Page(ProjectPage::Configuration).key();
-                facts.push(
+                design.push(
                     SummaryFact::of("Configuration", status).linked(Some(Action::new(
                         "Open in Configuration",
                         OverviewIntent::Command(page),
@@ -257,30 +249,37 @@ impl OverviewSnapshot {
         if netlist_first || !model.workspace.content.decks.is_empty() {
             let includes = deck.as_ref().map(|deck| deck.includes.len());
             let deck = command_gate(cx, ids::open_workspace(Workspace::Netlist));
-            facts.push(
+            design.push(
                 SummaryFact::of("Source deck", health::source_deck(model, includes)).linked(Some(
                     Action::new("Open deck", OverviewIntent::OpenProjectDeck, deck),
                 )),
             );
         }
         if !netlist_first {
-            facts.push(checks(cx));
+            design.push(checks(cx));
         }
-        facts.push(dependencies(ctx, cx));
-        facts.push(plan);
-        facts.extend(latest_run(cx, netlist_first));
+        design.push(dependencies(ctx, cx));
+        let mut runs = vec![plan];
+        runs.extend(latest_run(cx, netlist_first));
         let (note, outputs) = outputs(cx, netlist_first.then_some(deck.as_deref()));
         Self {
             netlist_first,
-            facts,
+            design,
+            runs,
             note,
             outputs,
         }
     }
 
+    /// The band's facts in reading order: the design's half, then the
+    /// runs'.
+    pub fn facts(&self) -> impl Iterator<Item = &SummaryFact> {
+        self.design.iter().chain(&self.runs)
+    }
+
     /// The band's fact under `label`.
     pub fn fact(&self, label: &str) -> Option<&SummaryFact> {
-        self.facts.iter().find(|fact| fact.label == label)
+        self.facts().find(|fact| fact.label == label)
     }
 }
 
@@ -407,26 +406,26 @@ fn checks(cx: &Cx<'_, ProjectFeature>) -> SummaryFact {
 }
 
 /// The newest run: how it went, when and for how long, which opens it in
-/// Results, and what it analysed. Before the first run, that there is
-/// none yet, and what the plan will analyse; a deck's Runs fact says what
-/// it will.
+/// Results, and what it analysed. Before the first run, what the plan will
+/// analyse, the table's empty state saying there is no run yet; a deck's
+/// Runs fact says what it will run.
 fn latest_run(cx: &Cx<'_, ProjectFeature>, netlist_first: bool) -> Vec<SummaryFact> {
     let model = &*cx.model;
     let Some(run) = model.simulation.retained.runs.first() else {
-        let mut facts = vec![SummaryFact::absent("Latest run", "None yet")];
-        if !netlist_first {
-            let planned = model
-                .sim_setup
-                .enabled_analysis_instances()
-                .map(|analysis| analysis.display_name())
-                .collect::<Vec<_>>();
-            facts.push(if planned.is_empty() {
-                SummaryFact::absent("Analyses", "None")
-            } else {
-                SummaryFact::new("Analyses", planned.join(" \u{b7} "))
-            });
+        if netlist_first {
+            return Vec::new();
         }
-        return facts;
+        let planned = model
+            .sim_setup
+            .enabled_analysis_instances()
+            .map(|analysis| analysis.display_name())
+            .collect::<Vec<_>>();
+        let planned = if planned.is_empty() {
+            "None".to_owned()
+        } else {
+            planned.join(" \u{b7} ")
+        };
+        return vec![SummaryFact::new("Analyses", planned)];
     };
     let now_ms = u64::try_from(crate::time_compat::unix_epoch().as_millis()).unwrap_or(u64::MAX);
     let mut ended = health::lifecycle_label(run.lifecycle, run.success).to_owned();
