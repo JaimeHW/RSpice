@@ -1433,3 +1433,48 @@ fn a_turned_bus_and_wire_take_the_unselected_tap_along() {
     assert!(tap.validate_against_bus(&document.buses[0]).is_ok());
     assert!(document.wires[0].contains_point(tap.connection_point));
 }
+
+/// A label turned or flipped on its own stays on the pin and wire it names
+/// and its name walks round its point, as KiCad turns a label about its
+/// anchor; it used to swing about the middle of its name, off the wire, and
+/// the net lost its name. A probe or a dot turned on its own stays put.
+#[test]
+fn a_label_probe_or_dot_turned_on_its_own_stays_on_what_it_sits_on() {
+    use rspice_design::schematic::component_edit::SelectionTransform;
+    use rspice_design::schematic::net_label::NetLabelSide;
+    for (transform, side) in [
+        (SelectionTransform::RotateClockwise, NetLabelSide::Below),
+        (
+            SelectionTransform::RotateCounterClockwise,
+            NetLabelSide::Above,
+        ),
+        (SelectionTransform::MirrorHorizontal, NetLabelSide::Left),
+        (SelectionTransform::MirrorVertical, NetLabelSide::BelowRight),
+    ] {
+        let mut schematic = attached_sheet();
+        let before = net_names_by_terminal(schematic.design.document());
+        let selection = &mut schematic.session.editor.selection;
+        selection.clear();
+        selection.net_labels.insert(30);
+        assert!(transform_on_one_sheet(
+            &mut schematic,
+            transform,
+            Point::new(140, 90)
+        ));
+        let label = &schematic.design.document().net_labels[0];
+        assert_eq!(label.pos, Point::new(120, 100), "{transform:?} moved OUT");
+        assert_eq!(label.side, side, "{transform:?}");
+        assert_nets_kept(&schematic, &before, &format!("{transform:?} of OUT"));
+
+        let mut schematic = attached_sheet();
+        let selection = &mut schematic.session.editor.selection;
+        selection.clear();
+        selection.select_probe(50);
+        selection.select_junction(Point::new(180, 100));
+        transform_on_one_sheet(&mut schematic, transform, Point::new(170, 90));
+        let document = schematic.design.document();
+        assert_eq!(document.probes[0].position, Point::new(150, 100));
+        assert_eq!(document.junctions[0].pos, Point::new(180, 100));
+        assert_nets_kept(&schematic, &before, &format!("{transform:?} of the probe"));
+    }
+}

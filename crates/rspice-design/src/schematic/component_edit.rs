@@ -9,6 +9,7 @@ use super::{
     documentation_shape::DocumentationShapeGeometry,
     identity::SchematicIdentity,
     movement::orthogonal_route_for_corresponding_points,
+    net_label::{NetLabel, NetLabelDrawing, NetLabelSide},
     rotation::Rotation,
     selection::Selection,
     wire::WireSegment,
@@ -168,14 +169,60 @@ impl SelectionTransform {
     }
 }
 
+/// The selected labels, probes and dots a turn leaves where they stand.
+struct HeldInPlace {
+    net_labels: std::collections::HashSet<u64>,
+    probes: std::collections::HashSet<u64>,
+    junctions: std::collections::HashSet<Point>,
+}
+
+/// The side `label`'s name stands on once the label is turned or flipped
+/// about its own point, as KiCad turns a label about its anchor: a quarter
+/// turn walks the name round the point, a flip takes it to the other side.
+/// A name lettered as another tool's drawing letters it reads upward above
+/// or below its point; RSpice's own name stays level there.
+fn turned_side(label: &NetLabel, transform: SelectionTransform) -> NetLabelSide {
+    use NetLabelSide::{
+        Above, Below, BelowRight, Left, Right, RisingAbove, RisingBelow, RisingBeside,
+    };
+    let upward = label.drawing != NetLabelDrawing::Native;
+    let (up, down) = if upward {
+        (RisingAbove, RisingBelow)
+    } else {
+        (Above, Below)
+    };
+    let side = label.side;
+    match (transform, side) {
+        (SelectionTransform::RotateClockwise, Right | BelowRight) => down,
+        (SelectionTransform::RotateClockwise, Below | RisingBelow) => Left,
+        (SelectionTransform::RotateClockwise, Left | RisingBeside) => up,
+        (SelectionTransform::RotateClockwise, Above | RisingAbove) => Right,
+        (SelectionTransform::RotateCounterClockwise, Right | BelowRight) => up,
+        (SelectionTransform::RotateCounterClockwise, Above | RisingAbove) => Left,
+        (SelectionTransform::RotateCounterClockwise, Left | RisingBeside) => down,
+        (SelectionTransform::RotateCounterClockwise, Below | RisingBelow) => Right,
+        (SelectionTransform::MirrorHorizontal, Right | BelowRight) => Left,
+        (SelectionTransform::MirrorHorizontal, Left | RisingBeside) => Right,
+        (SelectionTransform::MirrorVertical, Right) => BelowRight,
+        (SelectionTransform::MirrorVertical, BelowRight) => Right,
+        (SelectionTransform::MirrorVertical, Above) => Below,
+        (SelectionTransform::MirrorVertical, Below) => Above,
+        (SelectionTransform::MirrorVertical, RisingAbove) => RisingBelow,
+        (SelectionTransform::MirrorVertical, RisingBelow) => RisingAbove,
+        (SelectionTransform::MirrorHorizontal, Above | Below | RisingAbove | RisingBelow)
+        | (SelectionTransform::MirrorVertical, Left | RisingBeside) => side,
+    }
+}
+
 /// Turn or flip everything `selection` holds about `pivot` as one rigid body:
 /// parts (position and orientation), wires, buses, junctions, bus taps, net
 /// labels, notes, shapes and probes. A wire left out of the selection that
 /// ends on something that moved follows it, rerouted with square corners
 /// where it was square; one that cannot be rerouted that way follows in a
 /// straight line. A label, probe, tap end or dot left out of the selection
-/// that sits on a turned pin, wire or bus turns with it. Returns whether
-/// anything moved.
+/// that sits on a turned pin, wire or bus turns with it; a selected label,
+/// probe or dot on a pin or conductor the turn leaves in place stays on it,
+/// a label's name turning about its point. Returns whether anything moved.
 pub fn transform_selection(
     document: &mut SchematicDocument,
     selection: &Selection,
@@ -187,7 +234,7 @@ pub fn transform_selection(
         return false;
     }
     let map = |point: Point| transform.apply(point, pivot);
-    let (attached, hung) = {
+    let (attached, hung, held) = {
         let mut points = std::collections::HashSet::new();
         let mut fixed_points = std::collections::HashSet::new();
         for component in &document.components {
@@ -214,26 +261,49 @@ pub fn transform_selection(
                 .filter(|bus| selection.has_bus(bus.id))
                 .map(|bus| Conductor::Bus(bus.id)),
         );
-        let attached = attachment::attached(
-            &Scene::of(document),
-            MovingGeometry {
-                points: &points,
-                conductors: &conductors,
-                runs: &[],
-                carries_vertices: true,
-                fixed_points: &fixed_points,
-            },
-            |item| match item {
-                Attachable::NetLabel(id) => selection.has_net_label(id),
-                Attachable::Probe(id) => selection.has_probe(id),
-                Attachable::BusTap(id) => selection.has_bus_tap(id),
-                Attachable::Junction(pos) => selection.has_junction(pos),
-            },
-        );
+        let scene = Scene::of(document);
+        let moving = MovingGeometry {
+            points: &points,
+            conductors: &conductors,
+            runs: &[],
+            carries_vertices: true,
+            fixed_points: &fixed_points,
+        };
+        // A selected label, probe or dot on a pin or conductor the turn
+        // leaves in place stays on it: it names or marks what is there.
+        let held = HeldInPlace {
+            net_labels: document
+                .net_labels
+                .iter()
+                .filter(|label| selection.has_net_label(label.id))
+                .filter(|label| attachment::held_in_place(&scene, moving, label.pos))
+                .map(|label| label.id)
+                .collect(),
+            probes: document
+                .probes
+                .iter()
+                .filter(|probe| selection.has_probe(probe.id))
+                .filter(|probe| attachment::held_in_place(&scene, moving, probe.position))
+                .map(|probe| probe.id)
+                .collect(),
+            junctions: document
+                .junctions
+                .iter()
+                .filter(|junction| selection.has_junction(junction.pos))
+                .filter(|junction| attachment::held_in_place(&scene, moving, junction.pos))
+                .map(|junction| junction.pos)
+                .collect(),
+        };
+        let attached = attachment::attached(&scene, moving, |item| match item {
+            Attachable::NetLabel(id) => selection.has_net_label(id),
+            Attachable::Probe(id) => selection.has_probe(id),
+            Attachable::BusTap(id) => selection.has_bus_tap(id),
+            Attachable::Junction(pos) => selection.has_junction(pos),
+        });
         let wires = document.wires.iter().collect::<Vec<_>>();
         let hung =
             attachment::hung_on_moving_wires(&wires, |id| selection.has_wire(id), &fixed_points);
-        (attached, hung)
+        (attached, hung, held)
     };
     // Old position to new, for everything an unselected wire can end on: a
     // turned pin, a vertex of a turned wire, and a point along a turned run
@@ -251,11 +321,9 @@ pub fn transform_selection(
         component.pos = map(component.pos);
         remaps.extend(before.into_iter().zip(terminal_points_for(component)));
     }
-    for junction in document
-        .junctions
-        .iter_mut()
-        .filter(|junction| selection.has_junction(junction.pos))
-    {
+    for junction in document.junctions.iter_mut().filter(|junction| {
+        selection.has_junction(junction.pos) && !held.junctions.contains(&junction.pos)
+    }) {
         junction.pos = map(junction.pos);
     }
     for wire in document
@@ -290,7 +358,11 @@ pub fn transform_selection(
         .iter_mut()
         .filter(|label| selection.has_net_label(label.id))
     {
-        label.pos = map(label.pos);
+        if held.net_labels.contains(&label.id) {
+            label.side = turned_side(label, transform);
+        } else {
+            label.pos = map(label.pos);
+        }
     }
     for note in document
         .design_notes
@@ -310,7 +382,7 @@ pub fn transform_selection(
     for probe in document
         .probes
         .iter_mut()
-        .filter(|probe| selection.has_probe(probe.id))
+        .filter(|probe| selection.has_probe(probe.id) && !held.probes.contains(&probe.id))
     {
         probe.position = map(probe.position);
     }

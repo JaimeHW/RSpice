@@ -225,6 +225,16 @@ pub fn attached(
     attached
 }
 
+/// Whether a selected label, probe or dot at `point` stays where it stands
+/// when the selection turns: it sits on a pin or a conductor that stays
+/// where it is, and nothing the edit moves passes through it. A label
+/// selected on its own names the net of the wire under it, so a turn leaves
+/// it on that wire rather than swinging it off about the selection's middle.
+pub fn held_in_place(scene: &Scene<'_>, moving: MovingGeometry<'_>, point: Point) -> bool {
+    let finder = AnchorFinder::new(scene, moving);
+    finder.held(point, Seat::Any) && !finder.moves(point)
+}
+
 /// Every vertex of a wire that stays where it is that sits on a wire that
 /// moves, at one of its vertices or along one of its runs.
 ///
@@ -333,6 +343,21 @@ impl<'s, 'm> AnchorFinder<'s, 'm> {
                 Anchor::Conductor(conductor)
             };
         (!self.held(point, seat)).then_some(anchor)
+    }
+
+    /// Whether anything the edit moves passes through `point`: a moving pin
+    /// or vertex, a conductor that moves whole, or a run that moves.
+    fn moves(&self, point: Point) -> bool {
+        self.moving.points.contains(&point)
+            || self
+                .whole
+                .iter()
+                .any(|(_, points)| polyline_contains(points, point))
+            || self
+                .moving
+                .runs
+                .iter()
+                .any(|(_, run)| run.contains_point(point))
     }
 
     /// Whether a pin or a conductor that stays where it is sits under
