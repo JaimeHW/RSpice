@@ -67,7 +67,7 @@ impl InstanceCatalogEntry {
         let positions = self.template.terminal_positions_resolved(resolved.as_ref());
         if positions.len() != self.terminal_names.len() {
             return Err(format!(
-                "Replacement `{}` resolved {} symbol pins but declares {} netlist terminals.",
+                "Replacement \u{201c}{}\u{201d} resolved {} symbol pins but declares {} netlist terminals.",
                 self.identity,
                 positions.len(),
                 self.terminal_names.len()
@@ -280,7 +280,7 @@ pub(crate) fn resolve_instance_catalog_entry<'a>(
     match partial.as_slice() {
         [entry] => Ok(*entry),
         [] => Err(format!(
-            "Replacement `{}` is not a ready primitive or library/cell/view master.",
+            "Replacement \u{201c}{}\u{201d} is not a ready primitive or library/cell/view master.",
             authored.trim()
         )),
         entries => Err(ambiguous_message(authored, entries)),
@@ -532,7 +532,7 @@ fn ambiguous_message(authored: &str, entries: &[&InstanceCatalogEntry]) -> Strin
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "Replacement `{}` is ambiguous; enter one of these in full: {candidates}.",
+        "Replacement \u{201c}{}\u{201d} is ambiguous; enter one of these in full: {candidates}.",
         authored.trim()
     )
 }

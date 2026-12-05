@@ -150,7 +150,7 @@ pub fn prepare_field_edit(
         .any(|other| other.id != component.id && other.name.eq_ignore_ascii_case(&candidate.name))
     {
         return Err(format!(
-            "A component named `{}` already exists; SPICE designators are case-insensitively unique.",
+            "A component named \u{201c}{}\u{201d} already exists; SPICE designators are case-insensitively unique.",
             candidate.name
         ));
     }

@@ -441,7 +441,7 @@ pub fn validate_draft(
                 component.id != expected.id && component.name.eq_ignore_ascii_case(candidate)
             }) {
                 return RenameValidation::Invalid(format!(
-                    "A component named `{candidate}` already exists; SPICE designators are case-insensitively unique."
+                    "A component named \u{201c}{candidate}\u{201d} already exists; SPICE designators are case-insensitively unique."
                 ));
             }
             RenameValidation::Valid(Box::new(RenameCommit::Component {
