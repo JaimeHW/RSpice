@@ -24,14 +24,21 @@ impl AppState {
         storage: Option<&dyn eframe::Storage>,
         store: Option<PreferencesStore>,
     ) -> Self {
-        let mut state = storage
-            .and_then(Self::restore_eframe_session)
-            .unwrap_or_default();
+        let restored = storage.and_then(Self::restore_eframe_session);
+        let first_start = restored.is_none();
+        let mut state = restored.unwrap_or_default();
         // The browser keeps the session's runs apart from it, in its durable
         // records.
         if rspice_app_services::workbench::lifecycle::durable_records::browser_records().is_some() {
             state.restore_browser_project(storage);
             state.restore_browser_runs(storage);
+        }
+        // A first start on an empty sheet opens the Design side panel on the
+        // component shelf, the parts a new drawing begins with, where the
+        // Navigator would show an empty tree. A later start keeps the tab the
+        // reader left in front.
+        if first_start && state.model.schematic.document().components.is_empty() {
+            state.design.show_component_shelf();
         }
         match store {
             Some(store) => state.preferences_file_parts().bind_preferences_file(store),
@@ -131,6 +138,39 @@ pub(in crate::workbench) fn default_app_state() -> AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::workbench::app_state::AppState;
+
+    /// A first start on an empty sheet shows the parts to place, not an
+    /// empty Navigator tree; a start that restores a session keeps the tab it
+    /// stored.
+    #[test]
+    fn a_first_start_opens_the_side_panel_on_the_component_shelf() {
+        let first = AppState::restore_with_store(None, None);
+        assert!(first.design.component_shelf_shown());
+
+        #[derive(Default)]
+        struct MemoryStorage(std::collections::HashMap<String, String>);
+        impl eframe::Storage for MemoryStorage {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.to_owned(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+
+        let mut storage = MemoryStorage::default();
+        let mut navigating = AppState::default();
+        assert!(!navigating.design.component_shelf_shown());
+        navigating.store_session(&mut storage);
+        let restored = AppState::restore_with_store(Some(&storage), None);
+        assert!(!restored.design.component_shelf_shown());
+    }
+
     #[test]
     fn a_new_session_compiles_no_veriloga_source() {
         let state = super::default_app_state();
