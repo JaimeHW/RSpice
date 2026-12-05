@@ -81,15 +81,22 @@ impl Builder<'_> {
             .filter(|text| !text.text.trim().is_empty())
             .map(|text| {
                 let lettering = &text.lettering;
-                let cap = lettered_world(lettering.size_percent) * f64::from(CAP_HEIGHT_EM);
-                let size = SymbolTextSize::ALL
-                    .into_iter()
-                    .min_by(|a, b| {
-                        (f64::from(a.height()) - cap)
-                            .abs()
-                            .total_cmp(&(f64::from(b.height()) - cap).abs())
-                    })
-                    .unwrap_or_default();
+                let world = lettered_world(lettering.size_percent);
+                let cap = world * f64::from(CAP_HEIGHT_EM);
+                // KiCad states each text's size, which the import keeps, as
+                // it keeps the size of pin names and of a part's fields.
+                let size = if self.drawing.tool == ForeignTool::Kicad {
+                    SymbolTextSize::AsDrawn(world.round() as u16)
+                } else {
+                    SymbolTextSize::ALL
+                        .into_iter()
+                        .min_by(|a, b| {
+                            (f64::from(a.height()) - cap)
+                                .abs()
+                                .total_cmp(&(f64::from(b.height()) - cap).abs())
+                        })
+                        .unwrap_or_default()
+                };
                 let (across, down) = lettering.justification;
                 let half = f64::from(size.height()) / 2.0;
                 // From the edge the drawing stands on its point to the

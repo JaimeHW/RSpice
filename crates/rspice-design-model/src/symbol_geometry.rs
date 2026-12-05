@@ -16,6 +16,9 @@ pub enum SymbolTextSize {
     #[default]
     Normal,
     Large,
+    /// The size the drawing a symbol was imported from letters the run at,
+    /// in symbol units, so the import reads as the source does.
+    AsDrawn(u16),
 }
 
 impl SymbolTextSize {
@@ -26,6 +29,7 @@ impl SymbolTextSize {
             Self::Small => "small",
             Self::Normal => "normal",
             Self::Large => "large",
+            Self::AsDrawn(_) => "as drawn",
         }
     }
 
@@ -36,6 +40,7 @@ impl SymbolTextSize {
             Self::Small => 5,
             Self::Normal => 9,
             Self::Large => 14,
+            Self::AsDrawn(units) => units as i32,
         }
     }
 }

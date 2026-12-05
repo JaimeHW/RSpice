@@ -846,3 +846,48 @@ fn an_inside_pin_name_on_an_upright_lead_reads_up_it_as_kicad_letters_it() {
         ]
     );
 }
+
+/// A text a KiCad symbol letters (a pin number here) keeps the size KiCad
+/// states for it, as a part's fields and its pin names do, rather than the
+/// nearest of RSpice's three symbol text sizes, which drew KiCad's standard
+/// 1.27 mm lettering at two thirds of its height.
+#[test]
+fn a_kicad_symbol_s_text_keeps_the_size_kicad_states() {
+    use crate::symbol::SymbolShape;
+    use rspice_design_model::symbol_geometry::SymbolTextSize;
+
+    let text = format!(
+        "(kicad_sch (version 20250114) (generator \"eeschema\") (paper \"A4\")\n{}\n{}\n)",
+        r##"(lib_symbols
+		(symbol "Test:PAIR" (pin_names (offset 1.016))
+			(property "Reference" "U" (at 0 0 0) (effects (font (size 1.27 1.27))))
+			(symbol "PAIR_0_1" (rectangle (start -5.08 -5.08) (end 5.08 5.08) (stroke (width 0.254) (type default)) (fill (type none))))
+			(symbol "PAIR_1_1"
+				(pin input line (at -7.62 0 0) (length 2.54) (name "A" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))
+				(pin input line (at 7.62 0 180) (length 2.54) (name "B" (effects (font (size 1.27 1.27)))) (number "2" (effects (font (size 2.54 2.54))))))))"##,
+        placed("Test:PAIR", "U1", "PAIR", "101.6 101.6 0"),
+    );
+    let imported = import(&text);
+    let [cell] = imported.cells.as_slice() else {
+        panic!("one cell, not {:?}", imported.cells);
+    };
+    let mut sizes = cell
+        .symbol
+        .body
+        .iter()
+        .filter_map(|shape| match shape {
+            SymbolShape::Text { text, size, .. } => Some((text.clone(), *size)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    sizes.sort_by(|a, b| a.0.cmp(&b.0));
+    // A KiCad size is the letters' cap height: 1.27 mm is 5 world units of
+    // cap, a 7-unit type size.
+    assert_eq!(
+        sizes,
+        [
+            ("1".to_owned(), SymbolTextSize::AsDrawn(7)),
+            ("2".to_owned(), SymbolTextSize::AsDrawn(14)),
+        ]
+    );
+}
