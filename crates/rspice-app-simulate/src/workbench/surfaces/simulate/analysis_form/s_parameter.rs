@@ -18,11 +18,11 @@ use super::{
 ///
 /// A port is a Z0 plane the run drives and measures, and a design can declare
 /// one in two places: `RF Port` components on the sheet, which the netlist
-/// carries as `P` cards, or node pairs typed here, which the runner
-/// materializes only for a deck that declares none of its own
-/// (`services::simulation_runner::sparameter::resolve_ports`). Both at once is
-/// not a richer setup, it is two answers to one question — so this row picks
-/// the owner, and the other declaration goes quiet rather than half-applying.
+/// carries as `P` cards, or node pairs typed here, which the engine
+/// materializes only for a circuit that declares none of its own and refuses
+/// beside one that does. Both at once is not a richer setup, it is two
+/// answers to one question — so this row picks the owner, and the other
+/// declaration goes quiet rather than half-applying.
 pub(super) fn sp_port_fields(
     ui: &mut Ui,
     setup: &mut crate::simulation::dialog::SpDialogState,

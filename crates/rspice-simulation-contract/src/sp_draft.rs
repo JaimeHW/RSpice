@@ -4,7 +4,6 @@ use crate::config::FrequencySweep;
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::{format_freq, parse_si_value};
 use crate::sp_config::{SpConfig, SpPortConfig};
-use rspice_vocabulary::quantity::parse_engineering_value;
 use std::collections::HashMap;
 
 /// Borrowed schematic port fields needed to validate an S-parameter run.
@@ -37,8 +36,9 @@ pub fn duplicate_port_numbers(numbers: impl IntoIterator<Item = u32>) -> Vec<u32
 /// Where an S-parameter run's ports come from.
 ///
 /// The schematic places RF Port components, or this form names node pairs.
-/// The engine resolves authored ports during circuit elaboration and uses
-/// configured pairs only when that circuit declares none. Solved references
+/// A run takes its ports from one place: the engine refuses node pairs named
+/// beside ports the circuit declares, so placed mode names none and leaves the
+/// circuit's `P` cards, hierarchy included, to be the ports. Solved references
 /// travel with the result and qualify Touchstone export and impedance readouts.
 /// This choice controls which configuration the form edits and validates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -353,18 +353,22 @@ impl SpDialogState {
         refused.finish(config)
     }
 
-    /// The ports this analysis would run, in the order the matrix indexes them.
+    /// The ports the request names, in the order the matrix indexes them.
+    ///
+    /// None in placed mode: the placed ports are the circuit's own `P` cards,
+    /// and naming them again would state the ports twice, which the engine
+    /// refuses.
     fn resolve_ports(
         &self,
         design: Option<&[SpPlacedPort<'_>]>,
     ) -> Result<Vec<SpPortConfig>, String> {
         match (self.port_source(design.map_or(0, <[_]>::len)), design) {
-            // Validate the visible placed-port roster. The engine resolves
-            // the complete authored circuit and returns its actual references.
-            (SpPortSource::Placed, Some(placed)) => placed_port_configs(placed),
+            // The visible roster is checked, so a numbering the matrix cannot
+            // index is refused by name before a run. The engine resolves the
+            // complete authored circuit and returns its actual references.
+            (SpPortSource::Placed, Some(placed)) => check_placed_ports(placed).map(|()| Vec::new()),
             // Placed mode with the design out of view. The roster is the
-            // dispatching caller's to check; an empty table is a legitimate
-            // `SpConfig` for exactly this reason.
+            // dispatching caller's to check.
             (SpPortSource::Placed, None) => Ok(Vec::new()),
             (SpPortSource::AdHoc, design) => {
                 if let Some(placed) = design.filter(|placed| !placed.is_empty()) {
@@ -398,7 +402,8 @@ impl SpDialogState {
     }
 }
 
-/// The placed ports as an executable roster, or the reason there is not one.
+/// Whether the placed ports make a matrix a run can index, or the reason they
+/// do not.
 ///
 /// Every refusal names the ports it is about. `duplicate_port_numbers` states
 /// the collision and deliberately leaves the verdict to the dispatching
@@ -406,7 +411,7 @@ impl SpDialogState {
 /// addresses a port by its number, so two ports answering to one number is a
 /// matrix with no defined meaning, and picking a winner would report the
 /// network the user did not draw.
-fn placed_port_configs(placed: &[SpPlacedPort<'_>]) -> Result<Vec<SpPortConfig>, String> {
+fn check_placed_ports(placed: &[SpPlacedPort<'_>]) -> Result<(), String> {
     if placed.is_empty() {
         return Err(no_placed_ports());
     }
@@ -417,35 +422,7 @@ fn placed_port_configs(placed: &[SpPlacedPort<'_>]) -> Result<Vec<SpPortConfig>,
     if let Some(gap) = first_missing_port_number(placed) {
         return Err(non_contiguous_placed_port_numbers(placed, gap));
     }
-
-    Ok(placed
-        .iter()
-        .map(|port| SpPortConfig {
-            number: port.port_number,
-            node_pos: terminal(port, 0),
-            node_neg: terminal(port, 1),
-            // An impedance the placed port states as an expression is not a
-            // number this run can normalize to, and the port's own `P` card
-            // carries it to the solver either way. Falling back to the run's
-            // reference impedance keeps the description honest about what this
-            // surface knows rather than inventing a figure.
-            z0: parse_engineering_value(port.z0)
-                .ok()
-                .filter(|value| value.is_finite() && *value > 0.0),
-        })
-        .collect())
-}
-
-/// One terminal of a placed port, as the deck spells it.
-///
-/// A port element has two pins, and a design still being drawn may have neither
-/// wired; `placed_rf_ports` reports an unwired pin as `unconnected` rather than
-/// dropping it, so there is always a name here.
-fn terminal(port: &SpPlacedPort<'_>, pin: usize) -> String {
-    port.nets
-        .get(pin)
-        .cloned()
-        .unwrap_or_else(|| "unconnected".to_owned())
+    Ok(())
 }
 
 /// The first number an `N`-port matrix needs and the placed ports do not claim.

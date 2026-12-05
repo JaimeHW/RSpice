@@ -1266,6 +1266,93 @@ fn an_sp_port_against_the_drawn_ground_is_a_port_to_node_zero() {
     assert!(card.contains("PORT1=(IN,0,50)"), "{card}");
 }
 
+/// An S-parameter form reading the RF ports the sheet places runs on the
+/// circuit's own `P` cards. Neither the request nor the `.sp` card it writes
+/// names a port, because naming them again would state the ports twice, and
+/// the engine refuses that.
+#[test]
+fn an_sp_form_reading_the_placed_ports_runs_on_the_circuits_own_ports() {
+    use crate::analysis_preparation::{
+        AnalysisInputs, analysis_draft_spec, analysis_spec_to_spice_line,
+    };
+    use rspice_results::analysis_result::AnalysisResult;
+    use rspice_results::run::SimulationRun;
+    use rspice_simulation_contract::analysis_draft::AnalysisDraft;
+    use rspice_simulation_contract::config::FrequencySweep;
+    use rspice_simulation_contract::sp_config::SpConfig;
+    use rspice_simulation_contract::sp_draft::{SpDialogState, SpPortSource};
+
+    let mut bench = Bench::new();
+    let p1 = bench.place(ComponentType::RfPort, 0, 0, "P1", "", "port=1 z0=50");
+    let r1 = bench.place(ComponentType::Resistor, 200, 0, "R1", "50", "");
+    let p2 = bench.place(ComponentType::RfPort, 400, 0, "P2", "", "port=2 z0=50");
+    for (at, net) in [
+        ((p1, 0), "p1"),
+        ((r1, 0), "p1"),
+        ((r1, 1), "p2"),
+        ((p2, 0), "p2"),
+    ] {
+        bench.label(at, net);
+    }
+    bench.ground((p1, 1));
+    bench.ground((p2, 1));
+    let netlist = bench.netlist();
+
+    // A form nobody has told reads the ports the sheet places.
+    let form = SpDialogState::from_config(&SpConfig {
+        start_freq: 1e6,
+        stop_freq: 1e6,
+        num_points: 1,
+        sweep_type: FrequencySweep::Linear,
+        ..SpConfig::default()
+    });
+    assert_eq!(form.port_source(2), SpPortSource::Placed);
+    let draft = AnalysisDraft::SParameter(form);
+    let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
+        sim_setup: &Default::default(),
+        schematic: bench.state.document(),
+        selected_components: &Default::default(),
+        selection_occurrence: None,
+        runs: &[],
+        active_run: None,
+        project_revision: rspice_vocabulary::product::ObjectRevision::INITIAL,
+        plan_payloads: &[],
+    };
+    let spec = analysis_draft_spec(&inputs, &draft).expect("the form builds a request");
+    assert!(
+        matches!(&spec, AnalysisSpec::SParameter { ports, .. } if ports.is_empty()),
+        "the request names no ports: {spec:?}"
+    );
+    let card = analysis_spec_to_spice_line(&inputs, &draft, &spec).expect("the form writes a card");
+    assert!(!card.to_ascii_uppercase().contains("PORT"), "{card}");
+
+    let result = run_spec_request(
+        &EngineBridge::new(),
+        spec,
+        SpecExecutionOptions::default(),
+        &netlist,
+        None,
+        &ResolvedExecutionDependencies::default(),
+        &rspice_core::abort_signal::NoAbort,
+    );
+    let Ok(crate::results::SimulationResult::Ac { waveforms, .. }) = &result else {
+        panic!("{result:?}");
+    };
+    // A 50 ohm series arm between two 50 ohm ports.
+    for (parameter, expected) in [
+        ("S11", 1.0 / 3.0),
+        ("S12", 2.0 / 3.0),
+        ("S21", 2.0 / 3.0),
+        ("S22", 1.0 / 3.0),
+    ] {
+        let measured = waveforms[parameter].y_values.read_whole().unwrap()[0];
+        assert!(
+            (measured - expected).abs() < 1e-9,
+            "{parameter} = {measured}"
+        );
+    }
+}
+
 /// PSP and HBSP bind the ports their producer's deck declares, and a drawn
 /// RF Port is declared against node 0 however its labels name the ground.
 /// A form whose ports name that ground `GND!` names the same ports, rather

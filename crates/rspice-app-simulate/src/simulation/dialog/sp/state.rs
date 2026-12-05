@@ -195,10 +195,12 @@ mod tests {
         assert_eq!(state.port_source(3), SpPortSource::AdHoc);
     }
 
-    /// The run's ports are the placed ports: their numbers, their nets, their
-    /// impedances. Nothing from the form's table reaches the roster.
+    /// The run's ports are the placed ports, and the circuit already declares
+    /// them as its `P` cards, so the request names none: naming them again
+    /// would state the ports twice, which the engine refuses. Nothing from the
+    /// form's table reaches the request either.
     #[test]
-    fn placed_mode_derives_the_run_ports_from_the_placed_ports() {
+    fn placed_mode_names_no_ports_because_the_circuit_declares_them() {
         let mut state = dialog();
         choosing(&mut state, SpPortSource::Placed);
         state.ports[0].node_pos = "TYPED_IN".to_owned();
@@ -206,18 +208,15 @@ mod tests {
         let config =
             to_config(&state, Some(&two_placed_ports())).expect("two placed ports resolve");
 
-        assert_eq!(
-            config
-                .ports
-                .iter()
-                .map(|port| (port.number, port.z0))
-                .collect::<Vec<_>>(),
-            vec![(1, Some(50.0)), (2, Some(75.0))]
+        assert!(
+            config.ports.is_empty(),
+            "the request names no ports: {:?}",
+            config.ports
         );
         assert!(
-            config.ports.iter().all(|port| port.node_pos != "TYPED_IN"),
-            "the ad-hoc table is not consulted: {:?}",
-            config.ports
+            !config.to_spice().contains("PORT"),
+            "and the card names none: {}",
+            config.to_spice()
         );
     }
 
@@ -289,7 +288,7 @@ mod tests {
 
         let one = placed(&[("P1", "port=1")]);
         let config = to_config(&state, Some(&one)).expect("one placed port measures reflection");
-        assert_eq!(config.ports.len(), 1);
+        assert!(config.ports.is_empty(), "{:?}", config.ports);
     }
 
     #[test]
@@ -342,11 +341,9 @@ mod tests {
 
     /// Ad-hoc mode beside placed ports is refused rather than warned about.
     ///
-    /// The deck's own `P` cards win at the solver, so the table on this form
-    /// never reaches the network — but it does reach the spec's port list, and
-    /// every reader of that list takes it for the run's roster. Running would
-    /// report a network measured on one set of ports under another set's
-    /// reference impedances.
+    /// The deck's own `P` cards are the circuit's ports, and the engine refuses
+    /// node pairs named beside them. The form says so, with the ports named,
+    /// before a run rather than leaving the engine to refuse it.
     #[test]
     fn ad_hoc_mode_beside_placed_ports_refuses_and_says_why() {
         let mut state = dialog();
@@ -385,19 +382,17 @@ mod tests {
     }
 
     /// An impedance the port states as an expression is not a figure this
-    /// surface can normalize to, and the `P` card carries it to the solver
-    /// regardless. The description falls back to the run's reference impedance
-    /// rather than inventing one.
+    /// surface can read, and it need not be: the `P` card carries it to the
+    /// solver, so the roster still resolves.
     #[test]
-    fn a_placed_impedance_that_is_not_a_number_falls_back_to_the_runs_z0() {
+    fn a_placed_impedance_stated_as_an_expression_does_not_stop_the_run() {
         let mut state = dialog();
         choosing(&mut state, SpPortSource::Placed);
         let ports = placed(&[("P1", "port=1 z0={ZL}"), ("P2", "port=2 z0=50")]);
 
         let config = to_config(&state, Some(&ports)).expect("the roster resolves");
 
-        assert_eq!(config.ports[0].z0, None);
-        assert_eq!(config.ports[1].z0, Some(50.0));
+        assert!(config.ports.is_empty(), "{:?}", config.ports);
     }
 
     /// The mode label a placed row states is the derivation's own, not a
