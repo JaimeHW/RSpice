@@ -40,6 +40,8 @@ pub struct FindState {
     pub(crate) current: Option<HitKey>,
     /// The hits the reader unticked, which Replace leaves alone.
     pub(crate) unticked: BTreeSet<HitKey>,
+    /// The text and options the ticks and the current hit belong to.
+    searched: Option<(String, FindOptions)>,
 }
 
 /// One hit, across frames: which text of which object of which cell view.
@@ -79,10 +81,34 @@ impl FindState {
         replaceable(document, found) && !self.unticked.contains(&document.hit_key(found))
     }
 
-    pub fn toggle_tick(&mut self, key: HitKey) {
+    /// Tick or untick a hit of the search for `find`.
+    pub fn toggle_tick(&mut self, find: &str, key: HitKey) {
+        self.follow(find);
         if !self.unticked.remove(&key) {
             self.unticked.insert(key);
         }
+    }
+
+    /// Start the ticks and the current hit afresh when the search is not
+    /// the one they were made in: an untick belongs to its search, as a
+    /// dismissed result does in VS Code's search and replace.
+    pub(crate) fn follow(&mut self, find: &str) {
+        let same = self
+            .searched
+            .as_ref()
+            .is_some_and(|(text, options)| text == find && *options == self.options);
+        if !same {
+            self.forget_hits();
+            self.searched = Some((find.to_owned(), self.options));
+        }
+    }
+
+    /// Forget the ticks and the current hit, as when the project they were
+    /// made in goes away.
+    pub fn forget_hits(&mut self) {
+        self.current = None;
+        self.unticked.clear();
+        self.searched = None;
     }
 
     /// Where the current hit stands among `found`, counting from zero.
@@ -290,6 +316,7 @@ pub(crate) fn step_hit(
     find: &str,
     forward: bool,
 ) {
+    design.find_replace.follow(find);
     let found = match find_hits(find, &design.find_replace, model) {
         Ok(found) => found,
         Err(reason) => {
@@ -420,6 +447,7 @@ pub fn replace_ticked(
     model: &mut Model,
     workbench: &mut WorkbenchSession,
 ) -> Result<(usize, usize), String> {
+    form.follow(find);
     let found = find_hits(find, form, model);
     if let Some(reason) = replace_refusal(form, &found, edit_in_progress, model) {
         return Err(reason);
@@ -446,8 +474,7 @@ pub fn replace_ticked(
         // cell views change as one project step.
         _ => model.replace_text_across_cell_views(&edits)?,
     };
-    form.current = None;
-    form.unticked.clear();
+    form.forget_hits();
     sync_active_schematic(model, workbench);
     Ok((changed, edits.len()))
 }

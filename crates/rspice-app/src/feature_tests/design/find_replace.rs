@@ -197,10 +197,41 @@ fn replace_acts_on_the_ticked_hits() {
     let found = hits_of(&state).expect("query");
     let second = &found[0];
     let key = second.hit_key(&second.matches[1]);
-    state.design.find_replace.toggle_tick(key);
+    state.design.find_replace.toggle_tick("10k", key);
 
     assert_eq!(replace_all(&mut state), Ok((1, 1)));
     assert_eq!(values(&state), ["12k", "10k"]);
+}
+
+/// An untick belongs to the search it was made in: another text or another
+/// project starts every hit ticked again, and a new project opens with an
+/// empty search box rather than the last project's search running.
+#[test]
+fn an_untick_is_forgotten_when_the_search_or_the_project_changes() {
+    let mut state = AppState::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components = vec![part(1, "R1", "10k"), part(2, "R2", "10k")];
+    document.wires.clear();
+    state.model.schematic.init_undo_history();
+    ask(&mut state, "10k", "12k");
+    let found = hits_of(&state).expect("query");
+    let key = found[0].hit_key(&found[0].matches[1]);
+    state.design.find_replace.toggle_tick("10k", key);
+
+    ask(&mut state, "0k", "5k");
+    assert_eq!(replace_all(&mut state), Ok((2, 1)), "R2 is ticked again");
+    assert_eq!(values(&state), ["15k", "15k"]);
+
+    ask(&mut state, "15k", "10k");
+    let found = hits_of(&state).expect("query");
+    let key = found[0].hit_key(&found[0].matches[1]);
+    state.design.find_replace.toggle_tick("15k", key);
+    crate::workbench::app_state::services_access::reset_for_new_project(&mut state);
+    assert_eq!(
+        find_text(&state),
+        "",
+        "the new project's search box is empty"
+    );
 }
 
 fn values(state: &AppState) -> Vec<String> {

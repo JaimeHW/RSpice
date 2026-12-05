@@ -36,6 +36,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     if find.is_empty() && !cx.state.find_replace.replacing {
         return;
     }
+    cx.state.find_replace.follow(&find);
     let found = if find.is_empty() {
         Err("Type the text to find in the search box.".to_owned())
     } else {
@@ -93,7 +94,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 cx.state.find_replace.current = Some(document.hit_key(found_hit));
                 show_hit(cx.state, cx.model, cx.wb, cx.runs, &document, found_hit);
             }
-            Pick::Tick(key) => cx.state.find_replace.toggle_tick(key),
+            Pick::Tick(key) => cx.state.find_replace.toggle_tick(&find, key),
         }
     }
     let response = nav_row_indented_mono_response(

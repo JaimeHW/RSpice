@@ -115,16 +115,22 @@ pub(crate) fn initialize_from_session(state: &mut AppState) {
 
 /// What the Project workspace shows of the project going away: the
 /// feature's selections, and its navigator's filter, which names that
-/// project's libraries, configurations and checkpoints.
+/// project's libraries, configurations and checkpoints. Design's search box
+/// is Find's text, and its hits, ticks and current hit were that project's.
 fn forget_project_presentation(state: &mut AppState) {
+    use rspice_app_state::workbench::workspace::Workspace;
+
     // The project going away had its unsaved work saved or given up.
     autosave::project_left(&mut state.platform);
     state.project.on_project_changed();
-    state
-        .workbench
-        .navigator_trees
-        .filter_mut(rspice_app_state::workbench::workspace::Workspace::Project)
-        .clear();
+    for workspace in [Workspace::Project, Workspace::Design] {
+        state
+            .workbench
+            .navigator_trees
+            .filter_mut(workspace)
+            .clear();
+    }
+    state.design.find_replace.forget_hits();
 }
 
 /// Accept a loaded project as the open one, after resetting what the
