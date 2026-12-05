@@ -32,8 +32,6 @@ const CELL_GAP: f32 = 14.0;
 const ROW_GAP: f32 = 10.0;
 /// Caption track height (label, required marker, modified dot, unit).
 const CAPTION_H: f32 = 15.0;
-/// The side of a check's box, drawn at the start of its target.
-const CHECK_BOX_SIDE: f32 = 14.0;
 /// Gap between a field block's caption, control, and hint tracks.
 const TRACK_GAP: f32 = 3.0;
 /// Reserved hint track for a field whose micro-copy is a single line.
@@ -400,9 +398,6 @@ fn parameters_contents(
     // the part's own value (a resistor's resistance, a transistor's model)
     // wherever its group stands, else on the first control.
     let mut controls: Vec<(String, Id)> = Vec::new();
-    // What of the last row's height lies below what it draws: a row of checks
-    // alone is a control-high target with a smaller box in its middle.
-    let mut trailing_slack = 0.0_f32;
     let inset = if pane.beside_another {
         PANE_INSET
     } else {
@@ -425,7 +420,7 @@ fn parameters_contents(
             // any parameter.
             if !identity_rows.is_empty() {
                 ui.add_space(ROW_GAP);
-                let (drawn, slack) = property_grid(
+                controls.extend(property_grid(
                     ui,
                     &identity_rows,
                     draft,
@@ -433,9 +428,7 @@ fn parameters_contents(
                     quantity_policy,
                     number_locale,
                     browse,
-                );
-                controls.extend(drawn);
-                trailing_slack = slack;
+                ));
             }
             // A group's band reaches the pane's edges, past the form's inset,
             // as the section band above it does.
@@ -449,13 +442,12 @@ fn parameters_contents(
                     || form_group_fold(ui, draft, component_type, group, reach);
                 on_shut_band = !open;
                 if !open {
-                    trailing_slack = 0.0;
                     continue;
                 }
                 if !group.category.is_empty() {
                     ui.add_space(FOLD_ROWS_GAP);
                 }
-                let (drawn, slack) = property_grid(
+                controls.extend(property_grid(
                     ui,
                     &group.rows,
                     draft,
@@ -463,14 +455,11 @@ fn parameters_contents(
                     quantity_policy,
                     number_locale,
                     browse,
-                );
-                controls.extend(drawn);
-                trailing_slack = slack;
+                ));
             }
 
             if component_type.is_pwl_source() {
                 on_shut_band = false;
-                trailing_slack = 0.0;
                 // No heading here: the point table heads itself, and two
                 // stacked headings over one table read as two tables.
                 ui.add_space(GROUP_GAP);
@@ -503,14 +492,13 @@ fn parameters_contents(
                     advanced_count,
                     reach,
                 );
-                trailing_slack = 0.0;
                 if open {
                     for (index, group) in advanced_groups.iter().enumerate() {
                         // The band's rows start clear of it; the groups after
                         // the first are spaced as the ones above it are.
                         ui.add_space(if index == 0 { FOLD_ROWS_GAP } else { GROUP_GAP });
                         property_group_heading(ui, &group.category);
-                        let (drawn, slack) = property_grid(
+                        controls.extend(property_grid(
                             ui,
                             &group.rows,
                             draft,
@@ -518,9 +506,7 @@ fn parameters_contents(
                             quantity_policy,
                             number_locale,
                             browse,
-                        );
-                        controls.extend(drawn);
-                        trailing_slack = slack;
+                        ));
                     }
                 }
             }
@@ -535,7 +521,6 @@ fn parameters_contents(
                 .as_deref()
                 .or(draft.global_error.as_deref())
             {
-                trailing_slack = 0.0;
                 ui.add_space(ROW_GAP);
                 let (rect, _) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
@@ -548,9 +533,8 @@ fn parameters_contents(
                 );
             }
             // As much air under the last thing drawn as over the first
-            // caption's ink. A trailing row of checks already has the lower
-            // half of its target under its boxes; that counts towards it.
-            ui.add_space((FORM_BOTTOM_AIR - trailing_slack).max(0.0));
+            // caption's ink.
+            ui.add_space(FORM_BOTTOM_AIR);
         });
     let primary = rspice_design::properties::component::get_primary_property_name(component_type);
     controls
@@ -807,10 +791,7 @@ fn group_by_category(properties: &[PropertyDefinition]) -> Vec<PropertyGroup> {
 }
 
 /// Lay one category out on the two-column field grid, from its first row's
-/// top to its last row's bottom. Returns each control it drew, by property,
-/// and how much of the last row's height lies under what it draws: half a
-/// control's height
-/// less half a box, for a row of checks alone, and nothing otherwise.
+/// top to its last row's bottom. Returns each control it drew, by property.
 ///
 /// Rows are packed first, then measured, so every field block on a row shares
 /// one height and the columns below it stay aligned no matter how long an
@@ -823,9 +804,7 @@ fn property_grid(
     quantity_policy: QuantityPresentationPolicy,
     number_locale: UiNumberLocale,
     browse: &mut impl FnMut(PropertyBrowseRequest<'_>, &mut ComponentPropertyDraft),
-) -> (Vec<(String, Id)>, f32) {
-    let control_h = Tokens::get(ui.ctx()).metrics.ctl_h;
-    let mut slack = 0.0;
+) -> Vec<(String, Id)> {
     let available = ui.available_width();
     let columns = if available >= MIN_CELL_WIDTH * 2.0 + CELL_GAP {
         2
@@ -859,11 +838,6 @@ fn property_grid(
                 field_block_height(ui, definition, draft, advisories, *width)
             })
             .fold(0.0_f32, f32::max);
-        slack = if row.iter().all(is_check) && height <= control_h {
-            (control_h - CHECK_BOX_SIDE) * 0.5
-        } else {
-            0.0
-        };
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = CELL_GAP;
@@ -892,7 +866,7 @@ fn property_grid(
             }
         });
     }
-    (controls, slack)
+    controls
 }
 
 /// Pack definitions into grid rows, honoring each field's column span.
@@ -966,12 +940,9 @@ fn field_block_height(
     width: f32,
 ) -> f32 {
     let control_h = Tokens::get(ui.ctx()).metrics.ctl_h;
-    // A check carries its name beside its box, so it has no caption track.
-    let caption_h = if is_check(definition) {
-        0.0
-    } else {
-        CAPTION_H + TRACK_GAP
-    };
+    // A switch is captioned as every other field is, so its control stands on
+    // the row line the fields beside it stand on.
+    let caption_h = CAPTION_H + TRACK_GAP;
     let hint = field_hint(definition, draft, advisories);
     // A field with nothing to report takes no hint track at all. Reserving
     // one kept a blank line under every field for the few that ever use it.
@@ -984,12 +955,6 @@ fn field_block_height(
         .y
         .max(HINT_LINE_H);
     caption_h + control_h + TRACK_GAP + hint_h
-}
-
-/// Whether `definition` is drawn as a check: a box with its name beside it,
-/// not a caption over a lone box.
-fn is_check(definition: &PropertyDefinition) -> bool {
-    definition.prop_type == PropertyType::Boolean
 }
 
 /// The micro-copy under one field: its validation error when it has one, and
@@ -1115,10 +1080,7 @@ fn render_property_field(
     let part = drafted_part(draft);
 
     ui.set_width(width);
-    let check = is_check(def);
-    if !check {
-        field_caption(ui, def, is_modified, error.is_some(), width);
-    }
+    field_caption(ui, def, is_modified, error.is_some(), width);
 
     let mut changed_value = None;
     let mut numeric_text = None;
@@ -1131,10 +1093,7 @@ fn render_property_field(
         // The button as it will be drawn, measured. A 58-point allowance for
         // it was eight short, so the row ran past the column's edge and every
         // grid after it was laid out that much wider than the ones above.
-        let editor_width = if check {
-            // A check is the kit's switch, its name after it.
-            rspice_ui_kit::widgets::SWITCH_WIDTH
-        } else if has_browser {
+        let editor_width = if has_browser {
             (ui.available_width() - browse_button.measured_width(ui) - ui.spacing().item_spacing.x)
                 .max(60.0)
         } else {
@@ -1155,10 +1114,6 @@ fn render_property_field(
         numeric_text = editor.numeric_text;
         numeric_parse_error = editor.parse_error;
         editor_id = editor.control_id;
-        if check {
-            let rest = ui.available_width();
-            field_caption(ui, def, is_modified, error.is_some(), rest);
-        }
         if has_browser && browse_button.show(ui).clicked() {
             browse_clicked = true;
         }
