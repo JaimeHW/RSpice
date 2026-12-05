@@ -127,10 +127,22 @@ pub fn has_file_extension(path: &std::path::Path, expected_ext: &str) -> bool {
 /// Give a chosen destination its expected extension. Every save path goes
 /// through this one rule, because a document saved without its expected
 /// extension is a document the next open will not find.
+///
+/// The extension is added to the name as typed, never put in place of what
+/// follows its last dot: `LNA rev 1.2` is `LNA rev 1.2.pdf`, not `LNA rev
+/// 1.pdf`, a file the save dialog never asked about overwriting.
 pub fn ensure_file_extension(path: &mut std::path::PathBuf, expected_ext: &str) {
-    if !has_file_extension(path, expected_ext) {
-        path.set_extension(expected_ext);
+    if has_file_extension(path, expected_ext) {
+        return;
     }
+    let Some(name) = path.file_name() else {
+        path.set_extension(expected_ext);
+        return;
+    };
+    let mut name = name.to_os_string();
+    name.push(".");
+    name.push(expected_ext);
+    path.set_file_name(name);
 }
 
 type Mailbox<T> = Arc<Mutex<Option<Outcome<T>>>>;
@@ -532,6 +544,23 @@ mod tests {
         subject: "the spec sheet",
         fallback_name: "spec-sheet.csv",
     };
+
+    /// A name the save dialog returned keeps every character the user typed,
+    /// dots included; only a missing extension is added.
+    #[test]
+    fn a_chosen_name_keeps_its_dots_and_gains_the_extension() {
+        for (chosen, saved) in [
+            ("LNA rev 1.2", "LNA rev 1.2.pdf"),
+            ("opamp.pdfa", "opamp.pdfa.pdf"),
+            ("review-output", "review-output.pdf"),
+            ("plots/amp.PDF", "plots/amp.PDF"),
+            ("amp.pdf", "amp.pdf"),
+        ] {
+            let mut path = std::path::PathBuf::from(chosen);
+            ensure_file_extension(&mut path, "pdf");
+            assert_eq!(path, std::path::PathBuf::from(saved), "{chosen}");
+        }
+    }
 
     #[test]
     fn the_ceiling_is_measured_on_bytes_not_on_decoded_text() {
