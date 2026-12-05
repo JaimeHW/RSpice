@@ -624,14 +624,9 @@ impl CommandSet for ProjectCommand {
                 cx.state.project_page = page;
             }
             Self::CreateSymbol => open_create_symbol_dialog(cx.state, cx.model, cx.wb),
-            // The History page, on the newest revision of the schematic in
-            // front when it has one.
             Self::RevisionHistory => {
                 cx.wb.activate(Workspace::Project);
                 cx.state.project_page = ProjectPage::History;
-                if let Some(key) = revision_history::newest_front_revision(cx.model) {
-                    cx.state.project_history_selection = Some(key);
-                }
             }
             // The project's properties are edited in the project inspector,
             // beside the Overview, which selects nothing: the inspector is

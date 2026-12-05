@@ -209,8 +209,7 @@ pub struct ProjectState {
     /// checkpoint's identity, a journal record's key or a damaged
     /// checkpoint's.
     pub project_history_selection: Option<String>,
-    /// The History page: its filter, kind and table, the journal's rows and
-    /// what it asks about a schematic revision.
+    /// The History page: its filter, kind and table and the journal's rows.
     pub history: Box<crate::workbench::project::revision_history::HistoryPageState>,
     /// The Overview's outputs table: its sized columns, selection and
     /// scroll. Presentation only; they belong to the open project.

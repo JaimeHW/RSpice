@@ -118,9 +118,6 @@ fn journal_record(ui: &mut Ui, record: &ProjectAuditRow) {
     if !record.change.is_empty() {
         property_row(ui, "Change", &record.change);
     }
-    if let Some(view) = &record.view {
-        property_row(ui, "View", &view.display_path());
-    }
     property_row(ui, "Revision", &record.revision);
     if !record.actor.is_empty() {
         property_row(ui, "Author", &record.actor);

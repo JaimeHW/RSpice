@@ -53,7 +53,6 @@ pub mod workbench {
     pub(crate) use routing::surface_route::SurfaceRoute;
 
     pub mod app {
-        pub(crate) use rspice_app_state::workbench::app::schematic::edit_authority::SchematicEditAuthority;
         pub(crate) use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
 
         pub mod dialogs {

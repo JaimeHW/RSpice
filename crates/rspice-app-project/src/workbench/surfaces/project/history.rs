@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use super::recovery::{self, CATALOG_UNREADABLE, CheckpointWork, RecoveryIntent, restore_refusal};
 use super::*;
-use crate::state::CellViewRef;
 use crate::ui::icons::Icon;
 use crate::ui::widgets::table::{
     CELL_PAD, Cell, Column, DataTable, RowKey, SORT_MARK_ROOM, SortKey, TABLE_EDGE_INSET,
@@ -32,8 +31,7 @@ use crate::workbench::lifecycle::project_checkpoint::{
     ProjectCheckpointSummary, TechnologyRestore, normalized_note, technology_restore,
 };
 use crate::workbench::project::revision_history::{
-    HistoryKind, HistoryList, HistoryListSource, HistoryRow, ProjectAuditRow, ask_revision_restore,
-    finish_pending_restore, kept_audit_rows, restore_revision, restore_target, revision_comparison,
+    HistoryKind, HistoryList, HistoryListSource, HistoryRow, ProjectAuditRow, kept_audit_rows,
     set_aside_key,
 };
 use crate::workbench::slots::ProjectState;
@@ -58,9 +56,8 @@ const ONLY_CHECKPOINTS_NOTE: &str = "Only a checkpoint takes a note.";
 const REVISIONS_STAY: &str =
     "A saved revision stays with the project; only a checkpoint can be deleted.";
 const DAMAGED_UNREADABLE: &str = "A damaged checkpoint cannot be read; delete it.";
-const NOT_COMPARABLE: &str =
-    "Only a checkpoint or a schematic revision is compared with the project as it is.";
-const NOT_RESTORABLE: &str = "Only a checkpoint or a schematic revision can be restored.";
+const NOT_COMPARABLE: &str = "Only a checkpoint is compared with the project as it is.";
+const NOT_RESTORABLE: &str = "Only a checkpoint can be restored.";
 const AUTOSAVE_UNPINNED: &str = "The next save removes an autosave, so it cannot be pinned.";
 const UNWRITABLE: &str =
     "The checkpoint folder cannot be read, so no checkpoint can be written to it.";
@@ -274,10 +271,7 @@ fn journal_row(row: &ProjectAuditRow) -> HistoryRow {
         made_unix_ms: row.made_unix_ms,
         when: row.time.clone(),
         change: row.change.clone(),
-        subject: row
-            .view
-            .as_ref()
-            .map_or_else(|| PROJECT.to_owned(), CellViewRef::display_path),
+        subject: PROJECT.to_owned(),
         revision: row.revision.clone(),
         pinned: false,
         note: String::new(),
@@ -548,24 +542,10 @@ impl RowActions {
                 delete: busy,
                 save_as: None,
             },
-            kind => {
-                let schematic = kind == HistoryKind::Schematic;
-                let restore = if schematic {
-                    cx.state
-                        .history
-                        .rows
-                        .iter()
-                        .find(|record| record.key == row.key)
-                        .map_or_else(
-                            || refused(NOT_RESTORABLE),
-                            |record| restore_target(record, cx.model).err(),
-                        )
-                } else {
-                    refused(NOT_RESTORABLE)
-                };
+            HistoryKind::SimulationPlan | HistoryKind::ModelsAndPdk | HistoryKind::Annotation => {
                 Self {
-                    compare: (!schematic).then(|| NOT_COMPARABLE.to_owned()),
-                    restore,
+                    compare: refused(NOT_COMPARABLE),
+                    restore: refused(NOT_RESTORABLE),
                     pin: refused(ONLY_CHECKPOINTS_PIN),
                     pinned: false,
                     note: refused(ONLY_CHECKPOINTS_NOTE),
@@ -930,11 +910,11 @@ fn menu_item(ui: &mut Ui, label: &str, key: Option<&str>, refusal: Option<&str>)
     taken
 }
 
-/// What a row is: a checkpoint, a damaged one, or a record of the journal.
+/// What a row a question can be asked of is: a checkpoint, or a damaged
+/// one.
 enum Subject {
     Checkpoint(Box<ProjectCheckpointSummary>),
     SetAside(ProjectCheckpointQuarantine),
-    Journal(ProjectAuditRow),
 }
 
 fn subject(cx: &Cx<'_, ProjectFeature>, key: &str) -> Option<Subject> {
@@ -953,13 +933,7 @@ fn subject(cx: &Cx<'_, ProjectFeature>, key: &str) -> Option<Subject> {
     {
         return Some(Subject::SetAside(artifact.clone()));
     }
-    cx.state
-        .history
-        .rows
-        .iter()
-        .find(|row| row.key == key)
-        .cloned()
-        .map(Subject::Journal)
+    None
 }
 
 /// Carry out what the reader asked: the row asked about becomes the
@@ -993,12 +967,8 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, asked: Asked) {
         (Asked::Compare(_), Subject::Checkpoint(checkpoint)) => {
             RecoveryIntent::Compare(*checkpoint)
         }
-        (Asked::Compare(_), Subject::Journal(record)) => return compare_revision(cx, &record),
         (Asked::Restore(_), Subject::Checkpoint(checkpoint)) => {
             RecoveryIntent::AskRestore(*checkpoint)
-        }
-        (Asked::Restore(_), Subject::Journal(record)) => {
-            return ask_revision_restore(&mut cx.state.history, cx.model, record.key);
         }
         (Asked::Pin(_, pinned), Subject::Checkpoint(checkpoint)) => {
             RecoveryIntent::Pin(*checkpoint, pinned)
@@ -1016,24 +986,6 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, asked: Asked) {
         _ => return,
     };
     intent.execute(ctx, cx);
-}
-
-/// Compare a schematic revision with its view's drawing as it stands: what
-/// changed is listed in a dialog, and a drawing that did not change is said
-/// to match on the status line.
-fn compare_revision(cx: &mut Cx<'_, ProjectFeature>, record: &ProjectAuditRow) {
-    match revision_comparison(record, cx.model) {
-        Ok(found) if found.delta.is_empty() => {
-            let path = record
-                .view
-                .as_ref()
-                .map(CellViewRef::display_path)
-                .unwrap_or_default();
-            cx.wb.prompt(format!("{path} matches this revision."));
-        }
-        Ok(found) => cx.state.history.revision_comparison = Some(found),
-        Err(error) => cx.model.report_failure("Could not compare", error),
-    }
 }
 
 /// Keep `note` on the checkpoint `checkpoint`, as the inspector's Note field
@@ -1074,8 +1026,8 @@ pub fn record_title(project: &ProjectState) -> &'static str {
 }
 
 /// Whether the page asks the reader something: whether to restore, delete
-/// or note a checkpoint, what a comparison found, the new project a
-/// checkpoint was saved as, or whether to restore a schematic revision.
+/// or note a checkpoint, what a comparison found, or the new project a
+/// checkpoint was saved as.
 pub fn asking(project: &ProjectState) -> bool {
     let recovery = &project.project_checkpoint_recovery;
     recovery.restore_review.is_some()
@@ -1083,15 +1035,10 @@ pub fn asking(project: &ProjectState) -> bool {
         || recovery.note_draft.is_some()
         || recovery.comparison.is_some()
         || recovery.saved_copy.is_some()
-        || project.history.revision_restore.is_some()
-        || project.history.revision_comparison.is_some()
 }
 
-/// The page's questions, one at a time, each a small dialog: and a
-/// schematic revision's restore that opened its view, carried out once the
-/// view is in front.
+/// The page's questions, one at a time, each a small dialog.
 pub fn dialogs(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
-    finish_pending_restore(cx);
     let recovery = &cx.state.project_checkpoint_recovery;
     if let Some(id) = recovery.restore_review {
         restore_checkpoint_dialog(ctx, cx, id);
@@ -1103,10 +1050,6 @@ pub fn dialogs(cx: &mut Cx<'_, ProjectFeature>, ctx: &Context) {
         comparison_dialog(ctx, cx);
     } else if let Some((_, path)) = recovery.saved_copy.clone() {
         saved_copy_dialog(ctx, cx, &path);
-    } else if cx.state.history.revision_restore.is_some() {
-        revision_restore_dialog(ctx, cx);
-    } else if cx.state.history.revision_comparison.is_some() {
-        revision_comparison_dialog(ctx, cx);
     }
 }
 
@@ -1416,131 +1359,6 @@ fn saved_copy_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, path: &std:
     intent.execute(ctx, cx);
 }
 
-/// The journal row a schematic revision's question is about.
-fn asked_record(cx: &Cx<'_, ProjectFeature>, key: &str) -> Option<ProjectAuditRow> {
-    cx.state
-        .history
-        .rows
-        .iter()
-        .find(|row| row.key == key)
-        .cloned()
-}
-
-/// Whether to restore a schematic revision: that view's drawing goes back to
-/// it, one step of Undo, and nothing else in the project changes.
-fn revision_restore_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
-    let Some(asked) = cx.state.history.revision_restore.clone() else {
-        return;
-    };
-    let Some(record) = asked_record(cx, &asked.key) else {
-        cx.state.history.revision_restore = None;
-        return;
-    };
-    let path = record
-        .view
-        .as_ref()
-        .map(CellViewRef::display_path)
-        .unwrap_or_default();
-    let what = format!(
-        "Only the drawing of {path} goes back to this revision; the rest of the project stays \
-         as it is. Undo takes it back."
-    );
-    let choice = CommandForm::new("Restore schematic revision", "Restore")
-        .describe(&what)
-        .wide()
-        .status(asked.error.as_deref().map_or(Ok(None), Err))
-        .show(ctx, |rows| {
-            rows.value("View", &path);
-            rows.value_mono("Revision", &record.revision);
-            if !record.time.is_empty() {
-                rows.value("Made", &record.time);
-            }
-            rows.derived(&what);
-            None
-        });
-    match choice {
-        DialogChoice::Primary => {
-            if let Err(error) = restore_revision(cx, &record)
-                && let Some(asked) = &mut cx.state.history.revision_restore
-            {
-                asked.error = Some(error);
-            }
-        }
-        DialogChoice::Ghost | DialogChoice::Cancelled => {
-            cx.state.history.revision_restore = None;
-        }
-        DialogChoice::Secondary | DialogChoice::None => {}
-    }
-}
-
-/// What changed in a schematic view's drawing since one of its revisions,
-/// object by object; and the offer to restore the revision.
-fn revision_comparison_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
-    let Some(found) = cx.state.history.revision_comparison.clone() else {
-        return;
-    };
-    let Some(record) = asked_record(cx, &found.key) else {
-        cx.state.history.revision_comparison = None;
-        return;
-    };
-    let refusal = restore_target(&record, cx.model).err();
-    let mut changes = found.delta.changes.iter().collect::<Vec<_>>();
-    changes.sort_by_key(|change| (change.domain, change.kind));
-    let rows = changes
-        .iter()
-        .map(|change| {
-            let object = if change.detail.is_empty() {
-                change.name.clone()
-            } else {
-                format!("{}: {}", change.name, change.detail)
-            };
-            vec![
-                change.kind.label().to_owned(),
-                change.domain.label().to_owned(),
-                object,
-            ]
-        })
-        .collect::<Vec<_>>();
-    let choice = CommandForm::new("Compare schematic revision", RESTORE)
-        .describe(&found.sides)
-        .wide()
-        .cancel_label("Close")
-        .primary_on_enter(false)
-        .primary_enabled(refusal.is_none())
-        .status(Ok(refusal.as_deref()))
-        .show(ctx, |form| {
-            form.derived(&found.sides);
-            form.table(
-                &[
-                    TableColumn {
-                        header: "Change",
-                        mono: false,
-                    },
-                    TableColumn {
-                        header: "Part",
-                        mono: false,
-                    },
-                    TableColumn {
-                        header: "Object",
-                        mono: false,
-                    },
-                ],
-                &rows,
-            );
-            None
-        });
-    match choice {
-        DialogChoice::Primary => {
-            cx.state.history.revision_comparison = None;
-            ask_revision_restore(&mut cx.state.history, cx.model, record.key);
-        }
-        DialogChoice::Ghost | DialogChoice::Cancelled => {
-            cx.state.history.revision_comparison = None;
-        }
-        DialogChoice::Secondary | DialogChoice::None => {}
-    }
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
@@ -1559,9 +1377,6 @@ mod tests {
             change: change.to_owned(),
             affected_evidence: String::new(),
             status: "Retained".to_owned(),
-            schematic_revision: None,
-            view: None,
-            current: false,
         }
     }
 
