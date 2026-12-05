@@ -343,22 +343,29 @@ fn shown_value(value: &RunSetValue) -> String {
 }
 
 /// The editor's rows on an entry card: the List | Range switch where the
-/// axis takes a range; the list's table, its wells named `name` and their
-/// row's number and holding values in `unit`, or the range's fields and,
-/// in their column, the values it runs; then the line counting the points
-/// `reckoning` found, on one line: naming the other axes where that fits,
-/// their counts alone where it does not, since the table beside the card
-/// names them. `caret` names the row of the list that takes the keyboard next.
-/// Escape, from any of its fields, is the card's. Returns the field that
-/// takes the caret as the card opens, where a range has one.
+/// axis takes a range; the list's table, headed by its `quantity` and
+/// `unit`, its values named `name` and their row's number, or the range's
+/// fields and the same table of the values it runs, read only; then the
+/// line counting the points `reckoning` found, on one line: naming the
+/// other axes where that fits, their counts alone where it does not, since
+/// the table beside the card names them. `caret` names the row of the list
+/// that takes the keyboard next. Escape, from any of its fields, is the
+/// card's. Returns the field that takes the caret as the card opens, where a
+/// range has one.
 pub fn edit(
     rows: &mut CanvasEntryRows<'_>,
     draft: &mut ValuesDraft,
     caret: &mut Option<usize>,
     name: &str,
+    quantity: &str,
     unit: &str,
     reckoning: &Reckoning,
 ) -> Option<Id> {
+    let head = if unit.is_empty() {
+        quantity.to_owned()
+    } else {
+        format!("{quantity} ({unit})")
+    };
     if draft.takes_range() {
         let mut form = usize::from(draft.range);
         if rows.segmented("axis-values.form", &["List", "Range"], &mut form) {
@@ -387,12 +394,13 @@ pub fn edit(
             Spacing::Log => rows.quantity("Points", &mut draft.points, "per decade"),
         };
         let runs = &reckoning.runs;
-        rows.under_controls(|ui| {
+        rows.block(|ui| {
             value_rows(
                 ui,
                 "axis-values.runs",
-                runs.len(),
+                &head,
                 unit,
+                runs.len(),
                 RANGE_ROWS_SHOWN,
                 |index| shown_value(&runs[index]),
             );
@@ -404,7 +412,7 @@ pub fn edit(
         )
     } else {
         let listed = rows.block(|ui| {
-            ValueList::new("axis-values.values", name, unit, "+ Add value")
+            ValueList::new("axis-values.values", name, &head, "+ Add value")
                 .problems(&reckoning.problems)
                 .show(ui, &mut draft.values, caret)
         });
@@ -412,13 +420,15 @@ pub fn edit(
     };
     rows.derived_flush_fitting(&reckoning.line, &reckoning.counts);
     // Escape is the card's: it closes the card, and whatever is selected
-    // behind it stays as it was.
+    // behind it stays as it was. Up and Down are the list's, from row to
+    // row.
     if let Some(response) = &typing {
         response.ctx.memory_mut(|memory| {
             memory.set_focus_lock_filter(
                 response.id,
                 egui::EventFilter {
                     horizontal_arrows: true,
+                    vertical_arrows: true,
                     escape: true,
                     ..Default::default()
                 },

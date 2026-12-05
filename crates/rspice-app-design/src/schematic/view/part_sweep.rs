@@ -255,6 +255,11 @@ pub(crate) fn show(
     let shown = shown_path(&open.part);
     let title = format!("Sweep {shown} \u{b7} {noun}");
     let name = format!("{shown} {noun}");
+    let mut letters = noun.chars();
+    let quantity: String = letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default();
     let run_set = &state.model.sim_setup.run_set;
     let held = axis_of(run_set, &open.part, &open.parameter).is_some();
     // The axis the card writes, on a copy of the run set: the one setting
@@ -310,6 +315,7 @@ pub(crate) fn show(
                 &mut entry.draft,
                 &mut entry.caret,
                 &name,
+                &quantity,
                 &unit,
                 &reckoning,
             )

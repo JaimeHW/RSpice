@@ -237,17 +237,6 @@ impl<'u> CanvasEntryRows<'u> {
         body(self.ui)
     }
 
-    /// [`Self::block`] in the control column alone, under the labelled rows'
-    /// controls: for rows that read as a column of the fields above them.
-    pub fn under_controls<R>(&mut self, body: impl FnOnce(&mut Ui) -> R) -> R {
-        self.block(|ui| {
-            let mut column = ui.available_rect_before_wrap();
-            column.min.x += LABEL_COL + LABEL_GAP;
-            ui.scope_builder(egui::UiBuilder::new().max_rect(column), body)
-                .inner
-        })
-    }
-
     /// One dropdown. Returns the picked index when the reader picked one.
     pub fn select(
         &mut self,
@@ -933,80 +922,5 @@ mod tests {
             ),
             [counts]
         );
-    }
-
-    /// Values listed read only under a card's fields, in their column, stand
-    /// where the fields' own words do: each value where a field's text
-    /// starts, its unit where the field's unit stands.
-    #[test]
-    fn values_under_the_controls_line_up_with_the_fields_above() {
-        let ctx = Context::default();
-        crate::Theme::default().apply(&ctx);
-        let mut from = "1k".to_owned();
-        let mut shapes = Vec::new();
-        for _ in 0..3 {
-            shapes = ctx
-                .run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(1024.0, 640.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        CanvasEntry::new("test.values", "Values", egui::pos2(100.0, 100.0)).show(
-                            ctx,
-                            |rows| {
-                                rows.quantity("From", &mut from, "\u{3a9}");
-                                rows.under_controls(|ui| {
-                                    crate::widgets::value_rows(
-                                        ui,
-                                        "test.values.runs",
-                                        2,
-                                        "\u{3a9}",
-                                        5,
-                                        |index| ["2k", "3k"][index].to_owned(),
-                                    );
-                                });
-                                None
-                            },
-                        );
-                    },
-                )
-                .shapes;
-        }
-        // Where each painted word starts and ends.
-        let words = |wanted: &str| -> Vec<(f32, f32)> {
-            shapes
-                .iter()
-                .filter_map(|clipped| match &clipped.shape {
-                    egui::Shape::Text(text) if text.galley.text() == wanted => {
-                        Some((text.pos.x, text.pos.x + text.galley.size().x))
-                    }
-                    _ => None,
-                })
-                .collect()
-        };
-        let field = words("1k");
-        assert_eq!(field.len(), 1, "the field's value is painted once");
-        for value in ["2k", "3k"] {
-            let row = words(value);
-            assert_eq!(row.len(), 1, "{value} is painted once");
-            assert!(
-                (row[0].0 - field[0].0).abs() < 0.5,
-                "{value} starts at {} where the field's text starts at {}",
-                row[0].0,
-                field[0].0
-            );
-        }
-        let units = words("\u{3a9}");
-        assert_eq!(units.len(), 3, "the field's unit and each row's");
-        for unit in &units {
-            assert!(
-                (unit.1 - units[0].1).abs() < 0.5,
-                "the units end at one x: {units:?}"
-            );
-        }
     }
 }

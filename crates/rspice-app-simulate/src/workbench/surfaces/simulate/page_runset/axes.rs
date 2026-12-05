@@ -1127,6 +1127,7 @@ fn values_editor(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
                 &mut popover.draft,
                 &mut popover.caret,
                 &name,
+                &name,
                 unit,
                 &reckoning,
             )
