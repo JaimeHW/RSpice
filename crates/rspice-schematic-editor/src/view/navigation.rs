@@ -222,7 +222,15 @@ impl CanvasNavigation {
 /// pathological driver spike is bounded before the exponential curve.
 const WHEEL_ZOOM_EXPONENT_PER_POINT: f64 = 0.00065;
 const WHEEL_ZOOM_MAX_DELTA_PER_EVENT: f32 = 240.0;
-const WHEEL_ZOOM_LINE_POINTS: f32 = 40.0;
+/// One wheel notch is 100 points of travel, the step a browser reports for
+/// a notch at Windows' default three lines, so a notch zooms and scrolls
+/// alike in the app and in the browser. The desktop reports a notch as one
+/// line; a browser that counts lines (Firefox) means a line of text, three
+/// to the notch.
+#[cfg(not(target_arch = "wasm32"))]
+const WHEEL_ZOOM_LINE_POINTS: f32 = 100.0;
+#[cfg(target_arch = "wasm32")]
+const WHEEL_ZOOM_LINE_POINTS: f32 = 100.0 / 3.0;
 const WHEEL_ZOOM_PAGE_POINTS: f32 = 240.0;
 
 pub fn primary_pan_modifier_down(ui: &Ui) -> bool {
@@ -951,7 +959,11 @@ mod tests {
             let (zoom, pan) = wheel_once(scroll, modifiers);
             assert_eq!(zoom != 1.0, expect_zoom, "{modifiers:?}");
             if !expect_zoom {
-                assert_eq!(pan, (0.0, -40.0), "wheel down shows what is below");
+                assert_eq!(
+                    pan,
+                    (0.0, f64::from(-WHEEL_ZOOM_LINE_POINTS)),
+                    "wheel down shows what is below"
+                );
             }
         }
         let (zoom, _) = wheel_once(CanvasNavigation::default(), egui::Modifiers::NONE);
@@ -1038,6 +1050,26 @@ mod tests {
         );
         assert_eq!((zoom, pan), (1.0, (0.0, -120.0)));
     }
+    /// A desktop wheel notch, one line, zooms as far as a browser's notch of
+    /// 100 points, and far enough to see: about 6 %, where it was 2.6 %.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_desktop_notch_zooms_as_far_as_a_browser_notch() {
+        let (desktop, _) = wheel_once(CanvasNavigation::default(), egui::Modifiers::NONE);
+        let (browser, _) = navigate_once(
+            CanvasNavigation::default(),
+            egui::Modifiers::NONE,
+            Event::MouseWheel {
+                unit: MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -100.0),
+                phase: TouchPhase::Move,
+                modifiers: egui::Modifiers::NONE,
+            },
+        );
+        assert!((desktop - browser).abs() < 1e-12, "{desktop} vs {browser}");
+        assert!(desktop < 0.95, "one notch is a visible step: {desktop}");
+    }
+
     /// One notch of wheel-down over the middle of a canvas, returning the
     /// zoom and pan it leaves behind.
     fn wheel_once(navigation: CanvasNavigation, modifiers: egui::Modifiers) -> (f64, (f64, f64)) {
