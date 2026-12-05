@@ -78,7 +78,6 @@ impl Default for GridSnapRoutingDraft {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GridSnapRoutingFocusTarget {
     SnapSpacing,
-    SnapTargets,
 }
 
 /// Application-modal transactional owner for the schematic canvas settings
@@ -204,14 +203,6 @@ impl GridSnapRoutingCommitError {
     }
 }
 
-pub(crate) const fn any_snap_target_enabled(snap: &crate::state::SnapEngine) -> bool {
-    snap.snap_to_grid
-        || snap.snap_to_terminals
-        || snap.snap_to_junctions
-        || snap.snap_to_wire_endpoints
-        || snap.snap_to_wire_segments
-}
-
 /// Why 45° and free routing are unavailable under an orthogonal policy.
 pub(crate) const ANGLED_ROUTING_REASON: &str = "45\u{00b0} and free routing need the any-angle junction policy; \
      this document keeps its wiring and junctions orthogonal.";
@@ -277,11 +268,12 @@ fn grid_snap_routing_rows(
         rows.derived("Only Free applies here: this view cannot change the document pitch.");
     }
 
+    // The spacing is the grid's switch: a pitch snaps to that grid, Free to
+    // none, so the grid is not ticked again among the targets.
     let snap = &mut transaction.draft.snap_engine;
     if rows.checks(
         "Snap targets",
         &mut [
-            ("Grid intersections", &mut snap.snap_to_grid),
             ("Terminals", &mut snap.snap_to_terminals),
             ("Junctions", &mut snap.snap_to_junctions),
             ("Wire endpoints", &mut snap.snap_to_wire_endpoints),
@@ -427,7 +419,6 @@ pub(crate) mod tests {
         draft.grid_style = GridStyle::Lines;
         draft.snap_spacing = GridSnapSpacingChoice::Mm1_25;
         draft.snap_engine.snap_radius = 9;
-        draft.snap_engine.snap_to_grid = false;
         draft.snap_engine.snap_to_terminals = false;
         draft.snap_engine.snap_to_junctions = false;
         draft.snap_engine.snap_to_wire_endpoints = false;
@@ -453,13 +444,14 @@ pub(crate) mod tests {
             9
         );
         assert!(
-            !state
+            state
                 .model
                 .schematic
                 .session
                 .editor
                 .snap_engine
-                .snap_to_grid
+                .snap_to_grid,
+            "a pitch snaps to its grid"
         );
         assert!(
             !state
@@ -752,12 +744,6 @@ pub(crate) mod tests {
         ));
         state.design.grid_snap_routing.draft.grid_style = GridStyle::Lines;
         state.design.grid_snap_routing.draft.snap_spacing = GridSnapSpacingChoice::Mm1_25;
-        state
-            .design
-            .grid_snap_routing
-            .draft
-            .snap_engine
-            .snap_to_grid = false;
 
         let error = commit_grid_snap_routing(&mut state).expect_err("read-only pitch must fail");
 
@@ -930,39 +916,49 @@ pub(crate) mod tests {
         }
     }
 
+    /// The spacing is the grid's one switch. A pitch applied with every
+    /// object target unticked still snaps to that grid and the form reopens
+    /// on it; Free reopens on Free. A separate grid tick used to disagree
+    /// with the spacing: unticked under 2.5 mm, the form reopened on Free.
     #[test]
-    fn enabled_spacing_requires_at_least_one_actionable_snap_target() {
+    fn the_snap_spacing_reopens_as_applied_whatever_the_object_targets() {
+        use crate::state::Point;
         let mut state = DesignTestHost::default();
-        let original_snap = state.model.schematic.session.editor.snap_engine.clone();
-        assert!(open_grid_snap_routing_dialog(
-            &mut state.design.grid_snap_routing,
-            state.design.grid,
-            &state.model,
-            &mut state.workbench
-        ));
-        let draft = &mut state.design.grid_snap_routing.draft;
-        draft.grid_style = GridStyle::Lines;
-        draft.snap_spacing = GridSnapSpacingChoice::Mm1_25;
-        draft.snap_engine.snap_to_grid = false;
-        draft.snap_engine.snap_to_terminals = false;
-        draft.snap_engine.snap_to_junctions = false;
-        draft.snap_engine.snap_to_wire_endpoints = false;
-        draft.snap_engine.snap_to_wire_segments = false;
+        for choice in [GridSnapSpacingChoice::Mm1_25, GridSnapSpacingChoice::Free] {
+            assert!(open_grid_snap_routing_dialog(
+                &mut state.design.grid_snap_routing,
+                state.design.grid,
+                &state.model,
+                &mut state.workbench
+            ));
+            let draft = &mut state.design.grid_snap_routing.draft;
+            draft.snap_spacing = choice;
+            draft.snap_engine.snap_to_terminals = false;
+            draft.snap_engine.snap_to_junctions = false;
+            draft.snap_engine.snap_to_wire_endpoints = false;
+            draft.snap_engine.snap_to_wire_segments = false;
 
-        let error =
-            commit_grid_snap_routing(&mut state).expect_err("empty target set must fail closed");
+            assert!(commit_grid_snap_routing(&mut state).is_ok(), "{choice:?}");
+            let free = choice == GridSnapSpacingChoice::Free;
+            let snap = &state.model.schematic.session.editor.snap_engine;
+            assert_eq!(snap.snap_to_grid, !free, "{choice:?} snaps to its grid");
+            if !free {
+                let snapped =
+                    snap.find_snap_target_resolved(Point::new(6, 6), &[], &[], &[], |_| None);
+                assert_eq!(snapped.snapped_position, Point::new(5, 5));
+            }
 
-        assert!(error.message.contains("at least one snap target"));
-        assert_eq!(
-            error.focus_target,
-            Some(GridSnapRoutingFocusTarget::SnapTargets)
-        );
-        assert_eq!(state.design.grid, GridStyle::Dots);
-        assert_eq!(
-            state.model.schematic.session.editor.snap_engine,
-            original_snap
-        );
-        assert!(!state.model.schematic.can_undo());
-        assert!(state.design.grid_snap_routing.open);
+            assert!(open_grid_snap_routing_dialog(
+                &mut state.design.grid_snap_routing,
+                state.design.grid,
+                &state.model,
+                &mut state.workbench
+            ));
+            assert_eq!(
+                state.design.grid_snap_routing.draft.snap_spacing, choice,
+                "the form reopens on the spacing applied"
+            );
+            state.design.grid_snap_routing.close();
+        }
     }
 }
