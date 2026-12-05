@@ -5,7 +5,7 @@ use crate::workbench::RSpiceApp;
 use egui::{Context, Event, Pos2, RawInput, Rect, TouchPhase, Vec2};
 use rspice_app_design::schematic::view::mobile_controls::{operation_live, show};
 use rspice_app_design::workbench::app::dialogs::selection::commands::duplicate_schematic_selection_at;
-use rspice_app_state::state::{ComponentType, Point, SchematicState};
+use rspice_app_state::state::{ComponentType, Point, SchematicState, Tool};
 use rspice_app_state::workbench::workspace::Workspace;
 
 /// A Design workspace under a finger: the canvas and the strip, drawn as the
@@ -642,6 +642,80 @@ fn a_long_press_opens_the_menu_beside_the_part() {
     assert!(
         !menu.intersects(Rect::from_center_size(at, Vec2::splat(44.0))),
         "{menu:?} lies under the finger at {at:?}"
+    );
+}
+
+/// With a place or route tool armed, a finger pressed on the canvas, slid
+/// to aim where it hid the spot and lifted acts where it lifts, as a part
+/// dragged from the shelf drops there. A mouse dragged the same way places
+/// nothing: a mouse acts on a click.
+#[test]
+fn a_finger_slid_to_aim_places_and_routes_where_it_lifts() {
+    let mut finger = Finger::new(Vec2::new(1024.0, 768.0));
+    finger.wake();
+    let parts = |finger: &Finger| {
+        finger
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .map(|part| (part.kind, part.pos))
+            .collect::<Vec<_>>()
+    };
+    finger
+        .app
+        .state
+        .model
+        .schematic
+        .arm_tool(Tool::Place(ComponentType::Resistor));
+    finger.frame(Vec::new());
+    finger.drag(
+        finger.screen(Point::new(200, 200)),
+        finger.screen(Point::new(400, 300)),
+    );
+    assert_eq!(
+        parts(&finger),
+        vec![(ComponentType::Resistor, Point::new(400, 300))],
+        "the part landed where the finger lifted"
+    );
+
+    let (from, to) = (
+        finger.screen(Point::new(200, 500)),
+        finger.screen(Point::new(400, 500)),
+    );
+    let button = |pos: Pos2, pressed: bool| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    finger.frame(vec![Event::PointerMoved(from), button(from, true)]);
+    for step in 1..=4 {
+        finger.frame(vec![Event::PointerMoved(
+            from + (to - from) * (step as f32 / 4.0),
+        )]);
+    }
+    finger.frame(vec![button(to, false)]);
+    finger.frame(Vec::new());
+    assert_eq!(parts(&finger).len(), 1, "a mouse drag placed nothing");
+
+    finger.app.state.model.schematic.arm_tool(Tool::Wire);
+    finger.frame(Vec::new());
+    finger.tap(finger.screen(Point::new(200, 600)));
+    finger.drag(
+        finger.screen(Point::new(300, 600)),
+        finger.screen(Point::new(400, 600)),
+    );
+    let route = &finger.app.state.model.schematic.session.editor.wire_drawing;
+    assert!(route.active, "the route is still being drawn");
+    assert_eq!(
+        route.points.last(),
+        Some(&Point::new(400, 600)),
+        "the lift added the route's vertex: {:?}",
+        route.points
     );
 }
 

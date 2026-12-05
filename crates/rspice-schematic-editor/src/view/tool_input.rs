@@ -60,6 +60,23 @@ impl ToolInput {
         let flip_route_corner = route_tool
             && response.has_focus()
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Slash));
+        // A finger pressed with a place or wire tool armed, slid to aim
+        // where it hid the spot and lifted: the tool acts where it lifts, as
+        // a part dragged from the shelf drops there. A finger's lift comes
+        // with its touch's end; a mouse acts on a click alone.
+        let aimed_lift = matches!(tool, Tool::Place(_) | Tool::Wire)
+            && response.drag_stopped_by(egui::PointerButton::Primary)
+            && ui.input(|input| {
+                input.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Touch {
+                            phase: egui::TouchPhase::End,
+                            ..
+                        }
+                    )
+                })
+            });
         Self {
             finish_route: route_double_click || route_enter,
             remove_route_point,
@@ -67,9 +84,10 @@ impl ToolInput {
             shape_double_click: shape_double_click
                 .then(|| response.interact_pointer_pos())
                 .flatten(),
-            primary_click: (response.clicked_by(egui::PointerButton::Primary)
+            primary_click: ((response.clicked_by(egui::PointerButton::Primary)
                 && !shape_double_click
                 && !conductor_double_click)
+                || aimed_lift)
                 .then(|| response.interact_pointer_pos())
                 .flatten(),
             select_double_click: (tool == Tool::Select
