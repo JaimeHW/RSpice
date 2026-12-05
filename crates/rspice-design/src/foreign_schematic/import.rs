@@ -27,9 +27,9 @@ use super::mapping::{
 };
 use super::qspice::DEVICE_TYPE;
 use super::{
-    ForeignAttribute, ForeignFlagKind, ForeignLettering, ForeignPin, ForeignPoint,
-    ForeignPortDirection, ForeignSchematic, ForeignShape, ForeignStyle, ForeignSymbol,
-    ForeignSymbolDefinition, ForeignTextKind, ForeignTool, ForeignWindow,
+    ForeignAttribute, ForeignFlagKind, ForeignLabelShape, ForeignLettering, ForeignPin,
+    ForeignPoint, ForeignPortDirection, ForeignSchematic, ForeignShape, ForeignStyle,
+    ForeignSymbol, ForeignSymbolDefinition, ForeignTextKind, ForeignTool, ForeignWindow,
 };
 use crate::schematic::component::{Component, LibraryCellInstance};
 use crate::schematic::component_display::ComponentDisplayMode;
@@ -51,7 +51,7 @@ use crate::schematic::label_layout::{
 };
 use crate::schematic::label_position::{LabelPosition, ValuePiece};
 use crate::schematic::net_label::{
-    Junction, NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph,
+    Junction, LabelOutline, NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph,
 };
 use crate::schematic::rotation::Rotation;
 use crate::schematic::terminal_connection::rebuild_connections_from_terminals;
@@ -2424,6 +2424,32 @@ impl Builder<'_> {
                     };
                     label.kind = NetLabelKind::Supply {
                         glyph: rail_glyph(&flag.name, &reaches),
+                    };
+                }
+                // A KiCad global label joins its name on every sheet and in
+                // every cell, as a rail does, inside KiCad's outline, running
+                // the way its turn says.
+                if kicad && let ForeignFlagKind::Global { shape } = flag.kind {
+                    label.kind = NetLabelKind::Supply {
+                        glyph: SupplyGlyph::default(),
+                    };
+                    label.drawing = NetLabelDrawing::Outlined {
+                        size_percent: flag
+                            .lettering
+                            .map_or(100, |lettering| lettering.size_percent),
+                        outline: match shape {
+                            ForeignLabelShape::Input => LabelOutline::Input,
+                            ForeignLabelShape::Output => LabelOutline::Output,
+                            ForeignLabelShape::Bidirectional => LabelOutline::Bidirectional,
+                            ForeignLabelShape::TriState => LabelOutline::TriState,
+                            ForeignLabelShape::Passive => LabelOutline::Passive,
+                        },
+                    };
+                    label.side = match flag.facing.map(|run| (run.x.signum(), run.y.signum())) {
+                        Some((-1, _)) => NetLabelSide::Left,
+                        Some((0, -1)) => NetLabelSide::RisingAbove,
+                        Some((0, 1)) => NetLabelSide::RisingBelow,
+                        _ => NetLabelSide::Right,
                     };
                 }
                 self.document.net_labels.push(label);

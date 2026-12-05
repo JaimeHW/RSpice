@@ -322,11 +322,19 @@ fn foreign_flag(label: &Label) -> Option<ForeignFlag> {
         }
         LabelKind::Directive => return None,
     };
+    // A global label runs from its point the way its turn says: right at
+    // 0°, up at 90°, left at 180°, down at 270°.
+    let facing = matches!(label.kind, LabelKind::Global(_)).then(|| match label.angle {
+        90 => ForeignPoint::new(0, -1),
+        180 => ForeignPoint::new(-1, 0),
+        270 => ForeignPoint::new(0, 1),
+        _ => ForeignPoint::new(1, 0),
+    });
     Some(ForeignFlag {
         position: label.at,
         name: label.text.clone(),
         port,
-        facing: None,
+        facing,
         kind,
         lettering: Some(lettering(&label.effects, label.angle)),
     })

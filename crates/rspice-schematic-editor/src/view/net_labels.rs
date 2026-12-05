@@ -164,6 +164,7 @@ fn screen_layout(
     };
     let supply_glyph = label_layout::supply_glyph_marks(label)
         .into_iter()
+        .chain(label_layout::net_label_outline(label))
         .map(|marks| marks.map(|mark| anchor + (layout_pos(mark) - label_pos(label)) * zoom))
         .collect::<Vec<_>>();
     let attachment_radius = lod::diamond_half_pt(zoom);
@@ -481,7 +482,7 @@ pub fn draw_net_label_attached(
                 Stroke::NONE,
             ));
         }
-        NetLabelDrawing::Lettered { .. } => {}
+        NetLabelDrawing::Lettered { .. } | NetLabelDrawing::Outlined { .. } => {}
         NetLabelDrawing::OpenPin => {
             let side = lod::open_pin_side_pt(viewport.zoom);
             painter.rect_stroke(
@@ -621,6 +622,9 @@ pub fn world_bounds(label: &NetLabel) -> (Point, Point) {
     let mut bounds = text.union(Rect::from_pos(label_pos(label)));
     if let Some(glyph) = label_layout::supply_glyph_rect(label) {
         bounds = bounds.union(layout_rect(glyph));
+    }
+    for point in label_layout::net_label_outline(label).iter().flatten() {
+        bounds = bounds.union(Rect::from_pos(layout_pos(*point)));
     }
     (
         Point::new(bounds.min.x.floor() as i32, bounds.min.y.floor() as i32),

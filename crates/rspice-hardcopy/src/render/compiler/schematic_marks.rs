@@ -147,9 +147,11 @@ impl SemanticSceneCompiler<'_> {
         if !layout.name.is_empty() {
             self.schematic_text(&net_label_text(label))?;
         }
-        let supply = label_layout::supply_glyph_marks(label);
+        let mut supply = label_layout::supply_glyph_marks(label);
+        supply.extend(label_layout::net_label_outline(label));
         if !supply.is_empty() {
-            // A supply's stem and bar at the weight of a connector's tab.
+            // A supply's stem and bar, or a global label's outline, at the
+            // weight of a connector's tab.
             let stroke = StrokeStyle::try_new(
                 ink,
                 width_um(

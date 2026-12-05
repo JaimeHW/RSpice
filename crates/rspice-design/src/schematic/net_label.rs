@@ -202,9 +202,28 @@ pub enum NetLabelDrawing {
     /// centred on the wire's line just past the point, as LTspice letters
     /// a flag.
     Lettered { size_percent: u16, over_wire: bool },
+    /// A global label from KiCad's drawing: the name inside the outline
+    /// KiCad draws round it, at the size that drawing letters it.
+    Outlined {
+        size_percent: u16,
+        outline: LabelOutline,
+    },
     /// A pin another tool's drawing leaves open and its simulator ties to
     /// this net: the open-pin square and nothing else.
     OpenPin,
+}
+
+/// The outline KiCad draws round a global label's name: a box with an arrow
+/// at the label's point for an input, at its far end for an output, at both
+/// for a bidirectional or tri-state signal, and none for a passive one.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum LabelOutline {
+    Input,
+    Output,
+    Bidirectional,
+    TriState,
+    Passive,
 }
 
 impl NetLabelDrawing {

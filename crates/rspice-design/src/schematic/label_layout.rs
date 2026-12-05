@@ -15,7 +15,7 @@ use super::{
     component_type::ComponentType,
     ground_glyph::OPEN_PIN_HALF_WORLD,
     label_position::InstanceText,
-    net_label::{NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph},
+    net_label::{LabelOutline, NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph},
 };
 use crate::symbol::SymbolDocument;
 
@@ -780,6 +780,23 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
         / NET_LABEL_FONT_WORLD
         * size;
     let height = size * LINE_BOX_EM;
+    if let NetLabelDrawing::Outlined { outline, .. } = label.drawing {
+        // KiCad centres the capitals on the label's point, the name starting
+        // inside its outline's near end.
+        let across = outlined_name_start(size, outline);
+        let centred = size * (CAP_HEIGHT_EM * 0.5 + DESCENT_EM);
+        return match label.side {
+            NetLabelSide::Left => LayoutPoint::new(x - across - width, y + centred),
+            NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
+                LayoutPoint::new(x + centred, y - across)
+            }
+            NetLabelSide::RisingBelow => LayoutPoint::new(x + centred, y + across + width),
+            NetLabelSide::Right
+            | NetLabelSide::BelowRight
+            | NetLabelSide::Above
+            | NetLabelSide::Below => LayoutPoint::new(x + across, y + centred),
+        };
+    }
     if let NetLabelDrawing::Lettered {
         over_wire: true, ..
     } = label.drawing
@@ -833,7 +850,8 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
 pub fn net_label_font_world(label: &NetLabel) -> f32 {
     match label.drawing {
         NetLabelDrawing::Native => NET_LABEL_FONT_WORLD,
-        NetLabelDrawing::Lettered { size_percent, .. } => {
+        NetLabelDrawing::Lettered { size_percent, .. }
+        | NetLabelDrawing::Outlined { size_percent, .. } => {
             f32::from(IMPORTED_TEXT_WORLD) * f32::from(size_percent) / 100.0
         }
         NetLabelDrawing::OpenPin => f32::from(IMPORTED_TEXT_WORLD),
@@ -870,6 +888,69 @@ pub fn supply_glyph_marks(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
         }
     }
     marks
+}
+
+/// How far KiCad's outline reaches past a global label's name on each side,
+/// as a share of the name's height.
+const OUTLINE_MARGIN_EM: f32 = 0.375;
+
+/// How far along its run from the point a global label's name starts:
+/// KiCad's margin, and three quarters of the name's height past an arrow at
+/// the point.
+fn outlined_name_start(size: f32, outline: LabelOutline) -> f32 {
+    let arrow = match outline {
+        LabelOutline::Input | LabelOutline::Bidirectional | LabelOutline::TriState => 0.75,
+        LabelOutline::Output | LabelOutline::Passive => 0.0,
+    };
+    size * (OUTLINE_MARGIN_EM + arrow)
+}
+
+/// The outline KiCad draws round a global label's name, as strokes in world
+/// units: a box the name's height and two margins high, its length the
+/// name's and two margins, with an arrow half that height long at the point,
+/// at the far end, at both or at neither. Any other label draws none.
+pub fn net_label_outline(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
+    let NetLabelDrawing::Outlined { outline, .. } = label.drawing else {
+        return Vec::new();
+    };
+    let size = net_label_font_world(label);
+    let width = net_label_display_name(label).chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD
+        / NET_LABEL_FONT_WORLD
+        * size;
+    let margin = size * OUTLINE_MARGIN_EM;
+    let half = size * 0.5 + margin;
+    let (near, far) = match outline {
+        LabelOutline::Input => (half, 0.0),
+        LabelOutline::Output => (0.0, half),
+        LabelOutline::Bidirectional | LabelOutline::TriState => (half, half),
+        LabelOutline::Passive => (0.0, 0.0),
+    };
+    let end = near + width + 2.0 * margin;
+    // Along the label's run from its point, and across it.
+    let run = [
+        (0.0, 0.0),
+        (near, -half),
+        (end, -half),
+        (end + far, 0.0),
+        (end, half),
+        (near, half),
+        (0.0, 0.0),
+    ];
+    let (x, y) = (label.pos.x as f32, label.pos.y as f32);
+    let at = |(along, across): (f32, f32)| match label.side {
+        NetLabelSide::Left => LayoutPoint::new(x - along, y + across),
+        NetLabelSide::RisingAbove | NetLabelSide::RisingBeside => {
+            LayoutPoint::new(x + across, y - along)
+        }
+        NetLabelSide::RisingBelow => LayoutPoint::new(x + across, y + along),
+        NetLabelSide::Right
+        | NetLabelSide::BelowRight
+        | NetLabelSide::Above
+        | NetLabelSide::Below => LayoutPoint::new(x + along, y + across),
+    };
+    run.windows(2)
+        .map(|pair| [at(pair[0]), at(pair[1])])
+        .collect()
 }
 
 /// The box a supply symbol's strokes stand in, or `None` for any other label.
@@ -944,11 +1025,15 @@ pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
         upward: label.drawing != NetLabelDrawing::Native && label.side.reads_upward(),
         diamond_half: match label.drawing {
             NetLabelDrawing::Native => NET_LABEL_DIAMOND_HALF_WORLD,
-            NetLabelDrawing::Lettered { .. } | NetLabelDrawing::OpenPin => 0.0,
+            NetLabelDrawing::Lettered { .. }
+            | NetLabelDrawing::Outlined { .. }
+            | NetLabelDrawing::OpenPin => 0.0,
         },
         open_pin_half: match label.drawing {
             NetLabelDrawing::OpenPin => OPEN_PIN_HALF_WORLD,
-            NetLabelDrawing::Native | NetLabelDrawing::Lettered { .. } => 0.0,
+            NetLabelDrawing::Native
+            | NetLabelDrawing::Lettered { .. }
+            | NetLabelDrawing::Outlined { .. } => 0.0,
         },
         tab,
     }

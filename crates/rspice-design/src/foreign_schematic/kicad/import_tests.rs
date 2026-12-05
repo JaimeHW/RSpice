@@ -336,3 +336,83 @@ fn a_kicad_label_letters_its_name_over_the_wire_at_kicad_s_height() {
         }
     );
 }
+
+/// A global label is drawn inside KiCad's outline, running from its point
+/// the way its turn says, with an input's arrow at the point and an
+/// output's at the far end, and its name inside; it joins its name as a
+/// rail does.
+#[test]
+fn a_kicad_global_label_draws_kicad_s_outline_round_its_name() {
+    use crate::schematic::label_layout::{
+        net_label_layout, net_label_name_corner, net_label_outline,
+    };
+    use crate::schematic::net_label::{LabelOutline, NetLabelDrawing, NetLabelKind, NetLabelSide};
+
+    let text = schematic(&[
+        wire((50.8, 50.8), (63.5, 50.8)),
+        r#"(global_label "IN" (shape input) (at 50.8 50.8 180) (effects (font (size 1.27 1.27)) (justify right)))"#
+            .to_owned(),
+        r#"(global_label "OUT" (shape output) (at 63.5 50.8 0) (effects (font (size 1.27 1.27)) (justify left)))"#
+            .to_owned(),
+    ]);
+    let imported = import(&text);
+    let label = |name: &str| {
+        imported
+            .document
+            .net_labels
+            .iter()
+            .find(|label| label.name == name)
+            .unwrap_or_else(|| panic!("no label {name}"))
+    };
+    let (input, output) = (label("IN"), label("OUT"));
+    assert!(matches!(input.kind, NetLabelKind::Supply { .. }));
+    assert_eq!(
+        (input.side, input.drawing),
+        (
+            NetLabelSide::Left,
+            NetLabelDrawing::Outlined {
+                size_percent: 48,
+                outline: LabelOutline::Input
+            }
+        )
+    );
+    assert_eq!(output.side, NetLabelSide::Right);
+    for (label, tip_at_point) in [(input, true), (output, false)] {
+        let outline = net_label_outline(label);
+        assert_eq!(
+            outline.len(),
+            6,
+            "{}: a closed six-sided outline",
+            label.name
+        );
+        let (x, y) = (label.pos.x as f32, label.pos.y as f32);
+        let reach = outline
+            .iter()
+            .flatten()
+            .map(|point| (point.x - x).abs())
+            .fold(0.0, f32::max);
+        // The input's arrow tip is the point, the box set back from it; the
+        // output's box starts square at the point and its tip is the far end.
+        let set_back = outline[0][1].x - x;
+        assert_eq!(set_back.abs() > 0.0, tip_at_point, "{}", label.name);
+        let [far_corner, far_middle] = outline[2];
+        assert_eq!(
+            far_middle.x != far_corner.x,
+            !tip_at_point,
+            "{}",
+            label.name
+        );
+        // The name stands inside the outline, its capitals on the point's
+        // line.
+        let layout = net_label_layout(label);
+        let corner = net_label_name_corner(label);
+        assert!((corner.x - x).abs() < reach, "{}", label.name);
+        assert!(
+            corner.y > y && corner.y - layout.font_size < y,
+            "{}",
+            label.name
+        );
+    }
+    // Both names reach every sheet and cell, as a rail's does.
+    assert!(output.kind.supply_glyph().is_some());
+}
