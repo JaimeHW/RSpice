@@ -2940,8 +2940,7 @@ mod ekv3_level_tests {
             .expect("level classification succeeds")
             .expect("LEVEL=301 selects EKV3");
         let message = generated_params(target, Some(model), &[], &[], SpiceDialect::Xyce)
-            .err()
-            .expect("TG=0 is refused")
+            .expect_err("TG=0 is refused")
             .to_string();
         assert!(
             message.contains("TG=-1")
