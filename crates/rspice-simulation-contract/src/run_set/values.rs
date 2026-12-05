@@ -404,9 +404,7 @@ fn refused(text: &str, refusal: &NumberRefusal) -> String {
         NumberRefusal::NamesVariable => {
             format!("{text} is not a number; an axis value cannot name a variable.")
         }
-        NumberRefusal::Unreadable(reason) => {
-            format!("{text} is not a number ({reason}). {VALUES_SYNTAX}")
-        }
+        NumberRefusal::Unreadable(reason) => format!("{text} is not a number ({reason})."),
     }
 }
 
