@@ -2,7 +2,9 @@
 //! card beside the part, Run adds one axis to the run set and runs it, the
 //! drawing keeps its value while the canvas letters the swept values, Undo
 //! and Remove each take the axis away, and the card counts the points with
-//! every other axis and refuses what the machine cannot hold.
+//! every other axis and refuses what the machine cannot hold. The card
+//! lists the values a row each, Enter adding the next row, or runs a range,
+//! linear or a decade at a time, listing the values it runs.
 
 use super::veriloga_flow_tests::User;
 use super::*;
@@ -85,9 +87,31 @@ fn sweep_value_on(user: &mut User, name: &str) {
     assert!(user.app.state.design.interaction.part_sweep_open());
 }
 
-/// Type `text` into the card's Values field, which holds the caret.
-fn type_values(user: &mut User, text: &str) {
-    user.frame(vec![egui::Event::Text(text.to_owned())]);
+/// Type `values` into the card's list, a row each: the first over the
+/// part's own value, which the first row holds selected, and Enter before
+/// each of the rest, which adds its row and moves the caret into it.
+fn type_rows(user: &mut User, values: &[&str]) {
+    for (index, value) in values.iter().enumerate() {
+        if index > 0 {
+            user.frame(vec![key(egui::Key::Enter)]);
+            user.settle();
+        }
+        user.frame(vec![egui::Event::Text((*value).to_owned())]);
+        user.settle();
+    }
+}
+
+/// Click the card's field `name` and type `text` over what it holds.
+fn type_into(user: &mut User, name: &str, text: &str) {
+    user.click(name);
+    let select_all = egui::Event::Key {
+        key: egui::Key::A,
+        physical_key: Some(egui::Key::A),
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    };
+    user.frame(vec![select_all, egui::Event::Text(text.to_owned())]);
     user.settle();
 }
 
@@ -101,10 +125,19 @@ fn key(key: egui::Key) -> egui::Event {
     }
 }
 
-/// Press Enter in the card and frame until the run it starts has ended.
+/// Finish the list from the keyboard, Enter after its last value adding an
+/// empty row and Enter in that row running it, and frame until the run has
+/// ended.
 fn enter_and_run(user: &mut User) {
-    let before = user.app.state.model.simulation.retained.runs.len();
     user.frame(vec![key(egui::Key::Enter)]);
+    user.settle();
+    press_and_run(user, key(egui::Key::Enter));
+}
+
+/// Send `event`, which runs the card, and frame until the run has ended.
+fn press_and_run(user: &mut User, event: egui::Event) {
+    let before = user.app.state.model.simulation.retained.runs.len();
+    user.frame(vec![event]);
     user.wait_for("the sweep's run", |app| {
         let simulation = &app.state.model.simulation;
         simulation.retained.runs.len() > before
@@ -163,7 +196,7 @@ fn sweep_value_on_a_part_runs_each_value_and_leaves_the_drawing_alone() {
     let mut user = divider();
     sweep_value_on(&mut user, "R1");
     user.expect("Sweep R1 \u{b7} resistance");
-    type_values(&mut user, "1k, 2k, 4k");
+    type_rows(&mut user, &["1k", "2k", "4k"]);
     user.expect("3 points");
     enter_and_run(&mut user);
 
@@ -241,7 +274,7 @@ fn sweep_value_on_a_part_runs_each_value_and_leaves_the_drawing_alone() {
 fn undo_and_remove_each_take_the_sweep_away_in_one_step() {
     let mut user = divider();
     sweep_value_on(&mut user, "R1");
-    type_values(&mut user, "1k, 2k");
+    type_rows(&mut user, &["1k", "2k"]);
     enter_and_run(&mut user);
     assert_eq!(part_axes(&user).len(), 1);
     assert!(painted(&user, "1k\u{2026}2k (2)"));
@@ -326,13 +359,122 @@ fn the_card_stands_beside_the_part_clear_of_its_body_and_texts() {
         "beside the part, not over or under it: {open:?}"
     );
 
-    type_values(&mut user, "1k, 2k, 4k");
+    type_rows(&mut user, &["1k", "2k", "4k"]);
     enter_and_run(&mut user);
     sweep_value_on(&mut user, "R1");
     let open = card(&user);
     let swept = lettered_at(&user, "1k\u{2026}4k (3)").expect("R1 letters its swept values");
     assert!(!open.intersects(swept), "{open:?} covers {swept:?}");
     assert!(!open.intersects(body_on_screen(&user, "R1")));
+}
+
+/// Whether the card names a row of R1's list `row`, counted from 1.
+fn lists_row(user: &User, row: usize) -> bool {
+    let name = format!("R1 resistance {row}");
+    user.named.iter().any(|(named, _)| *named == name)
+}
+
+/// R1's own value stands in the list's first row; Enter after a value adds
+/// the next row and moves into it. A row's remove button is reached from
+/// its value with Tab and pressed with Space, and the list runs without it.
+#[test]
+fn enter_adds_a_row_and_a_rows_remove_button_takes_it_away() {
+    let mut user = divider();
+    sweep_value_on(&mut user, "R1");
+    assert!(lists_row(&user, 1) && !lists_row(&user, 2));
+    user.expect("1 point");
+
+    type_rows(&mut user, &["1k", "2k", "4k"]);
+    assert!(lists_row(&user, 3) && !lists_row(&user, 4));
+    user.expect("3 points");
+
+    user.click("R1 resistance 2");
+    user.frame(vec![key(egui::Key::Tab)]);
+    user.settle();
+    user.frame(vec![key(egui::Key::Space)]);
+    user.settle();
+    assert!(!lists_row(&user, 3), "the row is taken away");
+    user.expect("2 points");
+
+    enter_and_run(&mut user);
+    assert_eq!(
+        part_axes(&user)[0].3,
+        ["1k", "4k"],
+        "the run set sweeps what the list holds"
+    );
+}
+
+/// A value that does not read is marked in its own row, saying why; the
+/// card counts the values that read, says why it does not run, and does not.
+#[test]
+fn a_value_that_does_not_read_is_marked_in_its_row_and_not_run() {
+    let mut user = divider();
+    sweep_value_on(&mut user, "R1");
+    type_rows(&mut user, &["1k", "abc"]);
+    let marked: Vec<&String> = user
+        .described
+        .iter()
+        .filter(|(_, description)| description.contains("abc"))
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(marked, ["R1 resistance 2"], "{:?}", user.described);
+    user.expect("1 point");
+    let why = rspice_simulation_contract::run_set::read_value(
+        "abc",
+        RunSetDimensionKind::InstanceParameter,
+    )
+    .expect_err("abc is not a value");
+    assert!(painted(&user, &why), "the card says why it does not run");
+
+    user.frame(vec![key(egui::Key::Enter)]);
+    user.settle();
+    user.frame(vec![key(egui::Key::Enter)]);
+    user.settle();
+    assert!(user.app.state.design.interaction.part_sweep_open());
+    assert!(part_axes(&user).is_empty(), "nothing runs");
+}
+
+/// Range runs From to To in so many points, evenly, or so many a decade
+/// with Log, listing the values it runs; Enter runs it, and the run set
+/// holds the range as written.
+#[test]
+fn a_range_runs_its_points_evenly_or_a_decade_at_a_time() {
+    let mut user = divider();
+    sweep_value_on(&mut user, "R1");
+    user.click("Range");
+    type_into(&mut user, "From", "1k");
+    type_into(&mut user, "To", "1Meg");
+    type_into(&mut user, "Points", "4");
+    user.expect("4 points");
+    for value in ["1k \u{3a9}", "334k \u{3a9}", "667k \u{3a9}", "1Meg \u{3a9}"] {
+        user.expect(value);
+    }
+
+    user.click("Log");
+    assert!(painted(&user, "per decade"), "Log's points are a decade's");
+    user.expect("13 points");
+    user.expect("1.77828k \u{3a9}");
+    press_and_run(&mut user, key(egui::Key::Enter));
+    let axis = user
+        .app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .dimensions
+        .iter()
+        .find(|axis| axis.kind() == RunSetDimensionKind::InstanceParameter)
+        .expect("the range's axis")
+        .clone();
+    assert_eq!(
+        axis.written(),
+        &rspice_simulation_contract::run_set::WrittenValues::Range {
+            start: "1k".to_owned(),
+            stop: "1Meg".to_owned(),
+            spacing: rspice_simulation_contract::run_set::RangeSpacing::PerDecade { points: 4 },
+        }
+    );
+    assert_eq!(axis.values().len(), 13);
 }
 
 /// The most points a run set may make on `machine`.
@@ -370,7 +512,7 @@ fn the_card_counts_every_axis_and_refuses_a_sweep_the_machine_cannot_hold() {
     user.settle();
 
     sweep_value_on(&mut user, "R1");
-    type_values(&mut user, "1k, 2k, 3k");
+    type_rows(&mut user, &["1k", "2k", "3k"]);
     user.expect("3 \u{d7} 4 of R2 = 12 points");
 
     // Escape leaves the card and the run set as they were.
@@ -388,13 +530,16 @@ fn the_card_counts_every_axis_and_refuses_a_sweep_the_machine_cannot_hold() {
     // R1's values alone fit; with R2's four they do not.
     let over = room / 4 + 1;
     sweep_value_on(&mut user, "R1");
-    type_values(&mut user, &format!("1k:2k:n={over}"));
-    // The refusal stands under the field, and is what the field says of
-    // itself.
+    user.click("Range");
+    type_into(&mut user, "From", "1k");
+    type_into(&mut user, "To", "2k");
+    type_into(&mut user, "Points", &over.to_string());
+    // The refusal stands under the fields, and is what the range's first
+    // field says of itself.
     let refusal = user
         .described
         .iter()
-        .find(|(name, description)| name == "Values" && description.contains("this computer has"))
+        .find(|(name, description)| name == "From" && description.contains("this computer has"))
         .map(|(_, description)| description.clone())
         .unwrap_or_else(|| panic!("the card refuses the sweep: {:?}", user.described));
     assert!(

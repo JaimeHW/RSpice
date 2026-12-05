@@ -86,6 +86,7 @@ mod switch;
 pub mod table;
 mod toast;
 mod tree;
+mod value_list;
 mod view_switch;
 
 pub use advisory_band::{
@@ -162,4 +163,5 @@ pub use toast::{
     MirroredEntry, NotificationAction, NotificationCategory, NotificationRecord, ToastKind, Toasts,
 };
 pub use tree::{TreeRow, TreeRowResult};
+pub use value_list::{ValueList, ValueListResponse, value_rows};
 pub use view_switch::{ViewOption, view_switch};

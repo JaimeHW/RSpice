@@ -20,6 +20,7 @@ use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
 
 use super::form;
+use super::segmented::SegmentedWidth;
 use super::select::select;
 use super::status_mark::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
 
@@ -188,6 +189,49 @@ impl<'u> CanvasEntryRows<'u> {
         })
     }
 
+    /// One single-line mono field with `unit` inside its trailing edge, as
+    /// the inspector sets a value's.
+    pub fn quantity(&mut self, label: &str, value: &mut String, unit: &str) -> Response {
+        self.row(label, |ui, width| {
+            form::mono_input_with_unit(ui, label, value, width, Some(unit))
+        })
+    }
+
+    /// One of `options`, as a segmented group across the card. Returns
+    /// whether the reader chose another.
+    pub fn segmented(
+        &mut self,
+        id_salt: &'static str,
+        options: &[&str],
+        selected: &mut usize,
+    ) -> bool {
+        self.block(|ui| super::segmented(ui, id_salt, options, selected, SegmentedWidth::Equal))
+    }
+
+    /// One of `options`, as a segmented group on a labelled row. Returns
+    /// whether the reader chose another.
+    pub fn choice(
+        &mut self,
+        label: &str,
+        id_salt: &'static str,
+        options: &[&str],
+        selected: &mut usize,
+    ) -> bool {
+        self.row(label, |ui, _| {
+            super::segmented(ui, id_salt, options, selected, SegmentedWidth::Equal)
+        })
+    }
+
+    /// The card's whole width, for a kit widget that is not a labelled row:
+    /// a list of values, or the rows of a table.
+    pub fn block<R>(&mut self, body: impl FnOnce(&mut Ui) -> R) -> R {
+        if self.started {
+            self.ui.add_space(ROW_GAP);
+        }
+        self.started = true;
+        body(self.ui)
+    }
+
     /// One dropdown. Returns the picked index when the reader picked one.
     pub fn select(
         &mut self,
@@ -204,10 +248,19 @@ impl<'u> CanvasEntryRows<'u> {
     /// A computed line under the control it reads off, indented to the control
     /// column: what the draft declares, never what is true of every draft.
     pub fn derived(&mut self, text: &str) {
+        self.derived_from(text, LABEL_COL + LABEL_GAP);
+    }
+
+    /// [`Self::derived`] under a [`Self::block`], from the card's left edge,
+    /// where the block's rows and rules start.
+    pub fn derived_flush(&mut self, text: &str) {
+        self.derived_from(text, 0.0);
+    }
+
+    fn derived_from(&mut self, text: &str, indent: f32) {
         let t = Tokens::get(self.ui.ctx());
         self.ui.add_space(4.0);
         let full_width = self.ui.available_width();
-        let indent = LABEL_COL + LABEL_GAP;
         let width = (full_width - indent).max(1.0);
         let font = theme::mono(tokens::FS_0, FontWeight::Regular);
         let mut job = egui::text::LayoutJob::single_section(
