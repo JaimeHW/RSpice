@@ -1,13 +1,15 @@
 //! What the Corners & sweeps page promises, read off the frame it draws: the
-//! axes it declares, every point they make, how many of those run, and a
-//! value that does not read kept on its row.
+//! axes it declares, every point they make, how many of those run, a value
+//! that does not read kept on its row, and a row's values edited in the
+//! values editor its Values cell opens.
 
 use rspice_simulation_contract::run_set::{
-    RunSetAction, RunSetCompositionMode, RunSetDimensionKind, RunSetState, dispatch,
+    RangeSpacing, RunSetAction, RunSetCompositionMode, RunSetDimensionKind, RunSetState,
+    WrittenValues, dispatch,
 };
 
 use super::page_contracts::render_with;
-use crate::feature_tests::replay::{Replay, only};
+use crate::feature_tests::replay::{Control, PRIMARY, Replay, only};
 use egui::accesskit::Role;
 use rspice_app_state::state::SimulationPage;
 use rspice_app_state::workbench::workspace::Workspace;
@@ -469,4 +471,168 @@ fn the_corners_row_opens_its_corners_menu_and_selects_nothing_of_its_own() {
     assert!(menu(&shown), "the cell under the corner opens its menu");
     replay.click("Duplicate", Role::Button);
     assert_eq!(corners(&replay), 2, "the menu copied the corner");
+}
+
+/// The process, supply and temperature rows switched on, the row of `kind`
+/// holding `values`.
+fn holding(app: &mut crate::workbench::RSpiceApp, kind: RunSetDimensionKind, values: &str) {
+    three_axes(app);
+    let state = &mut app.state.model.sim_setup.run_set;
+    let id = state
+        .enabled_dimension_of(kind)
+        .expect("the test instance declares the row")
+        .id
+        .clone();
+    let transaction = dispatch(
+        state,
+        RunSetAction::SetValues {
+            id,
+            text: values.to_owned(),
+        },
+    );
+    assert!(transaction.was_adopted(), "{:?}", transaction.receipt);
+}
+
+fn written(replay: &Replay, kind: RunSetDimensionKind) -> WrittenValues {
+    replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .enabled_dimension_of(kind)
+        .expect("the row is on")
+        .written()
+        .clone()
+}
+
+/// Press the Values cell of the row of `kind`; what the frames after it
+/// show.
+fn press_values_of(replay: &mut Replay, kind: RunSetDimensionKind) -> Vec<Control> {
+    let name = replay
+        .app
+        .state
+        .model
+        .sim_setup
+        .run_set
+        .enabled_dimension_of(kind)
+        .expect("the row is on")
+        .name
+        .clone();
+    let controls = replay.frames(Vec::new());
+    let row = controls
+        .iter()
+        .find(|control| {
+            control.role == Role::Row && control.label.starts_with(&format!("Row: {name},"))
+        })
+        .unwrap_or_else(|| panic!("no row of {name}"))
+        .center
+        .y;
+    let cell = controls
+        .iter()
+        .find(|control| {
+            control.role == Role::Button
+                && control.label.starts_with("Edit Values: ")
+                && (control.center.y - row).abs() < 1.0
+        })
+        .unwrap_or_else(|| panic!("no Values cell on the row of {name}"))
+        .label
+        .clone();
+    replay.click(&cell, Role::Button)
+}
+
+/// A press on a row's values opens the values editor under the cell, the
+/// values a row each; a value added there and OK write the row's values as
+/// one step of Undo, and the cell shows them as written.
+#[test]
+fn the_values_cell_opens_the_values_editor_and_ok_writes_the_row() {
+    let temperature = RunSetDimensionKind::Temperature;
+    let mut replay = run_set_page(|app| holding(app, temperature, "-40, 27, 125"));
+    let shown = press_values_of(&mut replay, temperature);
+    for (row, value) in ["-40", "27", "125"].into_iter().enumerate() {
+        let well = only(&shown, &format!("Temperature {}", row + 1), Role::TextInput);
+        assert_eq!(well.value, value, "row {} holds {value}", row + 1);
+    }
+    only(&shown, "OK", Role::Button);
+
+    replay.click("+ Add value", Role::Button);
+    replay.type_text("85");
+    let shown = replay.click("OK", Role::Button);
+    assert!(
+        !shown.iter().any(|control| control.label == "OK"),
+        "OK closes the editor"
+    );
+    assert_eq!(
+        written(&replay, temperature),
+        WrittenValues::List {
+            values: ["-40", "27", "125", "85"].map(str::to_owned).to_vec()
+        }
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|control| control.role == Role::Row && control.label.contains("-40, 27, 125, 85")),
+        "the cell shows the values as written"
+    );
+    replay
+        .app
+        .state
+        .model
+        .undo_simulation_setup()
+        .expect("there is a step to undo")
+        .expect("the step undoes");
+    assert_eq!(
+        written(&replay, temperature),
+        WrittenValues::List {
+            values: ["-40", "27", "125"].map(str::to_owned).to_vec()
+        },
+        "one step of Undo takes the edit back"
+    );
+}
+
+/// A stepped range opens in the editor as the step it is written with, the
+/// values it runs listed read only, and Escape leaves the row as it was.
+/// Turned to so many points, linear, OK writes the range in points.
+#[test]
+fn a_range_opens_as_written_and_escape_leaves_the_row_alone() {
+    let supply = RunSetDimensionKind::Supply;
+    let stepped = "0.9:1.1:0.1";
+    let mut replay = run_set_page(|app| holding(app, supply, stepped));
+    let before = written(&replay, supply);
+    let shown = press_values_of(&mut replay, supply);
+    assert_eq!(only(&shown, "Step", Role::TextInput).value, "0.1");
+    for value in ["900m V", "1 V", "1.1 V"] {
+        assert!(
+            shown
+                .iter()
+                .any(|control| control.label == value || control.value == value),
+            "the range lists {value}: {:?}",
+            shown
+                .iter()
+                .filter(|control| control.value.ends_with(" V"))
+                .map(|control| &control.value)
+                .collect::<Vec<_>>()
+        );
+    }
+    let shown = replay.key(egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(
+        !shown.iter().any(|control| control.label == "OK"),
+        "Escape closes the editor"
+    );
+    assert_eq!(written(&replay, supply), before, "Escape writes nothing");
+
+    press_values_of(&mut replay, supply);
+    replay.click("Linear", Role::RadioButton);
+    replay.click("Points", Role::TextInput);
+    replay.key(egui::Key::A, PRIMARY);
+    replay.type_text("5");
+    replay.click("OK", Role::Button);
+    assert_eq!(
+        written(&replay, supply),
+        WrittenValues::Range {
+            start: "0.9".to_owned(),
+            stop: "1.1".to_owned(),
+            spacing: RangeSpacing::Count { count: 5 },
+        }
+    );
 }

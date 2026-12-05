@@ -6,7 +6,9 @@
 //! so a modal that opens in the middle of the screen to ask for coordinates is
 //! asking for what it was already given, and takes the drawing out from under
 //! the reader while it does. This is the other shape: a small card at the
-//! click, one or two fields in it, Enter to place and Escape to leave.
+//! click, one or two fields in it, Enter to place and Escape to leave. A
+//! table's cell whose value is more than a line of words opens the same
+//! card under itself.
 //!
 //! It is deliberately the same vocabulary as [`super::command_form`] — the
 //! same row grammar, the same reserved status slot, the same failure mark in
@@ -48,6 +50,9 @@ const STATUS_GAP: f32 = 6.0;
 const ANCHOR_OFFSET: f32 = 12.0;
 /// Air kept between the card and the edge of the screen.
 const SCREEN_MARGIN: f32 = 8.0;
+/// Air between a table's cell and the card it opens, as between a field
+/// and its list.
+const CELL_GAP: f32 = 2.0;
 
 /// What the reader did to an open entry this frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,6 +316,9 @@ pub struct CanvasEntry<'a> {
     /// The object the card stands beside and keeps clear of, and the stage
     /// it stays on, when it opens on an object rather than at a click.
     beside: Option<(egui::Rect, egui::Rect)>,
+    /// The cell the card hangs from, and the stage it stays on, when it
+    /// opens on a table's cell.
+    under: Option<(egui::Rect, egui::Rect)>,
 }
 
 impl<'a> CanvasEntry<'a> {
@@ -325,6 +333,7 @@ impl<'a> CanvasEntry<'a> {
             commit_enabled: true,
             buttons: None,
             beside: None,
+            under: None,
         }
     }
 
@@ -335,6 +344,14 @@ impl<'a> CanvasEntry<'a> {
     /// It covers neither the object nor its words while the reader types.
     pub fn beside(mut self, object: egui::Rect, stage: egui::Rect) -> Self {
         self.beside = Some((object, stage));
+        self
+    }
+
+    /// Open under `cell`, a table cell's screen box, in place of at the
+    /// click: its left edge on the cell's, as a cell's own list opens, or
+    /// over the cell where `stage` has no room under it, and on the stage.
+    pub fn under(mut self, cell: egui::Rect, stage: egui::Rect) -> Self {
+        self.under = Some((cell, stage));
         self
     }
 
@@ -370,11 +387,11 @@ impl<'a> CanvasEntry<'a> {
     ) -> CanvasEntryChoice {
         let t = Tokens::get(ctx);
         let area_id = Id::new(("rspice.canvas-entry", self.id_salt));
-        let position = match self.beside {
-            Some((object, stage)) => {
-                placed_beside(ctx, area_id, object, stage, self.buttons.is_some())
-            }
-            None => placed_at(ctx, self.anchor, self.buttons.is_some()),
+        let footed = self.buttons.is_some();
+        let position = match (self.beside, self.under) {
+            (Some((object, stage)), _) => placed_beside(ctx, area_id, object, stage, footed),
+            (None, Some((cell, stage))) => placed_under(ctx, area_id, cell, stage, footed),
+            (None, None) => placed_at(ctx, self.anchor, footed),
         };
         let status = self.status;
         let label = self.label;
@@ -513,6 +530,37 @@ fn placed_beside(
     };
     let y = object.top().min(stage.bottom() - height).max(stage.top());
     egui::pos2(x.max(stage.left()), y)
+}
+
+/// Where a card opened on a table's `cell` sits: under it, its left edge on
+/// the cell's, or over it where the stage has no room under it, and inside
+/// the stage. Its height is the one it was laid out at last frame, once it
+/// has been.
+fn placed_under(
+    ctx: &Context,
+    area_id: Id,
+    cell: egui::Rect,
+    stage: egui::Rect,
+    buttons: bool,
+) -> egui::Pos2 {
+    let stage = stage.intersect(ctx.viewport_rect()).shrink(SCREEN_MARGIN);
+    let height = ctx
+        .memory(|memory| memory.area_rect(area_id))
+        .map_or_else(|| tallest(ctx, buttons), |laid_out| laid_out.height());
+    let x = cell
+        .left()
+        .min(stage.right() - CARD_WIDTH)
+        .max(stage.left());
+    let under = cell.bottom() + CELL_GAP;
+    let over = cell.top() - CELL_GAP - height;
+    let y = if under + height <= stage.bottom() {
+        under
+    } else if over >= stage.top() {
+        over
+    } else {
+        (stage.bottom() - height).max(stage.top())
+    };
+    egui::pos2(x, y)
 }
 
 /// Cancel and commit at the card's right, each as wide as the wider label

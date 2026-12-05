@@ -98,17 +98,29 @@ fn type_into(
     close_cell(&mut cx, cell)
 }
 
+/// Paste `text` into `axis`'s Values cell, which a paste writes as the run
+/// set reads it, or the table's words for a range.
+fn paste_values(
+    harness: &mut FeatureHarness<SimulateFeature>,
+    axis: String,
+    text: &str,
+) -> Result<(), String> {
+    close_cell(
+        &mut harness.cx(),
+        OpenCell {
+            place: Place::Axis {
+                axis,
+                field: Field::Values,
+            },
+            text: text.to_owned(),
+            focus: false,
+        },
+    )
+}
+
 fn values(harness: &mut FeatureHarness<SimulateFeature>, name: &str, text: &str) {
     let axis = axis_named(harness, name);
-    type_into(
-        harness,
-        Place::Axis {
-            axis,
-            field: Field::Values,
-        },
-        text,
-    )
-    .expect("the values read");
+    paste_values(harness, axis, text).expect("the values read");
 }
 
 /// Every point the page lists, each as its corner and its values.
@@ -198,7 +210,7 @@ fn each_kind_of_row_is_added_named_after_what_it_sets() {
 }
 
 #[test]
-fn a_range_is_shown_and_typed_in_words() {
+fn a_range_is_shown_and_pasted_in_words() {
     let mut harness = seeded(&[]);
     add_row(&mut harness.cx(), AddRow::Supply("VCC".to_owned()));
     values(&mut harness, "VCC", "0.9 to 1.1 step 0.1");
@@ -280,10 +292,10 @@ fn a_value_that_does_not_read_is_kept_behind_its_mark() {
     add_row(&mut harness.cx(), AddRow::Temperature);
     let axis = axis_named(&harness, "Temperature");
     let place = Place::Axis {
-        axis,
+        axis: axis.clone(),
         field: Field::Values,
     };
-    let reason = type_into(&mut harness, place.clone(), "-40, warm").expect_err("not a number");
+    let reason = paste_values(&mut harness, axis, "-40, warm").expect_err("not a number");
     let refused = harness
         .state
         .run_set

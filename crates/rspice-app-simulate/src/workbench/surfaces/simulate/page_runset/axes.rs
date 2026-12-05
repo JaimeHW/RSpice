@@ -5,14 +5,16 @@
 //! corner that gives an axis no value sweeps that axis's values. A corner
 //! that holds a Monte Carlo trial says so, once, in the first axis it
 //! sweeps, and its box is marked where the circuit has changed since the
-//! trial's run.
+//! trial's run. A press on an axis's values opens the run set's values
+//! editor under the cell, the same one the canvas's Sweep value card holds;
+//! the cell itself shows the values as written.
 
 use std::collections::HashMap;
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
     MonteCarloSample, RangeSpacing, RunSetAction, RunSetCorner, RunSetDimension,
-    RunSetDimensionKind, RunSetError, RunSetState, RunSetValidation, WrittenValues,
+    RunSetDimensionKind, RunSetError, RunSetState, RunSetTargets, RunSetValidation, WrittenValues,
 };
 
 use crate::product::ContentDigest;
@@ -21,12 +23,13 @@ use crate::ui::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, HeadEditor, RowKey, Selection,
     TABLE_EDGE_INSET, TableState, TextRun, fitted_standard_width,
 };
-use crate::ui::widgets::{Problem, problem_line};
+use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice, Problem, problem_line};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
+use crate::workbench::surfaces::axis_values::{self, ValuesDraft};
 
 use super::super::workflows::unique_copy_name;
-use super::{RunSetEdit, commit_edit, commit_one};
+use super::{RunSetEdit, commit_edit, commit_one, run_set_targets};
 
 const TABLE_ID: &str = "workbench.simulate.run_set.axes";
 /// The mark column's width: the mark and the air around it.
@@ -47,6 +50,8 @@ pub(super) struct AxesTable {
     pub(super) table: TableState,
     /// The cell, or the corner's head, open for entry.
     pub(super) open: Option<OpenCell>,
+    /// An axis's values open in the values editor.
+    pub(super) values: Option<ValuesPopover>,
     /// The cell the run set last refused, closed, with what was typed and
     /// why.
     pub(super) refused: Option<RefusedCell>,
@@ -86,6 +91,21 @@ pub(super) struct OpenCell {
     pub(super) place: Place,
     pub(super) text: String,
     pub(super) focus: bool,
+}
+
+/// An axis's values open in the values editor, hung from the cell that
+/// opened it: the editor as it opened, to tell an edit from none; the
+/// targets its values are read against; and the run set's refusal of the
+/// last OK, until the values change.
+#[derive(Debug, Clone)]
+pub(super) struct ValuesPopover {
+    pub(super) axis: String,
+    pub(super) draft: ValuesDraft,
+    opened: ValuesDraft,
+    caret: Option<usize>,
+    cell: egui::Rect,
+    targets: RunSetTargets,
+    refused: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -705,7 +725,7 @@ pub(super) fn show(
             _ => {}
         }
     }
-    if response.delete && page.open.is_none() {
+    if response.delete && page.open.is_none() && page.values.is_none() {
         let selected = page
             .table
             .selected_rows()
@@ -770,7 +790,7 @@ pub(super) fn show(
     if !asked {
         page.paste_asked = None;
     }
-    if page.open.is_none() && (response.focused || asked) {
+    if page.open.is_none() && page.values.is_none() && (response.focused || asked) {
         let pasted = ui.input_mut(|input| {
             let text = input.events.iter().find_map(|event| match event {
                 egui::Event::Paste(text) => Some(text.clone()),
@@ -788,6 +808,12 @@ pub(super) fn show(
             acts.push(Act::Paste(text));
         }
     }
+    // The values editor hangs from the cell that opened it; a row the table
+    // did not draw this frame (a key opened it out of view) hangs it from
+    // the table's top left.
+    let opened_at = response
+        .edit_rect
+        .unwrap_or_else(|| egui::Rect::from_min_size(ui.min_rect().left_top(), egui::Vec2::ZERO));
 
     for act in acts {
         match act {
@@ -811,7 +837,21 @@ pub(super) fn show(
                     cx.state.run_set.axes.refused = None;
                 }
             }
-            Act::Open(place) if cx.state.run_set.axes.open.is_none() => open_cell(cx, place),
+            Act::Open(place)
+                if cx.state.run_set.axes.open.is_none()
+                    && cx.state.run_set.axes.values.is_none() =>
+            {
+                open_cell(cx, place);
+                if let Some(popover) = cx.state.run_set.axes.values.as_mut() {
+                    popover.cell = opened_at;
+                    // The keyboard leaves the table for the editor.
+                    ui.ctx().memory_mut(|memory| {
+                        if let Some(focused) = memory.focused() {
+                            memory.surrender_focus(focused);
+                        }
+                    });
+                }
+            }
             Act::Open(_) => {}
             Act::Switch(axes, on) => switch_axes(cx, &axes, on),
             Act::SwitchCorner(corner, on) => {
@@ -831,6 +871,7 @@ pub(super) fn show(
             Act::Paste(text) => paste(cx, &text),
         }
     }
+    values_editor(ui, cx);
     menu(ui, cx);
 }
 
@@ -929,8 +970,17 @@ fn forget_what_is_gone(cx: &mut Cx<'_, SimulateFeature>) {
 }
 
 /// Open `place` for entry, seeded with what it holds: the refused text when
-/// the run set refused the last entry there.
+/// the run set refused the last entry there. An axis's values open in the
+/// values editor, which [`values_editor`] hangs from the cell.
 pub(super) fn open_cell(cx: &mut Cx<'_, SimulateFeature>, place: Place) {
+    if let Place::Axis {
+        axis,
+        field: Field::Values,
+    } = &place
+    {
+        open_values(cx, axis);
+        return;
+    }
     let state = &cx.model.sim_setup.run_set;
     let page = &mut cx.state.run_set.axes;
     if let Place::Axis {
@@ -959,6 +1009,150 @@ pub(super) fn open_cell(cx: &mut Cx<'_, SimulateFeature>, place: Place) {
         text,
         focus: true,
     });
+}
+
+/// Open `axis`'s values in the values editor: the values it is written with,
+/// or, where the run set refused the last paste into the cell, a row for
+/// each value pasted.
+fn open_values(cx: &mut Cx<'_, SimulateFeature>, axis: &str) {
+    let targets = run_set_targets(cx.model);
+    let state = &cx.model.sim_setup.run_set;
+    let page = &mut cx.state.run_set.axes;
+    let Some(dimension) = state.dimension(axis) else {
+        return;
+    };
+    let place = Place::Axis {
+        axis: axis.to_owned(),
+        field: Field::Values,
+    };
+    let draft = match page
+        .refused
+        .as_ref()
+        .filter(|refused| refused.place == place)
+    {
+        Some(refused) => ValuesDraft::listing(&refused.text, dimension.kind()),
+        None => ValuesDraft::of(Some(dimension.written()), "", dimension.kind()),
+    };
+    page.values = Some(ValuesPopover {
+        axis: axis.to_owned(),
+        opened: draft.clone(),
+        draft,
+        caret: Some(0),
+        cell: egui::Rect::NOTHING,
+        targets,
+        refused: None,
+    });
+}
+
+/// Write what the values editor holds to its axis as one step of Undo, as
+/// its OK does; nothing when the reader changed nothing. The run set's
+/// refusal keeps the editor open, saying why.
+pub(super) fn close_values(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
+    let Some(popover) = cx.state.run_set.axes.values.take() else {
+        return Ok(());
+    };
+    let place = Place::Axis {
+        axis: popover.axis.clone(),
+        field: Field::Values,
+    };
+    let landed = if popover.draft == popover.opened {
+        Ok(())
+    } else {
+        commit_one(
+            cx,
+            RunSetAction::SetValues {
+                id: popover.axis.clone(),
+                text: popover.draft.text(),
+            },
+        )
+    };
+    let page = &mut cx.state.run_set.axes;
+    match landed {
+        Ok(()) => {
+            if page
+                .refused
+                .as_ref()
+                .is_some_and(|refused| refused.place == place)
+            {
+                page.refused = None;
+            }
+            Ok(())
+        }
+        Err(reason) => {
+            page.values = Some(ValuesPopover {
+                refused: Some(reason.clone()),
+                ..popover
+            });
+            Err(reason)
+        }
+    }
+}
+
+/// The values editor, while a Values cell has it open: under the cell,
+/// counting the points its values make with the other axes', its OK
+/// writing them to the axis and Cancel, Escape or a press elsewhere leaving
+/// the axis as it was.
+fn values_editor(ui: &Ui, cx: &mut Cx<'_, SimulateFeature>) {
+    let state = &cx.model.sim_setup.run_set;
+    let page = &mut cx.state.run_set.axes;
+    let Some(popover) = page.values.as_mut() else {
+        return;
+    };
+    let Some(at) = state
+        .dimensions
+        .iter()
+        .position(|dimension| dimension.id == popover.axis)
+    else {
+        page.values = None;
+        return;
+    };
+    let dimension = &state.dimensions[at];
+    let name = dimension.name.clone();
+    let unit = dimension.unit().unwrap_or_default();
+    let reckoning = popover.draft.reckon(state.clone(), at, &popover.targets);
+    let refusal = reckoning
+        .refusal
+        .clone()
+        .or_else(|| popover.refused.clone());
+    let before = popover.draft.clone();
+    let label = format!("Values of {name}");
+    let choice = CanvasEntry::new("run-set-values", &label, popover.cell.left_bottom())
+        .under(popover.cell, ui.ctx().content_rect())
+        .commit_enabled(reckoning.writes)
+        .status(refusal.as_deref().map_or(Ok(None), Err))
+        .buttons("Cancel", "OK")
+        .show(ui.ctx(), |rows| {
+            axis_values::edit(
+                rows,
+                &mut popover.draft,
+                &mut popover.caret,
+                &name,
+                unit,
+                &reckoning,
+            )
+        });
+    if popover.draft != before {
+        popover.refused = None;
+    }
+    match choice {
+        CanvasEntryChoice::Commit => {
+            let _ = close_values(cx);
+        }
+        CanvasEntryChoice::Cancelled => {
+            let axis = popover.axis.clone();
+            page.values = None;
+            if page.refused.as_ref().is_some_and(|refused| {
+                refused.place
+                    == Place::Axis {
+                        axis,
+                        field: Field::Values,
+                    }
+            }) {
+                page.refused = None;
+            }
+        }
+        CanvasEntryChoice::None => {}
+    }
 }
 
 /// Close `cell` as Enter does: what was typed lands as one step of Undo, or
