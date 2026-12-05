@@ -1226,8 +1226,8 @@ mod tests {
         let note = DesignNote::new(
             44,
             Point::new(-12, 34),
-            DesignNoteKind::ReviewNote,
-            "Review bias path",
+            DesignNoteKind::PlainText,
+            "Check bias path",
         )
         .unwrap();
         state
@@ -1259,8 +1259,8 @@ mod tests {
             state.design.object_properties.draft,
             Some(rspice_schematic_editor::object_properties::ObjectPropertiesDraft::DesignNote(ref draft))
                 if draft.original == note
-                    && draft.kind == DesignNoteKind::ReviewNote
-                    && draft.text == "Review bias path"
+                    && draft.kind == DesignNoteKind::PlainText
+                    && draft.text == "Check bias path"
         ));
     }
 

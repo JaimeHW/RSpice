@@ -384,7 +384,7 @@ fn paste_selection_moved_by(state: &mut DesignTestHost, offset: Point) -> bool {
 fn a_pasted_probe_binds_to_the_signal_under_its_new_place() {
     let (mut state, original) = two_net_host();
     let note =
-        crate::state::DesignNote::new(77, Point::new(40, 0), DesignNoteKind::ReviewNote, "Output")
+        crate::state::DesignNote::new(77, Point::new(40, 0), DesignNoteKind::PlainText, "Output")
             .unwrap();
     state
         .model

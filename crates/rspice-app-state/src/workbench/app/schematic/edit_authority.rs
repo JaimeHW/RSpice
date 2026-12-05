@@ -39,7 +39,7 @@ impl Model {
     /// read-only library master, a read-only hierarchy reference and a
     /// library file another session holds the lock of. It belongs here
     /// rather than only in the schematic gate because every document class
-    /// — symbol, layout, hierarchy reference, review comment — writes into
+    /// — symbol, layout, hierarchy reference — writes into
     /// the same project that safe mode opened read-only.
     pub fn active_view_read_only_cause(&self) -> Option<ReadOnlyCause> {
         if self.safe_mode.project_read_only() {

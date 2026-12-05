@@ -11,8 +11,8 @@ use rspice_schematic_editor::requests::EditorRequestSource;
 use crate::schematic::view::sheet_visibility::object_is_on_active_sheet;
 use crate::state::{
     Bus, BusDeclaration, BusPropertyImpact, BusSlice, BusTap, BusTapOrientation, DesignNote,
-    DesignNoteKind, DesignReviewState, DocumentationShape, DocumentationShapeGeometry, NetLabel,
-    Point, SchematicState, entered_text,
+    DesignNoteKind, DocumentationShape, DocumentationShapeGeometry, NetLabel, Point,
+    SchematicState, entered_text,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice};
 use crate::workbench::app_state::Model;
@@ -144,7 +144,6 @@ impl ObjectPropertiesDialogState {
                     original: note.clone(),
                     kind: note.kind,
                     text: note.text.clone(),
-                    review_state: note.review.as_ref().map(|review| review.state),
                     text_size_percent: note.text_size_percent,
                     align: note.alignment(),
                 },
@@ -214,7 +213,6 @@ pub enum PropertyCommit {
         expected: DesignNote,
         kind: DesignNoteKind,
         text: String,
-        review_state: Option<DesignReviewState>,
         lettering: (u16, rspice_design::schematic::design_note::SymbolTextAlign),
     },
     DocumentationShape {
@@ -314,7 +312,6 @@ enum DraftResolutionSource {
         original: DesignNote,
         kind: DesignNoteKind,
         text: String,
-        review_state: Option<DesignReviewState>,
         lettering: (u16, rspice_design::schematic::design_note::SymbolTextAlign),
     },
     DocumentationShape {
@@ -558,7 +555,6 @@ pub fn draft_resolution_key(model: &Model, draft: &ObjectPropertiesDraft) -> Dra
                 original: draft.original.clone(),
                 kind: draft.kind,
                 text: draft.text.clone(),
-                review_state: draft.review_state,
                 lettering: (draft.text_size_percent, draft.align),
             },
         ),
@@ -668,9 +664,8 @@ fn apply_commit(
             expected,
             kind,
             text,
-            review_state,
             lettering,
-        } => schematic.edit_design_note_properties(expected, kind, text, review_state, lettering),
+        } => schematic.edit_design_note_properties(expected, kind, text, lettering),
         PropertyCommit::DocumentationShape {
             expected,
             geometry,
@@ -787,26 +782,15 @@ fn validate_design_note_draft(
     let mut candidate = draft.original.clone();
     let text = entered_text(&draft.text);
     match candidate.update(draft.kind, text.clone()) {
-        Ok(()) => {
-            if let Some(review_state) = draft.review_state
-                && let Err(error) = candidate.set_review_state(review_state)
-            {
-                return DraftValidation::Invalid {
-                    field: None,
-                    message: error.to_string(),
-                };
-            }
-            DraftValidation::Valid(
-                Box::new(PropertyCommit::DesignNote {
-                    expected: draft.original.clone(),
-                    kind: draft.kind,
-                    text,
-                    review_state: draft.review_state,
-                    lettering: (draft.text_size_percent, draft.align),
-                }),
-                None,
-            )
-        }
+        Ok(()) => DraftValidation::Valid(
+            Box::new(PropertyCommit::DesignNote {
+                expected: draft.original.clone(),
+                kind: draft.kind,
+                text,
+                lettering: (draft.text_size_percent, draft.align),
+            }),
+            None,
+        ),
         Err(error) => DraftValidation::Invalid {
             field: Some(NOTE_TEXT_FIELD),
             message: error.to_string(),
@@ -1326,11 +1310,10 @@ pub mod tests {
         let original = DesignNote::new(
             18,
             Point::new(10, 20),
-            DesignNoteKind::ReviewNote,
-            "Review bias path",
+            DesignNoteKind::PlainText,
+            "Check bias path",
         )
         .unwrap();
-        let review_id = original.review.as_ref().unwrap().record_id.clone();
         let mut schematic = SchematicState::default();
         schematic
             .document_mut_for_test()
@@ -1340,9 +1323,8 @@ pub mod tests {
         let topology = schematic.topology_version();
         let draft = DesignNoteObjectPropertiesDraft {
             original: original.clone(),
-            kind: DesignNoteKind::ReviewNote,
-            text: "Review updated bias path".to_owned(),
-            review_state: Some(DesignReviewState::Resolved),
+            kind: DesignNoteKind::PlainText,
+            text: "Check the updated bias path".to_owned(),
             text_size_percent: original.text_size_percent,
             align: original.align,
         };
@@ -1354,23 +1336,7 @@ pub mod tests {
         assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
         assert_eq!(
             schematic.document().design_notes[0].text,
-            "Review updated bias path"
-        );
-        assert_eq!(
-            schematic.document().design_notes[0]
-                .review
-                .as_ref()
-                .unwrap()
-                .state,
-            DesignReviewState::Resolved
-        );
-        assert_eq!(
-            schematic.document().design_notes[0]
-                .review
-                .as_ref()
-                .unwrap()
-                .record_id,
-            review_id
+            "Check the updated bias path"
         );
         assert_eq!(schematic.topology_version(), topology);
         assert_eq!(
@@ -1384,7 +1350,6 @@ pub mod tests {
             original: schematic.document().design_notes[0].clone(),
             kind: DesignNoteKind::RequirementLink,
             text: "REQ 19".to_owned(),
-            review_state: None,
             text_size_percent: 100,
             align: Default::default(),
         };

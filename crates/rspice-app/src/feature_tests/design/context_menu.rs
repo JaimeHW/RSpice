@@ -536,8 +536,8 @@ fn design_note_context_exposes_only_compatible_object_lifecycle_actions() {
     let note = DesignNote::new(
         74,
         Point::new(40, 40),
-        DesignNoteKind::ReviewNote,
-        "Review bias path",
+        DesignNoteKind::PlainText,
+        "Check bias path",
     )
     .unwrap();
     app.state
@@ -562,8 +562,8 @@ fn design_note_context_exposes_only_compatible_object_lifecycle_actions() {
     assert!(action_availability(ContextAction::Rotate, &app.state).0);
     assert!(action_availability(ContextAction::Mirror, &app.state).0);
     let summary = selection_summary(&app.state, ContextTarget::Canvas);
-    assert!(summary.contains("Review note"));
-    assert!(summary.contains("Review bias path"));
+    assert!(summary.contains("Plain text"));
+    assert!(summary.contains("Check bias path"));
 
     let symbol_context = schematic_symbol_context(&app.state);
     run_context_action(

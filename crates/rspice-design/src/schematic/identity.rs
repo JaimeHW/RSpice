@@ -317,8 +317,7 @@ impl SchematicIdentity {
         }
 
         // Documentation IDs share the same stable document namespace but do
-        // not alter electrical topology. Repair collisions deterministically
-        // and keep review record IDs aligned with the repaired object ID.
+        // not alter electrical topology. Repair collisions deterministically.
         let mut occupied_ids: HashSet<u64> = document
             .components
             .iter()
@@ -335,10 +334,6 @@ impl SchematicIdentity {
                 let replacement = self.allocate(document);
                 occupied_ids.insert(replacement);
                 document.design_notes[index].id = replacement;
-            }
-            let note_id = document.design_notes[index].id;
-            if let Some(review) = document.design_notes[index].review.as_mut() {
-                review.record_id = format!("NOTE-{note_id:04}");
             }
         }
         document.design_notes.retain(|note| note.validate().is_ok());

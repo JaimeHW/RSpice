@@ -782,8 +782,7 @@ mod ui_session_tests {
     };
     use rspice_app_state::state::{
         SchematicAnnotationVisibility, SchematicBackAnnotationContent, SchematicNetHighlighting,
-        SchematicParameterLabelVisibility, SchematicReviewMarkerVisibility,
-        SchematicWireRoutingStyle,
+        SchematicParameterLabelVisibility, SchematicWireRoutingStyle,
     };
 
     #[test]
@@ -849,7 +848,6 @@ mod ui_session_tests {
             parameter_labels: SchematicParameterLabelVisibility::Hidden,
             wire_routing: SchematicWireRoutingStyle::FortyFiveDegree,
             net_highlighting: SchematicNetHighlighting::Off,
-            review_markers: SchematicReviewMarkerVisibility::All,
         };
 
         let serialized =

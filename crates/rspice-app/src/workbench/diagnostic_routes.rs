@@ -206,14 +206,9 @@ fn show_sheet_overflow(
     if !app.state.navigation().show_sheet(cell_view, sheet) {
         return;
     }
-    let review_markers = app.state.design.schematic_visibility.review_markers;
     match step {
         OverflowStep::ShowFirst => {
-            if !app
-                .state
-                .model
-                .show_first_drawing_sheet_overflow(review_markers)
-            {
+            if !app.state.model.show_first_drawing_sheet_overflow() {
                 let name = sheet.map_or_else(
                     || "Sheet 1".to_owned(),
                     |sheet| app.state.model.sheet_name(sheet),
@@ -488,7 +483,6 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
             app.state.open_workspace_view(cell_view.clone());
             match rspice_app_state::workbench::app_state::design_checks::model_location_anchor(
                 &app.state.model,
-                app.state.design.schematic_visibility.review_markers,
                 &cell_view,
                 &location,
             ) {

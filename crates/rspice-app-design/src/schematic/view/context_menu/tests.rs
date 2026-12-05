@@ -432,8 +432,8 @@ fn an_annotation_menu_holds_only_what_applies_to_it() {
         DesignNote::new(
             74,
             Point::new(80, 80),
-            DesignNoteKind::ReviewNote,
-            "Review bias path",
+            DesignNoteKind::PlainText,
+            "Bias path",
         )
         .unwrap(),
     );

@@ -203,9 +203,7 @@ pub fn take_history_step<H>(
     let waivers = lend(host).model.stored_waivers();
     take_step(host, lend, netlist, direction);
     let parts = lend(host);
-    let facts = parts
-        .runs
-        .slot_facts(parts.design.restore.visibility.review_markers);
+    let facts = parts.runs.slot_facts();
     if restate_waived_findings(parts.model, facts, &waivers) {
         rspice_app_runs::workbench::preflight::invalidate(
             &mut parts.runs.preflight,

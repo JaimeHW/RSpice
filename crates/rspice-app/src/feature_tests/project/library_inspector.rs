@@ -44,7 +44,6 @@ fn announced(
                 model: &state.model,
                 facts: SlotFacts {
                     preflight_report_retained: false,
-                    review_markers: state.design.schematic_visibility.review_markers,
                 },
                 lifecycle: LifecycleView {
                     model: &state.model,

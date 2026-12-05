@@ -324,7 +324,7 @@ fn show_inspector(cx: &mut Cx<'_, ProjectFeature>, ui: &mut egui::Ui) {
                 .and_then(builtin_veriloga_model),
             library_shown,
             model,
-            facts: cx.runs.slot_facts(cx.peers.design().review_markers()),
+            facts: cx.runs.slot_facts(),
             lifecycle: lifecycle_view(model, cx.platform, cx.wb, &cx.peers),
             focus_name,
             deck: model

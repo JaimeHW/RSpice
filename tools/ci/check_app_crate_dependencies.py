@@ -63,12 +63,11 @@ ALLOWED: dict[str, set[str]] = {
     },
     # The run tier: the persisted model, the platform services, and the engine
     # and result crates a run is prepared, dispatched and published with; no
-    # feature, window or shell crate. The schematic editor is a test-support
-    # dependency only (the run test host's review-marker visibility).
+    # feature, window or shell crate.
     "rspice-app-runs": {
         "rspice-app-state", "rspice-app-services", "rspice-vocabulary", "rspice-design",
         "rspice-results", "rspice-results-ui", "rspice-model-library", "rspice-formats",
-        "rspice-simulation-contract", "rspice-simulation", "rspice-schematic-editor",
+        "rspice-simulation-contract", "rspice-simulation",
     },
     # The workbench framework: the persisted model, the platform services, the
     # run tier's status, and the painting crates its chrome, docks and tools are

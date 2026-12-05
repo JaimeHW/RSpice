@@ -2,7 +2,7 @@
 
 use super::{
     design_notes::{conservative_world_bounds as design_note_world_bounds, draw_design_note},
-    design_view::{DesignView, design_note_visible},
+    design_view::DesignView,
     documentation_shapes::{
         draw_documentation_shape, draw_documentation_shape_fill,
         world_bounds as documentation_shape_bounds,
@@ -505,9 +505,6 @@ pub fn draw_content(
         if !view.design.object_is_visible(note.id) {
             continue;
         }
-        if !design_note_visible(note, view.design.review_markers) {
-            continue;
-        }
         let (min, max) = design_note_world_bounds(note);
         if (max.x as f32) < wx0
             || (min.x as f32) > wx1
@@ -716,7 +713,6 @@ pub fn net_class_color(
 #[cfg(test)]
 mod band_tests {
     use super::*;
-    use crate::session::visibility::SchematicReviewMarkerVisibility;
     use rspice_design::schematic::{
         document::SchematicDocument, document_policy::SelectionCrossingPolicy,
         selection::Selection, wire::Wire,
@@ -746,7 +742,6 @@ mod band_tests {
                     document,
                     canvas_cache: None,
                     sheet_catalog: None,
-                    review_markers: SchematicReviewMarkerVisibility::All,
                     parameter_labels: Default::default(),
                 },
                 editor,
@@ -835,7 +830,6 @@ mod band_tests {
 #[cfg(test)]
 mod hover_tests {
     use super::*;
-    use crate::session::visibility::SchematicReviewMarkerVisibility;
     use rspice_design::schematic::{
         component::Component, component_type::ComponentType, document::SchematicDocument,
         rotation::Rotation,
@@ -881,7 +875,6 @@ mod hover_tests {
                     document,
                     canvas_cache: None,
                     sheet_catalog: None,
-                    review_markers: SchematicReviewMarkerVisibility::All,
                     parameter_labels: Default::default(),
                 },
                 editor,

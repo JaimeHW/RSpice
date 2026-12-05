@@ -81,10 +81,7 @@ pub use component::{
     explicit_component_model, validate_library_netlist_template,
 };
 pub use component_type::ComponentType;
-pub use design_note::{
-    DesignNote, DesignNoteKind, DesignReviewMutation, DesignReviewState,
-    PendingDesignNotePlacement, RequirementTarget,
-};
+pub use design_note::{DesignNote, DesignNoteKind, PendingDesignNotePlacement, RequirementTarget};
 pub use device_catalog::{
     CatalogXspiceVectorPort, builtin_xspice_library_binding,
     builtin_xspice_library_binding_with_vector_widths, builtin_xspice_vector_ports,
@@ -152,6 +149,6 @@ pub use vector_display::{BusNotations, bus_notations};
 pub use visibility::{
     DrawingSheetLayerVisibility, GridStyle, SchematicAnnotationVisibility,
     SchematicBackAnnotationContent, SchematicNetHighlighting, SchematicParameterLabelVisibility,
-    SchematicReviewMarkerVisibility, SchematicVisibilityPolicy, SchematicWireRoutingStyle,
+    SchematicVisibilityPolicy, SchematicWireRoutingStyle,
 };
 pub use wire::{Wire, WireRoutingMode, WireSegment};

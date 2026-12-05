@@ -48,7 +48,6 @@ fn hidden_identity_anchor_is_suppressed_but_unowned_point_remains_visible() {
         document: &document,
         canvas_cache: None,
         sheet_catalog: Some(&catalog),
-        review_markers: Default::default(),
         parameter_labels: Default::default(),
     };
     let component = DrcViolation::new(
@@ -138,7 +137,6 @@ fn an_object_on_another_sheet_is_placed_on_its_own_sheet() {
         document: &document,
         canvas_cache: None,
         sheet_catalog: Some(&catalog),
-        review_markers: Default::default(),
         parameter_labels: Default::default(),
     };
     let hidden = DrcLocation::Component {
@@ -189,7 +187,6 @@ fn a_terminal_on_a_later_sheet_is_anchored_where_that_sheet_draws_it() {
         document: &document,
         canvas_cache: None,
         sheet_catalog: Some(&catalog),
-        review_markers: Default::default(),
         parameter_labels: Default::default(),
     };
 
@@ -236,7 +233,6 @@ fn a_point_on_a_later_sheet_is_anchored_where_that_sheet_draws_it() {
             document,
             canvas_cache: None,
             sheet_catalog: Some(catalog),
-            review_markers: Default::default(),
             parameter_labels: Default::default(),
         }
     }
@@ -285,7 +281,6 @@ fn findings_at_one_place_share_a_badge_coloured_by_the_worst() {
         document: &document,
         canvas_cache: None,
         sheet_catalog: None,
-        review_markers: Default::default(),
         parameter_labels: Default::default(),
     };
 

@@ -533,7 +533,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::HighlightNet.key(),
     ShellCommand::ConfigurationSets.key(),
     DesignCommand::RuleSetup.key(),
-    DesignCommand::ReviewComments.key(),
     ProjectCommand::RevisionHistory.key(),
     ProjectCommand::Properties.key(),
     SheetsCommand::NextSheet.key(),

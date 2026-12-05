@@ -11,7 +11,6 @@ use egui::Painter;
 
 use crate::workbench::app_state::{Model, model_location_anchor};
 use rspice_design::drc::{DrcLocation, DrcSeverity};
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 
 use super::parts::CanvasFacts;
 use super::viewport::Viewport;
@@ -28,12 +27,10 @@ use rspice_schematic_editor::view::violations as markers;
 /// to three different places for one location.
 pub(crate) fn location_anchor(
     model: &Model,
-    review_markers: SchematicReviewMarkerVisibility,
     location: &DrcLocation,
 ) -> Option<crate::diagnostics::LogAnchor> {
     model_location_anchor(
         model,
-        review_markers,
         &model.workspace.content.active_schematic_reference(),
         location,
     )

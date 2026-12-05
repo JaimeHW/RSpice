@@ -414,7 +414,6 @@ pub mod tests {
                     placed.clone(),
                     placed.kind,
                     placed.text.clone(),
-                    None,
                     (75, SymbolTextAlign::Center),
                 )
                 .unwrap()

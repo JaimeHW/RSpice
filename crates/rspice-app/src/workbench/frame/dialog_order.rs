@@ -159,17 +159,6 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         is_open: Some(|state| features::dialog_open(state, DialogKey("design.pin_port"))),
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.pin_port")),
     },
-    // New comment hands input to the note editor in this same frame.
-    DialogSpec {
-        key: DialogKey("design.design_review_comments"),
-        modality: Modality::Dialog,
-        is_open: Some(|state| {
-            features::dialog_open(state, DialogKey("design.design_review_comments"))
-        }),
-        render: |app, ctx| {
-            features::render_dialog(app, ctx, DialogKey("design.design_review_comments"))
-        },
-    },
     DialogSpec {
         key: DialogKey("design.design_note"),
         modality: Modality::Dialog,

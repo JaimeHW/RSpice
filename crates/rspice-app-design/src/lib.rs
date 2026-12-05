@@ -94,7 +94,6 @@ pub mod workbench {
             sync_active_schematic, veriloga_master_of_component, veriloga_source_for_component,
         };
         pub(crate) use dialogs::create_model_bound_symbol::CreateModelBoundSymbolDialogState;
-        pub(crate) use dialogs::design_review_comments::DesignReviewCommentsDialogState;
         pub(crate) use dialogs::placement::net_label::{
             open_net_label_placement_in, place_sequenced_net_label_in,
         };
@@ -173,7 +172,6 @@ pub mod workbench {
 
             pub mod create_model_bound_symbol;
             pub mod design_request;
-            pub mod design_review_comments;
             pub mod find_replace;
             pub mod grid_snap_routing;
             pub mod hierarchy;

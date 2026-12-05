@@ -25,9 +25,7 @@ use crate::workbench::localization::MessageId;
 use crate::workbench::state::workbench_session::WorkbenchSession;
 use rspice_app_runs::simulation::{ManualDeck, ProjectCompileReceipt};
 use rspice_app_runs::workbench::slots::runs::RunsState;
-use rspice_schematic_editor::session::visibility::{
-    SchematicParameterLabelVisibility, SchematicReviewMarkerVisibility,
-};
+use rspice_schematic_editor::session::visibility::SchematicParameterLabelVisibility;
 
 use super::command_registry::{CommandAvailability, CommandFlags, CommandSpec, Registry};
 use super::dialogs::DialogKey;
@@ -91,9 +89,6 @@ pub type NoHandles = [(); 0];
 
 /// What design shows that another feature reads.
 pub trait DesignPort {
-    /// Which review markers the drawing shows, part of the view the drawing
-    /// is read through.
-    fn review_markers(&self) -> SchematicReviewMarkerVisibility;
     /// What the drawing letters on a part that inherits its labels: names
     /// and values, values alone, or neither. A print freezes it into its
     /// page, so the page letters what the canvas shows.

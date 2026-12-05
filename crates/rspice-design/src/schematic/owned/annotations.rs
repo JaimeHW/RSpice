@@ -1,8 +1,6 @@
-//! Durable annotation placement and review operations.
+//! Durable annotation placement.
 use super::super::{
-    design_note::{
-        DesignNote, DesignNoteError, DesignNoteKind, DesignReviewMutation, SymbolTextAlign,
-    },
+    design_note::{DesignNote, DesignNoteError, DesignNoteKind, SymbolTextAlign},
     documentation_shape::{
         DocumentationShape, DocumentationShapeError, DocumentationShapeGeometry,
     },
@@ -19,47 +17,15 @@ impl Schematic {
     ) -> Result<DocumentEdit<u64>, DesignNoteError> {
         let id = self.allocate_id();
         let (size_percent, align) = lettering;
-        let mut note = DesignNote::new(id, pos, kind, text)?
+        let note = DesignNote::new(id, pos, kind, text)?
             .with_text_size_percent(size_percent)
             .with_alignment(align);
-        if kind == DesignNoteKind::ReviewNote {
-            let anchor = self
-                .document
-                .validated_revisions
-                .records()
-                .last()
-                .map(|revision| revision.revision_digest().to_string());
-            note.anchor_review_to_revision(anchor)?;
-        }
         self.begin_operation("place design note");
         self.document.design_notes.push(note);
         Ok(DocumentEdit {
             value: id,
             committed: self.end_operation(),
         })
-    }
-    pub fn apply_design_review_mutation(
-        &mut self,
-        note_id: u64,
-        expected_design_notes: &[DesignNote],
-        mutation: DesignReviewMutation,
-    ) -> Result<bool, DesignNoteError> {
-        if self.document.design_notes != expected_design_notes {
-            return Err(DesignNoteError::StaleDocument);
-        }
-        let index = self
-            .document
-            .design_notes
-            .iter()
-            .position(|note| note.id == note_id)
-            .ok_or(DesignNoteError::ReviewRecordNotFound)?;
-        let mut candidate = self.document.design_notes[index].clone();
-        mutation.clone().apply(&mut candidate)?;
-        candidate.validate()?;
-        let label = mutation.undo_label();
-        self.begin_operation(label);
-        self.document.design_notes[index] = candidate;
-        Ok(self.end_operation())
     }
     pub fn place_documentation_shape(
         &mut self,

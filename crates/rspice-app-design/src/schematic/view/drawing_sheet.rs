@@ -9,7 +9,6 @@ use super::{
 #[cfg(test)]
 use crate::workbench::design::test_host::DesignTestHost;
 use egui::{Painter, Rect};
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_schematic_editor::view::drawing_sheet::{self as sheet_view, DrawingSheetCanvas};
 pub(super) use rspice_schematic_editor::view::drawing_sheet::{
     ActiveDrawingSheet, FIT_SCREEN_INSET,
@@ -61,15 +60,8 @@ pub(super) fn draw_overflow_advisories(
     if !sheet_view::overflow_advisories_shown(painter, viewport) {
         return;
     }
-    let summary = state
-        .model
-        .held_overflow_summary(review_markers(state), symbol_context, sheet);
+    let summary = state.model.held_overflow_summary(symbol_context, sheet);
     sheet_view::draw_overflow_advisories(painter, available, viewport, &summary);
-}
-
-/// The review markers the drawing shows.
-fn review_markers(state: &CanvasFacts<'_>) -> SchematicReviewMarkerVisibility {
-    state.design.schematic_visibility.review_markers
 }
 
 /// Find the overflow advisories afresh only when the drawing or the sheet
@@ -83,10 +75,7 @@ pub(super) fn refresh_overflow_summary(
     sheet: &ActiveDrawingSheet,
 ) {
     if sheet_view::overflow_advisories_shown(painter, viewport) {
-        let review_markers = review_markers(&state.facts());
-        state
-            .model
-            .hold_overflow_summary(review_markers, symbol_context, sheet);
+        state.model.hold_overflow_summary(symbol_context, sheet);
     }
 }
 
@@ -98,11 +87,7 @@ pub(super) fn drawing_sheet_overflow_summary(
     symbol_context: &SchematicSymbolContext,
     sheet: &ActiveDrawingSheet,
 ) -> sheet_view::DrawingSheetOverflowSummary {
-    state.model.overflow_summary(
-        review_markers(&crate::workbench::design::test_host::canvas_facts(state)),
-        symbol_context,
-        sheet,
-    )
+    state.model.overflow_summary(symbol_context, sheet)
 }
 
 #[cfg(test)]
@@ -110,7 +95,7 @@ mod tests {
     use super::super::schematic_symbol_context;
     use super::*;
     use crate::state::{Point, Wire};
-    use crate::workbench::design::test_host::{DesignTestHost, canvas_facts};
+    use crate::workbench::design::test_host::DesignTestHost;
     use rspice_schematic_editor::view::drawing_sheet::{
         DrawingSheetGeometry, DrawingSheetOverflowTarget,
     };
@@ -171,8 +156,7 @@ mod tests {
             drawing_sheet_overflow_summary(&state, &symbol_context, &sheet).items[0].center()
         };
 
-        let markers = review_markers(&canvas_facts(&state));
-        assert!(state.model.show_first_drawing_sheet_overflow(markers));
+        assert!(state.model.show_first_drawing_sheet_overflow());
         assert_eq!(
             state.model.schematic.session.editor.selection.single_wire(),
             Some(41)
@@ -184,7 +168,7 @@ mod tests {
         assert!(
             !state
                 .model
-                .show_overflow_target(markers, DrawingSheetOverflowTarget::Wire(404))
+                .show_overflow_target(DrawingSheetOverflowTarget::Wire(404))
         );
     }
 
@@ -217,10 +201,7 @@ mod tests {
         };
         let hold = |state: &mut DesignTestHost, sheet: &ActiveDrawingSheet| {
             let symbol_context = schematic_symbol_context(state);
-            let review_markers = review_markers(&canvas_facts(state));
-            state
-                .model
-                .hold_overflow_summary(review_markers, &symbol_context, sheet);
+            state.model.hold_overflow_summary(&symbol_context, sheet);
         };
 
         let mut state = overflowing();

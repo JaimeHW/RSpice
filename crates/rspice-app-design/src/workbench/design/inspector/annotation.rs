@@ -140,7 +140,6 @@ pub(super) fn note_lettering_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, n
         note.clone(),
         note.kind,
         note.text.clone(),
-        note.review.as_ref().map(|review| review.state),
         (size_percent, align),
     ) {
         Ok(true) => sync_active_schematic(cx.model, cx.wb),

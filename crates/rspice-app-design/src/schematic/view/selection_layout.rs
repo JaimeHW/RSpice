@@ -6,7 +6,6 @@ use super::{
     requests::editor_request_source, sync_active_schematic,
 };
 use crate::state::{Component, Point};
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_schematic_editor::view::selection_layout::{
     self, SelectionLayoutObject, SelectionLayoutRequest, SelectionLayoutView,
 };
@@ -14,13 +13,9 @@ pub(crate) use rspice_schematic_editor::view::selection_layout::{
     SelectionLayoutCommand, SelectionLayoutError,
 };
 
-fn view<'a>(
-    model: &'a Model,
-    review_markers: SchematicReviewMarkerVisibility,
-    symbols: &'a SchematicSymbolContext,
-) -> SelectionLayoutView<'a> {
+fn view<'a>(model: &'a Model, symbols: &'a SchematicSymbolContext) -> SelectionLayoutView<'a> {
     SelectionLayoutView {
-        design: model_design_view(model, review_markers),
+        design: model_design_view(model),
         selection: &model.schematic.session.editor.selection,
         symbols,
         can_edit: !model.schematic_edit_read_only(),
@@ -28,28 +23,23 @@ fn view<'a>(
 }
 
 /// Whether `command` can lay out the selection of the drawing the model
-/// holds, which shows `review_markers`, and why not.
+/// holds, and why not.
 pub(crate) fn selection_layout_availability(
     model: &Model,
-    review_markers: SchematicReviewMarkerVisibility,
     command: SelectionLayoutCommand,
 ) -> Result<(), SelectionLayoutError> {
     let symbols = model.schematic_symbol_context();
-    selection_layout::availability(&view(model, review_markers, &symbols), command)
+    selection_layout::availability(&view(model, &symbols), command)
 }
 
 pub(crate) fn apply_selection_layout(
     model: &mut Model,
     wb: &mut WorkbenchSession,
-    review_markers: SchematicReviewMarkerVisibility,
     symbols: &SchematicSymbolContext,
     command: SelectionLayoutCommand,
 ) -> Result<bool, SelectionLayoutError> {
-    let request = selection_layout::prepare(
-        &view(model, review_markers, symbols),
-        editor_request_source(model),
-        command,
-    )?;
+    let request =
+        selection_layout::prepare(&view(model, symbols), editor_request_source(model), command)?;
     apply_request(model, wb, symbols, request)
 }
 
@@ -171,14 +161,7 @@ mod tests {
         symbols: &SchematicSymbolContext,
         command: SelectionLayoutCommand,
     ) -> Result<bool, SelectionLayoutError> {
-        let markers = state.design.schematic_visibility.review_markers;
-        apply_selection_layout(
-            &mut state.model,
-            &mut state.workbench,
-            markers,
-            symbols,
-            command,
-        )
+        apply_selection_layout(&mut state.model, &mut state.workbench, symbols, command)
     }
     use crate::state::{Component, ComponentType, SchematicProbe, SheetDefinition};
 
@@ -461,11 +444,7 @@ mod tests {
                 .unwrap();
             let symbols = schematic_symbol_context(&state);
             let request = selection_layout::prepare(
-                &view(
-                    &state.model,
-                    state.design.schematic_visibility.review_markers,
-                    &symbols,
-                ),
+                &view(&state.model, &symbols),
                 editor_request_source(&state),
                 SelectionLayoutCommand::AlignLeft,
             )

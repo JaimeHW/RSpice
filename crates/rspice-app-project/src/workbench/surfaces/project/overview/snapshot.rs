@@ -377,7 +377,7 @@ fn dependencies(ctx: &egui::Context, cx: &Cx<'_, ProjectFeature>) -> SummaryFact
 /// open the Problems panel that lists them.
 fn checks(cx: &Cx<'_, ProjectFeature>) -> SummaryFact {
     let model = &*cx.model;
-    let facts = cx.runs.slot_facts(cx.peers.design().review_markers());
+    let facts = cx.runs.slot_facts();
     let status = model.simulation_root_design_check_status(facts);
     let run_checks = Action::new(
         "Run checks",

@@ -25,9 +25,6 @@ import uuid
 
 from browser_workbench import WorkbenchBrowser, controls, unsaved, wait_for
 
-REVIEW_TITLE = "Browser recovery qualification"
-REVIEW_BODY = "Verify that this review survives recovery export."
-RESOLUTION = "Resolution verified in the browser."
 CLOCK_FAULTS = ("negative", "nonfinite", "infinite", "zero", "fractional")
 
 
@@ -67,13 +64,6 @@ def verify_clock_rejection(snapshot, operation, draft=None):
         raise AssertionError("The failed timestamp operation lost or changed its draft")
 
 
-def reject_review_clock(browser, action, draft, name):
-    for fault in CLOCK_FAULTS:
-        with wall_clock(browser, fault):
-            browser.click(action, "button")
-            verify_clock_rejection(browser.capture(f"{name}-clock-{fault}"), "Review update", draft)
-
-
 def clear_console(browser):
     # Clear is named for what it does, and is off while the log is empty.
     if any(control["label"] == "Clear the session log" for control in controls(browser.snapshot())):
@@ -92,16 +82,6 @@ def reject_checkpoint_clock(browser, name):
             if checkpoint_records(browser) != before:
                 raise AssertionError("A failed timestamp operation changed durable checkpoint records")
     browser.click("Collapse console", "button")
-
-
-def verify_age(browser, name, now_ms):
-    for value, expected, suffix in ((now_ms - 86_400_000, "clock skew", "rollback"),
-                                    (now_ms + 86_400_000, "yesterday", "forward"),
-                                    ("nonfinite", "time unavailable", "unavailable")):
-        with wall_clock(browser, value):
-            snapshot = browser.capture(f"{name}-age-{suffix}")
-            if not any(control["value"] == expected for control in controls(snapshot)):
-                raise AssertionError(f"{name} did not report {expected!r} after a clock adjustment")
 
 
 def verify_checkpoint_time(browser, manifest, now_ms):
@@ -152,7 +132,7 @@ def canonical_projects(browser):
     return result["files"]
 
 
-def saved_project_round_trip(browser, review_intervals):
+def saved_project_round_trip(browser):
     browser.click("Schematic", "button")
     # A fresh schematic opens framed on its sheet; Zoom 100% puts one canvas
     # point on one schematic unit, so the offsets below keep their spacing.
@@ -194,8 +174,6 @@ def saved_project_round_trip(browser, review_intervals):
     if len(files) != 1:
         raise AssertionError("Save did not publish exactly one canonical project")
     filename, raw = next(iter(files.items()))
-    project = json.loads(raw)
-    verify_review(project, review_intervals)
     (browser.output / "saved-project.rspiceproj").write_bytes(raw.encode("utf-8"))
     # The page reloads on the schematic, whose canvas takes the keyboard.
     browser.click("Schematic", "button")
@@ -468,48 +446,6 @@ def stored_window_pair(x, y):
             and x["column_rows"] == y["column_rows"] >= x["first"] + x["rows"])
 
 
-def create_and_resolve_review(browser):
-    choose_command(browser, "Review comments", input_burst=True)
-    # The click and immediate editing input share one WebDriver request.
-    browser.click("New comment", "button", keyboard=(("a", ("\ue009",)), (REVIEW_TITLE, ())))
-    browser.click("Place", "button")
-    browser.click("Schematic canvas", "canvas")
-    browser.keys("\ue00c")
-    choose_command(browser, "Review comments", keyboard=((REVIEW_BODY, ()),))
-    reject_review_clock(browser, "Post reply", REVIEW_BODY, "review-post")
-    posted_start = time.time_ns() // 1_000_000
-    browser.click("Post reply", "button")
-    browser.capture("review-posted")
-    posted_end = time.time_ns() // 1_000_000
-    browser.click("", "multilineTextInput")
-    browser.keys(RESOLUTION)
-    reject_review_clock(browser, "Resolve with note", RESOLUTION, "review-resolve")
-    resolved_start = time.time_ns() // 1_000_000
-    browser.click("Resolve with note", "button")
-    resolved_end = time.time_ns() // 1_000_000
-    browser.click("Comment status filter", "comboBox")
-    browser.click("All comments · 1", "listBoxOption")
-    browser.capture("review-resolved")
-    verify_age(browser, "review", resolved_end)
-    browser.click("Close", "button")
-    return [(posted_start, posted_end), (resolved_start, resolved_end)]
-
-
-def verify_review(project, intervals):
-    notes = project["workspace"]["schematic_buffers"]["user/top/schematic"]["design_notes"]
-    if len(notes) != 1 or notes[0]["kind"] != "review_note" or notes[0]["text"] != REVIEW_TITLE:
-        raise AssertionError("The authored review note was not retained in the schematic")
-    review = notes[0]["review"]
-    if review["state"] != "resolved" or review["resolution_note"] != RESOLUTION:
-        raise AssertionError("The review resolution was not retained")
-    messages = review["messages"]
-    if [message["body"] for message in messages] != [REVIEW_BODY, RESOLUTION]:
-        raise AssertionError("Posted review messages changed or disappeared")
-    for message, (start, end) in zip(messages, intervals, strict=True):
-        if not start <= message["created_unix_ms"] <= end or not message["author"]:
-            raise AssertionError(f"Review timestamp or author was not retained: {message}")
-
-
 def checkpoint_records(browser):
     """Read existing checkpoint records using an independent readonly transaction."""
     result = browser.call("POST", "/execute/async", {"args": [], "script": """
@@ -603,7 +539,7 @@ def verify_recovery_copy(project, recovered, filename):
         raise AssertionError("Recovery changed content beyond the new identity and destination")
 
 
-def restore_checkpoint(browser, records, project, review_intervals):
+def restore_checkpoint(browser, records, project):
     """Restore… on the selected checkpoint asks before it changes anything, and
     a declined restore leaves every checkpoint as it was. A restore that goes
     ahead keeps the project as it is now as a "Before restore" checkpoint
@@ -636,7 +572,6 @@ def restore_checkpoint(browser, records, project, review_intervals):
         raise AssertionError(f"The restore kept the project under another reason: {manifest}")
     if kept["workspace"]["project"]["id"] != project["workspace"]["project"]["id"]:
         raise AssertionError("The before-restore checkpoint holds another project")
-    verify_review(kept, review_intervals)
 
 
 def choose_command(browser, label, *, input_burst=False, keyboard=(), group=None):
@@ -698,7 +633,6 @@ def configuration_opening_input(browser):
     wait_for(lambda: not names(browser.snapshot()), "New configuration to close on Escape")
     if any(name in control["label"] for control in controls(browser.capture("configuration-cancelled"))):
         raise AssertionError("Escape created the configuration it cancelled")
-    # The review that follows places its note on the schematic.
     choose_command(browser, "Open design workspace")
     wait_for(lambda: any(control["label"] == "Schematic canvas" and control["role"] == "canvas"
                         for control in controls(browser.snapshot())), "the schematic canvas")
@@ -1450,7 +1384,6 @@ def run(browser):
     browser.capture("startup")
     browser.click("Schematic canvas", "canvas")
     configuration_opening_input(browser)
-    review_intervals = create_and_resolve_review(browser)
     choose_command(browser, "History")
     wait_for(lambda: any(control["label"] == "Create checkpoint"
                         for control in controls(browser.snapshot())), "the recovery workspace")
@@ -1463,7 +1396,6 @@ def run(browser):
     records = wait_for_checkpoint_publication(browser, {}, "durable checkpoint publication")
     (browser.output / "checkpoint-records.json").write_text(json.dumps(records, indent=2), encoding="utf-8")
     manifest, raw, project = verify_checkpoint(records, started_ms, time.time_ns() // 1_000_000)
-    verify_review(project, review_intervals)
     browser.capture("checkpoint-created")
     reject_checkpoint_clock(browser, "retained-checkpoint-store")
     verify_checkpoint_time(browser, manifest, time.time_ns() // 1_000_000)
@@ -1484,12 +1416,12 @@ def run(browser):
     if checkpoint_records(browser) != records:
         raise AssertionError("Exporting a recovery copy mutated its durable checkpoint")
     browser.capture("checkpoint-exported")
-    restore_checkpoint(browser, records, project, review_intervals)
+    restore_checkpoint(browser, records, project)
     choose_command(browser, "Revision history")
     wait_for(lambda: any(control["label"] == "Create checkpoint"
                         for control in controls(browser.snapshot())), "the History page")
     browser.capture("revision-history")
-    saved_project = saved_project_round_trip(browser, review_intervals)
+    saved_project = saved_project_round_trip(browser)
     model_validation = model_validation_clock(browser)
     provider_decision = provider_decision_clock(browser)
     results_reload = results_survive_reload(browser)
@@ -1502,7 +1434,7 @@ def run(browser):
     return {"startup": "passed", "checkpoint_export": "passed", "checkpoint_restore": "passed",
             "revision_history": "opened",
             "configuration_opening_input": "passed",
-            "review_and_checkpoint_clock_failures": {fault: "passed" for fault in CLOCK_FAULTS},
+            "checkpoint_clock_failures": {fault: "passed" for fault in CLOCK_FAULTS},
             "saved_project": saved_project,
             "model_validation": model_validation,
             "provider_decision": provider_decision,
@@ -1510,7 +1442,6 @@ def run(browser):
             "restored_checkpoint_run": checkpoint_run,
             "results_store_quota_stop": quota_stop, "results_store_quota_page_run": quota_page_run, "results_store_quota_refusal": quota_refusal,
             "rawfile_import_worker": rawfile_import,
-            "review_post_and_resolution": "passed", "review_intervals_ms": review_intervals,
             "checkpoint": manifest, "export": exported.name, "project_version": project["version"]}
 
 

@@ -13,7 +13,6 @@ fn open_manager(state: &mut crate::workbench::app_state::AppState) -> Result<(),
         &mut state.sheets.drawing_sheet_support,
         &mut state.model,
         &mut state.workbench,
-        state.design.schematic_visibility.review_markers,
         &mut *state.design,
     )
 }

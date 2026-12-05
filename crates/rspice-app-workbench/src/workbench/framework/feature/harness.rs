@@ -25,9 +25,7 @@ use rspice_results_ui::histogram::HistogramState;
 use rspice_results_ui::presentation::PlotView;
 use rspice_results_ui::selection::SelectedResultTrace;
 use rspice_results_ui::session::MarkerView;
-use rspice_schematic_editor::session::visibility::{
-    SchematicParameterLabelVisibility, SchematicReviewMarkerVisibility,
-};
+use rspice_schematic_editor::session::visibility::SchematicParameterLabelVisibility;
 use rspice_ui_kit::plot::CursorPair;
 use rspice_vocabulary::product::ResultDocumentId;
 
@@ -86,10 +84,6 @@ impl ExportWorkflowIo for NullExportIo {
 }
 
 impl DesignPort for NullPorts {
-    fn review_markers(&self) -> SchematicReviewMarkerVisibility {
-        SchematicReviewMarkerVisibility::default()
-    }
-
     fn parameter_labels(
         &self,
     ) -> rspice_schematic_editor::session::visibility::SchematicParameterLabelVisibility {

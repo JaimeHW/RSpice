@@ -475,8 +475,6 @@ mod tests {
 
     const FACTS: SlotFacts = SlotFacts {
         preflight_report_retained: false,
-        review_markers:
-            rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility::OpenAndAssigned,
     };
 
     /// One record per character no face has, listing each place it stands;

@@ -3,9 +3,7 @@
 //!
 //! Its commands and its dialogs run in a [`Cx`] over the feature's own dialog
 //! state, the model and the session. Whatever the open drawing is, the model
-//! answers; design's review markers, which the format manager's previews and
-//! the overflow review show, are read through the
-//! [`DesignPort`](crate::workbench::framework::feature::DesignPort).
+//! answers.
 
 pub mod commands;
 
@@ -161,12 +159,10 @@ const DIALOGS: &[FeatureDialog<SheetsFeature>] = &[
 /// The overflow review, and the step it hands on: the sheet's properties, or
 /// the print workflow, which opens straight after the review is drawn.
 fn render_overflow_review(cx: &mut Cx<'_, SheetsFeature>, ctx: &Context) {
-    let review_markers = cx.peers.design().review_markers();
     match render_drawing_sheet_overflow_dialog(
         ctx,
         &mut cx.state.drawing_sheet_overflow_open,
         cx.model,
-        review_markers,
     ) {
         Some(OverflowFollowUp::SheetProperties) => reveal_sheet_properties(cx),
         Some(OverflowFollowUp::Print) => cx.wb.outbox().push(PrintActiveView),
@@ -294,12 +290,10 @@ impl CommandSet for SheetsCommand {
             // they would refuse, so a refusal here needs no words.
             Self::SheetProperties => reveal_sheet_properties(cx),
             Self::SheetFormatManager => {
-                let review_markers = cx.peers.design().review_markers();
                 if let Err(error) = open_sheet_format_manager(
                     &mut cx.state.drawing_sheet_support,
                     cx.model,
                     cx.wb,
-                    review_markers,
                     &mut cx.peers,
                 ) {
                     cx.wb.prompt(error);

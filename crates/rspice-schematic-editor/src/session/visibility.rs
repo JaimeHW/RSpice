@@ -97,19 +97,9 @@ impl SchematicNetHighlighting {
     }
 }
 
-/// Governed design-review records rendered on the canvas.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SchematicReviewMarkerVisibility {
-    #[default]
-    OpenAndAssigned,
-    All,
-    Hidden,
-}
-
 /// Complete device-local schematic display policy.
 ///
-/// Keeping all six controls in one value gives Apply/Cancel true
+/// Keeping all five controls in one value gives Apply/Cancel true
 /// transactional semantics and prevents partial frame-by-frame publication.
 ///
 /// Earlier builds also saved a `hierarchy` choice for a dimmed parent drawn
@@ -125,5 +115,4 @@ pub struct SchematicVisibilityPolicy {
     pub parameter_labels: SchematicParameterLabelVisibility,
     pub wire_routing: SchematicWireRoutingStyle,
     pub net_highlighting: SchematicNetHighlighting,
-    pub review_markers: SchematicReviewMarkerVisibility,
 }

@@ -681,7 +681,7 @@ impl Request for OpenInDesign {
 /// Show one place of a schematic: open its cell view in Design, bring the
 /// sheet that draws it forward, select what it names and centre the canvas
 /// on it. Raised by the surfaces outside Design that locate an object (the
-/// result tables, the review comments), and taken straight after the call
+/// result tables), and taken straight after the call
 /// that raised it.
 #[derive(Clone, Debug)]
 pub struct ShowOnSchematic {

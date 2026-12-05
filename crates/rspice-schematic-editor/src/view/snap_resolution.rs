@@ -248,7 +248,6 @@ mod tests {
     #[test]
     fn acquiring_from_nearby_objects_matches_acquiring_from_all_of_them() {
         use crate::session::EditorSession;
-        use crate::session::visibility::SchematicReviewMarkerVisibility;
         use rspice_design::schematic::{
             component::Component, component_type::ComponentType, document::SchematicDocument,
         };
@@ -288,7 +287,6 @@ mod tests {
                 document: &document,
                 canvas_cache,
                 sheet_catalog: None,
-                review_markers: SchematicReviewMarkerVisibility::All,
                 parameter_labels: Default::default(),
             };
             for x in (-10..440).step_by(7) {

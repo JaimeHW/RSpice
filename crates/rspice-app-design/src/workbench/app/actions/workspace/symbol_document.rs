@@ -1021,7 +1021,7 @@ fn publish_active_symbol_pin_check_result(
     let subject = model.workspace.content.active_view.clone();
     // Derived before the batch is inserted, because resolving a route
     // reads the state the insertion takes mutably.
-    let mut records = symbol_pin_records(model, facts, &subject, result);
+    let mut records = symbol_pin_records(model, &subject, result);
     // The symbol's own waivers that do not do what they say are stated
     // with the pass that found that out.
     if let Ok(document) = model.load_symbol_document(&subject) {
@@ -1055,7 +1055,6 @@ struct VisitablePinFinding {
 /// reader where its object is.
 fn symbol_pin_records(
     model: &Model,
-    facts: SlotFacts,
     subject: &CellViewRef,
     result: &rspice_design::drc::DrcResult,
 ) -> Vec<DiagnosticRecord> {
@@ -1086,12 +1085,9 @@ fn symbol_pin_records(
         .map(|((violation, key), mut canonical)| {
             use crate::workbench::app_state::waivers;
 
-            let route = crate::schematic::view::violations::location_anchor(
-                model,
-                facts.review_markers,
-                &violation.location,
-            )
-            .map(DiagnosticRoute::Anchor);
+            let route =
+                crate::schematic::view::violations::location_anchor(model, &violation.location)
+                    .map(DiagnosticRoute::Anchor);
             canonical.suppression = violation.waiver.as_ref().map(waivers::suppression_of);
             DiagnosticRecord::new(
                 canonical,

@@ -727,7 +727,6 @@ struct DeleteDependencyImpact {
     saved_outputs: usize,
     probes: usize,
     specifications: usize,
-    review_comments: usize,
 }
 
 impl DeleteDependencyImpact {
@@ -742,7 +741,6 @@ impl DeleteDependencyImpact {
             (self.saved_outputs, "saved output", "saved outputs"),
             (self.probes, "probe", "probes"),
             (self.specifications, "specification", "specifications"),
-            (self.review_comments, "review comment", "review comments"),
         ]
         .into_iter()
         .filter(|(count, _, _)| *count > 0)
@@ -824,7 +822,7 @@ struct DeleteCandidates {
 /// A design whose hierarchy does not resolve cannot name its nets; the
 /// identities the drawing itself carries — instance names, bus
 /// declarations and tap slices — are still enough to find the saved
-/// outputs, probes, specifications and review comments that name them.
+/// outputs, probes and specifications that name them.
 fn delete_candidates(model: &Model, selection: &Selection) -> DeleteCandidates {
     let document = model.schematic.document();
     let resolved_nets = design_nets(model).ok();
@@ -914,8 +912,8 @@ fn delete_candidates(model: &Model, selection: &Selection) -> DeleteCandidates {
 
 /// What a deletion took away that something still names, read after it
 /// landed: the nets that are gone (every wire and pin deleted, or the label
-/// that named them), and the saved outputs, probes, specifications and
-/// review comments that still name what went. A net the deletion only
+/// that named them), and the saved outputs, probes and specifications that
+/// still name what went. A net the deletion only
 /// touched, which outlasts it under the same name, is not reported, and
 /// neither is anything that names it.
 fn delete_dependency_impact(model: &Model, candidates: DeleteCandidates) -> DeleteDependencyImpact {
@@ -1022,25 +1020,6 @@ fn delete_dependency_impact(model: &Model, candidates: DeleteCandidates) -> Dele
         }
     }
 
-    let review_comments = document
-        .design_notes
-        .iter()
-        .filter_map(|note| note.review.as_ref().map(|review| (note, review)))
-        .filter(|(note, review)| {
-            references_any_symbol(&note.text, &gone_symbols)
-                || review
-                    .messages
-                    .iter()
-                    .any(|message| references_any_symbol(&message.body, &gone_symbols))
-                || review.evidence.iter().any(|evidence| {
-                    references_any_symbol(&evidence.label, &gone_symbols)
-                        || references_any_symbol(&evidence.source_identity, &gone_symbols)
-                })
-        })
-        .map(|(_, review)| review.record_id.clone())
-        .collect::<BTreeSet<_>>()
-        .len();
-
     let nets = gone
         .into_iter()
         .chain(gone_buses)
@@ -1052,7 +1031,6 @@ fn delete_dependency_impact(model: &Model, candidates: DeleteCandidates) -> Dele
         saved_outputs: affected_output_names.len(),
         probes,
         specifications: affected_specifications.len(),
-        review_comments,
     }
 }
 

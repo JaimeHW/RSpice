@@ -513,7 +513,7 @@ pub fn restore_active_schematic_from_workspace(
     // connection cache. Rebuild against the same authored/generated
     // symbol geometry that is rendered and netlisted.
     rebuild_active_connections_from_symbols(model);
-    model.refresh_active_design_check_projection(runs.slot_facts(design.visibility.review_markers));
+    model.refresh_active_design_check_projection(runs.slot_facts());
     model
         .library_manager
         .select_view(&reference.library, &reference.cell, &reference.view);

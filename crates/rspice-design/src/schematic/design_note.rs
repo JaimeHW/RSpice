@@ -21,12 +21,6 @@ use std::borrow::Cow;
 
 /// Maximum authored note source retained in a schematic document.
 pub const MAX_DESIGN_NOTE_TEXT_LEN: usize = 4096;
-pub const MAX_DESIGN_REVIEW_IDENTITY_LEN: usize = 256;
-pub const MAX_DESIGN_REVIEW_MESSAGES: usize = 1024;
-pub const MAX_DESIGN_REVIEW_EVIDENCE: usize = 256;
-pub const MAX_DESIGN_REVIEW_MESSAGE_LEN: usize = 4096;
-pub const MAX_DESIGN_REVIEW_EVIDENCE_LABEL_LEN: usize = 256;
-pub const MAX_DESIGN_REVIEW_EVIDENCE_IDENTITY_LEN: usize = 1024;
 
 /// A note's type size at the standard size, in world units. Every surface
 /// letters a note at these measures times the note's scale.
@@ -63,7 +57,7 @@ pub fn design_note_size_label(percent: u16) -> String {
     format!("{percent}%")
 }
 
-/// What a note is: documentation of four kinds, or SPICE directives.
+/// What a note is: documentation of three kinds, or SPICE directives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesignNoteKind {
@@ -74,16 +68,14 @@ pub enum DesignNoteKind {
     SpiceDirective,
     PropertyDisplay,
     RequirementLink,
-    ReviewNote,
 }
 
 impl DesignNoteKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::PlainText,
         Self::SpiceDirective,
         Self::PropertyDisplay,
         Self::RequirementLink,
-        Self::ReviewNote,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -92,7 +84,6 @@ impl DesignNoteKind {
             Self::SpiceDirective => "SPICE directive",
             Self::PropertyDisplay => "Property display",
             Self::RequirementLink => "Requirement link",
-            Self::ReviewNote => "Review note",
         }
     }
 }
@@ -113,32 +104,6 @@ impl DesignNoteLayer {
     }
 }
 
-/// Governed review lifecycle retained with review-note objects.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DesignReviewState {
-    Open,
-    Resolved,
-}
-
-impl DesignReviewState {
-    pub const ALL: [Self; 2] = [Self::Open, Self::Resolved];
-
-    pub const fn keyword(self) -> &'static str {
-        match self {
-            Self::Open => "open",
-            Self::Resolved => "resolved",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Open => "Open",
-            Self::Resolved => "Resolved",
-        }
-    }
-}
-
 /// Activation target carried by a requirement-link note. Web links are
 /// deliberately restricted to HTTP(S); every other accepted value is an
 /// internal project specification reference.
@@ -146,229 +111,6 @@ impl DesignReviewState {
 pub enum RequirementTarget<'a> {
     ExternalUri(&'a str),
     ProjectSpecification(&'a str),
-}
-
-/// Stable review metadata. A new review note always starts open; resolving it
-/// is an explicit document edit and never inferred from text changes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DesignReviewMessage {
-    pub message_id: String,
-    pub author: String,
-    pub body: String,
-    pub created_unix_ms: u64,
-}
-
-impl DesignReviewMessage {
-    pub fn new(
-        message_id: impl Into<String>,
-        author: impl Into<String>,
-        body: impl Into<String>,
-        created_unix_ms: u64,
-    ) -> Result<Self, DesignNoteError> {
-        let message = Self {
-            message_id: canonical_review_identity(message_id.into())?,
-            author: canonical_review_identity(author.into())?,
-            body: canonical_review_message(body.into())?,
-            created_unix_ms,
-        };
-        message.validate()?;
-        Ok(message)
-    }
-
-    fn validate(&self) -> Result<(), DesignNoteError> {
-        validate_review_identity(&self.message_id)?;
-        validate_review_identity(&self.author)?;
-        let canonical_body = canonical_review_message(self.body.clone())?;
-        if canonical_body != self.body {
-            return Err(DesignNoteError::NonCanonicalReviewField);
-        }
-        Ok(())
-    }
-}
-
-/// Immutable evidence reference attached to a design-review thread. Evidence
-/// bytes remain owned by their source result or project artifact; the review
-/// record retains only the stable identity and optional content digest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DesignReviewEvidence {
-    pub evidence_id: String,
-    pub label: String,
-    pub source_identity: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_digest: Option<String>,
-}
-
-impl DesignReviewEvidence {
-    pub fn new(
-        evidence_id: impl Into<String>,
-        label: impl Into<String>,
-        source_identity: impl Into<String>,
-        content_digest: Option<String>,
-    ) -> Result<Self, DesignNoteError> {
-        let evidence = Self {
-            evidence_id: canonical_review_identity(evidence_id.into())?,
-            label: canonical_review_evidence_label(label.into())?,
-            source_identity: canonical_review_evidence_identity(source_identity.into())?,
-            content_digest: content_digest.map(canonical_review_identity).transpose()?,
-        };
-        evidence.validate()?;
-        Ok(evidence)
-    }
-
-    fn validate(&self) -> Result<(), DesignNoteError> {
-        validate_review_identity(&self.evidence_id)?;
-        if canonical_review_evidence_label(self.label.clone())? != self.label
-            || canonical_review_evidence_identity(self.source_identity.clone())?
-                != self.source_identity
-            || self.content_digest.as_ref().is_some_and(|digest| {
-                canonical_review_identity(digest.clone()).map_or(true, |value| value != *digest)
-            })
-        {
-            return Err(DesignNoteError::NonCanonicalReviewField);
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DesignReviewRecord {
-    pub record_id: String,
-    pub state: DesignReviewState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub assignee: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub anchored_revision: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub messages: Vec<DesignReviewMessage>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub evidence: Vec<DesignReviewEvidence>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolution_note: Option<String>,
-}
-
-impl DesignReviewRecord {
-    fn new(record_id: String) -> Self {
-        Self {
-            record_id,
-            state: DesignReviewState::Open,
-            assignee: None,
-            anchored_revision: None,
-            messages: Vec::new(),
-            evidence: Vec::new(),
-            resolution_note: None,
-        }
-    }
-
-    fn validate(&self) -> Result<(), DesignNoteError> {
-        validate_review_identity(&self.record_id)?;
-        if self.assignee.as_ref().is_some_and(|value| {
-            canonical_review_identity(value.clone()).map_or(true, |canonical| canonical != *value)
-        }) || self.anchored_revision.as_ref().is_some_and(|value| {
-            canonical_review_identity(value.clone()).map_or(true, |canonical| canonical != *value)
-        }) || self.resolution_note.as_ref().is_some_and(|value| {
-            canonical_review_message(value.clone()).map_or(true, |canonical| canonical != *value)
-        }) {
-            return Err(DesignNoteError::NonCanonicalReviewField);
-        }
-        if self.messages.len() > MAX_DESIGN_REVIEW_MESSAGES {
-            return Err(DesignNoteError::TooManyReviewMessages);
-        }
-        if self.evidence.len() > MAX_DESIGN_REVIEW_EVIDENCE {
-            return Err(DesignNoteError::TooMuchReviewEvidence);
-        }
-        let mut message_ids = std::collections::HashSet::with_capacity(self.messages.len());
-        for message in &self.messages {
-            message.validate()?;
-            if !message_ids.insert(message.message_id.as_str()) {
-                return Err(DesignNoteError::DuplicateReviewIdentity);
-            }
-        }
-        let mut evidence_ids = std::collections::HashSet::with_capacity(self.evidence.len());
-        for evidence in &self.evidence {
-            evidence.validate()?;
-            if !evidence_ids.insert(evidence.evidence_id.as_str()) {
-                return Err(DesignNoteError::DuplicateReviewIdentity);
-            }
-        }
-        if self.state == DesignReviewState::Open && self.resolution_note.is_some() {
-            return Err(DesignNoteError::InvalidReviewResolution);
-        }
-        Ok(())
-    }
-}
-
-/// Complete, typed update applied to one review note as one schematic undo
-/// transaction. Every payload is validated before the live document changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DesignReviewMutation {
-    Assign {
-        assignee: Option<String>,
-    },
-    AnchorRevision {
-        revision: Option<String>,
-    },
-    Reply {
-        author: String,
-        body: String,
-        created_unix_ms: u64,
-    },
-    AttachEvidence {
-        label: String,
-        source_identity: String,
-        content_digest: Option<String>,
-    },
-    Resolve {
-        author: String,
-        note: String,
-        created_unix_ms: u64,
-    },
-    Reopen,
-}
-
-impl DesignReviewMutation {
-    /// Apply the payload to a caller-owned candidate. The document owner checks
-    /// permissions and staleness, validates the candidate, and commits with undo.
-    pub fn apply(self, note: &mut DesignNote) -> Result<(), DesignNoteError> {
-        match self {
-            Self::Assign { assignee } => note.assign_review(assignee),
-            Self::AnchorRevision { revision } => note.anchor_review_to_revision(revision),
-            Self::Reply {
-                author,
-                body,
-                created_unix_ms,
-            } => note
-                .append_review_message(author, body, created_unix_ms)
-                .map(|_| ()),
-            Self::AttachEvidence {
-                label,
-                source_identity,
-                content_digest,
-            } => note
-                .attach_review_evidence(label, source_identity, content_digest)
-                .map(|_| ()),
-            Self::Resolve {
-                author,
-                note: resolution_note,
-                created_unix_ms,
-            } => note.resolve_review(author, resolution_note, created_unix_ms),
-            Self::Reopen => note.set_review_state(DesignReviewState::Open),
-        }
-    }
-
-    /// Description retained by the document owner's undo transaction.
-    pub fn undo_label(&self) -> &'static str {
-        match self {
-            Self::Assign { .. } => "assign design review",
-            Self::AnchorRevision { .. } => "anchor design review revision",
-            Self::Reply { .. } => "reply to design review",
-            Self::AttachEvidence { .. } => "attach design review evidence",
-            Self::Resolve { .. } => "resolve design review",
-            Self::Reopen => "reopen design review",
-        }
-    }
 }
 
 /// The distance from one line of a lettered note to the next at the standard
@@ -407,8 +149,6 @@ pub struct DesignNote {
     pub kind: DesignNoteKind,
     pub text: String,
     pub layer: DesignNoteLayer,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub review: Option<DesignReviewRecord>,
     /// The note's lettering in percent of the standard size. A comment
     /// imported from another tool keeps the size its drawing gave it.
     #[serde(
@@ -440,15 +180,12 @@ impl DesignNote {
     ) -> Result<Self, DesignNoteError> {
         let text = normalize_design_note_text(&text.into())?;
         validate_kind_text(kind, &text)?;
-        let review = (kind == DesignNoteKind::ReviewNote)
-            .then(|| DesignReviewRecord::new(format!("NOTE-{id:04}")));
         Ok(Self {
             id,
             pos,
             kind,
             text,
             layer: DesignNoteLayer::DrawingAnnotation,
-            review,
             text_size_percent: STANDARD_TEXT_SIZE_PERCENT,
             anchor_mark_hidden: false,
             lettering: None,
@@ -608,21 +345,10 @@ impl DesignNote {
         if normalized != self.text {
             return Err(DesignNoteError::NonCanonicalText);
         }
-        validate_kind_text(self.kind, &self.text)?;
-        match (self.kind, &self.review) {
-            (DesignNoteKind::ReviewNote, Some(review))
-                if review.record_id == format!("NOTE-{:04}", self.id) =>
-            {
-                review.validate()
-            }
-            (DesignNoteKind::ReviewNote, _) => Err(DesignNoteError::InvalidReviewRecord),
-            (_, None) => Ok(()),
-            (_, Some(_)) => Err(DesignNoteError::UnexpectedReviewRecord),
-        }
+        validate_kind_text(self.kind, &self.text)
     }
 
-    /// Apply a validated property edit while preserving stable identity and
-    /// review lifecycle state.
+    /// Apply a validated property edit while preserving stable identity.
     pub fn update(
         &mut self,
         kind: DesignNoteKind,
@@ -632,131 +358,12 @@ impl DesignNote {
         validate_kind_text(kind, &text)?;
         self.kind = kind;
         self.text = text;
-        self.review = if kind == DesignNoteKind::ReviewNote {
-            self.review
-                .take()
-                .or_else(|| Some(DesignReviewRecord::new(format!("NOTE-{:04}", self.id))))
-        } else {
-            None
-        };
         self.validate()
     }
 
     pub fn translate(&mut self, delta: Point) {
         self.pos.x = self.pos.x.saturating_add(delta.x);
         self.pos.y = self.pos.y.saturating_add(delta.y);
-    }
-
-    pub fn set_review_state(&mut self, state: DesignReviewState) -> Result<(), DesignNoteError> {
-        let Some(review) = self.review.as_mut() else {
-            return Err(DesignNoteError::InvalidReviewRecord);
-        };
-        review.state = state;
-        if state == DesignReviewState::Open {
-            review.resolution_note = None;
-        }
-        self.validate()
-    }
-
-    pub fn assign_review(
-        &mut self,
-        assignee: Option<impl Into<String>>,
-    ) -> Result<(), DesignNoteError> {
-        let Some(review) = self.review.as_mut() else {
-            return Err(DesignNoteError::InvalidReviewRecord);
-        };
-        review.assignee = assignee
-            .map(Into::into)
-            .map(canonical_review_identity)
-            .transpose()?;
-        self.validate()
-    }
-
-    pub fn anchor_review_to_revision(
-        &mut self,
-        revision: Option<impl Into<String>>,
-    ) -> Result<(), DesignNoteError> {
-        let Some(review) = self.review.as_mut() else {
-            return Err(DesignNoteError::InvalidReviewRecord);
-        };
-        review.anchored_revision = revision
-            .map(Into::into)
-            .map(canonical_review_identity)
-            .transpose()?;
-        self.validate()
-    }
-
-    pub fn append_review_message(
-        &mut self,
-        author: impl Into<String>,
-        body: impl Into<String>,
-        created_unix_ms: u64,
-    ) -> Result<String, DesignNoteError> {
-        let Some(review) = self.review.as_mut() else {
-            return Err(DesignNoteError::InvalidReviewRecord);
-        };
-        if review.messages.len() >= MAX_DESIGN_REVIEW_MESSAGES {
-            return Err(DesignNoteError::TooManyReviewMessages);
-        }
-        let ordinal = review
-            .messages
-            .len()
-            .checked_add(1)
-            .ok_or(DesignNoteError::TooManyReviewMessages)?;
-        let message_id = format!("{}-MSG-{ordinal:04}", review.record_id);
-        review.messages.push(DesignReviewMessage::new(
-            message_id.clone(),
-            author,
-            body,
-            created_unix_ms,
-        )?);
-        self.validate()?;
-        Ok(message_id)
-    }
-
-    pub fn attach_review_evidence(
-        &mut self,
-        label: impl Into<String>,
-        source_identity: impl Into<String>,
-        content_digest: Option<String>,
-    ) -> Result<String, DesignNoteError> {
-        let Some(review) = self.review.as_mut() else {
-            return Err(DesignNoteError::InvalidReviewRecord);
-        };
-        if review.evidence.len() >= MAX_DESIGN_REVIEW_EVIDENCE {
-            return Err(DesignNoteError::TooMuchReviewEvidence);
-        }
-        let ordinal = review
-            .evidence
-            .len()
-            .checked_add(1)
-            .ok_or(DesignNoteError::TooMuchReviewEvidence)?;
-        let evidence_id = format!("{}-EVID-{ordinal:04}", review.record_id);
-        review.evidence.push(DesignReviewEvidence::new(
-            evidence_id.clone(),
-            label,
-            source_identity,
-            content_digest,
-        )?);
-        self.validate()?;
-        Ok(evidence_id)
-    }
-
-    pub fn resolve_review(
-        &mut self,
-        author: impl Into<String>,
-        resolution_note: impl Into<String>,
-        created_unix_ms: u64,
-    ) -> Result<(), DesignNoteError> {
-        let author = author.into();
-        let resolution_note = canonical_review_message(resolution_note.into())?;
-        self.append_review_message(author, resolution_note.clone(), created_unix_ms)?;
-        let Some(review) = self.review.as_mut() else {
-            return Err(DesignNoteError::InvalidReviewRecord);
-        };
-        review.state = DesignReviewState::Resolved;
-        review.resolution_note = Some(resolution_note);
-        self.validate()
     }
 
     pub fn requirement_target(&self) -> Option<RequirementTarget<'_>> {
@@ -862,9 +469,7 @@ impl<'a> DesignNoteRenderContext<'a> {
 impl DesignNote {
     pub fn rendered_text(&self, context: &DesignNoteRenderContext<'_>) -> String {
         match self.kind {
-            DesignNoteKind::PlainText
-            | DesignNoteKind::SpiceDirective
-            | DesignNoteKind::ReviewNote => self.text.clone(),
+            DesignNoteKind::PlainText | DesignNoteKind::SpiceDirective => self.text.clone(),
             DesignNoteKind::RequirementLink => format!("REQ · {}", self.text),
             DesignNoteKind::PropertyDisplay => render_property_template(&self.text, context),
         }
@@ -881,19 +486,6 @@ pub enum DesignNoteError {
     UnknownProperty(String),
     UnterminatedProperty,
     InvalidRequirementReference,
-    InvalidReviewRecord,
-    UnexpectedReviewRecord,
-    EmptyReviewField,
-    ReviewIdentityTooLong,
-    ReviewMessageTooLong,
-    ReviewEvidenceLabelTooLong,
-    ReviewEvidenceIdentityTooLong,
-    NonCanonicalReviewField,
-    DuplicateReviewIdentity,
-    TooManyReviewMessages,
-    TooMuchReviewEvidence,
-    InvalidReviewResolution,
-    ReviewRecordNotFound,
     InvalidLayer,
     ReadOnly,
     StaleDocument,
@@ -926,49 +518,6 @@ impl std::fmt::Display for DesignNoteError {
             Self::InvalidRequirementReference => formatter.write_str(
                 "Requirement links must be a stable identifier or URI without whitespace.",
             ),
-            Self::InvalidReviewRecord => {
-                formatter.write_str("The review note does not have its required stable record.")
-            }
-            Self::UnexpectedReviewRecord => {
-                formatter.write_str("Only review notes may carry governed review lifecycle data.")
-            }
-            Self::EmptyReviewField => {
-                formatter.write_str("Review identities, messages, and evidence must not be empty.")
-            }
-            Self::ReviewIdentityTooLong => write!(
-                formatter,
-                "Review identity exceeds {MAX_DESIGN_REVIEW_IDENTITY_LEN} characters."
-            ),
-            Self::ReviewMessageTooLong => write!(
-                formatter,
-                "Review message exceeds {MAX_DESIGN_REVIEW_MESSAGE_LEN} characters."
-            ),
-            Self::ReviewEvidenceLabelTooLong => write!(
-                formatter,
-                "Review evidence label exceeds {MAX_DESIGN_REVIEW_EVIDENCE_LABEL_LEN} characters."
-            ),
-            Self::ReviewEvidenceIdentityTooLong => write!(
-                formatter,
-                "Review evidence identity exceeds {MAX_DESIGN_REVIEW_EVIDENCE_IDENTITY_LEN} characters."
-            ),
-            Self::NonCanonicalReviewField => formatter
-                .write_str("Review metadata contains uncommitted whitespace or line endings."),
-            Self::DuplicateReviewIdentity => {
-                formatter.write_str("Review messages and evidence must have unique identities.")
-            }
-            Self::TooManyReviewMessages => write!(
-                formatter,
-                "Review thread exceeds {MAX_DESIGN_REVIEW_MESSAGES} messages."
-            ),
-            Self::TooMuchReviewEvidence => write!(
-                formatter,
-                "Review thread exceeds {MAX_DESIGN_REVIEW_EVIDENCE} evidence references."
-            ),
-            Self::InvalidReviewResolution => formatter
-                .write_str("An open review cannot retain a resolved-state disposition note."),
-            Self::ReviewRecordNotFound => {
-                formatter.write_str("The selected design-review record no longer exists.")
-            }
             Self::InvalidLayer => {
                 formatter.write_str("Design notes must remain on drawing / annotation.")
             }
@@ -1001,86 +550,6 @@ pub fn normalize_design_note_text(source: &str) -> Result<String, DesignNoteErro
     Ok(normalized)
 }
 
-fn canonical_review_identity(source: String) -> Result<String, DesignNoteError> {
-    canonical_review_single_line(source, MAX_DESIGN_REVIEW_IDENTITY_LEN).map_err(
-        |error| match error {
-            CanonicalReviewFieldError::Empty => DesignNoteError::EmptyReviewField,
-            CanonicalReviewFieldError::TooLong => DesignNoteError::ReviewIdentityTooLong,
-            CanonicalReviewFieldError::Control => DesignNoteError::InvalidControlCharacter,
-        },
-    )
-}
-
-fn validate_review_identity(source: &str) -> Result<(), DesignNoteError> {
-    if canonical_review_identity(source.to_owned())? == source {
-        Ok(())
-    } else {
-        Err(DesignNoteError::NonCanonicalReviewField)
-    }
-}
-
-fn canonical_review_message(source: String) -> Result<String, DesignNoteError> {
-    let normalized = source.replace("\r\n", "\n").replace('\r', "\n");
-    let normalized = normalized.trim().to_owned();
-    if normalized.is_empty() {
-        return Err(DesignNoteError::EmptyReviewField);
-    }
-    if normalized.chars().count() > MAX_DESIGN_REVIEW_MESSAGE_LEN {
-        return Err(DesignNoteError::ReviewMessageTooLong);
-    }
-    if normalized
-        .chars()
-        .any(|character| character.is_control() && character != '\n' && character != '\t')
-    {
-        return Err(DesignNoteError::InvalidControlCharacter);
-    }
-    Ok(normalized)
-}
-
-fn canonical_review_evidence_label(source: String) -> Result<String, DesignNoteError> {
-    canonical_review_single_line(source, MAX_DESIGN_REVIEW_EVIDENCE_LABEL_LEN).map_err(|error| {
-        match error {
-            CanonicalReviewFieldError::Empty => DesignNoteError::EmptyReviewField,
-            CanonicalReviewFieldError::TooLong => DesignNoteError::ReviewEvidenceLabelTooLong,
-            CanonicalReviewFieldError::Control => DesignNoteError::InvalidControlCharacter,
-        }
-    })
-}
-
-fn canonical_review_evidence_identity(source: String) -> Result<String, DesignNoteError> {
-    canonical_review_single_line(source, MAX_DESIGN_REVIEW_EVIDENCE_IDENTITY_LEN).map_err(|error| {
-        match error {
-            CanonicalReviewFieldError::Empty => DesignNoteError::EmptyReviewField,
-            CanonicalReviewFieldError::TooLong => DesignNoteError::ReviewEvidenceIdentityTooLong,
-            CanonicalReviewFieldError::Control => DesignNoteError::InvalidControlCharacter,
-        }
-    })
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CanonicalReviewFieldError {
-    Empty,
-    TooLong,
-    Control,
-}
-
-fn canonical_review_single_line(
-    source: String,
-    max_chars: usize,
-) -> Result<String, CanonicalReviewFieldError> {
-    let normalized = source.trim().to_owned();
-    if normalized.is_empty() {
-        return Err(CanonicalReviewFieldError::Empty);
-    }
-    if normalized.chars().count() > max_chars {
-        return Err(CanonicalReviewFieldError::TooLong);
-    }
-    if normalized.chars().any(char::is_control) {
-        return Err(CanonicalReviewFieldError::Control);
-    }
-    Ok(normalized)
-}
-
 /// Validate the authored text against its note semantics.
 pub fn validate_kind_text(kind: DesignNoteKind, text: &str) -> Result<(), DesignNoteError> {
     match kind {
@@ -1101,7 +570,7 @@ pub fn validate_kind_text(kind: DesignNoteKind, text: &str) -> Result<(), Design
                 None => Ok(()),
             }
         }
-        DesignNoteKind::PlainText | DesignNoteKind::ReviewNote => Ok(()),
+        DesignNoteKind::PlainText => Ok(()),
     }
 }
 
@@ -1211,109 +680,6 @@ mod tests {
         );
         assert_eq!(named_property_field("Rev ${REVISION}"), Some(revision));
         assert_eq!(named_property_field("${NOPE}"), None);
-    }
-
-    #[test]
-    fn review_record_is_stable_across_edits_and_removed_on_type_change() {
-        let mut note = DesignNote::new(
-            42,
-            Point::origin(),
-            DesignNoteKind::ReviewNote,
-            "Check this bias path",
-        )
-        .unwrap();
-        assert_eq!(note.review.as_ref().unwrap().record_id, "NOTE-0042");
-        note.update(DesignNoteKind::ReviewNote, "Review updated")
-            .unwrap();
-        assert_eq!(note.review.as_ref().unwrap().record_id, "NOTE-0042");
-        note.update(DesignNoteKind::PlainText, "Documentation")
-            .unwrap();
-        assert!(note.review.is_none());
-    }
-
-    #[test]
-    fn legacy_review_records_migrate_to_an_empty_durable_thread() {
-        let note: DesignNote = serde_json::from_value(serde_json::json!({
-            "id": 42,
-            "pos": { "x": 1, "y": 2 },
-            "kind": "review_note",
-            "text": "Confirm the bias model",
-            "layer": "drawing_annotation",
-            "review": {
-                "record_id": "NOTE-0042",
-                "state": "open"
-            }
-        }))
-        .unwrap();
-
-        note.validate().unwrap();
-        let review = note.review.unwrap();
-        assert!(review.assignee.is_none());
-        assert!(review.anchored_revision.is_none());
-        assert!(review.messages.is_empty());
-        assert!(review.evidence.is_empty());
-        assert!(review.resolution_note.is_none());
-    }
-
-    #[test]
-    fn review_assign_reply_evidence_and_resolution_are_durable_and_validated() {
-        let mut note = DesignNote::new(
-            42,
-            Point::origin(),
-            DesignNoteKind::ReviewNote,
-            "Confirm the bias model",
-        )
-        .unwrap();
-        note.assign_review(Some("M. Chen")).unwrap();
-        note.anchor_review_to_revision(Some("revision-0007"))
-            .unwrap();
-        note.append_review_message("J. Whitfield", "Correlation attached.", 101)
-            .unwrap();
-        note.attach_review_evidence(
-            "Run 38 / OPA189 correlation",
-            "result://run-38/measurement/input-bias",
-            Some("sha256:0123456789abcdef".to_owned()),
-        )
-        .unwrap();
-        note.resolve_review("M. Chen", "Confirmed against vendor maximum.", 102)
-            .unwrap();
-
-        note.validate().unwrap();
-        let review = note.review.as_ref().unwrap();
-        assert_eq!(review.assignee.as_deref(), Some("M. Chen"));
-        assert_eq!(review.anchored_revision.as_deref(), Some("revision-0007"));
-        assert_eq!(review.messages.len(), 2);
-        assert_eq!(review.evidence.len(), 1);
-        assert_eq!(review.state, DesignReviewState::Resolved);
-        assert_eq!(
-            review.resolution_note.as_deref(),
-            Some("Confirmed against vendor maximum.")
-        );
-
-        note.set_review_state(DesignReviewState::Open).unwrap();
-        assert!(note.review.as_ref().unwrap().resolution_note.is_none());
-    }
-
-    #[test]
-    fn review_fields_reject_controls_and_duplicate_identities() {
-        let mut note = DesignNote::new(
-            42,
-            Point::origin(),
-            DesignNoteKind::ReviewNote,
-            "Confirm the bias model",
-        )
-        .unwrap();
-        assert_eq!(
-            note.assign_review(Some("Owner\nInjected")),
-            Err(DesignNoteError::InvalidControlCharacter)
-        );
-        note.append_review_message("Owner", "First", 1).unwrap();
-        let duplicate = note.review.as_ref().unwrap().messages[0].clone();
-        note.review.as_mut().unwrap().messages.push(duplicate);
-        assert_eq!(
-            note.validate(),
-            Err(DesignNoteError::DuplicateReviewIdentity)
-        );
     }
 
     #[test]

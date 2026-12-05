@@ -16,9 +16,9 @@ use rspice_schematic_editor::view::preview::{self, PreviewView, TransformPreview
 use rspice_schematic_editor::view::transform_input::{distance_label, typed_distance_readout};
 use std::sync::Arc;
 
-pub(super) fn preview_view<'a>(model: &'a Model, design: &DesignState) -> PreviewView<'a> {
+pub(super) fn preview_view(model: &Model) -> PreviewView<'_> {
     PreviewView {
-        design: model_design_view(model, design.schematic_visibility.review_markers),
+        design: model_design_view(model),
         editor: &model.schematic.session.editor,
         can_edit: !model.schematic_edit_read_only(),
     }
@@ -73,7 +73,7 @@ pub(super) fn draw_interaction_previews(
     );
     draw_bus_preview(painter, response, state, viewport);
     draw_wire_preview(painter, response, state, viewport, symbol_context);
-    let view = preview_view(state.model, state.design);
+    let view = preview_view(state.model);
     preview::draw_bus_tap_preview(painter, response, &view, viewport);
     preview::draw_junction_preview(painter, response, &view, viewport);
     preview::draw_net_label_preview(painter, response, &view, viewport, symbol_context);
@@ -169,7 +169,7 @@ fn draw_move_selection_preview(
         preview::draw_move_diff(
             painter,
             viewport,
-            &preview_view(state.model, state.design),
+            &preview_view(state.model),
             diff,
             &transform_preview_style(state.design, symbol_context, symbol_library),
             || state.model.sheet_text_variables(),
@@ -562,7 +562,7 @@ fn draw_array_selection_preview(
     preview::draw_array_candidate(
         painter,
         viewport,
-        &preview_view(state.model, state.design),
+        &preview_view(state.model),
         preview,
         &transform_preview_style(state.design, symbol_context, symbol_library),
         || state.model.sheet_text_variables(),
@@ -612,7 +612,7 @@ fn draw_bus_preview(
             .update_preview(position);
     }
 
-    preview::draw_bus_preview(painter, &preview_view(state.model, state.design), viewport);
+    preview::draw_bus_preview(painter, &preview_view(state.model), viewport);
 }
 
 fn draw_wire_preview(
@@ -630,7 +630,7 @@ fn draw_wire_preview(
     let snap_feedback = if wire_active {
         response.hover_pos().and_then(|hover_pos| {
             let result = preview::resolve_wire_preview_snap(
-                &preview_view(state.model, state.design),
+                &preview_view(state.model),
                 symbol_context,
                 viewport,
                 hover_pos,
@@ -660,7 +660,7 @@ fn draw_wire_preview(
 
     preview::draw_wire_preview(
         painter,
-        &preview_view(state.model, state.design),
+        &preview_view(state.model),
         viewport,
         snap_feedback.as_ref(),
     );
@@ -680,7 +680,7 @@ pub(super) fn draw_shelf_drag_preview(
     };
     preview::draw_shelf_drag_preview(
         painter,
-        &preview_view(state.model, state.design),
+        &preview_view(state.model),
         viewport,
         preview::ShelfPreview {
             component_type,
@@ -959,7 +959,7 @@ mod tests {
 
         assert_eq!(
             preview::resolve_wire_preview_snap(
-                &preview_view(&state.model, &state.design),
+                &preview_view(&state.model),
                 &symbol_context,
                 &viewport,
                 egui::pos2(near_terminal.x as f32, near_terminal.y as f32),

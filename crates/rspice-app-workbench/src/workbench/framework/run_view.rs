@@ -15,7 +15,6 @@ use rspice_app_state::workbench::app_state::design_checks::CheckScope;
 use rspice_app_state::workbench::app_state::model::SlotFacts;
 use rspice_results_ui::eye_diagram::EyeTimebase;
 use rspice_results_ui::fft::FftInputOptions;
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 
 use super::command_registry::Registry;
 use super::feature::Peers;
@@ -131,7 +130,6 @@ impl RunHost for RunView<'_, '_> {
             runs: self.runs.clone(),
             wb: self.wb.clone(),
             platform: self.platform.clone(),
-            review_markers: self.peers.design().review_markers(),
             veriloga_compilation: self.code.veriloga_compilation.cloned(),
             manual_deck: self.code.manual_deck.map(ManualDeckCopy::of),
             results: self.peers.results().frozen(),
@@ -156,7 +154,7 @@ impl RunHost for RunView<'_, '_> {
     }
 
     fn slot_facts(&self) -> SlotFacts {
-        self.runs.slot_facts(self.peers.design().review_markers())
+        self.runs.slot_facts()
     }
 
     fn veriloga_compilation(&self) -> Option<&ProjectCompileReceipt> {
@@ -211,7 +209,6 @@ pub struct FrozenRun {
     // outbox pushes included, is discarded with the copy, as it is today.
     wb: WorkbenchSession,
     platform: PlatformState,
-    review_markers: SchematicReviewMarkerVisibility,
     veriloga_compilation: Option<ProjectCompileReceipt>,
     manual_deck: Option<ManualDeckCopy>,
     results: Box<dyn ResultsPeer>,
@@ -277,7 +274,6 @@ impl RunHost for FrozenRun {
             runs: self.runs.clone(),
             wb: self.wb.clone(),
             platform: self.platform.clone(),
-            review_markers: self.review_markers,
             veriloga_compilation: self.veriloga_compilation.clone(),
             manual_deck: self.manual_deck.clone(),
             results: self.results.frozen(),
@@ -301,7 +297,7 @@ impl RunHost for FrozenRun {
     fn prompt(&mut self, _text: impl Into<String>) {}
 
     fn slot_facts(&self) -> SlotFacts {
-        self.runs.slot_facts(self.review_markers)
+        self.runs.slot_facts()
     }
 
     fn veriloga_compilation(&self) -> Option<&ProjectCompileReceipt> {

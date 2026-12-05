@@ -24,7 +24,6 @@ pub use super::diagnostic_store::{
 };
 use super::model::{Model, SlotFacts};
 use super::waivers;
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 
 mod anchor;
 pub(crate) mod live;
@@ -521,13 +520,7 @@ impl Model {
         // Canonical records are derived before anything is stored, because
         // one of them needs to ask the drawing where its object is and both
         // insertions take the state mutably.
-        let records = design_rule_records(
-            self,
-            facts.review_markers,
-            &subject,
-            &result,
-            StoredWaivers::Stated,
-        );
+        let records = design_rule_records(self, &subject, &result, StoredWaivers::Stated);
         if_stopped()?;
         let coverage = check_coverage(self, &subject, scope, &result)?;
         if_stopped()?;
@@ -973,7 +966,6 @@ impl Model {
 /// involves is published beside it, routed the same way.
 fn design_rule_records(
     model: &Model,
-    review_markers: SchematicReviewMarkerVisibility,
     subject: &CellViewRef,
     result: &DrcResult,
     stored_waivers: StoredWaivers,
@@ -985,8 +977,7 @@ fn design_rule_records(
     let canonicals = mint_canonical(&keys, revision, &format!("design-check:{document_id}"));
     let route_to = |location: &DrcLocation| {
         let (cell_view, location) = drawn_place(subject, location);
-        model_location_anchor(model, review_markers, cell_view, location)
-            .map(DiagnosticRoute::Anchor)
+        model_location_anchor(model, cell_view, location).map(DiagnosticRoute::Anchor)
     };
     let mut records = result
         .violations()

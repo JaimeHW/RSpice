@@ -505,7 +505,6 @@ pub fn select_pointer_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::visibility::SchematicReviewMarkerVisibility;
     use rspice_design::schematic::{
         component::Component, component_type::ComponentType, document::SchematicDocument,
         net_label::Junction,
@@ -516,7 +515,6 @@ mod tests {
             document,
             canvas_cache: None,
             sheet_catalog: None,
-            review_markers: SchematicReviewMarkerVisibility::All,
             parameter_labels: Default::default(),
         }
     }

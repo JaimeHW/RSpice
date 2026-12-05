@@ -1,6 +1,6 @@
 //! Property candidates validate before an editor opens their document scope.
 use super::super::{
-    design_note::{DesignNote, DesignNoteKind, DesignReviewState, SymbolTextAlign},
+    design_note::{DesignNote, DesignNoteKind, SymbolTextAlign},
     document_policy::{NetNamingPolicy, SchematicGridPitch},
     documentation_shape::{DocumentationShape, DocumentationShapeGeometry, SymbolStyle},
     net_label::{NetLabel, NetLabelKind, NetLabelSide},
@@ -137,7 +137,6 @@ impl Schematic {
         expected: DesignNote,
         kind: DesignNoteKind,
         text: String,
-        review_state: Option<DesignReviewState>,
         lettering: (u16, SymbolTextAlign),
     ) -> Result<Option<PreparedPropertyEdit<'_>>, String> {
         let Some(current) = self
@@ -159,11 +158,6 @@ impl Schematic {
         candidate
             .update(kind, text)
             .map_err(|error| error.to_string())?;
-        if let Some(review_state) = review_state {
-            candidate
-                .set_review_state(review_state)
-                .map_err(|error| error.to_string())?;
-        }
         if candidate == expected {
             return Ok(None);
         }

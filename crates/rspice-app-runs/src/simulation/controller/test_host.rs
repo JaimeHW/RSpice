@@ -12,7 +12,6 @@ use rspice_app_state::workbench::workspace::restore_model_library_manager;
 use rspice_design::drc::DrcResult;
 use rspice_results_ui::eye_diagram::EyeTimebase;
 use rspice_results_ui::fft::{FftInputOptions, FftState};
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt;
 
 use crate::simulation::{ManualDeck, ManualDeckCopy, RunHost, ViewerHost, ViewerReading};
@@ -170,10 +169,8 @@ impl RunHost for RunTestHost {
     /// The status bar is the workbench's.
     fn prompt(&mut self, _text: impl Into<String>) {}
 
-    /// The drawing shows the review markers a new session shows.
     fn slot_facts(&self) -> SlotFacts {
-        self.runs
-            .slot_facts(SchematicReviewMarkerVisibility::default())
+        self.runs.slot_facts()
     }
 
     /// No project compilation is current.

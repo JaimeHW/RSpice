@@ -52,8 +52,6 @@ pub enum DesignCommand {
     SelectionBulkEdit,
     /// Open Design rule setup.
     RuleSetup,
-    /// Open Review comments.
-    ReviewComments,
     /// Rename the one selected object.
     RenameSelection,
     /// Open Renumber parts over the drawing in front.
@@ -469,7 +467,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 122] = [
+    pub const ALL: [Self; 121] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -483,7 +481,6 @@ impl DesignCommand {
         Self::PinTable,
         Self::SelectionBulkEdit,
         Self::RuleSetup,
-        Self::ReviewComments,
         Self::RenameSelection,
         Self::RenumberParts,
         Self::ReplaceInstance,
@@ -610,7 +607,6 @@ impl DesignCommand {
             Self::PinTable => CommandKey::new("pin-table"),
             Self::SelectionBulkEdit => CommandKey::new("design-bulk-tools"),
             Self::RuleSetup => CommandKey::new("design-rule-setup"),
-            Self::ReviewComments => CommandKey::new("review-comments"),
             Self::RenameSelection => CommandKey::new("rename-selection"),
             Self::RenumberParts => CommandKey::new("renumber-parts"),
             Self::ReplaceInstance => CommandKey::new("replace-instance"),
@@ -889,7 +885,6 @@ impl DesignCommand {
             Self::PinTable => ("Pin table\u{2026}", "Design", palette, global, PIN_TABLE),
             Self::SelectionBulkEdit => ("Bulk edit\u{2026}", "Edit", project, design, NONE),
             Self::RuleSetup => ("Design rule setup\u{2026}", "Design", project, design, NONE),
-            Self::ReviewComments => ("Review comments\u{2026}", "Design", project, design, NONE),
             Self::RenameSelection => ("Rename…", "Edit", edits, edit, RENAME_SELECTION),
             Self::RenumberParts => (
                 "Renumber parts\u{2026}",

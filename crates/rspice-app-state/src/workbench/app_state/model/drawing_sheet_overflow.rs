@@ -18,7 +18,6 @@ use crate::workbench::app_state::diagnostic_store::{
     DiagnosticInputs, DiagnosticLevel, DiagnosticRecord, DiagnosticRoute, DiagnosticSubject,
     FindingKey, FindingVerb, OverflowStep, mint_canonical,
 };
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_schematic_editor::view::drawing_sheet::{
     self as sheet_view, ActiveDrawingSheet, DrawingSheetGeometry, DrawingSheetOverflowSummary,
     DrawingSheetOverflowTarget, DrawingSheetPrintablePreview,
@@ -84,7 +83,7 @@ impl Model {
                     drawing,
                     default_format: default_format.clone(),
                 };
-                let sheets = self.sheet_overflows(facts.review_markers, &symbol_context);
+                let sheets = self.sheet_overflows(&symbol_context);
                 self.schematic
                     .session
                     .overflow_summary
@@ -155,23 +154,19 @@ impl Model {
     /// area, in the catalog's order: the sheet in front through the
     /// advisories the canvas holds, every other sheet on the format it prints
     /// on. A drawing without a catalog is its one sheet.
-    fn sheet_overflows(
-        &mut self,
-        review_markers: SchematicReviewMarkerVisibility,
-        symbol_context: &SchematicSymbolContext,
-    ) -> Vec<SheetOverflow> {
+    fn sheet_overflows(&mut self, symbol_context: &SchematicSymbolContext) -> Vec<SheetOverflow> {
         let in_front = self.active_drawing_sheet();
-        self.hold_overflow_summary(review_markers, symbol_context, &in_front);
+        self.hold_overflow_summary(symbol_context, &in_front);
         let in_front_id = self.active_sheet_id();
         let shown = SheetOverflow {
             sheet: in_front_id,
             size: in_front.format.authored_size.label().to_owned(),
-            summary: self.held_overflow_summary(review_markers, symbol_context, &in_front),
+            summary: self.held_overflow_summary(symbol_context, &in_front),
         };
         let (Some(catalog), Some(_)) = (self.active_sheet_catalog(), in_front_id) else {
             return vec![shown];
         };
-        let view = model_design_view(self, review_markers);
+        let view = model_design_view(self);
         catalog
             .sheets()
             .iter()
@@ -271,11 +266,9 @@ impl Model {
     }
 
     /// The advisories held for the drawing and sheet as they stand, or found
-    /// afresh, through the drawing as it shows `review_markers`, when nothing
-    /// is held for them.
+    /// afresh when nothing is held for them.
     pub fn held_overflow_summary(
         &self,
-        review_markers: SchematicReviewMarkerVisibility,
         symbol_context: &SchematicSymbolContext,
         sheet: &ActiveDrawingSheet,
     ) -> Arc<DrawingSheetOverflowSummary> {
@@ -285,7 +278,7 @@ impl Model {
             .current(&self.overflow_key(symbol_context, sheet))
             .unwrap_or_else(|| {
                 Arc::new(sheet_view::drawing_sheet_overflow_summary(
-                    &model_design_view(self, review_markers),
+                    &model_design_view(self),
                     symbol_context,
                     sheet,
                 ))
@@ -293,11 +286,9 @@ impl Model {
     }
 
     /// Hold the advisories for the drawing and sheet as they stand, finding
-    /// them, through the drawing as it shows `review_markers`, only if
-    /// nothing is held for exactly these inputs.
+    /// them only if nothing is held for exactly these inputs.
     pub fn hold_overflow_summary(
         &mut self,
-        review_markers: SchematicReviewMarkerVisibility,
         symbol_context: &SchematicSymbolContext,
         sheet: &ActiveDrawingSheet,
     ) {
@@ -312,7 +303,7 @@ impl Model {
             return;
         }
         let summary = Arc::new(sheet_view::drawing_sheet_overflow_summary(
-            &model_design_view(self, review_markers),
+            &model_design_view(self),
             symbol_context,
             sheet,
         ));
@@ -321,57 +312,43 @@ impl Model {
 
     /// The sheet's overflow advisories: the ones the canvas holds while the
     /// drawing and sheet stand still, so the Problems page and the canvas report
-    /// one answer and only one of them pays for it. Read through the drawing
-    /// as it shows `review_markers`.
+    /// one answer and only one of them pays for it.
     pub fn overflow_summary(
         &self,
-        review_markers: SchematicReviewMarkerVisibility,
         symbol_context: &SchematicSymbolContext,
         sheet: &ActiveDrawingSheet,
     ) -> DrawingSheetOverflowSummary {
-        self.held_overflow_summary(review_markers, symbol_context, sheet)
+        self.held_overflow_summary(symbol_context, sheet)
             .as_ref()
             .clone()
     }
 
-    /// What the open sheet prints, read through the drawing as it shows
-    /// `review_markers`.
-    pub fn drawing_sheet_printable_preview(
-        &self,
-        review_markers: SchematicReviewMarkerVisibility,
-    ) -> Vec<DrawingSheetPrintablePreview> {
+    /// What the open sheet prints.
+    pub fn drawing_sheet_printable_preview(&self) -> Vec<DrawingSheetPrintablePreview> {
         sheet_view::drawing_sheet_printable_preview(
-            &model_design_view(self, review_markers),
+            &model_design_view(self),
             &self.schematic_symbol_context(),
         )
     }
 
     /// Recompute at invocation time before selecting and centering a current
-    /// item, as the drawing shows `review_markers`.
-    pub fn show_first_drawing_sheet_overflow(
-        &mut self,
-        review_markers: SchematicReviewMarkerVisibility,
-    ) -> bool {
+    /// item.
+    pub fn show_first_drawing_sheet_overflow(&mut self) -> bool {
         let first_target = {
             let symbol_context = self.schematic_symbol_context();
             let sheet = self.active_drawing_sheet();
-            self.overflow_summary(review_markers, &symbol_context, &sheet)
-                .first_target
+            self.overflow_summary(&symbol_context, &sheet).first_target
         };
-        first_target.is_some_and(|target| self.show_overflow_target(review_markers, target))
+        first_target.is_some_and(|target| self.show_overflow_target(target))
     }
 
-    /// Select `target` and center the canvas on it, as the advisories the
-    /// drawing shows with `review_markers` place it.
-    pub fn show_overflow_target(
-        &mut self,
-        review_markers: SchematicReviewMarkerVisibility,
-        target: DrawingSheetOverflowTarget,
-    ) -> bool {
+    /// Select `target` and center the canvas on it, as the advisories place
+    /// it.
+    pub fn show_overflow_target(&mut self, target: DrawingSheetOverflowTarget) -> bool {
         let center = {
             let symbol_context = self.schematic_symbol_context();
             let sheet = self.active_drawing_sheet();
-            self.overflow_summary(review_markers, &symbol_context, &sheet)
+            self.overflow_summary(&symbol_context, &sheet)
                 .items
                 .into_iter()
                 .find(|item| item.target == target)

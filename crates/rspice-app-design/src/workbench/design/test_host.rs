@@ -157,8 +157,7 @@ impl DesignTestHost {
     /// the runs and the design state.
     #[cfg(test)]
     pub(crate) fn slot_facts(&self) -> SlotFacts {
-        self.runs
-            .slot_facts(self.design.schematic_visibility.review_markers)
+        self.runs.slot_facts()
     }
 
     /// `AppState::diagnostic_batch_standing`, the same one line.

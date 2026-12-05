@@ -379,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn recalculate_repairs_review_note_identity_and_lifecycle_record_together() {
+    fn recalculate_repairs_a_note_id_that_collides_with_a_part() {
         let mut schematic = SchematicState::default();
         schematic
             .design
@@ -390,8 +390,8 @@ mod tests {
             DesignNote::new(
                 59,
                 Point::new(5, 6),
-                DesignNoteKind::ReviewNote,
-                "Review bias path",
+                DesignNoteKind::PlainText,
+                "Check bias path",
             )
             .unwrap(),
         );
@@ -403,10 +403,6 @@ mod tests {
 
         let note = &schematic.design.document().design_notes[0];
         assert_ne!(note.id, 59);
-        assert_eq!(
-            note.review.as_ref().unwrap().record_id,
-            format!("NOTE-{:04}", note.id)
-        );
         assert!(!schematic.session.editor.selection.has_design_note(59));
         assert!(!schematic.session.editor.selection.has_design_note(999));
         assert_eq!(schematic.topology_version(), topology);

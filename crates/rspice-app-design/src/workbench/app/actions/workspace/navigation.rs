@@ -333,7 +333,7 @@ impl NavigationParts<'_> {
     /// Show `place`: open its drawing, bring the sheet that draws it
     /// forward, select what it names and centre the canvas on it. Every
     /// route that shows the reader an object (a finding, a Find hit, a
-    /// Navigator row, a result row, a review comment) takes this one, so an
+    /// Navigator row, a result row) takes this one, so an
     /// object on another sheet or in another cell view is never selected
     /// where nobody can see it. Returns whether the canvas arrived: a drawing
     /// or a sheet that will not come forward has said why, and the reader
@@ -502,12 +502,7 @@ impl NavigationParts<'_> {
             .iter()
             .enumerate()
             .filter_map(|(ordinal, violation)| {
-                location_anchor(
-                    self.model,
-                    self.restore.visibility.review_markers,
-                    &violation.location,
-                )
-                .map(|anchor| AnchoredFinding {
+                location_anchor(self.model, &violation.location).map(|anchor| AnchoredFinding {
                     severity: violation.severity,
                     identity: identities.get(ordinal).copied(),
                     anchor,
@@ -563,10 +558,10 @@ impl NavigationParts<'_> {
         bump_active_schematic_epoch(self.restore.symbol, self.model, self.wb);
     }
 
-    /// Restate the active cell view's check projection under the runs' and
-    /// the review markers' facts.
+    /// Restate the active cell view's check projection under the runs'
+    /// facts.
     fn refresh_active_design_check_projection(&mut self) {
-        let facts = self.runs.slot_facts(self.restore.visibility.review_markers);
+        let facts = self.runs.slot_facts();
         self.model.refresh_active_design_check_projection(facts);
     }
 }

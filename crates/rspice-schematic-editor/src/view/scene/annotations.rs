@@ -8,7 +8,7 @@
 
 use super::super::{
     design_notes,
-    design_view::{DesignView, design_note_visible},
+    design_view::DesignView,
     drawing::{ProbeVisualStatus, probe_flag_name},
     instance_text, net_labels,
     symbol_context::SchematicSymbolContext,
@@ -1039,9 +1039,11 @@ pub(super) fn obstacles(
             add(None, stroke(pair, BUS_REACH_WU), false);
         }
     }
-    for note in document.design_notes.iter().filter(|note| {
-        view.object_is_visible(note.id) && design_note_visible(note, view.review_markers)
-    }) {
+    for note in document
+        .design_notes
+        .iter()
+        .filter(|note| view.object_is_visible(note.id))
+    {
         add(None, ObstacleShape::Box(note_bounds(note)), true);
     }
     for probe in document

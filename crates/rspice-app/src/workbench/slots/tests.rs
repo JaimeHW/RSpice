@@ -401,9 +401,6 @@ const DIALOG_GATE: &[DialogRow] = &[
     ("selection_bulk_edit", |dialogs| {
         dialogs.design.selection_bulk_edit.open = true;
     }),
-    ("design_review_comments", |dialogs| {
-        dialogs.design.design_review_comments.open = true;
-    }),
     ("history", |dialogs| {
         dialogs.project.project_checkpoint_recovery.saved_copy =
             Some((uuid::Uuid::nil(), std::path::PathBuf::from("copy.rspice")));

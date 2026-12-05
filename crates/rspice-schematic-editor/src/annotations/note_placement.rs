@@ -67,9 +67,7 @@ const fn sample(kind: DesignNoteKind) -> &'static str {
     match kind {
         // A Property display note's field is picked in the row above, and
         // the text takes any words around it.
-        DesignNoteKind::PlainText
-        | DesignNoteKind::ReviewNote
-        | DesignNoteKind::PropertyDisplay => "",
+        DesignNoteKind::PlainText | DesignNoteKind::PropertyDisplay => "",
         DesignNoteKind::RequirementLink => "Requirement ID",
         DesignNoteKind::SpiceDirective => ".param, .model, .ic, .include ...",
     }
@@ -85,7 +83,6 @@ mod tests {
     #[test]
     fn no_hint_is_a_sample_note() {
         assert_eq!(sample(DesignNoteKind::PlainText), "");
-        assert_eq!(sample(DesignNoteKind::ReviewNote), "");
         for kind in DesignNoteKind::ALL {
             let hint = sample(kind);
             assert!(!hint.contains("bias network"), "{kind:?}: {hint}");

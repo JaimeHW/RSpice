@@ -12,8 +12,7 @@ use egui::{Context, Id};
 use crate::state::WireRoutingMode;
 use crate::state::{
     SchematicAnnotationVisibility, SchematicBackAnnotationContent, SchematicNetHighlighting,
-    SchematicParameterLabelVisibility, SchematicReviewMarkerVisibility, SchematicVisibilityPolicy,
-    SchematicWireRoutingStyle,
+    SchematicParameterLabelVisibility, SchematicVisibilityPolicy, SchematicWireRoutingStyle,
 };
 use crate::ui::widgets::{CommandForm, DialogChoice, FormRows};
 
@@ -196,20 +195,6 @@ fn display_options_rows(
         };
     }
 
-    let review = rows.select(
-        "Review markers",
-        "display-options-review-markers",
-        review_marker_label(draft.review_markers),
-        &options(&["Open + assigned", "All", "Hidden"]),
-    );
-    if let Some(index) = review {
-        draft.review_markers = match index {
-            1 => SchematicReviewMarkerVisibility::All,
-            2 => SchematicReviewMarkerVisibility::Hidden,
-            _ => SchematicReviewMarkerVisibility::OpenAndAssigned,
-        };
-    }
-
     // The paper edge is not among them: it is always drawn.
     rows.checks(
         "Sheet layers",
@@ -260,14 +245,6 @@ const fn net_highlighting_label(value: SchematicNetHighlighting) -> &'static str
         SchematicNetHighlighting::SelectedNetAcrossHierarchy => "Selected net across hierarchy",
         SchematicNetHighlighting::NetClassColors => "Net class colors",
         SchematicNetHighlighting::Off => "Off",
-    }
-}
-
-const fn review_marker_label(value: SchematicReviewMarkerVisibility) -> &'static str {
-    match value {
-        SchematicReviewMarkerVisibility::OpenAndAssigned => "Open + assigned",
-        SchematicReviewMarkerVisibility::All => "All",
-        SchematicReviewMarkerVisibility::Hidden => "Hidden",
     }
 }
 

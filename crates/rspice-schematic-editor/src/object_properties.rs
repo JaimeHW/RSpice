@@ -11,7 +11,7 @@
 use rspice_design::schematic::{
     bus::{Bus, BusDeclaration, BusPropertyImpact, BusSlice, BusTap, BusTapOrientation},
     design_note::{
-        DESIGN_NOTE_SIZE_CHOICES, DesignNote, DesignNoteKind, DesignReviewState, SymbolTextAlign,
+        DESIGN_NOTE_SIZE_CHOICES, DesignNote, DesignNoteKind, SymbolTextAlign,
         design_note_size_label,
     },
     documentation_shape::{
@@ -77,7 +77,6 @@ pub struct DesignNoteObjectPropertiesDraft {
     pub original: DesignNote,
     pub kind: DesignNoteKind,
     pub text: String,
-    pub review_state: Option<DesignReviewState>,
     /// The note's size, in percent of the standard size.
     pub text_size_percent: u16,
     pub align: SymbolTextAlign,
@@ -312,17 +311,7 @@ impl ObjectPropertiesDraft {
                     .with_alignment(draft.align);
                 candidate
                     .update(draft.kind, draft.text.clone())
-                    .map_or_else(
-                        |_| true,
-                        |_| {
-                            if let Some(review_state) = draft.review_state
-                                && candidate.set_review_state(review_state).is_err()
-                            {
-                                return true;
-                            }
-                            candidate != draft.original
-                        },
-                    )
+                    .map_or_else(|_| true, |_| candidate != draft.original)
             }
             Self::DocumentationShape(draft) => {
                 draft.style != draft.original.style
@@ -515,8 +504,6 @@ pub fn show(
                 let next = DesignNoteKind::ALL[index];
                 if next != draft.kind {
                     draft.kind = next;
-                    draft.review_state =
-                        (next == DesignNoteKind::ReviewNote).then_some(DesignReviewState::Open);
                     edited = true;
                 }
             }
@@ -529,22 +516,6 @@ pub fn show(
             edited |= response.changed();
             line_under(rows, Some(text), owns(NOTE_TEXT_FIELD), refusal, None);
             edited |= note_lettering_rows(rows, &mut draft.text_size_percent, &mut draft.align);
-            if draft.kind == DesignNoteKind::ReviewNote {
-                let current = draft.review_state.unwrap_or(DesignReviewState::Open);
-                let options = DesignReviewState::ALL.map(|state| state.label().to_owned());
-                if let Some(index) = rows.select(
-                    "Review state",
-                    "design-note-review-state",
-                    current.label(),
-                    &options,
-                ) {
-                    let next = DesignReviewState::ALL[index];
-                    if draft.review_state != Some(next) {
-                        draft.review_state = Some(next);
-                        edited = true;
-                    }
-                }
-            }
         }
         ObjectPropertiesDraft::DocumentationShape(draft) => {
             let kind = draft.original.kind();

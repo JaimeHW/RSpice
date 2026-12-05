@@ -791,9 +791,6 @@ fn note_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, id: u64) {
         annotation::note_lettering_rows(ui, cx, &note);
         property_row(ui, "Layer", note.layer.label());
         sheet_row(ui, cx.model, id);
-        if let Some(review) = note.review.as_ref() {
-            property_row(ui, "Review state", review.state.keyword());
-        }
     });
 }
 

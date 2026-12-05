@@ -174,13 +174,7 @@ impl Model {
             subject: subject.clone(),
         };
         let input_digest = self.diagnostic_live_digest(&inputs, facts)?;
-        let records = design_rule_records(
-            self,
-            facts.review_markers,
-            &subject,
-            &result,
-            StoredWaivers::Left,
-        );
+        let records = design_rule_records(self, &subject, &result, StoredWaivers::Left);
         let coverage: RuleCoverage = check_coverage(self, &subject, CheckScope::Live, &result)?;
         self.publish_superseding(inputs, records, &coverage, facts)?;
         let is_active_subject =

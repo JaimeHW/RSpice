@@ -182,8 +182,8 @@ fn populate_ui_session(state: &mut AppState) {
         .set_grid_style(rspice_app_state::state::GridStyle::Off);
     state.design.schematic_selection_filter.instances = false;
     state.design.schematic_bulk_edit_filters.active.model_cell = "OPA*".to_owned();
-    state.design.schematic_visibility.review_markers =
-        rspice_app_state::state::SchematicReviewMarkerVisibility::All;
+    state.design.schematic_visibility.back_annotation =
+        rspice_app_state::state::SchematicBackAnnotationContent::VoltagesOnly;
     state.design.drawing_sheet_layers.zones = false;
     state.design.schematic_snap.enabled = false;
     state.design.schematic_routing_mode = rspice_app_state::state::WireRoutingMode::FortyFiveDegree;

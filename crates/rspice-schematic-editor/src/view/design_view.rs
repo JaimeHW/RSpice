@@ -1,10 +1,10 @@
 //! Borrowed geometry and visibility for the active schematic sheet.
 
 use super::symbol_context::SchematicSymbolContext;
-use crate::session::{canvas_cache::CanvasCache, visibility::SchematicReviewMarkerVisibility};
+use crate::session::canvas_cache::CanvasCache;
 use rspice_design::schematic::{
     component_display::SchematicParameterLabelVisibility,
-    design_note::{DesignNote, DesignNoteKind, DesignReviewState},
+    design_note::DesignNote,
     document::SchematicDocument,
     junction_candidates::{collect_junction_candidates, nearest_junction_candidate},
 };
@@ -16,7 +16,6 @@ pub struct DesignView<'a> {
     pub document: &'a SchematicDocument,
     pub canvas_cache: Option<&'a CanvasCache>,
     pub sheet_catalog: Option<&'a SheetCatalog>,
-    pub review_markers: SchematicReviewMarkerVisibility,
     /// Which instance names and values the canvas letters, so a click finds
     /// a part's name or value only where one is drawn.
     pub parameter_labels: SchematicParameterLabelVisibility,
@@ -188,32 +187,7 @@ impl<'a> DesignView<'a> {
     }
 
     pub fn visible_design_notes(&self) -> Cow<'a, [DesignNote]> {
-        let active = self.objects_on_active_sheet(&self.document.design_notes, |note| note.id);
-        if self.review_markers == SchematicReviewMarkerVisibility::All {
-            return active;
-        }
-        Cow::Owned(
-            active
-                .iter()
-                .filter(|note| design_note_visible(note, self.review_markers))
-                .cloned()
-                .collect(),
-        )
-    }
-}
-
-pub fn design_note_visible(note: &DesignNote, visibility: SchematicReviewMarkerVisibility) -> bool {
-    if note.kind != DesignNoteKind::ReviewNote {
-        return true;
-    }
-    match visibility {
-        SchematicReviewMarkerVisibility::Hidden => false,
-        SchematicReviewMarkerVisibility::All => true,
-        SchematicReviewMarkerVisibility::OpenAndAssigned => {
-            note.review.as_ref().is_some_and(|review| {
-                review.state == DesignReviewState::Open || review.assignee.is_some()
-            })
-        }
+        self.objects_on_active_sheet(&self.document.design_notes, |note| note.id)
     }
 }
 
@@ -228,7 +202,6 @@ mod tests {
             document,
             canvas_cache: None,
             sheet_catalog: None,
-            review_markers: SchematicReviewMarkerVisibility::All,
             parameter_labels: Default::default(),
         }
     }
@@ -337,7 +310,6 @@ mod tests {
                 document: &document,
                 canvas_cache: Some(cache),
                 sheet_catalog: Some(catalog),
-                review_markers: SchematicReviewMarkerVisibility::All,
                 parameter_labels: Default::default(),
             }
             .nearest_junction_candidate(Point::new(20, 20), 4)
@@ -365,7 +337,6 @@ mod tests {
             document: &grown,
             canvas_cache: Some(session.canvas_cache(2).expect("rebuilt")),
             sheet_catalog: Some(&catalog),
-            review_markers: SchematicReviewMarkerVisibility::All,
             parameter_labels: Default::default(),
         };
         assert_eq!(
@@ -387,57 +358,5 @@ mod tests {
             view(&document).nearest_junction_candidate(Point::new(20, 20), 4),
             None
         );
-    }
-
-    #[test]
-    fn review_marker_visibility_preserves_non_review_documentation() {
-        let plain = DesignNote::new(
-            10,
-            Point::origin(),
-            DesignNoteKind::PlainText,
-            "Bias network",
-        )
-        .expect("plain note");
-        let mut review = DesignNote::new(
-            11,
-            Point::origin(),
-            DesignNoteKind::ReviewNote,
-            "Check startup margin",
-        )
-        .expect("review note");
-
-        assert!(design_note_visible(
-            &plain,
-            SchematicReviewMarkerVisibility::Hidden
-        ));
-        assert!(design_note_visible(
-            &review,
-            SchematicReviewMarkerVisibility::OpenAndAssigned
-        ));
-        review
-            .assign_review(Some("Analog design"))
-            .expect("assign note");
-        review
-            .set_review_state(DesignReviewState::Resolved)
-            .expect("resolve note");
-        assert!(design_note_visible(
-            &review,
-            SchematicReviewMarkerVisibility::OpenAndAssigned
-        ));
-        review
-            .assign_review(None::<String>)
-            .expect("clear assignment");
-        assert!(!design_note_visible(
-            &review,
-            SchematicReviewMarkerVisibility::OpenAndAssigned
-        ));
-        assert!(design_note_visible(
-            &review,
-            SchematicReviewMarkerVisibility::All
-        ));
-        assert!(!design_note_visible(
-            &review,
-            SchematicReviewMarkerVisibility::Hidden
-        ));
     }
 }

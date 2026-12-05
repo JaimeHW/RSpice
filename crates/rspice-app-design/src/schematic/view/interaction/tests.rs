@@ -1246,8 +1246,8 @@ fn stale_design_note_authority_is_consumed_without_document_mutation() {
             .unwrap();
         let source = super::super::requests::editor_request_source(&state);
         let pending = PendingDesignNotePlacement::new(
-            DesignNoteKind::ReviewNote,
-            "Review bias path",
+            DesignNoteKind::PlainText,
+            "Bias path",
             state.model.schematic.topology_version(),
             &state.model.schematic.document().design_notes,
         )

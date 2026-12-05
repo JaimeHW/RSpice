@@ -1849,7 +1849,6 @@ mod tests {
     use crate::state::pdk_config::PdkConfig;
     use crate::state::result_presentation::SignalSet;
     use rspice_app_state::workbench::workspace::restore_model_library_manager;
-    use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 
     /// A fresh session's model, session and platform state, which the
     /// engine's cases lend it as the shell does.
@@ -1888,10 +1887,6 @@ mod tests {
     struct NoReads;
 
     impl DesignPort for NoReads {
-        fn review_markers(&self) -> SchematicReviewMarkerVisibility {
-            SchematicReviewMarkerVisibility::default()
-        }
-
         fn parameter_labels(
             &self,
         ) -> rspice_schematic_editor::session::visibility::SchematicParameterLabelVisibility

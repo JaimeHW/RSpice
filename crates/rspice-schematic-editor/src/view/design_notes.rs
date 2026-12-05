@@ -155,7 +155,6 @@ fn note_color(kind: DesignNoteKind, palette: &Palette) -> Color32 {
         DesignNoteKind::SpiceDirective => palette.text,
         DesignNoteKind::PropertyDisplay => palette.net_label,
         DesignNoteKind::RequirementLink => palette.accent,
-        DesignNoteKind::ReviewNote => palette.warn,
     }
 }
 
@@ -213,23 +212,6 @@ pub fn draw_design_note(
         }
         DesignNoteKind::RequirementLink => {
             painter.circle_stroke(layout.anchor, marker_radius, Stroke::new(1.0, color));
-        }
-        DesignNoteKind::ReviewNote => {
-            let size = marker_radius * 1.3;
-            painter.line_segment(
-                [
-                    layout.anchor + vec2(-size, -size),
-                    layout.anchor + vec2(size, size),
-                ],
-                Stroke::new(1.0, color),
-            );
-            painter.line_segment(
-                [
-                    layout.anchor + vec2(size, -size),
-                    layout.anchor + vec2(-size, size),
-                ],
-                Stroke::new(1.0, color),
-            );
         }
     }
     for (galley, position, upward) in layout.lines {
@@ -314,9 +296,7 @@ pub fn conservative_world_bounds(note: &DesignNote) -> (Point, Point) {
             .into_owned()
         }
         DesignNoteKind::RequirementLink => format!("REQ · {}", note.text),
-        DesignNoteKind::PlainText | DesignNoteKind::SpiceDirective | DesignNoteKind::ReviewNote => {
-            note.text.clone()
-        }
+        DesignNoteKind::PlainText | DesignNoteKind::SpiceDirective => note.text.clone(),
     };
     world_bounds(note, &source)
 }
@@ -487,7 +467,7 @@ mod tests {
         };
         let notes = vec![
             DesignNote::new(1, Point::new(20, 20), DesignNoteKind::PlainText, "same").unwrap(),
-            DesignNote::new(2, Point::new(20, 20), DesignNoteKind::ReviewNote, "same").unwrap(),
+            DesignNote::new(2, Point::new(20, 20), DesignNoteKind::PlainText, "same").unwrap(),
         ];
         let bounds = hit_bounds(&ctx, &viewport, &notes[1], &context).unwrap();
         assert_eq!(

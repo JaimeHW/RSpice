@@ -3,9 +3,7 @@
 //! schematic and symbol editors' interaction session; the design panel, the
 //! component chooser's filter and the Stimulus Library's reading and drafts.
 
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
-
-use crate::state::{DesignNoteKind, DesignReviewState, GridStyle, SchematicVisibilityPolicy};
+use crate::state::{GridStyle, SchematicVisibilityPolicy};
 use crate::ui::widgets::DialogChoice;
 use crate::workbench::app::actions::workspace::{
     DesignHistoryParts, NavigationParts, SchematicRestoreParts, sync_active_schematic,
@@ -13,9 +11,8 @@ use crate::workbench::app::actions::workspace::{
 use crate::workbench::app::dialogs::grid_snap_routing::{self, GridSnapRoutingCommitError};
 use crate::workbench::app::dialogs::visibility_options::{self, SchematicVisibilityRecovery};
 use crate::workbench::app::{
-    CreateModelBoundSymbolDialogState, DesignReviewCommentsDialogState, FloatingCopyParts,
-    PropertyFormParts, SelectionBulkEditDialogState, SymbolImportDialogState,
-    SymbolParameterFormDialogState,
+    CreateModelBoundSymbolDialogState, FloatingCopyParts, PropertyFormParts,
+    SelectionBulkEditDialogState, SymbolImportDialogState, SymbolParameterFormDialogState,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::{CanvasGesturePort, DesignPort};
@@ -110,9 +107,6 @@ pub struct DesignState {
 
     /// Filtered selection query and atomic active-owner property transaction.
     pub selection_bulk_edit: Box<SelectionBulkEditDialogState>,
-
-    /// Durable anchored schematic review threads and resolution workflow.
-    pub design_review_comments: DesignReviewCommentsDialogState,
 
     /// Atomic source-, pin-, graphic-, and generated-view symbol transaction.
     pub create_model_bound_symbol: CreateModelBoundSymbolDialogState,
@@ -684,34 +678,6 @@ impl DesignState {
         if !policy.net_highlighting.lights_selected_net() {
             model.schematic.session.editor.net_highlight.clear();
         }
-        let selectable_note_ids = model
-            .schematic
-            .document()
-            .design_notes
-            .iter()
-            .filter(|note| {
-                if note.kind != DesignNoteKind::ReviewNote {
-                    return true;
-                }
-                match policy.review_markers {
-                    SchematicReviewMarkerVisibility::Hidden => false,
-                    SchematicReviewMarkerVisibility::All => true,
-                    SchematicReviewMarkerVisibility::OpenAndAssigned => {
-                        note.review.as_ref().is_some_and(|review| {
-                            review.state == DesignReviewState::Open || review.assignee.is_some()
-                        })
-                    }
-                }
-            })
-            .map(|note| note.id)
-            .collect::<std::collections::HashSet<_>>();
-        model
-            .schematic
-            .session
-            .editor
-            .selection
-            .design_notes
-            .retain(|id| selectable_note_ids.contains(id));
         self.schematic_visibility = policy;
     }
 }
@@ -724,10 +690,6 @@ impl CanvasGesturePort for DesignState {
 }
 
 impl DesignPort for DesignState {
-    fn review_markers(&self) -> SchematicReviewMarkerVisibility {
-        self.schematic_visibility.review_markers
-    }
-
     fn parameter_labels(
         &self,
     ) -> rspice_schematic_editor::session::visibility::SchematicParameterLabelVisibility {

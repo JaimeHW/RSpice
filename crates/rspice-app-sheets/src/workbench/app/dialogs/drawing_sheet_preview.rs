@@ -29,14 +29,10 @@ pub struct DrawingSheetPreviewContent {
 }
 
 impl DrawingSheetPreviewContent {
-    /// The open sheet's printable objects and page number, read through the
-    /// drawing as it shows `review_markers`.
-    pub fn from_model(
-        model: &Model,
-        review_markers: rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility,
-    ) -> Self {
+    /// The open sheet's printable objects and page number.
+    pub fn from_model(model: &Model) -> Self {
         Self {
-            objects: model.drawing_sheet_printable_preview(review_markers),
+            objects: model.drawing_sheet_printable_preview(),
             page_label: model.active_drawing_sheet().page_label,
         }
     }

@@ -104,10 +104,7 @@ fn preview_covers_every_hardcopy_printable_class_but_not_probe_flags() {
         .expect("valid probe"),
     );
 
-    let content = DrawingSheetPreviewContent::from_model(
-        &state.model,
-        state.design.schematic_visibility.review_markers,
-    );
+    let content = DrawingSheetPreviewContent::from_model(&state.model);
     let drawing = SchematicSheetFormat::default()
         .geometry()
         .expect("default sheet geometry")

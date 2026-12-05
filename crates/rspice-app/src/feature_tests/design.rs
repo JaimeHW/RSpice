@@ -22,7 +22,6 @@ mod cross_probe;
 mod current_finding_marks;
 mod design_checks;
 mod design_note_placement_drawn;
-mod design_review_comments;
 mod design_surface_drawn;
 mod documentation_shapes_drawn;
 mod drag_work;
@@ -612,14 +611,6 @@ fn the_component_form_designer_opens_and_draws_in_the_frame() {
     );
     assert!(draws_dialog(&mut app, "Open component form designer"));
     assert!(app.state.design.symbol_parameter_form.open);
-}
-
-#[test]
-fn design_review_comments_open_and_draw_in_the_frame() {
-    let mut app = design_app();
-    app.execute_command_key(DesignCommand::ReviewComments.key());
-    assert!(draws_dialog(&mut app, "Design review comments"));
-    assert!(app.state.design.design_review_comments.open);
 }
 
 #[test]

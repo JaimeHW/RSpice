@@ -2,10 +2,9 @@
 //!
 //! The canvas, the console and the published rule findings all send the
 //! author to one place for one location, so the resolver reads only what the
-//! model persists and the review markers the drawing shows.
+//! model persists.
 
 use rspice_design::drc::DrcLocation;
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_schematic_editor::view::design_view::DesignView;
 use rspice_schematic_editor::view::violations as markers;
 
@@ -13,12 +12,8 @@ use crate::diagnostics::LogAnchor;
 use crate::state::CellViewRef;
 use crate::workbench::app_state::model::Model;
 
-/// The drawing in front of the reader, from the model and the review markers
-/// it shows.
-pub fn model_design_view(
-    model: &Model,
-    review_markers: SchematicReviewMarkerVisibility,
-) -> DesignView<'_> {
+/// The drawing in front of the reader, from the model.
+pub fn model_design_view(model: &Model) -> DesignView<'_> {
     let key = model.workspace.content.active_schematic_reference().key();
     DesignView {
         document: model.schematic.document(),
@@ -28,7 +23,6 @@ pub fn model_design_view(
             .content
             .design_management
             .sheet_catalog(&key),
-        review_markers,
         parameter_labels: Default::default(),
     }
 }
@@ -39,7 +33,6 @@ pub fn model_design_view(
 /// any other cell view through the working copy the workspace holds for it.
 pub fn model_location_anchor(
     model: &Model,
-    review_markers: SchematicReviewMarkerVisibility,
     cell_view: &CellViewRef,
     location: &DrcLocation,
 ) -> Option<LogAnchor> {
@@ -59,7 +52,7 @@ pub fn model_location_anchor(
     let key = cell_view.key();
     let placed =
         if key.eq_ignore_ascii_case(&model.workspace.content.active_schematic_reference().key()) {
-            markers::placement(&model_design_view(model, review_markers), location)?
+            markers::placement(&model_design_view(model), location)?
         } else {
             let (_, schematic) = model
                 .workspace
@@ -75,7 +68,6 @@ pub fn model_location_anchor(
                     .content
                     .design_management
                     .sheet_catalog(&key),
-                review_markers,
                 parameter_labels: Default::default(),
             };
             markers::placement(&view, location)?

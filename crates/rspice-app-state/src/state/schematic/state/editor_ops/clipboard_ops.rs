@@ -194,7 +194,7 @@ mod tests {
         let note = DesignNote::new(
             77,
             Point::new(10, 20),
-            DesignNoteKind::ReviewNote,
+            DesignNoteKind::PlainText,
             "Check bias path",
         )
         .unwrap();
@@ -218,12 +218,8 @@ mod tests {
         let pasted = schematic.design.document().design_notes.last().unwrap();
         assert_ne!(pasted.id, note.id);
         assert_eq!(pasted.pos, Point::new(100, 120));
-        assert_eq!(pasted.kind, DesignNoteKind::ReviewNote);
+        assert_eq!(pasted.kind, DesignNoteKind::PlainText);
         assert_eq!(pasted.text, note.text);
-        assert_eq!(
-            pasted.review.as_ref().unwrap().record_id,
-            format!("NOTE-{:04}", pasted.id)
-        );
         assert_eq!(schematic.topology_version(), topology);
         assert!(schematic.undo());
         assert_eq!(schematic.design.document().design_notes, vec![note]);

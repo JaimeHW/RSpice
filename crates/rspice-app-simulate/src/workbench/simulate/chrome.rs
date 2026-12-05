@@ -367,10 +367,7 @@ fn unavailable_reason(
             CommandAvailability::Available | CommandAvailability::Hidden => None,
         }
     } else {
-        run_preflight::simulation_run_block_reason(
-            cx.model,
-            cx.runs.slot_facts(cx.peers.design().review_markers()),
-        )
+        run_preflight::simulation_run_block_reason(cx.model, cx.runs.slot_facts())
     };
     reason.unwrap_or_else(|| "Command unavailable".to_owned())
 }

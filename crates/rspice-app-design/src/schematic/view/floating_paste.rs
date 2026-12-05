@@ -163,7 +163,7 @@ pub(super) fn draw_floating_paste_preview(
         preview::draw_move_diff(
             painter,
             viewport,
-            &preview_view(state.model, state.design),
+            &preview_view(state.model),
             &preview_state.diff,
             &transform_preview_style(state.design, symbol_context, symbol_library),
             || state.model.sheet_text_variables(),

@@ -12,7 +12,6 @@ use rspice_app_runs::workbench::slots::runs::RunsState;
 use rspice_design::drc::{
     DeckIssue, DesignRuleDeck, DrcRuleCategory, DrcSeverity, DrcViolationType,
 };
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -78,12 +77,11 @@ pub fn unread_issue(deck: &DesignRuleDeck) -> Option<DeckIssue> {
     })
 }
 
-/// Draw the dialog while it is open, over its draft, the review markers the
-/// drawing shows, the model and the run tier. Returns whether the draft was
+/// Draw the dialog while it is open, over its draft, the model and the run
+/// tier. Returns whether the draft was
 /// applied, so the caller drops any run prepared under the old deck.
 pub fn render_rule_setup_dialog(
     rule_setup: &mut RuleSetupDialogState,
-    review_markers: SchematicReviewMarkerVisibility,
     model: &mut Model,
     runs: &mut RunsState,
     ctx: &Context,
@@ -123,7 +121,7 @@ pub fn render_rule_setup_dialog(
     }
     let session = &mut *rule_setup;
     match dialog.show(ctx, |ui| rule_table(ui, session, editable)) {
-        DialogChoice::Primary => match apply_rule_setup(rule_setup, review_markers, model, runs) {
+        DialogChoice::Primary => match apply_rule_setup(rule_setup, model, runs) {
             Ok(()) => true,
             Err(refusal) => {
                 rule_setup.refusal = Some(refusal);
@@ -144,13 +142,12 @@ pub fn render_rule_setup_dialog(
 /// the dialog left open, when the project cannot take it.
 pub fn apply_rule_setup(
     rule_setup: &mut RuleSetupDialogState,
-    review_markers: SchematicReviewMarkerVisibility,
     model: &mut Model,
     runs: &mut RunsState,
 ) -> Result<(), String> {
     model.publish_design_rules(rule_setup.draft.clone(), "change design rule severities")?;
     runs.preflight.invalidate();
-    model.publish_rule_deck_issues(runs.slot_facts(review_markers));
+    model.publish_rule_deck_issues(runs.slot_facts());
     *rule_setup = RuleSetupDialogState::default();
     Ok(())
 }

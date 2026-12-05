@@ -13,7 +13,7 @@ doctest = false
 [features]
 # The run tier's test hosts, fixtures and run drivers, for the application's
 # own tests. Enabled only through rspice-app's dev-dependency.
-test-support = ["rspice-app-state/test-support", "rspice-app-services/test-support", "dep:rspice-schematic-editor", "dep:rspice-veriloga", "dep:serde_json"]
+test-support = ["rspice-app-state/test-support", "rspice-app-services/test-support", "dep:rspice-veriloga", "dep:serde_json"]
 
 [dependencies]
 rspice-app-state.workspace = true
@@ -31,7 +31,6 @@ serde_json = { workspace = true, optional = true }
 sha2 = "0.10"
 log = "0.4"
 similar = "2.7"
-rspice-schematic-editor = { workspace = true, optional = true }
 rspice-veriloga = { path = "../rspice-veriloga", version = "0.1.0", optional = true }
 
 [dev-dependencies]
@@ -39,7 +38,6 @@ rspice-app-state = { workspace = true, features = ["test-support"] }
 rspice-app-services = { workspace = true, features = ["test-support"] }
 rspice-results-ui = { workspace = true, features = ["test-support"] }
 rspice-ui-kit.workspace = true
-rspice-schematic-editor = { workspace = true, features = ["test-support"] }
 rspice-formats = { workspace = true, features = ["result-validation-observation"] }
 rspice-simulation = { workspace = true, features = ["pdk-test-fixtures"] }
 rspice-simulation-contract = { workspace = true, features = ["derivation-test-observation"] }

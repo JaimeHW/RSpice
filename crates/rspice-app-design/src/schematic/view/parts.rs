@@ -130,12 +130,12 @@ pub fn canvas_parts_lent<'a>(
 /// feature's context: the fact the shell lent it, a modal dialog of the
 /// feature's own that has opened since, or a dialog the surface asked for
 /// that waits.
-/// The design the canvas shows: `model`'s, with the review markers and the
-/// instance names and values `design`'s display options ask for.
+/// The design the canvas shows: `model`'s, with the instance names and
+/// values `design`'s display options ask for.
 pub(crate) fn canvas_design_view<'m>(model: &'m Model, design: &DesignState) -> DesignView<'m> {
     DesignView {
         parameter_labels: design.schematic_visibility.parameter_labels,
-        ..model_design_view(model, design.schematic_visibility.review_markers)
+        ..model_design_view(model)
     }
 }
 
@@ -386,8 +386,8 @@ impl<'a> CanvasFacts<'a> {
         self.design.interaction.drag.in_progress(self.model)
     }
 
-    /// The design the canvas shows: the model's, with the review markers
-    /// and the names and values the design slot asks for.
+    /// The design the canvas shows: the model's, with the names and values
+    /// the design slot asks for.
     pub(crate) fn design_view(&self) -> DesignView<'a> {
         canvas_design_view(self.model, self.design)
     }
@@ -422,11 +422,8 @@ impl<'a> CanvasFacts<'a> {
         &self,
         cell_view: &CellViewRef,
     ) -> Option<(DrcSeverity, Vec<DrcLocation>)> {
-        self.model.current_finding_related_marks(
-            cell_view,
-            self.runs
-                .slot_facts(self.design.schematic_visibility.review_markers),
-        )
+        self.model
+            .current_finding_related_marks(cell_view, self.runs.slot_facts())
     }
 }
 
@@ -477,8 +474,8 @@ impl CanvasParts<'_> {
         deny_read_only_edit(self.model, self.workbench)
     }
 
-    /// The design the canvas shows: the model's, with the review markers
-    /// and the names and values the design slot asks for.
+    /// The design the canvas shows: the model's, with the names and values
+    /// the design slot asks for.
     pub(crate) fn design_view(&self) -> DesignView<'_> {
         canvas_design_view(self.model, self.design)
     }

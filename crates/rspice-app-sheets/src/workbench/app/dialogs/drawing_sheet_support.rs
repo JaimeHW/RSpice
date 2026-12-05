@@ -73,12 +73,11 @@ impl DrawingSheetSupportState {
 }
 
 /// Open the Sheet Format Manager on the open drawing, whose sheets it
-/// previews as the drawing shows `review_markers`.
+/// previews.
 pub fn open_sheet_format_manager(
     support: &mut DrawingSheetSupportState,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
-    review_markers: rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility,
     gesture: &mut (impl CanvasGesturePort + ?Sized),
 ) -> Result<(), String> {
     crate::workbench::app::SchematicEditAuthority::capture(model)
@@ -100,7 +99,7 @@ pub fn open_sheet_format_manager(
     let designs = &model.workspace.content.design_management;
     let edit = crate::workbench::app::SchematicEditAuthority::capture(model);
     edit.validate(model, "Sheet Format Manager")?;
-    let preview_content = DrawingSheetPreviewContent::from_model(model, review_markers);
+    let preview_content = DrawingSheetPreviewContent::from_model(model);
     let owner_key = model.workspace.content.active_key();
     let catalog = designs.sheet_catalog(&owner_key).ok_or_else(|| {
         "Give the open sheet a property in Sheet properties before managing document formats."

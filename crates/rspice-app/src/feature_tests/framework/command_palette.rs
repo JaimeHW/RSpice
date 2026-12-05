@@ -301,7 +301,7 @@ fn opening_shortcut_and_repeated_letters_in_one_frame_preserve_the_search() {
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
     let mut app = test_app();
-    let query = "Review comments";
+    let query = "Check cellview";
     let mut events = Vec::new();
     let mut press = |key, modifiers, text: Option<char>| {
         events.push(egui::Event::Key {
@@ -479,14 +479,14 @@ fn opening_input_keeps_palette_editing_keys() {
             primary_key_event(Key::K),
             egui::Event::Text("wrong".to_owned()),
             primary_key_event(Key::A),
-            egui::Event::Paste("Review comments".to_owned()),
+            egui::Event::Paste("Check cellview".to_owned()),
         ]),
         |ctx| {
             app.handle_shortcuts(ctx);
             render_command_palette(&mut app, ctx);
         },
     );
-    assert_eq!(app.state.workbench.command_palette.query, "Review comments");
+    assert_eq!(app.state.workbench.command_palette.query, "Check cellview");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -539,12 +539,12 @@ fn opening_input_respects_custom_palette_bindings() {
                 primary_key_event(Key::A),
             ]);
         }
-        events.push(egui::Event::Paste("Review comments".to_owned()));
+        events.push(egui::Event::Paste("Check cellview".to_owned()));
         let _ = ctx.run_ui(raw_input(events), |ctx| {
             app.handle_shortcuts(ctx);
             render_command_palette(&mut app, ctx);
         });
-        assert_eq!(app.state.workbench.command_palette.query, "Review comments");
+        assert_eq!(app.state.workbench.command_palette.query, "Check cellview");
     }
 }
 
@@ -568,7 +568,7 @@ fn opening_input_is_owned_before_background_text_edits() {
             raw_input(vec![
                 egui::Event::Text(before.to_owned()),
                 primary_key_event(Key::K),
-                egui::Event::Text("Review comments".to_owned()),
+                egui::Event::Text("Check cellview".to_owned()),
             ]),
             |ctx| {
                 app.handle_shortcuts(ctx);
@@ -579,7 +579,7 @@ fn opening_input_is_owned_before_background_text_edits() {
             },
         );
         assert_eq!(underlying, format!("unchanged{before}"));
-        assert_eq!(app.state.workbench.command_palette.query, "Review comments");
+        assert_eq!(app.state.workbench.command_palette.query, "Check cellview");
     }
 }
 

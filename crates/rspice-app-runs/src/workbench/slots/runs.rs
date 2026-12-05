@@ -1,9 +1,7 @@
 //! The runs' state: what watching the simulations in flight and checking a
 //! run before it starts keep between frames.
 
-use rspice_app_state::workbench::app_state::model::{
-    Model, SchematicReviewMarkerVisibility, SlotFacts,
-};
+use rspice_app_state::workbench::app_state::model::{Model, SlotFacts};
 
 /// What the runs keep between frames.
 #[derive(Debug, Clone, Default)]
@@ -83,11 +81,10 @@ impl PreparingDeck {
 
 impl RunsState {
     /// What model code reads of the features' state: whether the run gate's
-    /// report is retained, and the review markers the drawing shows.
-    pub fn slot_facts(&self, review_markers: SchematicReviewMarkerVisibility) -> SlotFacts {
+    /// report is retained.
+    pub fn slot_facts(&self) -> SlotFacts {
         SlotFacts {
             preflight_report_retained: self.preflight.report.is_some(),
-            review_markers,
         }
     }
 

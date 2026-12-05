@@ -10,10 +10,8 @@ use rspice_design::drc::DrcViolationType;
 
 /// Apply the draft as the dialog's Apply does, over the whole state.
 fn apply_rule_setup(state: &mut AppState) {
-    let review_markers = state.design.schematic_visibility.review_markers;
     rspice_app_design::workbench::app::dialogs::rule_setup::apply_rule_setup(
         &mut state.design.rule_setup,
-        review_markers,
         &mut state.model,
         &mut state.runs,
     )

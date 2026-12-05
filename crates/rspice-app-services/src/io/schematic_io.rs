@@ -746,16 +746,6 @@ mod tests {
     #[test]
     fn design_notes_round_trip_and_legacy_documents_default_empty() {
         let mut schematic = SchematicState::default();
-        let mut review = crate::state::DesignNote::new(
-            94,
-            crate::state::Point::new(10, 30),
-            crate::state::DesignNoteKind::ReviewNote,
-            "Review bias path\nSecond line",
-        )
-        .unwrap();
-        review
-            .set_review_state(crate::state::DesignReviewState::Resolved)
-            .unwrap();
         let notes = vec![
             crate::state::DesignNote::new(
                 91,
@@ -778,7 +768,6 @@ mod tests {
                 "https://tracker.example/item?id=91&source=schematic",
             )
             .unwrap(),
-            review,
         ];
         schematic.document_mut_for_test().design_notes = notes.clone();
         schematic

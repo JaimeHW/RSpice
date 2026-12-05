@@ -5,8 +5,6 @@
 //! actions hand off to the view, the sheet's properties, and hardcopy.
 
 use egui::{Align, Context, Frame, Label, Layout, RichText, Stroke, Ui, vec2};
-
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 use rspice_schematic_editor::view::drawing_sheet::{
     DrawingSheetOverflowItem, DrawingSheetOverflowSummary, DrawingSheetOverflowTarget,
 };
@@ -56,13 +54,12 @@ pub(crate) enum OverflowFollowUp {
     Print,
 }
 
-/// Draw the overflow review while `open` holds, over the drawing as it shows
-/// `review_markers`, and answer the step it hands on.
+/// Draw the overflow review while `open` holds, over the drawing, and answer
+/// the step it hands on.
 pub(crate) fn render_drawing_sheet_overflow_dialog(
     ctx: &Context,
     open: &mut bool,
     model: &mut Model,
-    review_markers: SchematicReviewMarkerVisibility,
 ) -> Option<OverflowFollowUp> {
     if !*open {
         return None;
@@ -73,7 +70,7 @@ pub(crate) fn render_drawing_sheet_overflow_dialog(
         let sheet = model.active_drawing_sheet();
         let format = sheet.format_label();
         (
-            model.overflow_summary(review_markers, &symbol_context, &sheet),
+            model.overflow_summary(&symbol_context, &sheet),
             format,
             sheet.format.display_unit,
         )
@@ -99,7 +96,7 @@ pub(crate) fn render_drawing_sheet_overflow_dialog(
         OverflowReviewAction::None => None,
         OverflowReviewAction::Show(target) => {
             *open = false;
-            model.show_overflow_target(review_markers, target);
+            model.show_overflow_target(target);
             None
         }
         OverflowReviewAction::FitContent => {

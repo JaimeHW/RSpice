@@ -477,9 +477,6 @@ fn schematic_has_authored_content(
         || !schematic.validated_revisions.is_empty()
 }
 
-/// The review markers' visibility, the type [`SlotFacts`] carries.
-pub use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
-
 /// What model code reads of the features' state.
 ///
 /// The model never reaches up into a feature's slot for these. The caller
@@ -491,8 +488,4 @@ pub struct SlotFacts {
     /// Whether the run gate's report is retained: the dispatch findings are
     /// about that report, and read stale once it is dropped.
     pub preflight_report_retained: bool,
-    /// Which review markers the drawing shows, part of the view a finding's
-    /// place is read through.
-    pub review_markers:
-        rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility,
 }

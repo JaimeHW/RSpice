@@ -53,9 +53,6 @@ use crate::workbench::app::actions::workspace::{
     selected_instance_veriloga_source,
 };
 use crate::workbench::app::actions::{activate_symbol_tool, edit_selected_symbol_items, stimulus};
-use crate::workbench::app::dialogs::design_review_comments::{
-    ReviewComments, open_design_review_comments,
-};
 use crate::workbench::app::dialogs::grid_snap_routing::open_grid_snap_routing_dialog;
 use crate::workbench::app::dialogs::hierarchy::create::{
     CreateHierarchy, commit_create_hierarchy, open_create_hierarchy_dialog,
@@ -273,9 +270,7 @@ impl CommandSet for DesignCommand {
             Self::GridDots | Self::GridLines | Self::GridOff => {
                 (!schematic).then_some("open a schematic or testbench")
             }
-            Self::SelectionBulkEdit | Self::ReviewComments => {
-                (!schematic).then_some("open a schematic project")
-            }
+            Self::SelectionBulkEdit => (!schematic).then_some("open a schematic project"),
             Self::RuleSetup | Self::CheckDesign => None,
             Self::RenameSelection
                 if schematic && rename::rename_selection_available(reads.model) =>
@@ -465,10 +460,9 @@ impl CommandSet for DesignCommand {
             | Self::DistributeSelectionVertical => {
                 // The layout's own refusal says what the selection lacks:
                 // a third object to distribute, or a conductor taken out.
-                let markers = reads.state.schematic_visibility.review_markers;
                 if schematic {
                     layout_command(self).and_then(|command| {
-                        selection_layout_availability(reads.model, markers, command)
+                        selection_layout_availability(reads.model, command)
                             .err()
                             .map(|refusal| refusal.message())
                     })
@@ -799,11 +793,6 @@ impl CommandSet for DesignCommand {
             Self::RuleSetup => {
                 rule_setup::open_rule_setup(&mut cx.state.rule_setup, cx.model, cx.wb, cx.platform)
             }
-            Self::ReviewComments => open_design_review_comments(
-                &mut cx.state.design_review_comments,
-                cx.model,
-                cx.platform,
-            ),
             Self::RenumberParts => renumber::open_renumber_dialog(&mut cx.state.renumber_parts),
             Self::RenameSelection => {
                 rename::open_selected_object_rename(
@@ -1266,11 +1255,10 @@ fn navigation<'a>(cx: &'a mut Cx<'_, DesignFeature>) -> NavigationParts<'a> {
     cx.state.navigation_parts(cx.model, cx.wb, cx.runs)
 }
 
-/// The slots' facts a check reads and publishes against: the runs' with the
-/// schematic's review markers, as the session's own are.
+/// The slots' facts a check reads and publishes against: the runs', as the
+/// session's own are.
 fn check_facts(cx: &Cx<'_, DesignFeature>) -> SlotFacts {
-    cx.runs
-        .slot_facts(cx.state.schematic_visibility.review_markers)
+    cx.runs.slot_facts()
 }
 
 /// Whether a check's results stand against the view in front: the symbol's
@@ -1280,9 +1268,7 @@ fn check_results_stand(reads: &Reads<'_, DesignFeature>) -> bool {
         return active_symbol_pin_finding_count(reads.model).is_some();
     }
     reads.model.design_checks.drc_results.is_some() || {
-        let facts = reads
-            .runs
-            .slot_facts(reads.state.schematic_visibility.review_markers);
+        let facts = reads.runs.slot_facts();
         reads
             .model
             .active_design_check_status(facts)
@@ -1459,8 +1445,7 @@ fn layout_command(command: DesignCommand) -> Option<SelectionLayoutCommand> {
 /// could not be applied.
 fn lay_out_selection(cx: &mut Cx<'_, DesignFeature>, command: SelectionLayoutCommand) {
     let symbols = cx.model.schematic_symbol_context();
-    let markers = cx.state.schematic_visibility.review_markers;
-    match apply_selection_layout(cx.model, cx.wb, markers, &symbols, command) {
+    match apply_selection_layout(cx.model, cx.wb, &symbols, command) {
         // The moved selection is the answer to a completed layout.
         Ok(true) => {}
         Ok(false) => cx
@@ -1520,11 +1505,6 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         key: DialogKey("design.pin_port"),
         is_open: |design| design.pin_port.open,
         render: DesignFeature::render_pin_port_dialog,
-    },
-    FeatureDialog {
-        key: DialogKey("design.design_review_comments"),
-        is_open: |design| design.design_review_comments.open,
-        render: DesignFeature::render_design_review_comments_dialog,
     },
     FeatureDialog {
         key: DialogKey("design.design_note"),
@@ -1885,31 +1865,10 @@ impl DesignFeature {
         );
     }
 
-    /// Design review comments, signed with the name the cloud gives the
-    /// reviewer.
-    fn render_design_review_comments_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        ReviewComments {
-            dialog: &mut cx.state.design_review_comments,
-            design_note: &mut cx.state.design_note,
-            model: cx.model,
-            workbench: cx.wb,
-            cloud: cx.peers.cloud(),
-            session: cx.peers.cloud_session(),
-        }
-        .render_design_review_comments_dialog(ctx);
-    }
-
     /// Design rule setup. A new deck changes what blocks a run, so an applied
     /// one drops the run prepared under the old deck with its preflight.
     fn render_rule_setup_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
-        let review_markers = cx.state.schematic_visibility.review_markers;
-        if rule_setup::render_rule_setup_dialog(
-            &mut cx.state.rule_setup,
-            review_markers,
-            cx.model,
-            cx.runs,
-            ctx,
-        ) {
+        if rule_setup::render_rule_setup_dialog(&mut cx.state.rule_setup, cx.model, cx.runs, ctx) {
             rspice_app_runs::workbench::preflight::invalidate(
                 &mut cx.runs.preflight,
                 cx.handles.run_controller,

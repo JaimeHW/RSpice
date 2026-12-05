@@ -1762,11 +1762,7 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
             "Select at least one editable object",
         ),
         ContextAction::ArrangeCommand(arrangement) => match arrange_layout(arrangement) {
-            Some(layout) => match selection_layout_availability(
-                state.model,
-                state.design.schematic_visibility.review_markers,
-                layout,
-            ) {
+            Some(layout) => match selection_layout_availability(state.model, layout) {
                 Ok(()) => (true, ""),
                 Err(refusal) => (false, refusal.message()),
             },

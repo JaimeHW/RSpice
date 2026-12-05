@@ -21,7 +21,6 @@ use rspice_core::notice::{
     BoundarySupplyKind, EngineNotice, ParameterReplacement, ParameterScope, RecordedNotice,
 };
 use rspice_results::convergence_quality::TransientConvergenceEvidence;
-use rspice_schematic_editor::session::visibility::SchematicReviewMarkerVisibility;
 
 use crate::quantity::engineering::{EngineeringPrecision, format_engineering_display_with};
 use crate::state::PreflightRemediation;
@@ -348,18 +347,12 @@ impl Model {
             .iter()
             .zip(canonicals)
             .map(|(condition, canonical)| {
-                self.notice_record(
-                    project,
-                    condition,
-                    canonical,
-                    manual_deck,
-                    slot_facts.review_markers,
-                )
-                .with_log_place(
-                    condition
-                        .line
-                        .map(|line| super::RunLogPlace { run_sequence, line }),
-                )
+                self.notice_record(project, condition, canonical, manual_deck)
+                    .with_log_place(
+                        condition
+                            .line
+                            .map(|line| super::RunLogPlace { run_sequence, line }),
+                    )
             })
             .collect();
 
@@ -400,7 +393,6 @@ impl Model {
         condition: &Gathered<'_>,
         canonical: rspice_vocabulary::diagnostics::CanonicalDiagnosticMetadata,
         manual_deck: bool,
-        review_markers: SchematicReviewMarkerVisibility,
     ) -> DiagnosticRecord {
         // A manual deck is not the drawing, so nothing it names is looked
         // for there; its notices are repaired in the deck.
@@ -563,7 +555,6 @@ impl Model {
             .and_then(|drawn| {
                 crate::workbench::app_state::design_checks::model_location_anchor(
                     self,
-                    review_markers,
                     &drawn.cell_view,
                     &rspice_design::drc::DrcLocation::Component {
                         id: drawn.component,

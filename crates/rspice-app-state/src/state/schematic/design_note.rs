@@ -2,8 +2,7 @@
 
 use super::{Point, SchematicState};
 pub use rspice_design::schematic::design_note::{
-    DesignNote, DesignNoteError, DesignNoteKind, DesignNoteLayer, DesignReviewMutation,
-    DesignReviewState, RequirementTarget,
+    DesignNote, DesignNoteError, DesignNoteKind, DesignNoteLayer, RequirementTarget,
 };
 use rspice_design::schematic::design_note::{normalize_design_note_text, validate_kind_text};
 
@@ -55,95 +54,11 @@ impl SchematicState {
             Err(DesignNoteError::ReadOnly)
         }
     }
-
-    /// Apply one review mutation against an exact note snapshot. This closes
-    /// delayed-dialog and cross-document races without treating comments as
-    /// electrical topology changes.
-    pub fn apply_design_review_mutation(
-        &mut self,
-        note_id: u64,
-        expected_design_notes: &[DesignNote],
-        mutation: DesignReviewMutation,
-    ) -> Result<(), DesignNoteError> {
-        if self.session.read_only {
-            return Err(DesignNoteError::ReadOnly);
-        }
-        let committed =
-            self.design
-                .apply_design_review_mutation(note_id, expected_design_notes, mutation)?;
-        self.finish_document_edit(committed);
-        if committed {
-            Ok(())
-        } else {
-            Err(DesignNoteError::ReadOnly)
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::product::ProjectId;
-    use crate::state::{ValidatedRevisionRequest, ValidationFindingCounts};
-
-    #[test]
-    fn review_mutations_are_atomic_stale_guarded_and_undoable() {
-        let mut schematic = SchematicState::default();
-        schematic.design.document_mut_for_test().design_notes.push(
-            DesignNote::new(
-                42,
-                Point::origin(),
-                DesignNoteKind::ReviewNote,
-                "Confirm the bias model",
-            )
-            .unwrap(),
-        );
-        let expected = schematic.design.document().design_notes.clone();
-        schematic
-            .apply_design_review_mutation(
-                42,
-                &expected,
-                DesignReviewMutation::Assign {
-                    assignee: Some("M. Chen".to_owned()),
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            schematic.design.document().design_notes[0]
-                .review
-                .as_ref()
-                .unwrap()
-                .assignee
-                .as_deref(),
-            Some("M. Chen")
-        );
-        assert!(schematic.undo());
-        assert!(
-            schematic.design.document().design_notes[0]
-                .review
-                .as_ref()
-                .unwrap()
-                .assignee
-                .is_none()
-        );
-
-        schematic.design.document_mut_for_test().design_notes[0].text =
-            "Concurrent edit".to_owned();
-        let before = schematic.design.document().design_notes.clone();
-        assert_eq!(
-            schematic.apply_design_review_mutation(
-                42,
-                &expected,
-                DesignReviewMutation::Reply {
-                    author: "J. Whitfield".to_owned(),
-                    body: "This must not commit.".to_owned(),
-                    created_unix_ms: 103,
-                },
-            ),
-            Err(DesignNoteError::StaleDocument)
-        );
-        assert_eq!(schematic.design.document().design_notes, before);
-    }
 
     #[test]
     fn placement_is_non_electrical_and_one_undo_record() {
@@ -167,49 +82,6 @@ mod tests {
         assert!(schematic.can_undo());
         assert!(schematic.undo());
         assert!(schematic.design.document().design_notes.is_empty());
-    }
-
-    #[test]
-    fn placed_review_note_anchors_to_latest_validated_revision() {
-        let mut schematic = SchematicState::default();
-        let validation_receipt_digest = schematic
-            .editor_ref()
-            .design
-            .validated_design_content_digest()
-            .unwrap();
-        schematic
-            .append_validated_revision(ValidatedRevisionRequest {
-                project_id: ProjectId::new().to_string(),
-                project_revision: 1,
-                view_identity: "user/top/schematic".to_owned(),
-                revision_note: "Validated review anchor".to_owned(),
-                author: "Test engineer".to_owned(),
-                validation_receipt_digest,
-                finding_counts: ValidationFindingCounts::default(),
-                dependencies: Vec::new(),
-                advisory_dispositions: Vec::new(),
-            })
-            .unwrap();
-        let expected_anchor = schematic.design.document().validated_revisions.records()[0]
-            .revision_digest()
-            .to_string();
-        let pending = PendingDesignNotePlacement::new(
-            DesignNoteKind::ReviewNote,
-            "Confirm the retained model binding",
-            schematic.topology_version(),
-            &schematic.design.document().design_notes,
-        )
-        .unwrap();
-        schematic
-            .place_pending_design_note(Point::new(4, 7), pending)
-            .unwrap();
-        assert_eq!(
-            schematic.design.document().design_notes[0]
-                .review
-                .as_ref()
-                .and_then(|review| review.anchored_revision.as_deref()),
-            Some(expected_anchor.as_str())
-        );
     }
 
     #[test]

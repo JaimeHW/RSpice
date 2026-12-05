@@ -5449,7 +5449,6 @@ dependencies = [
  "rspice-project",
  "rspice-results",
  "rspice-results-ui",
- "rspice-schematic-editor",
  "rspice-simulation",
  "rspice-simulation-contract",
  "rspice-ui-kit",

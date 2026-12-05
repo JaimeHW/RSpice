@@ -451,12 +451,11 @@ const SELECTION_EDIT_COMMANDS: [CommandKey; 6] = [
     DesignCommand::SwapToRSpiceSymbols.key(),
     DesignCommand::SelectionBulkEdit.key(),
 ];
-const DESIGN_MANAGEMENT_COMMANDS: [CommandKey; 5] = [
+const DESIGN_MANAGEMENT_COMMANDS: [CommandKey; 4] = [
     DesignCommand::CreateHierarchy.key(),
     DesignCommand::RenumberParts.key(),
     ShellCommand::ConfigurationSets.key(),
     DesignCommand::RuleSetup.key(),
-    DesignCommand::ReviewComments.key(),
 ];
 const DESIGN_SHEET_COMMANDS: [SheetsCommand; 5] = [
     SheetsCommand::PreviousSheet,
