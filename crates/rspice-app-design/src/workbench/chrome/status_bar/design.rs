@@ -102,8 +102,12 @@ pub fn selection_summary(
     if wb.workspace != Workspace::Design || model.is_netlist_first_without_schematic() {
         return wb.workspace.label().to_owned();
     }
-    if model.workspace.content.active_view_type() == Some(crate::state::ViewType::Symbol) {
-        return symbol_selection_summary(symbol, model);
+    match model.workspace.content.active_view_type() {
+        Some(crate::state::ViewType::Symbol) => return symbol_selection_summary(symbol, model),
+        Some(crate::state::ViewType::Schematic | crate::state::ViewType::Testbench) | None => {}
+        // A source or document view has no drawing objects to select, as
+        // the coordinate segment beside it stays empty.
+        Some(_) => return String::new(),
     }
     let selection = &model.schematic.session.editor.selection;
     if let Some(id) = selection.single_component() {
