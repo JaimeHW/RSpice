@@ -97,7 +97,7 @@ fn settings_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) -> BodyAc
 
     rows.group("Layout");
     scale_row(rows, draft);
-    let tiled = total_pages > 1 || draft.tiling != TilingMode::Automatic;
+    let tiled = draft.planned_tiles || draft.tiling != TilingMode::Automatic;
     tiling_rows(rows, draft, tiled);
 
     rows.group("Content");

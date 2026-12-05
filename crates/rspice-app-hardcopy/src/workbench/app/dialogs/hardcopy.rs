@@ -509,6 +509,9 @@ pub struct HardcopyDialogState {
     /// blocked, the rows that depend on its pages keep this count instead of
     /// leaving the column.
     pub(crate) planned_pages: u32,
+    /// Whether that setup split a sheet or pane over more than one page. A
+    /// page for each sheet is not a tiling, and leaves the tiling rows out.
+    pub(crate) planned_tiles: bool,
     pub preview: Option<std::sync::Arc<rspice_hardcopy::render::HardcopyPreviewPage>>,
     pub preview_adjacent: Option<std::sync::Arc<rspice_hardcopy::render::HardcopyPreviewPage>>,
     pub(crate) metadata: Option<rspice_hardcopy::render::HardcopySceneMetadata>,
@@ -667,6 +670,7 @@ impl HardcopyDialogState {
             source_resolution_generation: 0,
             preview_plan: None,
             planned_pages: 1,
+            planned_tiles: false,
             preview: None,
             preview_adjacent: None,
             metadata: None,
@@ -791,6 +795,7 @@ impl HardcopyDialogState {
         self.subflow_snapshot = None;
         self.preview_plan = None;
         self.planned_pages = 1;
+        self.planned_tiles = false;
         self.preview = None;
         self.preview_adjacent = None;
         self.source = None;
@@ -1241,6 +1246,8 @@ impl HardcopyDialogState {
                     .preview_page
                     .min((plan.pagination().pages().len() as u32).saturating_sub(1));
                 self.planned_pages = plan.pagination().total_page_count();
+                let sections = plan.pagination().sections().len().max(1);
+                self.planned_tiles = self.planned_pages as usize > sections;
                 self.preview_plan = Some(std::sync::Arc::new(plan));
                 self.error = None;
                 self.error_section = None;
