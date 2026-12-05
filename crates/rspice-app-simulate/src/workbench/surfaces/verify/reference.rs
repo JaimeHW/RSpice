@@ -593,13 +593,13 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 /// What the page says when there is no pair to compare.
 fn empty_text(model: &Model, comparison: &ReferenceComparison) -> &'static str {
     if model.simulation.active_run().is_none() {
-        "No run yet. Run the plan twice to compare one run against the other."
+        "No run yet. Run the test twice to compare one run against the other."
     } else if comparison
         .references
         .as_ref()
         .is_none_or(|found| found.runs.is_empty())
     {
-        "Run the plan again to compare against a reference."
+        "Run the test again to compare against a reference."
     } else {
         "Choose a reference run to compare this run against."
     }

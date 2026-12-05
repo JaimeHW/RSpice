@@ -537,7 +537,7 @@ fn the_timing_caption_names_the_transient_and_whether_the_plan_holds_one() {
             ..PreviewTiming::default()
         }
         .caption()
-        .ends_with("· plan default")
+        .ends_with("· test default")
     );
 }
 

@@ -364,7 +364,7 @@ fn document_name(document: &ProjectDocumentId) -> String {
     match document {
         ProjectDocumentId::ProjectConfiguration => "Project settings".to_owned(),
         ProjectDocumentId::CellView(reference) => reference.display_path(),
-        ProjectDocumentId::SimulationPlan => "Simulation plans".to_owned(),
+        ProjectDocumentId::SimulationPlan => "Tests".to_owned(),
         ProjectDocumentId::ResultHistory => "Run history".to_owned(),
         ProjectDocumentId::ModelCatalog => "Model catalog".to_owned(),
         ProjectDocumentId::NetlistSource => "Source deck".to_owned(),

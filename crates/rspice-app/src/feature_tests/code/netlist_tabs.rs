@@ -352,7 +352,7 @@ fn an_added_line_the_plan_owns_is_refused_on_its_line() {
         errors,
         [(
             Some(1),
-            "Analyses belong to the plan: add .tran in Simulate ▸ Analyses".to_owned()
+            "Analyses belong to the test: add .tran in Simulate ▸ Analyses".to_owned()
         )],
         "the second line is refused, the first is not"
     );
@@ -416,7 +416,7 @@ fn a_run_input_opened_from_results_is_a_tab_that_keeps_its_text() {
         );
     }
     assert!(
-        !painted.lines().any(|line| line == "The plan"),
+        !painted.lines().any(|line| line == "The test"),
         "the plan is named, not called the plan: {painted}"
     );
 }
@@ -568,7 +568,7 @@ fn the_inspector_says_whose_added_lines_are_in_front() {
         );
     }
     assert!(
-        !painted.lines().any(|line| line == "The plan"),
+        !painted.lines().any(|line| line == "The test"),
         "the plan is named, not called the plan: {painted}"
     );
 }

@@ -2154,10 +2154,7 @@ fn a_plan_route_to_a_departed_analysis_states_its_refusal() {
         "a departed analysis leaves the selection where it was"
     );
     let refusal = app.state.prompt_text().expect("the refusal is stated");
-    assert!(
-        refusal.contains("no longer in the simulation plan"),
-        "{refusal}"
-    );
+    assert!(refusal.contains("no longer in the test"), "{refusal}");
 }
 
 /// A configured root that breaks the design rules, beside an open view the

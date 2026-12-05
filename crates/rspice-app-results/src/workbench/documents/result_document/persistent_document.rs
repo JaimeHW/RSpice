@@ -461,7 +461,7 @@ pub fn refresh_latest_binding(
         (tracking.simulation_plan_id, tracking.authored_analysis_id)
     else {
         return LatestBinding::Degraded(degraded_tracking_reason(
-            "This document follows the latest run but does not record which simulation plan \
+            "This document follows the latest run but does not record which test \
              and analysis to follow.",
         ));
     };

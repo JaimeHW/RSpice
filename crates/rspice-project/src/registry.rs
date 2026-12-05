@@ -56,7 +56,7 @@ impl ProjectDocumentId {
             // Cell and view as the reader knows them, not the persisted
             // library/cell/view key.
             Self::CellView(reference) => format!("{} \u{b7} {}", reference.cell, reference.view),
-            Self::SimulationPlan => "Simulation plan".to_owned(),
+            Self::SimulationPlan => "Test".to_owned(),
             Self::ResultHistory => "Result history".to_owned(),
             Self::ModelCatalog => "Model catalog".to_owned(),
             Self::NetlistSource => "Netlist source".to_owned(),

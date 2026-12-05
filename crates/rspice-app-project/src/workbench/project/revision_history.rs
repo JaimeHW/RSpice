@@ -104,7 +104,7 @@ impl HistoryKind {
         match self {
             Self::Checkpoint => "Checkpoint",
             Self::Schematic => "Schematic",
-            Self::SimulationPlan => "Simulation plan",
+            Self::SimulationPlan => "Test",
             Self::ModelsAndPdk => "Models and PDK",
             Self::Annotation => "Annotation",
             Self::SetAside => "Set aside",
@@ -116,7 +116,7 @@ impl HistoryKind {
         match self {
             Self::Checkpoint => "Checkpoints",
             Self::Schematic => "Schematics",
-            Self::SimulationPlan => "Simulation plans",
+            Self::SimulationPlan => "Tests",
             Self::ModelsAndPdk => "Models and PDK",
             Self::Annotation => "Annotation",
             Self::SetAside => "Set aside",
@@ -139,7 +139,7 @@ impl ProjectAuditArtifactKind {
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Schematic => "Schematic revision",
-            Self::SimulationPlan => "Simulation plan",
+            Self::SimulationPlan => "Test",
             Self::ModelOrPdk => "Model or PDK",
             Self::Annotation => "Annotation",
         }

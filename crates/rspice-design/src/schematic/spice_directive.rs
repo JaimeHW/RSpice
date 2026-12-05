@@ -47,13 +47,13 @@ impl RefusedDirectiveLine {
         let keyword = &self.keyword;
         match self.refusal {
             DirectiveRefusal::Analysis if self.adds_to_plan() => {
-                format!("{keyword} is an analysis, and the plan owns analyses")
+                format!("{keyword} is an analysis, and the test owns analyses")
             }
             DirectiveRefusal::Analysis => format!(
-                "{keyword} is an analysis, and the plan owns analyses: add it in Simulate ▸ Analyses"
+                "{keyword} is an analysis, and the test owns analyses: add it in Simulate ▸ Analyses"
             ),
             DirectiveRefusal::Sweep => format!(
-                "{keyword} is a sweep, and the plan owns sweeps: set it in Simulate ▸ Corners & sweeps"
+                "{keyword} is a sweep, and the test owns sweeps: set it in Simulate ▸ Corners & sweeps"
             ),
             DirectiveRefusal::End => "the netlist would end at this .end: delete it".to_owned(),
         }
@@ -139,12 +139,12 @@ mod tests {
         );
         assert_eq!(
             refused[0].to_string(),
-            "Line 3: .tran is an analysis, and the plan owns analyses"
+            "Line 3: .tran is an analysis, and the test owns analyses"
         );
         assert_eq!(refused[0].card, ".TRAN 1n 1u");
         assert_eq!(
             refused[1].to_string(),
-            "Line 5: .step is a sweep, and the plan owns sweeps: set it in Simulate ▸ Corners & sweeps"
+            "Line 5: .step is a sweep, and the test owns sweeps: set it in Simulate ▸ Corners & sweeps"
         );
     }
 

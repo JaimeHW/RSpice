@@ -489,7 +489,7 @@ fn an_authored_step_ceiling_is_reported_after_the_plan_clamps_it() {
     );
     assert_eq!(
         origin_of(&rows, O::MaximumTimestep),
-        "plan preset \u{00b7} tighter than the override"
+        "test preset \u{00b7} tighter than the override"
     );
 
     // The other direction: an override that actually tightens is honoured.

@@ -967,7 +967,7 @@ pub(super) fn commit_regression_tolerance(
         && plan.instance(target.source_instance_id).is_none()
     {
         return Err(format!(
-            "its analysis {} is no longer in the plan",
+            "its analysis {} is no longer in the test",
             target.source_instance_id
         ));
     }

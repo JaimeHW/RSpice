@@ -127,7 +127,7 @@ fn release_refusal(state: &ResultsParts<'_>, run: &SimulationRun) -> Option<&'st
         .plan_data(plan)?
         .regression_baseline_run?;
     (baseline == run.run_id).then_some(
-        "This run is the plan's regression baseline; choose another in Verify to release it.",
+        "This run is the test's regression baseline; choose another in Verify to release it.",
     )
 }
 

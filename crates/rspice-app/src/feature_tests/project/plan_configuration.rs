@@ -265,7 +265,7 @@ fn a_plan_naming_a_deleted_configuration_is_refused_before_solving() {
             .any(|blocker| blocker.check == "Design"
                 && blocker
                     .observed
-                    .starts_with("The configuration this plan runs was deleted.")
+                    .starts_with("The configuration this test runs was deleted.")
                 && blocker.remediation
                     == rspice_app_state::state::PreflightRemediation::SimulationPlan {
                         analysis: None
@@ -286,7 +286,7 @@ fn a_plan_naming_a_deleted_configuration_is_refused_before_solving() {
     assert!(
         refused
             .to_string()
-            .contains("The configuration this plan runs was deleted."),
+            .contains("The configuration this test runs was deleted."),
         "{refused}"
     );
 }

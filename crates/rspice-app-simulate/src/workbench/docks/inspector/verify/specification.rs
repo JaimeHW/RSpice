@@ -203,7 +203,7 @@ fn commit_draft(
     );
     let committed = edit_specifications(cx, |definitions| {
         let index = definition_index(definitions, Some(id), &measurement)
-            .ok_or_else(|| format!("{measurement} is no longer in the plan"))?;
+            .ok_or_else(|| format!("{measurement} is no longer in the test"))?;
         definitions[index] = parsed;
         Ok(detail)
     });
@@ -307,7 +307,7 @@ fn pick_analysis(
     if let Some(id) = *producing
         && !analyses.iter().any(|(candidate, _)| *candidate == id)
     {
-        choices.push((Some(id), "An analysis no longer in the plan".to_owned()));
+        choices.push((Some(id), "An analysis no longer in the test".to_owned()));
     }
     let key = |id: Option<AnalysisInstanceId>| id.map(|id| id.to_string()).unwrap_or_default();
     let shown = choices
@@ -348,7 +348,7 @@ fn pick_output(
     if let Some(id) = *output
         && !outputs.iter().any(|(candidate, _, _)| *candidate == id)
     {
-        choices.push((Some(id), "An output no longer in the plan".to_owned()));
+        choices.push((Some(id), "An output no longer in the test".to_owned()));
     }
     let key = |id: Option<SavedOutputId>| id.map(|id| id.to_string()).unwrap_or_default();
     let shown = choices

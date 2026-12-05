@@ -216,7 +216,7 @@ impl OverviewSnapshot {
             )
         } else {
             let simulate = ids::open_workspace(Workspace::Simulate);
-            SummaryFact::new("Plan", model.sim_setup.active_plan_name().as_str()).linked(Some(
+            SummaryFact::new("Test", model.sim_setup.active_plan_name().as_str()).linked(Some(
                 Action::new(
                     "Open in Simulate",
                     OverviewIntent::Command(simulate),
@@ -652,7 +652,7 @@ fn outputs(
         );
         let does = match deck {
             None => {
-                "Run the plan to read its outputs against their specifications here.".to_owned()
+                "Run the test to read its outputs against their specifications here.".to_owned()
             }
             Some(deck) => {
                 let name = health::deck_name(model).unwrap_or_else(|| "the deck".to_owned());

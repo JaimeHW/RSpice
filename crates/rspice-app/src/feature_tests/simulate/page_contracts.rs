@@ -180,7 +180,7 @@ fn every_setup_route_opens_with_the_bar_without_an_identity_clash() {
         for width in [720.0, 1200.0] {
             let rendered = render(page, width);
             assert!(
-                rendered.lines().any(|line| line == "Default plan"),
+                rendered.lines().any(|line| line == "Default test"),
                 "{page:?} at {width}px did not open with the bar naming the test:\n{rendered}"
             );
             assert!(

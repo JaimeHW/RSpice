@@ -2068,7 +2068,7 @@ fn an_analysis_in_the_added_lines_refuses_the_run_on_its_line() {
     assert_eq!(
         error.message(),
         format!(
-            "Added lines of {}, line 2: Analyses belong to the plan: add .tran in Simulate ▸ Analyses",
+            "Added lines of {}, line 2: Analyses belong to the test: add .tran in Simulate ▸ Analyses",
             design.display_path()
         )
     );

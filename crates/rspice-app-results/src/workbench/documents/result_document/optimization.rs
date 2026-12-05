@@ -107,7 +107,7 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     let application = best_application(&*state.model, analysis);
     let offer = application.as_ref().map(|application| {
         format!(
-            "Set {} in the active plan; Undo takes it back",
+            "Set {} in the active test; Undo takes it back",
             application.assignments
         )
     });
@@ -163,9 +163,9 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
     };
     let (plan, _) = model
         .active_plan_revision()
-        .ok_or_else(|| "No simulation plan is open to write the best candidate into".to_owned())?;
+        .ok_or_else(|| "No test is open to write the best candidate into".to_owned())?;
     if model.workspace.content.plan_data(plan).is_none() {
-        return Err("The active plan holds no design variables".to_owned());
+        return Err("The active test holds no design variables".to_owned());
     }
     let mut updates = Vec::with_capacity(best_variables.len());
     let mut overrides = Vec::new();
@@ -205,7 +205,7 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
     }
     if !missing.is_empty() {
         return Err(format!(
-            "The active plan has no design variable named {}",
+            "The active test has no design variable named {}",
             missing.join(", ")
         ));
     }

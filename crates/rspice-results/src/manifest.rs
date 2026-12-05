@@ -844,7 +844,7 @@ const fn lifecycle_label(lifecycle: SimulationRunLifecycle) -> &'static str {
 
 const fn source_domain_label(domain: AnalysisResultSourceDomain) -> &'static str {
     match domain {
-        AnalysisResultSourceDomain::SimulationPlan => "simulation plan",
+        AnalysisResultSourceDomain::SimulationPlan => "test",
         AnalysisResultSourceDomain::ManualDeck => "manual deck",
         AnalysisResultSourceDomain::LegacyUnclassified => "legacy unclassified",
     }

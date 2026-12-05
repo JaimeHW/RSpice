@@ -88,7 +88,7 @@ impl TechnologyDemand {
     pub fn block_reason(&self) -> Option<String> {
         (!self.reasons.is_empty()).then(|| {
             format!(
-                "This plan requires an attached project technology: {}.",
+                "This test requires an attached project technology: {}.",
                 self.reasons
                     .iter()
                     .map(TechnologyDemandReason::clause)

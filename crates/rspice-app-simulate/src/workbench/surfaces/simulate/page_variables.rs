@@ -935,7 +935,7 @@ fn selected_row(cx: &Cx<'_, SimulateFeature>) -> Option<Row> {
 /// table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
     /// Why Add variable and Import… wait, while the test has no plan.
-    const NO_PLAN: &str = "Add an analysis first: variables belong to its plan.";
+    const NO_PLAN: &str = "Add an analysis first: variables belong to its test.";
     let plan = plan_id(cx.model).is_some();
     let swept = matches!(selected_row(cx), Some(Row::Stored(_)));
     let any = !cx.state.variables.view.variables().is_empty();

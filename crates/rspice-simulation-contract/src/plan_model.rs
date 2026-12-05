@@ -1805,7 +1805,7 @@ impl SimulationPlan {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            None => format!("{name}: plan solver options"),
+            None => format!("{name}: test solver options"),
         };
         let ((), receipt) = self.transact(
             AnalysisLifecycleCommand::Edit,

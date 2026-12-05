@@ -704,7 +704,7 @@ fn a_netlist_tests_measurement_is_kept_on_its_run() {
         .expect("the run is read");
     assert_eq!(
         sheet.summary.evidence.refusal(),
-        Some("active dataset is a manual deck, owned by no plan")
+        Some("active dataset is a manual deck, owned by no test")
     );
 }
 

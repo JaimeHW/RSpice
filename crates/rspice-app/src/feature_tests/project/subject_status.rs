@@ -196,7 +196,7 @@ fn the_latest_run_reads_its_outcome() {
         .iter()
         .map(|fact| fact.label)
         .collect::<Vec<_>>();
-    assert_eq!(half, ["Plan", "Analyses"]);
+    assert_eq!(half, ["Test", "Analyses"]);
     let Outputs::NoRun(_, run) = before.outputs else {
         panic!("no run yet: {:?}", before.outputs);
     };
@@ -303,7 +303,7 @@ fn a_netlist_first_overview_states_the_deck_and_no_drawing() {
         does.contains("front_end.sp") && does.contains(".op") && !does.contains("plan"),
         "{does}"
     );
-    for label in ["Plan", "Hierarchy", "Checks", "Configuration"] {
+    for label in ["Test", "Hierarchy", "Checks", "Configuration"] {
         assert_eq!(
             snapshot.fact(label),
             None,

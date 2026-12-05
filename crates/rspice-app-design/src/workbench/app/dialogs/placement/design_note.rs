@@ -48,7 +48,7 @@ impl DesignNoteDialogState {
 
 const TITLE: &str = "Place text or design note";
 const PRIMARY: &str = "Place";
-const ADD_TO_PLAN: &str = "Add to the plan";
+const ADD_TO_PLAN: &str = "Add to the test";
 const DESCRIPTION: &str = "Write the note, then click to place it.";
 
 pub(in crate::workbench) fn render_design_note_dialog(
@@ -257,7 +257,7 @@ pub mod tests {
         state.design.design_note.text = ".param r=1k\n.tran 1n 1u".to_owned();
         assert_eq!(
             validate_draft(&state).unwrap_err(),
-            "Line 2: .tran is an analysis, and the plan owns analyses."
+            "Line 2: .tran is an analysis, and the test owns analyses."
         );
         let transients = |state: &DesignTestHost| {
             state
@@ -306,7 +306,7 @@ pub mod tests {
             .iter()
             .find(|(_, node)| node.label() == Some(ADD_TO_PLAN))
             .map(|(id, _)| *id)
-            .expect("the form offers Add to the plan");
+            .expect("the form offers Add to the test");
         let _ = frame(
             &mut state,
             vec![egui::Event::AccessKitActionRequest(
@@ -335,7 +335,7 @@ pub mod tests {
         );
         let receipt = status.expect("a receipt").expect("said on the form");
         assert!(
-            receipt.starts_with("Added .tran 1n 1u to the plan "),
+            receipt.starts_with("Added .tran 1n 1u to the test "),
             "{receipt}"
         );
         let nodes = frame(&mut state, Vec::new());

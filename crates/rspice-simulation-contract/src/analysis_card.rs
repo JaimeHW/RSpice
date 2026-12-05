@@ -73,7 +73,7 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
         ".op" => AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
         ".ac" => {
             let [mode, points, start, stop] = words else {
-                return Err("only a dec, oct or lin frequency sweep is a plan AC analysis".into());
+                return Err("only a dec, oct or lin frequency sweep is a test AC analysis".into());
             };
             let mut draft = AnalysisDraft::for_kind(AnalysisKind::Ac);
             if let AnalysisDraft::Ac(ac) = &mut draft {
@@ -165,7 +165,7 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
             }
             draft
         }
-        other => return Err(format!("`{other}` is not a plan analysis")),
+        other => return Err(format!("`{other}` is not a test analysis")),
     };
     Ok(draft)
 }
@@ -206,7 +206,7 @@ mod tests {
     fn a_card_the_plan_has_no_draft_for_is_refused() {
         assert_eq!(
             analysis_card_draft(".four 1k v(out)").unwrap_err(),
-            "`.four` is not a plan analysis"
+            "`.four` is not a test analysis"
         );
         assert!(analysis_card_draft(".ac dec 10 1 1meg").is_ok());
     }

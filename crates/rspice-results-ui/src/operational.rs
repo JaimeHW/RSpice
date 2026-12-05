@@ -171,7 +171,7 @@ impl ResultOperationalState {
             Self::Streaming => "The sheet updates as results arrive.",
             Self::Partial => "Run again for the whole result, or read the part that is here.",
             Self::Stale => "Read it as a past result, compare it with a new run, or run again.",
-            Self::Failed => "Fix the cause and run the plan again.",
+            Self::Failed => "Fix the cause and run the test again.",
             Self::Corrupted => "Open another saved copy, or run the simulation again.",
             Self::Unsupported => "Choose another sheet, or an analysis this sheet shows.",
             Self::Offline => "Reconnect to see the rest.",
@@ -838,7 +838,7 @@ fn run_again_button(ui: &mut Ui, control: &RunAgainControl) -> bool {
         .show(ui);
     match control.unavailable {
         Some(reason) => response.on_disabled_hover_text(reason),
-        None => response.on_hover_text("Run the plan again, as Run plan does"),
+        None => response.on_hover_text("Run the test again, as Run does"),
     }
     .clicked()
 }

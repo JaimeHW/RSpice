@@ -853,7 +853,7 @@ fn identifiers(
         return lines;
     };
     if let Some(plan) = &authority.simulation_plan_id {
-        lines.push(Line::code("Simulation plan ID", plan.as_str()));
+        lines.push(Line::code("Test ID", plan.as_str()));
     }
     if let Some(recorded) = run
         .prepared_receipt()

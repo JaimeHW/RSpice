@@ -95,7 +95,7 @@ fn a_best_candidate_the_plan_cannot_hold_writes_nothing() {
 
     assert_eq!(
         apply_best_to_design(&mut app.state.results_parts()),
-        Err("The active plan has no design variable named w".to_owned())
+        Err("The active test has no design variable named w".to_owned())
     );
     assert_eq!(expression_of(&app, "L"), "1u");
     assert!(!app.state.model.can_undo_simulation_setup());

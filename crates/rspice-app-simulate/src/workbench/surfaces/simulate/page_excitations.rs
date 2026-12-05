@@ -348,7 +348,7 @@ fn unread_source_note() -> &'static str {
 /// terminator no run indexes is doing half its job, and a reader who has just
 /// been told nothing reads it needs to know the other half is unaffected.
 fn unread_port_note() -> &'static str {
-    "No enabled S-parameter analysis in this plan reads this port, and no other analysis \
+    "No enabled S-parameter analysis in this test reads this port, and no other analysis \
      addresses a port by number. It is still netlisted, and still terminates the design into \
      the reference impedance it declares."
 }
@@ -406,7 +406,7 @@ fn source_cells(model: &Model, source: &PlacedSource) -> Vec<Cell> {
     );
     let mut reading = reader_lines(
         &source.consumers,
-        "No analysis in this plan names this source, and none reads every source.",
+        "No analysis in this test names this source, and none reads every source.",
     );
     if !source.is_read() {
         reading.push('\n');
@@ -456,7 +456,7 @@ fn port_cells(
     }
     let mut reading = reader_lines(
         &port.consumers,
-        "No S-parameter analysis in this plan reads this port.",
+        "No S-parameter analysis in this test reads this port.",
     );
     if sources.is_empty() && !read {
         reading.push('\n');

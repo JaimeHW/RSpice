@@ -1518,7 +1518,7 @@ fn ensure_plan_probe_output(
             state,
             setup,
             workspace,
-            format!("Kept {expression} as a plan output."),
+            format!("Kept {expression} as a test output."),
         )?;
         return Ok(ProbeOutputBinding {
             plan_name,
@@ -1547,7 +1547,7 @@ fn ensure_plan_probe_output(
         preflight.semantic_status()
     {
         return Err(format!(
-            "the active plan cannot materialize this probe: {reason}"
+            "the active test cannot materialize this probe: {reason}"
         ));
     }
 
@@ -2129,7 +2129,7 @@ fn report_probe_outcome(state: &mut CanvasParts<'_>, display: &str, outcome: Pro
             "{display} is already a saved output of {plan_name}; it is plotted after the next run."
         ),
         ProbeSignalOutcome::NotInLastRun => format!(
-            "{display} is not in the last run, and a read-only view cannot add it to the plan."
+            "{display} is not in the last run, and a read-only view cannot add it to the test."
         ),
         ProbeSignalOutcome::Rejected { reason } => format!("{display} not saved: {reason}."),
     });
@@ -2183,10 +2183,10 @@ fn outside_the_simulated_design(model: &Model) -> Option<String> {
     let cell = &cell.cell;
     Some(if used {
         format!(
-            "the plan simulates {root}, and {cell} is open on its own: open {root} and descend into {cell}"
+            "the test simulates {root}, and {cell} is open on its own: open {root} and descend into {cell}"
         )
     } else {
-        format!("the plan simulates {root}, which does not use {cell}")
+        format!("the test simulates {root}, which does not use {cell}")
     })
 }
 
@@ -2900,7 +2900,7 @@ fn probe_power(state: &mut CanvasParts<'_>, place: Point, symbol_context: &Schem
                 expression,
                 saved: Vec::new(),
             }),
-            None => state.prompt("Nothing plotted: run the plan first, then Alt-click a part for its power."),
+            None => state.prompt("Nothing plotted: run the test first, then Alt-click a part for its power."),
         },
     }
 }

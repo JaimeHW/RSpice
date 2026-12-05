@@ -255,13 +255,13 @@ pub fn plan_clashes(
                             .any(|variable| variable.name.eq_ignore_ascii_case(&name))
                         {
                             refuse(format!(
-                                "{name} is also a design variable of the plan: delete one of them"
+                                "{name} is also a design variable of the test: delete one of them"
                             ));
                         }
                     }
                 }
                 ".temp" if plan.temperature => refuse(
-                    "the plan sets the temperature in Simulate ▸ Corners & sweeps:                      delete this .temp, or set the temperature there"
+                    "the test sets the temperature in Simulate ▸ Corners & sweeps:                      delete this .temp, or set the temperature there"
                         .to_owned(),
                 ),
                 ".options" | ".option" | ".opt" => {
@@ -269,7 +269,7 @@ pub fn plan_clashes(
                         let key = word.split('=').next().unwrap_or(word).to_ascii_uppercase();
                         if plan_options.contains(&key) {
                             refuse(format!(
-                                "the plan's options already set {key}: delete it here, or                                  change it in Simulate ▸ Options"
+                                "the test's options already set {key}: delete it here, or                                  change it in Simulate ▸ Options"
                             ));
                         }
                     }

@@ -56,10 +56,10 @@ pub fn added_lines_refusals(text: &str) -> Vec<AddedLineRefusal> {
                 return None;
             } else if matches!(keyword.as_str(), ".step" | ".temp" | ".mc") {
                 format!(
-                    "Sweeps and temperatures belong to the plan: set {keyword} in Simulate ▸ Corners & sweeps"
+                    "Sweeps and temperatures belong to the test: set {keyword} in Simulate ▸ Corners & sweeps"
                 )
             } else {
-                format!("Analyses belong to the plan: add {keyword} in Simulate ▸ Analyses")
+                format!("Analyses belong to the test: add {keyword} in Simulate ▸ Analyses")
             };
             Some(AddedLineRefusal {
                 line: index + 1,
@@ -146,12 +146,12 @@ mod tests {
             vec![
                 AddedLineRefusal {
                     line: 3,
-                    message: "Analyses belong to the plan: add .tran in Simulate ▸ Analyses"
+                    message: "Analyses belong to the test: add .tran in Simulate ▸ Analyses"
                         .to_owned(),
                 },
                 AddedLineRefusal {
                     line: 4,
-                    message: "Sweeps and temperatures belong to the plan: set .step in Simulate ▸ Corners & sweeps"
+                    message: "Sweeps and temperatures belong to the test: set .step in Simulate ▸ Corners & sweeps"
                         .to_owned(),
                 },
                 AddedLineRefusal {
@@ -169,7 +169,7 @@ mod tests {
         .expect_err("a .tran is refused, not dropped");
         assert_eq!(
             refused.to_string(),
-            "Added lines of work/amp/schematic, line 2: Analyses belong to the plan: add .tran in Simulate ▸ Analyses"
+            "Added lines of work/amp/schematic, line 2: Analyses belong to the test: add .tran in Simulate ▸ Analyses"
         );
     }
 }

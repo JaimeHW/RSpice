@@ -378,7 +378,7 @@ impl CommandSet for SourceCommand {
                     Err(reason) => (false, reason),
                 }
             }
-            Self::ShowRunDeck => (runs_a_deck(reads), "Run runs the plan, not a deck"),
+            Self::ShowRunDeck => (runs_a_deck(reads), "Run runs the test, not a deck"),
             // A Verilog-A file's operations are its row's on the Files rail;
             // only a deck has this dialog.
             Self::ManageSourceDocument => (

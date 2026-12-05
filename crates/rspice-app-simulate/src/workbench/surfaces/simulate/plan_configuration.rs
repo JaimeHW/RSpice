@@ -87,7 +87,7 @@ pub fn commit_design_configuration(
     let mut setup = cx.model.sim_setup.clone();
     setup.design_configuration = design;
     let receipt = setup
-        .commit_active_plan_configuration_change(format!("The plan runs {name}."))
+        .commit_active_plan_configuration_change(format!("The test runs {name}."))
         .map_err(|error| error.to_string())?;
     cx.model.sim_setup = setup;
     cx.model.record_setup_change("configuration", step);

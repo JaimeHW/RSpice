@@ -293,7 +293,7 @@ fn without_a_run_the_rows_stay_and_the_summary_says_why() {
     assert_eq!(view.rows[0].cells[worst].text, "\u{2014}");
     let summary = view.summary.expect("a summary").text;
     assert!(
-        summary == "1 specification \u{b7} not judged until the plan runs",
+        summary == "1 specification \u{b7} not judged until the test runs",
         "{summary}"
     );
 }

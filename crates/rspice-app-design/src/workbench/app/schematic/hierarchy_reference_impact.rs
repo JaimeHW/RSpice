@@ -113,7 +113,7 @@ fn scan_plan(
     for (index, instance) in plan.instances().iter().enumerate() {
         let Ok(value) = serde_json::to_value(instance.draft()) else {
             findings.push(format!(
-                "plan '{name}', analysis {} could not be inspected",
+                "test '{name}', analysis {} could not be inspected",
                 index + 1
             ));
             continue;
@@ -124,7 +124,7 @@ fn scan_plan(
             affected,
             &mut |path, symbol| {
                 findings.push(format!(
-                    "plan '{name}', {} references '{symbol}'",
+                    "test '{name}', {} references '{symbol}'",
                     path.join(".")
                 ));
             },
@@ -319,7 +319,7 @@ fn plan_label(model: &Model, id: SimulationPlanId) -> String {
         .as_ref()
         .is_some_and(|plan| plan.id() == id)
     {
-        return format!("plan '{}'", model.sim_setup.active_plan_name().as_str());
+        return format!("test '{}'", model.sim_setup.active_plan_name().as_str());
     }
     model
         .sim_setup
@@ -327,8 +327,8 @@ fn plan_label(model: &Model, id: SimulationPlanId) -> String {
         .iter()
         .find(|plan| plan.id() == id)
         .map_or_else(
-            || format!("plan {id}"),
-            |plan| format!("plan '{}'", plan.name().as_str()),
+            || format!("test {id}"),
+            |plan| format!("test '{}'", plan.name().as_str()),
         )
 }
 

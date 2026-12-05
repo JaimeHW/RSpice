@@ -1392,7 +1392,7 @@ fn unread_output(
         .iter()
         .find(|saved| saved.id == output)
     else {
-        return Some("the output it limits is no longer in the plan".to_owned());
+        return Some("the output it limits is no longer in the test".to_owned());
     };
     let chosen = matches!(
         output.compatible_analyses,
@@ -1463,7 +1463,7 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
         {
             let analysis = plan
                 .instance(producer)
-                .map_or("an analysis the plan no longer holds", |instance| {
+                .map_or("an analysis the test no longer holds", |instance| {
                     instance.display_name()
                 });
             advisories.push(PreflightAdvisory {
@@ -1485,7 +1485,7 @@ fn specification_findings(model: &Model) -> (Vec<PreflightIssue>, Vec<PreflightA
     {
         advisories.push(PreflightAdvisory {
             message: format!(
-                "The plan accepts a Monte Carlo yield of at least {percent}%, but Run uses {}, \
+                "The test accepts a Monte Carlo yield of at least {percent}%, but Run uses {}, \
                  which draws no trials to judge it",
                 mode.label()
             ),

@@ -192,5 +192,5 @@ fn evidence(ui: &mut Ui, model: &Model) {
                 "Changed since this run"
             }
         });
-    property_row_wrapped(ui, "Plan and design", project);
+    property_row_wrapped(ui, "Test and design", project);
 }

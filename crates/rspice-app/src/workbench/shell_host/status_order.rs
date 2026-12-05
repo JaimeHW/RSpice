@@ -436,12 +436,12 @@ fn engine_cell<'a>(app: &RSpiceApp, readings: &'a StatusReadings) -> Option<Stat
         ))
     } else if let Some(warning) = app.state.runs.preflight.held_for_memory {
         Cow::Owned(format!(
-            "{} Run anyway above the plan runs it; Stop drops it.",
+            "{} Run anyway above the test runs it; Stop drops it.",
             warning.message()
         ))
     } else if let Some(warning) = &app.state.runs.preflight.held_for_disk {
         Cow::Owned(format!(
-            "{} Run anyway above the plan runs it; Stop drops it.",
+            "{} Run anyway above the test runs it; Stop drops it.",
             warning.numbers()
         ))
     } else if let Some(deck) = &app.state.runs.preparing_deck {

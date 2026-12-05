@@ -874,7 +874,7 @@ mod tests {
         // on show, so nothing is said to be kept.
         assert_eq!(
             rspice_results_ui::operational::sentence(&ac),
-            "Failed · AC: singular matrix at node n3 · Fix the cause and run the plan again."
+            "Failed · AC: singular matrix at node n3 · Fix the cause and run the test again."
         );
 
         let mark = RunMark::of(&state.results_parts(), 0, ResultOperationalState::Failed);

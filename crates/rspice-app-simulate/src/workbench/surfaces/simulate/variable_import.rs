@@ -540,7 +540,7 @@ fn mark_collisions(
             let detail = if row.shared {
                 format!("the project already shares a variable named '{existing}'")
             } else {
-                format!("this plan already owns a design variable named '{existing}'")
+                format!("this test already owns a design variable named '{existing}'")
             };
             row.refusal = Some(VariableImportRefusal::Collision {
                 line: row.line,

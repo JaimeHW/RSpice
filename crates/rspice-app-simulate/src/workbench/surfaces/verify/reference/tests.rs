@@ -345,14 +345,14 @@ fn each_empty_state_says_what_compares() {
     assert_eq!(comparison(&harness).compared, None);
     assert_eq!(
         empty_text(&harness.model, comparison(&harness)),
-        "Run the plan again to compare against a reference."
+        "Run the test again to compare against a reference."
     );
 
     let mut harness = SimulateTestHost::harness();
     draw(&mut harness);
     assert_eq!(
         empty_text(&harness.model, comparison(&harness)),
-        "No run yet. Run the plan twice to compare one run against the other."
+        "No run yet. Run the test twice to compare one run against the other."
     );
 }
 

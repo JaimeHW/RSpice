@@ -25,7 +25,7 @@ fn plan_names_are_trimmed_validated_and_case_insensitively_unique() {
     let mut setup = new_setup();
     let id = setup.analysis_plan.as_ref().unwrap().id();
     let error = setup
-        .duplicate_plan(id, "DEFAULT PLAN")
+        .duplicate_plan(id, "DEFAULT TEST")
         .expect_err("names are unique without ASCII-case ambiguity");
     assert!(matches!(
         error,

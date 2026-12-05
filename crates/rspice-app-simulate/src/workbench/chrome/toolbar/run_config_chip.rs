@@ -1639,7 +1639,7 @@ mod tests {
             "Test Automotive temperature sweep, Single run \u{00b7} 27 \u{00b0}C; \
              choose the run mode, the test and the nominal point Run runs"
         );
-        assert!(!copy.accessibility.contains("Default plan"));
+        assert!(!copy.accessibility.contains("Default test"));
     }
 
     /// Each state says what it is in two lines: a check going, a finding as

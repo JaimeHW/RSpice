@@ -37,7 +37,7 @@ pub fn view_title(model: &Model, source: WorkingViewSource, run: &SimulationRun)
                 .find(|plan| plan.id() == plan_id)
                 .map(|plan| plan.name().to_string())
         })
-        .unwrap_or_else(|| "Deleted plan".to_owned())
+        .unwrap_or_else(|| "Deleted test".to_owned())
 }
 
 /// The newest retained run drawn through `source`'s view.

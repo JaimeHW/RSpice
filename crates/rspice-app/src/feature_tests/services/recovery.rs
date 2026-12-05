@@ -31,7 +31,7 @@ fn replacement_guard_compares_initial_plan_draft_to_the_documented_default() {
 
     let reason = recovery_replacement_block_reason(&restored.model)
         .expect("a nondefault initial draft must block destructive replacement");
-    assert!(reason.contains("simulation plan or model-library bindings"));
+    assert!(reason.contains("test or model-library bindings"));
     assert!(reason.contains("pristine unsaved-project defaults"));
 }
 
@@ -66,7 +66,7 @@ fn replacement_guard_compares_project_owned_state_to_saved_snapshot() {
     let reason = recovery_replacement_block_reason(&state.model)
         .expect("execution state changed after save must block replacement");
     assert!(reason.contains("last saved project snapshot"));
-    assert!(reason.contains("simulation plan or model-library bindings"));
+    assert!(reason.contains("test or model-library bindings"));
 
     std::fs::remove_dir_all(root).expect("remove fixture");
 }

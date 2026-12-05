@@ -46,7 +46,7 @@ pub fn materialize(
         ..Default::default()
     };
     let parsed = rspice_core::Netlist::parse_with_options(source, parse_options)
-        .map_err(|error| failure(format!("Cannot prepare plan measurements: {error}")))?;
+        .map_err(|error| failure(format!("Cannot prepare test measurements: {error}")))?;
     let names = parsed
         .measurements
         .iter()
@@ -55,7 +55,7 @@ pub fn materialize(
     let source = append_statements(source, definitions, drafts, names)?;
     // Use the design's actual parameter and expression context.
     rspice_core::Netlist::parse_with_options(&source, parse_options)
-        .map_err(|error| failure(format!("Invalid authored plan measurement: {error}")))?;
+        .map_err(|error| failure(format!("Invalid authored test measurement: {error}")))?;
     Ok(source)
 }
 
@@ -109,7 +109,7 @@ fn append_statements(
         }
         if !names.insert(definition.measurement.to_ascii_lowercase()) {
             return Err(failure(format!(
-                "Measurement {:?} is already defined in the design or plan; reference the existing result or choose another measurement name",
+                "Measurement {:?} is already defined in the design or test; reference the existing result or choose another measurement name",
                 definition.measurement
             )));
         }

@@ -240,7 +240,7 @@ pub(super) fn columns(ui: &Ui, cells: &[Vec<Cell>], unfinished: bool) -> (Vec<Co
         Column::words("", MARK_COLUMN_W).unsortable(),
         Column::words("Specification", fit("Specification", 1)),
         Column::number("Limit", fit("Limit", 2))
-            .tooltip("The plan's limit on this measurement. Click to enter one."),
+            .tooltip("The test's limit on this measurement. Click to enter one."),
         Column::words("Distribution", DISTRIBUTION_W).unsortable(),
         Column::number("Yield", fit("Yield", 4)),
         Column::number("95 % CI", fit("95 % CI", 5))

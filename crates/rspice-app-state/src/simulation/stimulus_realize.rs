@@ -245,7 +245,7 @@ impl PreviewTiming {
         if self.from_analysis {
             format!("TRAN {stop}s · TSTEP {step}s")
         } else {
-            format!("TRAN {stop}s · TSTEP {step}s · plan default")
+            format!("TRAN {stop}s · TSTEP {step}s · test default")
         }
     }
 
@@ -256,7 +256,7 @@ impl PreviewTiming {
         if self.from_analysis {
             format!("TRAN {stop}s")
         } else {
-            format!("TRAN {stop}s · plan default")
+            format!("TRAN {stop}s · test default")
         }
     }
 }

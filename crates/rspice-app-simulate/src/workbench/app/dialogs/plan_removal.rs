@@ -223,7 +223,7 @@ impl PlanRemovalTarget {
     const fn description(self) -> &'static str {
         match self {
             Self::Analysis(_) => {
-                "Remove this analysis from the plan. Retained datasets are not deleted, but they \
+                "Remove this analysis from the test. Retained datasets are not deleted, but they \
                  stop being attributable to a configured analysis."
             }
         }
@@ -246,7 +246,7 @@ impl PlanRemovalReview {
             .size(DialogSize::Transaction)
             .ghost("Cancel")
             .destructive()
-            .hint("Plan mutation · not undoable from schematic history")
+            .hint("Test mutation · not undoable from schematic history")
             .show(ctx, |ui| {
                 kv_row(ui, target.subject(), &label);
                 for consequence in &consequences {
@@ -321,11 +321,11 @@ impl PlanRemovalRefusal {
         let choice = Dialog::new("Cannot remove analysis", REVEAL_BLOCKER)
             .description(
                 "This analysis is a prerequisite of another one. Removing it is refused by the \
-                 plan, so nothing has been staged and nothing has changed.",
+                 test, so nothing has been staged and nothing has changed.",
             )
             .size(DialogSize::Transaction)
             .ghost("Close")
-            .hint("The plan is unchanged; no confirmation is being asked for.")
+            .hint("The test is unchanged; no confirmation is being asked for.")
             .show(ctx, |ui| {
                 kv_row(ui, "Analysis", &label);
                 kv_row(ui, "Bound to it", &blockers.join(", "));
@@ -334,7 +334,7 @@ impl PlanRemovalRefusal {
                 let t = Tokens::get(ui.ctx());
                 ui.label(
                     egui::RichText::new(format!(
-                        "Rebind or remove {} first. An analysis the plan still resolves a \
+                        "Rebind or remove {} first. An analysis the test still resolves a \
                          prerequisite through cannot be taken out from under it: what is bound \
                          to it would be left naming a record that is gone.",
                         blockers.join(", ")

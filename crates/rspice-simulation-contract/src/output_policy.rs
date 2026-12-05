@@ -28,7 +28,7 @@ impl OutputSelectionMode {
     pub const fn description(self) -> &'static str {
         match self {
             Self::SaveAll => "Every node voltage and source current, at every level",
-            Self::ExplicitOnly => "Only the plan's outputs and schematic probes",
+            Self::ExplicitOnly => "Only the test's outputs and schematic probes",
         }
     }
 }

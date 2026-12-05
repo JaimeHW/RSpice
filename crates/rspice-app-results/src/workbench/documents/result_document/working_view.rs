@@ -1530,10 +1530,10 @@ pub fn choose_run(
             .iter()
             .find(|run| run.dataset_id == dataset_id && source_of(run) == source)
             .map(|run| run.dataset_id)
-            .ok_or_else(|| "That run is not a run of this view's plan.".to_owned())?,
+            .ok_or_else(|| "That run is not a run of this view's test.".to_owned())?,
         None => newest_run_of_plan(state.results_reads(), source)
             .map(|run| run.dataset_id)
-            .ok_or_else(|| "The plan has no retained run to follow.".to_owned())?,
+            .ok_or_else(|| "The test has no retained run to follow.".to_owned())?,
     };
     if let WorkingViewSource::Plan { .. } = source {
         tracking.mode = if run.is_some() {

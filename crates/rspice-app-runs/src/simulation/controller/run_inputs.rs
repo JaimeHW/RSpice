@@ -381,7 +381,7 @@ impl RunInputIdentity {
             (captured.setup == live.setup, "the simulation setup"),
             (
                 captured.plan_payloads == live.plan_payloads,
-                "the plan's variables, outputs or specifications",
+                "the test's variables, outputs or specifications",
             ),
             (captured.project == live.project, "the project"),
             (

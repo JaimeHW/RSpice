@@ -1333,7 +1333,7 @@ pub fn rf_port_tooltip(
         lines.push(port.nets.join(" \u{2192} "));
     }
     if port.consumers.is_empty() {
-        lines.push("No S-parameter analysis in this plan reads this port".to_owned());
+        lines.push("No S-parameter analysis in this test reads this port".to_owned());
     } else {
         for consumer in &port.consumers {
             lines.push(format!(
@@ -1540,7 +1540,7 @@ fn excitation_tooltip(
     }
     if source.consumers.is_empty() {
         lines.push(
-            "No analysis in the plan names this source, and none reads every source".to_owned(),
+            "No analysis in the test names this source, and none reads every source".to_owned(),
         );
     } else {
         for consumer in &source.consumers {

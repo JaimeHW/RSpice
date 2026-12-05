@@ -242,7 +242,7 @@ pub enum HardcopySourceSetPersistenceError {
 pub enum PlanConfigurationError {
     /// The plan names a configuration the project no longer holds.
     #[error(
-        "The configuration this plan runs was deleted. Choose a configuration for the plan on its Analyses page."
+        "The configuration this test runs was deleted. Choose a configuration for the test on its Analyses page."
     )]
     Missing(rspice_design_model::primitives::ConfigurationSetId),
     /// The project's configuration catalog does not validate.

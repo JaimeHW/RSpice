@@ -423,7 +423,7 @@ fn an_rf_port_tooltip_reads_the_port_the_row_could_only_summarise() {
         "{tooltip}"
     );
     assert!(
-        tooltip.contains("No S-parameter analysis in this plan reads this port"),
+        tooltip.contains("No S-parameter analysis in this test reads this port"),
         "{tooltip}"
     );
 }

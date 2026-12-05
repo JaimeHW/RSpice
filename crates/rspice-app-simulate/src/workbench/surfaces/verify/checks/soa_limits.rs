@@ -71,7 +71,7 @@ const THRESHOLD_W: f32 = 72.0;
 /// The words column of a selected rule's terms.
 const TERM_LABEL_W: f32 = 200.0;
 
-const HOVER_CHECK_EACH: &str = "Every transient in the plan is checked over its own window, and each check is a row of this view.";
+const HOVER_CHECK_EACH: &str = "Every transient in the test is checked over its own window, and each check is a row of this view.";
 const HOVER_WARNING: &str = "Blank turns the warning band off. 0 to 100 % of the limit.";
 const HOVER_CRITICAL: &str = "Blank turns the critical band off. 100 % of the limit or more.";
 const HOVER_RATINGS: &str = "Read the voltage ratings the selected models state. They replace \

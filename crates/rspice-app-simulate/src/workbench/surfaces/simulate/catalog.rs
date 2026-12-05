@@ -65,7 +65,7 @@ pub(super) fn analysis_catalog_window(
     };
     let mut chosen = None;
     let choice = Dialog::new("Add analysis", "Add")
-        .description("Choose an analysis to add to the plan.")
+        .description("Choose an analysis to add to the test.")
         .size(DialogSize::WideWorkflow)
         .initial_focus(DialogInitialFocus::BodyControl)
         .primary_enabled(!filtered_catalog_kinds(&query).is_empty())

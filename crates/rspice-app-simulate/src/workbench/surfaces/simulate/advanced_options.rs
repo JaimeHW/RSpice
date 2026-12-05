@@ -43,7 +43,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::slots::SimulateState;
 
-pub(super) const PLAN_ORIGIN: &str = "plan policy";
+pub(super) const PLAN_ORIGIN: &str = "test policy";
 pub(super) const OVERRIDE_ORIGIN: &str = "analysis override";
 pub(crate) const ENGINE_ORIGIN: &str = "engine default";
 /// A transient's tolerance bound its accuracy preset states.

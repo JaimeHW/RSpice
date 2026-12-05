@@ -1471,7 +1471,7 @@ fn storage(
         }
         described(
             ui,
-            "Runs a plan keeps before it drops the oldest. Left empty, it follows Preferences.",
+            "Runs a test keeps before it drops the oldest. Left empty, it follows Preferences.",
             None,
         );
     });

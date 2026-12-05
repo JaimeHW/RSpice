@@ -23,7 +23,7 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
         state,
         ChoicePreference::DefaultSolverPreset,
         "Default solver preset",
-        "Every new simulation plan starts from this preset.",
+        "Every new test starts from this preset.",
         &["Balanced", "Fast", "Accurate", "Robust"],
     );
     solver_threads_row(ui, state);
@@ -121,7 +121,7 @@ fn runs_kept_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     searchable_row(
         ui,
         "Runs kept",
-        "Runs a plan keeps before it drops the oldest, unless the project sets its own in \
+        "Runs a test keeps before it drops the oldest, unless the project sets its own in \
          the Save panel. Baselines are always kept.",
         &["history", "retention", "datasets"],
         |ui| {

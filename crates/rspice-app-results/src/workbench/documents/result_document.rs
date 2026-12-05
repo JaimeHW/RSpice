@@ -3132,7 +3132,7 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
         vec![DocumentEdit::SetTracking(next)],
     ) {
         Ok(_) => state.workbench.prompt(if pinned {
-            "Result document now follows the latest plan run."
+            "Result document now follows the latest test run."
         } else {
             "Result document is pinned to its current dataset."
         }),

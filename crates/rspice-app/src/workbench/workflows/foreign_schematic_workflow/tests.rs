@@ -1324,7 +1324,7 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         ("one".to_owned(), vec!["Operating point".to_owned()]),
         "the kept plan is the one Run runs"
     );
-    assert_eq!(others(&app), ["Default plan", "two"]);
+    assert_eq!(others(&app), ["Default test", "two"]);
     assert_eq!(
         simulated(&app),
         "one",
@@ -1356,7 +1356,7 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
     );
     let mut kept = others(&app);
     kept.sort();
-    assert_eq!(kept, ["Default plan", "one", "two"]);
+    assert_eq!(kept, ["Default test", "one", "two"]);
 }
 
 /// With no project open, importing a drawing makes a project named after its

@@ -715,12 +715,12 @@ impl SimulationSetupRecord {
             Some((plan, revision)) if plan == self.plan && at == Some(revision) => {}
             Some((plan, _)) if plan == self.plan => {
                 return Err(format!(
-                    "The {description} edit cannot be {verb} because the plan changed since."
+                    "The {description} edit cannot be {verb} because the test changed since."
                 ));
             }
             _ => {
                 return Err(format!(
-                    "The {description} edit cannot be {verb} while another simulation plan is active."
+                    "The {description} edit cannot be {verb} while another test is active."
                 ));
             }
         }

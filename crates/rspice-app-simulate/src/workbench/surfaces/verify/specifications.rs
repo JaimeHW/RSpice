@@ -231,7 +231,7 @@ pub(super) fn specifications(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if view.rows.is_empty() {
         cx.state.verification.specification_cell_draft = None;
         let text = if view.editable {
-            "No specifications in this plan. Add one from the run's measurements."
+            "No specifications in this test. Add one from the run's measurements."
         } else {
             "No test is open, so there are no specifications."
         };
@@ -438,7 +438,7 @@ fn apply_cell(
             }
             edit_specifications(cx, |definitions| {
                 let index = definition_index(definitions, None, &measurement)
-                    .ok_or_else(|| format!("{measurement} is no longer in the plan"))?;
+                    .ok_or_else(|| format!("{measurement} is no longer in the test"))?;
                 let definition = &mut definitions[index];
                 let detail = format!(
                     "Renamed specification {} to {name}.",
@@ -461,7 +461,7 @@ fn apply_cell(
             .map_err(|problem| format!("The limit of {} was not set: {problem}.", row.name))?;
             edit_specifications(cx, |definitions| {
                 let index = definition_index(definitions, None, &measurement)
-                    .ok_or_else(|| format!("{measurement} is no longer in the plan"))?;
+                    .ok_or_else(|| format!("{measurement} is no longer in the test"))?;
                 Ok(set_limit(&mut definitions[index], comparison))
             })
             .map(|_| ())
@@ -475,7 +475,7 @@ fn apply_cell(
 fn delete_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
     let deleted = edit_specifications(cx, |definitions| {
         let index = definition_index(definitions, None, measurement)
-            .ok_or_else(|| format!("{measurement} is no longer in the plan"))?;
+            .ok_or_else(|| format!("{measurement} is no longer in the test"))?;
         let definition = definitions.remove(index);
         Ok(format!(
             "Deleted specification {}.",
@@ -537,7 +537,7 @@ fn duplicate_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) 
     let Some(original) = plan_definition(cx.model, measurement) else {
         record_action(
             &mut cx.state.verification,
-            Err(format!("{measurement} is no longer in the plan.")),
+            Err(format!("{measurement} is no longer in the test.")),
         );
         return;
     };
@@ -631,7 +631,7 @@ fn show_in_corners(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
     else {
         record_action(
             &mut cx.state.verification,
-            Err(format!("{measurement} is no longer in the plan.")),
+            Err(format!("{measurement} is no longer in the test.")),
         );
         return;
     };
@@ -685,7 +685,7 @@ fn add_definition(cx: &mut Cx<'_, SimulateFeature>, definition: SpecificationDef
     let measurement = definition.measurement.clone();
     let added = edit_specifications(cx, |definitions| {
         if definition_index(definitions, None, &definition.measurement).is_some() {
-            return Err(format!("the plan already names {}", definition.measurement));
+            return Err(format!("the test already names {}", definition.measurement));
         }
         let detail = format!("Added specification {}.", definition.requirement_name);
         definitions.push(definition);
@@ -1117,7 +1117,7 @@ fn open_in_results(
             .rows
             .iter()
             .find(|row| row.measurement.eq_ignore_ascii_case(measurement))
-            .ok_or_else(|| format!("{measurement} is no longer in the plan"))?;
+            .ok_or_else(|| format!("{measurement} is no longer in the test"))?;
         let run = cx
             .model
             .simulation
@@ -1285,7 +1285,7 @@ fn summary_line(sheet: &Sheet, run: Option<u64>, runs_held: bool) -> String {
             if runs_held {
                 "not judged: no run is selected"
             } else {
-                "not judged until the plan runs"
+                "not judged until the test runs"
             }
             .to_owned(),
         ),
@@ -1454,7 +1454,7 @@ pub(crate) fn grouped_by_analysis(
                 .position(|instance| instance.id() == id)
                 .and_then(|index| plan.instance_list_label(index))
         })
-        .unwrap_or_else(|| "An analysis no longer in the plan".to_owned())
+        .unwrap_or_else(|| "An analysis no longer in the test".to_owned())
     };
     let mut order = plain
         .iter()

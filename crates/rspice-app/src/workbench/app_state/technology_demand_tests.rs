@@ -100,7 +100,7 @@ fn a_non_typical_reference_process_demands_its_section() {
         .expect_err("no technology is attached");
     assert_eq!(
         blocked,
-        "This plan requires an attached project technology: reference process is SS."
+        "This test requires an attached project technology: reference process is SS."
     );
 }
 

@@ -841,7 +841,7 @@ fn a_cell_open_on_its_own_is_not_probed_as_the_simulated_root() {
     state.open_workspace_view(CellViewRef::new("work", "amp", "schematic"));
     let symbol_context = schematic_symbol_context(&state);
     let refusal = format!(
-        "the plan simulates {0}, and amp is open on its own: open {0} and descend into amp.",
+        "the test simulates {0}, and amp is open on its own: open {0} and descend into amp.",
         root.cell
     );
 

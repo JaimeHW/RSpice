@@ -435,7 +435,7 @@ fn the_overview_states_the_project_from_live_state() {
         let text = painted_text(&output);
         // Dependencies is a page tab's name too.
         for (expected, times) in [
-            ("Plan", 1),
+            ("Test", 1),
             ("Hierarchy", 1),
             ("Devices", 0),
             ("Dependencies", 2),

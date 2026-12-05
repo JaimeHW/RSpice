@@ -275,7 +275,7 @@ impl PlanWorkload {
                     .checked_mul(row.points)
                     .and_then(|tasks| total.checked_add(tasks))
             })
-            .ok_or_else(|| "Plan workload exceeds task capacity".to_owned())
+            .ok_or_else(|| "Test workload exceeds task capacity".to_owned())
     }
 
     /// Tasks one composed point costs: every instance that visits it, at its

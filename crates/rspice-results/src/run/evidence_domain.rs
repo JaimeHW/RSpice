@@ -37,8 +37,8 @@ impl EvidenceDomain {
     pub const fn refusal(self) -> Option<&'static str> {
         match self {
             Self::ThisPlan | Self::Legacy => None,
-            Self::AnotherPlan => Some("active dataset belongs to another plan"),
-            Self::ManualDeck => Some("active dataset is a manual deck, owned by no plan"),
+            Self::AnotherPlan => Some("active dataset belongs to another test"),
+            Self::ManualDeck => Some("active dataset is a manual deck, owned by no test"),
             Self::NoDataset => Some("no dataset loaded"),
         }
     }

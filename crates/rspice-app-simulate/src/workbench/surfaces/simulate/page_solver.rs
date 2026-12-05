@@ -227,11 +227,11 @@ pub(super) fn commit_options_transaction(
 /// The origin cell of a value an analysis owns rather than the plan.
 const OVERRIDE_ORIGIN: &str = "analysis override";
 /// The origin of a value the plan's own ceiling took back from an override.
-const PLAN_TIGHTER_THAN_OVERRIDE_ORIGIN: &str = "plan preset \u{b7} tighter than the override";
+const PLAN_TIGHTER_THAN_OVERRIDE_ORIGIN: &str = "test preset \u{b7} tighter than the override";
 /// The origin of a step ceiling nobody authored.
 const STEP_TIME_ORIGIN: &str = "transient step time \u{b7} no ceiling authored";
 /// The same, where the plan's ceiling is the tighter of the two.
-const PLAN_TIGHTER_THAN_STEP_ORIGIN: &str = "plan preset \u{b7} tighter than the step time";
+const PLAN_TIGHTER_THAN_STEP_ORIGIN: &str = "test preset \u{b7} tighter than the step time";
 
 /// What a step ceiling resolves to once both bounds are applied.
 ///
@@ -431,7 +431,7 @@ fn prepared_numeric_record(
     let plan = model.sim_setup.stable_analysis_plan()?;
     let target = plan
         .instance(instance)
-        .ok_or_else(|| "The selected analysis is no longer in the plan.".to_owned())?;
+        .ok_or_else(|| "The selected analysis is no longer in the test.".to_owned())?;
     let kind = target.kind();
     let ownership = plan.solver_ownership(instance);
     let mut record = target.numeric_override().cloned().unwrap_or_default();

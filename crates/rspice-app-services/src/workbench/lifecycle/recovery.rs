@@ -901,7 +901,7 @@ pub fn recovery_replacement_block_reason(model: &Model) -> Option<String> {
 
     let mut changed = Vec::with_capacity(2);
     if differences.execution_or_models {
-        changed.push("simulation plan or model-library bindings");
+        changed.push("test or model-library bindings");
     }
     if differences.results {
         changed.push("simulation result history or selection");
@@ -1528,7 +1528,7 @@ mod tests {
             .expect("transient edit commits");
         let reason = recovery_replacement_block_reason(&changed_plan.model)
             .expect("changed unsaved simulation plan must block replacement");
-        assert!(reason.contains("simulation plan or model-library bindings"));
+        assert!(reason.contains("test or model-library bindings"));
         assert!(reason.contains("pristine unsaved-project defaults"));
 
         let mut changed_results = pristine;

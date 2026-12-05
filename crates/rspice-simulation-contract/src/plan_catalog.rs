@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// A new project's plan, until its owner names it. It was
 /// "Lab characterization", a name nobody chose, carried into the plan
 /// chip, the plan manager and every run in the history.
-const DEFAULT_PLAN_NAME: &str = "Default plan";
+const DEFAULT_PLAN_NAME: &str = "Default test";
 pub(crate) const MAX_PLAN_NAME_CHARACTERS: usize = 96;
 
 /// Failure to normalize a user-visible simulation-plan name.

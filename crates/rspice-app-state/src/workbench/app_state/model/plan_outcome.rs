@@ -167,7 +167,7 @@ impl Model {
         *plan = candidate;
         self.record_setup_change(crate::state::SimulationPage::Analyses.label(), step);
         let receipt = format!(
-            "Added {} to the plan {}.",
+            "Added {} to the test {}.",
             card.trim(),
             self.sim_setup.active_plan_name()
         );

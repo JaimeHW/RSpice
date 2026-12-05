@@ -32,7 +32,7 @@ pub enum ProjectLifecycleError {
     #[error("{0}")]
     ReadOnly(String),
     #[error(
-        "a simulation is running; stop it before replacing the project's plans, models or results"
+        "a simulation is running; stop it before replacing the project's tests, models or results"
     )]
     ActiveRun,
     #[error("the active document has no saved version to revert to")]

@@ -291,7 +291,7 @@ fn tracking_control(ui: &mut Ui, tracking: DocumentTracking) -> bool {
             ui,
             "Latest",
             Ok(
-                "Tracking latest: this document follows the newest run of its plan and \
+                "Tracking latest: this document follows the newest run of its test and \
                 analysis. Press to pin it to the run it shows.",
             ),
         ),

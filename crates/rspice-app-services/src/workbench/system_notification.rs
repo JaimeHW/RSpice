@@ -323,13 +323,13 @@ mod tests {
         let posted = Rc::new(RefCell::new(Vec::new()));
         {
             let _guard = stand_in(Recorder(Rc::clone(&posted)));
-            post("Run 3 complete", "Default plan \u{b7} 1 analysis saved");
+            post("Run 3 complete", "Default test \u{b7} 1 analysis saved");
         }
         assert_eq!(
             *posted.borrow(),
             [(
                 "Run 3 complete".to_owned(),
-                "Default plan \u{b7} 1 analysis saved".to_owned()
+                "Default test \u{b7} 1 analysis saved".to_owned()
             )]
         );
         assert!(STAND_IN.with(|stand_in| stand_in.borrow().is_none()));

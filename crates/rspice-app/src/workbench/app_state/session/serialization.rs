@@ -461,7 +461,7 @@ impl<'de> serde::Deserialize<'de> for AppState {
                 warnings
             }
             Err(error) => vec![format!(
-                "Simulation plan and model libraries were not restored because their persisted session data is invalid: {error}; documented defaults were loaded instead"
+                "The test and model libraries were not restored because their persisted session data is invalid: {error}; documented defaults were loaded instead"
             )],
         };
         let simulation_results_warning = state.restore_session_results(*de.simulation_results);

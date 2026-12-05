@@ -119,7 +119,7 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let text = if verification_run(cx.model).is_some() {
             "This run evaluated no checks."
         } else {
-            "No run yet. Run the plan to evaluate its checks."
+            "No run yet. Run the test to evaluate its checks."
         };
         // The toolbar carries the limits' action already.
         let _ = empty_line(ui, text, None);

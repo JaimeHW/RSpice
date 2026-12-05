@@ -603,7 +603,7 @@ pub fn commit(cx: &mut Cx<'_, SimulateFeature>, action: RunSetAction) {
 pub fn family_target(model: &Model) -> Result<usize, &'static str> {
     let run = super::output_evidence::selected_plan_dataset(model).ok_or_else(|| {
         if model.simulation.active_run().is_some() {
-            "The active dataset was not produced by this plan, so its family does not describe \
+            "The active dataset was not produced by this test, so its family does not describe \
              these points."
         } else {
             "No run has been retained, so there is no family to open a point in."
