@@ -907,6 +907,7 @@ const fn lands_on_canvas(route: &DiagnosticRoute) -> bool {
             step: OverflowStep::ShowFirst,
             ..
         } | DiagnosticRoute::PartsNeedingModel { .. }
+            | DiagnosticRoute::MarkNoConnect { .. }
     )
 }
 
@@ -924,7 +925,8 @@ fn route_refusal(state: &impl ConsoleHost, route: &DiagnosticRoute) -> Option<St
         | DiagnosticRoute::Repair(_)
         | DiagnosticRoute::RunLogLine { .. }
         | DiagnosticRoute::SheetOverflow { .. }
-        | DiagnosticRoute::PartsNeedingModel { .. } => None,
+        | DiagnosticRoute::PartsNeedingModel { .. }
+        | DiagnosticRoute::MarkNoConnect { .. } => None,
     }
 }
 

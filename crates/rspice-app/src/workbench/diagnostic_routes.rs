@@ -108,7 +108,55 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
             cell_view,
             requirement,
         } => select_parts_needing_model(app, &subject, &cell_view, requirement),
+        DiagnosticRoute::MarkNoConnect {
+            cell_view,
+            component_id,
+            pin,
+        } => mark_pin_no_connect(app, &cell_view, component_id, &pin),
     }
+}
+
+/// Open `cell_view` on the sheet of the part `component_id` and mark its
+/// `pin` as meant to stay open, as one step of the history. The part is
+/// found again here, in the drawing as it now is; the prompt says what was
+/// marked, or why nothing was.
+fn mark_pin_no_connect(app: &mut RSpiceApp, cell_view: &CellViewRef, component_id: u64, pin: &str) {
+    if !app.state.navigation().show_sheet(cell_view, None) {
+        return;
+    }
+    let sheet = app
+        .state
+        .model
+        .multi_sheet_catalog()
+        .and_then(|catalog| catalog.sheet_for_object(component_id));
+    if sheet.is_some() && !app.state.navigation().show_sheet(cell_view, sheet) {
+        return;
+    }
+    let schematic = &mut app.state.model.schematic;
+    let Some(component) = schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == component_id)
+    else {
+        app.state.prompt("That part is no longer in the drawing.");
+        return;
+    };
+    let part = if component.name.trim().is_empty() {
+        component.kind_name().into_owned()
+    } else {
+        component.name.clone()
+    };
+    let notice = if component.is_no_connect(pin) {
+        format!("Pin {part}.{pin} is marked no-connect already.")
+    } else if schematic.with_undo("mark pin no-connect", |schematic| {
+        schematic.set_pin_no_connect(component_id, pin, true);
+    }) {
+        format!("Marked pin {part}.{pin} no-connect.")
+    } else {
+        format!("{} is read-only.", cell_view.display_path())
+    };
+    app.state.prompt(notice);
 }
 
 /// Open `cell_view`, bring forward the sheet of the first part of

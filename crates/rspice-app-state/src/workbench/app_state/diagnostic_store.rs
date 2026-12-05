@@ -233,6 +233,14 @@ pub enum DiagnosticRoute {
         cell_view: CellViewRef,
         requirement: rspice_design::schematic::component::ModelRequirement,
     },
+    /// One pin of a placed part, marked as meant to stay open in the view it
+    /// is drawn in. The part is found again when the route is followed, so
+    /// an edit made since never marks a pin on a part that has gone.
+    MarkNoConnect {
+        cell_view: CellViewRef,
+        component_id: u64,
+        pin: String,
+    },
 }
 
 /// What following a sheet's overflow shows of it.

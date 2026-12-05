@@ -1024,9 +1024,14 @@ fn design_rule_records(
             .with_waiver_action(waivers::finding_waiver_action(subject, violation));
             // A kind of part that needs a model is one finding however many
             // parts it counts: its verbs reach them, and the canvas marks
-            // every one without a line for each under the finding.
-            match (violation.parts_needing_model(), route) {
-                (Some((requirement, parts)), Some(first)) => record
+            // every one without a line for each under the finding. A pin left
+            // open offers to mark it so beside Follow.
+            match (
+                violation.parts_needing_model(),
+                route,
+                no_connect_verb(subject, violation),
+            ) {
+                (Some((requirement, parts)), Some(first), _) => record
                     .with_verbs(missing_model_verbs(
                         subject,
                         drawn_place(subject, &violation.location).0,
@@ -1035,8 +1040,18 @@ fn design_rule_records(
                         first,
                     ))
                     .with_marked_places(related_places),
-                (Some(_), route) => record.with_route(route).with_marked_places(related_places),
-                (None, route) => record.with_route(route).with_related_places(related_places),
+                (Some(_), route, _) => record.with_route(route).with_marked_places(related_places),
+                (None, Some(route), Some(mark)) => record
+                    .with_verbs(vec![
+                        FindingVerb {
+                            label: "Follow".to_owned(),
+                            description: "Follow this finding to where it is".to_owned(),
+                            route,
+                        },
+                        mark,
+                    ])
+                    .with_related_places(related_places),
+                (None, route, _) => record.with_route(route).with_related_places(related_places),
             }
         })
         .collect::<Vec<_>>();
@@ -1089,6 +1104,43 @@ fn missing_model_verbs(
         });
     }
     verbs
+}
+
+/// Mark no-connect, for a finding about one pin left open: the pin of a
+/// placed part that the check says nothing reaches, marked where it is drawn.
+fn no_connect_verb(
+    subject: &CellViewRef,
+    violation: &rspice_design::drc::DrcViolation,
+) -> Option<FindingVerb> {
+    if !matches!(
+        violation.violation_type,
+        DrcViolationType::UnconnectedPin
+            | DrcViolationType::UndrivenInput
+            | DrcViolationType::UnloadedOutput
+    ) {
+        return None;
+    }
+    let (cell_view, location) = drawn_place(subject, &violation.location);
+    let DrcLocation::Terminal {
+        component_id,
+        pin_name,
+        ..
+    } = location
+    else {
+        return None;
+    };
+    Some(FindingVerb {
+        label: "Mark no-connect".to_owned(),
+        description: format!(
+            "Mark pin {} as meant to stay open",
+            location.object_name(None)
+        ),
+        route: DiagnosticRoute::MarkNoConnect {
+            cell_view: cell_view.clone(),
+            component_id: *component_id,
+            pin: pin_name.clone(),
+        },
+    })
 }
 
 /// The cellview a location in a check of `subject` is drawn in, and where it
