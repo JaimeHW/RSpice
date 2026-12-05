@@ -1295,6 +1295,9 @@ pub fn report_revert(
 ) -> bool {
     match reverted {
         Ok(()) => {
+            // Said where Save says "Saved", so the line never keeps the
+            // edit the revert just took back.
+            workbench.prompt(format!("Reverted {}", token.document_label()));
             model.record(
                 LogSeverity::Info,
                 LogSource::Studio,

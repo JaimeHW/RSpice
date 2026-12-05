@@ -155,32 +155,18 @@ fn render_project_review_dialog(app: &mut impl ConfirmationHost, ctx: &Context) 
         return;
     };
     match request {
+        // One short question naming the document, as the save prompts ask.
         ProjectReviewRequest::RevertActive(token) => {
-            let document = token.document_label();
-            let choice = Dialog::new(
-                "Revert active document",
-                "Revert document",
-            )
-            .description(
-                "Discard explicit working changes in the active document while leaving other documents unchanged.",
-            )
-            .size(DialogSize::Transaction)
-            .ghost("Cancel")
-            .show(ctx, |ui| {
-                let t = Tokens::get(ui.ctx());
-                ui.label(
-                    egui::RichText::new(format!("Document: {document}"))
-                        .font(theme::sans(tokens::FS_1, FontWeight::Medium))
-                        .color(t.color.text),
-                );
-                ui.label(
-                    egui::RichText::new(
-                        "Restore only this document's accepted engineering content. Other documents and their working changes remain untouched.",
-                    )
-                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                    .color(t.color.text_dim),
-                );
-            });
+            let title = format!(
+                "Revert \u{201c}{}\u{201d} to saved?",
+                token.document_label()
+            );
+            let consequence = "Your changes since it was last saved will be lost.";
+            let choice = Dialog::new(&title, "Revert")
+                .description(consequence)
+                .size(DialogSize::Confirmation)
+                .ghost("Cancel")
+                .show(ctx, |ui| prompt_sentence(ui, None, consequence));
             match choice {
                 DialogChoice::Primary => {
                     app.workbench_mut().project_review_dialog.close();
