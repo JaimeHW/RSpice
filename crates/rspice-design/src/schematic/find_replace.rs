@@ -4,6 +4,12 @@
 //! KiCad's Find reads every field and text item; those are found, never
 //! replaced.
 //!
+//! A find that starts with a field word, `cell:`, `value:` or `label:`,
+//! reads each field's whole text instead: `cell:analog/res value:1k` finds
+//! the parts placed from that cell with that value, and `label:OUT` the
+//! labels named OUT, as Virtuoso's Search matches a property's value. Select
+//! same's "Find same in design" writes such a find.
+//!
 //! The query is compiled once; [`find_in_document`] lists what it would change
 //! and [`replace_in_document`] makes exactly those changes, after
 //! [`refusal`] has proved every new name legal and every instance name still
@@ -13,6 +19,7 @@
 use super::component::{Component, instance_model_name};
 use super::document::SchematicDocument;
 use super::net_label::NetLabel;
+use super::select_same::PartCell;
 use regex::{NoExpand, Regex};
 
 /// How the find text is read.
@@ -56,6 +63,39 @@ pub struct FindQuery {
     replacement: String,
     expand_groups: bool,
     targets: FindTargets,
+    /// The fields a find of field words names, each with the pattern its
+    /// whole text must match, in the order they were typed; empty for a
+    /// find of plain text.
+    fields: Vec<(FieldWord, Regex)>,
+}
+
+/// A field a find can name by a word before a colon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldWord {
+    /// What a part is placed from: `library/cell`, the cell alone, or a
+    /// built-in part's name.
+    Cell,
+    /// A part's value.
+    Value,
+    /// A net label's name.
+    Label,
+}
+
+impl FieldWord {
+    const ALL: [(Self, &'static str); 3] = [
+        (Self::Cell, "cell:"),
+        (Self::Value, "value:"),
+        (Self::Label, "label:"),
+    ];
+
+    /// The word that starts `text`, with its length.
+    fn starting(text: &str) -> Option<(Self, usize)> {
+        Self::ALL.into_iter().find_map(|(field, word)| {
+            text.get(..word.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(word))
+                .then_some((field, word.len()))
+        })
+    }
 }
 
 /// The text a match lives in.
@@ -110,7 +150,8 @@ pub struct FindMatch {
 
 impl FindQuery {
     /// Compile `find` under `options`. An empty find text, or a pattern that
-    /// does not compile, is refused with the reason.
+    /// does not compile, is refused with the reason. A find that starts with
+    /// a field word matches each named field's whole text.
     pub fn new(
         find: &str,
         replacement: &str,
@@ -120,38 +161,41 @@ impl FindQuery {
         if find.is_empty() {
             return Err("Enter the text to find.".to_owned());
         }
-        let body = if options.regex {
-            find.to_owned()
-        } else {
-            regex::escape(find)
+        let mut fields = Vec::new();
+        for (field, text) in field_words(find) {
+            let text = text.trim();
+            if text.is_empty() {
+                return Err("Enter the text after each field word.".to_owned());
+            }
+            let body = if options.regex {
+                text.to_owned()
+            } else {
+                regex::escape(text)
+            };
+            fields.push((field, compile(&format!("^(?:{body})$"), options)?));
+        }
+        let pattern = match fields.last() {
+            Some((_, pattern)) => pattern.clone(),
+            None => {
+                let body = if options.regex {
+                    find.to_owned()
+                } else {
+                    regex::escape(find)
+                };
+                let body = if options.whole_word {
+                    format!(r"\b(?:{body})\b")
+                } else {
+                    body
+                };
+                compile(&body, options)?
+            }
         };
-        let body = if options.whole_word {
-            format!(r"\b(?:{body})\b")
-        } else {
-            body
-        };
-        let body = if options.match_case {
-            body
-        } else {
-            format!("(?i:{body})")
-        };
-        let pattern = Regex::new(&body).map_err(|error| match error {
-            regex::Error::Syntax(detail) => format!(
-                "The pattern does not read as a regular expression: {}",
-                detail
-                    .lines()
-                    .last()
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_start_matches("error: ")
-            ),
-            other => format!("The pattern cannot be used: {other}"),
-        })?;
         Ok(Self {
             pattern,
             replacement: replacement.to_owned(),
             expand_groups: options.regex,
             targets,
+            fields,
         })
     }
 
@@ -174,6 +218,54 @@ impl FindQuery {
     }
 }
 
+/// `body` as the pattern a find matches with, without regard to case unless
+/// `options` asks for it; or why it cannot be one.
+fn compile(body: &str, options: FindOptions) -> Result<Regex, String> {
+    let body = if options.match_case {
+        body.to_owned()
+    } else {
+        format!("(?i:{body})")
+    };
+    Regex::new(&body).map_err(|error| match error {
+        regex::Error::Syntax(detail) => format!(
+            "The pattern does not read as a regular expression: {}",
+            detail
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .trim()
+                .trim_start_matches("error: ")
+        ),
+        other => format!("The pattern cannot be used: {other}"),
+    })
+}
+
+/// The field words of `find` and the text after each, which runs to the
+/// next word; nothing when `find` does not start with one, which makes it a
+/// find of plain text. A word counts where it starts the find or follows a
+/// space, so a value may hold spaces of its own.
+fn field_words(find: &str) -> Vec<(FieldWord, &str)> {
+    let find = find.trim_start();
+    if FieldWord::starting(find).is_none() {
+        return Vec::new();
+    }
+    let mut starts: Vec<(usize, FieldWord, usize)> = Vec::new();
+    for (at, _) in find.char_indices() {
+        let starts_a_word = at == 0 || find[..at].ends_with(char::is_whitespace);
+        if let Some((field, length)) = FieldWord::starting(&find[at..]).filter(|_| starts_a_word) {
+            starts.push((at, field, length));
+        }
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, &(at, field, length))| {
+            let end = starts.get(index + 1).map_or(find.len(), |next| next.0);
+            (field, &find[at + length..end])
+        })
+        .collect()
+}
+
 /// Every text `query` matches in `document`, among the objects `include`
 /// admits, in document order.
 pub fn find_in_document(
@@ -181,6 +273,9 @@ pub fn find_in_document(
     query: &FindQuery,
     include: impl Fn(u64) -> bool,
 ) -> Vec<FindMatch> {
+    if !query.fields.is_empty() {
+        return find_fields(document, query, include);
+    }
     let mut matches = Vec::new();
     let targets = query.targets;
     for component in document
@@ -252,6 +347,87 @@ pub fn find_in_document(
         }
     }
     matches
+}
+
+/// What a find of field words matches: each part whose named fields all
+/// read as asked, or each label whose name does. A hit is the last field
+/// named, so Replace after `cell:analog/res value:1k` changes those parts'
+/// values.
+fn find_fields(
+    document: &SchematicDocument,
+    query: &FindQuery,
+    include: impl Fn(u64) -> bool,
+) -> Vec<FindMatch> {
+    let fields = &query.fields;
+    let Some(&(last, _)) = fields.last() else {
+        return Vec::new();
+    };
+    let found = |object_id: u64, field: FindField, owner: &str, before: &str| FindMatch {
+        object_id,
+        field,
+        owner: owner.to_owned(),
+        before: before.to_owned(),
+        after: query.replace(before).unwrap_or_else(|| before.to_owned()),
+    };
+    if fields.iter().all(|(field, _)| *field == FieldWord::Label) {
+        if !query.targets.net_labels {
+            return Vec::new();
+        }
+        return document
+            .net_labels
+            .iter()
+            .filter(|label| include(label.id))
+            .filter(|label| {
+                fields
+                    .iter()
+                    .all(|(_, pattern)| pattern.is_match(&label.name))
+            })
+            .map(|label| found(label.id, FindField::NetLabel, &label.name, &label.name))
+            .collect();
+    }
+    if !query.targets.values || fields.iter().any(|(field, _)| *field == FieldWord::Label) {
+        return Vec::new();
+    }
+    document
+        .components
+        .iter()
+        .filter(|component| include(component.id))
+        .filter(|component| {
+            fields.iter().all(|(field, pattern)| match field {
+                FieldWord::Cell => cell_names(component)
+                    .iter()
+                    .any(|name| pattern.is_match(name)),
+                FieldWord::Value => pattern.is_match(&component.value),
+                FieldWord::Label => false,
+            })
+        })
+        .map(|component| match last {
+            FieldWord::Value => found(
+                component.id,
+                FindField::Value,
+                &component.name,
+                &component.value,
+            ),
+            FieldWord::Cell | FieldWord::Label => found(
+                component.id,
+                FindField::Master,
+                &component.name,
+                &PartCell::of(component).name(),
+            ),
+        })
+        .collect()
+}
+
+/// What a part's cell is called: `library/cell` and the cell alone, or a
+/// built-in part's name.
+fn cell_names(component: &Component) -> Vec<String> {
+    match component.library_cell.as_ref() {
+        Some(binding) => vec![
+            format!("{}/{}", binding.library, binding.cell),
+            binding.cell.clone(),
+        ],
+        None => vec![component.kind_name().into_owned()],
+    }
 }
 
 /// What `component` is placed from, by every name a reader may know it by:
@@ -439,6 +615,81 @@ mod tests {
 
     fn query(find: &str, replace: &str, options: FindOptions) -> FindQuery {
         FindQuery::new(find, replace, options, FindTargets::default()).expect("query")
+    }
+
+    #[test]
+    fn field_words_find_parts_by_cell_and_value_and_labels_by_name() {
+        let mut document = document();
+        document.components.push(resistor(4, "R4", "10K", ""));
+        let mut capacitor = Component::new(5, ComponentType::Capacitor, Point::origin());
+        capacitor.name = "C1".to_owned();
+        capacitor.value = "10k".to_owned();
+        document.components.push(capacitor);
+        let cell = PartCell::of(&document.components[0]).name().into_owned();
+        let hits = |find: &str| {
+            find_in_document(
+                &document,
+                &query(find, "22k", FindOptions::default()),
+                |_| true,
+            )
+            .into_iter()
+            .map(|found| (found.object_id, found.field, found.after))
+            .collect::<Vec<_>>()
+        };
+
+        // The resistors of that value, whatever its case, and a hit on each
+        // value, which Replace changes whole.
+        assert_eq!(
+            hits(&format!("cell:{cell} value:10k")),
+            [
+                (1, FindField::Value, "22k".to_owned()),
+                (4, FindField::Value, "22k".to_owned()),
+            ]
+        );
+        // The cell alone: every resistor, found and not replaced.
+        assert_eq!(
+            hits(&format!("cell:{cell}"))
+                .iter()
+                .map(|(id, field, _)| (*id, field.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (1, FindField::Master),
+                (2, FindField::Master),
+                (4, FindField::Master)
+            ]
+        );
+        // A value alone, of any cell; a field word reads the whole text.
+        assert_eq!(
+            hits("value:10k")
+                .iter()
+                .map(|(id, ..)| *id)
+                .collect::<Vec<_>>(),
+            [1, 4, 5]
+        );
+        assert_eq!(
+            hits("label:VOUT_R1"),
+            [(3, FindField::NetLabel, "22k".to_owned())]
+        );
+        assert!(hits("label:vout").is_empty());
+        // Words that cannot both hold of one object find nothing.
+        assert!(hits("label:vout_r1 value:10k").is_empty());
+        // Text that does not start with a field word is plain text.
+        assert_eq!(
+            hits("rload value:")
+                .iter()
+                .map(|(id, ..)| *id)
+                .collect::<Vec<_>>(),
+            Vec::<u64>::new()
+        );
+        assert!(
+            FindQuery::new(
+                "cell: value:1k",
+                "",
+                FindOptions::default(),
+                FindTargets::default()
+            )
+            .is_err()
+        );
     }
 
     #[test]
