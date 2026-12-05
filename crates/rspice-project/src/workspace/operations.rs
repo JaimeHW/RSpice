@@ -621,8 +621,8 @@ impl ProjectWorkspace {
     /// writing it: `None` when membership is already in step, as it nearly
     /// always is. [`Self::publish_sheet_membership`] writes what it staged.
     ///
-    /// Legacy projects with no sheet catalog remain untouched; once the
-    /// user enters multi-sheet authoring, every later object receives durable
+    /// A schematic with no sheet catalog is left untouched; once the user
+    /// enters multi-sheet authoring, every later object receives durable
     /// membership at the same save/sync boundary as its schematic edit.
     ///
     /// `recorded` is where the caller last saw each object. An object that a

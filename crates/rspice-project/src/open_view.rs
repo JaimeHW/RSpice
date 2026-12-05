@@ -11,14 +11,11 @@ pub struct OpenCellView {
     pub view_type: ViewType,
     pub dirty: bool,
     /// The exact occurrence this document is editing. Its terminal master is
-    /// always `reference`; saves written before documents owned an occurrence
-    /// deserialize unrooted and are rooted at `reference` on load.
-    #[serde(default)]
+    /// always `reference`.
     pub occurrence: DocumentOccurrence,
     /// Whether this document was opened as a read-only hierarchy reference.
     /// The marking belongs to the tab, so returning to it later still refuses
     /// writes.
-    #[serde(default)]
     pub read_only_reference: bool,
 }
 

@@ -3,8 +3,7 @@
 //! Each simulation plan owns its own payload, and these operations keep that
 //! ownership exact — reading or editing one plan's data never reaches into
 //! another's, and cloning a plan deep-copies the payload so the two cannot
-//! drift into sharing state. Older projects are migrated on access rather than
-//! at load, so a plan that was never opened keeps its stored form untouched.
+//! drift into sharing state.
 
 use super::*;
 
@@ -35,11 +34,9 @@ impl ProjectWorkspace {
             .map(|record| &mut record.payload)
     }
 
-    /// Deterministically seed a plan payload from the legacy active specs
-    /// projection. Existing plan-owned data always wins.
-    /// Seed every plan's payload the way a saved project holds it: the
-    /// active plan's from the legacy specification list, an inactive plan's
-    /// empty.
+    /// Seed every plan's payload: the active plan's from the workspace's
+    /// specification list, an inactive plan's empty. Existing plan-owned
+    /// data always wins.
     pub fn seed_plan_data(
         &mut self,
         plan: &rspice_simulation_contract::setup_state::SimulationSetup,

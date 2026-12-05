@@ -203,12 +203,7 @@ fn reference_document_root(workspace: &ProjectWorkspace, key: &str) -> Result<Ce
         .iter()
         .find(|open| open.reference.key().eq_ignore_ascii_case(key))
     {
-        return Ok(if open.occurrence.is_unrooted() {
-            &open.reference
-        } else {
-            &open.occurrence.root
-        }
-        .clone());
+        return Ok(open.occurrence.root.clone());
     }
     reference_from_key(key)
 }

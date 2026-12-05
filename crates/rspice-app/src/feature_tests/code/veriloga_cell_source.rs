@@ -135,7 +135,7 @@ fn an_untouched_demo_loads_as_no_bundle_and_no_cell() {
     assert!(
         original
             .file
-            .workspace_migration_warning
+            .load_repair_warning
             .as_deref()
             .is_none_or(|warning| !warning.contains("Verilog-A")),
         "dropping the demonstration module is silent"
@@ -193,7 +193,7 @@ fn an_edited_project_wide_source_becomes_a_cell_view_once() {
 
     let notice = loaded
         .file
-        .workspace_migration_warning
+        .load_repair_warning
         .clone()
         .expect("the load says what it created");
     assert_eq!(
@@ -214,7 +214,7 @@ fn an_edited_project_wide_source_becomes_a_cell_view_once() {
     assert!(
         reloaded
             .file
-            .workspace_migration_warning
+            .load_repair_warning
             .as_deref()
             .is_none_or(|warning| !warning.contains("Verilog-A")),
         "the saved project is already in the new form"

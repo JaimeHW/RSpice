@@ -46,7 +46,7 @@ pub const MAX_PROJECT_HARDCOPY_SOURCE_SETS: usize = 64;
 pub struct ProjectWorkspace {
     pub project: ProjectDescriptor,
     /// Project-owned hierarchy/view-resolution authority. Empty catalogs
-    /// preserve legacy deterministic resolution; once populated, the active
+    /// resolve views by the default order; once populated, the active
     /// configuration is the exact authority used by preflight and netlisting.
     ///
     /// This and the two authorities below are stamped: the design checks
@@ -86,14 +86,10 @@ pub struct ProjectWorkspace {
     #[serde(skip)]
     pub hierarchy_instances: Vec<String>,
     pub schematic_buffers: HashMap<String, rspice_design::schematic::owned::Schematic>,
-    /// Measurement specifications for the results specs matrix. Project
-    /// design intent, so it persists with the workspace.
-    #[serde(default)]
+    /// Measurement specifications for the results specs matrix: the active
+    /// plan's, as its payload holds them.
     pub specs: Vec<SpecEntry>,
-    /// Plan-owned variables, output contracts, and specifications. Projects
-    /// predating this feature migrate the active legacy `specs` projection
-    /// into one record after execution-context migration.
-    #[serde(default)]
+    /// Plan-owned variables, output contracts, and specifications.
     pub simulation_plan_payloads: Vec<SimulationPlanPayloadRecord>,
     /// Authoritative physical geometry for layout cell views, keyed by the
     /// exact `library/cell/view` owner. Documents use integral PDK database
@@ -153,8 +149,7 @@ pub struct ProjectWorkspace {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decks: Vec<ProjectDeck>,
     /// Project-owned source documents, edited where their Verilog-A cell
-    /// views are open. Older projects intentionally restore an
-    /// empty registry rather than receiving demonstration content.
+    /// views are open. An empty registry is not written.
     #[serde(default, skip_serializing_if = "ProjectSourceRegistry::is_empty")]
     pub project_sources: ProjectSourceRegistry,
     /// Runtime dirty state for `decks`: a deck added or removed since the

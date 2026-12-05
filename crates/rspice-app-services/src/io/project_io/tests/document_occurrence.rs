@@ -52,7 +52,7 @@ fn a_saved_project_writes_occurrences_and_not_the_old_global_breadcrumb() {
         .file
         .validate()
         .expect("the restored project validates");
-    assert!(restored.file.workspace_migration_warning.is_none());
+    assert!(restored.file.load_repair_warning.is_none());
     assert_eq!(
         restored.file.workspace.occurrence_path().to_string(),
         "/XAMP"

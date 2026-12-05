@@ -68,15 +68,12 @@ impl ProjectWorkspace {
         self.project_active_occurrence();
     }
 
-    /// Root every document that carries no occurrence at its own reference.
-    ///
-    /// This is the one repair for a tab record written before documents owned
-    /// an occurrence, and it never invents a step: a document restored without
-    /// one is a root, not a guessed descent.
-    fn root_unrooted_occurrences(&mut self) {
+    /// Root at its own reference every document whose occurrence does not
+    /// end there, as only a damaged tab record can. It never invents a step:
+    /// such a document is a root, not a guessed descent.
+    fn root_stray_occurrences(&mut self) {
         for open in &mut self.open_views {
-            if open.occurrence.is_unrooted() || open.occurrence.terminal_master() != &open.reference
-            {
+            if open.occurrence.terminal_master() != &open.reference {
                 open.occurrence = DocumentOccurrence::rooted(open.reference.clone());
             }
         }
@@ -218,11 +215,11 @@ impl ProjectWorkspace {
         self.project_active_occurrence();
     }
 
-    /// Root any unrooted document and refresh the breadcrumb projection from
+    /// Root any stray document and refresh the breadcrumb projection from
     /// the active document. Restoring a document never re-targets which one
     /// is active.
     pub fn restore_occurrences(&mut self) {
-        self.root_unrooted_occurrences();
+        self.root_stray_occurrences();
         self.project_active_occurrence();
     }
 

@@ -1,4 +1,4 @@
-//! Canonical project records, bounded decoding, migration and validation.
+//! Canonical project records, bounded decoding, load repairs and validation.
 
 use crate::results::*;
 use crate::{ProjectExecutionContext, ProjectHierarchy, ProjectLibraries, ProjectWorkspace};
@@ -179,13 +179,12 @@ pub struct ProjectFile {
     pub execution_context: Option<ProjectExecutionContext>,
     #[serde(skip)]
     pub simulation_results_warning: Option<String>,
-    /// What opening this project had to repair before it could be worked in:
-    /// what migrating the persisted workspace forward changed, and what the
-    /// hierarchical placements had to give up to address anything. Like the
-    /// results warning it describes this load rather than the project, so it
-    /// is never written back.
+    /// What opening this project had to repair before it could be worked in,
+    /// such as what the hierarchical placements had to give up to address
+    /// anything. Like the results warning it describes this load rather than
+    /// the project, so it is never written back.
     #[serde(skip)]
-    pub workspace_migration_warning: Option<String>,
+    pub load_repair_warning: Option<String>,
     /// Edits to libraries kept in folders of their own not yet saved to
     /// their folders: held by a recovery checkpoint and a copy made of one,
     /// and by a project saved while such a library could not be read.
@@ -203,7 +202,7 @@ impl ProjectFile {
             result_signal_sets: Vec::new(),
             execution_context: None,
             simulation_results_warning: None,
-            workspace_migration_warning: None,
+            load_repair_warning: None,
             unsaved_library_files: Vec::new(),
         }
     }
@@ -222,7 +221,7 @@ impl ProjectFile {
             result_signal_sets: Vec::new(),
             execution_context: None,
             simulation_results_warning: None,
-            workspace_migration_warning: None,
+            load_repair_warning: None,
             unsaved_library_files: Vec::new(),
         }
     }
@@ -242,7 +241,7 @@ impl ProjectFile {
             result_signal_sets: Vec::new(),
             execution_context: Some(execution_context),
             simulation_results_warning: None,
-            workspace_migration_warning: None,
+            load_repair_warning: None,
             unsaved_library_files: Vec::new(),
         }
     }
@@ -617,31 +616,6 @@ impl ProjectFile {
             }
         }
         Ok(())
-    }
-
-    /// Repair projects saved by builds that persisted a regression-baseline
-    /// reference without also pinning its run. The reference already names an
-    /// authenticated immutable dataset; adding its required retention class
-    /// restores the invariant without changing engineering evidence.
-    fn pin_regression_baseline_references(&mut self) -> usize {
-        let baseline_ids = self
-            .workspace
-            .simulation_plan_payloads
-            .iter()
-            .filter_map(|record| record.payload.regression_baseline_run)
-            .collect::<std::collections::HashSet<_>>();
-        let mut repaired = 0usize;
-        for run in &mut self.simulation_results.runs {
-            if run
-                .run_id
-                .is_some_and(|run_id| baseline_ids.contains(&run_id))
-                && !run.retention.is_pinned()
-            {
-                run.retention = rspice_results::run::RunRetention::GoldenBaseline;
-                repaired += 1;
-            }
-        }
-        repaired
     }
 
     fn clear_regression_baseline_references(&mut self) -> usize {
@@ -1687,12 +1661,6 @@ pub(crate) fn finish_decoding(
         context.prepare_after_restore().map_err(|error| {
             ProjectIoError::InvalidData(format!("execution context restore failed: {error}"))
         })?;
-        if let Some(plan) = &context.simulation_plan.analysis_plan {
-            project.workspace.migrate_active_plan_data(plan.id());
-        }
-        for plan in context.simulation_plan.inactive_plans() {
-            project.workspace.migrate_inactive_plan_data(plan.id());
-        }
     }
     let prepared_annotation = ProjectHierarchy {
         workspace: &project.workspace,
@@ -1717,8 +1685,7 @@ pub(crate) fn finish_decoding(
     }
     project.validate()?;
     load_repairs.extend(project.validate_schematic_instance_masters());
-    project.workspace_migration_warning =
-        (!load_repairs.is_empty()).then(|| load_repairs.join(" "));
+    project.load_repair_warning = (!load_repairs.is_empty()).then(|| load_repairs.join(" "));
     let mut simulation_results_error = project.simulation_results.validate().err();
     if simulation_results_error.is_none() {
         simulation_results_error = project.validate_result_plan_references().err();
@@ -1748,7 +1715,6 @@ pub(crate) fn finish_decoding(
                 runs.join("; ")
             ));
         }
-        project.pin_regression_baseline_references();
         if let Err(error) = project.validate_regression_baseline_eligibility() {
             let cleared = project.clear_regression_baseline_references();
             project.simulation_results_warning = Some(format!(

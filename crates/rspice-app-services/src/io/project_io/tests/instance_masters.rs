@@ -50,7 +50,7 @@ fn load_repairs_missing_instance_master() {
     );
     let warning = loaded
         .file
-        .workspace_migration_warning
+        .load_repair_warning
         .expect("a silent repair is not a repair");
     assert!(
         warning.contains("user/ghost/schematic"),
@@ -105,7 +105,7 @@ fn load_breaks_an_instantiation_cycle_and_names_both_ends() {
     );
     let warning = loaded
         .file
-        .workspace_migration_warning
+        .load_repair_warning
         .expect("a silent repair is not a repair");
     assert!(
         warning.contains("user/top/schematic") && warning.contains("user/amp/schematic"),
@@ -149,7 +149,7 @@ fn unresolved_generated_veriloga_bindings_survive_project_save_and_reload() {
     assert!(
         loaded
             .file
-            .workspace_migration_warning
+            .load_repair_warning
             .as_deref()
             .unwrap()
             .contains("Preserved 1 generated Verilog-A binding(s) as unresolved")

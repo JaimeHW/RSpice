@@ -37,19 +37,6 @@ pub enum OccurrencePrune {
     Rootless,
 }
 
-impl Default for DocumentOccurrence {
-    /// An unrooted occurrence, which only a tab record written before
-    /// documents owned their occurrence can produce.
-    /// [`DocumentOccurrence::is_unrooted`] recognizes it so migration can
-    /// root it against the tab's own reference.
-    fn default() -> Self {
-        Self {
-            root: CellViewRef::new("", "", ""),
-            steps: Vec::new(),
-        }
-    }
-}
-
 impl DocumentOccurrence {
     /// A document opened as a design root: nothing was descended through to
     /// reach it.
@@ -58,11 +45,6 @@ impl DocumentOccurrence {
             root,
             steps: Vec::new(),
         }
-    }
-
-    /// Whether this record carries no root at all.
-    pub fn is_unrooted(&self) -> bool {
-        self.root.cell.is_empty()
     }
 
     /// The master this occurrence opens — the root while nothing has been

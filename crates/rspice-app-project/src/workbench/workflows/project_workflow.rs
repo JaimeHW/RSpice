@@ -1426,7 +1426,7 @@ pub struct LoadedProjectRestore {
     result_signal_sets: Vec<crate::state::result_presentation::SignalSet>,
     accepted_baseline: ProjectSnapshot,
     simulation_results_warning: Option<String>,
-    workspace_migration_warning: Option<String>,
+    load_repair_warning: Option<String>,
     execution_warnings: Vec<String>,
 }
 
@@ -1583,7 +1583,7 @@ pub fn prepare_loaded_project(
             result_signal_sets: project.file.result_signal_sets,
             accepted_baseline,
             simulation_results_warning: project.file.simulation_results_warning,
-            workspace_migration_warning: project.file.workspace_migration_warning,
+            load_repair_warning: project.file.load_repair_warning,
             execution_warnings,
         },
     })
@@ -1638,7 +1638,7 @@ pub struct OpenedProject {
 /// What an opened project has to say once it is open.
 pub struct OpenedProjectReport {
     technology_block: Option<String>,
-    workspace_migration_warning: Option<String>,
+    load_repair_warning: Option<String>,
     simulation_results_warning: Option<String>,
     execution_warnings: Vec<String>,
 }
@@ -1655,7 +1655,7 @@ pub fn restore_loaded_simulation(
         result_signal_sets,
         accepted_baseline,
         mut simulation_results_warning,
-        workspace_migration_warning,
+        load_repair_warning,
         execution_warnings,
     } = restore;
     model.simulation = crate::state::SimulationState::default();
@@ -1680,7 +1680,7 @@ pub fn restore_loaded_simulation(
         accepted_baseline,
         report: OpenedProjectReport {
             technology_block,
-            workspace_migration_warning,
+            load_repair_warning,
             simulation_results_warning,
             execution_warnings,
         },
@@ -1723,7 +1723,7 @@ pub fn report_opened_project(
         );
     }
     for warning in report
-        .workspace_migration_warning
+        .load_repair_warning
         .into_iter()
         .chain(report.simulation_results_warning)
         .chain(report.execution_warnings)

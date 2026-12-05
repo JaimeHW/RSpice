@@ -84,7 +84,7 @@ impl ProjectSnapshot {
             &mut file.workspace,
             &mut file.libraries,
         ) {
-            file.workspace_migration_warning = Some(match file.workspace_migration_warning {
+            file.load_repair_warning = Some(match file.load_repair_warning {
                 Some(repairs) => format!("{repairs} {notice}"),
                 None => notice,
             });

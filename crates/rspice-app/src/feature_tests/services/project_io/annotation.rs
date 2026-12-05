@@ -266,7 +266,7 @@ fn reopening_pending_annotation_aligns_hierarchy_outputs_and_bound_probes_once()
         again.file.workspace.simulation_plan_payloads,
         workspace.content.simulation_plan_payloads
     );
-    assert!(again.file.workspace_migration_warning.is_none());
+    assert!(again.file.load_repair_warning.is_none());
 }
 
 fn damage_pending_annotation(fixture: &mut PendingAnnotation, failure: &str) {
@@ -420,7 +420,7 @@ fn restoration_follows_the_complete_recorded_name_lineage() {
     assert!(
         loaded
             .file
-            .workspace_migration_warning
+            .load_repair_warning
             .as_deref()
             .is_some_and(|warning| warning.contains("Applied approved reference annotation"))
     );
