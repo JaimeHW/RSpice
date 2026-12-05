@@ -369,8 +369,8 @@ mod tests {
             ]
         );
         // A name with a separator of its own is not a source path.
-        let scene = scene_of(&[], &["review note · leader"]);
-        assert_eq!(page_labels(&scene), ["review note · leader"]);
+        let scene = scene_of(&[], &["viewer annotation color · leader"]);
+        assert_eq!(page_labels(&scene), ["viewer annotation color · leader"]);
         let scene = scene_of(
             &["user/top/schematic · First"],
             &["user/top/schematic · First · Wires and junctions", "V(out)"],
