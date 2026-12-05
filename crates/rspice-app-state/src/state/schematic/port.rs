@@ -276,7 +276,7 @@ impl SchematicState {
         let mut placed_id = None;
         let name = pending.name.trim().to_owned();
         let params = pending.contract.encoded_params();
-        let changed = self.with_undo("place interface port", |schematic| {
+        let changed = self.with_undo(format!("place pin {name}"), |schematic| {
             let id = schematic.add_component(ComponentType::Port, pos);
             schematic
                 .design

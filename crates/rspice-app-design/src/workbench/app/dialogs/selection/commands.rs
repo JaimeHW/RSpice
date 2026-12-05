@@ -85,7 +85,7 @@ pub fn delete_schematic_selection(model: &mut Model, wb: &mut WorkbenchSession) 
     let impact = delete_dependency_impact(model, &target);
     let previous_selection =
         std::mem::replace(&mut model.schematic.session.editor.selection, target);
-    if !delete_on_active_sheet(model) {
+    if !delete_on_active_sheet(model, "delete selection") {
         model.schematic.session.editor.selection = previous_selection;
         wb.prompt("Nothing was deleted.");
         return false;
@@ -126,7 +126,7 @@ pub fn cut_schematic_selection(
         refuse_empty(wb);
         return false;
     };
-    if !delete_on_active_sheet(model) {
+    if !delete_on_active_sheet(model, "cut") {
         model.schematic.session.editor.selection = previous_selection;
         wb.prompt("Nothing was cut.");
         return false;
@@ -286,15 +286,16 @@ pub fn select_all_schematic_objects(
 }
 
 /// Paste `objects` at `anchor` into the active cell view as one undo step,
-/// joined to the wiring they land on. The pasted objects become the
-/// selection. `copied` is the copy as it was taken, before R or M turned
-/// `objects` while they floated.
+/// named `step`, joined to the wiring they land on. The pasted objects
+/// become the selection. `copied` is the copy as it was taken, before R or M
+/// turned `objects` while they floated.
 pub(super) fn paste_schematic_objects_at(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     objects: &ClipboardData,
     copied: &ClipboardData,
     anchor: Point,
+    step: &str,
 ) -> Result<bool, String> {
     if model.schematic_edit_read_only() {
         return Ok(false);
@@ -305,7 +306,7 @@ pub(super) fn paste_schematic_objects_at(
     // sheets, which share these coordinates, step out of reach only while
     // the pasted wires and pins are joined to this one. The paste itself
     // names its parts against every sheet and places its dots on this one.
-    model.schematic.begin_operation("paste");
+    model.schematic.begin_operation(step);
     let labels_before = model.schematic.document().net_labels.len();
     let pasted =
         model
@@ -390,10 +391,10 @@ fn refuse_empty(wb: &mut WorkbenchSession) {
 /// through a crossing leaves a T behind, or a pin on a wire with nothing
 /// else crossing there. Under automatic junctions those dots are placed in
 /// the same step.
-fn delete_on_active_sheet(model: &mut Model) -> bool {
+fn delete_on_active_sheet(model: &mut Model, step: &str) -> bool {
     let selection = &model.schematic.session.editor.selection;
     let removes_conductors = !selection.wires.is_empty() || !selection.components.is_empty();
-    model.schematic.begin_operation("delete selection");
+    model.schematic.begin_operation(step);
     with_active_wire_topology_in(
         &model.workspace,
         &mut model.schematic,

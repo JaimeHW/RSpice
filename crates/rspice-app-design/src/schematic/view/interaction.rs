@@ -823,13 +823,11 @@ pub(super) fn place_component(
             let library_cell = pending.binding.clone();
             let symbols = state.model.schematic_symbol_context();
             let workspace = &state.model.workspace;
-            let changed = state
-                .model
-                .schematic
-                .with_undo("place library cell", |schematic| {
-                    let id = schematic.add_library_cell_component(grid_pos, library_cell);
-                    connect_pins_inside_wires(workspace, schematic, id, &symbols);
-                });
+            let step = format!("place {}", library_cell.cell);
+            let changed = state.model.schematic.with_undo(step, |schematic| {
+                let id = schematic.add_library_cell_component(grid_pos, library_cell);
+                connect_pins_inside_wires(workspace, schematic, id, &symbols);
+            });
             if changed {
                 state.model.schematic.session.editor.selection.clear();
                 log::info!("Placed library cell instance at {:?}", grid_pos);

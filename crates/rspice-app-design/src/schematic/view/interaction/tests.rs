@@ -94,7 +94,11 @@ fn library_cell_batch_preserves_binding_transform_and_undo_across_revisions() {
                 .authority
                 .matches(&current)
         );
-        assert!(state.model.schematic.can_undo());
+        // The Edit menu names the step by the cell placed.
+        assert_eq!(
+            state.model.schematic.undo_description(),
+            Some(format!("place {}", binding.cell).as_str())
+        );
         state.model.schematic.undo();
         state.sync_active_schematic_to_workspace();
         assert_eq!(state.model.schematic.document().components.len(), 1);
@@ -565,7 +569,7 @@ fn validated_port_contract_places_once_and_undo_redo_is_exact() {
     );
     assert_eq!(
         state.model.schematic.undo_description(),
-        Some("place interface port")
+        Some("place pin BIAS_EN")
     );
 
     assert!(state.model.schematic.undo());

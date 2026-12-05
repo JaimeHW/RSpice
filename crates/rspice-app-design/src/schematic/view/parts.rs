@@ -574,7 +574,12 @@ impl CanvasParts<'_> {
                 self.workbench,
             );
         };
-        self.model.schematic.begin_operation("paste");
+        let step = self
+            .design
+            .floating_paste
+            .as_ref()
+            .map_or("paste", |floating| floating.origin.undo_step());
+        self.model.schematic.begin_operation(step);
         let placed =
             place_floating_paste(&mut self.design.floating_paste, self.model, self.workbench);
         let probed = probes.land(self, placed);

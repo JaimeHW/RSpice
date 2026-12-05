@@ -182,6 +182,7 @@ pub fn place_floating_paste(
         &floating.objects,
         &floating.copied,
         floating.at(),
+        floating.origin.undo_step(),
     );
     let placed = matches!(pasted, Ok(true));
     wb.prompt(match (pasted, floating.origin) {
@@ -222,6 +223,15 @@ impl FloatingPasteOrigin {
         match self {
             Self::Paste => "Paste",
             Self::Duplicate { .. } => "Duplicate",
+        }
+    }
+
+    /// The undo step the placed copy makes, named for the command that
+    /// floated it: "Undo duplicate", not "Undo paste", after a Duplicate.
+    pub(crate) fn undo_step(self) -> &'static str {
+        match self {
+            Self::Paste => "paste",
+            Self::Duplicate { .. } => "duplicate",
         }
     }
 

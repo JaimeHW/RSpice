@@ -294,6 +294,11 @@ fn cut_copies_the_selection_and_then_removes_it() {
     assert_eq!(state.design.schematic_clipboard.components.len(), 1);
     assert_eq!(state.design.schematic_clipboard.components[0].name, "R1");
     assert_eq!(last_prompt(&state), "Cut 1 object.");
+    assert_eq!(
+        state.model.schematic.undo_description(),
+        Some("cut"),
+        "the Edit menu reads Undo cut, not Undo delete selection"
+    );
     assert!(state.model.schematic.undo());
     assert_eq!(state.model.schematic.document().components.len(), 2);
 }
@@ -457,6 +462,11 @@ fn duplicate_selects_what_it_made_and_costs_one_undo_entry() {
             .editor
             .selection
             .has_component(41)
+    );
+    assert_eq!(
+        state.model.schematic.undo_description(),
+        Some("duplicate"),
+        "the Edit menu reads Undo duplicate, not Undo paste"
     );
     assert!(state.model.schematic.undo());
     assert_eq!(state.model.schematic.document().components.len(), 2);
