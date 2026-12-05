@@ -110,6 +110,22 @@ impl Model {
         None
     }
 
+    /// Check the drawing in front again once it settles, as after an edit:
+    /// the deck it was checked under changed, so which findings it states,
+    /// and at what severity, may have changed with it.
+    pub(in crate::workbench::app_state) fn recheck_drawing_in_front(&mut self) {
+        if !self.project_open.is_open()
+            || !matches!(
+                self.workspace.content.active_view_type(),
+                Some(ViewType::Schematic | ViewType::Testbench)
+            )
+        {
+            return;
+        }
+        let subject = self.workspace.content.active_schematic_reference();
+        self.design_checks.drawing.pending = Some((subject, Instant::now()));
+    }
+
     /// Check one cellview's drawing against the live rules, and publish it.
     pub fn run_live_check(
         &mut self,

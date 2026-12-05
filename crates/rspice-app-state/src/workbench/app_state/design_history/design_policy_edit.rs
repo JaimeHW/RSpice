@@ -95,8 +95,10 @@ impl DesignPolicyEditRecord {
     }
 }
 
-/// Write `deck` as the project's rule deck.
+/// Write `deck` as the project's rule deck, and check the drawing in front
+/// again under it, so its findings show at the severities just set.
 fn replace(state: &mut Model, deck: &DesignRuleDeck) {
     *state.workspace.content.design_rules = deck.clone();
     state.workspace.content.project_metadata_dirty = true;
+    state.recheck_drawing_in_front();
 }

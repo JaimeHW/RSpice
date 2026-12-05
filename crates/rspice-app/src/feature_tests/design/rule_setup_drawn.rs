@@ -115,3 +115,86 @@ fn a_deck_this_build_cannot_read_opens_for_inspection_only() {
         Some(DeckIssue::UnsupportedSchema { version: 9 })
     ));
 }
+
+/// What the Problems tab says of the findings, frame by frame, until it
+/// says `wanted`; the last thing it said.
+fn problems_tab_until(
+    user: &mut crate::workbench::app::veriloga_flow_tests::User,
+    wanted: &str,
+) -> Option<String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut said = None;
+    while std::time::Instant::now() < deadline {
+        user.frame(Vec::new());
+        said = user
+            .named
+            .iter()
+            .map(|(name, _)| name)
+            .find(|name| name.starts_with("Problems, "))
+            .cloned();
+        if said.as_deref() == Some(wanted) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    said
+}
+
+/// A rule promoted in Design rule setup shows at its new severity as soon as
+/// the deck is applied, and again at its old one after Undo: the drawing in
+/// front is checked again under the deck, as KiCad recolours its markers
+/// when its severities change. It used to keep the old severity, with the
+/// Problems count reading every finding stale, until the next edit.
+#[test]
+fn an_applied_deck_restates_the_drawing_in_front() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state
+        .workbench
+        .activate(rspice_app_state::workbench::workspace::Workspace::Design);
+    rspice_app_state::workbench::examples::load_example(
+        "RC Lowpass Filter",
+        &mut app.state.model.schematic,
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let mut user = crate::workbench::app::veriloga_flow_tests::User::new(app);
+    // A loose resistor: two open legs, each a warning by default.
+    user.place(
+        rspice_app_state::state::ComponentType::Resistor,
+        rspice_app_state::state::Point::new(600, 600),
+    );
+    let warned = "Problems, 0 errors \u{b7} 2 warnings";
+    assert_eq!(
+        problems_tab_until(&mut user, warned).as_deref(),
+        Some(warned)
+    );
+
+    user.app.execute_command_key(
+        rspice_app_design::workbench::design::commands::DesignCommand::RuleSetup.key(),
+    );
+    user.settle();
+    user.app
+        .state
+        .design
+        .rule_setup
+        .draft
+        .set_severity(DrcViolationType::UnconnectedPin, DrcSeverity::Error)
+        .expect("an open pin may be promoted");
+    user.settle();
+    user.click(PRIMARY);
+    assert!(
+        !user.app.state.design.rule_setup.open,
+        "Apply closes the form"
+    );
+    let promoted = "Problems, 2 errors \u{b7} 0 warnings";
+    assert_eq!(
+        problems_tab_until(&mut user, promoted).as_deref(),
+        Some(promoted)
+    );
+
+    user.app.execute_command_key(ids::UNDO);
+    assert_eq!(
+        problems_tab_until(&mut user, warned).as_deref(),
+        Some(warned)
+    );
+}
