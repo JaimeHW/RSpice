@@ -52,7 +52,8 @@ use crate::schematic::label_layout::{
 };
 use crate::schematic::label_position::{LabelPosition, ValuePiece};
 use crate::schematic::net_label::{
-    Junction, LabelOutline, NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph,
+    ARTWORK_UNITS_PER_WORLD, ArtworkName, Junction, LabelArtwork, LabelOutline, NetLabel,
+    NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph,
 };
 use crate::schematic::rotation::Rotation;
 use crate::schematic::terminal_connection::rebuild_connections_from_terminals;
@@ -416,7 +417,7 @@ pub fn import_foreign_schematic(
         .flags
         .iter()
         .filter_map(|flag| match flag.kind {
-            ForeignFlagKind::Power { symbol } => Some(symbol),
+            ForeignFlagKind::Power { symbol, .. } => Some(symbol),
             _ => None,
         })
         .collect::<HashSet<_>>();
@@ -2365,7 +2366,7 @@ impl Builder<'_> {
             if flag.is_ground() {
                 let mut ground = Component::new(id, ComponentType::Ground, Point::default());
                 // A KiCad ground is its power symbol, drawn as KiCad draws it.
-                if let ForeignFlagKind::Power { symbol } = flag.kind
+                if let ForeignFlagKind::Power { symbol, .. } = flag.kind
                     && let Some(placed) = self.drawing.symbols.get(symbol)
                     && let Some(definition) = placed.embedded.as_ref()
                     && let Some((terminal, _)) = ground.terminal_positions().into_iter().next()
@@ -2482,12 +2483,23 @@ impl Builder<'_> {
                         (true, _) => NetLabelSide::RisingAbove,
                     };
                 }
-                if let ForeignFlagKind::Power { symbol } = flag.kind
+                if let ForeignFlagKind::Power { symbol, value } = flag.kind
                     && let Some(placed) = self.drawing.symbols.get(symbol)
                 {
-                    // A KiCad power symbol is a rail symbol, its bar or arrow
-                    // on the side of its pin KiCad draws it on.
-                    label.drawing = NetLabelDrawing::Native;
+                    // A KiCad power symbol names a rail, drawn as KiCad's
+                    // symbol draws it, its name where the symbol letters its
+                    // value; RSpice's own rail symbol, its bar or arrow on
+                    // the side of its pin KiCad draws it on, where the
+                    // drawing carries no artwork for it.
+                    label.drawing = if placed.embedded.is_some() {
+                        NetLabelDrawing::Artwork(Box::new(self.power_artwork(
+                            placed,
+                            at,
+                            value.zip(flag.lettering),
+                        )))
+                    } else {
+                        NetLabelDrawing::Native
+                    };
                     label.kind = NetLabelKind::Supply {
                         glyph: kicad_rail_glyph(placed, flag.position),
                     };
@@ -2529,6 +2541,92 @@ impl Builder<'_> {
                 self.document.net_labels.push(label);
             }
         }
+    }
+
+    /// What a KiCad power symbol draws for the label at `at` that names its
+    /// net: its strokes, its filled shapes and, where it shows its value,
+    /// the name standing on that point lettered as the drawing says.
+    fn power_artwork(
+        &self,
+        placed: &ForeignSymbol,
+        at: Point,
+        value: Option<(ForeignPoint, ForeignLettering)>,
+    ) -> LabelArtwork {
+        let unit = f64::from(ARTWORK_UNITS_PER_WORLD);
+        let from = |[x, y]: [f64; 2]| {
+            Point::new(
+                ((x - f64::from(at.x)) * unit).round() as i32,
+                ((y - f64::from(at.y)) * unit).round() as i32,
+            )
+        };
+        let mut artwork = LabelArtwork::default();
+        for shape in placed.placed_shapes() {
+            let exact = |point: &ForeignPoint| from(self.exact(*point));
+            let curve = |curve: Option<SymbolCurve>| {
+                curve
+                    .map(|curve| curve.tessellated(ARTWORK_CURVE_PIXELS_PER_UNIT))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(from)
+                    .collect::<Vec<_>>()
+            };
+            let (mut points, closed, fill) = match &shape {
+                ForeignShape::Line(a, b) => (vec![exact(a), exact(b)], false, SymbolFill::None),
+                ForeignShape::Polyline(points, style) => (
+                    points.iter().map(exact).collect(),
+                    points.len() > 2 && points.first() == points.last(),
+                    style.fill,
+                ),
+                ForeignShape::Rectangle(a, b, style) => {
+                    let (a, b) = (exact(a), exact(b));
+                    (
+                        vec![a, Point::new(b.x, a.y), b, Point::new(a.x, b.y), a],
+                        true,
+                        style.fill,
+                    )
+                }
+                ForeignShape::Ellipse(a, b, style) => (
+                    curve(Some(ellipse_in_box(self.exact(*a), self.exact(*b)))),
+                    true,
+                    style.fill,
+                ),
+                ForeignShape::Arc([a, b, start, end], style) => (
+                    curve(arc_in_box(
+                        self.exact(*a),
+                        self.exact(*b),
+                        self.exact(*start),
+                        self.exact(*end),
+                    )),
+                    false,
+                    style.fill,
+                ),
+            };
+            points.dedup();
+            if points.len() < 2 {
+                continue;
+            }
+            // KiCad fills a shape filled with its outline's ink as the
+            // polygon its points make, closed or not.
+            if fill == SymbolFill::Solid {
+                artwork.fills.extend(triangulated(&points));
+            }
+            if closed && points.first() != points.last() {
+                points.push(points[0]);
+            }
+            artwork.strokes.push(points);
+        }
+        artwork.name = value.map(|(point, lettering)| {
+            let (along, across) = lettering.justification;
+            let point = from(self.exact(point));
+            ArtworkName {
+                at: point,
+                size_percent: lettering.size_percent,
+                along,
+                across,
+                upward: lettering.upward,
+            }
+        });
+        artwork
     }
 
     /// The way a flag's name reads when the drawing does not say: away from
@@ -3399,6 +3497,76 @@ fn draw_rspice_glyph_at_the_source_pin_span(
 /// its drawing letters it at `source_percent` of that tool's standard size.
 fn lettered_percent(source_percent: u16, ordinary: f32) -> u16 {
     (f32::from(IMPORTED_TEXT_WORLD) * f32::from(source_percent) / ordinary).round() as u16
+}
+
+/// How finely a power symbol's curves are followed: as for a part drawn at
+/// four device pixels a world unit.
+const ARTWORK_CURVE_PIXELS_PER_UNIT: f64 = 4.0;
+
+/// The triangles that fill the polygon `points` make, closed or not: its
+/// repeated points, spikes and straight-through corners, which enclose
+/// nothing, left out, then one ear cut off at a time.
+fn triangulated(points: &[Point]) -> Vec<[Point; 3]> {
+    let cross = |a: Point, b: Point, c: Point| {
+        i64::from(b.x - a.x) * i64::from(c.y - a.y) - i64::from(b.y - a.y) * i64::from(c.x - a.x)
+    };
+    let mut ring = points.to_vec();
+    if ring.len() > 1 && ring.first() == ring.last() {
+        ring.pop();
+    }
+    let corner = |ring: &[Point], at: usize| {
+        let n = ring.len();
+        (ring[(at + n - 1) % n], ring[at], ring[(at + 1) % n])
+    };
+    let doubled_area = |ring: &[Point]| -> i64 {
+        (0..ring.len())
+            .map(|at| {
+                let (a, b) = (ring[at], ring[(at + 1) % ring.len()]);
+                i64::from(a.x) * i64::from(b.y) - i64::from(b.x) * i64::from(a.y)
+            })
+            .sum()
+    };
+    let mut triangles = Vec::new();
+    let mut turn = 0;
+    loop {
+        while ring.len() >= 3
+            && let Some(flat) = (0..ring.len()).find(|&at| {
+                let (a, b, c) = corner(&ring, at);
+                cross(a, b, c) == 0
+            })
+        {
+            ring.remove(flat);
+        }
+        if ring.len() < 3 {
+            break;
+        }
+        if turn == 0 {
+            turn = doubled_area(&ring).signum();
+        }
+        if ring.len() == 3 {
+            triangles.push([ring[0], ring[1], ring[2]]);
+            break;
+        }
+        let ear = (0..ring.len()).find(|&at| {
+            let (a, b, c) = corner(&ring, at);
+            cross(a, b, c).signum() == turn
+                && !ring.iter().any(|&point| {
+                    point != a
+                        && point != b
+                        && point != c
+                        && [cross(a, b, point), cross(b, c, point), cross(c, a, point)]
+                            .iter()
+                            .all(|side| side.signum() != -turn)
+                })
+        });
+        let Some(ear) = ear else {
+            break;
+        };
+        let (a, b, c) = corner(&ring, ear);
+        triangles.push([a, b, c]);
+        ring.remove(ear);
+    }
+    triangles
 }
 
 /// The glyph a KiCad power symbol becomes: a bar under its pin when its

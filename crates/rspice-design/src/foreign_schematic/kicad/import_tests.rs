@@ -367,7 +367,7 @@ fn a_kicad_global_label_draws_kicad_s_outline_round_its_name() {
     let (input, output) = (label("IN"), label("OUT"));
     assert!(matches!(input.kind, NetLabelKind::Supply { .. }));
     assert_eq!(
-        (input.side, input.drawing),
+        (input.side, input.drawing.clone()),
         (
             NetLabelSide::Left,
             NetLabelDrawing::Outlined {
@@ -890,4 +890,142 @@ fn a_kicad_symbol_s_text_keeps_the_size_kicad_states() {
             ("2".to_owned(), SymbolTextSize::AsDrawn(14)),
         ]
     );
+}
+
+/// KiCad's VDD and VSS: an open arrow on a stem, and a stem ending in a
+/// solid arrowhead.
+const RAILS: &str = r##"(lib_symbols
+		(symbol "power:VDD" (power) (pin_names (offset 0) (hide yes))
+			(property "Reference" "#PWR" (at 0 -3.81 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Value" "VDD" (at 0 3.556 0) (effects (font (size 1.27 1.27))))
+			(symbol "VDD_0_1"
+				(polyline (pts (xy -0.762 1.27) (xy 0 2.54)) (stroke (width 0) (type default)) (fill (type none)))
+				(polyline (pts (xy 0 2.54) (xy 0.762 1.27)) (stroke (width 0) (type default)) (fill (type none)))
+				(polyline (pts (xy 0 0) (xy 0 2.54)) (stroke (width 0) (type default)) (fill (type none))))
+			(symbol "VDD_1_1"
+				(pin power_in line (at 0 0 90) (length 0) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))))
+		(symbol "power:VSS" (power) (pin_names (offset 0) (hide yes))
+			(property "Reference" "#PWR" (at 0 -3.81 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Value" "VSS" (at 0 3.556 0) (effects (font (size 1.27 1.27))))
+			(symbol "VSS_0_1"
+				(polyline (pts (xy 0 0) (xy 0 2.54)) (stroke (width 0) (type default)) (fill (type none)))
+				(polyline (pts (xy 0.762 1.27) (xy -0.762 1.27) (xy 0 2.54) (xy 0.762 1.27)) (stroke (width 0) (type default)) (fill (type outline))))
+			(symbol "VSS_1_1"
+				(pin power_in line (at 0 0 90) (length 0) (name "~" (effects (font (size 1.27 1.27)))) (number "1" (effects (font (size 1.27 1.27)))))))
+	)"##;
+
+/// A power symbol placed at `at` with its value lettered at `value`.
+fn rail(lib_id: &str, reference: &str, name: &str, at: &str, value: &str) -> String {
+    format!(
+        r#"(symbol (lib_id "{lib_id}") (at {at}) (unit 1)
+			(property "Reference" "{reference}" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Value" "{name}" (at {value} 0) (effects (font (size 1.27 1.27)))))"#
+    )
+}
+
+#[test]
+fn a_power_symbol_draws_kicad_s_artwork_and_letters_its_name_where_kicad_does() {
+    use crate::schematic::label_layout::{
+        IMPORTED_TEXT_WORLD, LINE_BOX_EM, LayoutPoint, NET_LABEL_FONT_WORLD,
+        NET_LABEL_GLYPH_WIDTH_WORLD, net_label_fills, net_label_layout, supply_glyph_marks,
+    };
+    use crate::schematic::net_label::NetLabelKind;
+
+    let text = format!(
+        "(kicad_sch (version 20250114) (generator \"eeschema\") (paper \"A4\")\n{RAILS}\n{}\n{}\n)",
+        rail("power:VDD", "#PWR01", "VDD", "101.6 50.8 0", "101.6 47.244"),
+        // Turned half round, the arrowhead points down; the value stays
+        // upright under it.
+        rail(
+            "power:VSS",
+            "#PWR02",
+            "VSS",
+            "101.6 63.5 180",
+            "101.6 67.056"
+        ),
+    );
+    let imported = import(&text);
+    let label = |name: &str| {
+        imported
+            .document
+            .net_labels
+            .iter()
+            .find(|label| label.name == name)
+            .unwrap_or_else(|| panic!("no label {name}: {:?}", imported.document.net_labels))
+    };
+    let (vdd, vss) = (label("VDD"), label("VSS"));
+    // Still a rail: its name joins every sheet, as KiCad's power symbol does.
+    assert!(matches!(vdd.kind, NetLabelKind::Supply { .. }));
+    assert!(matches!(vss.kind, NetLabelKind::Supply { .. }));
+    assert_eq!(vdd.pos, sheet_point(101.6, 50.8));
+    // KiCad's strokes, from the pin, in world units: 2.54 mm is 10.
+    let strokes = |label: &crate::schematic::net_label::NetLabel| {
+        let mut strokes = supply_glyph_marks(label)
+            .into_iter()
+            .map(|pair| {
+                pair.map(|point| {
+                    (
+                        (point.x - label.pos.x as f32).round() as i32,
+                        (point.y - label.pos.y as f32).round() as i32,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        strokes.sort_unstable();
+        strokes
+    };
+    assert_eq!(
+        strokes(vdd),
+        [
+            [(-3, -5), (0, -10)],
+            [(0, -10), (3, -5)],
+            [(0, 0), (0, -10)],
+        ]
+    );
+    assert_eq!(
+        strokes(vss),
+        [
+            [(-3, 5), (3, 5)],
+            [(0, 0), (0, 10)],
+            [(0, 10), (-3, 5)],
+            [(3, 5), (0, 10)],
+        ]
+    );
+    // VSS's arrowhead is solid; VDD fills nothing.
+    assert!(net_label_fills(vdd).is_empty());
+    let fills = net_label_fills(vss);
+    let [triangle] = fills.as_slice() else {
+        panic!("one filled triangle, not {fills:?}");
+    };
+    let mut corners = triangle
+        .map(|point| {
+            (
+                (point.x - vss.pos.x as f32).round() as i32,
+                (point.y - vss.pos.y as f32).round() as i32,
+            )
+        })
+        .to_vec();
+    corners.sort_unstable();
+    assert_eq!(corners, [(-3, 5), (0, 10), (3, 5)]);
+    // The name stands centred on the value's point at KiCad's value size,
+    // as a KiCad label of that size is lettered, with no attachment mark.
+    for (label, value) in [(vdd, (101.6, 47.244)), (vss, (101.6, 67.056))] {
+        let layout = net_label_layout(label);
+        assert_eq!(layout.font_size, f32::from(IMPORTED_TEXT_WORLD) * 0.48);
+        assert!(layout.font_size < NET_LABEL_FONT_WORLD);
+        assert_eq!(layout.diamond_half, 0.0);
+        assert!(!layout.upward);
+        let width = 3.0 * NET_LABEL_GLYPH_WIDTH_WORLD / NET_LABEL_FONT_WORLD * layout.font_size;
+        let middle = LayoutPoint::new(
+            layout.corner.x + width * 0.5,
+            layout.corner.y - layout.font_size * LINE_BOX_EM * 0.5,
+        );
+        let expected = (value.0 * 10_000.0 / 2_540.0, value.1 * 10_000.0 / 2_540.0);
+        assert!(
+            (f64::from(middle.x) - expected.0).abs() < 0.01
+                && (f64::from(middle.y) - expected.1).abs() < 0.01,
+            "{} stands at {middle:?}, not {expected:?}",
+            label.name
+        );
+    }
 }

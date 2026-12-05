@@ -317,6 +317,38 @@ impl ForeignSymbol {
             .next()
             .unwrap_or(&self.symbol)
     }
+
+    /// The artwork of the definition the drawing carries, where it stands on
+    /// the sheet: turned, mirrored and moved as this placement places it.
+    pub fn placed_shapes(&self) -> Vec<ForeignShape> {
+        let Some(definition) = self.embedded.as_ref() else {
+            return Vec::new();
+        };
+        let at = |point: ForeignPoint| self.position.offset(self.orientation.apply(point));
+        definition
+            .shapes
+            .iter()
+            .map(|shape| match shape {
+                ForeignShape::Line(a, b) => ForeignShape::Line(at(*a), at(*b)),
+                ForeignShape::Polyline(points, style) => {
+                    ForeignShape::Polyline(points.iter().map(|point| at(*point)).collect(), *style)
+                }
+                ForeignShape::Rectangle(a, b, style) => {
+                    ForeignShape::Rectangle(at(*a), at(*b), *style)
+                }
+                ForeignShape::Ellipse(a, b, style) => ForeignShape::Ellipse(at(*a), at(*b), *style),
+                // A mirror turns the sweep the other way round.
+                ForeignShape::Arc([a, b, start, end], style) => {
+                    let (start, end) = if self.orientation.mirrored {
+                        (*end, *start)
+                    } else {
+                        (*start, *end)
+                    };
+                    ForeignShape::Arc([at(*a), at(*b), at(start), at(end)], *style)
+                }
+            })
+            .collect()
+    }
 }
 
 fn find_attribute<'a>(attributes: &'a [ForeignAttribute], name: &str) -> Option<&'a str> {
@@ -371,8 +403,12 @@ pub enum ForeignFlagKind {
     /// hierarchical label).
     Hierarchical { shape: ForeignLabelShape },
     /// A power symbol's net, named by the placed symbol at this index of
-    /// [`ForeignSchematic::symbols`], which draws it.
-    Power { symbol: usize },
+    /// [`ForeignSchematic::symbols`], which draws it, lettering the name at
+    /// `value` when it shows its value; the flag's lettering says how.
+    Power {
+        symbol: usize,
+        value: Option<ForeignPoint>,
+    },
 }
 
 /// A net name placed on a point (`FLAG`); `0` names ground.

@@ -125,7 +125,7 @@ impl KicadSchematic {
                 .flat_map(|unit| unit.pins.iter())
                 .any(|pin| pin.electrical == PinType::PowerIn);
             if resolved.power.is_some() && !names_net {
-                drawing.shapes.extend(placed_artwork(&placed));
+                drawing.shapes.extend(placed.placed_shapes());
                 if let Some(field) = symbol
                     .property("Value")
                     .filter(|field| !field.effects.hidden)
@@ -193,6 +193,10 @@ impl KicadSchematic {
                 } else {
                     value.to_owned()
                 };
+                // The name stands where the symbol letters its value.
+                let shown = symbol
+                    .property("Value")
+                    .filter(|field| !field.effects.hidden);
                 drawing.flags.push(ForeignFlag {
                     position: placed
                         .position
@@ -200,7 +204,14 @@ impl KicadSchematic {
                     name,
                     kind: ForeignFlagKind::Power {
                         symbol: drawing.symbols.len(),
+                        value: shown.map(|field| field.at),
                     },
+                    lettering: shown.map(|field| {
+                        field_lettering(
+                            &field_window(symbol.at, placed.orientation, field, 3),
+                            placed.orientation,
+                        )
+                    }),
                     ..ForeignFlag::default()
                 });
             }
@@ -814,35 +825,6 @@ fn field_lettering(window: &ForeignWindow, orientation: ForeignOrientation) -> F
         by_first_line: false,
         upward,
     }
-}
-
-/// A placed symbol's artwork on the sheet, as shapes of the drawing.
-fn placed_artwork(placed: &ForeignSymbol) -> Vec<ForeignShape> {
-    let Some(definition) = placed.embedded.as_ref() else {
-        return Vec::new();
-    };
-    let at = |point: ForeignPoint| placed.position.offset(placed.orientation.apply(point));
-    definition
-        .shapes
-        .iter()
-        .map(|shape| match shape {
-            ForeignShape::Line(a, b) => ForeignShape::Line(at(*a), at(*b)),
-            ForeignShape::Polyline(points, style) => {
-                ForeignShape::Polyline(points.iter().map(|point| at(*point)).collect(), *style)
-            }
-            ForeignShape::Rectangle(a, b, style) => ForeignShape::Rectangle(at(*a), at(*b), *style),
-            ForeignShape::Ellipse(a, b, style) => ForeignShape::Ellipse(at(*a), at(*b), *style),
-            // A mirror turns the sweep the other way round.
-            ForeignShape::Arc([a, b, start, end], style) => {
-                let (start, end) = if placed.orientation.mirrored {
-                    (*end, *start)
-                } else {
-                    (*start, *end)
-                };
-                ForeignShape::Arc([at(*a), at(*b), at(start), at(end)], *style)
-            }
-        })
-        .collect()
 }
 
 /// The point in a symbol's own frame that `orientation` places at `point`.

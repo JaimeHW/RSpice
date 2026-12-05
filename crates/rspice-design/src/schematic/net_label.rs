@@ -6,6 +6,8 @@ use rspice_design_model::Point;
 use rspice_design_model::design_management::CrossSheetPortDirection;
 use serde::{Deserialize, Serialize};
 
+use super::label_layout::TextEdge;
+
 // =============================================================================
 // Net Label
 // =============================================================================
@@ -189,7 +191,7 @@ pub struct NetLabel {
 }
 
 /// What a net label draws, which never touches the net it names.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum NetLabelDrawing {
     /// RSpice's own label: its attachment mark and name, and a rail's symbol.
@@ -211,6 +213,42 @@ pub enum NetLabelDrawing {
     /// A pin another tool's drawing leaves open and its simulator ties to
     /// this net: the open-pin square and nothing else.
     OpenPin,
+    /// A power symbol from KiCad's drawing: the strokes and filled shapes
+    /// the symbol draws, and the name where the symbol letters its value.
+    Artwork(Box<LabelArtwork>),
+}
+
+/// What a power symbol from another tool's drawing draws for the label that
+/// names its net, in [`ARTWORK_UNITS_PER_WORLD`]ths of a world unit from the
+/// label's point: a mil on KiCad's sheet, fine enough for its curves.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct LabelArtwork {
+    /// Runs of strokes, each through its points in turn.
+    pub strokes: Vec<Vec<Point>>,
+    /// The shapes filled with the label's ink, as triangles; a stroke
+    /// outlines each shape too.
+    pub fills: Vec<[Point; 3]>,
+    /// Where the name stands; `None` when the drawing hides it.
+    pub name: Option<ArtworkName>,
+}
+
+/// How many units of a [`LabelArtwork`] make a world unit.
+pub const ARTWORK_UNITS_PER_WORLD: i32 = 10;
+
+/// Where and how a power symbol letters its net's name, as the drawing
+/// letters the symbol's value.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct ArtworkName {
+    /// The point the name stands on.
+    pub at: Point,
+    /// The lettering in percent of an imported drawing's standard size.
+    pub size_percent: u16,
+    /// Which edge of the name stands on the point along its run.
+    pub along: TextEdge,
+    /// Which edge of the name stands on the point across its run.
+    pub across: TextEdge,
+    /// The name reads upward, its top to the left.
+    pub upward: bool,
 }
 
 /// The outline KiCad draws round a global label's name: a box with an arrow

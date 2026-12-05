@@ -15,7 +15,10 @@ use super::{
     component_type::ComponentType,
     ground_glyph::OPEN_PIN_HALF_WORLD,
     label_position::InstanceText,
-    net_label::{LabelOutline, NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyGlyph},
+    net_label::{
+        ARTWORK_UNITS_PER_WORLD, LabelOutline, NetLabel, NetLabelDrawing, NetLabelKind,
+        NetLabelSide, SupplyGlyph,
+    },
 };
 use crate::symbol::SymbolDocument;
 
@@ -123,7 +126,7 @@ impl LayoutRect {
 }
 
 /// Which end of a run of text, on one axis, sits on its anchor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TextEdge {
     /// The left or top edge.
     Start,
@@ -721,7 +724,14 @@ pub fn tap_slice_placement(tap: &BusTap) -> PlacedText {
 
 /// What a net label reads: its name, or a placeholder for a blank one.
 pub fn net_label_display_name(label: &NetLabel) -> &str {
-    if label.drawing == NetLabelDrawing::OpenPin {
+    let unlettered = match &label.drawing {
+        NetLabelDrawing::OpenPin => true,
+        NetLabelDrawing::Artwork(artwork) => artwork.name.is_none(),
+        NetLabelDrawing::Native
+        | NetLabelDrawing::Lettered { .. }
+        | NetLabelDrawing::Outlined { .. } => false,
+    };
+    if unlettered {
         ""
     } else if label.name.trim().is_empty() {
         UNNAMED_NET_LABEL
@@ -780,6 +790,32 @@ fn lettered_name_corner(label: &NetLabel) -> LayoutPoint {
         / NET_LABEL_FONT_WORLD
         * size;
     let height = size * LINE_BOX_EM;
+    if let NetLabelDrawing::Artwork(artwork) = &label.drawing {
+        let Some(name) = artwork.name else {
+            return LayoutPoint::new(x, y);
+        };
+        // Lettered as a text of the drawing is: the middle of the line, or
+        // its top or bottom edge, on the point across the run, and the
+        // stated end on it along the run.
+        let across = match name.across {
+            TextEdge::Start => height * 0.5,
+            TextEdge::Center => 0.0,
+            TextEdge::End => -height * 0.5,
+        };
+        let along = match name.along {
+            TextEdge::Start => 0.0,
+            TextEdge::Center => width * 0.5,
+            TextEdge::End => width,
+        };
+        let at = artwork_point(label, name.at);
+        // Read upward, the corner is the run's foot, its line box to the
+        // left of it.
+        return if name.upward {
+            LayoutPoint::new(at.x + across + height * 0.5, at.y + along)
+        } else {
+            LayoutPoint::new(at.x - along, at.y + across + height * 0.5)
+        };
+    }
     if let NetLabelDrawing::Outlined { outline, .. } = label.drawing {
         // KiCad centres the capitals on the label's point, the name starting
         // inside its outline's near end.
@@ -855,13 +891,48 @@ pub fn net_label_font_world(label: &NetLabel) -> f32 {
             f32::from(IMPORTED_TEXT_WORLD) * f32::from(size_percent) / 100.0
         }
         NetLabelDrawing::OpenPin => f32::from(IMPORTED_TEXT_WORLD),
+        NetLabelDrawing::Artwork(ref artwork) => {
+            let percent = artwork.name.map_or(100, |name| name.size_percent);
+            f32::from(IMPORTED_TEXT_WORLD) * f32::from(percent) / 100.0
+        }
     }
+}
+
+/// A point of a label's artwork, in world units.
+fn artwork_point(label: &NetLabel, point: Point) -> LayoutPoint {
+    let unit = ARTWORK_UNITS_PER_WORLD as f32;
+    LayoutPoint::new(
+        label.pos.x as f32 + point.x as f32 / unit,
+        label.pos.y as f32 + point.y as f32 / unit,
+    )
+}
+
+/// The triangles a label's artwork fills with its ink, in world units. Any
+/// other label fills none.
+pub fn net_label_fills(label: &NetLabel) -> Vec<[LayoutPoint; 3]> {
+    let NetLabelDrawing::Artwork(artwork) = &label.drawing else {
+        return Vec::new();
+    };
+    artwork
+        .fills
+        .iter()
+        .map(|triangle| triangle.map(|point| artwork_point(label, point)))
+        .collect()
 }
 
 /// A supply symbol's strokes, in world units: the stem from its pin, then
 /// the bar across its end, the arrowhead whose tip it is, or the bar below
-/// the pin of a negative rail. Any other label draws none.
+/// the pin of a negative rail; for a power symbol from a drawing, the
+/// strokes that symbol draws. Any other label draws none.
 pub fn supply_glyph_marks(label: &NetLabel) -> Vec<[LayoutPoint; 2]> {
+    if let NetLabelDrawing::Artwork(artwork) = &label.drawing {
+        return artwork
+            .strokes
+            .iter()
+            .flat_map(|stroke| stroke.windows(2))
+            .map(|pair| [artwork_point(label, pair[0]), artwork_point(label, pair[1])])
+            .collect();
+    }
     let NetLabelKind::Supply { glyph } = label.kind else {
         return Vec::new();
     };
@@ -1022,18 +1093,26 @@ pub fn net_label_layout(label: &NetLabel) -> NetLabelLayout<'_> {
         name,
         font_size: net_label_font_world(label),
         corner,
-        upward: label.drawing != NetLabelDrawing::Native && label.side.reads_upward(),
+        upward: match &label.drawing {
+            NetLabelDrawing::Native => false,
+            NetLabelDrawing::Artwork(artwork) => artwork.name.is_some_and(|name| name.upward),
+            NetLabelDrawing::Lettered { .. }
+            | NetLabelDrawing::Outlined { .. }
+            | NetLabelDrawing::OpenPin => label.side.reads_upward(),
+        },
         diamond_half: match label.drawing {
             NetLabelDrawing::Native => NET_LABEL_DIAMOND_HALF_WORLD,
             NetLabelDrawing::Lettered { .. }
             | NetLabelDrawing::Outlined { .. }
-            | NetLabelDrawing::OpenPin => 0.0,
+            | NetLabelDrawing::OpenPin
+            | NetLabelDrawing::Artwork(_) => 0.0,
         },
         open_pin_half: match label.drawing {
             NetLabelDrawing::OpenPin => OPEN_PIN_HALF_WORLD,
             NetLabelDrawing::Native
             | NetLabelDrawing::Lettered { .. }
-            | NetLabelDrawing::Outlined { .. } => 0.0,
+            | NetLabelDrawing::Outlined { .. }
+            | NetLabelDrawing::Artwork(_) => 0.0,
         },
         tab,
     }

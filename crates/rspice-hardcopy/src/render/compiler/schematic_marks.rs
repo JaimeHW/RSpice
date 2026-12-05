@@ -15,7 +15,7 @@ use rspice_design::schematic::{
     bus::{Bus, BusTap},
     bus_route,
     label_layout::{self, LayoutPoint},
-    net_label::NetLabel,
+    net_label::{NetLabel, NetLabelDrawing},
     port_overlay,
 };
 
@@ -149,19 +149,19 @@ impl SemanticSceneCompiler<'_> {
         }
         let mut supply = label_layout::supply_glyph_marks(label);
         supply.extend(label_layout::net_label_outline(label));
+        let fills = label_layout::net_label_fills(label);
         if !supply.is_empty() {
             // A supply's stem and bar, or a global label's outline, at the
-            // weight of a connector's tab.
-            let stroke = StrokeStyle::try_new(
-                ink,
-                width_um(
-                    label_layout::NET_LABEL_FONT_WORLD
-                        * label_layout::LINE_BOX_EM
-                        * label_layout::CONNECTOR_TAB_STROKE_PER_HEIGHT,
-                ),
-                StrokePattern::Solid,
-                None,
-            )?;
+            // weight of a connector's tab; a drawing's power symbol at the
+            // weight of the parts it stands among.
+            let width = if matches!(label.drawing, NetLabelDrawing::Artwork(_)) {
+                drawing_metrics::SYMBOL_WIDTH_WORLD
+            } else {
+                label_layout::NET_LABEL_FONT_WORLD
+                    * label_layout::LINE_BOX_EM
+                    * label_layout::CONNECTOR_TAB_STROKE_PER_HEIGHT
+            };
+            let stroke = StrokeStyle::try_new(ink, width_um(width), StrokePattern::Solid, None)?;
             for [start, end] in supply {
                 self.primitives.push(ScenePrimitive::Line {
                     from: self.layout_point(start)?,
@@ -169,6 +169,24 @@ impl SemanticSceneCompiler<'_> {
                     stroke,
                 });
             }
+        }
+        for triangle in fills {
+            let points = triangle
+                .into_iter()
+                .map(|point| self.layout_point(point))
+                .collect::<Result<_, _>>()?;
+            self.primitives.push(ScenePrimitive::Polyline {
+                points,
+                closed: true,
+                // A hairline in the fill's ink, so the mark is its own size.
+                stroke: StrokeStyle::try_new(
+                    ink,
+                    Length::from_micrometres(25),
+                    StrokePattern::Solid,
+                    None,
+                )?,
+                fill: Some(SceneFill::solid(ink)),
+            });
         }
         if let Some((tab, direction)) = layout.tab {
             let stroke = StrokeStyle::try_new(

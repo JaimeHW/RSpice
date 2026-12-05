@@ -482,7 +482,9 @@ pub fn draw_net_label_attached(
                 Stroke::NONE,
             ));
         }
-        NetLabelDrawing::Lettered { .. } | NetLabelDrawing::Outlined { .. } => {}
+        NetLabelDrawing::Lettered { .. }
+        | NetLabelDrawing::Outlined { .. }
+        | NetLabelDrawing::Artwork(_) => {}
         NetLabelDrawing::OpenPin => {
             let side = lod::open_pin_side_pt(viewport.zoom);
             painter.rect_stroke(
@@ -500,6 +502,24 @@ pub fn draw_net_label_attached(
                 egui::StrokeKind::Middle,
             );
         }
+    }
+    // The filled marks of a drawing's power symbol, such as the solid
+    // arrowhead of a negative rail: one mesh, so no seam shows between its
+    // triangles, its edges smoothed by the strokes drawn over them.
+    let fills = label_layout::net_label_fills(label);
+    if !fills.is_empty() {
+        let mut mesh = egui::Mesh::default();
+        for triangle in fills {
+            let first = mesh.vertices.len() as u32;
+            for point in triangle {
+                mesh.colored_vertex(
+                    layout.attachment + (layout_pos(point) - label_pos(label)) * viewport.zoom,
+                    text_color,
+                );
+            }
+            mesh.add_triangle(first, first + 1, first + 2);
+        }
+        painter.add(egui::Shape::mesh(mesh));
     }
     if !layout.supply_glyph.is_empty() {
         // The rail's symbol, at the weight the level of detail gives a part's
