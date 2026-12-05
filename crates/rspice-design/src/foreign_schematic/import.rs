@@ -614,7 +614,9 @@ impl Builder<'_> {
         // LTspice letters only the attributes a WINDOW shows; a symbol read
         // from its file says which. A stand-in for a missing file says
         // nothing, so its part keeps RSpice's own lettering.
-        let windowed = tool == ForeignTool::Ltspice && location.is_some();
+        // KiCad states a window for every field it letters.
+        let windowed =
+            (tool == ForeignTool::Ltspice && location.is_some()) || tool == ForeignTool::Kicad;
         let pins = definition
             .ordered_pins()
             .into_iter()
@@ -894,11 +896,12 @@ impl Builder<'_> {
             -1 => TextEdge::End,
             _ => TextEdge::Center,
         };
-        // LTspice turns a window's text with its symbol and letters a
-        // quarter-turned one along its turned line: a vertical window on an
-        // upright symbol, or an upright one on a turned symbol, reads upward.
-        // Read upward, a run starts at its bottom and its top faces left.
-        let upward = self.drawing.tool == ForeignTool::Ltspice
+        // LTspice and KiCad turn a window's text with its symbol and letter
+        // a quarter-turned one along its turned line: a vertical window on
+        // an upright symbol, or an upright one on a turned symbol, reads
+        // upward. Read upward, a run starts at its bottom and its top faces
+        // left.
+        let upward = matches!(self.drawing.tool, ForeignTool::Ltspice | ForeignTool::Kicad)
             && window.vertical != (symbol.orientation.quarter_turns % 2 == 1);
         let (horizontal, vertical) = if upward {
             (edge(-reach.y), edge(reach.x))

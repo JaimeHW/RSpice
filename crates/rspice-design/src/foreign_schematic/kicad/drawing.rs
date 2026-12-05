@@ -13,14 +13,14 @@ use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
 use super::{
     Across, Dash, Down, Effects, Fill, Graphic, KicadSchematic, Label, LabelKind, LabelShape,
-    LibSymbol, Mirror, Pin, PinShape, PinType, Stroke, Symbol,
+    LibSymbol, Mirror, Pin, PinShape, PinType, Property, Stroke, Symbol,
 };
 use crate::foreign_schematic::{
     ForeignAttribute, ForeignFlag, ForeignFlagKind, ForeignImage, ForeignLabelShape,
     ForeignLettering, ForeignOrientation, ForeignPaper, ForeignPin, ForeignPoint, ForeignSchematic,
     ForeignShape, ForeignSheet, ForeignSheetPin, ForeignStyle, ForeignSymbol,
     ForeignSymbolDefinition, ForeignTable, ForeignText, ForeignTextKind, ForeignTitleBlock,
-    ForeignTool,
+    ForeignTool, ForeignValuePiece, ForeignWindow,
 };
 use crate::schematic::label_layout::{CAP_HEIGHT_EM, IMPORTED_TEXT_WORLD, TextEdge};
 
@@ -426,6 +426,30 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol) -> ForeignSymbol {
         windows: Vec::new(),
         texts,
     };
+    // Reference and Value stand where the placed symbol puts them; the
+    // Value is lettered as KiCad shows it, every `${FIELD}` resolved.
+    let orientation = orientation(symbol.angle, symbol.mirror);
+    let window = |name: &str, number: u32| {
+        symbol
+            .property(name)
+            .map(|field| field_window(symbol.at, orientation, field, number))
+    };
+    let windows = [window("Reference", 0), window("Value", 3)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+    let value_pieces = windows
+        .iter()
+        .find(|window| window.attribute == 3 && !window.hidden)
+        .cloned()
+        .zip(attribute(&attributes, "Value").filter(|value| !value.trim().is_empty()))
+        .map(|(window, value)| ForeignValuePiece {
+            text: value.trim().to_owned(),
+            size_percent: window.size_percent,
+            window,
+        })
+        .into_iter()
+        .collect();
     ForeignSymbol {
         symbol: symbol
             .lib_id
@@ -433,13 +457,73 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol) -> ForeignSymbol {
             .map_or(symbol.lib_id.as_str(), |(_, name)| name)
             .to_owned(),
         position: symbol.at,
-        orientation: orientation(symbol.angle, symbol.mirror),
+        orientation,
         attributes,
-        windows: Vec::new(),
-        value_pieces: Vec::new(),
+        windows,
+        value_pieces,
         embedded: Some(definition),
         line: symbol.line,
     }
+}
+
+/// Where and how a placed symbol's field is lettered, in the symbol's own
+/// frame as the importer reads a window. KiCad writes the field's point on
+/// the sheet, and its turn and justification as they stand before the
+/// symbol is turned and mirrored: the box they make turns with the symbol,
+/// and the text reads level or upward in it, never upside down.
+fn field_window(
+    origin: ForeignPoint,
+    orientation: ForeignOrientation,
+    field: &Property,
+    attribute: u32,
+) -> ForeignWindow {
+    let step = |across: Across| match across {
+        Across::Left => 1,
+        Across::Center => 0,
+        Across::Right => -1,
+    };
+    let along = step(field.effects.across);
+    let down = match field.effects.down {
+        Down::Top => 1,
+        Down::Center => 0,
+        Down::Bottom => -1,
+    };
+    // A field turned half round stands as the level one with its edges
+    // swapped, as KiCad letters it.
+    let angle = field.angle.rem_euclid(360);
+    let (along, down) = if angle >= 180 {
+        (-along, -down)
+    } else {
+        (along, down)
+    };
+    let vertical = angle % 180 == 90;
+    // A text reading upward runs up the page, its top to the left.
+    let reach = if vertical {
+        ForeignPoint::new(down, -along)
+    } else {
+        ForeignPoint::new(along, down)
+    };
+    ForeignWindow {
+        attribute,
+        offset: unapply(
+            orientation,
+            ForeignPoint::new(field.at.x - origin.x, field.at.y - origin.y),
+        ),
+        reach,
+        hidden: field.effects.hidden,
+        vertical,
+        size_percent: size_percent(field.effects.size.0),
+    }
+}
+
+/// The point in a symbol's own frame that `orientation` places at `point`.
+fn unapply(orientation: ForeignOrientation, point: ForeignPoint) -> ForeignPoint {
+    let point = if orientation.mirrored {
+        ForeignPoint::new(-point.x, point.y)
+    } else {
+        point
+    };
+    ForeignOrientation::new(4 - orientation.quarter_turns, false).apply(point)
 }
 
 /// Pin numbers in KiCad's netlist order: numbers by value, names after.

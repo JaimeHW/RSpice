@@ -11,6 +11,8 @@ use crate::foreign_schematic::{
     parse_kicad_sch,
 };
 use crate::resolved_symbol::ResolvedCellSymbol;
+use crate::schematic::label_layout::TextEdge;
+use crate::schematic::label_position::LabelPosition;
 
 /// KiCad schematics embed their symbols; nothing is looked up.
 struct Embedded;
@@ -252,4 +254,46 @@ fn what_the_reader_passed_over_reaches_the_import_report() {
             .any(|notice| notice.contains("net-class flag")),
         "{notices:?}"
     );
+}
+
+#[test]
+fn reference_and_value_stand_where_kicad_letters_them() {
+    let text = schematic(&[
+        r#"(symbol (lib_id "Device:R") (at 50.8 50.8 90) (unit 1)
+			(property "Reference" "R1" (at 50.8 46.99 90) (effects (font (size 1.27 1.27))))
+			(property "Value" "1k" (at 50.8 54.61 90) (effects (font (size 1.27 1.27)) (justify left))))"#
+            .to_owned(),
+        wire((46.99, 50.8), (40.64, 50.8)),
+    ]);
+    let imported = import(&text);
+    let part = &imported.document.components[0];
+    // A field turned with its quarter-turned symbol reads level.
+    let LabelPosition::Placed {
+        offset,
+        horizontal,
+        upward,
+        ..
+    } = part.name_label_pos
+    else {
+        panic!(
+            "the reference stands where KiCad put it: {:?}",
+            part.name_label_pos
+        );
+    };
+    assert_eq!(part.pos + offset, sheet_point(50.8, 46.99));
+    assert_eq!(horizontal, TextEdge::Center);
+    assert!(!upward);
+    let LabelPosition::Placed {
+        offset, horizontal, ..
+    } = part.value_label_pos
+    else {
+        panic!(
+            "the value stands where KiCad put it: {:?}",
+            part.value_label_pos
+        );
+    };
+    assert_eq!(part.pos + offset, sheet_point(50.8, 54.61));
+    // Left-justified along a run that reads up the symbol, which the
+    // quarter turn points left on the page: the text ends at its point.
+    assert_eq!(horizontal, TextEdge::End);
 }
