@@ -5,7 +5,6 @@
 use std::collections::HashSet;
 
 use crate::workbench::MessageCatalog;
-use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::documents::netlist_document::{
     CompareSide, NetlistDocumentState, NetlistRoot, NetlistTab,
 };
@@ -44,7 +43,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistGenerated(nothing_generated_tab_id()),
             label: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
-            icon: WorkbenchIcon::Netlist,
             dirty: false,
         });
     }
@@ -52,13 +50,11 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistGenerated(generated.id()),
             label: messages.text(crate::workbench::MessageId::CodeGeneratedNetlist),
-            icon: WorkbenchIcon::Netlist,
             dirty: false,
         });
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistAddedLines,
             label: messages.text(crate::workbench::MessageId::NetlistAddedLinesDocument),
-            icon: WorkbenchIcon::Code,
             dirty: false,
         });
         documents.extend(generated.dependencies().iter().filter_map(|dependency| {
@@ -76,7 +72,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                     crate::workbench::MessageId::NetlistGeneratedInclude,
                     &[("name", dependency.locator().display_name())],
                 ),
-                icon: WorkbenchIcon::Code,
                 dirty: false,
             })
         }));
@@ -91,7 +86,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistOwned(root),
             label: deck.root.name(),
-            icon: WorkbenchIcon::Netlist,
             dirty: deck.root.dirty,
         });
         documents.extend(deck.includes.iter().filter_map(|file| {
@@ -102,7 +96,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
             open_documents.contains(&id).then(|| WorkspaceDocument {
                 id,
                 label: file.name(),
-                icon: WorkbenchIcon::Code,
                 dirty: file.dirty,
             })
         }));
@@ -117,7 +110,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 crate::workbench::documents::deck_files::deck_tab_id(missing.id),
             ),
             label: missing.name,
-            icon: WorkbenchIcon::Netlist,
             dirty: false,
         });
     } else if let Some((id, name)) =
@@ -131,7 +123,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
                 crate::workbench::documents::deck_files::deck_tab_id(id),
             ),
             label: name,
-            icon: WorkbenchIcon::Netlist,
             dirty: false,
         });
     }
@@ -140,7 +131,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistComparison,
             label: comparison_label(model, netlist, messages, left, right),
-            icon: WorkbenchIcon::Compare,
             dirty: false,
         });
     }
@@ -148,7 +138,6 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistRunInput { run, point },
             label: run_input_label(model, messages, run, point),
-            icon: WorkbenchIcon::Results,
             dirty: false,
         });
     }
@@ -291,7 +280,6 @@ fn deck_document(model: &Model) -> WorkspaceDocument {
     WorkspaceDocument {
         id: WorkspaceDocumentId::NetlistSource,
         label: crate::workbench::documents::source_editing::active_document_label(&model.workspace),
-        icon: WorkbenchIcon::Netlist,
         dirty: model.workspace.content.decks_dirty,
     }
 }

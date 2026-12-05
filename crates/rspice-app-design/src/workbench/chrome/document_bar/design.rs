@@ -1,19 +1,19 @@
-//! The document bar's Design tabs: one per open cell view, each wearing its
-//! view type's mark.
+//! The document bar's Design tabs: one per open cell view, each named by its
+//! cell and the kind of view it is.
 
 use crate::state::{CellViewRef, ViewType};
 use crate::workbench::app::actions::workspace::NavigationParts;
 use crate::workbench::app_state::Model;
-use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::state::WorkspaceDocumentId;
 
 use crate::workbench::state::workbench_session::WorkspaceDocument;
 
-/// One tab per cell view open in Design, named by its cell and view. Tabs
-/// that would read the same, one cell's name in two libraries, name the
-/// library too, so no two tabs read alike. A project whose simulation is its
-/// deck and that has no schematic has no schematic tab: the empty top cell
-/// it keeps is not a document anyone drew.
+/// One tab per cell view open in Design, named by its cell and view. A cell
+/// whose name is open from two libraries names its library too, on every
+/// view of it, so no two tabs read alike however far a narrow strip cuts
+/// them, and each says where it comes from as the window's title does. A
+/// project whose simulation is its deck and that has no schematic has no
+/// schematic tab: the empty top cell it keeps is not a document anyone drew.
 pub fn design_documents(model: &Model) -> Vec<WorkspaceDocument> {
     let no_schematic = model.is_netlist_first_without_schematic();
     let open = model
@@ -29,25 +29,23 @@ pub fn design_documents(model: &Model) -> Vec<WorkspaceDocument> {
                 ))
         })
         .collect::<Vec<_>>();
-    let short = |document: &crate::state::OpenCellView| {
-        format!(
-            "{} · {}",
-            document.reference.cell,
-            document.view_type.caption_for(&document.reference.view)
-        )
-    };
-    let labels = open.iter().copied().map(short).collect::<Vec<_>>();
     open.iter()
-        .zip(&labels)
-        .map(|(document, label)| WorkspaceDocument {
-            id: WorkspaceDocumentId::CellView(document.reference.clone()),
-            label: if labels.iter().filter(|other| *other == label).count() > 1 {
-                format!("{}/{label}", document.reference.library)
-            } else {
-                label.clone()
-            },
-            icon: icon_for_view(document.view_type),
-            dirty: document.dirty,
+        .map(|document| {
+            let reference = &document.reference;
+            let kind = document.view_type.caption_for(&reference.view);
+            let elsewhere = open.iter().any(|other| {
+                other.reference.cell == reference.cell
+                    && other.reference.library != reference.library
+            });
+            WorkspaceDocument {
+                id: WorkspaceDocumentId::CellView(reference.clone()),
+                label: if elsewhere {
+                    format!("{}/{} · {kind}", reference.library, reference.cell)
+                } else {
+                    format!("{} · {kind}", reference.cell)
+                },
+                dirty: document.dirty,
+            }
         })
         .collect()
 }
@@ -66,19 +64,5 @@ pub fn activate_cell_view(navigation: &mut NavigationParts<'_>, reference: &Cell
         navigation.model.workspace.content.active_view == *reference
     } else {
         false
-    }
-}
-
-pub const fn icon_for_view(view_type: ViewType) -> WorkbenchIcon {
-    match view_type {
-        ViewType::Schematic | ViewType::Testbench => WorkbenchIcon::Design,
-        ViewType::Symbol => WorkbenchIcon::Models,
-        // A Verilog-A module is edited in its own tab beside the schematic it
-        // describes; borrowing the netlist mark made it read as a deck.
-        // Verilog-AMS carries the same analog behaviour; a digital Verilog
-        // module is a structural netlist, so it keeps the deck's mark.
-        ViewType::VerilogA | ViewType::VerilogAms => WorkbenchIcon::VerilogA,
-        ViewType::Spice | ViewType::Verilog => WorkbenchIcon::Netlist,
-        _ => WorkbenchIcon::File,
     }
 }

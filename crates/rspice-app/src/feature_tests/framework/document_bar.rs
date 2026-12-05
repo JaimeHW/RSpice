@@ -20,13 +20,11 @@ fn multi_document_netlist_state() -> AppState {
     state
 }
 
-/// Two open views that would read alike, one cell's name in two
-/// libraries, name their library on their tabs; a tab no other reads like
-/// keeps its short name. A narrow strip's short names do the same: the two
-/// filters read "user/filter" and "vendor/filter", where both read
-/// "filter", and the cell open in two views of one library stays bare, its
-/// tabs' icons telling them apart. The title bar and the window name the one
-/// in front as its tab does.
+/// A cell whose name is open from two libraries names its library on every
+/// view's tab, the schematic of one and the symbol of the other alike, so
+/// the two never read the same however far a narrow strip cuts them; a cell
+/// open in two views of one library stays bare, each tab naming its view.
+/// The title bar and the window name the one in front as its tab does.
 #[test]
 fn tabs_that_would_read_alike_name_their_library() {
     use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
@@ -38,7 +36,7 @@ fn tabs_that_would_read_alike_name_their_library() {
     let mut state = AppState::default();
     state.model.workspace.content.open_views = [
         ("user", "filter", "schematic"),
-        ("vendor", "filter", "schematic"),
+        ("vendor", "filter", "symbol"),
         ("user", "amp", "schematic"),
         ("user", "amp", "symbol"),
     ]
@@ -61,23 +59,15 @@ fn tabs_that_would_read_alike_name_their_library() {
         labels,
         [
             "user/filter \u{b7} schematic",
-            "vendor/filter \u{b7} schematic",
+            "vendor/filter \u{b7} symbol",
             "amp \u{b7} schematic",
             "amp \u{b7} symbol",
         ]
     );
-    let short = documents
-        .iter()
-        .map(|document| document.short_label(&documents))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        short,
-        ["user/filter", "vendor/filter", "amp", "amp"].map(|name| Some(name.to_owned()))
-    );
-    state.model.workspace.content.active_view = CellViewRef::new("vendor", "filter", "schematic");
+    state.model.workspace.content.active_view = CellViewRef::new("vendor", "filter", "symbol");
     assert_eq!(
         design_title_cell(&state.model),
-        "vendor/filter \u{b7} schematic"
+        "vendor/filter \u{b7} symbol"
     );
     assert_eq!(window_title_cell(&state.model), "vendor/filter");
     state.model.workspace.content.active_view = CellViewRef::new("user", "amp", "schematic");
@@ -541,11 +531,11 @@ fn block_session() -> RSpiceApp {
     app
 }
 
-/// Crowded, a cell view's tab shows its cell alone and is as wide as that
-/// name, not stretched to the floor a cut name keeps, so the strip holds
-/// more of them whole: across the 981 pt a 1600 pt window gives it, the
-/// fifteen documents of a design of seven blocks showed six whole tabs
-/// when every one was stretched to the floor.
+/// Crowded, a tab whose name is shorter than the floor a cut name keeps is
+/// as wide as its name, not stretched to the floor, so the strip holds more
+/// tabs whole: across the 981 pt a 1600 pt window gives it, the fifteen
+/// documents of a design of seven blocks showed six whole tabs when every
+/// one was stretched to the floor.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
@@ -569,16 +559,23 @@ fn a_crowded_strip_shows_more_whole_tabs_when_each_is_as_wide_as_its_name() {
         name(button),
         Some(format!("{} more open documents", 15 - whole).as_str())
     );
-    // A block's tab shows the block's name and is that name's width: the
-    // symbol tab of a cell whose name is short is narrower than the floor.
+    // The symbol tab of a block whose name is short is its name's width,
+    // narrower than the floor.
+    let painter = egui::Painter::new(
+        ctx.clone(),
+        egui::LayerId::background(),
+        egui::Rect::EVERYTHING,
+    );
+    let named = natural_tab_width(&painter, "ldo \u{b7} symbol", false, true);
     let symbol = tabs
         .iter()
-        .find(|tab| name(tab) == Some("trim \u{b7} symbol"))
+        .find(|tab| name(tab) == Some("ldo \u{b7} symbol"))
         .and_then(|tab| tab.bounds())
-        .expect("the trim symbol's tab");
+        .expect("the ldo symbol's tab");
+    assert!(named < TAB_MIN_WIDTH, "a short name is {named} pt wide");
     assert!(
-        symbol.x1 - symbol.x0 < f64::from(TAB_MIN_WIDTH) - 20.0,
-        "the trim symbol's tab is {} pt",
+        (symbol.x1 - symbol.x0 - f64::from(named)).abs() < 0.5,
+        "the ldo symbol's tab is {} pt, its name {named} pt",
         symbol.x1 - symbol.x0
     );
 }
@@ -765,7 +762,7 @@ fn a_strip_of_two_hundred_tabs_lists_its_documents_once_and_draws_only_what_it_s
         Workspace::ALL.len() + 4,
         "documents listed in one frame"
     );
-    // No tab is narrower than one named "stage_", its icon and its close.
+    // No tab is narrower than one named "stage_", its name and its close.
     let painter = egui::Painter::new(
         ctx.clone(),
         egui::LayerId::background(),

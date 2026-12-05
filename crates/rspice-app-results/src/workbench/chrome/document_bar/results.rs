@@ -12,7 +12,6 @@ use crate::product::DatasetId;
 use crate::results::visualization_document::{ResultDocumentTrackingMode, WorkingViewSource};
 use crate::state::SimulationRun;
 use crate::workbench::app_state::Model;
-use crate::workbench::design_system::WorkbenchIcon;
 use crate::workbench::documents::result_document::working_view::{self, source_of};
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads, view_edits};
 use crate::workbench::state::{Workspace, WorkspaceDocumentId};
@@ -130,9 +129,6 @@ fn browser_view_tab(run: &SimulationRun) -> WorkspaceDocument {
     WorkspaceDocument {
         id: WorkspaceDocumentId::ResultDataset(run.dataset_id),
         label: run.name().to_owned(),
-        // The run's waveform, so the run's tab reads apart from the
-        // documents' at a glance.
-        icon: WorkbenchIcon::Simulate,
         dirty: false,
     }
 }
@@ -200,7 +196,6 @@ pub fn result_documents(state: ResultsReads<'_>) -> Vec<WorkspaceDocument> {
         .map(|document| WorkspaceDocument {
             id: WorkspaceDocumentId::VisualizationDocument(document.id),
             label: document.title,
-            icon: WorkbenchIcon::Results,
             dirty: document.dirty,
         });
     view.into_iter().chain(documents).chain(elsewhere).collect()
