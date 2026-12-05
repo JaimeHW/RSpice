@@ -612,7 +612,7 @@ impl SheetCatalog {
 
     /// Rename one sheet.
     ///
-    /// The name is what the navigator and the sheet strip call the sheet; the
+    /// The name is what the navigator and the canvas path chip call the sheet; the
     /// Title is what its block letters. A rename leaves a typed Title as it
     /// is, as KiCad and Virtuoso keep a sheet's name apart from its title
     /// block. An empty Title letters the new name.

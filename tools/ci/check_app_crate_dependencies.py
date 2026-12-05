@@ -80,8 +80,8 @@ ALLOWED: dict[str, set[str]] = {
         "rspice-results", "rspice-simulation-contract",
     },
     # The sheets feature: the persisted model, the platform services, the
-    # workbench framework it registers with, and the painting crates the sheet
-    # strip, the inspector's Sheet section and the sheet dialogs are drawn with.
+    # workbench framework it registers with, and the painting crates the
+    # inspector's Sheet section and the sheet dialogs are drawn with.
     "rspice-app-sheets": {
         "rspice-app-state", "rspice-app-services", "rspice-app-workbench", "rspice-ui-kit",
         "rspice-schematic-editor",

@@ -82,7 +82,6 @@ pub struct LayoutSpec {
     pub toolbar_control_height: f32,
     pub run_control_height: f32,
     pub document_bar_height: f32,
-    pub sheet_strip_height: f32,
     pub status_bar_height: f32,
     pub phone_navigation_height: f32,
     pub navigator_width: f32,
@@ -133,7 +132,6 @@ impl LayoutSpec {
             viewport_height,
             coarse_pointer,
             document_strip_visible,
-            false,
             true,
             SurfaceDocks::BOTH,
             state,
@@ -145,7 +143,6 @@ impl LayoutSpec {
         viewport_height: f32,
         coarse_pointer: bool,
         document_strip_visible: bool,
-        sheet_strip_visible: bool,
         project_open: bool,
         docks: SurfaceDocks,
         state: &WorkbenchSession,
@@ -173,11 +170,6 @@ impl LayoutSpec {
             - metrics.toolbar
             - if document_strip_visible {
                 metrics.document
-            } else {
-                0.0
-            }
-            - if sheet_strip_visible {
-                metrics.sheet
             } else {
                 0.0
             }
@@ -263,7 +255,6 @@ impl LayoutSpec {
             toolbar_control_height: metrics.toolbar_control,
             run_control_height: metrics.run_control,
             document_bar_height: metrics.document,
-            sheet_strip_height: metrics.sheet,
             status_bar_height: metrics.status,
             phone_navigation_height: 54.0,
             // A persisted dock width is clamped into the resolved class range
@@ -330,7 +321,6 @@ struct ChromeMetrics {
     toolbar_control: f32,
     run_control: f32,
     document: f32,
-    sheet: f32,
     status: f32,
     console_tab: f32,
 }
@@ -343,7 +333,6 @@ impl ChromeMetrics {
             toolbar_control: 29.0,
             run_control: 31.0,
             document: 34.0,
-            sheet: 0.0,
             status: 25.0,
             console_tab: rspice_ui_kit::widgets::TAB_STRIP_H,
         };
@@ -391,17 +380,6 @@ impl ChromeMetrics {
                 metrics.status = 0.0;
             }
         }
-
-        // The sheet strip is the secondary navigation row beneath the document
-        // row: its sheets are page tabs, as tall as every strip of them, so
-        // its rule meets the side panel's page tabs beside it. A coarse
-        // pointer has no shorter step available: every chrome track it
-        // touches is already at the minimum target.
-        metrics.sheet = if coarse_pointer {
-            metrics.document
-        } else {
-            rspice_ui_kit::widgets::TAB_STRIP_H
-        };
         metrics
     }
 }
@@ -472,7 +450,6 @@ mod tests {
             false,
             false,
             false,
-            false,
             SurfaceDocks::BOTH,
             &WorkbenchSession::default(),
         );
@@ -492,7 +469,6 @@ mod tests {
             900.0,
             false,
             true,
-            false,
             true,
             SurfaceDocks::NONE,
             &WorkbenchSession::default(),
@@ -518,7 +494,6 @@ mod tests {
                 900.0,
                 false,
                 true,
-                false,
                 true,
                 SurfaceDocks::of(surface),
                 &WorkbenchSession::default(),

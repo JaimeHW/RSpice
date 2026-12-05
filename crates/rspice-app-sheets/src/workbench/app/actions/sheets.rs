@@ -2,7 +2,7 @@
 //!
 //! Sheets are project-owned identities, so every operation here publishes one
 //! design-management transaction against the live project rather than
-//! editing a dialog draft. That is what lets a strip chip, a chord and a
+//! editing a dialog draft. That is what lets a navigator row, a chord and a
 //! palette row act on the same sheet without any of them holding a private
 //! copy of the catalog.
 //!
@@ -231,7 +231,7 @@ pub fn plan_delete(model: &Model, id: SheetId) -> SheetDeletePlan {
     }
 }
 
-/// Delete a sheet from a menu, a chord or the sheet strip.
+/// Delete a sheet from a menu, a chord or the navigator's Sheets rail.
 ///
 /// An empty sheet goes now, and a refusal is reported now. A sheet that holds
 /// objects waits for a confirmation that asks whether they go with it, as
@@ -357,7 +357,7 @@ pub(in crate::workbench) fn move_selection_to_sheet(
     workbench.report(outcome)
 }
 
-/// The strip's "Move selection here" publishes through
+/// The Sheets rail's "Move selection here" publishes through
 /// [`Model::sheet_move_boundary_resolution`], so a boundary net receives the
 /// typed contract every move gives it.
 fn move_selection(model: &mut Model, destination: SheetId) -> Result<String, String> {

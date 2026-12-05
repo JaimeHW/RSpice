@@ -7,7 +7,7 @@
 //! it syncs the live schematic into its buffer first, then retires selection
 //! and net highlighting: stale identities from the sheet being left must
 //! never reach a command run on the sheet being entered. Whichever feature
-//! brings a sheet forward, the sheet strip, a chord, the hierarchy tree or a
+//! brings a sheet forward, the navigator, the canvas path chip, a chord or a
 //! followed finding, it is this one operation.
 
 use super::Model;

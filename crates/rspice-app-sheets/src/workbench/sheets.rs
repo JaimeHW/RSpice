@@ -23,7 +23,6 @@ use crate::workbench::app::drawing_sheet_edit::drawing_sheet_editable;
 use crate::workbench::app::sheets as sheet_actions;
 use crate::workbench::app::{open_drawing_sheet_defaults, open_sheet_format_manager};
 use crate::workbench::app_state::Model;
-use crate::workbench::chrome::sheet_strip::{self, SheetStrip};
 use crate::workbench::docks::inspector::design::sheet::{
     SheetInspector, commit_pending_sheet_text, focus_title_field, sheet_panel,
 };
@@ -33,7 +32,6 @@ use crate::workbench::framework::feature::{
     CommandSet, Cx, Feature, FeatureDialog, FeatureInspector, FeatureRegistry, Reads, Session,
 };
 use crate::workbench::framework::requests::{PrintActiveView, RevealSheetSection, SheetRequest};
-use crate::workbench::layout::LayoutSpec;
 use crate::workbench::slots::SheetsState;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 
@@ -75,22 +73,6 @@ impl Feature for SheetsFeature {
 }
 
 impl SheetsFeature {
-    /// Draw the sheet strip beneath the document row: the shell's frame
-    /// calls this in the step that allocates the strip.
-    pub fn show_sheet_strip(cx: &mut Cx<'_, Self>, root: &mut egui::Ui, layout: LayoutSpec) {
-        sheet_strip::show(
-            root,
-            SheetStrip {
-                model: cx.model,
-                workbench: cx.wb,
-                reveal_sheet_section: &mut cx.state.reveal_sheet_section,
-                pending_delete: &mut cx.state.delete_sheet,
-                gesture: &mut cx.peers,
-            },
-            layout,
-        );
-    }
-
     /// Carry out what the design navigator's Sheets rail or the canvas path
     /// chip asked of one sheet, through the actions Design > Sheet runs:
     /// each states its own outcome, and a delete of a sheet that holds

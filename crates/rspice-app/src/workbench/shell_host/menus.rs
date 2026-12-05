@@ -560,9 +560,8 @@ const SYMBOL_PLACE_MENU: &[MenuEntry] = &[
     design(DesignCommand::SymbolCreateSchematicPins).access('S'),
 ];
 
-/// The sheets of the active drawing, in the order the strip shows them:
-/// navigate, then add and remove, then the sheet's own setup in the order
-/// it is done.
+/// The sheets of the active drawing: navigate, then add and remove, then
+/// the sheet's own setup in the order it is done.
 const SHEET_MENU: &[MenuEntry] = &[
     sheets(SheetsCommand::PreviousSheet).access('P'),
     sheets(SheetsCommand::NextSheet).access('N'),

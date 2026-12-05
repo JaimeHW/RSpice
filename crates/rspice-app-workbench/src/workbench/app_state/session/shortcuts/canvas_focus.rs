@@ -10,7 +10,6 @@ use crate::workbench::state::Workspace;
 
 const CANVAS_FOCUS_RECORD_ID: &str = "rspice-engineering-canvas-focus-owner";
 const CANVAS_FOCUS_REQUEST_ID: &str = "rspice-engineering-canvas-focus-request";
-const CANVAS_FOCUS_IN_PASS_ID: &str = "rspice-engineering-canvas-focus-in-pass";
 const CANVAS_FOCUS_RETURN_ID: &str = "rspice-engineering-canvas-focus-return";
 const ESCAPE_OWNER_RECORD_ID: &str = "rspice-escape-owner";
 
@@ -39,18 +38,6 @@ struct CanvasFocusRecord {
 pub fn request_engineering_canvas_focus(ctx: &egui::Context) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|data| data.insert_temp(Id::new(CANVAS_FOCUS_REQUEST_ID), pass));
-}
-
-/// Ask that the canvas drawn later in this same pass take keyboard focus.
-///
-/// For a control painted above the canvas that changes what the canvas shows
-/// before the canvas is drawn, as a sheet tab does: the canvas this pass draws
-/// is already the one the reader arrives at. Taking the keyboard there, not a
-/// pass later, is what lets a key pressed in the very next frame reach it. A
-/// request no canvas answers in its own pass is dropped.
-pub fn request_engineering_canvas_focus_in_this_pass(ctx: &egui::Context) {
-    let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|data| data.insert_temp(Id::new(CANVAS_FOCUS_IN_PASS_ID), pass));
 }
 
 /// Give the keyboard back to the canvas after a toolbar button or a menu row
@@ -91,12 +78,6 @@ pub fn report_engineering_canvas_focus(response: &Response, view_type: Option<Vi
             Some(_) | None => false,
         }
     });
-    let requested_in_pass = response.ctx.data_mut(|data| {
-        let id = Id::new(CANVAS_FOCUS_IN_PASS_ID);
-        let pass = data.get_temp::<u64>(id);
-        data.remove::<u64>(id);
-        pass == Some(now)
-    });
     let returned = response.ctx.data_mut(|data| {
         let id = Id::new(CANVAS_FOCUS_RETURN_ID);
         match data.get_temp::<u64>(id) {
@@ -107,7 +88,7 @@ pub fn report_engineering_canvas_focus(response: &Response, view_type: Option<Vi
             Some(_) | None => false,
         }
     }) && response.ctx.memory(|memory| memory.focused().is_none());
-    if response.clicked() || response.drag_started() || requested || requested_in_pass || returned {
+    if response.clicked() || response.drag_started() || requested || returned {
         response.request_focus();
     }
     // Esc drops the canvas's tool, not its keyboard. egui lets go of a

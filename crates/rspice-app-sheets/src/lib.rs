@@ -1,8 +1,8 @@
 //! The application's sheets feature.
 //!
 //! The drawing sheet a schematic is drawn on: its properties, formats and
-//! sizes, the sheets of one drawing and the strip that steps between them,
-//! the inspector's Sheet section, and the dialogs for drawing-sheet defaults,
+//! sizes, the sheets of one drawing and the actions that page, add, name,
+//! order and delete them, the inspector's Sheet section, and the dialogs for drawing-sheet defaults,
 //! custom sizes, the format manager, the overflow review and sheet deletion.
 //! It works on the shared model in `rspice-app-state` and registers with the
 //! workbench framework of `rspice-app-workbench`, and it reaches no other
@@ -25,7 +25,7 @@ pub mod workbench {
     //! The sheets feature's modules, at their application paths.
 
     pub(crate) use rspice_app_state::workbench::preferences::DrawingSheetPersonalPreferences;
-    pub(crate) use rspice_app_workbench::workbench::{design_system, framework, layout, state};
+    pub(crate) use rspice_app_workbench::workbench::{design_system, framework, state};
 
     pub mod app {
         pub(crate) use actions::sheets;
@@ -55,12 +55,8 @@ pub mod workbench {
         pub(crate) use rspice_app_state::workbench::app_state::design_history::DesignManagementHistoryEntry;
         pub(crate) use rspice_app_state::workbench::app_state::model::Model;
         pub(crate) use rspice_app_state::workbench::app_state::schematic_preferences;
-        pub(crate) mod session {
-            pub(crate) use rspice_app_workbench::workbench::app_state::session::shortcuts;
-        }
     }
     pub mod chrome {
-        pub mod sheet_strip;
         pub mod status_bar {
             pub mod sheets;
         }

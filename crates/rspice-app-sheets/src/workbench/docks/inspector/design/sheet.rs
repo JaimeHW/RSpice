@@ -11,8 +11,8 @@
 //! them. A value its cell cannot hold says so under its row, because the
 //! block prints it cut short rather than shrinking it.
 //!
-//! What the document tab, the sheet strip, the status bar and the navigator
-//! already say about the sheet is not said again, and the toolbar's commands
+//! What the document tab, the canvas path chip, the status bar and the
+//! navigator already say about the sheet is not said again, and the toolbar's commands
 //! are not repeated as buttons.
 
 mod format;

@@ -1,6 +1,6 @@
 //! The sheets feature observed through a whole application: its commands,
-//! the sheet actions, one sheet edit, the sheet strip, the inspector's Sheet
-//! section and the drawing-sheet dialogs, each over the session the shell
+//! the sheet actions, one sheet edit, moving between sheets, the inspector's
+//! Sheet section and the drawing-sheet dialogs, each over the session the shell
 //! builds.
 
 mod commands;
@@ -16,7 +16,6 @@ mod sheet_edit;
 #[cfg(not(target_arch = "wasm32"))]
 mod sheet_inspector;
 mod sheet_navigation;
-mod sheet_strip;
 mod sheet_variables;
 mod sheet_view;
 

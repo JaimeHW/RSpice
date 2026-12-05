@@ -29,7 +29,6 @@ use rspice_app_workbench::workbench::{docks, surfaces};
 // in `workbench.rs` itself.
 use super::features;
 use super::*;
-use rspice_app_sheets::workbench::sheets::SheetsFeature;
 use rspice_app_workbench::workbench::framework::dialogs::DialogKey;
 use rspice_app_workbench::workbench::framework::requests::{
     self, ExportCsv, ExportResultQuantities, FullScreen, OpenProducingPlan, Outbox, WindowFrame,
@@ -114,10 +113,6 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
         viewport.y,
         app.state.workbench.coarse_pointer,
         rspice_app_workbench::workbench::chrome::document_bar::is_visible(app),
-        rspice_app_sheets::workbench::chrome::sheet_strip::is_visible(
-            &app.state.workbench,
-            &app.state.model,
-        ),
         app.state.platform.project_lifecycle.is_open(),
         docks,
         &app.state.workbench,
@@ -195,9 +190,6 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
         docks::show_inspector(root, app, layout);
     }
     rspice_app_workbench::workbench::chrome::document_bar::show(root, app, layout);
-    // The sheet strip hangs from the document row: allocated after it, so the
-    // sheets of a drawing read beneath the document that owns them.
-    SheetsFeature::show_sheet_strip(&mut features::cx::<SheetsFeature>(app), root, layout);
     docks::show_console(root, app, layout);
 
     let t = Tokens::get(ctx);
@@ -1117,10 +1109,6 @@ pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
         viewport.y,
         app.state.workbench.coarse_pointer,
         rspice_app_workbench::workbench::chrome::document_bar::is_visible(app),
-        rspice_app_sheets::workbench::chrome::sheet_strip::is_visible(
-            &app.state.workbench,
-            &app.state.model,
-        ),
         app.state.platform.project_lifecycle.is_open(),
         docks,
         &app.state.workbench,
@@ -1157,7 +1145,6 @@ pub(crate) fn show_secondary(root: &mut egui::Ui, app: &mut RSpiceApp) {
         docks::show_inspector(root, app, layout);
     }
     rspice_app_workbench::workbench::chrome::document_bar::show(root, app, layout);
-    SheetsFeature::show_sheet_strip(&mut features::cx::<SheetsFeature>(app), root, layout);
     docks::show_console(root, app, layout);
 
     let t = Tokens::get(ctx);
