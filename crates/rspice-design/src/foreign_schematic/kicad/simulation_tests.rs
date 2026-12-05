@@ -145,6 +145,29 @@ fn sim_fields_and_references_choose_the_device_kicad_simulates() {
     );
 }
 
+/// An older KiCad schematic states a source's waveform in its Value field
+/// alone. KiCad's netlist writes it after `DC` (`DC SINE(0 1.5 1k 0 0 0 0)`),
+/// where ngspice reads a sine: the import is that sine, not an expression.
+#[test]
+fn a_waveform_in_a_source_s_value_is_the_waveform_kicad_simulates() {
+    let text = schematic_with(&[placed_with(
+        "Device:R",
+        "V1",
+        "SINE(0 1.5 1k 0 0 0 0)",
+        "50.8 50.8 0",
+        &[("Sim.Pins", "1=1 2=2")],
+    )]);
+    let imported = import(&text);
+    let source = imported
+        .document
+        .components
+        .iter()
+        .find(|component| component.name == "V1")
+        .expect("V1");
+    assert_eq!(source.kind, ComponentType::VoltageSourceSin);
+    assert_eq!(source.value, "SIN(0 1.5 1k 0 0 0 0)");
+}
+
 #[test]
 fn a_pwr_flag_joins_nothing_and_a_ground_draws_kicad_s_symbol() {
     let text = schematic_with(&[

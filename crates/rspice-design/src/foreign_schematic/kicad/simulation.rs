@@ -374,6 +374,20 @@ pub(super) fn inferred_value(value: &str) -> String {
     }
 }
 
+/// Whether a source's Value field starts with a SPICE waveform, as an older
+/// KiCad schematic states one (`SINE(0 1.5 1k)`).
+fn names_a_waveform(value: &str) -> bool {
+    let word = value
+        .split(|c: char| c == '(' || c.is_whitespace())
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    matches!(
+        word.as_str(),
+        "SIN" | "SINE" | "PULSE" | "EXP" | "PWL" | "SFFM"
+    )
+}
+
 fn braced(value: &str) -> String {
     let value = value.trim();
     if value.starts_with('{') {
@@ -411,6 +425,10 @@ fn source_text(
                 .unwrap_or(value);
             if value.is_empty() || value.contains('=') {
                 "0".to_owned()
+            } else if names_a_waveform(value) {
+                // KiCad writes a Value it cannot read as a level after
+                // `DC`, where ngspice reads the waveform it names.
+                format!("DC {value}")
             } else {
                 inferred_value(value)
             }
