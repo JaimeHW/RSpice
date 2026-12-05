@@ -1237,9 +1237,11 @@ pub fn fact_label_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>) 
 /// facts on the page share. The fact whose linked value was followed, by a
 /// click or by Enter on it.
 ///
-/// A linked value is underlined faintly, and in its own colour under the
-/// pointer; its hover says what following it does. A marked value's mark
-/// hangs in front of it, in the label column's last [`FACT_MARK_ROOM`].
+/// A linked value is underlined only while the pointer is over it or it
+/// has the keyboard's focus, as only a strip's tabs are underlined at
+/// rest; the pointing hand and its hover say what following it does. A
+/// marked value's mark hangs in front of it, in the label column's last
+/// [`FACT_MARK_ROOM`].
 pub fn fact_rows_on(ui: &mut Ui, facts: &[Fact<'_>], label_width: f32) -> Option<usize> {
     let t = Tokens::get(ui.ctx());
     let font = fact_font();
@@ -1304,16 +1306,13 @@ pub fn fact_rows_on(ui: &mut Ui, facts: &[Fact<'_>], label_width: f32) -> Option
             link.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), fact.value)
             });
-            let underline = if link.hovered() || link.has_focus() {
-                t.color.text
-            } else {
-                t.color.border_strong
-            };
-            painter.with_clip_rect(slot.value).hline(
-                words.x_range(),
-                words.bottom() - 0.5,
-                Stroke::new(1.0, underline),
-            );
+            if link.hovered() || link.has_focus() {
+                painter.with_clip_rect(slot.value).hline(
+                    words.x_range(),
+                    words.bottom() - 0.5,
+                    Stroke::new(1.0, t.color.text),
+                );
+            }
             theme::paint_focus_ring(ui, &link, link.rect);
             if link.clicked() {
                 followed = Some(index);
