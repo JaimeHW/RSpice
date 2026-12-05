@@ -775,6 +775,15 @@ impl ResultsWindow {
         )
     }
 
+    /// Whether the result history, with the documents that view it, waits
+    /// for its own write.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn results_unsaved(&self) -> bool {
+        rspice_app_services::workbench::lifecycle::project_lifecycle::results_unsaved(
+            &self.app.state,
+        )
+    }
+
     /// Click `node`, as AccessKit's default action does; the last frame's
     /// nodes.
     fn click(
@@ -1749,11 +1758,11 @@ fn the_bars_zoom_in_magnifies_a_document_pane_and_its_fit_lets_go() {
     );
 }
 
-/// An edit to one of two saved documents marks that document's tab and not
-/// the other's, and saving the project clears the mark.
+/// An edit to one of two saved documents is written with the results they
+/// view, as a run is: it marks no tab and leaves the project saved.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn an_edit_marks_only_its_own_documents_tab_until_the_project_is_saved() {
+fn an_edit_to_a_saved_document_marks_no_tab_and_leaves_the_project_saved() {
     let mut window = ResultsWindow::new();
     let first = window.create("Review A").expect("A commits");
     window.create("Review B").expect("B commits");
@@ -1785,18 +1794,10 @@ fn an_edit_marks_only_its_own_documents_tab_until_the_project_is_saved() {
             ],
         )
         .expect("A takes the edit");
-    assert!(window.project_unsaved());
-    assert_eq!(
-        strip_tabs::marks(&window.frames(Vec::new())),
-        [
-            (run.clone(), false),
-            ("Review A".to_owned(), true),
-            ("Review B".to_owned(), false),
-        ],
-        "only the edited document's tab is marked"
+    assert!(
+        window.results_unsaved(),
+        "the edit waits for the results' write"
     );
-
-    window.save();
     assert!(!window.project_unsaved());
     assert_eq!(
         strip_tabs::marks(&window.frames(Vec::new())),
@@ -1805,7 +1806,7 @@ fn an_edit_marks_only_its_own_documents_tab_until_the_project_is_saved() {
             ("Review A".to_owned(), false),
             ("Review B".to_owned(), false),
         ],
-        "saving leaves a mark behind"
+        "an edit to a saved document marked a tab"
     );
 }
 
@@ -1821,10 +1822,10 @@ fn plot(state: &mut crate::workbench::app_state::AppState, expression: &str) {
     state.results.calculator_panel = panel;
 }
 
-/// An expression the calculator plots is kept by the view in front. On the
-/// run's tab the run's working view keeps it: no document's tab is marked
-/// and the project reads unsaved. On a saved document's tab that document
-/// keeps it, and its tab alone is marked.
+/// An expression the calculator plots is kept by the view in front: on the
+/// run's tab the run's working view keeps it, on a saved document's tab that
+/// document. Either way it waits for the results' own write, and no tab is
+/// marked.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_plotted_expression_is_kept_by_the_view_in_front() {
@@ -1849,7 +1850,8 @@ fn a_plotted_expression_is_kept_by_the_view_in_front() {
 
     plot(&mut window.app.state, "V(out)*2");
     assert_eq!(window.app.state.prompt_text(), Some("Plotted V(out)*2"));
-    assert!(window.project_unsaved(), "the plotted trace is not unsaved");
+    assert!(window.results_unsaved(), "the plotted trace is not kept");
+    assert!(!window.project_unsaved());
     assert_eq!(
         strip_tabs::marks(&window.frames(Vec::new())),
         [(run.clone(), false), ("Review A".to_owned(), false)],
@@ -1885,8 +1887,8 @@ fn a_plotted_expression_is_kept_by_the_view_in_front() {
     );
     assert_eq!(
         strip_tabs::marks(&window.frames(Vec::new())),
-        [(run, false), ("Review A".to_owned(), true)],
-        "only the document in front is marked"
+        [(run, false), ("Review A".to_owned(), false)],
+        "an expression on a saved document marked its tab"
     );
 }
 

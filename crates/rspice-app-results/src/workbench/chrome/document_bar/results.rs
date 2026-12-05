@@ -142,9 +142,11 @@ fn browser_view_tab(run: &SimulationRun) -> WorkspaceDocument {
 pub struct ListedDocument {
     pub id: crate::product::ResultDocumentId,
     pub title: String,
-    /// Whether it holds edits the project has not saved. Only its own edits
-    /// count: what the reader does in the quick view edits its run's working
-    /// view, which has no tab to mark; the project's unsaved state shows it.
+    /// Whether it holds edits the project has not saved: only its own, since
+    /// what the reader does in the quick view edits its run's working view,
+    /// which has no tab. Only in the browser: on the desktop a saved document
+    /// is written with the results it views as it changes, and never waits
+    /// for a save.
     pub dirty: bool,
 }
 
@@ -158,9 +160,10 @@ pub fn saved_documents(model: &Model) -> Vec<ListedDocument> {
         .map(|document| ListedDocument {
             id: document.id(),
             title: document.title().to_owned(),
-            dirty: content
-                .visualization_documents_modified
-                .contains(&document.id()),
+            dirty: cfg!(target_arch = "wasm32")
+                && content
+                    .visualization_documents_modified
+                    .contains(&document.id()),
         })
         .collect()
 }
