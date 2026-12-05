@@ -964,7 +964,8 @@ impl Builder<'_> {
             .flat_map(|(text, ..)| text.split_whitespace())
             .eq(component.value.split_whitespace());
         // A lone text that is the part's value letters as the value.
-        if spelled && pieces.len() == 1 && !source {
+        let letters_the_value = spelled && pieces.len() == 1 && !source;
+        if letters_the_value {
             pieces.clear();
         }
         // Texts that say other than the part's value (a source's waveform,
@@ -974,9 +975,12 @@ impl Builder<'_> {
         let unshown =
             |window: Option<&ForeignWindow>| window.map_or(windowed, |window| window.hidden);
         // A value window letters the `Value` attribute and nothing else: the
-        // model a symbol's `SpiceModel` names stays on the part, unlettered.
+        // model a symbol's `SpiceModel` names stays on the part, unlettered,
+        // unless the drawing letters that very name (KiCad's Value of a part
+        // whose Sim.Name it is).
         let valueless = windowed
             && pieces.is_empty()
+            && !letters_the_value
             && attribute(&attributes, "Value").is_none_or(|text| text.trim().is_empty());
         let hidden = (
             unshown(name),

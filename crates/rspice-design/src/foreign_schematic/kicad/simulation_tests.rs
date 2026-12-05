@@ -248,4 +248,18 @@ fn a_subcircuit_s_pins_follow_its_subckt_line() {
         sheet_point(50.8, 54.61),
         "{terminals:?}"
     );
+    // KiCad letters the part's Value, here the subcircuit's own name, and so
+    // does the import.
+    let part = imported
+        .document
+        .components
+        .iter()
+        .find(|component| component.name == "U1")
+        .expect("U1");
+    assert_eq!(part.value, "AMP");
+    assert!(
+        part.display_mode.show_value(Default::default()),
+        "{:?}",
+        part.display_mode
+    );
 }
