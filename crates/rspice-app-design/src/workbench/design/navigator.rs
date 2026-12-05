@@ -54,7 +54,6 @@ pub mod symbol;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests;
 
-
 fn nav_row_indented_mono_response(
     ui: &mut Ui,
     icon: WorkbenchIcon,
