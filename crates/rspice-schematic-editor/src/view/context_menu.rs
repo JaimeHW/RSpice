@@ -231,7 +231,7 @@ impl MenuBinding for ContextMenuBinding {
 }
 
 /// What a menu row runs, as the surface needs to know it: whether the row
-/// turns the menu to its Arrange page instead, and what choosing one of the
+/// turns the menu to one of its pages instead, and what choosing one of the
 /// objects under a long press asks for.
 pub trait MenuAction: Copy + PartialEq {
     fn turns_page(self) -> bool {
@@ -291,18 +291,21 @@ pub struct ContextMenuView<B = ContextMenuBinding, A = ContextAction> {
     /// The objects a long press landed on, in pick order, when two or more
     /// did. They head the menu, so a finger can take the one underneath.
     pub choices: Vec<ChooserRow>,
-    /// The Arrange page, which the `Arrange` row turns the menu to.
-    pub arrange: Vec<ContextEntry<ContextCommand<A>>>,
+    /// The pages rows turn the menu to, each under the action of the row
+    /// that turns to it: the Arrange page.
+    pub pages: Vec<MenuPage<A>>,
 }
+
+/// A page of a menu, and the action of the row that turns the menu to it.
+pub type MenuPage<A = ContextAction> = (A, Vec<ContextEntry<ContextCommand<A>>>);
 
 impl<B, A> ContextMenuView<B, A> {
     /// The rows and rules the menu shows: the choices and the entries, or
-    /// on the Arrange page its Back row and its commands.
-    fn shape(&self, arranging: bool) -> Vec<ContextEntry<()>> {
-        let (heading, entries) = if arranging {
-            (1, &self.arrange)
-        } else {
-            (self.choices.len().min(MAX_ROWS), &self.entries)
+    /// on a page its Back row and its commands.
+    fn shape(&self, page: Option<usize>) -> Vec<ContextEntry<()>> {
+        let (heading, entries) = match page.and_then(|page| self.pages.get(page)) {
+            Some((_, entries)) => (1, entries),
+            None => (self.choices.len().min(MAX_ROWS), &self.entries),
         };
         std::iter::repeat_n(ContextEntry::Command(()), heading)
             .chain((heading > 0).then_some(ContextEntry::Separator))
@@ -314,21 +317,27 @@ impl<B, A> ContextMenuView<B, A> {
     }
 }
 
-fn arrange_page_id() -> egui::Id {
-    egui::Id::new("rspice.schematic.context_menu.arrange_page")
+fn page_id() -> egui::Id {
+    egui::Id::new("rspice.schematic.context_menu.page")
 }
 
-/// Whether the open menu shows its Arrange page.
-fn arranging<B, A>(ctx: &Context, view: &ContextMenuView<B, A>) -> bool {
-    !view.arrange.is_empty() && ctx.data(|data| data.get_temp(arrange_page_id()).unwrap_or(false))
+/// Which of its pages the open menu shows, if it shows one.
+fn open_page<B, A>(ctx: &Context, view: &ContextMenuView<B, A>) -> Option<usize> {
+    ctx.data(|data| data.get_temp::<usize>(page_id()))
+        .filter(|page| *page < view.pages.len())
 }
 
-/// Turn the menu to its Arrange page or back, with the page's first row
+/// Turn the menu to one of its pages or back, with the page's first row
 /// focused for the keyboard.
-fn turn_page(ctx: &Context, arrange: bool) {
+fn turn_page(ctx: &Context, page: Option<usize>) {
     ctx.data_mut(|data| {
-        data.insert_temp(arrange_page_id(), arrange);
-        data.insert_temp(arrange_page_id().with("focus"), true);
+        match page {
+            Some(page) => {
+                data.insert_temp(page_id(), page);
+            }
+            None => data.remove::<usize>(page_id()),
+        }
+        data.insert_temp(page_id().with("focus"), true);
     });
     ctx.request_repaint();
 }
@@ -382,8 +391,8 @@ pub fn close<B: MenuBinding>(response: &Response) {
         data.remove::<ContextInvocation>(popup_id.with("invocation"));
         data.remove::<egui::Pos2>(popup_id.with("surface-anchor"));
         data.remove::<B>(popup_id.with("source"));
-        data.remove::<bool>(arrange_page_id());
-        data.remove::<bool>(arrange_page_id().with("focus"));
+        data.remove::<usize>(page_id());
+        data.remove::<bool>(page_id().with("focus"));
     });
 }
 
@@ -402,7 +411,7 @@ pub fn show<B: MenuBinding, A: MenuAction>(
     if opened_this_frame {
         ctx.data_mut(|data| {
             data.insert_temp(source_id, view.binding.clone());
-            data.remove::<bool>(arrange_page_id());
+            data.remove::<usize>(page_id());
         });
         if opening.secondary_clicked {
             if let Some(anchor) = anchor {
@@ -430,7 +439,7 @@ pub fn show<B: MenuBinding, A: MenuAction>(
     let invocation = ctx
         .data(|data| data.get_temp::<ContextInvocation>(invocation_id))
         .unwrap_or(ContextInvocation::Pointer);
-    let page = arranging(ctx, view);
+    let page = open_page(ctx, view);
     let geometry = SurfaceGeometry {
         header: if view.summary.is_some() {
             HEADER_HEIGHT
@@ -446,8 +455,8 @@ pub fn show<B: MenuBinding, A: MenuAction>(
         .corner_radius(CornerRadius::same(geometry.radius))
         .shadow(context_shadow(&t));
 
-    // Every row that acts closes the menu itself. A click on the Arrange row
-    // or Back turns the page instead, and a click on a disabled row or the
+    // Every row that acts closes the menu itself. A click on a row that
+    // turns a page, or on Back, turns the page instead, and a click on a disabled row or the
     // header does nothing, so only a click outside dismisses the menu.
     let mut popup = rspice_ui_kit::widgets::context_menu_popup(response)
         .id(popup_id)
@@ -537,16 +546,16 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
     let mut keyboard_or_pointer_action = None;
     // A page turned on the last frame focuses its first row on this one.
     let page_turned = ui.ctx().data_mut(|data| {
-        data.remove_temp::<bool>(arrange_page_id().with("focus"))
+        data.remove_temp::<bool>(page_id().with("focus"))
             .unwrap_or(false)
     });
-    let arranging = arranging(ui.ctx(), view);
-    let choices = if arranging {
+    let page = open_page(ui.ctx(), view).and_then(|page| view.pages.get(page));
+    let choices = if page.is_some() {
         &[][..]
     } else {
         &view.choices[..]
     };
-    if arranging {
+    if page.is_some() {
         let response = ui
             .push_id("schematic-context-back", |ui| {
                 menu_item(
@@ -564,7 +573,7 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
             })
             .inner;
         if menu_row_keyboard_activated(ui, &response) || response.clicked() {
-            turn_page(ui.ctx(), false);
+            turn_page(ui.ctx(), None);
         }
         rows.push(ContextRow {
             response,
@@ -591,11 +600,7 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
     if !choices.is_empty() {
         rspice_ui_kit::widgets::menu_separator(ui);
     }
-    let entries = if arranging {
-        &view.arrange
-    } else {
-        &view.entries
-    };
+    let entries = page.map_or(&view.entries, |(_, entries)| entries);
     for entry in entries {
         match entry {
             ContextEntry::Separator => rspice_ui_kit::widgets::menu_separator(ui),
@@ -634,7 +639,11 @@ pub fn render_context_contents<B: MenuBinding, A: MenuAction>(
                 rows.push(ContextRow { response, enabled });
                 if activated && command.action.turns_page() {
                     // A page turn, not a command: the menu stays open.
-                    turn_page(ui.ctx(), true);
+                    let page = view
+                        .pages
+                        .iter()
+                        .position(|(action, _)| *action == command.action);
+                    turn_page(ui.ctx(), page);
                 } else if activated && keyboard_or_pointer_action.is_none() {
                     keyboard_or_pointer_action = Some(command.action);
                 }

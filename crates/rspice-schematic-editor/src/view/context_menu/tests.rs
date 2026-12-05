@@ -35,7 +35,7 @@ fn one_row_view(summary: Option<String>) -> ContextMenuView {
             checked: None,
         })],
         choices: Vec::new(),
-        arrange: Vec::new(),
+        pages: Vec::new(),
     }
 }
 

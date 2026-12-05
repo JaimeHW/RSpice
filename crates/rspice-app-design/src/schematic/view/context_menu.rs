@@ -2403,7 +2403,7 @@ pub fn context_menu_view(
     Some(ContextMenuView {
         summary: menu_summary(state, binding.target),
         entries: resolve(&menu_entries(state, binding.target)),
-        arrange: resolve(ARRANGE_ENTRIES),
+        pages: vec![(ContextAction::Arrange, resolve(ARRANGE_ENTRIES))],
         binding,
         choices: ctx
             .data(|data| data.get_temp::<Vec<ChooserRow>>(choices_id()))

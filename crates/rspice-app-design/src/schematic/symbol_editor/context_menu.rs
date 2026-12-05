@@ -289,7 +289,7 @@ fn menu_view(
         binding,
         entries,
         choices: Vec::new(),
-        arrange: Vec::new(),
+        pages: Vec::new(),
     })
 }
 
