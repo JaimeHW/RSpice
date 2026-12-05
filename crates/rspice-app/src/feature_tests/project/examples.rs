@@ -173,3 +173,33 @@ fn open_hands_back_the_selected_example_and_closes_the_dialog() {
         components
     );
 }
+
+/// An example saved to a file opens again with nothing unsaved: what the
+/// file holds is what the window shows, so Close asks nothing and Revert has
+/// nothing to restore.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_saved_example_opens_again_with_nothing_unsaved() {
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::dirty_documents_fresh;
+    use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+
+    for example in EXAMPLES {
+        let folder = unique_temp_dir("saved-example");
+        let file = folder.join("example.rspiceproj");
+        let mut saved = RSpiceApp::test_instance();
+        create_example_project(&mut saved.state, example).expect("the example opens");
+        assert!(saved.state.save_project_to_path(&file), "{}", example.name);
+        drop(saved);
+
+        let mut app = RSpiceApp::test_instance();
+        assert!(app.state.load_project_from_path(&file), "{}", example.name);
+        let unsaved: Vec<String> = dirty_documents_fresh(&app.state)
+            .iter()
+            .map(|document| document.label())
+            .collect();
+        assert!(unsaved.is_empty(), "{}: {unsaved:?}", example.name);
+        assert!(app.state.closing_loses_nothing(), "{}", example.name);
+        drop(app);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}

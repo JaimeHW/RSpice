@@ -790,20 +790,33 @@ fn build_opamp_inverter(doc: &mut SchematicDocument) {
 // Helper Functions
 // =============================================================================
 
+/// The id after every one the drawing holds. Parts, wires and labels share
+/// one run of ids, as they do when drawn in the editor: a label that took a
+/// part's id would be given another when the saved example is read back, and
+/// the example would open with a change nobody made.
+fn next_id(doc: &SchematicDocument) -> u64 {
+    doc.components
+        .iter()
+        .map(|component| component.id)
+        .chain(doc.wires.iter().map(|wire| wire.id))
+        .chain(doc.net_labels.iter().map(|label| label.id))
+        .max()
+        .unwrap_or(0)
+        + 1
+}
+
 /// Add a wire with the given points to the schematic
 fn add_wire(doc: &mut SchematicDocument, points: Vec<Point>) {
     if points.len() < 2 {
         return;
     }
-    let wire_id = doc.wires.len() as u64 + 1;
-    let wire = Wire::new(wire_id, points);
+    let wire = Wire::new(next_id(doc), points);
     doc.wires.push(wire);
 }
 
 /// Name a net at a point on a wire (also names the node in the netlist and
 /// the resulting waveforms).
 fn add_label(doc: &mut SchematicDocument, pos: Point, name: &str) {
-    let label_id = doc.net_labels.len() as u64 + 1;
-    doc.net_labels
-        .push(crate::state::NetLabel::new(label_id, pos, name));
+    let label = crate::state::NetLabel::new(next_id(doc), pos, name);
+    doc.net_labels.push(label);
 }
