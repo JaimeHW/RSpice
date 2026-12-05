@@ -541,11 +541,11 @@ fn probe_visual_statuses(state: &CanvasFacts<'_>) -> ProbeMaterializationStatuse
 /// A version-keyed cache of our own would be wrong as well as redundant: net
 /// identity moves with instance values and port parameters, which deliberately
 /// do not advance the schematic topology version.
-type OffSheetReferences = std::sync::Arc<HashMap<u64, String>>;
+pub(super) type OffSheetReferences = std::sync::Arc<HashMap<u64, String>>;
 
 /// [`Model::off_sheet_partner_references`], kept while the design
 /// management and the drawing stand still.
-fn off_sheet_references(ctx: &egui::Context, model: &Model) -> OffSheetReferences {
+pub(super) fn off_sheet_references(ctx: &egui::Context, model: &Model) -> OffSheetReferences {
     let key = (
         model.workspace.content.design_management.revision(),
         model.workspace.content.active_schematic_reference().key(),

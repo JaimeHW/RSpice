@@ -5,9 +5,10 @@
 
 use crate::state::{Point, SheetId};
 use crate::workbench::app::actions::workspace::NavigationParts;
+use crate::workbench::app_state::Model;
 use crate::workbench::framework::requests::ShowOnSchematic;
 use rspice_design::schematic::selection::Selection;
-use rspice_schematic_editor::view::net_labels::partner_reference_at;
+use rspice_schematic_editor::view::net_labels::{partner_reference_at, partner_reference_rect};
 use rspice_schematic_editor::view::viewport::Viewport;
 
 use super::parts::CanvasParts;
@@ -70,4 +71,25 @@ pub(super) fn follow_partner_reference(
         .navigation_parts(state.model, state.workbench, state.runs);
     show_partner(navigation, place.sheet, place.connector, place.at);
     true
+}
+
+/// Whether `pointer` rests on the reference lettered after an off-sheet
+/// connector's tab, where a click follows to the partner and the cursor is
+/// a hand, as over an intersheet reference in KiCad.
+pub(super) fn on_partner_reference(
+    ctx: &egui::Context,
+    model: &Model,
+    viewport: &Viewport,
+    pointer: egui::Pos2,
+) -> bool {
+    let references = super::scene::off_sheet_references(ctx, model);
+    if references.is_empty() {
+        return false;
+    }
+    model.schematic.document().net_labels.iter().any(|label| {
+        references.get(&label.id).is_some_and(|lettered| {
+            partner_reference_rect(ctx, viewport, label, lettered)
+                .is_some_and(|rect| rect.contains(pointer))
+        })
+    })
 }

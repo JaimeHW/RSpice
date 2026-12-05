@@ -187,12 +187,16 @@ pub struct CanvasCursorContext {
     pub shelf_drop: Option<bool>,
     /// The selection is being dragged.
     pub moving_selection: bool,
+    /// The pointer rests on the reference lettered after an off-sheet
+    /// connector's tab, which a click follows to the partner.
+    pub on_partner_reference: bool,
     pub tool: Tool,
 }
 
 impl CanvasCursorContext {
     /// The canvas cursor: the first that applies of panning, pan armed, zoom
-    /// box, shelf drop, moving the selection, and the tool's own cursor.
+    /// box, shelf drop, moving the selection, a hand over a partner
+    /// reference Select would follow, and the tool's own cursor.
     pub const fn cursor(&self) -> egui::CursorIcon {
         if self.panning {
             egui::CursorIcon::Grabbing
@@ -208,6 +212,8 @@ impl CanvasCursorContext {
             }
         } else if self.moving_selection {
             egui::CursorIcon::Move
+        } else if self.on_partner_reference && matches!(self.tool, Tool::Select) {
+            egui::CursorIcon::PointingHand
         } else {
             self.tool.cursor()
         }
