@@ -22,10 +22,14 @@ fn multi_document_netlist_state() -> AppState {
 
 /// Two open views that would read alike, one cell's name in two
 /// libraries, name their library on their tabs; a tab no other reads like
-/// keeps its short name.
+/// keeps its short name. The title bar and the window name the one in front
+/// as its tab does.
 #[test]
 fn tabs_that_would_read_alike_name_their_library() {
     use rspice_app_design::workbench::chrome::document_bar::design::design_documents;
+    use rspice_app_design::workbench::chrome::title_bar::design::{
+        design_title_cell, window_title_cell,
+    };
     use rspice_app_state::state::{CellViewRef, OpenCellView};
 
     let mut state = AppState::default();
@@ -51,6 +55,15 @@ fn tabs_that_would_read_alike_name_their_library() {
             "amp \u{b7} schematic",
         ]
     );
+    state.model.workspace.content.active_view = CellViewRef::new("vendor", "filter", "schematic");
+    assert_eq!(
+        design_title_cell(&state.model),
+        "vendor/filter \u{b7} schematic"
+    );
+    assert_eq!(window_title_cell(&state.model), "vendor/filter");
+    state.model.workspace.content.active_view = CellViewRef::new("user", "amp", "schematic");
+    assert_eq!(design_title_cell(&state.model), "amp \u{b7} schematic");
+    assert_eq!(window_title_cell(&state.model), "amp");
 }
 
 #[test]

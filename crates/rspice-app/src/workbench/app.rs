@@ -759,12 +759,14 @@ impl RSpiceApp {
         } else {
             ""
         };
-        let view = &self.state.model.workspace.content.active_view;
+        let cell = rspice_app_design::workbench::chrome::title_bar::design::window_title_cell(
+            &self.state.model,
+        );
         // A symbol edited in place is named with the instance it stands at.
         let document = in_place_session(&self.state.design.symbol.in_place, &self.state.model)
             .map_or_else(
-                || view.cell.clone(),
-                |session| format!("{} in place on {}", view.cell, session.instance_name),
+                || cell.clone(),
+                |session| format!("{cell} in place on {}", session.instance_name),
             );
         let title = format!(
             "{document}{dirty} — {} — RSpice",
