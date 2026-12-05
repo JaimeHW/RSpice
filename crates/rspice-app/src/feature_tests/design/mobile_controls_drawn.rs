@@ -546,6 +546,43 @@ fn a_pinch_that_starts_on_the_selection_zooms_and_leaves_it() {
     );
 }
 
+/// A pinch made with one finger resting still, as a thumb rests, zooms and
+/// nothing else: held past the long-press time, that finger opens no menu
+/// and selects nothing under it.
+#[test]
+fn a_pinch_with_one_finger_still_opens_no_menu() {
+    let mut finger = Finger::new(Vec2::new(1024.0, 768.0));
+    finger.resistor(Point::new(300, 200));
+    let still = finger.screen(Point::new(300, 200));
+    let moving = still + egui::vec2(150.0, 100.0);
+    let zoom = finger.app.state.model.schematic.session.editor.zoom;
+
+    finger.down(still);
+    finger.frame(vec![Finger::touch_id(2, TouchPhase::Start, moving)]);
+    let mut to = moving;
+    for _ in 0..10 {
+        to += egui::vec2(8.0, 0.0);
+        finger.frame_after(
+            0.1,
+            vec![
+                Finger::touch(TouchPhase::Move, still),
+                Finger::touch_id(2, TouchPhase::Move, to),
+            ],
+        );
+        assert!(
+            finger.find("Schematic selection").is_none(),
+            "no menu opened during the pinch"
+        );
+    }
+    finger.frame(vec![Finger::touch_id(2, TouchPhase::End, to)]);
+    finger.up(still);
+    finger.frame(Vec::new());
+
+    assert!(finger.find("Schematic selection").is_none());
+    assert!(finger.selection().is_empty(), "nothing was selected");
+    assert!(finger.app.state.model.schematic.session.editor.zoom > zoom * 1.2);
+}
+
 /// The add latch stands in for Shift: a tap takes an object into the
 /// selection or out of it.
 #[test]
