@@ -46,6 +46,8 @@ const GROUND_NETS: [&str; 2] = ["GND", "0"];
 pub const SHEET_FILE_FIELD: &str = "Sheetfile";
 /// The field a sheet symbol carries the hierarchical path inside it in.
 pub const SHEET_PATH_FIELD: &str = "Sheetpath";
+/// The field that keeps a part out of the simulation when it reads `0`.
+pub const SIM_ENABLE_FIELD: &str = "Sim.Enable";
 
 impl KicadSchematic {
     /// The drawing in the shared record set every importer reads, as the
@@ -479,6 +481,10 @@ fn sheet_symbol(sheet: &Sheet, path: &str) -> ForeignSymbol {
                 name: SHEET_PATH_FIELD.to_owned(),
                 value: format!("{path}/{}", sheet.uuid),
             },
+            ForeignAttribute {
+                name: SIM_ENABLE_FIELD.to_owned(),
+                value: if sheet.exclude_from_sim { "0" } else { "1" }.to_owned(),
+            },
         ],
         windows: Vec::new(),
         value_pieces: Vec::new(),
@@ -569,6 +575,17 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSy
             .find(|(name, _)| name.eq_ignore_ascii_case("Reference"))
     {
         value.clone_from(&instance.reference);
+    }
+    // KiCad 7 kept a part out of the simulation with `Sim.Enable` 0; later
+    // versions say `exclude_from_sim`, which the field now states.
+    if symbol.exclude_from_sim {
+        match fields
+            .iter_mut()
+            .find(|(name, _)| name.eq_ignore_ascii_case(SIM_ENABLE_FIELD))
+        {
+            Some((_, value)) => "0".clone_into(value),
+            None => fields.push((SIM_ENABLE_FIELD.to_owned(), "0".to_owned())),
+        }
     }
     let resolved = fields
         .iter()

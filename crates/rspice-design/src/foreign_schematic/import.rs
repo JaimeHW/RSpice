@@ -20,7 +20,7 @@ use rspice_design_model::symbol_pin::SymbolPinSide;
 use super::behaviour::qspice_behaviour;
 use super::directives::{defined_model_names, foreign_directive_cards, text_block_cards};
 use super::functional::{Functional, FunctionalPlan, SourceNets, ltspice_gate, ltspice_opamp};
-use super::kicad::drawing::{SHEET_FILE_FIELD, SHEET_PATH_FIELD};
+use super::kicad::drawing::{SHEET_FILE_FIELD, SHEET_PATH_FIELD, SIM_ENABLE_FIELD};
 use super::mapping::{
     LTSPICE_AWAITING_NATIVE_PARTS, NativeKind, NativeMapping, ltspice_builtin_definition,
     native_mapping, qspice_refusal, source_value, spice_text, spice_tokens,
@@ -739,6 +739,16 @@ impl Builder<'_> {
         }
         if self.document.components.len() > placed {
             self.letter_like_the_drawing(symbol, &definition, windowed);
+            // A KiCad part kept out of the simulation is drawn and not run.
+            if tool == ForeignTool::Kicad
+                && symbol
+                    .attribute(SIM_ENABLE_FIELD)
+                    .is_some_and(|enabled| enabled.trim() == "0")
+            {
+                for part in &mut self.document.components[placed..] {
+                    part.set_excluded_from_simulation(true);
+                }
+            }
         }
     }
 

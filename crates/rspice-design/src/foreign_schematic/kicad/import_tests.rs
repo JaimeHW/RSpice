@@ -476,3 +476,32 @@ fn a_bus_its_entries_and_a_no_connect_come_across_as_kicad_draws_them() {
     assert_eq!(marked("R1"), ["-"]);
     assert!(marked("R2").is_empty());
 }
+
+/// A part KiCad keeps out of the simulation is drawn and kept out of it,
+/// whether KiCad says so as `exclude_from_sim` or as KiCad 7's `Sim.Enable`.
+#[test]
+fn a_part_kicad_excludes_from_simulation_is_drawn_and_not_run() {
+    let excluded = placed("Device:R", "R1", "1k", "101.6 50.8 0").replacen(
+        "(unit 1)",
+        "(unit 1) (exclude_from_sim yes)",
+        1,
+    );
+    let disabled = placed("Device:R", "R2", "1k", "127 50.8 0").replacen(
+        "(unit 1)",
+        r#"(unit 1) (property "Sim.Enable" "0" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"#,
+        1,
+    );
+    let text = schematic(&[
+        excluded,
+        disabled,
+        placed("Device:R", "R3", "1k", "152.4 50.8 0"),
+    ]);
+    let imported = import(&text);
+    let excluded = imported
+        .document
+        .components
+        .iter()
+        .map(|part| (part.name.as_str(), part.is_excluded_from_simulation()))
+        .collect::<Vec<_>>();
+    assert_eq!(excluded, [("R1", true), ("R2", true), ("R3", false)]);
+}
