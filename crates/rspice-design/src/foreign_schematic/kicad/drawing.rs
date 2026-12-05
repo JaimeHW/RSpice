@@ -1007,7 +1007,9 @@ fn names_the_part(field: &str) -> bool {
 }
 
 /// The fields a placed symbol hides that RSpice keeps nowhere: any but its
-/// reference, value and simulation fields, when they say anything.
+/// reference, value and simulation fields, when they say anything. A field
+/// still named `Fieldname` and lettered `Value`, as an added field starts,
+/// says nothing anyone set.
 fn dropped_fields(symbol: &Symbol) -> impl Iterator<Item = &str> {
     symbol
         .properties
@@ -1019,6 +1021,7 @@ fn dropped_fields(symbol: &Symbol) -> impl Iterator<Item = &str> {
                 && !field.name.to_ascii_lowercase().starts_with("sim.")
                 && !value.is_empty()
                 && value != "~"
+                && (field.name != "Fieldname" || value != "Value")
         })
         .map(|field| field.name.as_str())
 }

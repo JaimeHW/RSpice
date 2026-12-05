@@ -656,7 +656,8 @@ fn sheet_symbols_of_one_file_are_one_cell_whatever_their_boxes() {
 
 /// A field KiCad shows beyond the reference and value is lettered as KiCad
 /// shows it, where and as it stands there; a hidden one RSpice keeps
-/// nowhere is left out and counted.
+/// nowhere is left out and counted, unless it is empty or an added field
+/// nobody named or filled in.
 #[test]
 fn a_shown_extra_field_is_lettered_where_kicad_shows_it_and_hidden_ones_are_counted() {
     use crate::schematic::value_label::value_pieces;
@@ -668,6 +669,7 @@ fn a_shown_extra_field_is_lettered_where_kicad_shows_it_and_hidden_ones_are_coun
 			(property "Rating" "0.25W" (at 99.06 54.61 0) (show_name yes) (effects (font (size 1.016 1.016)) (justify right)))
 			(property "Footprint" "R_0805" (at 101.6 50.8 0) (effects (font (size 1.27 1.27)) (hide yes)))
 			(property "Datasheet" "" (at 101.6 50.8 0) (effects (font (size 1.27 1.27)) (hide yes)))
+			(property "Fieldname" "Value" (at 101.6 50.8 0) (effects (font (size 1.27 1.27)) (hide yes)))
 			(property "Sim.Device" "R" (at 101.6 50.8 0) (effects (font (size 1.27 1.27)) (hide yes))))"#
         .to_owned()]);
     let imported = import(&text);
