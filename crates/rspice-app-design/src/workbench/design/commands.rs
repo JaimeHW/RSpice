@@ -14,6 +14,7 @@
 //! the shell's order, menus, palette and shortcut profile read of it.
 
 use egui::Key;
+use rspice_design::schematic::select_same::SameCriterion;
 use rspice_vocabulary::quantity::ESeries;
 
 use crate::schematic::view::sheet_visibility::{SchematicObjectKind, SelectionFilterKind};
@@ -202,6 +203,14 @@ pub enum DesignCommand {
     /// Let a click, a box and Select all take one kind of object, or keep it
     /// out: the schematic's selection filter.
     SelectionFilter(SelectionFilterKind),
+    /// Select every object on the active sheet that is the same as one
+    /// object, by one criterion, in place of the selection: the object the
+    /// menu was opened on, else the one selected, else the one under the
+    /// pointer.
+    SelectSame(SameCriterion),
+    /// List in Find every object of the design that is the same as that
+    /// object: a part's cell and value, a net label's name.
+    FindSameInDesign,
     /// Open the properties of what is selected: the one object's form, one
     /// form over several instances, or the symbol's Inspector.
     ObjectProperties,
@@ -462,7 +471,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 116] = [
+    pub const ALL: [Self; 123] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -557,6 +566,13 @@ impl DesignCommand {
         Self::SelectionFilter(SelectionFilterKind::WiresAndBuses),
         Self::SelectionFilter(SelectionFilterKind::NetLabels),
         Self::SelectionFilter(SelectionFilterKind::NotesShapesAndProbes),
+        Self::SelectSame(SameCriterion::Cell),
+        Self::SelectSame(SameCriterion::Value),
+        Self::SelectSame(SameCriterion::Model),
+        Self::SelectSame(SameCriterion::Name),
+        Self::SelectSame(SameCriterion::Net),
+        Self::SelectSame(SameCriterion::Kind),
+        Self::FindSameInDesign,
         Self::ObjectProperties,
         Self::MoveSelection,
         Self::StretchSelection,
@@ -692,6 +708,13 @@ impl DesignCommand {
             Self::SelectionFilter(SelectionFilterKind::NotesShapesAndProbes) => {
                 CommandKey::new("selection-filter-annotations")
             }
+            Self::SelectSame(SameCriterion::Cell) => CommandKey::new("select-same-cell"),
+            Self::SelectSame(SameCriterion::Value) => CommandKey::new("select-same-value"),
+            Self::SelectSame(SameCriterion::Model) => CommandKey::new("select-same-model"),
+            Self::SelectSame(SameCriterion::Name) => CommandKey::new("select-same-name"),
+            Self::SelectSame(SameCriterion::Net) => CommandKey::new("select-same-net"),
+            Self::SelectSame(SameCriterion::Kind) => CommandKey::new("select-same-kind"),
+            Self::FindSameInDesign => CommandKey::new("find-same-in-design"),
             Self::ObjectProperties => CommandKey::new("object-properties"),
             Self::MoveSelection => CommandKey::new("move-selection"),
             Self::StretchSelection => CommandKey::new("stretch-selection"),
@@ -1113,6 +1136,21 @@ impl DesignCommand {
                 };
                 (label, "Edit", palette, edit, NONE)
             }
+            // A selection, not an edit, and one "." runs again against the
+            // object clicked or pointed at next.
+            Self::SelectSame(criterion) => {
+                let label = match criterion {
+                    SameCriterion::Cell => "Select same cell",
+                    SameCriterion::Value => "Select same value",
+                    SameCriterion::Model => "Select same model",
+                    SameCriterion::Name => "Select same name",
+                    SameCriterion::Net => "Select same net",
+                    SameCriterion::Kind => "Select same kind",
+                };
+                let repeats = palette.with(CommandFlags::REPEATABLE, true);
+                (label, "Edit", repeats, canvas, NONE)
+            }
+            Self::FindSameInDesign => ("Find same in design", "Edit", palette, canvas, NONE),
             Self::ObjectProperties => (
                 "Properties\u{2026}",
                 "Edit",

@@ -9,6 +9,7 @@ use egui::{
     Align2, Color32, Context, CornerRadius, Frame, Key, Modifiers, Popup, Rect, RectAlign,
     Response, Sense, Shadow, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
+use rspice_design::schematic::select_same::SameCriterion;
 use rspice_design::schematic::selection::Selection;
 use rspice_design_model::Point;
 use rspice_ui_kit::{
@@ -98,6 +99,15 @@ pub enum ContextAction {
     Arrange,
     /// A command on the Arrange page.
     ArrangeCommand(ArrangeAction),
+    /// Turn the menu to its Select same page: the ways the object the menu
+    /// was opened on can be matched.
+    SelectSame,
+    /// Select every object on the sheet that is the same as the one the
+    /// menu was opened on, by one criterion.
+    SelectSameBy(SameCriterion),
+    /// List in Find every object of the design that is the same as the one
+    /// the menu was opened on.
+    FindSameInDesign,
     /// Round the selected resistors, capacitors and inductors to the
     /// project's preferred-number series.
     SnapToStandardValue,
@@ -245,7 +255,7 @@ pub trait MenuAction: Copy + PartialEq {
 
 impl MenuAction for ContextAction {
     fn turns_page(self) -> bool {
-        self == Self::Arrange
+        matches!(self, Self::Arrange | Self::SelectSame)
     }
 
     fn choose(target: PointerTarget) -> Option<Self> {
@@ -292,7 +302,7 @@ pub struct ContextMenuView<B = ContextMenuBinding, A = ContextAction> {
     /// did. They head the menu, so a finger can take the one underneath.
     pub choices: Vec<ChooserRow>,
     /// The pages rows turn the menu to, each under the action of the row
-    /// that turns to it: the Arrange page.
+    /// that turns to it: the Arrange page, the Select same page.
     pub pages: Vec<MenuPage<A>>,
 }
 

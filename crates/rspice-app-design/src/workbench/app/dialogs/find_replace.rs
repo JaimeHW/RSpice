@@ -160,6 +160,16 @@ impl FindState {
         self.searched = None;
     }
 
+    /// Start a fresh find that keeps only the Replace text: options, ticks,
+    /// the current hit and the hits shown all go.
+    pub(crate) fn restart_keeping_replace(&mut self) {
+        let replace = std::mem::take(&mut self.replace);
+        *self = Self {
+            replace,
+            ..Self::default()
+        };
+    }
+
     /// Where the current hit stands among `found`, counting from zero.
     pub(crate) fn current_position(&self, found: &[DocumentMatches]) -> Option<usize> {
         let current = self.current.as_ref()?;

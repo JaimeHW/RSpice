@@ -20,6 +20,7 @@ use rspice_schematic_editor::view::pointer_target::{PointerTarget, select_pointe
 
 use crate::schematic::view::grid_snap_selection::run_snap_selection_to_grid;
 use crate::schematic::view::label_reset::{reset_block_reason, run_reset_label_position};
+use crate::schematic::view::select_same::{find_same_query, run_select_same, select_same_refusal};
 use crate::schematic::view::selection_layout::{
     SelectionLayoutCommand, apply_selection_layout, selection_layout_availability,
 };
@@ -480,13 +481,20 @@ impl CommandSet for DesignCommand {
                     Some("open an editable schematic or testbench")
                 }
             }
-            Self::SelectOfKind(_) | Self::SelectionFilter(_) if !schematic => {
+            Self::SelectOfKind(_)
+            | Self::SelectionFilter(_)
+            | Self::SelectSame(_)
+            | Self::FindSameInDesign
+                if !schematic =>
+            {
                 Some("open a schematic or testbench")
             }
             Self::SelectionFilter(_) => None,
             Self::SelectOfKind(kind) => objects_of_kind_on_active_sheet(reads.model, kind)
                 .is_empty()
                 .then_some(kind.absent()),
+            Self::SelectSame(criterion) => select_same_refusal(reads.state, reads.model, criterion),
+            Self::FindSameInDesign => find_same_query(reads.state, reads.model).err(),
             Self::MoveSelection
             | Self::StretchSelection
             | Self::ArraySelection
@@ -1076,6 +1084,23 @@ impl CommandSet for DesignCommand {
                 select_schematic_objects_of_kind(cx.model, cx.wb, kind);
             }
             Self::SelectionFilter(kind) => kind.flip(&mut cx.state.schematic_selection_filter),
+            Self::SelectSame(criterion) => {
+                run_select_same(cx.state, cx.model, cx.wb, criterion);
+            }
+            // Find comes forward holding the reference's find, read as
+            // typed: the options that would read it otherwise are cleared.
+            Self::FindSameInDesign => match find_same_query(cx.state, cx.model) {
+                Ok(query) => {
+                    cx.state.find_replace.restart_keeping_replace();
+                    cx.wb.activate(Workspace::Design);
+                    cx.wb.set_navigator_filter(query);
+                    cx.wb.navigator_visible = true;
+                    cx.wb.drawer = Some(Drawer::Navigator);
+                    cx.state.show_navigator();
+                    cx.wb.outbox.push(FocusNavigatorSearch);
+                }
+                Err(reason) => cx.wb.prompt(format!("Nothing to find: {reason}.")),
+            },
             // A symbol in front shows its one selected pin or shape in the
             // Inspector.
             Self::ObjectProperties if routed::symbol_editor(cx.wb.workspace, cx.model) => {

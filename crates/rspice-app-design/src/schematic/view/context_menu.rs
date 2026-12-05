@@ -39,6 +39,7 @@ use super::viewport::Viewport;
 
 use super::selection_layout::{SelectionLayoutCommand, selection_layout_availability};
 use super::shelf_drag::something_floats;
+use rspice_design::schematic::select_same::{SameCriterion, SameReference};
 use rspice_schematic_editor::view::context_menu::{
     self as context_surface, ArrangeAction, ContextAction, ContextIcon, ContextMenuBinding,
     ContextMenuRequest, ContextMenuView,
@@ -234,6 +235,13 @@ const CONTEXT_ENTRIES: &[ContextEntry] = &[
         WorkbenchCommand::Delete,
         Some(ContextIcon::Trash),
     ),
+    // The objects of the sheet that are the same as this one, after Delete
+    // as Select all follows it in the Edit menu: a page for a part (its
+    // cell, value and model) and a label (its name), each with Find same in
+    // design; one row for a wire's net and for a note's or a shape's kind.
+    named_row(ContextAction::SelectSame, "Select same", None),
+    select_same_row(SameCriterion::Net),
+    select_same_row(SameCriterion::Kind),
     ContextEntry::Separator,
     // The instance-master slot: what the menu's subject has for a master.
     // An instance descends into its schematic; a Verilog-A instance's master
@@ -456,6 +464,69 @@ fn route_is_live(state: &CanvasFacts<'_>) -> bool {
     editor.wire_drawing.active || editor.bus_drawing.active
 }
 
+/// The Select same page, whole: each menu keeps the rows its object has
+/// (`select_same_entries`).
+const SELECT_SAME_ENTRIES: &[ContextEntry] = &[
+    select_same_row(SameCriterion::Cell),
+    select_same_row(SameCriterion::Value),
+    select_same_row(SameCriterion::Model),
+    select_same_row(SameCriterion::Name),
+    ContextEntry::Separator,
+    design_row(
+        ContextAction::FindSameInDesign,
+        DesignCommand::FindSameInDesign,
+        None,
+    ),
+];
+
+const fn select_same_row(criterion: SameCriterion) -> ContextEntry {
+    design_row(
+        ContextAction::SelectSameBy(criterion),
+        DesignCommand::SelectSame(criterion),
+        None,
+    )
+}
+
+/// The object the menu's Select same rows match against: the part or the
+/// wire it was opened on, else the one object selected.
+fn menu_reference(state: &CanvasFacts<'_>, target: ContextTarget) -> Option<SameReference> {
+    let reference = match target {
+        ContextTarget::Component(id) => Some(SameReference::Part(id)),
+        ContextTarget::Wire(id) => Some(SameReference::Wire(id)),
+        ContextTarget::Pin(_) => None,
+        ContextTarget::Canvas => {
+            SameReference::of_selection(&state.model.schematic.session.editor.selection)
+        }
+    }?;
+    (!reference
+        .criteria(state.model.schematic.document())
+        .is_empty())
+    .then_some(reference)
+}
+
+/// The Select same page of the menu opened on `target`: the rows its part
+/// or label can be matched by, then Find same in design. Empty for any
+/// other object, whose one row stands in the menu itself.
+fn select_same_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<ContextEntry> {
+    let Some(reference @ (SameReference::Part(_) | SameReference::NetLabel(_))) =
+        menu_reference(state, target)
+    else {
+        return Vec::new();
+    };
+    let criteria = reference.criteria(state.model.schematic.document());
+    SELECT_SAME_ENTRIES
+        .iter()
+        .filter(|entry| match entry {
+            ContextEntry::Command(command) => match command.action {
+                ContextAction::SelectSameBy(criterion) => criteria.contains(&criterion),
+                _ => true,
+            },
+            ContextEntry::Separator => true,
+        })
+        .copied()
+        .collect()
+}
+
 /// The Arrange page: the Design menu's Arrange submenu, group by group.
 pub const ARRANGE_ENTRIES: &[ContextEntry] = &[
     arrange(ArrangeAction::RotateClockwise, Some(ContextIcon::Rotate)),
@@ -577,6 +648,14 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         }
         ContextAction::NoConnection => subject == S::Pin,
         ContextAction::ExcludeFromSimulation => part || subject == S::Selection,
+        // Which of the three stands is the object's to say (`menu_entries`).
+        ContextAction::SelectSame => part || matches!(subject, S::NetLabel | S::Selection),
+        ContextAction::SelectSameBy(SameCriterion::Net) => {
+            matches!(subject, S::Wire | S::Selection)
+        }
+        ContextAction::SelectSameBy(SameCriterion::Kind) => {
+            matches!(subject, S::Annotation | S::Selection)
+        }
         ContextAction::Cut | ContextAction::Copy | ContextAction::Delete => {
             !matches!(subject, S::Canvas | S::Pin)
         }
@@ -603,6 +682,8 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         ContextAction::ProbeVoltage => subject == S::Pin,
         ContextAction::OperatingPoint => part || subject == S::Canvas,
         ContextAction::ArrangeCommand(_)
+        | ContextAction::SelectSameBy(_)
+        | ContextAction::FindSameInDesign
         | ContextAction::Choose(_)
         | ContextAction::FinishRoute
         | ContextAction::RemoveRoutePoint
@@ -670,6 +751,17 @@ pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<Conte
                 ContextAction::ExcludeFromSimulation => {
                     subject != MenuSubject::Selection || !selected_part_ids(state).is_empty()
                 }
+                ContextAction::SelectSame => matches!(
+                    menu_reference(state, target),
+                    Some(SameReference::Part(_) | SameReference::NetLabel(_))
+                ),
+                ContextAction::SelectSameBy(SameCriterion::Net) => {
+                    matches!(menu_reference(state, target), Some(SameReference::Wire(_)))
+                }
+                ContextAction::SelectSameBy(_) => matches!(
+                    menu_reference(state, target),
+                    Some(SameReference::Note(_) | SameReference::Shape(_))
+                ),
                 _ => true,
             },
         };
@@ -1796,6 +1888,11 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
         ContextAction::RemoveRoutePoint | ContextAction::CancelRoute => {
             (route_is_live(state), "No wire or bus is being drawn")
         }
+        // Shown only where the menu's object has the rows, and a selection
+        // changes no drawing.
+        ContextAction::SelectSame
+        | ContextAction::SelectSameBy(_)
+        | ContextAction::FindSameInDesign => (true, ""),
         // A choice row is not a catalog command; `choose_target` checks it
         // against the rows the menu showed.
         ContextAction::Choose(_) => (false, "Long-press the objects to choose among them"),
@@ -1815,7 +1912,28 @@ pub fn execute_context_action(
     }
     match action {
         // A page turn, which the menu takes itself.
-        ContextAction::Arrange => {}
+        ContextAction::Arrange | ContextAction::SelectSame => {}
+        // The rows match the object the menu was opened on, whatever else
+        // is selected: it becomes the selection, which the command reads,
+        // so "." runs it again on whatever is clicked next.
+        ContextAction::SelectSameBy(_) | ContextAction::FindSameInDesign => {
+            let target = state
+                .design
+                .interaction
+                .context_target
+                .map_or(ContextTarget::Canvas, |(target, _)| target);
+            if let Some(reference) = menu_reference(&state.facts(), target) {
+                super::select_same::select_only(
+                    &mut state.model.schematic.session.editor.selection,
+                    reference,
+                );
+            }
+            let command = match action {
+                ContextAction::SelectSameBy(criterion) => DesignCommand::SelectSame(criterion),
+                _ => DesignCommand::FindSameInDesign,
+            };
+            state.workbench.outbox.push(Execute(command.key()));
+        }
         ContextAction::FinishRoute => finish_route(state),
         ContextAction::RemoveRoutePoint => {
             state.model.schematic.retract_route();
@@ -2403,7 +2521,13 @@ pub fn context_menu_view(
     Some(ContextMenuView {
         summary: menu_summary(state, binding.target),
         entries: resolve(&menu_entries(state, binding.target)),
-        pages: vec![(ContextAction::Arrange, resolve(ARRANGE_ENTRIES))],
+        pages: vec![
+            (ContextAction::Arrange, resolve(ARRANGE_ENTRIES)),
+            (
+                ContextAction::SelectSame,
+                resolve(&select_same_entries(state, binding.target)),
+            ),
+        ],
         binding,
         choices: ctx
             .data(|data| data.get_temp::<Vec<ChooserRow>>(choices_id()))
@@ -2478,7 +2602,8 @@ pub fn apply_context_request(
         || state.application_modal_open()
         || !action_availability(request.action, &state.facts()).0
         || !(offered(&menu_entries(&state.facts(), request.binding.target))
-            || offered(ARRANGE_ENTRIES))
+            || offered(ARRANGE_ENTRIES)
+            || offered(&select_same_entries(&state.facts(), request.binding.target)))
     {
         return;
     }

@@ -40,6 +40,7 @@ use rspice_schematic_editor::view::canvas_resize::{Camera, Resize, canvas_resize
 pub use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use rspice_schematic_editor::view::symbol_context::SelectionWindow;
 pub mod scene;
+pub(crate) mod select_same;
 pub mod selection_drag;
 pub(crate) mod selection_layout;
 pub mod selection_transform;

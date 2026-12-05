@@ -35,6 +35,7 @@ use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::WorkbenchCommand;
 use rspice_app_workbench::workbench::framework::command_registry::{self, CommandFlags, Registry};
+use rspice_design::schematic::select_same::SameCriterion;
 use rspice_simulation_contract::run_set::RunMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -382,6 +383,13 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::SelectionFilter(SelectionFilterKind::WiresAndBuses).key(),
     DesignCommand::SelectionFilter(SelectionFilterKind::NetLabels).key(),
     DesignCommand::SelectionFilter(SelectionFilterKind::NotesShapesAndProbes).key(),
+    DesignCommand::SelectSame(SameCriterion::Cell).key(),
+    DesignCommand::SelectSame(SameCriterion::Value).key(),
+    DesignCommand::SelectSame(SameCriterion::Model).key(),
+    DesignCommand::SelectSame(SameCriterion::Name).key(),
+    DesignCommand::SelectSame(SameCriterion::Net).key(),
+    DesignCommand::SelectSame(SameCriterion::Kind).key(),
+    DesignCommand::FindSameInDesign.key(),
     DesignCommand::RenameSelection.key(),
     DesignCommand::ObjectProperties.key(),
     WorkbenchCommand::FindInDesign.key(),

@@ -1575,6 +1575,216 @@ fn repeat_runs_again_what_a_right_click_row_ran() {
     assert_eq!(rotation(&app), quarter.rotate_cw());
 }
 
+/// R1 1k, R2 1K, R3 2k and C1 1k on the sheet.
+fn select_same_sheet() -> crate::workbench::RSpiceApp {
+    let mut app = design_app();
+    app.state.model.schematic.document_mut_for_test().components = vec![
+        Component::new(1, ComponentType::Resistor, Point::new(0, 0)).with_name_value("R1", "1k"),
+        Component::new(2, ComponentType::Resistor, Point::new(120, 0)).with_name_value("R2", "1K"),
+        Component::new(3, ComponentType::Resistor, Point::new(240, 0)).with_name_value("R3", "2k"),
+        Component::new(4, ComponentType::Capacitor, Point::new(360, 0)).with_name_value("C1", "1k"),
+    ];
+    app.state.sync_active_schematic_to_workspace();
+    app.state.model.schematic.init_undo_history();
+    app
+}
+
+/// The menu opened on `target`, as a right-click there opens it.
+fn open_menu_on(app: &mut crate::workbench::RSpiceApp, target: PointerTarget) {
+    let target = select_context_target(&mut app.state, Some(target));
+    app.state.design.interaction.context_target = Some((target, (0, 0)));
+}
+
+fn selected_parts(app: &crate::workbench::RSpiceApp) -> Vec<u64> {
+    let mut parts: Vec<u64> = app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .components
+        .iter()
+        .copied()
+        .collect();
+    parts.sort_unstable();
+    parts
+}
+
+/// Select same, from a part's menu, selects the parts on the sheet that
+/// match the part the menu was opened on, in place of the selection, and
+/// says what it took: by value R1 and R2 (SPICE reads 1K as 1k), by cell
+/// every resistor and not the capacitor of the same value. With other parts
+/// selected, the clicked one is the one matched. The drawing does not
+/// change, and nothing is added to undo.
+#[test]
+fn select_same_rows_select_the_parts_that_match_the_clicked_one() {
+    use rspice_design::schematic::select_same::SameCriterion;
+
+    let mut app = select_same_sheet();
+    let parts_before = app.state.model.schematic.document().components.clone();
+    let selection = &mut app.state.model.schematic.session.editor.selection;
+    selection.select_only_component(3);
+    selection.select_component(1);
+    open_menu_on(&mut app, PointerTarget::Component(1));
+    let symbol_context = schematic_symbol_context(&app.state);
+
+    run_context_action(
+        &mut app,
+        ContextAction::SelectSameBy(SameCriterion::Value),
+        Point::origin(),
+        &symbol_context,
+    );
+    assert_eq!(selected_parts(&app), [1, 2]);
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("Selected 2 parts of cell Resistor with value 1k.")
+    );
+
+    open_menu_on(&mut app, PointerTarget::Component(1));
+    run_context_action(
+        &mut app,
+        ContextAction::SelectSameBy(SameCriterion::Cell),
+        Point::origin(),
+        &symbol_context,
+    );
+    assert_eq!(selected_parts(&app), [1, 2, 3]);
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("Selected 3 parts of cell Resistor.")
+    );
+    assert_eq!(
+        app.state.model.schematic.document().components,
+        parts_before
+    );
+    assert!(!app.state.model.schematic.can_undo());
+}
+
+/// "." after a Select same row runs it again on what was clicked next: by
+/// value on R1, then a click on R3 and ".", selects the parts of R3's value.
+#[test]
+fn repeat_runs_select_same_again_on_the_next_part_clicked() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+    use rspice_design::schematic::select_same::SameCriterion;
+
+    let mut app = select_same_sheet();
+    open_menu_on(&mut app, PointerTarget::Component(1));
+    let symbol_context = schematic_symbol_context(&app.state);
+    run_context_action(
+        &mut app,
+        ContextAction::SelectSameBy(SameCriterion::Value),
+        Point::origin(),
+        &symbol_context,
+    );
+    assert_eq!(selected_parts(&app), [1, 2]);
+
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(3);
+    app.execute_command_key(ShellCommand::RepeatLastCommand.key());
+    app.after_contribution();
+    assert_eq!(selected_parts(&app), [3]);
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("Selected 1 part of cell Resistor with value 2k.")
+    );
+}
+
+/// Select same net, from a wire's menu, selects that net's wires and the
+/// labels that name it on the sheet, and nothing of another net. With Edit,
+/// Selection filter keeping labels out, it takes the wires alone and says
+/// what the filter kept out, as Select all does.
+#[test]
+fn select_same_net_takes_the_nets_wires_and_labels_as_the_filter_lets_it() {
+    use rspice_design::schematic::select_same::SameCriterion;
+
+    let mut app = design_app();
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.wires = vec![
+        Wire::new(20, vec![Point::new(0, 0), Point::new(40, 0)]),
+        Wire::new(21, vec![Point::new(0, 100), Point::new(40, 100)]),
+        Wire::new(22, vec![Point::new(0, 200), Point::new(40, 200)]),
+    ];
+    document.net_labels = vec![
+        NetLabel::new(30, Point::new(40, 0), "OUT"),
+        NetLabel::new(31, Point::new(40, 100), "OUT"),
+        NetLabel::new(32, Point::new(40, 200), "IN"),
+    ];
+    app.state.sync_active_schematic_to_workspace();
+    let symbol_context = schematic_symbol_context(&app.state);
+    let taken = |app: &crate::workbench::RSpiceApp| {
+        let selection = &app.state.model.schematic.session.editor.selection;
+        let mut wires: Vec<u64> = selection.wires.iter().copied().collect();
+        let mut labels: Vec<u64> = selection.net_labels.iter().copied().collect();
+        wires.sort_unstable();
+        labels.sort_unstable();
+        (wires, labels)
+    };
+
+    open_menu_on(&mut app, PointerTarget::Wire(20));
+    run_context_action(
+        &mut app,
+        ContextAction::SelectSameBy(SameCriterion::Net),
+        Point::origin(),
+        &symbol_context,
+    );
+    assert_eq!(taken(&app), (vec![20, 21], vec![30, 31]));
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("Selected 2 wires and 2 net labels on net OUT.")
+    );
+
+    app.state.design.schematic_selection_filter.labels = false;
+    open_menu_on(&mut app, PointerTarget::Wire(21));
+    run_context_action(
+        &mut app,
+        ContextAction::SelectSameBy(SameCriterion::Net),
+        Point::origin(),
+        &symbol_context,
+    );
+    assert_eq!(taken(&app), (vec![20, 21], vec![]));
+    assert_eq!(
+        app.state.prompt_text(),
+        Some("Selected 2 wires on net OUT. Edit, Selection filter keeps out 2 net labels.")
+    );
+}
+
+/// Find same in design, from a part's menu, hands Find the part's cell and
+/// value: the Navigator's search box holds them, read as typed, and Find
+/// lists the parts of that cell and value, ready for Select all hits and
+/// Replace.
+#[test]
+fn find_same_in_design_seeds_find_with_the_parts_cell_and_value() {
+    use rspice_app_design::workbench::app::dialogs::find_replace::find_hits;
+
+    let mut app = select_same_sheet();
+    app.state.design.find_replace.options.regex = true;
+    open_menu_on(&mut app, PointerTarget::Component(2));
+    let symbol_context = schematic_symbol_context(&app.state);
+    run_context_action(
+        &mut app,
+        ContextAction::FindSameInDesign,
+        Point::origin(),
+        &symbol_context,
+    );
+
+    let find = app.state.workbench.navigator_filter().to_owned();
+    assert_eq!(find, "cell:Resistor value:1K");
+    assert!(!app.state.design.find_replace.options.regex);
+    let found = find_hits(&find, &app.state.design.find_replace, &app.state.model).unwrap();
+    let mut hits: Vec<u64> = found
+        .iter()
+        .flat_map(|document| document.matches.iter().map(|hit| hit.object_id))
+        .collect();
+    hits.sort_unstable();
+    assert_eq!(hits, [1, 2]);
+}
+
 /// Reset label position, run from a part's menu, puts its moved name and
 /// value back where the layout places them, leaves the part itself and an
 /// unmoved part alone, and one undo moves them back.

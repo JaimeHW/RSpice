@@ -39,7 +39,7 @@ pub mod floating;
 /// Make `selection` the active sheet's selection. Selecting changes no
 /// document, so the buffer's selection is written on its own rather than
 /// through the whole save-and-revalidate path an edit takes.
-fn replace_schematic_selection(model: &mut Model, selection: Selection) {
+pub(crate) fn replace_schematic_selection(model: &mut Model, selection: Selection) {
     model.schematic.session.editor.selection = selection;
     let active_key = model.workspace.content.active_schematic_reference().key();
     if let Some(mut buffer) = model.workspace.schematic_editor_mut(&active_key) {

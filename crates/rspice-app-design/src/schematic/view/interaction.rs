@@ -2299,7 +2299,7 @@ fn retain_probe_flag(
 /// receipt, and a name taken from a hierarchy the design does not have is
 /// wrong rather than approximate. The reason is logged so the gesture that
 /// found no name is explicable.
-pub(super) fn live_design_nets(model: &Model) -> std::sync::Arc<Vec<DesignNet>> {
+pub(crate) fn live_design_nets(model: &Model) -> std::sync::Arc<Vec<DesignNet>> {
     match model.workspace.design_projection(
         &model.library_manager,
         &model.workspace.content.active_view,

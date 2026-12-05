@@ -237,8 +237,8 @@ fn catalog_of(entries: &[ContextEntry]) -> Vec<(&'static str, Option<CommandKey>
 /// edits, the clipboard, its master's rows and its signal, with a Verilog-A
 /// instance's "Open Verilog-A view" in place of Descend; a wire none of the
 /// master rows, which could never apply to it. A part's menu, with every row
-/// it can take, fits the menu's 635 px without scrolling: 20 rows and 3 rules
-/// with its 47 px header are 614 px.
+/// it can take, fits the menu's 635 px without scrolling: 21 rows and 3 rules
+/// with its 47 px header are 578 px.
 #[test]
 fn each_target_gets_the_catalog_its_kind_calls_for() {
     let head = [
@@ -262,6 +262,8 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
         ("Copy", Some(ids::COPY)),
         ("Duplicate", Some(ids::DUPLICATE)),
         ("Delete", Some(ids::DELETE)),
+        // A page of the ways the part can be matched.
+        ("Select same", None),
     ];
     let tail = [
         (
@@ -345,10 +347,16 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
     );
     assert_eq!(
         (catalog_of(&entries).len(), separators_in(&entries)),
-        (18, 3)
+        (19, 3)
     );
 
     // A wire: what a wire takes, and no master row.
+    resistor
+        .model
+        .schematic
+        .document_mut_for_test()
+        .wires
+        .push(Wire::new(17, vec![Point::new(0, 10), Point::new(20, 10)]));
     assert_eq!(
         catalog_of(&menu_entries(&resistor, ContextTarget::Wire(17))),
         vec![
@@ -358,6 +366,10 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
             ("Copy", Some(ids::COPY)),
             ("Duplicate", Some(ids::DUPLICATE)),
             ("Delete", Some(ids::DELETE)),
+            (
+                "Select same net",
+                Some(DesignCommand::SelectSame(SameCriterion::Net).key())
+            ),
             ("Highlight net", Some(DesignCommand::HighlightNet.key())),
             ("Probe", Some(DesignCommand::PlaceProbe.key())),
         ],
@@ -377,7 +389,7 @@ fn each_target_gets_the_catalog_its_kind_calls_for() {
     );
     assert_eq!(
         (catalog_of(&entries).len(), separators_in(&entries)),
-        (18, 3)
+        (19, 3)
     );
 }
 
@@ -444,13 +456,14 @@ fn an_annotation_menu_holds_only_what_applies_to_it() {
         .chain(turns)
         .chain(clipboard)
         .collect();
-    assert_eq!(label[..label.len() - 1], expected);
-    assert_eq!(label.last(), Some(&"Highlight net"));
+    assert_eq!(label[..label.len() - 2], expected);
+    assert_eq!(label[label.len() - 2..], ["Select same", "Highlight net"]);
 
     let note = menu(&mut state, &|selection| {
         selection.select_only_design_note(74)
     });
-    assert_eq!(note, expected);
+    assert_eq!(note[..note.len() - 1], expected);
+    assert_eq!(note.last(), Some(&"Select same kind"));
 
     // A probe opens in the Inspector as Q does, so its menu offers its form.
     let probe = menu(&mut state, &|selection| selection.select_only_probe(77));
@@ -485,6 +498,68 @@ fn an_annotation_menu_holds_only_what_applies_to_it() {
     }
 }
 
+/// Select same stands where its object can be matched: a page of the rows a
+/// part has (its cell, its value, its model where it names one) and a
+/// label's name, each with Find same in design; a wire's net and a note's
+/// kind as one row in the menu itself. With several parts selected, the
+/// page is the clicked part's.
+#[test]
+fn select_same_offers_the_rows_its_object_has() {
+    use crate::state::{DesignNote, DesignNoteKind};
+
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.components = vec![
+        Component::new(1, ComponentType::Resistor, Point::new(0, 0)).with_name_value("R1", "1k"),
+        Component::new(2, ComponentType::NpnBjt, Point::new(200, 0))
+            .with_name_value("Q1", "2N2222"),
+    ];
+    document
+        .net_labels
+        .push(NetLabel::new(73, Point::new(40, 40), "OUT"));
+    document
+        .design_notes
+        .push(DesignNote::new(74, Point::new(80, 80), DesignNoteKind::PlainText, "Bias").unwrap());
+    let page = |state: &DesignTestHost, target| {
+        labels_of(&super::select_same_entries(&canvas_facts(state), target))
+    };
+    fn selection(state: &mut DesignTestHost) -> &mut Selection {
+        &mut state.model.schematic.session.editor.selection
+    }
+
+    selection(&mut state).select_only_component(1);
+    assert_eq!(
+        page(&state, ContextTarget::Component(1)),
+        [
+            "Select same cell",
+            "Select same value",
+            "Find same in design"
+        ]
+    );
+    selection(&mut state).select_component(2);
+    assert!(labels_of(&menu_entries(&state, ContextTarget::Component(2))).contains(&"Select same"));
+    assert_eq!(
+        page(&state, ContextTarget::Component(2)),
+        [
+            "Select same cell",
+            "Select same value",
+            "Select same model",
+            "Find same in design"
+        ]
+    );
+    // A box of several objects opened on none of them has no one to match.
+    assert!(page(&state, ContextTarget::Canvas).is_empty());
+    assert!(!labels_of(&menu_entries(&state, ContextTarget::Canvas)).contains(&"Select same"));
+
+    selection(&mut state).select_only_net_label(73);
+    assert_eq!(
+        page(&state, ContextTarget::Canvas),
+        ["Select same name", "Find same in design"]
+    );
+    selection(&mut state).select_only_design_note(74);
+    assert!(page(&state, ContextTarget::Canvas).is_empty());
+}
+
 /// A part's menu with every row it can take: its standard value to snap and
 /// its moved name to put back. It fits the menu without scrolling.
 #[test]
@@ -514,8 +589,8 @@ fn a_parts_fullest_menu_fits_without_scrolling() {
     let labels = labels_of(&entries);
     assert!(labels.contains(&"Snap to standard value"));
     assert!(labels.contains(&"Reset label position"));
-    // The header, 20 rows of 27 px and 3 rules of 9 px: 614 px of 635.
-    assert_eq!((labels.len(), separators_in(&entries)), (20, 3));
+    // The header, 21 rows of 24 px and 3 rules of 9 px: 578 px of 635.
+    assert_eq!((labels.len(), separators_in(&entries)), (21, 3));
 }
 
 /// A placed source's menu states the stimulus-library verbs its standing calls
