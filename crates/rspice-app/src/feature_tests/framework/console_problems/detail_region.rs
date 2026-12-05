@@ -507,3 +507,118 @@ fn twelve_zeners_with_no_model_are_one_finding_without_a_line_for_each() {
         drawn.texts
     );
 }
+
+/// A pin nothing reaches is offered Mark no-connect beside Follow. Pressing it
+/// marks that pin on the drawing, the next check no longer finds it open, and
+/// Undo takes the mark away again.
+#[test]
+fn an_open_pin_is_marked_no_connect_from_its_row_and_undo_clears_it() {
+    let mut app = design_app();
+    let part = app
+        .state
+        .model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(40, 40));
+    app.state.model.schematic.clear_undo_history();
+    app.state.sync_active_schematic_to_workspace();
+    app.state
+        .run_active_design_checks()
+        .expect("the checks run");
+
+    // The open pins' findings, by the pin each one offers to mark.
+    let open_pins = |app: &crate::workbench::RSpiceApp| {
+        let subject = app
+            .state
+            .model
+            .workspace
+            .content
+            .active_schematic_reference();
+        app.state
+            .model
+            .diagnostics
+            .batch(&DiagnosticInputs::DesignCheck { subject })
+            .expect("the checks published")
+            .records
+            .iter()
+            .filter(|record| record.canonical.code.as_ref() == "DRC-UNCONNECTED-PIN")
+            .map(|record| {
+                let marks = record.verbs.iter().find_map(|verb| match &verb.route {
+                    DiagnosticRoute::MarkNoConnect {
+                        component_id, pin, ..
+                    } if *component_id == part => Some(pin.clone()),
+                    _ => None,
+                });
+                (record.canonical.diagnostic_id, marks)
+            })
+            .collect::<Vec<_>>()
+    };
+    let found = open_pins(&app);
+    assert_eq!(
+        found.len(),
+        2,
+        "both ends of the resistor are open: {found:?}"
+    );
+    let (finding, Some(pin)) = found[0].clone() else {
+        panic!("an open pin's finding offers to mark it: {found:?}");
+    };
+    {
+        let listed = listing(&app.state);
+        let row = (0..listed.len())
+            .filter_map(|index| listed.row(index))
+            .find(|row| row.verbs.len() == 2)
+            .expect("an open pin's row is listed with its verbs");
+        let labels: Vec<_> = row.verbs.iter().map(|verb| verb.label.as_str()).collect();
+        assert_eq!(labels, ["Follow", "Mark no-connect"]);
+    }
+
+    app.state
+        .model
+        .diagnostics
+        .set_current_finding(Some(finding));
+    let harness = Harness::new();
+    let _ = app_frame(&harness.ctx, &mut app, tall(egui::RawInput::default()));
+    let drawn = app_frame(&harness.ctx, &mut app, tall(egui::RawInput::default()));
+    assert!(drawn.exact("Follow").is_some(), "{:?}", drawn.texts);
+    let mark = drawn
+        .exact("Mark no-connect")
+        .expect("the open pin's row offers Mark no-connect");
+    let _ = app_frame(
+        &harness.ctx,
+        &mut app,
+        tall(clicked(mark + egui::vec2(3.0, 3.0))),
+    );
+    let marked = |app: &crate::workbench::RSpiceApp| {
+        app.state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .find(|component| component.id == part)
+            .expect("the resistor stays in the drawing")
+            .is_no_connect(&pin)
+    };
+    assert!(marked(&app), "the press marked pin {pin} no-connect");
+
+    app.state.sync_active_schematic_to_workspace();
+    app.state
+        .run_active_design_checks()
+        .expect("the checks run");
+    let found = open_pins(&app);
+    assert_eq!(
+        found.len(),
+        1,
+        "the marked pin is no longer found open, the other still is: {found:?}"
+    );
+    assert_ne!(found[0].1.as_deref(), Some(pin.as_str()));
+
+    app.execute_command_key(
+        rspice_app_workbench::workbench::framework::command_registry::ids::UNDO,
+    );
+    assert!(!marked(&app), "Undo takes the mark away");
+}
+
+/// The page drawn tall enough for the detail region under the dock's rows.
+fn tall(input: egui::RawInput) -> egui::RawInput {
+    sized_to(input, 720.0)
+}
