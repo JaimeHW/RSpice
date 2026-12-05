@@ -407,14 +407,25 @@ pub fn documents_saved_with_their_sheets(
 }
 
 /// Whether a save of `scope` would write nothing the reader changed: the
-/// project has a saved file, and nothing the save writes differs from it.
-/// The result history is no part of the answer: it keeps itself.
+/// project has a saved file this window may write, nothing the save writes
+/// differs from it, and the results it names are beside it. The result
+/// history is no part of the answer: it keeps itself.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn nothing_to_save(state: &dyn LifecycleSource, scope: SaveScope) -> bool {
     let view = state.lifecycle_view();
     let lifecycle = &view.platform.project_lifecycle;
     if lifecycle.binding().is_none() || lifecycle.accepted().is_none() {
         // A first save writes the whole project.
+        return false;
+    }
+    if view.model.safe_mode.project_read_only() {
+        // The save says why it cannot write the project.
+        return false;
+    }
+    if !dirty_answer::fresh(&view, DirtyComparison::results_unsaved) && !results_beside_file(&view)
+    {
+        // A project opened by a new name reads its results from where it was
+        // saved before; the save keeps them beside the name it has now.
         return false;
     }
     match scope {
@@ -429,6 +440,24 @@ pub fn nothing_to_save(state: &dyn LifecycleSource, scope: SaveScope) -> bool {
         }
         SaveScope::Results => true,
     }
+}
+
+/// Whether every result the project file names is kept beside the file.
+#[cfg(not(target_arch = "wasm32"))]
+fn results_beside_file(view: &LifecycleView<'_>) -> bool {
+    let Some(path) = canonical_native_path(view.platform) else {
+        return true;
+    };
+    let results = view
+        .platform
+        .project_lifecycle
+        .result_cache
+        .capture(&view.model.simulation);
+    let segments = crate::io::result_segments::file_segments(
+        &results,
+        &view.model.workspace.content.visualization_documents,
+    );
+    crate::io::result_segments::segments_to_keep(segments, &path).is_empty()
 }
 
 /// Whether the document in front holds anything a save would keep, as held
