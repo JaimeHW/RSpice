@@ -143,14 +143,14 @@ pub(in crate::workbench) fn new_sheet_after(
     after: Option<SheetId>,
 ) -> Result<String, String> {
     if model.active_sheet_catalog().is_none() {
-        let outcome =
-            second_sheet(model, workbench, gesture).map(|name| format!("Created sheet `{name}`."));
+        let outcome = second_sheet(model, workbench, gesture)
+            .map(|name| format!("Created sheet \u{201c}{name}\u{201d}."));
         return workbench.report(outcome);
     }
     match create(model, after) {
         Ok((id, name)) => {
             let _ = model.activate_sheet(id, |model| gesture.let_go_of_canvas_gesture(model));
-            workbench.report(Ok(format!("Created sheet `{name}`.")))
+            workbench.report(Ok(format!("Created sheet \u{201c}{name}\u{201d}.")))
         }
         Err(error) => workbench.report(Err(error)),
     }
@@ -190,7 +190,7 @@ pub fn duplicate_sheet(
             name = unique_sheet_name(catalog);
             Ok(SheetDefinition { name: name.clone() })
         })
-        .map(|_| format!("Duplicated `{source_name}` as `{name}`."));
+        .map(|_| format!("Duplicated \u{201c}{source_name}\u{201d} as \u{201c}{name}\u{201d}."));
     workbench.report(outcome)
 }
 
@@ -211,7 +211,7 @@ pub fn rename_sheet(
                 .rename_sheet(id, revision, name.clone())
                 .map_err(|error| error.to_string())
         })
-        .map(|_| format!("Renamed sheet to `{name}`."));
+        .map(|_| format!("Renamed sheet to \u{201c}{name}\u{201d}."));
     workbench.report(outcome)
 }
 
@@ -244,7 +244,7 @@ pub fn delete_sheet(
 ) -> Result<String, String> {
     if let SheetDeletePlan::HasObjects { objects } = plan_delete(model, id) {
         let name = model.sheet_name(id);
-        let message = format!("Deleting sheet `{name}` waits for confirmation.");
+        let message = format!("Deleting sheet \u{201c}{name}\u{201d} waits for confirmation.");
         *pending = Some(PendingSheetDelete {
             sheet: id,
             name,
@@ -298,18 +298,18 @@ pub(in crate::workbench) fn commit_delete_sheet(
                         .map_err(|error| error.to_string())
                 })
                 .map(|receipt| match receipt.moved_object_ids.len() {
-                    0 => format!("Deleted sheet `{name}`."),
+                    0 => format!("Deleted sheet \u{201c}{name}\u{201d}."),
                     objects => format!(
-                        "Deleted sheet `{name}` and moved {} to `{destination_name}`.",
+                        "Deleted sheet \u{201c}{name}\u{201d} and moved {} to \u{201c}{destination_name}\u{201d}.",
                         counted_objects(objects)
                     ),
                 })
         }
         None => model.delete_sheet_with_its_objects(id).map(|receipt| {
             match receipt.deleted_object_ids.len() {
-                0 => format!("Deleted sheet `{name}`."),
+                0 => format!("Deleted sheet \u{201c}{name}\u{201d}."),
                 objects => format!(
-                    "Deleted sheet `{name}` and the {} on it.",
+                    "Deleted sheet \u{201c}{name}\u{201d} and the {} on it.",
                     counted_objects(objects)
                 ),
             }
@@ -337,7 +337,12 @@ pub fn move_sheet(
                 .move_sheet(catalog.revision(), id, to_index)
                 .map_err(|error| error.to_string())
         })
-        .map(|_| format!("Moved sheet `{name}` to position {}.", to_index + 1));
+        .map(|_| {
+            format!(
+                "Moved sheet \u{201c}{name}\u{201d} to position {}.",
+                to_index + 1
+            )
+        });
     workbench.report(outcome)
 }
 
@@ -388,7 +393,7 @@ fn move_selection(model: &mut Model, destination: SheetId) -> Result<String, Str
             .map_err(|error| error.to_string())
     })?;
     Ok(format!(
-        "Moved {} to `{}` with {}.",
+        "Moved {} to \u{201c}{}\u{201d} with {}.",
         counted_objects(receipt.object_ids.len()),
         model.sheet_name(destination),
         counted_ports(receipt.created_port_ids.len())

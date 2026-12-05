@@ -518,7 +518,7 @@ fn deleting_an_empty_sheet_asks_nothing() {
     .expect("the sheet goes at once");
 
     assert!(state.sheets.delete_sheet.is_none());
-    assert_eq!(outcome, "Deleted sheet `Sheet 2`.");
+    assert_eq!(outcome, "Deleted sheet \u{201c}Sheet 2\u{201d}.");
     assert_eq!(sheet_count(&state), 1);
 }
 

@@ -71,7 +71,7 @@ impl Model {
     ) -> Result<String, String> {
         let name = self.sheet_name(id);
         if self.active_sheet_id() == Some(id) {
-            return Ok(format!("Sheet `{name}` is already active."));
+            return Ok(format!("Sheet \u{201c}{name}\u{201d} is already active."));
         }
         // Objects authored on the sheet being left take their membership from
         // the sheet that is still active, so the buffer is synchronized first.
@@ -87,7 +87,7 @@ impl Model {
             .set_active(id)
             .map_err(|error| error.to_string())?;
         self.enter_active_sheet();
-        Ok(format!("Sheet `{name}` is active."))
+        Ok(format!("Sheet \u{201c}{name}\u{201d} is active."))
     }
 
     /// [`Self::activate_sheet`] for the sheet at `index` in catalog order.
