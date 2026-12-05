@@ -978,12 +978,13 @@ fn operating_point_state() -> ResultsTestHost {
     state_with_analysis(analysis)
 }
 
-/// Every control of the view strip, and of the sheet bar a strip of one tab
-/// folded into, stands centred above the row's rule: its painted rect leaves
-/// a whole, equal gap above and below it, as the accessibility tree places
-/// it.
+/// The view strip's tabs stand from the strip's top to its rule, so the open
+/// tab's underline sits on the rule; every other control of the strip, and
+/// of the sheet bar a strip of one tab folded into, stands centred above the
+/// row's rule: its painted rect leaves a whole, equal gap above and below
+/// it, as the accessibility tree places it.
 #[test]
-fn the_strip_and_the_folded_bar_centre_every_control_above_their_rule() {
+fn the_strip_tabs_fill_it_to_the_rule_and_every_other_control_stands_centred() {
     use egui::accesskit::Role;
     for (scene, mut state, bar, folded) in [
         (
@@ -1026,10 +1027,16 @@ fn the_strip_and_the_folded_bar_centre_every_control_above_their_rule() {
                         | Role::ComboBox
                 )
             })
-            .filter_map(|node| Some((node.label().unwrap_or_default(), node.bounds()?)))
+            .filter_map(|node| {
+                Some((
+                    node.role(),
+                    node.label().unwrap_or_default(),
+                    node.bounds()?,
+                ))
+            })
             // Every control the row's span touches counts, so one that
             // spills over the row's edge fails rather than drops out.
-            .filter(|(_, bounds)| {
+            .filter(|(_, _, bounds)| {
                 bounds.x0 >= row.x0
                     && bounds.x1 <= row.x1
                     && bounds.y0 < row.y1
@@ -1037,14 +1044,32 @@ fn the_strip_and_the_folded_bar_centre_every_control_above_their_rule() {
             })
             .collect();
         assert!(controls.len() >= 2, "{scene}: {controls:?}");
-        for (label, bounds) in controls {
+        if !folded {
+            let first_tab = controls
+                .iter()
+                .filter(|(role, ..)| *role == Role::Tab)
+                .map(|(_, _, bounds)| bounds.x0)
+                .fold(f64::INFINITY, f64::min);
+            assert_eq!(
+                first_tab, row.x0,
+                "{scene}: the first tab starts at the view's left edge"
+            );
+        }
+        for (role, label, bounds) in controls {
             // The row's last point is its rule.
             let above = bounds.y0 - row.y0;
             let below = row.y1 - 1.0 - bounds.y1;
-            assert!(
-                above == below && above.fract() == 0.0 && above >= 1.0,
-                "{scene}: {label:?} stands {above} below the top and {below} above the rule"
-            );
+            if role == Role::Tab {
+                assert!(
+                    above == 0.0 && below == 0.0,
+                    "{scene}: tab {label:?} stands {above} below the top and {below} above the rule"
+                );
+            } else {
+                assert!(
+                    above == below && above.fract() == 0.0 && above >= 1.0,
+                    "{scene}: {label:?} stands {above} below the top and {below} above the rule"
+                );
+            }
         }
     }
 }

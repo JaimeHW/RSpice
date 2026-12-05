@@ -57,10 +57,14 @@ pub struct ResultBarMetrics {
     pub instrument_control: f32,
 }
 
-/// Space a row keeps around its control: 41 − 30 for the tab strip at the
-/// mockup's fine-pointer sizes, and for the instrument bar 4 px above its
-/// control, 4 px below it and the bar's 1 px rule under that.
+/// Space a row keeps beyond a touch target: for the tab strip the 41 − 30
+/// its words keep at the mockup's fine-pointer sizes, and for the
+/// instrument bar 4 px above its control, 4 px below it and the bar's 1 px
+/// rule under that.
 const RESULT_TAB_STRIP_CHROME: f32 = 11.0;
+/// The tab strip's rule, under its tabs: each tab stands the strip's whole
+/// height above it, so the open tab's underline sits on the rule.
+const RESULT_TAB_STRIP_RULE: f32 = 1.0;
 const RESULT_CONTROL_ROW_CHROME: f32 = 9.0;
 /// The height every control of the instrument bar stands at under a fine
 /// pointer: the kit's standard button in a row shorter than the theme's
@@ -73,7 +77,7 @@ impl ResultBarMetrics {
     pub fn resolve(tokens: &Tokens) -> Self {
         let fine = Self {
             viewer_tabs: 41.0,
-            viewer_tab: 30.0,
+            viewer_tab: 41.0 - RESULT_TAB_STRIP_RULE,
             sheet_bar: RESULT_BAR_CONTROL + RESULT_CONTROL_ROW_CHROME,
             instrument_control: RESULT_BAR_CONTROL,
         };
@@ -81,9 +85,10 @@ impl ResultBarMetrics {
             return fine;
         }
         let target = tokens.metrics.ctl_h;
+        let viewer_tabs = fine.viewer_tabs.max(target + RESULT_TAB_STRIP_CHROME);
         Self {
-            viewer_tabs: fine.viewer_tabs.max(target + RESULT_TAB_STRIP_CHROME),
-            viewer_tab: fine.viewer_tab.max(target),
+            viewer_tabs,
+            viewer_tab: viewer_tabs - RESULT_TAB_STRIP_RULE,
             sheet_bar: fine.sheet_bar.max(target + RESULT_CONTROL_ROW_CHROME),
             instrument_control: fine.instrument_control.max(target),
         }
@@ -120,7 +125,9 @@ pub fn viewer_tab_scroller(ui: &mut Ui, salt: &'static str, add_tabs: impl FnOnc
         .auto_shrink([false, true])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(ui, |ui| {
-            let row = ui.horizontal(|ui| add_tabs(ui));
+            // The row is the strip's whole height, so each tab stands from
+            // its top to its rule.
+            let row = ui.horizontal_centered(|ui| add_tabs(ui));
             ui.ctx().accesskit_node_builder(row.response.id, |node| {
                 node.set_role(egui::accesskit::Role::TabList);
                 node.set_label("Compatible result viewers");

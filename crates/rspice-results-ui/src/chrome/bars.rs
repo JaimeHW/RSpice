@@ -138,6 +138,8 @@ fn document_actions(
 /// The gap between the document's actions, and from the last of them to the
 /// rule before the tabs.
 const DOCUMENT_ACTION_GAP: f32 = 4.0;
+/// The document's actions' inset from the bar's right edge.
+const DOCUMENT_ACTIONS_INSET: f32 = 8.0;
 
 /// Width of the page picker: room for a page title without crowding the
 /// viewer tabs beside it.
@@ -178,10 +180,12 @@ pub fn document_bar(
     source: DocumentBarSource<'_>,
 ) -> DocumentBarActions {
     let mut actions = DocumentBarActions::default();
+    // The tabs reach the view's left edge, top and rule, as a panel's page
+    // tabs reach the panel's; the document's actions keep the bar's inset.
     let strip = docbar_at_height(ui, ResultBarMetrics::of(ui).viewer_tabs, |ui| {
-        // The strip's last point is its rule: its tabs and buttons stand
-        // centred in what is above it, each with a whole, equal gap above
-        // and below.
+        // The strip's last point is its rule: its tabs fill what is above
+        // it, and its buttons stand centred there, each with a whole, equal
+        // gap above and below.
         let above_rule = ui.max_rect().with_max_y(ui.max_rect().bottom() - 1.0);
         let ui = &mut ui.new_child(
             egui::UiBuilder::new()
@@ -189,6 +193,7 @@ pub fn document_bar(
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         ui.spacing_mut().item_spacing.x = DOCUMENT_ACTION_GAP;
+        ui.add_space(DOCUMENT_ACTIONS_INSET);
         let document = match source {
             DocumentBarSource::QuickView => None,
             DocumentBarSource::Document { standing, .. } => Some(standing),
