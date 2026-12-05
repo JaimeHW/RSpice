@@ -133,11 +133,17 @@ pub fn open_window_workflow(app: &mut impl WorkbenchHost, workflow: WindowWorkfl
         dialog.source_document = Some(active.id);
         dialog.source_label = active.label;
     }
-    dialog.destination = workbench
-        .window_session
-        .windows()
-        .map(|(id, _)| id)
-        .find(|id| *id != source_window);
+    // Move document to New window starts on a window of its own; moving
+    // goes to one already open.
+    dialog.destination = (workflow != WindowWorkflow::DetachDocument)
+        .then(|| {
+            workbench
+                .window_session
+                .windows()
+                .map(|(id, _)| id)
+                .find(|id| *id != source_window)
+        })
+        .flatten();
     if workflow == WindowWorkflow::MonitorRecovery {
         dialog.recover_all_future_windows = workbench.window_session.clamp_restored_windows();
         dialog.recovery_selected = workbench

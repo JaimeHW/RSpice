@@ -170,6 +170,79 @@ fn the_window_workflows_are_command_forms_without_a_monitor_row() {
     }
 }
 
+/// Window ▸ Move document to ▸ New window… gives the document a window of
+/// its own while another window is open. Its form's Destination started on
+/// that other window, so the document moved into it and no window opened.
+#[test]
+fn move_document_to_new_window_opens_one_beside_another_window() {
+    let ctx = Context::default();
+    ctx.enable_accesskit();
+    rspice_app_workbench::ui::Theme::default().apply(&ctx);
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.workbench.activate(Workspace::Design);
+    let other = app.state.workbench.window_session.create_window(
+        "Review bench",
+        Workspace::Project,
+        WorkspaceLayoutState::default(),
+        false,
+    );
+    open_window_workflow(&mut app, WindowWorkflow::DetachDocument);
+    let frame = |app: &mut RSpiceApp, events: Vec<egui::Event>| {
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1440.0, 900.0),
+                )),
+                events,
+                ..egui::RawInput::default()
+            },
+            |ctx| render_window_session_dialog(app, ctx),
+        );
+        output
+            .platform_output
+            .accesskit_update
+            .map(|update| update.nodes)
+            .unwrap_or_default()
+    };
+    let mut detach = None;
+    for _ in 0..3 {
+        for (_, node) in frame(&mut app, Vec::new()) {
+            if node.label() == Some("Detach document")
+                && let Some(bounds) = node.bounds()
+            {
+                detach = Some(egui::pos2(
+                    ((bounds.x0 + bounds.x1) / 2.0) as f32,
+                    ((bounds.y0 + bounds.y1) / 2.0) as f32,
+                ));
+            }
+        }
+    }
+    let at = detach.expect("the form's Detach document");
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+    frame(&mut app, vec![button(true)]);
+    frame(&mut app, vec![button(false)]);
+
+    let session = &app.state.workbench.window_session;
+    assert!(!app.state.workbench.window_session_dialog.open);
+    assert_eq!(session.windows().count(), 3, "the document has its own");
+    assert!(
+        session
+            .state(other)
+            .expect("the other window")
+            .documents
+            .is_empty(),
+        "and nothing moved into the other window"
+    );
+}
+
 /// Two detached windows, the second one off screen, with `workflow` open.
 fn app_with_detached_windows(workflow: WindowWorkflow) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
