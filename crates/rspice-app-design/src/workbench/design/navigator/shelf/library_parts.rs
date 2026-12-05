@@ -126,6 +126,40 @@ pub(super) fn library_part_rank(
     })
 }
 
+/// A device class as the meta column reads it, in the built-in rows' words
+/// ("NPN BJT", "Subcircuit") rather than the catalog's tokens ("bjt-npn",
+/// "subckt"). A class the catalog has no word for keeps its own token.
+fn device_label(device: &str) -> &str {
+    match device {
+        "diode" => "Diode",
+        "bjt-npn" => "NPN BJT",
+        "bjt-pnp" => "PNP BJT",
+        "jfet-n" => "N-JFET",
+        "jfet-p" => "P-JFET",
+        "mosfet-n" => "NMOS",
+        "mosfet-p" => "PMOS",
+        "mosfet-vdmos" => "VDMOS",
+        "mesfet-n" => "N-MESFET",
+        "mesfet-p" => "P-MESFET",
+        "switch" => "Voltage switch",
+        "switch-current" => "Current switch",
+        "resistor" => "Resistor",
+        "capacitor" => "Capacitor",
+        "inductor" => "Inductor",
+        "coupling" => "Coupling",
+        "magnetic-core" => "Magnetic core",
+        "transmission-line" => "Transmission line",
+        "distributed-rc" => "Distributed RC line",
+        "piezo" => "Piezo",
+        "opamp" => "Op-amp",
+        "digital" => "Digital",
+        "digital-behavioral" => "Digital behavioral",
+        "subckt" => "Subcircuit",
+        "unknown" => "Model",
+        other => other,
+    }
+}
+
 /// One shelf row, with the route its click takes. A part whose name another
 /// library holds too (`shared`) names its library, or the two rows would
 /// read alike.
@@ -155,9 +189,9 @@ fn library_part_row(
         // came from is the Models workspace's business, unless the name
         // alone cannot tell two libraries' parts apart.
         meta: if shared {
-            format!("{} \u{00b7} {}", part.device, part.library)
+            format!("{} \u{00b7} {}", device_label(&part.device), part.library)
         } else {
-            part.device.clone()
+            device_label(&part.device).to_owned()
         },
         action,
     })

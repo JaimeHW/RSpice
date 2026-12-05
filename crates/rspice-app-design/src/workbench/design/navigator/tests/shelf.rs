@@ -210,7 +210,7 @@ fn a_compiled_in_part_arms_from_its_built_in_library() {
         .expect("the compiled-in card is on the shelf");
     // A placeable compiled-in card is the normal case, so the row states what
     // the part is and leaves where it came from to the Models workspace.
-    assert_eq!(row.meta, "bjt-npn", "{}", row.meta);
+    assert_eq!(row.meta, "NPN BJT", "{}", row.meta);
     assert!(
         matches!(&row.action, LibraryPartAction::Arm(placement)
         if matches!(placement.as_ref(), PartPlacement::NativeDevice {

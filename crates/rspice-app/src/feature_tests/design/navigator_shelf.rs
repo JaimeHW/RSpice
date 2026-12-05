@@ -125,10 +125,10 @@ fn a_part_the_project_retained_arms_from_the_component_shelf() {
     };
 
     let macromodel = row("PROVING_DIV");
-    // The catalog's word for a subcircuit, not a second one: the class chip
-    // that narrows it spells it this way. Where it came from is normal and is
-    // the Models workspace's.
-    assert_eq!(macromodel.meta, "subckt");
+    // What the part is in words, as the built-in rows say it, not the
+    // catalog's class token "subckt". Where it came from is normal and is the
+    // Models workspace's.
+    assert_eq!(macromodel.meta, "Subcircuit");
     let LibraryPartAction::Arm(placement) = &macromodel.action else {
         panic!(
             "a retained macromodel arms directly: {:?}",
@@ -1430,10 +1430,13 @@ fn a_part_two_libraries_hold_names_its_library_and_places_from_it() {
 
     let mut shelf = shelf.settled();
     let (text, runs) = shelf.frame(Vec::new());
-    for meta in ["subckt \u{00b7} vendor_a", "subckt \u{00b7} vendor_b"] {
+    for meta in [
+        "Subcircuit \u{00b7} vendor_a",
+        "Subcircuit \u{00b7} vendor_b",
+    ] {
         assert!(paints_line(&text, meta), "{meta} in {text}");
     }
-    let row = run_rect(&runs, "subckt \u{00b7} vendor_b").expect("the second row is drawn");
+    let row = run_rect(&runs, "Subcircuit \u{00b7} vendor_b").expect("the second row is drawn");
     let _ = shelf.frame(click_events(row.center()));
 
     let armed = shelf
