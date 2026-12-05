@@ -206,51 +206,103 @@ fn keyboard_navigation_has_objects(view: &CanvasAccessibilityView<'_>) -> bool {
                 || !view.design.document.probes.is_empty()))
 }
 
+/// What the screen reader calls the object keyboard focus rests on: a part
+/// by its name, a label, probe, bus or tap by the name it carries, a wire by
+/// the net a label on it names, a note by its first line. Never by the
+/// document's internal numbers, which name nothing a reader can find.
 fn keyboard_focus_label(
     view: &CanvasAccessibilityView<'_>,
     focus: SchematicKeyboardFocus,
 ) -> String {
-    let id = match focus {
-        SchematicKeyboardFocus::Component(id)
-        | SchematicKeyboardFocus::Wire(id)
-        | SchematicKeyboardFocus::Bus(id)
-        | SchematicKeyboardFocus::BusTap(id)
-        | SchematicKeyboardFocus::Junction(id)
-        | SchematicKeyboardFocus::NetLabel(id)
-        | SchematicKeyboardFocus::Probe(id)
-        | SchematicKeyboardFocus::DesignNote(id)
-        | SchematicKeyboardFocus::DocumentationShape(id) => id,
-    };
+    let document = view.design.document;
     match focus {
-        SchematicKeyboardFocus::Component(_) => format!("component {id}"),
-        SchematicKeyboardFocus::Wire(_) => format!("wire {id}"),
-        SchematicKeyboardFocus::Bus(_) => format!("bus {id}"),
-        SchematicKeyboardFocus::BusTap(_) => format!("bus tap {id}"),
-        SchematicKeyboardFocus::Junction(_) => format!("junction {id}"),
-        SchematicKeyboardFocus::NetLabel(_) => view
-            .design
-            .document
+        SchematicKeyboardFocus::Component(id) => document
+            .components
+            .iter()
+            .find(|component| component.id == id)
+            .map_or_else(
+                || "component".to_owned(),
+                |component| match component.name.trim() {
+                    "" => format!("component {}", component.kind_name()),
+                    name => format!("component {name}"),
+                },
+            ),
+        SchematicKeyboardFocus::Wire(id) => document
+            .wires
+            .iter()
+            .find(|wire| wire.id == id)
+            .and_then(|wire| {
+                document.net_labels.iter().find(|label| {
+                    view.design.object_is_visible(label.id)
+                        && !label.name.trim().is_empty()
+                        && wire.contains_point(label.pos)
+                })
+            })
+            .map_or_else(
+                || "wire".to_owned(),
+                |label| format!("wire on {}", label.name.trim()),
+            ),
+        SchematicKeyboardFocus::Bus(id) => document
+            .buses
+            .iter()
+            .find(|bus| bus.id == id)
+            .and_then(|bus| bus.declaration.as_ref())
+            .map_or_else(
+                || "bus".to_owned(),
+                |declaration| format!("bus {declaration}"),
+            ),
+        SchematicKeyboardFocus::BusTap(id) => document
+            .bus_taps
+            .iter()
+            .find(|tap| tap.id == id)
+            .map_or_else(
+                || "bus tap".to_owned(),
+                |tap| format!("bus tap {}", tap.slice),
+            ),
+        SchematicKeyboardFocus::Junction(_) => "junction".to_owned(),
+        SchematicKeyboardFocus::NetLabel(id) => document
             .net_labels
             .iter()
             .find(|label| label.id == id)
             .map_or_else(
-                || format!("net label {id}"),
+                || "net label".to_owned(),
                 |label| format!("net label {}", label.name),
             ),
-        SchematicKeyboardFocus::Probe(_) => view
-            .design
-            .document
+        SchematicKeyboardFocus::Probe(id) => document
             .probes
             .iter()
             .find(|probe| probe.id == id)
             .map_or_else(
-                || format!("probe {id}"),
+                || "probe".to_owned(),
                 |probe| format!("probe {}", probe.reference),
             ),
-        SchematicKeyboardFocus::DesignNote(_) => format!("design note {id}"),
-        SchematicKeyboardFocus::DocumentationShape(_) => {
-            format!("documentation shape {id}")
-        }
+        SchematicKeyboardFocus::DesignNote(id) => document
+            .design_notes
+            .iter()
+            .find(|note| note.id == id)
+            .and_then(|note| {
+                note.text
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+            })
+            .map_or_else(
+                || "design note".to_owned(),
+                |line| format!("design note {line}"),
+            ),
+        SchematicKeyboardFocus::DocumentationShape(id) => document
+            .documentation_shapes
+            .iter()
+            .find(|shape| shape.id == id)
+            .map_or_else(
+                || "documentation shape".to_owned(),
+                |shape| {
+                    format!(
+                        "documentation {}",
+                        shape.kind().label().to_ascii_lowercase()
+                    )
+                },
+            ),
     }
 }
 

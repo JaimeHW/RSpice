@@ -51,10 +51,7 @@ pub(super) fn place_pending_port(state: &mut CanvasParts<'_>, grid_pos: Point) {
                 state.model.schematic.cancel_tool();
             }
             state.sync_active_schematic_to_workspace();
-            state.prompt(format!(
-                "Placed pin {name} at ({}, {}).",
-                grid_pos.x, grid_pos.y
-            ));
+            state.prompt(format!("Placed pin {name}."));
             log::info!("Placed interface port {name} as {stable_id} at {grid_pos:?}");
         }
         Err(error) => state.prompt(format!("Pin {name} not placed: {error}.")),

@@ -706,10 +706,13 @@ fn refuse_label_on_unmarked_crossing(
     state: &mut CanvasParts<'_>,
     anchor: Point,
 ) {
+    let crossing = match nets_through(state, anchor).as_slice() {
+        [first, second] => format!("{first} and {second} cross"),
+        _ => "two wires cross".to_owned(),
+    };
     let message = format!(
-        "A label at ({}, {}) would sit where two wires cross with no junction, and would join \
-         neither. Place a junction there to join the wires, or drop the label onto one wire.",
-        anchor.x, anchor.y
+        "A label here would sit where {crossing} with no junction, and would join neither. \
+         Place a junction there to join the wires, or drop the label onto one wire."
     );
     // The toast is the answer: the label the user dropped is not there, and
     // the reason is longer than the status bar holds.
@@ -1247,17 +1250,47 @@ fn commit_explicit_junction(
     JunctionPlacementOutcome::Placed(target)
 }
 
+/// The names the netlist gives the nets whose wires on the active sheet pass
+/// through `point`, each once, in netlist order.
+fn nets_through(state: &CanvasParts<'_>, point: Point) -> Vec<String> {
+    let document = state.model.schematic.document();
+    let wires = state
+        .design_view()
+        .objects_on_active_sheet(&document.wires, |wire| wire.id)
+        .iter()
+        .filter(|wire| wire.contains_point(point))
+        .map(|wire| wire.id)
+        .collect::<Vec<_>>();
+    if wires.is_empty() {
+        return Vec::new();
+    }
+    live_design_nets(state.model)
+        .iter()
+        .filter(|net| net.wire_ids.iter().any(|id| wires.contains(id)))
+        .map(|net| net.name.clone())
+        .collect()
+}
+
+/// " on VOUT" when the wires through `point` make one net, else nothing: a
+/// crossing whose dot was removed is two nets, and names neither.
+fn on_one_net(state: &CanvasParts<'_>, point: Point) -> String {
+    match nets_through(state, point).as_slice() {
+        [net] => format!(" on {net}"),
+        _ => String::new(),
+    }
+}
+
 pub(super) fn handle_junction_click(state: &mut CanvasParts<'_>, requested: Point) {
     let message = match commit_explicit_junction(state, requested) {
         JunctionPlacementOutcome::Placed(point) => {
-            format!("Added a junction at ({}, {}).", point.x, point.y)
+            format!("Added a junction{}.", on_one_net(state, point))
         }
         JunctionPlacementOutcome::Removed(point) => {
-            format!("Removed the junction at ({}, {}).", point.x, point.y)
+            format!("Removed the junction{}.", on_one_net(state, point))
         }
         JunctionPlacementOutcome::Required(point) => format!(
-            "The junction at ({}, {}) stays: three or more conductors meet there.",
-            point.x, point.y
+            "The junction{} stays: three or more conductors meet there.",
+            on_one_net(state, point)
         ),
         JunctionPlacementOutcome::NoIntersection => {
             "No junction: two conductors do not meet there.".to_owned()
