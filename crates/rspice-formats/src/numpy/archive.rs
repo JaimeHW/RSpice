@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 
+#[cfg(feature = "result-waveform")]
 use super::NumpyWriteError;
 use super::reader::{NumpyReadError, NumpyReadFailure, read_error};
 use crate::numeric::{DecodedNumericDataset, DecodedNumericSignal, stated_coordinate_names};
@@ -14,6 +15,7 @@ use crate::numeric::{DecodedNumericDataset, DecodedNumericSignal, stated_coordin
 /// signals whose names differ only in case collide. Every one of those is
 /// refused here, by name, rather than published as an archive this product
 /// would not reopen.
+#[cfg(feature = "result-waveform")]
 pub(crate) fn archive_member_name(name: &str) -> Result<String, NumpyWriteError> {
     if name.trim().is_empty() {
         return Err(NumpyWriteError::EmptyMemberName);

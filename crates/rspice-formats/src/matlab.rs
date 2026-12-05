@@ -61,6 +61,7 @@ const MI_DOUBLE: u32 = 9;
 const MI_MATRIX: u32 = 14;
 
 // *Array Types (Classes)* and the array-flags bits above them.
+#[cfg(feature = "result-waveform")]
 const MX_STRUCT_CLASS: u32 = 2;
 const MX_DOUBLE_CLASS: u32 = 6;
 const MX_COMPLEX: u32 = 0x0800;
@@ -333,10 +334,12 @@ fn write_values(bytes: &mut Vec<u8>, values: &[f64]) {
 }
 
 /// The width each field name of a structure takes: `namelengthmax` and its terminating NUL.
+#[cfg(feature = "result-waveform")]
 const FIELD_NAME_BYTES: u64 = MAX_NAME_CHARS as u64 + 1;
 
 /// The size a structure `name` of numeric column `fields` (name, rows, complex) states in its
 /// tag, refused when it is more than the `u32` the tag holds.
+#[cfg(feature = "result-waveform")]
 pub(crate) fn struct_size(
     name: &str,
     fields: &[(&str, usize, bool)],
@@ -362,6 +365,7 @@ pub(crate) fn struct_size(
 /// name, field name length and field names (*MAT-File Format*, structure arrays). Each field
 /// follows as a column ([`write_column_start`] with an empty name, then its values) in the
 /// order `fields` names them.
+#[cfg(feature = "result-waveform")]
 pub(crate) fn write_struct_start(
     out: &mut dyn Write,
     name: &str,
