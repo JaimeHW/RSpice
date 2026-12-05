@@ -54,6 +54,8 @@ mod renamed_outside;
 #[cfg(not(target_arch = "wasm32"))]
 mod results_save;
 mod revision_history;
+#[cfg(not(target_arch = "wasm32"))]
+mod run_results;
 mod steps;
 mod subject_status;
 mod surface;

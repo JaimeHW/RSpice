@@ -1,0 +1,298 @@
+//! A run keeps its own results, through whole application frames and the
+//! project file on disk: a run leaves the window and its tabs unmarked, a
+//! quit after it asks nothing, Save after it has nothing to save, and its
+//! results are in the file when the project opens again. A design edit and
+//! an authored report are still the reader's unsaved work, and runs push out
+//! none of the project's checkpoints.
+
+use std::path::{Path, PathBuf};
+
+use crate::workbench::app::RSpiceApp;
+use crate::workbench::app::veriloga_flow_tests::User;
+use crate::workbench::commands::vocabulary::ShellCommand;
+use crate::workbench::session::project_transactions::create_example_project;
+use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
+use rspice_app_services::io::result_segments::hold_placements_for_tests;
+use rspice_app_services::workbench::lifecycle::project_checkpoint::{
+    ProjectCheckpointSummary, list,
+};
+use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+    dirty_documents_fresh, has_unsaved_changes_fresh, results_unsaved,
+};
+use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
+use rspice_app_state::state::{ComponentType, Point};
+use rspice_app_state::workbench::examples::EXAMPLES;
+use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_project::registry::ProjectDocumentId;
+
+const SAVED: &str = "top \u{2014} RC Lowpass Filter \u{2014} RSpice";
+const UNSAVED: &str = "top \u{2014} RC Lowpass Filter* \u{2014} RSpice";
+
+/// The RC example saved to a file of its own, open on its top schematic.
+fn saved_example(name: &str) -> (User, PathBuf) {
+    let mut app = RSpiceApp::test_instance();
+    create_example_project(&mut app.state, EXAMPLES[0]).expect("the example opens");
+    let path = unique_temp_dir(name).join("RC Lowpass Filter.rspiceproj");
+    assert!(app.state.save_project_to_path(&path), "the example saves");
+    app.restore_workspace_after_project_load();
+    let mut user = User::new(app);
+    user.settle();
+    assert_eq!(user.app.last_window_title, SAVED);
+    (user, path)
+}
+
+/// Simulate > Run, framed until the run has ended.
+fn run(user: &mut User) {
+    let before = user.app.state.model.simulation.retained.runs.len();
+    user.app.execute_command_key(SimulateCommand::Run.key());
+    user.wait_for("the run", |app| {
+        let simulation = &app.state.model.simulation;
+        simulation.retained.runs.len() > before
+            && !simulation.execution.has_active_execution()
+            && !simulation.execution.trigger_simulation
+    });
+}
+
+/// Frames until the results have been written to the project file, as the
+/// application frames while the reader looks at them.
+fn written(user: &mut User) {
+    user.wait_for("the results written", |app| {
+        !results_unsaved(&app.state) && app.state.platform.results_save.is_none()
+    });
+}
+
+/// What the window says of unsaved work: its title, the title it paints,
+/// and the tabs marked unsaved.
+fn marks(user: &User) -> (String, String, Vec<String>) {
+    let painted = user
+        .node_ids
+        .iter()
+        .map(|(name, _)| name)
+        .find(|name| name.starts_with("Active project:"))
+        .cloned()
+        .expect("the title bar names the project");
+    let tabs = user
+        .described
+        .iter()
+        .filter(|(_, description)| description.starts_with("Unsaved changes"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    (user.app.last_window_title.clone(), painted, tabs)
+}
+
+fn assert_unmarked(user: &User, after: &str) {
+    let (title, painted, tabs) = marks(user);
+    assert_eq!(title, SAVED, "{after}");
+    assert!(painted.ends_with("all changes saved"), "{after}: {painted}");
+    assert!(tabs.is_empty(), "{after}: tabs marked unsaved {tabs:?}");
+    assert!(!has_unsaved_changes_fresh(&user.app.state), "{after}");
+}
+
+/// The project at `path` opened in a new window, as RSpice opens it again.
+fn reopened(path: &Path) -> RSpiceApp {
+    let mut app = RSpiceApp::test_instance();
+    assert!(app.state.load_project_from_path(path), "the project opens");
+    app
+}
+
+fn run_ids(app: &RSpiceApp) -> Vec<String> {
+    app.state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .map(|run| run.run_id.to_string())
+        .collect()
+}
+
+fn checkpoints(user: &User) -> Vec<ProjectCheckpointSummary> {
+    list(&user.app.state.model)
+        .expect("the checkpoints are listed")
+        .checkpoints
+}
+
+fn remove(path: &Path) {
+    let _ = std::fs::remove_dir_all(path.parent().expect("the project's folder"));
+}
+
+/// A run marks nothing unsaved: not the window's title, not the title it
+/// paints, not a tab, neither as it ends nor once its results are written.
+/// The project opened again holds the run.
+#[test]
+fn a_run_leaves_the_project_unmarked_and_its_results_open_with_it() {
+    let (mut user, path) = saved_example("run-results-unmarked");
+    run(&mut user);
+    assert_unmarked(&user, "as the run ends");
+    written(&mut user);
+    user.settle();
+    assert_unmarked(&user, "once its results are written");
+    let ran = run_ids(&user.app);
+    assert!(!ran.is_empty());
+    drop(user);
+
+    assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");
+    remove(&path);
+}
+
+/// File > Exit straight after a run asks nothing, and the run is in the
+/// file when the project opens again.
+#[test]
+fn a_quit_after_a_run_asks_nothing_and_the_run_is_in_the_file() {
+    let (mut user, path) = saved_example("run-results-quit");
+    run(&mut user);
+    let ran = run_ids(&user.app);
+    user.app.execute_command_key(ShellCommand::Exit.key());
+    assert_eq!(
+        user.app.state.workbench.confirmation_dialog.pending_action, None,
+        "the quit asks nothing"
+    );
+    assert!(user.app.state.shell.exit_requested, "the quit goes ahead");
+    user.settle();
+    assert!(user.app.state.shell.exit_reviewed, "RSpice closes");
+    drop(user);
+
+    assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");
+    remove(&path);
+}
+
+/// A design edit after a run is unsaved work, marked as ever; Save keeps the
+/// edit, and the file holds both the edit and the run.
+#[test]
+fn a_design_edit_after_a_run_is_unsaved_and_a_save_keeps_both() {
+    let (mut user, path) = saved_example("run-results-edit");
+    run(&mut user);
+    let parts = user.app.state.model.schematic.document().components.len();
+    user.place(ComponentType::Resistor, Point::new(400, 400));
+    user.settle();
+    let (title, painted, _) = marks(&user);
+    assert_eq!(title, UNSAVED);
+    assert!(painted.ends_with("unsaved changes"), "{painted}");
+    assert!(has_unsaved_changes_fresh(&user.app.state));
+
+    user.app.execute_command_key(ids::SAVE);
+    user.settle();
+    assert_eq!(
+        user.app.state.prompt_text(),
+        Some("Saved top \u{b7} schematic")
+    );
+    assert_unmarked(&user, "after Save");
+    written(&mut user);
+    let ran = run_ids(&user.app);
+    drop(user);
+
+    let again = reopened(&path);
+    assert_eq!(run_ids(&again), ran, "the run is in the file");
+    assert_eq!(
+        again.state.model.schematic.document().components.len(),
+        parts + 1,
+        "the edit is in the file"
+    );
+    remove(&path);
+}
+
+/// Save while the run's results are still being placed beside the file, as
+/// they are written, is the save the reader asked for: it stops that write
+/// and writes the edit and the run together.
+#[test]
+fn a_save_while_the_run_is_being_written_keeps_the_edit_and_the_run() {
+    let (mut user, path) = saved_example("run-results-placing");
+    hold_placements_for_tests(true);
+    run(&mut user);
+    user.settle();
+    hold_placements_for_tests(false);
+    assert!(
+        user.app.state.platform.results_save.is_some(),
+        "the run's results are being placed beside the file"
+    );
+    let parts = user.app.state.model.schematic.document().components.len();
+    user.place(ComponentType::Resistor, Point::new(400, 400));
+    user.app.execute_command_key(ids::SAVE);
+    user.wait_for("the save", |app| app.state.platform.results_save.is_none());
+    user.settle();
+    assert_eq!(
+        user.app.state.prompt_text(),
+        Some("Saved top \u{b7} schematic")
+    );
+    assert_unmarked(&user, "after Save");
+    let ran = run_ids(&user.app);
+    drop(user);
+
+    let again = reopened(&path);
+    assert_eq!(run_ids(&again), ran, "the run is in the file");
+    assert_eq!(
+        again.state.model.schematic.document().components.len(),
+        parts + 1,
+        "the edit is in the file"
+    );
+    remove(&path);
+}
+
+/// Runs keep no checkpoint of the version their results replace: after
+/// several, the project's checkpoints are the ones it had.
+#[test]
+fn runs_push_out_none_of_the_projects_checkpoints() {
+    let (mut user, path) = saved_example("run-results-checkpoints");
+    let kept = checkpoints(&user);
+    for _ in 0..3 {
+        run(&mut user);
+        written(&mut user);
+    }
+    assert_eq!(run_ids(&user.app).len(), 3);
+    assert_eq!(checkpoints(&user), kept);
+    remove(&path);
+}
+
+/// Save after a run with no edit has nothing to save and says so; the run is
+/// in the file all the same, and no checkpoint was kept.
+#[test]
+fn save_after_a_run_says_nothing_to_save() {
+    let (mut user, path) = saved_example("run-results-save");
+    let kept = checkpoints(&user);
+    run(&mut user);
+    user.app.state.workbench.prompt = None;
+    user.app.execute_command_key(ids::SAVE);
+    user.settle();
+    assert_eq!(user.app.state.prompt_text(), Some("Nothing to save"));
+    assert_unmarked(&user, "after Save");
+    assert!(!results_unsaved(&user.app.state), "Save wrote the results");
+    assert_eq!(checkpoints(&user), kept);
+    let ran = run_ids(&user.app);
+    drop(user);
+
+    assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");
+    remove(&path);
+}
+
+/// A report the reader writes about the results is unsaved work: the
+/// project reads unsaved, by its reports alone.
+#[test]
+fn an_authored_report_is_unsaved_work() {
+    let (mut user, path) = saved_example("run-results-report");
+    run(&mut user);
+    user.app
+        .execute_command_key(HardcopyCommand::ReportAuthoring.key());
+    user.settle();
+    user.click("Plan report artifact\u{2026}");
+    user.click("Create report document");
+    assert_eq!(
+        user.app
+            .state
+            .model
+            .workspace
+            .content
+            .report_documents
+            .len(),
+        1,
+        "the report is written"
+    );
+    assert_eq!(
+        dirty_documents_fresh(&user.app.state),
+        [ProjectDocumentId::Reports]
+    );
+    assert!(has_unsaved_changes_fresh(&user.app.state));
+    let (title, _, _) = marks(&user);
+    assert!(title.contains("RC Lowpass Filter*"), "{title}");
+    remove(&path);
+}
