@@ -109,9 +109,8 @@ pub enum WorkspaceDocumentId {
         run: u64,
         point: Option<usize>,
     },
-    /// Legacy single-document session identity retained so older device-local
-    /// workbench snapshots continue to deserialize. New netlist sessions use
-    /// the stable document-specific variants above.
+    /// The deck's own tab, when the Netlist workspace has no other document
+    /// to list.
     NetlistSource,
 }
 
