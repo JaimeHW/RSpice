@@ -131,11 +131,16 @@ fn owner_cell_and_seat(
 fn on_page(page: &PreviewPage, scene: Box4) -> Box4 {
     let content = page.geometry().content_rect();
     let window = page.scaled_content_window();
+    let (across, down) = page.inset();
     let scale = page.scale().numerator() as f64 / page.scale().denominator() as f64;
-    let x =
-        |value: f64| content.x.micrometres() as f64 + value * scale - window.x.micrometres() as f64;
-    let y =
-        |value: f64| content.y.micrometres() as f64 + value * scale - window.y.micrometres() as f64;
+    let x = |value: f64| {
+        (content.x.micrometres() + across.micrometres()) as f64 + value * scale
+            - window.x.micrometres() as f64
+    };
+    let y = |value: f64| {
+        (content.y.micrometres() + down.micrometres()) as f64 + value * scale
+            - window.y.micrometres() as f64
+    };
     [x(scene[0]), y(scene[1]), x(scene[2]), y(scene[3])]
 }
 

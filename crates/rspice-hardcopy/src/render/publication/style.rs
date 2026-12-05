@@ -134,8 +134,12 @@ pub(super) struct ResolvedStroke {
 }
 
 pub(super) fn page_transform(page: &PreviewPage) -> PageTransform {
+    let mut content_rect = page.geometry().content_rect();
+    let (across, down) = page.inset();
+    content_rect.x = Length::from_micrometres(content_rect.x.micrometres() + across.micrometres());
+    content_rect.y = Length::from_micrometres(content_rect.y.micrometres() + down.micrometres());
     PageTransform {
-        content_rect: page.geometry().content_rect(),
+        content_rect,
         window: page.scaled_content_window(),
         scale: page.scale(),
         source_origin: ScenePoint::new(Length::ZERO, Length::ZERO),

@@ -1338,6 +1338,8 @@ pub struct PreviewPage {
     scaled_content_window: PageRect,
     scale: ScaleRatio,
     section_ordinal: u32,
+    /// How far into the printable area the content starts on each axis.
+    inset: (Length, Length),
 }
 
 impl PreviewPage {
@@ -1369,6 +1371,14 @@ impl PreviewPage {
     #[must_use]
     pub const fn section_ordinal(&self) -> u32 {
         self.section_ordinal
+    }
+
+    /// How far into the printable area the content starts, across and down:
+    /// half the room the content leaves on an axis it is not tiled along, so
+    /// a drawing smaller than its paper stands at the paper's centre.
+    #[must_use]
+    pub const fn inset(&self) -> (Length, Length) {
+        self.inset
     }
 }
 
@@ -1551,6 +1561,20 @@ impl PreviewPagination {
             rows,
             chosen_grid,
         );
+        // A drawing smaller than the printable area stands at its centre, as
+        // a print preview or a plotter places it, on each axis it is not
+        // tiled along; tiles keep their corners, so their marks line up.
+        let centred = |room: u64, content: u64, tiles: u16| {
+            Length(if tiles == 1 {
+                room.saturating_sub(content) / 2
+            } else {
+                0
+            })
+        };
+        let inset = (
+            centred(viewport.width.0, scaled_content.width.0, columns),
+            centred(viewport.height.0, scaled_content.height.0, rows),
+        );
         let mut pages = Vec::with_capacity(page_count as usize);
         for row in 0..rows {
             for column in 0..columns {
@@ -1573,6 +1597,7 @@ impl PreviewPagination {
                     },
                     scale,
                     section_ordinal: 0,
+                    inset,
                 });
             }
         }

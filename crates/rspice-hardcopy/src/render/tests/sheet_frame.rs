@@ -141,21 +141,19 @@ fn iso_trimming_marks_are_filled_rectangles_and_only_when_asked() {
     assert_eq!(filled(&plotted(&a4, frame_output(false))), 0);
 }
 
-/// The form prints black: an A3 sheet plotted 1:1 onto A3 has full black
-/// ink on its frame line and on its title block's outline, where both once
-/// printed 60 % grey (#666666).
-#[test]
-fn the_frame_and_title_block_print_black() {
-    let a3 = SchematicSheetFormat::from_standard(
-        DrawingSheetStandard::IsoA3,
-        SchematicPageOrientation::Landscape,
-    );
-    let source = resolved_blank_schematic(&a3);
+/// `format`'s sheet plotted 1:1 as a PNG onto `paper` landscape with no
+/// margin, read back as the colour at a point in micrometres from the
+/// paper's top-left corner.
+fn plotted_one_to_one(
+    format: &SchematicSheetFormat,
+    paper: StandardPaper,
+) -> impl Fn(i64, i64) -> [u8; 3] {
+    let source = resolved_blank_schematic(format);
     let dpi = 150;
     let base = setup(OutputFormat::Png { dpi }, false);
     let setup = HardcopySetup::try_new_with_schematic(
         PhysicalPageSetup::try_new(
-            PaperSize::Standard(StandardPaper::A3),
+            PaperSize::Standard(paper),
             PageMargins::uniform(Length::ZERO),
             Bleed::None,
             Orientation::Landscape,
@@ -187,11 +185,23 @@ fn the_frame_and_title_block_print_black() {
     let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut rgba).unwrap();
     let width = usize::try_from(info.width).unwrap();
-    let pixel = |x_um: i64, y_um: i64| {
+    move |x_um: i64, y_um: i64| {
         let to_px = |um: i64| usize::try_from(um).unwrap() * usize::from(dpi) / 25_400;
         let at = (to_px(y_um) * width + to_px(x_um)) * 4;
         [rgba[at], rgba[at + 1], rgba[at + 2]]
-    };
+    }
+}
+
+/// The form prints black: an A3 sheet plotted 1:1 onto A3 has full black
+/// ink on its frame line and on its title block's outline, where both once
+/// printed 60 % grey (#666666).
+#[test]
+fn the_frame_and_title_block_print_black() {
+    let a3 = SchematicSheetFormat::from_standard(
+        DrawingSheetStandard::IsoA3,
+        SchematicPageOrientation::Landscape,
+    );
+    let pixel = plotted_one_to_one(&a3, StandardPaper::A3);
     let geometry = a3.geometry().unwrap();
     let frame = geometry.drawing_area;
     let block = geometry.title_block.expect("an ISO 7200 block");
@@ -205,6 +215,31 @@ fn the_frame_and_title_block_print_black() {
         pixel(block.x_um, block.y_um + height(block) / 2),
         [0, 0, 0],
         "the title block's outline"
+    );
+}
+
+/// At actual size on larger paper the sheet stands at the paper's centre:
+/// an A4 sheet on A3 has its frame line 61.5 mm in from the left and 43.5 mm
+/// down, where it once stood in the top-left corner.
+#[test]
+fn a_sheet_at_actual_size_on_larger_paper_stands_at_its_centre() {
+    let a4 = SchematicSheetFormat::from_standard(
+        DrawingSheetStandard::IsoA4,
+        SchematicPageOrientation::Landscape,
+    );
+    let pixel = plotted_one_to_one(&a4, StandardPaper::A3);
+    let frame = a4.geometry().unwrap().drawing_area;
+    let middle = frame.y_um + i64::try_from(frame.height_um).unwrap() / 2;
+    let (across, down) = ((420_000 - 297_000) / 2, (297_000 - 210_000) / 2);
+    assert_eq!(
+        pixel(across + frame.x_um, down + middle),
+        [0, 0, 0],
+        "the frame line, centred"
+    );
+    assert_eq!(
+        pixel(frame.x_um, middle),
+        [255, 255, 255],
+        "nothing where the corner placement drew it"
     );
 }
 
