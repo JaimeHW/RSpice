@@ -1457,7 +1457,7 @@ impl Builder<'_> {
         // LTspice's A-devices write all eight places of their line, and
         // ground each place nothing reaches.
         let device = prefix == "A" && !subcircuit && self.drawing.tool == ForeignTool::Ltspice;
-        let cell_index = self.symbol_cell(
+        let (cell_index, own) = self.symbol_cell(
             symbol,
             definition,
             location,
@@ -1562,13 +1562,28 @@ impl Builder<'_> {
         }
         component.adopt_params_multiplicity();
         let drawn = |name: &String| !cell.unconnected.contains(name);
-        let local = cell
-            .symbol
-            .pins
-            .iter()
-            .filter(|pin| drawn(&pin.name))
-            .map(|pin| pin.position.unwrap_or_default())
-            .collect::<Vec<_>>();
+        // A placement that draws its own symbol stands its terminals on its
+        // own pins, in the order it states them.
+        let (names, local): (Vec<_>, Vec<_>) = match &own {
+            Some(document) => document
+                .pins
+                .iter()
+                .map(|pin| (pin.name.clone(), pin.position.unwrap_or_default()))
+                .unzip(),
+            None => cell
+                .ports
+                .iter()
+                .filter(|port| drawn(&port.name))
+                .map(|port| port.name.clone())
+                .zip(
+                    cell.symbol
+                        .pins
+                        .iter()
+                        .filter(|pin| drawn(&pin.name))
+                        .map(|pin| pin.position.unwrap_or_default()),
+                )
+                .unzip(),
+        };
         let offsets = |candidate: &Component| -> Vec<Point> {
             local
                 .iter()
@@ -1582,13 +1597,11 @@ impl Builder<'_> {
         if self.drawing.tool == ForeignTool::Qspice {
             self.tie_default_nets(symbol, definition, pins, &points);
         }
-        for (port, point) in cell
-            .ports
-            .iter()
-            .filter(|port| drawn(&port.name))
-            .zip(points)
-        {
-            self.terminals.push((id, port.name.clone(), point));
+        if let Some(document) = own {
+            component.set_source_symbol(document);
+        }
+        for (name, point) in names.into_iter().zip(points) {
+            self.terminals.push((id, name, point));
         }
         self.document.components.push(component);
         self.about(first, Some(id));
@@ -1768,7 +1781,8 @@ impl Builder<'_> {
     }
 
     /// The project cell for a symbol, made the first time the symbol is
-    /// placed.
+    /// placed, and the symbol this placement draws in place of the cell's
+    /// when it draws another.
     fn symbol_cell(
         &mut self,
         symbol: &ForeignSymbol,
@@ -1777,15 +1791,32 @@ impl Builder<'_> {
         schematic: Option<PathBuf>,
         model: Option<&str>,
         device: bool,
-    ) -> usize {
-        // QSPICE embeds a symbol per component, so two components under one
-        // name may differ; their drawings decide.
-        let key = format!(
-            "{}|{:?}|{}",
-            symbol.symbol.to_ascii_lowercase(),
-            definition.pins,
-            model.unwrap_or_default().to_ascii_lowercase()
-        );
+    ) -> (usize, Option<SymbolDocument>) {
+        // A KiCad sheet's box, name and file belong to the sheet symbol, not
+        // to the sheet file it places: every sheet symbol of one file with
+        // the same pins is one cell, whatever its box.
+        let sheet_file = schematic
+            .as_ref()
+            .filter(|_| self.drawing.tool == ForeignTool::Kicad);
+        let key = match sheet_file {
+            Some(file) => {
+                let mut pins = definition
+                    .pins
+                    .iter()
+                    .map(|pin| pin.name.to_ascii_lowercase())
+                    .collect::<Vec<_>>();
+                pins.sort();
+                format!("{}|{pins:?}", file.display())
+            }
+            // QSPICE embeds a symbol per component, so two components under
+            // one name may differ; their drawings decide.
+            None => format!(
+                "{}|{:?}|{}",
+                symbol.symbol.to_ascii_lowercase(),
+                definition.pins,
+                model.unwrap_or_default().to_ascii_lowercase()
+            ),
+        };
         let sheet_path = symbol.attribute(SHEET_PATH_FIELD).map(|path| {
             (
                 symbol.attribute("InstName").unwrap_or_default().to_owned(),
@@ -1794,7 +1825,11 @@ impl Builder<'_> {
         });
         if let Some(index) = self.cell_index.get(&key).copied() {
             self.cells[index].sheet_paths.extend(sheet_path);
-            return index;
+            let own = sheet_file
+                .is_some()
+                .then(|| self.cell_symbol(symbol, definition, true, false).0)
+                .filter(|document| *document != self.cells[index].symbol);
+            return (index, own);
         }
         // A QSPICE block's symbol has no name; its schematic does.
         let stem = schematic
@@ -1815,9 +1850,39 @@ impl Builder<'_> {
             name = format!("{base}_{suffix}");
             suffix += 1;
         }
+        let (document, ports, unconnected) =
+            self.cell_symbol(symbol, definition, schematic.is_some(), device);
+        self.cells.push(ForeignSymbolCell {
+            cell: name,
+            symbol: document,
+            ports,
+            source_symbol: symbol.symbol.clone(),
+            location,
+            schematic,
+            sheet_paths: sheet_path.into_iter().collect(),
+            model: model.map(str::to_owned),
+            template: None,
+            source: None,
+            unconnected,
+        });
+        let index = self.cells.len() - 1;
+        self.cell_index.insert(key, index);
+        (index, None)
+    }
+
+    /// The symbol a cell draws for `definition`, the ports its pins are in
+    /// instance-line order, and those of its ports it draws no pin for. A
+    /// `block`'s ports are its schematic's.
+    fn cell_symbol(
+        &mut self,
+        symbol: &ForeignSymbol,
+        definition: &ForeignSymbolDefinition,
+        block: bool,
+        device: bool,
+    ) -> (SymbolDocument, Vec<PortSpec>, Vec<String>) {
         // A hierarchical block's ports are its schematic's; only a symbol
         // over a model leaves places of its instance line without a pin.
-        let mut slots = if schematic.is_none() && self.drawing.tool == ForeignTool::Ltspice {
+        let mut slots = if !block && self.drawing.tool == ForeignTool::Ltspice {
             spice_order_slots(definition)
         } else {
             definition.ordered_pins().into_iter().map(Some).collect()
@@ -1943,22 +2008,7 @@ impl Builder<'_> {
         if let Some(point) = anchor(3) {
             document.value_anchor = point;
         }
-        self.cells.push(ForeignSymbolCell {
-            cell: name,
-            symbol: document,
-            ports,
-            source_symbol: symbol.symbol.clone(),
-            location,
-            schematic,
-            sheet_paths: sheet_path.into_iter().collect(),
-            model: model.map(str::to_owned),
-            template: None,
-            source: None,
-            unconnected,
-        });
-        let index = self.cells.len() - 1;
-        self.cell_index.insert(key, index);
-        index
+        (document, ports, unconnected)
     }
 
     /// Keeps what a jumper between `from` and `to` draws, for the wire that

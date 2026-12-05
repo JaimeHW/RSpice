@@ -587,3 +587,69 @@ fn a_sheet_pin_draws_kicad_s_outline_at_the_box_edge() {
         ]
     );
 }
+
+/// Two sheet symbols of one sheet file are one cell even when their boxes
+/// differ: each draws its own box, name and pins, and its terminals stand
+/// on its own pins.
+#[test]
+fn sheet_symbols_of_one_file_are_one_cell_whatever_their_boxes() {
+    use rspice_design_model::symbol_geometry::SymbolShape;
+
+    let text = schematic(&[
+        sheet("amp1", "amp.kicad_sch", (101.6, 50.8), (15.24, 10.16)),
+        sheet("amp2", "amp.kicad_sch", (101.6, 76.2), (25.4, 15.24)),
+    ]);
+    let drawing = parse_kicad_sch(&text).expect("the schematic reads");
+    let imported = import_foreign_schematic(&drawing, "imported", &Blocks);
+    let [cell] = imported.cells.as_slice() else {
+        panic!("one cell: {:?}", imported.cells);
+    };
+    assert_eq!(cell.cell, "amp");
+    let part = |name: &str| {
+        imported
+            .document
+            .components
+            .iter()
+            .find(|part| part.name == name)
+            .unwrap_or_else(|| panic!("no part {name}"))
+    };
+    for name in ["amp1", "amp2"] {
+        let binding = part(name).library_cell.as_ref().expect("a cell instance");
+        assert_eq!(binding.cell, "amp", "{name}");
+    }
+    // The first draws the cell's own box; the second draws its own, with
+    // its own name in it.
+    assert!(part("amp1").source_symbol().is_none());
+    let own = part("amp2")
+        .source_symbol()
+        .expect("the larger box draws itself")
+        .document();
+    let corners = own.body.iter().find_map(|shape| match shape {
+        SymbolShape::Polyline {
+            points,
+            closed: true,
+            ..
+        } if points.len() == 4 => Some(points.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        corners,
+        Some(vec![
+            Point::new(0, 0),
+            Point::new(100, 0),
+            Point::new(100, 60),
+            Point::new(0, 60)
+        ])
+    );
+    assert!(
+        own.body
+            .iter()
+            .any(|shape| matches!(shape, SymbolShape::Text { text, .. } if text == "amp2"))
+    );
+    let terminals = terminals(&imported);
+    let at = |name: &str, pin: &str| terminals[&(name.to_owned(), pin.to_owned())].1;
+    assert_eq!(at("amp1", "in"), sheet_point(101.6, 55.88));
+    assert_eq!(at("amp1", "out"), sheet_point(116.84, 55.88));
+    assert_eq!(at("amp2", "in"), sheet_point(101.6, 83.82));
+    assert_eq!(at("amp2", "out"), sheet_point(127.0, 83.82));
+}
