@@ -560,7 +560,7 @@ fn row_belongs(action: ContextAction, subject: MenuSubject) -> bool {
         | ContextAction::SheetProperties
         | ContextAction::FitContent
         | ContextAction::ZoomBox => subject == S::Canvas,
-        ContextAction::Properties => turns || subject == S::Bus,
+        ContextAction::Properties => turns || matches!(subject, S::Bus | S::Probe),
         ContextAction::Rotate
         | ContextAction::Mirror
         | ContextAction::MirrorVertical
@@ -1599,7 +1599,7 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
                 &state.design.property_registry,
                 state.model,
             ),
-            "Select one editable component, bus, bus tap, net label, design note, or documentation shape, or several parts, to open their properties",
+            "Select one editable component, bus, bus tap, net label, probe, design note, or documentation shape, or several parts, to open their properties",
         ),
         // While a part is being placed, or Move carries the selection, these
         // turn what floats, as R and M do (G-12: a finger has no R or M).

@@ -452,8 +452,16 @@ fn an_annotation_menu_holds_only_what_applies_to_it() {
     });
     assert_eq!(note, expected);
 
+    // A probe opens in the Inspector as Q does, so its menu offers its form.
     let probe = menu(&mut state, &|selection| selection.select_only_probe(77));
-    assert_eq!(probe, clipboard.to_vec());
+    assert_eq!(
+        probe,
+        ["Properties…"]
+            .into_iter()
+            .chain(clipboard)
+            .collect::<Vec<_>>()
+    );
+    assert!(action_availability(ContextAction::Properties, &state).0);
 
     // A junction alone has nowhere to be duplicated to.
     let junction = menu(&mut state, &|selection| {
