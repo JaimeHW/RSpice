@@ -903,7 +903,7 @@ fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
         Ok(_) => {
             state.model.schematic.cancel_tool();
             state.sync_active_schematic_to_workspace();
-            state.prompt(format!("Placed {kind}."));
+            state.prompt(format!("{kind} placed."));
         }
         Err(error) => {
             state.prompt(format!("Note not placed: {error}"));
@@ -1140,7 +1140,7 @@ fn finish_documentation_shape(
         Ok(_) => {
             state.model.schematic.cancel_tool();
             state.sync_active_schematic_to_workspace();
-            state.prompt(format!("Placed {}.", kind.label()));
+            state.prompt(format!("{} placed.", kind.label()));
         }
         Err(error) => {
             report_documentation_shape_error(state, error);
