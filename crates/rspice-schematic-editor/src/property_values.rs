@@ -1,9 +1,10 @@
 //! Typed value editors for registry rows — mono inputs for numbers,
-//! strings, and expressions; chips for small enums; checks for booleans.
+//! strings, and expressions; a select for every choice; switches for
+//! booleans.
 //!
 //! Every editor takes the width of its grid cell and stands exactly one
-//! control track tall, so the fields after a boolean or a small enum stay on
-//! the rows of the mono inputs beside it.
+//! control track tall, so the fields after a boolean or a choice stay on the
+//! rows of the mono inputs beside it.
 
 use egui::{Sense, Ui, pos2, vec2};
 
@@ -15,7 +16,7 @@ use rspice_design::schematic::component_type::ComponentType;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets::{
-    EmptyStandIn, chip, mono_input_standing_in, mono_input_with_hint, select_mono_with_response,
+    EmptyStandIn, mono_input_standing_in, mono_input_with_hint, select_mono_with_response,
     select_with_response,
 };
 use rspice_vocabulary::property::{DisplayMode, PropertyDefinition, PropertyType, PropertyValue};
@@ -507,12 +508,12 @@ pub fn editor_source_text(
     }
 }
 
-/// Enum editor — chips while the whole option set fits the cell, the
-/// design-system select once it does not. The symbol a part of `kind` is
-/// drawn with names each drawing as the palette names the part it draws
-/// ("Zener Diode"), and stores its key; a switch's initial state names each
-/// state in a word. A choice of words is the select in the form's own type,
-/// as the Function choice is a select.
+/// Enum editor — the design-system select, the one control the form has for
+/// a choice however few its options. The symbol a part of `kind` is drawn
+/// with names each drawing as the palette names the part it draws ("Zener
+/// Diode"), and stores its key; a switch's initial state names each state in
+/// a word. A choice of words is set in the form's own type, a choice of
+/// netlist tokens in the value face.
 fn render_enum_editor(
     ui: &mut Ui,
     def: &PropertyDefinition,
@@ -534,56 +535,31 @@ fn render_enum_editor(
     let labels = options.iter().map(named).collect::<Vec<_>>();
     let words = skins.is_some() || states;
 
-    let mut new_selected = selected.clone();
-    let control_id;
-
-    if !states && chips_fit(ui, &labels, width) {
-        let t = Tokens::get(ui.ctx());
-        let mut first = None;
-        ui.allocate_ui_with_layout(
-            vec2(width, t.metrics.ctl_h),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = CHIP_GAP;
-                for (option, label) in options.iter().zip(&labels) {
-                    let response = chip(ui, label, *option == selected);
-                    first.get_or_insert(response.id);
-                    if response.clicked() {
-                        new_selected = option.clone();
-                    }
-                }
-            },
-        );
-        control_id = first;
+    // A drawing's name and a switch's state are words, set as the inspector's
+    // Symbol row sets them; any other option is a token the netlist reads.
+    let select = if words {
+        select_with_response
     } else {
-        // A drawing's name and a switch's state are words, set as the
-        // inspector's Symbol row sets them; any other option is a token the
-        // netlist reads.
-        let select = if words {
-            select_with_response
-        } else {
-            select_mono_with_response
-        };
-        let output = select(
-            ui,
-            &format!("property-enum-{}", def.name),
-            &def.display_name,
-            &named(&selected),
-            &labels,
-            width,
-        );
-        if let Some(index) = output.picked
-            && let Some(option) = options.get(index)
-        {
-            new_selected = option.clone();
-        }
-        control_id = Some(output.response.id);
-    }
+        select_mono_with_response
+    };
+    let output = select(
+        ui,
+        &format!("property-enum-{}", def.name),
+        &def.display_name,
+        &named(&selected),
+        &labels,
+        width,
+    );
+    let new_selected = output
+        .picked
+        .and_then(|index| options.get(index))
+        .cloned()
+        .unwrap_or_else(|| selected.clone());
 
     ValueEditorOutput {
         changed: (new_selected != selected)
             .then(|| PropertyValue::enumeration(new_selected, options)),
-        control_id,
+        control_id: Some(output.response.id),
         numeric_text: None,
         parse_error: None,
     }
@@ -600,34 +576,6 @@ fn initial_state_word(option: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-
-/// Gap between adjacent option chips.
-const CHIP_GAP: f32 = 4.0;
-
-/// Whether the complete option set can be presented as chips inside `width`.
-/// Chips must never wrap: a second chip line would break the fixed control
-/// track every neighboring field is aligned to.
-fn chips_fit(ui: &Ui, options: &[String], width: f32) -> bool {
-    if options.len() > 4 {
-        return false;
-    }
-    let font = theme::mono(tokens::FS_0, FontWeight::Regular);
-    let color = Tokens::get(ui.ctx()).color.text;
-    let total = options
-        .iter()
-        .map(|option| {
-            ui.fonts_mut(|fonts| fonts.layout_no_wrap(option.clone(), font.clone(), color))
-                .size()
-                .x
-                + CHIP_WIDTH_PADDING
-        })
-        .sum::<f32>()
-        + CHIP_GAP * options.len().saturating_sub(1) as f32;
-    total <= width
-}
-
-/// Horizontal padding `chip` adds around its label.
-const CHIP_WIDTH_PADDING: f32 = 18.0;
 
 /// Boolean editor: the kit's switch at the start of the control track, under
 /// the caption that names it, as every yes/no value in the product is drawn.
