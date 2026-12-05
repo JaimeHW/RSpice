@@ -1171,6 +1171,14 @@ impl AppState {
             let facts = self.slot_facts();
             run_active_symbol_pin_checks(&mut self.model, facts);
         }
+        // A save with nothing changed writes nothing, and says so. The latest
+        // runs, which keep themselves, are written all the same.
+        #[cfg(not(target_arch = "wasm32"))]
+        if project_lifecycle::nothing_to_save(self, scope) {
+            let _ = project_lifecycle::keep_results_now(self);
+            self.prompt("Nothing to save");
+            return SaveRequestOutcome::CanonicalComplete;
+        }
         save_scope_for_platform(self, scope)
     }
 
@@ -1247,6 +1255,34 @@ impl AppState {
             return None;
         };
         let transaction = save.transaction;
+        // The results' own write says nothing when it works, and a failure
+        // once, as its own.
+        if let AfterResultsKept::Save {
+            scope: SaveScope::Results,
+            path,
+            authority,
+        } = &save.then
+        {
+            return Some(match outcome {
+                Err(rspice_results::store_reader::PlaceError::Cancelled) => {
+                    SaveContinuationEvent::Cancelled(transaction)
+                }
+                Err(rspice_results::store_reader::PlaceError::Io(error)) => {
+                    let error = ProjectLifecycleError::Persistence(
+                        rspice_project::persistence::PersistenceError::Platform(format!(
+                            "the results could not be kept beside the project: {error}"
+                        )),
+                    );
+                    let message = error.to_string();
+                    project_lifecycle::results_write_failed(self, &error);
+                    SaveContinuationEvent::Failed(transaction, message)
+                }
+                Ok(()) => match project_lifecycle::write_results(self, path, *authority) {
+                    Ok(()) => SaveContinuationEvent::Saved(transaction),
+                    Err(error) => SaveContinuationEvent::Failed(transaction, error.to_string()),
+                },
+            });
+        }
         Some(match outcome {
             Err(rspice_results::store_reader::PlaceError::Cancelled) => {
                 self.record(

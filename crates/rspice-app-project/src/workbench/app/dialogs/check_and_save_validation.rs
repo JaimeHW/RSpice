@@ -385,6 +385,8 @@ impl CheckAndSaveValidationReport {
                 .iter()
                 .map(|(key, schematic)| (key.clone(), *schematic))
                 .collect::<Vec<_>>(),
+            // The results' own write checks no drawing.
+            SaveScope::Results => Vec::new(),
         };
         documents.sort_by(|left, right| left.0.cmp(&right.0));
         let root_schematic_key = reads
@@ -704,6 +706,7 @@ impl CheckAndSaveValidationReport {
                 format!("{} \u{00b7} {}", active_view.cell, active_view.view)
             }
             SaveScope::AllDocuments => "All project documents (first save)".to_owned(),
+            SaveScope::Results => "Result history".to_owned(),
         };
 
         #[derive(Serialize)]
@@ -727,6 +730,7 @@ impl CheckAndSaveValidationReport {
             scope: match effective_scope {
                 SaveScope::ActiveDocument => "active_document",
                 SaveScope::AllDocuments => "all_documents",
+                SaveScope::Results => "results",
             },
             active_view: &active_view,
             project_id: &project_id,
@@ -1106,6 +1110,7 @@ impl DesignCheckPlan {
                 .cloned()
                 .chain(std::iter::once(active_view.key()))
                 .collect(),
+            SaveScope::Results => Vec::new(),
         };
         keys.sort();
         keys.dedup();

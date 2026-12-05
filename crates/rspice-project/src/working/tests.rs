@@ -337,7 +337,6 @@ fn held_document_digests_follow_each_edit_as_a_capture_would() {
                 || {
                     crate::registry::result_fingerprint::digest(
                         &ProjectSimulationResults::default(),
-                        &workspace.report_documents,
                         &workspace.visualization_documents,
                         &[],
                     )

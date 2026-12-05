@@ -21,6 +21,14 @@ impl ProjectLifecycleState {
         self.accepted_binding = binding;
     }
 
+    /// Accept what the results' own write published, and the binding to the
+    /// bytes it wrote. The accepted session stands: no drawing moved.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn accept_results(&mut self, baseline: ProjectSnapshot, binding: PersistenceBinding) {
+        self.authority.accept_results_content(baseline.file);
+        self.accepted_binding = Some(binding);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn restore_project(&mut self, baseline: ProjectSnapshot, binding: PersistenceBinding) {
         let ProjectSnapshot {

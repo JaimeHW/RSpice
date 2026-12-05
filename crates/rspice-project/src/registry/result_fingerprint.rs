@@ -1,5 +1,5 @@
 //! The Results digest: the retained runs by identity, never by their
-//! samples, with what the reader made of them. A run is immutable once
+//! samples, with the views and signal sets that read them. A run is immutable once
 //! written, so a history holding a million-signal run digests in what its
 //! runs' headers weigh, and a record holding only those headers digests as
 //! the whole record does. Each view stands in it by its content digest,
@@ -11,7 +11,6 @@ use std::cell::RefCell;
 
 use super::*;
 use crate::results::ProjectSimulationResults;
-use rspice_results::report_document::ReportDocument;
 use rspice_results::result_presentation::SignalSet;
 use rspice_results::visualization_document::VisualizationDocument;
 
@@ -34,7 +33,6 @@ impl ResultFingerprintCache {
     pub fn digest(
         &self,
         results: &ProjectSimulationResults,
-        reports: &[ReportDocument],
         visualizations: &[VisualizationDocument],
         signal_sets: &[SignalSet],
     ) -> Result<ContentDigest, String> {
@@ -42,7 +40,7 @@ impl ResultFingerprintCache {
         // exact canonical encoding, including signed zero, before reusing a
         // digest that includes them. Retained samples are absent from this key.
         let views = view_digests(visualizations)?;
-        let presentation = super::digest(&(reports, &views, signal_sets))?;
+        let presentation = super::digest(&(&views, signal_sets))?;
         let mut cache = self.0.borrow_mut();
         if let Some(held) = cache.as_ref()
             && held.results.shares_content_with(results)
@@ -50,7 +48,7 @@ impl ResultFingerprintCache {
         {
             return Ok(held.digest);
         }
-        let digest = digest_of_views(results, reports, &views, signal_sets)?;
+        let digest = digest_of_views(results, &views, signal_sets)?;
         *cache = Some(CachedFingerprint {
             results: results.clone(),
             presentation,
@@ -61,38 +59,25 @@ impl ResultFingerprintCache {
 }
 
 /// The result history's fingerprint: the retained runs by identity
-/// ([`crate::results::ProjectSimulationResultsData::identity`]), the reports,
-/// the views (what the reader made of the runs among them) by their content
-/// digests, and the saved signal sets.
+/// ([`crate::results::ProjectSimulationResultsData::identity`]), the views
+/// (what the reader made of the runs among them) by their content digests,
+/// and the saved signal sets.
 pub fn digest(
     results: &ProjectSimulationResults,
-    reports: &[ReportDocument],
     visualizations: &[VisualizationDocument],
     signal_sets: &[SignalSet],
 ) -> Result<ContentDigest, String> {
-    digest_of_views(
-        results,
-        reports,
-        &view_digests(visualizations)?,
-        signal_sets,
-    )
+    digest_of_views(results, &view_digests(visualizations)?, signal_sets)
 }
 
 fn digest_of_views(
     results: &ProjectSimulationResults,
-    reports: &[ReportDocument],
     views: &[ContentDigest],
     signal_sets: &[SignalSet],
 ) -> Result<ContentDigest, String> {
     #[cfg(any(test, feature = "document-fingerprint-observation"))]
     super::fingerprints::observe(&RESULT_FINGERPRINT_PASSES);
-    super::digest(&(
-        "result-history-v4",
-        results.identity(),
-        reports,
-        views,
-        signal_sets,
-    ))
+    super::digest(&("result-history-v5", results.identity(), views, signal_sets))
 }
 
 /// Each view's content digest, in the project's order. A view keeps the
@@ -146,7 +131,7 @@ mod tests {
             })
         };
         let fingerprint = |results: &ProjectSimulationResults| {
-            digest(results, &[], &[], &[]).expect("the history fingerprints")
+            digest(results, &[], &[]).expect("the history fingerprints")
         };
         assert_eq!(fingerprint(&history(quiet)), fingerprint(&history(logged)));
     }

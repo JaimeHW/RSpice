@@ -14,6 +14,8 @@ mod open_access;
 mod persistence;
 mod result_cache;
 #[cfg(not(target_arch = "wasm32"))]
+mod results_writes;
+#[cfg(not(target_arch = "wasm32"))]
 mod save_conflict;
 
 #[cfg(target_arch = "wasm32")]
@@ -25,6 +27,11 @@ pub(crate) use persistence::{
     start_browser_checkpoint_delete, start_browser_checkpoint_manifest_update,
     start_browser_checkpoint_prune, start_browser_checkpoint_publish,
     start_browser_checkpoint_read,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use results_writes::{
+    ResultsWrites, keep_results_before_leaving, keep_results_now, results_unsaved,
+    results_write_failed, write_results, write_results_when_settled,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use rspice_project::persistence::native::DestinationAuthority;
@@ -367,6 +374,19 @@ fn active_save_documents(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> 
     std::iter::once(active).chain(sheets).collect()
 }
 
+/// What a save of the document in front publishes: the documents
+/// [`active_save_documents`] names and the result history with them. On the
+/// desktop the results go with any write of the project, so a save leaves
+/// none of them for their own write; in the browser, where they are saved
+/// work, they go with the reports, the save of the Results workspace.
+fn active_save_candidate(state: &dyn LifecycleSource) -> Vec<ProjectDocumentId> {
+    let mut documents = active_save_documents(state);
+    if cfg!(not(target_arch = "wasm32")) || documents[0] == ProjectDocumentId::Reports {
+        documents.push(ProjectDocumentId::ResultHistory);
+    }
+    documents
+}
+
 /// The documents a save of `scope` writes when it writes more than the
 /// document in front: the symbol in front, then each sheet its edits carried
 /// a wire end on. Empty when the save writes the document alone, or the
@@ -383,6 +403,31 @@ pub fn documents_saved_with_their_sheets(
         documents
     } else {
         Vec::new()
+    }
+}
+
+/// Whether a save of `scope` would write nothing the reader changed: the
+/// project has a saved file, and nothing the save writes differs from it.
+/// The result history is no part of the answer: it keeps itself.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn nothing_to_save(state: &dyn LifecycleSource, scope: SaveScope) -> bool {
+    let view = state.lifecycle_view();
+    let lifecycle = &view.platform.project_lifecycle;
+    if lifecycle.binding().is_none() || lifecycle.accepted().is_none() {
+        // A first save writes the whole project.
+        return false;
+    }
+    match scope {
+        SaveScope::AllDocuments => !has_unsaved_changes_fresh(state),
+        SaveScope::ActiveDocument => {
+            let documents = active_save_documents(state);
+            dirty_answer::fresh(&view, |comparison| {
+                !documents
+                    .iter()
+                    .any(|document| comparison.document_is_dirty(document))
+            })
+        }
+        SaveScope::Results => true,
     }
 }
 
@@ -1050,39 +1095,56 @@ pub fn save_native(
     };
 
     let result = (|| {
-        record_saved_symbol_revisions(state, scope);
-        record_saved_view_times(state, scope);
+        // The results' own write carries no design: no symbol is saved, no
+        // library file or deck moves.
+        let design = scope != SaveScope::Results;
+        if design {
+            record_saved_symbol_revisions(state, scope);
+            record_saved_view_times(state, scope);
+        }
         let working = snapshot(state)?;
-        let candidate = match scope {
-            SaveScope::AllDocuments => working,
-            SaveScope::ActiveDocument => state
+        let documents = match scope {
+            SaveScope::AllDocuments => None,
+            SaveScope::ActiveDocument => Some(active_save_candidate(state)),
+            SaveScope::Results => Some(vec![ProjectDocumentId::ResultHistory]),
+        };
+        let candidate = match documents {
+            None => working,
+            Some(documents) => state
                 .lifecycle_view()
                 .platform
                 .project_lifecycle
-                .accepted_document_candidate(&working, &active_save_documents(state))?,
+                .accepted_document_candidate(&working, &documents)?,
         };
         let ProjectSnapshot {
             mut file,
             workspace_session,
         } = candidate;
-        // A library kept in a folder of its own is written there first, so the project file
-        // never names a revision its folder does not hold; a file that cannot be written
-        // leaves the project file as it was.
-        write_library_files(state, &mut file, path)?;
-        // A deck kept by its path from the project's folder is kept by its
-        // path from the folder the project is saved to.
-        let folders = deck_folders(state.lifecycle_parts().model, path);
-        rebase_decks(&mut file.workspace.decks, &folders);
+        let folders = if design {
+            // A library kept in a folder of its own is written there first, so the project
+            // file never names a revision its folder does not hold; a file that cannot be
+            // written leaves the project file as it was.
+            write_library_files(state, &mut file, path)?;
+            // A deck kept by its path from the project's folder is kept by its
+            // path from the folder the project is saved to.
+            let folders = deck_folders(state.lifecycle_parts().model, path);
+            rebase_decks(&mut file.workspace.decks, &folders);
+            Some(folders)
+        } else {
+            None
+        };
         // The segments the file names are in its folder before the file is written, so a
         // project on disk never names results it cannot read.
         keep_result_segments(&file, path)?;
         let published = destination.publish(&persistence::NativeStorage, file, |candidate| {
             prepare_post_save_registry(state, candidate, scope, SnapshotContent::Current)
         })?;
-        rebase_decks(
-            &mut state.lifecycle_parts().model.workspace.content.decks,
-            &folders,
-        );
+        if let Some(folders) = &folders {
+            rebase_decks(
+                &mut state.lifecycle_parts().model.workspace.content.decks,
+                folders,
+            );
+        }
         let mut read = file_segments(&published.candidate);
         // A run deleted since the project opened can be restored until it closes: its segments
         // stay in the folder with the ones the file reads.
@@ -1368,7 +1430,7 @@ fn changed_cell_views(view: &LifecycleView<'_>, scope: SaveScope) -> Option<Vec<
         SaveScope::ActiveDocument if active_document_is_dirty_fresh(view) => {
             vec![active_document(view)]
         }
-        SaveScope::ActiveDocument => Vec::new(),
+        SaveScope::ActiveDocument | SaveScope::Results => Vec::new(),
     };
     Some(
         documents
@@ -1520,7 +1582,7 @@ pub fn prepare_browser_save(
             state
                 .platform
                 .project_lifecycle
-                .accepted_document_candidate(&working, &active_save_documents(state))?
+                .accepted_document_candidate(&working, &active_save_candidate(state))?
         };
         let ProjectSnapshot {
             file,
@@ -1970,6 +2032,11 @@ fn adopt_successful_save(
     post_save_registry: registry::DocumentRegistry,
 ) {
     let state = &mut host.lifecycle_parts();
+    #[cfg(not(target_arch = "wasm32"))]
+    if scope == SaveScope::Results {
+        adopt_results_save(state, candidate, binding, post_save_registry);
+        return;
+    }
     // The project's checkpoints follow it from where it was saved before,
     // and the saved version this save replaces, when it changes it, is kept.
     // Both are read before the save becomes the accepted one.
@@ -2000,6 +2067,7 @@ fn adopt_successful_save(
                 state.model.symbol_rewired_sheets.remove(&reference.key());
             }
         }
+        SaveScope::Results => {}
     }
     #[cfg(not(target_arch = "wasm32"))]
     let native_receipt = binding.native_receipt(&candidate.file.workspace.project.id().to_string());
@@ -2050,6 +2118,7 @@ fn adopt_successful_save(
             mark_all_library_views_clean(&mut state.model.library_manager);
         }
         SaveScope::ActiveDocument => mark_active_document_clean(state),
+        SaveScope::Results => {}
     }
     #[cfg(target_arch = "wasm32")]
     let _ = scope;
@@ -2082,6 +2151,32 @@ fn adopt_successful_save(
         saved_everything,
     );
     report_design_checks_after_save(host);
+}
+
+/// Adopt the results' own write: the file holds the accepted project with the
+/// working result history, and nothing the reader saves moved. No checkpoint
+/// keeps the version it replaced, which differs from it only in its results,
+/// and no design check runs.
+#[cfg(not(target_arch = "wasm32"))]
+fn adopt_results_save(
+    state: &mut LifecycleParts<'_>,
+    candidate: ProjectSnapshot,
+    binding: PersistenceBinding,
+    post_save_registry: registry::DocumentRegistry,
+) {
+    let receipt = binding.native_receipt(&candidate.file.workspace.project.id().to_string());
+    state
+        .platform
+        .project_lifecycle
+        .accept_results(candidate, binding);
+    state.platform.native_project_binding_receipt = Some(receipt);
+    state.platform.browser_project_binding_receipt = None;
+    state
+        .platform
+        .project_lifecycle
+        .authority
+        .adopt_registry(post_save_registry);
+    apply_registry_dirty_flags(state);
 }
 
 /// Report what the design checks find, when a completed save was asked to run
@@ -2263,9 +2358,7 @@ pub fn prepare_revert_active_document(
     if state.model.simulation.execution.has_active_execution()
         && matches!(
             id,
-            ProjectDocumentId::SimulationPlan
-                | ProjectDocumentId::ResultHistory
-                | ProjectDocumentId::ModelCatalog
+            ProjectDocumentId::SimulationPlan | ProjectDocumentId::ModelCatalog
         )
     {
         return Err(ProjectLifecycleError::ActiveRun);
@@ -2309,9 +2402,6 @@ pub enum RevertFollowUp {
     /// One cell view goes back to the accepted one; [`revert_cell_view`] does
     /// the model's part.
     CellView(Box<ProjectSnapshot>, CellViewRef),
-    /// The result history is the accepted one; its saved signal sets go back
-    /// to the results, and their derived viewers are cleared.
-    ResultHistory(Vec<crate::state::result_presentation::SignalSet>),
     /// The stimulus library is the accepted one.
     StimulusLibrary,
     /// The netlist source is the accepted one; [`finish_netlist_source_revert`]
@@ -2382,27 +2472,18 @@ pub fn revert_document_model(
             }
             RevertFollowUp::None
         }
+        // The runs and the plots that view them are no document the reader
+        // takes back: a run is kept as it ran.
         ProjectDocumentId::ResultHistory => {
-            let mut simulation = crate::state::SimulationState::default();
-            crate::io::restore_simulation_results(
-                baseline.file.simulation_results,
-                &mut simulation,
-            )
-            .map_err(ProjectLifecycleError::InvalidState)?;
-            state.model.simulation = simulation;
+            return Err(ProjectLifecycleError::InvalidState(
+                "the result history is not reverted: runs are kept as they ran".to_owned(),
+            ));
+        }
+        ProjectDocumentId::Reports => {
             state.model.workspace.content.report_documents =
                 baseline.file.workspace.report_documents;
             state.model.workspace.content.report_documents_dirty = false;
-            state.model.workspace.content.visualization_documents =
-                baseline.file.workspace.visualization_documents;
-            state.model.workspace.content.visualization_documents_dirty = false;
-            state
-                .model
-                .workspace
-                .content
-                .visualization_documents_modified
-                .clear();
-            RevertFollowUp::ResultHistory(baseline.file.result_signal_sets)
+            RevertFollowUp::None
         }
         ProjectDocumentId::StimulusLibrary => {
             state.model.workspace.content.stimulus_library =
@@ -2467,17 +2548,24 @@ pub fn can_close_active_document(state: &dyn LifecycleSource) -> bool {
 }
 
 pub fn begin_project_replacement(
-    state: &mut dyn LifecycleSourceMut,
+    state: &mut dyn LifecycleHost,
 ) -> Result<TransactionId, ProjectLifecycleError> {
-    let state = &mut state.lifecycle_parts();
-    if state.model.simulation.execution.has_active_execution() {
-        return Err(ProjectLifecycleError::ActiveRun);
+    {
+        let state = state.lifecycle_view();
+        if state.model.simulation.execution.has_active_execution() {
+            return Err(ProjectLifecycleError::ActiveRun);
+        }
+        state
+            .platform
+            .project_lifecycle
+            .authority
+            .ensure_replacement_available()?;
     }
-    state
-        .platform
-        .project_lifecycle
-        .authority
-        .ensure_replacement_available()?;
+    // The project's latest runs are in its file before another takes its
+    // place; the write leaves the working project as it was.
+    #[cfg(not(target_arch = "wasm32"))]
+    keep_results_before_leaving(state);
+    let state = &mut state.lifecycle_parts();
     let content =
         registry::content_digest(&capture_snapshot(state, SnapshotContent::Current)?.file)
             .map_err(ProjectLifecycleError::InvalidState)?;

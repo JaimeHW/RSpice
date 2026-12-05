@@ -404,7 +404,6 @@ fn compare(
                 let workspace = &state.model.workspace.content;
                 lifecycle.authority.result_fingerprints().digest(
                     &lifecycle.result_cache.headers(&state.model.simulation),
-                    &workspace.report_documents,
                     &workspace.visualization_documents,
                     &state.presentation.saved_signal_sets(),
                 )

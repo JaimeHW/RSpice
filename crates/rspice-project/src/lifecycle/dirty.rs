@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{ProjectLifecycle, ProjectLifecycleError, SaveScope};
 use crate::registry::{
     DocumentFingerprints, DocumentRegistry, ProjectDocumentId, ResultFingerprintCache,
-    WorkingDocuments, document_fingerprints_with_results_cache, project_content_digest,
+    WorkingDocuments, document_fingerprints_with_results_cache, saved_content_digest,
 };
 use crate::{AcceptedProject, ProjectFile};
 use rspice_vocabulary::product::ContentDigest;
@@ -35,11 +35,16 @@ impl PartialEq for DirtyBaseline {
 }
 
 /// Every dirty answer for one working content against one baseline: whether
-/// anything is unsaved, and which documents.
+/// anything is unsaved, and which documents. A document that keeps itself
+/// ([`ProjectDocumentId::keeps_itself`]) is never unsaved work: whether it
+/// waits to be written is [`Self::results_unsaved`].
 #[derive(Debug, Clone)]
 pub struct DirtyComparison {
     open: bool,
     unsaved: bool,
+    /// Whether the result history differs from the accepted one, compared
+    /// with one.
+    results_unsaved: bool,
     documents: ComparedDocuments,
     /// A document being edited by a gesture still in progress, read as
     /// unsaved until the gesture ends and the edit is compared.
@@ -61,7 +66,17 @@ impl DirtyComparison {
         self.unsaved || (self.open && self.editing.is_some())
     }
 
+    /// Whether the result history differs from the accepted one, and waits
+    /// for its own write: `false` before the first save, which writes it, and
+    /// when the working content could not be compared.
+    pub const fn results_unsaved(&self) -> bool {
+        self.open && self.results_unsaved
+    }
+
     pub fn document_is_dirty(&self, document: &ProjectDocumentId) -> bool {
+        if document.keeps_itself() {
+            return false;
+        }
         if self.open && self.editing.as_ref() == Some(document) {
             return true;
         }
@@ -96,7 +111,7 @@ impl DirtyComparison {
                 let mut dirty = registry
                     .records()
                     .iter()
-                    .filter(|record| record.dirty)
+                    .filter(|record| record.dirty && !record.id.keeps_itself())
                     .map(|record| record.id.clone())
                     .collect::<Vec<_>>();
                 if let Some(editing) = self.editing.as_ref().filter(|_| self.open)
@@ -180,31 +195,37 @@ impl ProjectLifecycle {
             // from: see [`ProjectLifecycle::mark_pristine`].
             let pristine = self.project_open
                 && self.pristine.is_some_and(|pristine| {
-                    working.is_some_and(|working| working.content_digest() == pristine)
+                    working.is_some_and(|working| working.saved_content_digest() == pristine)
                 });
             return DirtyComparison {
                 open: self.project_open,
                 unsaved: self.project_open && !pristine,
+                results_unsaved: false,
                 documents: ComparedDocuments::Unaccepted,
                 editing: None,
             };
         };
         let baseline = accepted.fingerprints().ok();
-        let unsaved = self.project_open
-            && match (working, baseline) {
-                (Some(working), Some(baseline)) => {
-                    working.content_digest() != baseline.content_digest()
-                }
-                _ => true,
-            };
         let registry = working.zip(baseline).map(|(working, baseline)| {
             let mut registry = DocumentRegistry::default();
             registry.rebuild_from_fingerprints(working, Some(baseline));
             registry
         });
+        self.accepted_comparison(registry)
+    }
+
+    /// The comparison with the accepted baseline whose documents `registry`
+    /// compared, `None` when they could not be, which leaves everything
+    /// unsaved but the result history.
+    fn accepted_comparison(&self, registry: Option<DocumentRegistry>) -> DirtyComparison {
         DirtyComparison {
             open: self.project_open,
-            unsaved,
+            unsaved: self.project_open
+                && registry.as_ref().is_none_or(DocumentRegistry::any_unsaved),
+            results_unsaved: registry.as_ref().is_some_and(|registry| {
+                !registry.comparison_failed()
+                    && registry.is_dirty(&ProjectDocumentId::ResultHistory)
+            }),
             documents: ComparedDocuments::Accepted(registry),
             editing: None,
         }
@@ -223,12 +244,13 @@ impl ProjectLifecycle {
             let pristine = self.project_open
                 && self.pristine.is_some_and(|pristine| {
                     working.is_some_and(|working| {
-                        project_content_digest(working.documents()) == pristine
+                        saved_content_digest(working.documents()) == pristine
                     })
                 });
             return DirtyComparison {
                 open: self.project_open,
                 unsaved: self.project_open && !pristine,
+                results_unsaved: false,
                 documents: ComparedDocuments::Unaccepted,
                 editing: None,
             };
@@ -249,12 +271,7 @@ impl ProjectLifecycle {
                 }
             }
         });
-        DirtyComparison {
-            open: self.project_open,
-            unsaved: self.project_open && registry.as_ref().is_none_or(DocumentRegistry::any_dirty),
-            documents: ComparedDocuments::Accepted(registry),
-            editing: None,
-        }
+        self.accepted_comparison(registry)
     }
 
     /// [`Self::compare_working`] over content `capture` takes now, captured
@@ -354,9 +371,17 @@ impl ProjectLifecycle {
         let mut current = current;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if scope == SaveScope::AllDocuments
-                || active_document() == ProjectDocumentId::ProjectConfiguration
-            {
+            // A save of the project configuration writes the descriptor;
+            // any other document's save, the results' own write among them,
+            // writes only where the project now is.
+            let configuration = match scope {
+                SaveScope::AllDocuments => true,
+                SaveScope::ActiveDocument => {
+                    active_document() == ProjectDocumentId::ProjectConfiguration
+                }
+                SaveScope::Results => false,
+            };
+            if configuration {
                 current.workspace.project = candidate.workspace.project.clone();
             } else {
                 current.workspace.project.path = candidate.workspace.project.path.clone();

@@ -60,11 +60,13 @@ impl ProjectFile {
             ProjectDocumentId::ResultHistory => {
                 self.simulation_results = working.simulation_results.clone();
                 self.result_signal_sets = working.result_signal_sets.clone();
-                self.workspace.report_documents = working.workspace.report_documents.clone();
                 self.workspace.visualization_documents =
                     working.workspace.visualization_documents.clone();
                 self.workspace.visualization_documents_changed_at =
                     working.workspace.visualization_documents_changed_at.clone();
+            }
+            ProjectDocumentId::Reports => {
+                self.workspace.report_documents = working.workspace.report_documents.clone();
             }
             ProjectDocumentId::StimulusLibrary => {
                 self.workspace.stimulus_library = working.workspace.stimulus_library.clone();

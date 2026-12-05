@@ -128,18 +128,17 @@ fn document_digests_with_results_cache(
         match results_cache {
             Some(cache) => cache.digest(
                 &project.simulation_results,
-                &workspace.report_documents,
                 &workspace.visualization_documents,
                 &project.result_signal_sets,
             )?,
             None => result_fingerprint::digest(
                 &project.simulation_results,
-                &workspace.report_documents,
                 &workspace.visualization_documents,
                 &project.result_signal_sets,
             )?,
         },
     );
+    insert(ProjectDocumentId::Reports, reports_digest(workspace)?);
     insert(
         ProjectDocumentId::StimulusLibrary,
         stimulus_library_digest(workspace)?,
@@ -188,6 +187,11 @@ fn document_digests_with_results_cache(
     }
 
     Ok(documents)
+}
+
+/// The reports the reader wrote about the results.
+pub(super) fn reports_digest(workspace: &ProjectWorkspace) -> Result<ContentDigest, String> {
+    digest(&workspace.report_documents)
 }
 
 /// The persisted simulation plan and every plan's payload, in plan order.

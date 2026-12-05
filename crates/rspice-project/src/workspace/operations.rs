@@ -604,13 +604,16 @@ impl ProjectWorkspace {
         self.hardcopy_source_sets_dirty = false;
     }
 
+    /// Whether anything the reader saves is marked changed. On the desktop
+    /// the result views are not: a run's plots, and the reader's edits of
+    /// them, are written as they change, with the results they view.
     pub fn any_dirty(&self) -> bool {
         self.open_views.iter().any(|view| view.dirty)
             || self.decks_dirty
             || self.project_sources_dirty
             || self.project_metadata_dirty
             || self.report_documents_dirty
-            || self.visualization_documents_dirty
+            || (cfg!(target_arch = "wasm32") && self.visualization_documents_dirty)
             || self.hardcopy_setups_dirty
             || self.hardcopy_receipts_dirty
             || self.project_print_mappings_dirty

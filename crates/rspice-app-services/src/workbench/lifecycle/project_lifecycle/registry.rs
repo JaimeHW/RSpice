@@ -15,7 +15,9 @@ pub fn active_document(workspace: Workspace, active_view: &CellViewRef) -> Proje
         Workspace::Design => ProjectDocumentId::CellView(active_view.clone()),
         Workspace::Simulate => ProjectDocumentId::SimulationPlan,
         Workspace::Stimulus => ProjectDocumentId::StimulusLibrary,
-        Workspace::Results => ProjectDocumentId::ResultHistory,
+        // What the reader writes in Results is its reports; the runs and the
+        // plots that view them are no document of theirs to save or revert.
+        Workspace::Results => ProjectDocumentId::Reports,
         // Specifications are owned by the active named simulation plan so a
         // clone can copy or omit them truthfully as one atomic payload.
         Workspace::Verify => ProjectDocumentId::SimulationPlan,
@@ -197,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn report_documents_participate_in_the_result_history_digest() {
+    fn report_documents_are_a_document_of_their_own() {
         let state = ServicesHost::default();
         let baseline = super::super::snapshot(&state).expect("baseline snapshot");
         let mut edited = baseline.clone();
@@ -215,15 +217,19 @@ mod tests {
             .expect("report page transaction");
         edited.file.workspace.report_documents.push(report);
 
-        let baseline_digest = document_digests(&baseline.file)
-            .unwrap()
-            .remove(&ProjectDocumentId::ResultHistory)
-            .unwrap();
-        let edited_digest = document_digests(&edited.file)
-            .unwrap()
-            .remove(&ProjectDocumentId::ResultHistory)
-            .unwrap();
-        assert_ne!(baseline_digest, edited_digest);
+        let (baseline, edited) = (
+            document_digests(&baseline.file).unwrap(),
+            document_digests(&edited.file).unwrap(),
+        );
+        assert_ne!(
+            baseline[&ProjectDocumentId::Reports],
+            edited[&ProjectDocumentId::Reports]
+        );
+        assert_eq!(
+            baseline[&ProjectDocumentId::ResultHistory],
+            edited[&ProjectDocumentId::ResultHistory],
+            "a report is no part of the results"
+        );
     }
 
     #[test]

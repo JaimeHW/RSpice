@@ -31,6 +31,9 @@ pub enum ProjectDocumentId {
     CellView(CellViewRef),
     SimulationPlan,
     ResultHistory,
+    /// The reports the reader writes about the results: authored, so saved
+    /// as any written document is, never with the results themselves.
+    Reports,
     ModelCatalog,
     NetlistSource,
     StimulusLibrary,
@@ -43,6 +46,7 @@ impl ProjectDocumentId {
             Self::CellView(reference) => format!("design/{}", reference.key()),
             Self::SimulationPlan => "simulation/plan".to_owned(),
             Self::ResultHistory => "results/history".to_owned(),
+            Self::Reports => "results/reports".to_owned(),
             Self::ModelCatalog => "models/catalog".to_owned(),
             Self::NetlistSource => "netlist/source".to_owned(),
             Self::StimulusLibrary => "stimulus/library".to_owned(),
@@ -58,10 +62,20 @@ impl ProjectDocumentId {
             Self::CellView(reference) => format!("{} \u{b7} {}", reference.cell, reference.view),
             Self::SimulationPlan => "Test".to_owned(),
             Self::ResultHistory => "Result history".to_owned(),
+            Self::Reports => "Reports".to_owned(),
             Self::ModelCatalog => "Model catalog".to_owned(),
             Self::NetlistSource => "Netlist source".to_owned(),
             Self::StimulusLibrary => "Stimulus library".to_owned(),
         }
+    }
+
+    /// Whether the document keeps itself, written as it changes rather
+    /// than by a save: the result history on the desktop, where a run's
+    /// results and the plots that view them are written to the project
+    /// file as they arrive, as a simulator writes its results beside the
+    /// design. It never reads as unsaved work.
+    pub const fn keeps_itself(&self) -> bool {
+        cfg!(not(target_arch = "wasm32")) && matches!(self, Self::ResultHistory)
     }
 }
 
@@ -97,6 +111,20 @@ impl DocumentRegistry {
     /// Whether any document differs from the accepted one.
     pub fn any_dirty(&self) -> bool {
         self.dirty > 0
+    }
+
+    /// Whether any document a save writes differs from the accepted one:
+    /// any but those that keep themselves
+    /// ([`ProjectDocumentId::keeps_itself`]).
+    pub fn any_unsaved(&self) -> bool {
+        let kept = ProjectDocumentId::ResultHistory;
+        let kept_dirty = kept.keeps_itself()
+            && !self.comparison_failed
+            && self
+                .index
+                .get(&kept)
+                .is_some_and(|&at| self.records[at].dirty);
+        self.dirty > usize::from(kept_dirty)
     }
 
     pub fn comparison_failed(&self) -> bool {
@@ -238,6 +266,22 @@ pub(crate) fn project_content_digest(
     ContentDigest::from_bytes(hasher.finalize().into())
 }
 
+/// [`project_content_digest`] of the documents a save writes: all but those
+/// that keep themselves ([`ProjectDocumentId::keeps_itself`]).
+pub(crate) fn saved_content_digest(
+    documents: &HashMap<ProjectDocumentId, ContentDigest>,
+) -> ContentDigest {
+    if !ProjectDocumentId::ResultHistory.keeps_itself() {
+        return project_content_digest(documents);
+    }
+    let saved = documents
+        .iter()
+        .filter(|(id, _)| !id.keeps_itself())
+        .map(|(id, digest)| (id.clone(), *digest))
+        .collect();
+    project_content_digest(&saved)
+}
+
 /// Cached identities of one complete, immutable project snapshot.
 #[derive(Debug)]
 pub struct DocumentFingerprints {
@@ -253,6 +297,12 @@ impl DocumentFingerprints {
 
     pub fn content_digest(&self) -> ContentDigest {
         self.content
+    }
+
+    /// The identity of what a save writes of the snapshot: every document
+    /// but those that keep themselves.
+    pub fn saved_content_digest(&self) -> ContentDigest {
+        saved_content_digest(&self.documents)
     }
 
     /// Every document's identity.

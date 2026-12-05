@@ -59,6 +59,10 @@ pub struct PlatformState {
     /// A save keeping its results beside its file before it writes the file.
     #[cfg(not(target_arch = "wasm32"))]
     pub results_save: Option<crate::workbench::lifecycle::project_lifecycle::ResultsSave>,
+    /// The result history's own writes: when it last changed, and a write
+    /// that failed or met the file changed on disk. Transient.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub results_writes: crate::workbench::lifecycle::project_lifecycle::ResultsWrites,
     /// The first checks of kept segments a project open or a save left to run beside them.
     #[cfg(not(target_arch = "wasm32"))]
     pub segment_checks: Vec<crate::io::result_segments::SegmentCheck>,
@@ -88,6 +92,8 @@ impl Default for PlatformState {
             browser_project_binding_receipt: None,
             #[cfg(not(target_arch = "wasm32"))]
             results_save: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            results_writes: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             segment_checks: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]

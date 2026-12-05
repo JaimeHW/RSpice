@@ -164,7 +164,10 @@ pub(crate) fn open_anyway(state: &mut AppState) -> bool {
 }
 
 /// Close the open project, after resetting what the features kept of it.
+/// Its latest runs are written to its file first.
 pub(crate) fn mark_project_closed(state: &mut AppState) {
+    #[cfg(not(target_arch = "wasm32"))]
+    project_lifecycle::keep_results_before_leaving(state);
     state.models.on_project_changed();
     state.design.on_project_changed();
     state.model.clear_project_design_history();
@@ -225,10 +228,6 @@ fn revert_document_in_place(
         }
         RevertFollowUp::CellView(baseline, reference) => {
             revert_cell_view(state, &baseline, &reference)?;
-        }
-        RevertFollowUp::ResultHistory(signal_sets) => {
-            state.restore_result_signal_sets(signal_sets);
-            state.results.analysis.clear_specialized_viewer_data();
         }
         RevertFollowUp::StimulusLibrary => state.design.on_project_changed(),
         RevertFollowUp::NetlistSource => {

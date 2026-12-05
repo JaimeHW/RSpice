@@ -359,7 +359,7 @@ fn document_icon(document: &ProjectDocumentId) -> WorkbenchIcon {
         ProjectDocumentId::ProjectConfiguration => WorkbenchIcon::Project,
         ProjectDocumentId::CellView(_) => WorkbenchIcon::Design,
         ProjectDocumentId::SimulationPlan => WorkbenchIcon::Simulate,
-        ProjectDocumentId::ResultHistory => WorkbenchIcon::Results,
+        ProjectDocumentId::ResultHistory | ProjectDocumentId::Reports => WorkbenchIcon::Results,
         ProjectDocumentId::ModelCatalog => WorkbenchIcon::Models,
         ProjectDocumentId::NetlistSource => WorkbenchIcon::Netlist,
         ProjectDocumentId::StimulusLibrary => WorkbenchIcon::Source,

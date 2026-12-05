@@ -211,6 +211,9 @@ impl SaveScope {
             Self::ActiveDocument => {
                 active_document() == *saved_document && !active_document_is_dirty()
             }
+            // The results' own write is no save the reader asked for: no
+            // action waits on it.
+            Self::Results => true,
         }
     }
 }

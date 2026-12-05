@@ -577,6 +577,17 @@ impl RSpiceApp {
         if let Some(event) = self.state.poll_results_save(ctx) {
             self.handle_save_continuation_event(event);
         }
+        // A run's results, and the plots that view them, are written to the
+        // project file once they settle, with no Save.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let pointer_held = ctx.input(|input| input.pointer.any_down());
+            rspice_app_services::workbench::lifecycle::project_lifecycle::write_results_when_settled(
+                &mut self.state,
+                ctx,
+                pointer_held,
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.state.poll_segment_checks(ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1228,11 +1239,18 @@ impl RSpiceApp {
         if !self.state.shell.exit_requested {
             return;
         }
-        // File > Exit asked about the unsaved work before it got here.
+        // File > Exit asked about the unsaved work before it got here. The
+        // latest runs are no unsaved work: they are written to the project
+        // file now, as they would have been once the frame settled.
         #[cfg(not(target_arch = "wasm32"))]
-        rspice_app_services::workbench::app_state::session::autosave::note_reviewed_exit(
-            &mut self.state.platform,
-        );
+        {
+            rspice_app_services::workbench::app_state::session::autosave::note_reviewed_exit(
+                &mut self.state.platform,
+            );
+            rspice_app_services::workbench::lifecycle::project_lifecycle::keep_results_before_leaving(
+                &mut self.state,
+            );
+        }
 
         log::info!("application exit requested — closing viewport");
         self.state.shell.exit_reviewed = true;

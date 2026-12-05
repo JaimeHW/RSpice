@@ -21,6 +21,10 @@ use std::sync::Arc;
 pub enum SaveScope {
     ActiveDocument,
     AllDocuments,
+    /// The result history alone, written as it changes over a project
+    /// already saved: no design document, no checkpoint of the version it
+    /// replaces.
+    Results,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -233,6 +237,15 @@ impl ProjectLifecycle {
         self.accepted_generation = self.accepted_generation.wrapping_add(1).max(1);
     }
 
+    /// Install the baseline the results' own write published: the accepted
+    /// project with its result history taken from the working one. Its
+    /// identity for reviews and receipts stands, since no document the
+    /// reader saves moved.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn accept_results_content(&mut self, baseline: ProjectFile) {
+        self.accepted = Some(Arc::new(AcceptedProject::new(baseline)));
+    }
+
     pub fn accepted(&self) -> Option<&AcceptedProject> {
         self.accepted.as_deref()
     }
@@ -244,7 +257,7 @@ impl ProjectLifecycle {
         self.pristine = self
             .working_fingerprints(content)
             .ok()
-            .map(|fingerprints| fingerprints.content_digest());
+            .map(|fingerprints| fingerprints.saved_content_digest());
         self.pristine_views = crate::registry::view_revisions(&content.workspace);
     }
 
@@ -258,8 +271,10 @@ impl ProjectLifecycle {
 
     /// A first canonical save requires the complete working set. A platform
     /// binding alone cannot supply the accepted content for a document overlay.
+    /// The results' own write never widens: it writes over a saved project or
+    /// not at all.
     pub fn effective_save_scope(&self, requested: SaveScope, has_binding: bool) -> SaveScope {
-        if self.accepted.is_none() || !has_binding {
+        if requested != SaveScope::Results && (self.accepted.is_none() || !has_binding) {
             SaveScope::AllDocuments
         } else {
             requested
