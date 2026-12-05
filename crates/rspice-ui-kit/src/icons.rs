@@ -45,7 +45,7 @@ pub enum Icon {
     ZoomIn,
     /// Zoom out.
     ZoomOut,
-    /// Zoom to fit.
+    /// Zoom to fit: the zoom magnifier around a small frame.
     ZoomFit,
     /// Maximize: two arrows pointing out to opposite corners.
     Maximize,
@@ -188,14 +188,14 @@ impl Icon {
                 Line(&[[8.0, 11.0], [14.0, 11.0]]),
                 Line(&[[16.5, 16.5], [21.0, 21.0]]),
             ],
+            // Zoom in's and zoom out's magnifier around a small frame, one
+            // family with them.
             Icon::ZoomFit => &[
-                Line(&[[4.0, 9.0], [4.0, 4.0], [9.0, 4.0]]),
-                Line(&[[20.0, 9.0], [20.0, 4.0], [15.0, 4.0]]),
-                Line(&[[4.0, 15.0], [4.0, 20.0], [9.0, 20.0]]),
-                Line(&[[20.0, 15.0], [20.0, 20.0], [15.0, 20.0]]),
+                Circle([11.0, 11.0], 7.0),
+                Poly(&[[8.75, 8.75], [13.25, 8.75], [13.25, 13.25], [8.75, 13.25]]),
+                Line(&[[16.5, 16.5], [21.0, 21.0]]),
             ],
-            // Arrows out to the top-right and bottom-left corners: unlike
-            // ZoomFit's four corner brackets, which frame what is drawn.
+            // Arrows out to the top-right and bottom-left corners.
             Icon::Maximize => &[
                 Line(&[[14.0, 4.0], [20.0, 4.0], [20.0, 10.0]]),
                 Line(&[[20.0, 4.0], [13.5, 10.5]]),

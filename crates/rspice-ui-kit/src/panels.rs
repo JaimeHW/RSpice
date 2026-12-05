@@ -112,10 +112,12 @@ pub enum WorkbenchIcon {
     Redo,
     ZoomOut,
     ZoomIn,
+    /// Fit: the zoom magnifier around a small frame.
     ZoomFit,
     Grid,
     Visibility,
     Check,
+    /// Four corner brackets: Focus workspace, and the bottom dock's maximize.
     Focus,
     Run,
     Stop,
@@ -565,7 +567,15 @@ impl WorkbenchIcon {
                     line(&[(10.0, 7.0), (10.0, 13.0)]);
                 }
             }
-            Self::ZoomFit | Self::Focus => {
+            // Zoom in's and zoom out's magnifier around a small frame, one
+            // family with them.
+            Self::ZoomFit => {
+                painter.circle_stroke(p(10.0, 10.0), 5.5 * scale, stroke);
+                line(&[(14.0, 14.0), (20.0, 20.0)]);
+                closed(&[(8.0, 8.0), (12.0, 8.0), (12.0, 12.0), (8.0, 12.0)]);
+            }
+            // Corner brackets: Focus workspace, and the bottom dock's maximize.
+            Self::Focus => {
                 line(&[(4.0, 9.0), (4.0, 4.0), (9.0, 4.0)]);
                 line(&[(20.0, 9.0), (20.0, 4.0), (15.0, 4.0)]);
                 line(&[(4.0, 15.0), (4.0, 20.0), (9.0, 20.0)]);
