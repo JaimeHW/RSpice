@@ -334,9 +334,9 @@ fn shown_value(value: &RunSetValue) -> String {
 
 /// The editor's rows on an entry card: the List | Range switch where the
 /// axis takes a range; the list's table, its wells named `name` and their
-/// row's number and holding values in `unit`, or the range's fields and
-/// the values it runs; then the line counting the points `reckoning`
-/// found. `caret` names the row of the list that takes the keyboard next.
+/// row's number and holding values in `unit`, or the range's fields and,
+/// in their column, the values it runs; then the line counting the points
+/// `reckoning` found. `caret` names the row of the list that takes the keyboard next.
 /// Escape, from any of its fields, is the card's. Returns the field that
 /// takes the caret as the card opens, where a range has one.
 pub fn edit(
@@ -375,7 +375,7 @@ pub fn edit(
             Spacing::Log => rows.quantity("Points", &mut draft.points, "per decade"),
         };
         let runs = &reckoning.runs;
-        rows.block(|ui| {
+        rows.under_controls(|ui| {
             value_rows(
                 ui,
                 "axis-values.runs",

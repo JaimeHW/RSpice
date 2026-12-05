@@ -9,8 +9,9 @@
 //! after it; Enter in an empty last row is the list done, and is left for the
 //! card to take as its own Enter. A value the caller says does not read is
 //! outlined in the error tone in its own row and says why on hover. Past
-//! `rows_shown` rows the list scrolls. [`value_rows`] draws the same rows
-//! read only, for values the reader sees but does not type.
+//! `rows_shown` rows the list scrolls. [`value_rows`] draws rows read only,
+//! for values the reader sees but does not type, their words and unit where
+//! a field's stand, so under a card's fields they read as a column of them.
 
 use egui::{Align, Id, Key, Layout, Modifiers, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
@@ -206,10 +207,12 @@ impl<'a> ValueList<'a> {
     }
 }
 
-/// `count` values, each a row as [`ValueList`] draws it but read only: the
-/// words `value` gives for it in mono where a well's stand and its unit at
-/// the trailing edge. Past `rows_shown` rows they scroll, and only the rows
-/// in view are laid out, or their words asked for.
+/// `count` values, each a ruled row as [`ValueList`] draws it but read only,
+/// across the whole width: the words `value` gives for it in mono where a
+/// field's as wide stand, and its unit where the field's does, so under a
+/// card's fields, in their column, the rows line up with them. Past
+/// `rows_shown` rows they scroll, and only the rows in view are laid out, or
+/// their words asked for.
 pub fn value_rows(
     ui: &mut Ui,
     id_salt: impl egui::AsId,
@@ -223,7 +226,6 @@ pub fn value_rows(
     }
     let t = Tokens::get(ui.ctx());
     let row_h = LineHeights::standard(&t).row;
-    let control = compact_height(&t.metrics);
     let value_font = theme::field_mono();
     let unit_font = theme::sans(value_font.size, FontWeight::Regular);
     rule_over(ui);
@@ -235,21 +237,23 @@ pub fn value_rows(
             ui.spacing_mut().item_spacing.y = 0.0;
             for index in range {
                 let value = value(index);
-                let (_, response, field, _) = row_rects(ui, row_h, control);
+                let (row, response) = ruled_row(ui, row_h);
                 let words = format!("{value} {unit}");
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words.trim())
                 });
+                // Centred over the rule at the row's foot, as a well is.
+                let middle = row.top() + (row.height() - 1.0) * 0.5;
                 let painter = ui.painter();
                 painter.text(
-                    pos2(field.left() + tokens::FIELD_TEXT_INSET, field.center().y),
+                    pos2(row.left() + tokens::FIELD_TEXT_INSET, middle),
                     egui::Align2::LEFT_CENTER,
                     &value,
                     value_font.clone(),
                     t.color.text,
                 );
                 painter.text(
-                    pos2(field.right() - UNIT_INSET, field.center().y),
+                    pos2(row.right() - UNIT_INSET, middle),
                     egui::Align2::RIGHT_CENTER,
                     unit,
                     unit_font.clone(),
@@ -259,11 +263,8 @@ pub fn value_rows(
         });
 }
 
-/// One row `row_h` tall, ruled at its foot, and where its well and its
-/// remove button go: a compact control's height with equal air over and
-/// under it, the button at the trailing edge. Read-only values stand where
-/// typed ones do, the button's room kept.
-fn row_rects(ui: &mut Ui, row_h: f32, control: f32) -> (Rect, Response, Rect, Rect) {
+/// One row `row_h` tall across the whole width, ruled at its foot.
+fn ruled_row(ui: &mut Ui, row_h: f32) -> (Rect, Response) {
     let t = Tokens::get(ui.ctx());
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::hover());
     ui.painter().hline(
@@ -271,6 +272,14 @@ fn row_rects(ui: &mut Ui, row_h: f32, control: f32) -> (Rect, Response, Rect, Re
         row.bottom() - 0.5,
         Stroke::new(1.0, t.color.border),
     );
+    (row, response)
+}
+
+/// One [`ruled_row`], and where its well and its remove button go: a
+/// compact control's height with equal air over and under it, the button
+/// at the trailing edge.
+fn row_rects(ui: &mut Ui, row_h: f32, control: f32) -> (Rect, Response, Rect, Rect) {
+    let (row, response) = ruled_row(ui, row_h);
     let top = row.top() + ((row.height() - 1.0 - control) * 0.5).max(0.0);
     let button = Rect::from_min_size(
         pos2(row.right() - TABLE_EDGE_INSET - control, top),
