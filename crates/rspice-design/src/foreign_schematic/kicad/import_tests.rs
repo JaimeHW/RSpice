@@ -505,3 +505,85 @@ fn a_part_kicad_excludes_from_simulation_is_drawn_and_not_run() {
         .collect::<Vec<_>>();
     assert_eq!(excluded, [("R1", true), ("R2", true), ("R3", false)]);
 }
+
+/// Each sheet file names a schematic beside the drawing.
+struct Blocks;
+
+impl ForeignLibrary for Blocks {
+    fn symbol(&self, _name: &str) -> Option<ForeignSymbolSource> {
+        None
+    }
+    fn model_file(&self, _name: &str) -> Option<ForeignModelFile> {
+        None
+    }
+    fn model_card(&self, _name: &str) -> Option<String> {
+        None
+    }
+    fn block_schematic(&self, file: &str) -> Option<std::path::PathBuf> {
+        Some(std::path::PathBuf::from(file))
+    }
+}
+
+/// A sheet symbol of `file` named `name`, its box `size` from `at`, with an
+/// input pin `in` halfway down its left edge and an output pin `out`
+/// halfway down its right one.
+fn sheet(name: &str, file: &str, at: (f64, f64), size: (f64, f64)) -> String {
+    let pin_y = at.1 + size.1 / 2.0;
+    format!(
+        r#"(sheet (at {x} {y}) (size {w} {h}) (stroke (width 0.1524) (type solid)) (fill (color 0 0 0 0))
+		(uuid "{name}")
+		(property "Sheetname" "{name}" (at {x} {top} 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
+		(property "Sheetfile" "{file}" (at {x} {bottom} 0) (effects (font (size 1.27 1.27)) (justify left top)))
+		(pin "in" input (at {x} {pin_y} 180) (effects (font (size 1.27 1.27)) (justify left)))
+		(pin "out" output (at {right} {pin_y} 0) (effects (font (size 1.27 1.27)) (justify right))))"#,
+        x = at.0,
+        y = at.1,
+        w = size.0,
+        h = size.1,
+        top = at.1 - 0.7,
+        bottom = at.1 + size.1 + 0.6,
+        right = at.0 + size.0,
+    )
+}
+
+/// A sheet pin draws KiCad's hierarchical-label outline at the box's edge:
+/// an input's arrow points into the sheet, an output's out of it.
+#[test]
+fn a_sheet_pin_draws_kicad_s_outline_at_the_box_edge() {
+    use rspice_design_model::symbol_geometry::SymbolShape;
+
+    let text = schematic(&[sheet("amp", "amp.kicad_sch", (101.6, 50.8), (15.24, 10.16))]);
+    let drawing = parse_kicad_sch(&text).expect("the schematic reads");
+    let imported = import_foreign_schematic(&drawing, "imported", &Blocks);
+    let [cell] = imported.cells.as_slice() else {
+        panic!("one cell: {:?}", imported.cells);
+    };
+    let outlines = cell
+        .symbol
+        .body
+        .iter()
+        .filter_map(|shape| match shape {
+            SymbolShape::Polyline {
+                points,
+                closed: true,
+                ..
+            } if points.len() == 5 => Some(points.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let points = |corners: &[(i32, i32)]| {
+        corners
+            .iter()
+            .map(|&(x, y)| Point::new(x, y))
+            .collect::<Vec<_>>()
+    };
+    // The box's left edge is x 0 and its right x 60; both pins are at y 20.
+    // The outline is a 1.27 mm text high, to the nearest 0.25 mm step.
+    assert_eq!(
+        outlines,
+        [
+            points(&[(6, 20), (3, 17), (0, 17), (0, 23), (3, 23)]),
+            points(&[(60, 20), (57, 17), (54, 17), (54, 23), (57, 23)]),
+        ]
+    );
+}

@@ -13,7 +13,7 @@ use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
 use super::{
     Across, Dash, Down, Effects, Fill, Graphic, KicadSchematic, Label, LabelKind, LabelShape,
-    LibSymbol, Mirror, Pin, PinShape, PinType, Property, Sheet, Stroke, Symbol,
+    LibSymbol, Mirror, Pin, PinShape, PinType, Property, Sheet, SheetPin, Stroke, Symbol,
 };
 use crate::foreign_schematic::{
     ForeignAttribute, ForeignFlag, ForeignFlagKind, ForeignImage, ForeignLabelShape,
@@ -426,11 +426,22 @@ fn sheet_symbol(sheet: &Sheet, path: &str) -> ForeignSymbol {
             spice_order: index + 1,
             position: local(pin.at),
             // KiCad letters a sheet pin's name inside the box, past its
-            // label's outline: a glyph and its text offset in.
-            name_offset: Some(pin.effects.size.1 * 23 / 20),
+            // label's outline by its text offset.
+            name_offset: Some(2 * outline_half(pin) + pin.effects.size.0 * 3 / 20),
             ..ForeignPin::default()
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let mut shapes = vec![ForeignShape::Rectangle(
+        ForeignPoint::default(),
+        sheet.size,
+        style(sheet.stroke, sheet.fill),
+    )];
+    shapes.extend(sheet.pins.iter().map(|pin| {
+        ForeignShape::Polyline(
+            sheet_pin_outline(pin, local(pin.at)),
+            ForeignStyle::default(),
+        )
+    }));
     let texts = sheet
         .properties
         .iter()
@@ -491,17 +502,56 @@ fn sheet_symbol(sheet: &Sheet, path: &str) -> ForeignSymbol {
         embedded: Some(ForeignSymbolDefinition {
             symbol_type: String::new(),
             pins,
-            shapes: vec![ForeignShape::Rectangle(
-                ForeignPoint::default(),
-                sheet.size,
-                style(sheet.stroke, sheet.fill),
-            )],
+            shapes,
             attributes: Vec::new(),
             windows: Vec::new(),
             texts,
         }),
         line: sheet.line,
     }
+}
+
+/// Half the height of a sheet pin's outline: half its text's height, as
+/// KiCad draws it, to the nearest whole step of RSpice's sheet, so that the
+/// outline stays even about its pin once each corner lands on the step.
+fn outline_half(pin: &SheetPin) -> i32 {
+    let step = ForeignTool::Kicad.units_per_grid() / 10;
+    let half = pin.effects.size.0 / 2;
+    ((half + step / 2) / step).max(1) * step
+}
+
+/// The outline KiCad draws at a sheet pin, from the pin's point `at` into
+/// the box: a hierarchical label's (`TemplateShape` in KiCad's
+/// `sch_label.cpp`), with input and output swapped, so an input points into
+/// the sheet and an output out of it.
+fn sheet_pin_outline(pin: &SheetPin, at: ForeignPoint) -> Vec<ForeignPoint> {
+    // Corners in half heights along the outline's run and across it.
+    let corners: &[(i32, i32)] = match pin.shape {
+        LabelShape::Input => &[(2, 0), (1, -1), (0, -1), (0, 1), (1, 1), (2, 0)],
+        LabelShape::Output => &[(0, 0), (1, 1), (2, 1), (2, -1), (1, -1), (0, 0)],
+        LabelShape::Bidirectional | LabelShape::TriState => {
+            &[(0, 0), (1, -1), (2, 0), (1, 1), (0, 0)]
+        }
+        LabelShape::Passive => &[(0, -1), (2, -1), (2, 1), (0, 1), (0, -1)],
+    };
+    // A pin on the box's right edge runs left into it, one on its top edge
+    // down, one on its left edge right, one on its bottom edge up.
+    let (x, y) = match pin.angle.rem_euclid(360) {
+        0 => (-1, 0),
+        90 => (0, 1),
+        180 => (1, 0),
+        _ => (0, -1),
+    };
+    let half = outline_half(pin);
+    corners
+        .iter()
+        .map(|&(along, across)| {
+            ForeignPoint::new(
+                at.x + half * (along * x - across * y),
+                at.y + half * (along * y + across * x),
+            )
+        })
+        .collect()
 }
 
 fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSymbol {
