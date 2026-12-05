@@ -253,12 +253,34 @@ fn paint_partner_reference(
     font_size: f32,
     palette: &Palette,
 ) {
-    let galley = painter.ctx().fonts_mut(|fonts| {
+    let (at, galley) = partner_reference_galley(
+        painter.ctx(),
+        viewport,
+        tab,
+        leads,
+        partners,
+        font_size,
+        palette.canvas_text_dim,
+    );
+    painter.galley(at, galley, palette.canvas_text_dim);
+}
+
+/// Where [`paint_partner_reference`] letters `partners`, and the lettering.
+fn partner_reference_galley(
+    ctx: &Context,
+    viewport: &Viewport,
+    tab: Rect,
+    leads: bool,
+    partners: &str,
+    font_size: f32,
+    color: Color32,
+) -> (Pos2, Arc<Galley>) {
+    let galley = ctx.fonts_mut(|fonts| {
         rspice_ui_kit::text::layout_no_wrap(
             fonts,
             partners,
             theme::mono(font_size, FontWeight::Regular),
-            palette.canvas_text_dim,
+            color,
         )
     });
     let gap = CONNECTOR_TAB_GAP_WORLD * viewport.zoom;
@@ -268,7 +290,74 @@ fn paint_partner_reference(
         tab.right_top() + vec2(gap, 0.0)
     };
     let at = at + vec2(0.0, (tab.height() - galley.size().y) * 0.5);
-    painter.galley(at, galley, palette.canvas_text_dim);
+    (at, galley)
+}
+
+/// Where the canvas letters `partners` after `label`'s tab, on screen;
+/// `None` for a label without a tab, or where the lettering is too small to
+/// draw at this zoom.
+pub fn partner_reference_rect(
+    ctx: &Context,
+    viewport: &Viewport,
+    label: &NetLabel,
+    partners: &str,
+) -> Option<Rect> {
+    partner_reference_layout(ctx, viewport, label, partners)
+        .map(|(at, galley)| Rect::from_min_size(at, galley.size()))
+}
+
+/// Which of the places an off-sheet connector's reference letters stands
+/// under `pointer`, counted from the first, where the canvas letters
+/// `partners` after `label`'s tab; `None` off the lettering. The places are
+/// the reference's comma-separated items, such as `p2 B3` in
+/// `[p2 B3, p4 A1]`.
+pub fn partner_reference_at(
+    ctx: &Context,
+    viewport: &Viewport,
+    label: &NetLabel,
+    partners: &str,
+    pointer: Pos2,
+) -> Option<usize> {
+    let (at, galley) = partner_reference_layout(ctx, viewport, label, partners)?;
+    if !Rect::from_min_size(at, galley.size()).contains(pointer) {
+        return None;
+    }
+    let index: usize = galley.cursor_from_pos(pointer - at).index.into();
+    Some(
+        partners
+            .chars()
+            .take(index)
+            .filter(|character| *character == ',')
+            .count(),
+    )
+}
+
+/// [`partner_reference_galley`] for `label` as the canvas paints it.
+fn partner_reference_layout(
+    ctx: &Context,
+    viewport: &Viewport,
+    label: &NetLabel,
+    partners: &str,
+) -> Option<(Pos2, Arc<Galley>)> {
+    let layout = screen_layout(ctx, viewport, label, Color32::WHITE);
+    let (tab, _) = layout.connector_tab?;
+    let TextLod::Draw(font_size) = lod::text_lod(
+        label_layout::net_label_font_world(label),
+        viewport.zoom,
+        ctx.pixels_per_point(),
+        TextClass::Electrical,
+    ) else {
+        return None;
+    };
+    Some(partner_reference_galley(
+        ctx,
+        viewport,
+        tab,
+        label_layout::connector_tab_leads(label),
+        partners,
+        font_size,
+        Color32::WHITE,
+    ))
 }
 
 /// The shared connector-tab marks (`label_layout::connector_tab_marks`), in
@@ -325,7 +414,8 @@ pub struct NetLabelPaint<'a> {
     pub attachment: Option<ConductorInk>,
     /// Where an off-sheet connector's partners stand, such as `[p2 B3]`,
     /// lettered after its tab. It names other sheets, not this label, so it
-    /// takes no part in selection or hit testing.
+    /// takes no part in selection; a click on it follows the connector
+    /// ([`partner_reference_at`]).
     pub partners: Option<&'a str>,
 }
 

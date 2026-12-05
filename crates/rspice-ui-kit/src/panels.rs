@@ -1103,6 +1103,72 @@ pub fn property_row_path(ui: &mut Ui, label: &str, path: &str) -> Response {
     property_row_with_tone(ui, label, path, t.color.text, None, elide_path, face)
 }
 
+/// A read-only property row whose value is a list of links, such as the
+/// pages a signal continues on: each item reads as [`property_row`]'s value
+/// does, the items parted by commas, and each is a link whose hover says
+/// what following it does. Returns the index of the item followed.
+pub fn property_row_links(ui: &mut Ui, label: &str, links: &[(String, String)]) -> Option<usize> {
+    let t = Tokens::get(ui.ctx());
+    let whole = links
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let font = value_face(&whole);
+    let (slot, response) = row_slot(ui, None, Sense::hover());
+    let value_rect = slot
+        .value
+        .with_min_x(slot.value.left() + tokens::FIELD_TEXT_INSET);
+    row_label(ui, slot.label, label);
+    let painter = ui.painter().with_clip_rect(value_rect);
+    let mut x = value_rect.left();
+    let mut followed = None;
+    for (index, (text, action)) in links.iter().enumerate() {
+        if index > 0 {
+            let comma = painter.text(
+                Pos2::new(x, value_rect.center().y),
+                Align2::LEFT_CENTER,
+                ", ",
+                font.clone(),
+                t.color.text,
+            );
+            x = comma.right();
+        }
+        let words = painter.text(
+            Pos2::new(x, value_rect.center().y),
+            Align2::LEFT_CENTER,
+            text,
+            font.clone(),
+            t.color.text,
+        );
+        x = words.right();
+        let link = ui
+            .interact(
+                words.intersect(value_rect),
+                response.id.with(("link", index)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(action.as_str());
+        link.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Link, ui.is_enabled(), text)
+        });
+        if link.hovered() || link.has_focus() {
+            painter.hline(
+                words.x_range(),
+                words.bottom() - 0.5,
+                Stroke::new(1.0, t.color.text),
+            );
+        }
+        theme::paint_focus_ring(ui, &link, link.rect);
+        if link.clicked() {
+            followed = Some(index);
+        }
+    }
+    announce_row(ui, &response, label, &whole);
+    followed
+}
+
 /// One fact in a [`fact_rows`] list: its label, its value, whether the
 /// value is a file's path, the problem it states, what its hover says when
 /// the value is a short form of something longer, and where its value

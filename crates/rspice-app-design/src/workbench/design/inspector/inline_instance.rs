@@ -762,7 +762,17 @@ fn undo_from(ctx: &egui::Context, id: egui::Id, held: &str) {
 /// them beside each connector.
 pub(super) struct OffSheetDeclaration {
     pub(super) direction: String,
-    pub(super) partners: String,
+    /// In page order.
+    pub(super) partners: Vec<OffSheetPartnerPage>,
+}
+
+/// A page a net's off-sheet connectors continue on, and the first of them
+/// standing there, which following the page brings forward.
+pub(super) struct OffSheetPartnerPage {
+    pub(super) page: u32,
+    pub(super) sheet: crate::state::SheetId,
+    pub(super) connector: u64,
+    pub(super) at: crate::state::Point,
 }
 
 /// `None` for a net no off-sheet connector names, which is why its rows are
@@ -802,7 +812,7 @@ pub(super) fn off_sheet_declaration(model: &Model, name: &str) -> Option<OffShee
         .design_management
         .sheet_catalog(&key);
     let active_sheet = catalog.and_then(|catalog| catalog.active_sheet_id());
-    let mut pages: Vec<u32> = Vec::new();
+    let mut partners: Vec<OffSheetPartnerPage> = Vec::new();
     if let Some(catalog) = catalog {
         for label in &connectors {
             let Some(sheet) = model
@@ -817,25 +827,22 @@ pub(super) fn off_sheet_declaration(model: &Model, name: &str) -> Option<OffShee
                 continue;
             }
             if let Some((page, _)) = catalog.page_number_and_count(sheet)
-                && !pages.contains(&page)
+                && partners.iter().all(|partner| partner.page != page)
             {
-                pages.push(page);
+                partners.push(OffSheetPartnerPage {
+                    page,
+                    sheet,
+                    connector: label.id,
+                    at: label.pos,
+                });
             }
         }
     }
-    pages.sort_unstable();
+    partners.sort_unstable_by_key(|partner| partner.page);
 
     Some(OffSheetDeclaration {
         direction,
-        partners: if pages.is_empty() {
-            "none \u{2014} no partner on another sheet".to_owned()
-        } else {
-            pages
-                .iter()
-                .map(|page| format!("p{page}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        },
+        partners,
     })
 }
 
@@ -904,7 +911,31 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
                 "Direction",
                 &format!("Off-sheet \u{b7} {}", declaration.direction),
             );
-            property_row(ui, "Partners", &declaration.partners);
+            if declaration.partners.is_empty() {
+                property_row(ui, "Partners", "none \u{2014} no partner on another sheet");
+            } else {
+                let links = declaration
+                    .partners
+                    .iter()
+                    .map(|partner| {
+                        (
+                            format!("p{}", partner.page),
+                            format!("Show the connector on page {}", partner.page),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(index) =
+                    crate::workbench::design_system::property_row_links(ui, "Partners", &links)
+                {
+                    let partner = &declaration.partners[index];
+                    crate::schematic::view::off_sheet_follow::show_partner(
+                        cx.state.navigation_parts(cx.model, cx.wb, cx.runs),
+                        partner.sheet,
+                        partner.connector,
+                        partner.at,
+                    );
+                }
+            }
         }
         super::annotation::net_label_rows(ui, cx);
 

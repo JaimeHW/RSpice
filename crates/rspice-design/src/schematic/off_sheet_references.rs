@@ -10,6 +10,31 @@ use rspice_design_model::design_management::{SheetCatalog, SheetId};
 
 use super::net_label::NetLabel;
 
+/// One place an off-sheet connector's partners stand: a page of the drawing,
+/// the zone there, and the first partner standing in it, which is where a
+/// reader following the connector goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffSheetPartnerPlace {
+    pub page: u32,
+    /// `None` where the page's format draws no zones.
+    pub zone: Option<String>,
+    pub sheet: SheetId,
+    /// The partner connector.
+    pub connector: u64,
+    pub at: Point,
+}
+
+impl OffSheetPartnerPlace {
+    /// The place as the reference letters it: `p2 B3`, or `p2` on a page
+    /// without zones.
+    pub fn reference(&self) -> String {
+        match &self.zone {
+            Some(zone) => format!("p{} {zone}", self.page),
+            None => format!("p{}", self.page),
+        }
+    }
+}
+
 /// What each off-sheet connector on `sheet` letters after its tab: the page
 /// and zone of every connector of the same name on another sheet, such as
 /// `[p2 B3, p4 A1]`, so a reader can find where the signal goes.
@@ -23,8 +48,29 @@ pub fn off_sheet_partner_references(
     net_labels: &[NetLabel],
     catalog: &SheetCatalog,
     sheet: SheetId,
-    mut zone_at: impl FnMut(SheetId, Point) -> Option<String>,
+    zone_at: impl FnMut(SheetId, Point) -> Option<String>,
 ) -> HashMap<u64, String> {
+    off_sheet_partner_places(net_labels, catalog, sheet, zone_at)
+        .into_iter()
+        .map(|(connector, places)| {
+            let places = places
+                .iter()
+                .map(OffSheetPartnerPlace::reference)
+                .collect::<Vec<_>>()
+                .join(", ");
+            (connector, format!("[{places}]"))
+        })
+        .collect()
+}
+
+/// The places [`off_sheet_partner_references`] letters for each off-sheet
+/// connector on `sheet`, in the order it letters them: by page, then zone.
+pub fn off_sheet_partner_places(
+    net_labels: &[NetLabel],
+    catalog: &SheetCatalog,
+    sheet: SheetId,
+    mut zone_at: impl FnMut(SheetId, Point) -> Option<String>,
+) -> HashMap<u64, Vec<OffSheetPartnerPlace>> {
     let Some(active) = catalog.active_sheet_id() else {
         return HashMap::new();
     };
@@ -40,35 +86,41 @@ pub fn off_sheet_partner_references(
                 .push((on, connector));
         }
     }
-    let mut references = HashMap::new();
+    let mut places = HashMap::new();
     for connectors in by_name.values() {
+        let mut partners = None;
         for &(on, connector) in connectors {
             if on != sheet {
                 continue;
             }
-            let mut partners = connectors
-                .iter()
-                .filter(|(elsewhere, _)| *elsewhere != sheet)
-                .filter_map(|&(elsewhere, partner)| {
-                    let (page, _) = catalog.page_number_and_count(elsewhere)?;
-                    Some((page, zone_at(elsewhere, partner.pos)))
-                })
-                .collect::<Vec<_>>();
-            if partners.is_empty() {
-                continue;
+            // Every connector of a name on `sheet` has the same partners.
+            let partners = partners.get_or_insert_with(|| {
+                let mut partners = connectors
+                    .iter()
+                    .filter(|(elsewhere, _)| *elsewhere != sheet)
+                    .filter_map(|&(elsewhere, partner)| {
+                        let (page, _) = catalog.page_number_and_count(elsewhere)?;
+                        Some(OffSheetPartnerPlace {
+                            page,
+                            zone: zone_at(elsewhere, partner.pos),
+                            sheet: elsewhere,
+                            connector: partner.id,
+                            at: partner.pos,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                partners.sort_by(|a, b| {
+                    (a.page, &a.zone, a.connector).cmp(&(b.page, &b.zone, b.connector))
+                });
+                partners.dedup_by(|later, first| {
+                    (later.page, &later.zone) == (first.page, &first.zone)
+                });
+                partners
+            });
+            if !partners.is_empty() {
+                places.insert(connector.id, partners.clone());
             }
-            partners.sort();
-            partners.dedup();
-            let partners = partners
-                .into_iter()
-                .map(|(page, zone)| match zone {
-                    Some(zone) => format!("p{page} {zone}"),
-                    None => format!("p{page}"),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            references.insert(connector.id, format!("[{partners}]"));
         }
     }
-    references
+    places
 }

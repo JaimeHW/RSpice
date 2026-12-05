@@ -4,7 +4,9 @@
 
 use super::Model;
 use crate::state::{DesignSheet, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetId};
-use rspice_design::schematic::off_sheet_references::off_sheet_partner_references;
+use rspice_design::schematic::off_sheet_references::{
+    OffSheetPartnerPlace, off_sheet_partner_places, off_sheet_partner_references,
+};
 use rspice_design_model::design_management::{SheetTextVariables, drawing_sheet_page_label};
 use rspice_schematic_editor::view::drawing_sheet::{
     ActiveDrawingSheet, DrawingSheetGeometry, zone_on_format,
@@ -100,19 +102,47 @@ impl Model {
     /// connector with no partner on another sheet letters nothing, and
     /// neither does a drawing of one sheet.
     pub fn off_sheet_partner_references(&self) -> HashMap<u64, String> {
+        self.with_partner_zones(|labels, catalog, sheet, zone_at| {
+            off_sheet_partner_references(labels, catalog, sheet, zone_at)
+        })
+        .unwrap_or_default()
+    }
+
+    /// The places [`Self::off_sheet_partner_references`] letters for each
+    /// off-sheet connector on the active sheet, in the order it letters
+    /// them, each with the first partner standing there.
+    pub fn off_sheet_partner_places(&self) -> HashMap<u64, Vec<OffSheetPartnerPlace>> {
+        self.with_partner_zones(|labels, catalog, sheet, zone_at| {
+            off_sheet_partner_places(labels, catalog, sheet, zone_at)
+        })
+        .unwrap_or_default()
+    }
+
+    /// `find` over the open drawing's connectors, its catalog and active
+    /// sheet, and the zone a point stands in on each sheet's format; `None`
+    /// for a drawing without sheets.
+    fn with_partner_zones<T>(
+        &self,
+        find: impl FnOnce(
+            &[crate::state::NetLabel],
+            &crate::state::SheetCatalog,
+            SheetId,
+            &mut dyn FnMut(SheetId, crate::state::Point) -> Option<String>,
+        ) -> T,
+    ) -> Option<T> {
         let key = self.workspace.content.active_schematic_reference().key();
-        let Some(catalog) = self.workspace.content.design_management.sheet_catalog(&key) else {
-            return HashMap::new();
-        };
-        let Some(active) = catalog.active_sheet_id() else {
-            return HashMap::new();
-        };
+        let catalog = self
+            .workspace
+            .content
+            .design_management
+            .sheet_catalog(&key)?;
+        let active = catalog.active_sheet_id()?;
         let mut formats: HashMap<SheetId, Option<SchematicSheetFormat>> = HashMap::new();
-        off_sheet_partner_references(
+        Some(find(
             &self.schematic.document().net_labels,
             catalog,
             active,
-            |sheet, point| {
+            &mut |sheet, point| {
                 formats
                     .entry(sheet)
                     .or_insert_with(|| {
@@ -123,7 +153,7 @@ impl Model {
                     .as_ref()
                     .and_then(|format| zone_on_format(format, point))
             },
-        )
+        ))
     }
 
     /// The ISO 639 code of the language the project's documents are written

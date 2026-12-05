@@ -55,6 +55,7 @@ mod navigator_shelf_search;
 mod net_highlight;
 mod net_label_placement_drawn;
 mod object_properties_drawn;
+mod off_sheet_follow;
 mod physical_layout_transactions;
 mod pin_port_placement_drawn;
 mod probe_setup_step;

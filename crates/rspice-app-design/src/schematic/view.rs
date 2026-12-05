@@ -32,6 +32,7 @@ pub(crate) mod label_reset;
 pub mod mobile_controls;
 pub mod move_interaction;
 pub(crate) mod no_connect;
+pub(crate) mod off_sheet_follow;
 mod parts;
 mod pick_chooser;
 mod preview;

@@ -54,7 +54,7 @@ fn the_net_inspector_states_the_sheets_a_connector_partners_with() {
     // Before any sheet catalog exists the crossing has nowhere to land.
     let lone = off_sheet_declaration(&state.model, "BIAS").expect("a connector declares itself");
     assert_eq!(lone.direction, "input, output");
-    assert_eq!(lone.partners, "none \u{2014} no partner on another sheet");
+    assert!(lone.partners.is_empty(), "no partner on another sheet");
 
     let first = state
         .model
@@ -87,7 +87,18 @@ fn the_net_inspector_states_the_sheets_a_connector_partners_with() {
 
     let paired = off_sheet_declaration(&state.model, "BIAS").expect("a connector declares itself");
     assert_eq!(paired.direction, "input, output");
-    assert_eq!(paired.partners, "p2", "the partner's page, not its own");
+    let pages = |declaration: &OffSheetDeclaration| {
+        declaration
+            .partners
+            .iter()
+            .map(|partner| (partner.page, partner.connector))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        pages(&paired),
+        [(2, 3)],
+        "the partner's page, not its own, and the partner standing there"
+    );
 
     // Read from the far side the answer is the other page, never both.
     state
@@ -100,10 +111,8 @@ fn the_net_inspector_states_the_sheets_a_connector_partners_with() {
         .set_active(second)
         .expect("the second sheet is active");
     assert_eq!(
-        off_sheet_declaration(&state.model, "BIAS")
-            .expect("a connector declares itself")
-            .partners,
-        "p1"
+        pages(&off_sheet_declaration(&state.model, "BIAS").expect("a connector declares itself")),
+        [(1, 2)]
     );
 
     assert_eq!(

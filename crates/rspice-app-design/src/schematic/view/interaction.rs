@@ -1323,6 +1323,13 @@ fn handle_select_click(
     if super::pick_chooser::chooser_takes_click(ui.ctx()) {
         return;
     }
+    // A plain click on the reference lettered after an off-sheet
+    // connector's tab goes to the partner it names.
+    if !additive
+        && super::off_sheet_follow::follow_partner_reference(ui.ctx(), state, viewport, pointer_pos)
+    {
+        return;
+    }
     let target = super::pick_chooser::click_target(
         ui.ctx(),
         state.model,
