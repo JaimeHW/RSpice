@@ -9,11 +9,12 @@
 //!
 //! Every column but the message is as wide as the widest cell the listed rows
 //! give it, in the face the cells are printed in, with its heading as a floor
-//! and a share of the room as a ceiling. The message is the column a reader
-//! reads, so it is the one that keeps its words: where the longest listed
-//! message would be cut, the other columns give way to it first, the widest
-//! first, down to sixteen characters each, and the message takes what is
-//! left; the row's tooltip says the whole finding. The message is a sentence
+//! and a share of the room as a ceiling. A rule, a producer or a location is
+//! a name, and a name cut short names nothing, so those columns keep their
+//! cells whole and the message takes what is left, cutting its sentence where
+//! that is short of it; the row's tooltip and the detail under the table say
+//! the whole finding. Only where the message would keep less than its least
+//! do the other columns give way, the widest first. The message is a sentence
 //! and is printed in the face the rest of the application's sentences are;
 //! rules, subjects and locations are names and stay in the monospace face.
 //! Nothing is a pixel count somebody typed: the first version of this page
@@ -64,23 +65,13 @@ const SORT_MARK_WIDTH: f32 = 7.0;
 const FITTED_MAX_SHARE: f32 = 0.24;
 
 /// The least the message keeps, in characters. Fitted columns that would
-/// leave it less give way, the widest first.
+/// leave it less give way to their floors, the widest first, and then the
+/// producer goes.
 const MESSAGE_MIN_CHARACTERS: f32 = 16.0;
 
-/// The least share of the table's room the message keeps: what a finding
-/// says is what the table is read for. Fitted columns that would leave it
-/// less give way to their floors, and then the producer goes.
-const MESSAGE_LEAST_SHARE: f32 = 0.5;
-
 /// How far a rule, a subject, a producer or a location gives way to the
-/// message's share, in characters: a few, then an ellipsis.
+/// message's least, in characters: a few, then an ellipsis.
 const FITTED_FLOOR_CHARACTERS: f32 = 8.0;
-
-/// How far a fitted column gives way to let the message print whole, in
-/// characters: as many as the message keeps at least. A short name stays
-/// whole, and past it a rule or a path is cut too far to be read, so the
-/// message is cut instead.
-const FITTED_LEAST_CHARACTERS: f32 = 16.0;
 
 /// The least a column can be dragged to, in characters of its face.
 const RESIZED_MIN_CHARACTERS: f32 = 3.0;
@@ -130,17 +121,11 @@ pub(super) struct Columns {
 }
 
 impl Columns {
-    /// Measure the columns against the font, the table's edges, the widest
+    /// Measure the columns against the font, the table's edges and the widest
     /// cell each fitted column lists, in characters in [`FITTED`] order — the
-    /// face is monospace, so a count of characters is a width — and the
-    /// longest message listed. The severity column's widest cell is its word;
-    /// the mark before it is added here.
-    pub(super) fn measure(
-        ui: &Ui,
-        widest: &[usize; FITTED.len()],
-        message: &str,
-        band: egui::Rangef,
-    ) -> Self {
+    /// face is monospace, so a count of characters is a width. The severity
+    /// column's widest cell is its word; the mark before it is added here.
+    pub(super) fn measure(ui: &Ui, widest: &[usize; FITTED.len()], band: egui::Rangef) -> Self {
         let advance = text_width(ui, "M", FontWeight::Regular).max(1.0);
         let ellipsis = text_width(ui, "…", FontWeight::Regular);
         // The body's scrollbar is allowed for whether or not it is showing.
@@ -154,7 +139,6 @@ impl Columns {
         let resized = Resized::load(ui.ctx());
 
         let mut floors = [0.0; FITTED.len()];
-        let mut legible = [0.0; FITTED.len()];
         let mut widths = [0.0; 6];
         for (index, column) in FITTED.into_iter().enumerate() {
             // A column that cannot print its own heading says nothing, so
@@ -176,9 +160,6 @@ impl Columns {
                 content.min(FITTED_FLOOR_CHARACTERS * advance)
             };
             floors[index] = heading.max(floor) + 2.0 * CONSOLE_CELL_INSET;
-            legible[index] = (content.min(mark + FITTED_LEAST_CHARACTERS * advance)
-                + 2.0 * CONSOLE_CELL_INSET)
-                .max(floors[index]);
             widths[index] = match resized.0[index] {
                 Some(width) => width.max(resized_least(advance)),
                 None => (content.max(heading) + 2.0 * CONSOLE_CELL_INSET)
@@ -186,42 +167,30 @@ impl Columns {
                     .max(floors[index]),
             };
         }
-        // The message wants the longest listed message whole, in its own
-        // face. Columns that would cut it give way, the widest first, while
-        // they stay legible; then, where the message would keep less than
-        // its least, further, none below its heading. A short column — the
-        // severity word, a net's name — keeps its cells whole while a long
-        // rule or path is cut; taking from every column in proportion cut
-        // "Critical" to "Critic…" to spare a forty-character rule two
-        // characters. A width a reader set is theirs, and stays. The message
-        // keeps at least half the room; where the columns at their floors
-        // would leave it less, the producer goes, and the others take back
-        // what it held.
-        let message_least = (MESSAGE_MIN_CHARACTERS * advance + 2.0 * CONSOLE_CELL_INSET)
-            .max(room * MESSAGE_LEAST_SHARE);
-        let message_whole = message_width(ui, message) + 2.0 * CONSOLE_CELL_INSET;
+        // The message takes what the fitted columns leave and cuts its
+        // sentence where that is short of it. Only where it would keep less
+        // than its least do the columns give way, the widest first, none
+        // below its floor. A short column — the severity word, a net's name
+        // — keeps its cells whole while a long rule or path is cut; taking
+        // from every column in proportion cut "Critical" to "Critic…" to
+        // spare a forty-character rule two characters. A width a reader set
+        // is theirs, and stays. Where the columns at their floors would still
+        // leave the message less than its least, the producer goes, and the
+        // others take back what it held.
+        let message_least = MESSAGE_MIN_CHARACTERS * advance + 2.0 * CONSOLE_CELL_INSET;
         let natural = widths;
-        let yield_to_message =
-            |widths: &mut [f32; 6], legible: &[f32; FITTED.len()], floors: &[f32; FITTED.len()]| {
-                let fitted = &mut widths[..FITTED.len()];
-                give_way(
-                    fitted,
-                    legible,
-                    &resized,
-                    message_whole.max(message_least),
-                    room,
-                );
-                give_way(fitted, floors, &resized, message_least, room);
-                fitted.iter().sum::<f32>()
-            };
-        let mut fitted = yield_to_message(&mut widths, &legible, &floors);
+        let yield_to_message = |widths: &mut [f32; 6], floors: &[f32; FITTED.len()]| {
+            let fitted = &mut widths[..FITTED.len()];
+            give_way(fitted, floors, &resized, message_least, room);
+            fitted.iter().sum::<f32>()
+        };
+        let mut fitted = yield_to_message(&mut widths, &floors);
         let producer = Self::index(ProblemColumn::Producer);
         if fitted + message_least > room && resized.0[producer].is_none() {
             widths = natural;
             widths[producer] = 0.0;
-            legible[producer] = 0.0;
             floors[producer] = 0.0;
-            fitted = yield_to_message(&mut widths, &legible, &floors);
+            fitted = yield_to_message(&mut widths, &floors);
         }
         widths[5] = (room - fitted).max(message_least);
 
@@ -342,19 +311,6 @@ fn resized_least(advance: f32) -> f32 {
 /// are printed in.
 fn message_font() -> egui::FontId {
     theme::sans(CONSOLE_FONT_SIZE, FontWeight::Regular)
-}
-
-/// How wide `message` prints in [`message_font`].
-fn message_width(ui: &Ui, message: &str) -> f32 {
-    if message.is_empty() {
-        return 0.0;
-    }
-    ui.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(message.to_owned(), message_font(), egui::Color32::WHITE)
-            .size()
-            .x
-    })
 }
 
 fn text_width(ui: &Ui, text: &str, weight: FontWeight) -> f32 {
@@ -1061,7 +1017,7 @@ mod tests {
             let scrollbar = ui.spacing().scroll.bar_width + ui.spacing().scroll.bar_inner_margin;
             let band = ui.available_rect_before_wrap().x_range();
             measured = Some(Measured {
-                columns: Columns::measure(ui, &widest, "", band),
+                columns: Columns::measure(ui, &widest, band),
                 end: band.span() - scrollbar,
             });
         });
