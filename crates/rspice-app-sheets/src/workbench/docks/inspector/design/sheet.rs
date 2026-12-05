@@ -1112,7 +1112,7 @@ fn checks_section(ui: &mut Ui, model: &Model) {
             ui,
             "Connectivity",
             &count_label(open_pins.len(), "unconnected pin"),
-            Some(findings_problem(&open_pins)),
+            findings_problem(&open_pins),
         );
     }
     if !floating_nets.is_empty() {
@@ -1120,7 +1120,7 @@ fn checks_section(ui: &mut Ui, model: &Model) {
             ui,
             "Floating nets",
             &floating_nets.len().to_string(),
-            Some(findings_problem(&floating_nets)),
+            findings_problem(&floating_nets),
         );
     }
 }

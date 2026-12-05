@@ -1343,7 +1343,7 @@ fn a_sheet_row_of_waived_errors_is_not_a_failure() {
         DrcLocation::Global,
     );
     error.severity = DrcSeverity::Error;
-    assert_eq!(findings_problem(&[&error]), Problem::Failure);
+    assert_eq!(findings_problem(&[&error]), Some(Problem::Failure));
 
     error.waiver = Some(rspice_design::drc::DrcWaiver {
         rule: "DRC-UNCONNECTED-PIN".to_owned(),
@@ -1352,5 +1352,5 @@ fn a_sheet_row_of_waived_errors_is_not_a_failure() {
         author: "ana".to_owned(),
         waived_at_ms: 1,
     });
-    assert_eq!(findings_problem(&[&error]), Problem::Warning);
+    assert_eq!(findings_problem(&[&error]), Some(Problem::Warning));
 }

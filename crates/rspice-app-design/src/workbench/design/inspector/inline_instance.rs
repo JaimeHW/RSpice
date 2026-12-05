@@ -1035,7 +1035,7 @@ pub fn net_panel(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, name: &str, nets: 
                     ui,
                     "Connectivity",
                     &count_label(findings.len(), "finding"),
-                    Some(findings_problem(&findings)),
+                    findings_problem(&findings),
                 );
             }
             if collisions > 0 {

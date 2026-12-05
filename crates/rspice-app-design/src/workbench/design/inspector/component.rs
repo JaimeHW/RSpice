@@ -2248,7 +2248,7 @@ pub fn component_checks(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component: &Com
             ui,
             "Connectivity",
             &count_label(findings.len(), "finding"),
-            Some(findings_problem(&findings)),
+            findings_problem(&findings),
         );
     }
     if let Some(soa) = soa {

@@ -106,17 +106,24 @@ pub fn sheet_floating_net_findings(model: &Model) -> Vec<&DrcViolation> {
 }
 
 /// The problem a set of findings amounts to: a failure when any of them is
-/// an error that counts, else a warning. A waived error is still listed, but
-/// it no longer counts against the design — the Checks header and the run
-/// gate do not count it — so it is not a failure here either.
-pub fn findings_problem(findings: &[&DrcViolation]) -> Problem {
+/// an error that counts, none when every one is a note, else a warning. A
+/// waived error is still listed, but it no longer counts against the design
+/// — the Checks header and the run gate do not count it — so it is not a
+/// failure here either. A note is counted as a note on the status line, so
+/// its row carries no warning mark.
+pub fn findings_problem(findings: &[&DrcViolation]) -> Option<Problem> {
     if findings
         .iter()
         .any(|finding| finding.counts() && finding.severity >= DrcSeverity::Error)
     {
-        Problem::Failure
+        Some(Problem::Failure)
+    } else if findings
+        .iter()
+        .all(|finding| finding.severity <= DrcSeverity::Info)
+    {
+        None
     } else {
-        Problem::Warning
+        Some(Problem::Warning)
     }
 }
 
