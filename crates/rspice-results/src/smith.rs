@@ -5,6 +5,7 @@
 use num_complex::Complex64;
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "engine-evidence")]
 use crate::network_matrix::{joins_one_sideband, trace_identity};
 
 /// The reference impedance a Smith chart opens on, in ohms.
@@ -15,6 +16,7 @@ pub const DEFAULT_REFERENCE_OHM: f64 = 50.0;
 /// two-port, and Sdd11, Sdd22, Scc11 and Scc22 of a mixed-mode pair, as ADS
 /// shows mixed-mode reflection. Transmission terms, mode conversions (Sdc and
 /// Scd) and terms between two sidebands are drawn once the reader adds them.
+#[cfg(feature = "engine-evidence")]
 #[must_use]
 pub fn network_term_opens_drawn(term: &str) -> bool {
     trace_identity(term).is_some_and(|identity| {
@@ -45,6 +47,7 @@ pub fn network_term_order(term: &str) -> (bool, u8, &str) {
 /// the first colours, drawn or not, so neither taking one off nor adding a
 /// term recolours them; every other trace drawn takes the next colours in
 /// order.
+#[cfg(feature = "engine-evidence")]
 #[must_use]
 pub fn smith_trace_inks<'a>(
     traces: impl IntoIterator<Item = (&'a str, bool)>,
@@ -188,6 +191,7 @@ mod tests {
         "Sdc21", "Sdc22", "Sdd11", "Sdd12", "Sdd21", "Sdd22",
     ];
 
+    #[cfg(feature = "engine-evidence")]
     fn opening(terms: &[&'static str]) -> Vec<&'static str> {
         terms
             .iter()
@@ -199,6 +203,7 @@ mod tests {
     /// A two-port opens on S11 and S22, and a mixed-mode pair on the
     /// reflections of its two pure modes; a conversion between modes or
     /// between sidebands opens off.
+    #[cfg(feature = "engine-evidence")]
     #[test]
     fn a_network_opens_on_each_ports_reflection_in_one_mode() {
         assert_eq!(opening(&["S11", "S12", "S21", "S22"]), ["S11", "S22"]);
@@ -211,6 +216,7 @@ mod tests {
 
     /// The terms a network opens with keep the first colours, drawn or not,
     /// and every other locus drawn takes the next colours in order.
+    #[cfg(feature = "engine-evidence")]
     #[test]
     fn the_terms_a_chart_opens_with_keep_the_first_colours() {
         let two_port = |drawn: [bool; 4]| {
