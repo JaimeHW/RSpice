@@ -225,16 +225,11 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
             if draft.display_unit != old_unit {
                 let target = draft.display_unit;
                 draft.display_unit = old_unit;
-                // Narrow margins are read to each unit's own step, so they
-                // are set again in the new one and stay Narrow.
-                let narrow = super::settings::margins_choice(draft) == 1;
+                // A preset's margins are read to each unit's own step, so
+                // the choice is kept and they are set again in the new one.
+                draft.margins_choice = Some(super::settings::margins_choice(draft));
                 if let Err(error) = draft.set_display_unit(target) {
                     draft.error = Some(error.to_string());
-                } else if narrow {
-                    super::settings::set_margins(
-                        draft,
-                        super::settings::preset_margins(draft, true),
-                    );
                 }
             }
             enum_combo(
@@ -249,6 +244,12 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
             );
         }
         _ => {
+            let typed = [
+                draft.margin_top.clone(),
+                draft.margin_right.clone(),
+                draft.margin_bottom.clone(),
+                draft.margin_left.clone(),
+            ];
             length_field(
                 column,
                 "Top margin",
@@ -273,6 +274,16 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
                 &mut draft.margin_left,
                 draft.display_unit,
             );
+            if typed
+                != [
+                    draft.margin_top.as_str(),
+                    draft.margin_right.as_str(),
+                    draft.margin_bottom.as_str(),
+                    draft.margin_left.as_str(),
+                ]
+            {
+                draft.margins_choice = Some(MarginsChoice::Custom);
+            }
             field(column, "Bleed / crop", |ui| {
                 let bleed_value = if draft.bleed.trim() == "0" { 0 } else { 1 };
                 let mut choice = bleed_value;
@@ -304,6 +315,7 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
                 };
             });
             let native_job_ok = reconcile_native_printer_job(draft);
+            super::settings::follow_margins_choice(draft);
             let native_target = draft.format == OutputFormat::NativePrinter;
             // Page validity is a semantic setup/plan contract. It must not
             // flicker while the asynchronous preview raster is being replaced,

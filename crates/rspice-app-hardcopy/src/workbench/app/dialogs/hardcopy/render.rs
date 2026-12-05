@@ -43,7 +43,7 @@ use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource};
 
 use super::{
     BlockedSetup, DEFAULT_RASTER_DPI, HardcopyDialogPage, HardcopyDialogState, HardcopyParts,
-    HardcopyWorkflow, PaperDraft, publish,
+    HardcopyWorkflow, MarginsChoice, PaperDraft, publish,
 };
 
 #[derive(Clone)]
@@ -771,6 +771,7 @@ fn main_body(ui: &mut Ui, draft: &mut HardcopyDialogState) -> BodyAction {
     {
         reconcile_native_printer_job(draft);
     }
+    follow_margins_choice(draft);
     if content_inputs(draft) != before_content || rendering_inputs(draft) != before_render {
         draft.refresh_preview();
     }

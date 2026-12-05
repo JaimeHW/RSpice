@@ -8,6 +8,7 @@ use egui::Rect;
 use egui::Vec2;
 use egui::vec2;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyWorkflow;
+use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::MarginsChoice;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::render::*;
 
@@ -99,9 +100,10 @@ fn no_widget_changes_its_id_as_the_studio_changes() {
     );
     record(&render_studio(&ctx, &mut app, viewport));
     // The custom margins open their four fields in a row of their own, and
-    // the rows below them move without being renamed.
-    for custom in [true, false] {
-        app.state.hardcopy.hardcopy.margins_custom = custom;
+    // the rows below them move without being renamed. `None` is the choice
+    // the margins the studio opened with read as.
+    for choice in [Some(MarginsChoice::Custom), None] {
+        app.state.hardcopy.hardcopy.margins_choice = choice;
         record(&render_studio(&ctx, &mut app, viewport));
         record(&render_studio(&ctx, &mut app, viewport));
     }

@@ -328,6 +328,16 @@ impl HardcopyWorkflow {
     }
 }
 
+/// Which of the Margins row's choices the operator made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarginsChoice {
+    Normal,
+    /// As near the paper's edge as the chosen printer prints.
+    Narrow,
+    /// Margins the operator typed.
+    Custom,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaperDraft {
     Standard(StandardPaper),
@@ -398,6 +408,7 @@ pub(crate) enum HardcopySubflowSnapshot {
         margin_right: String,
         margin_bottom: String,
         margin_left: String,
+        margins_choice: Option<MarginsChoice>,
         bleed: String,
         overlap: String,
         printer_id: String,
@@ -437,9 +448,10 @@ pub struct HardcopyDialogState {
     pub(crate) margin_right: String,
     pub(crate) margin_bottom: String,
     pub margin_left: String,
-    /// Whether the margins are the operator's own, even where they happen to
-    /// match a preset's.
-    pub margins_custom: bool,
+    /// The Margins choice the operator made, which stays chosen while the
+    /// printer or paper changes under it. `None` until the dialog knows enough
+    /// to read it from margins it was opened with.
+    pub margins_choice: Option<MarginsChoice>,
     pub(crate) bleed: String,
     pub(crate) scale: ScaleMode,
     pub(crate) custom_scale_percent: String,
@@ -591,7 +603,7 @@ impl HardcopyDialogState {
             margin_right: format_length(margins.right, display_unit),
             margin_bottom: format_length(margins.bottom, display_unit),
             margin_left: format_length(margins.left, display_unit),
-            margins_custom: false,
+            margins_choice: None,
             bleed: match physical.bleed() {
                 Bleed::None => "0".to_owned(),
                 Bleed::Uniform(value) => format_length(value, display_unit),
@@ -826,6 +838,7 @@ impl HardcopyDialogState {
                 margin_right: self.margin_right.clone(),
                 margin_bottom: self.margin_bottom.clone(),
                 margin_left: self.margin_left.clone(),
+                margins_choice: self.margins_choice,
                 bleed: self.bleed.clone(),
                 overlap: self.overlap.clone(),
                 printer_id: self.printer_id.clone(),
@@ -924,6 +937,7 @@ impl HardcopyDialogState {
                     margin_right,
                     margin_bottom,
                     margin_left,
+                    margins_choice,
                     bleed,
                     overlap,
                     printer_id,
@@ -937,6 +951,7 @@ impl HardcopyDialogState {
                     self.margin_right = margin_right;
                     self.margin_bottom = margin_bottom;
                     self.margin_left = margin_left;
+                    self.margins_choice = margins_choice;
                     self.bleed = bleed;
                     self.overlap = overlap;
                     self.printer_id = printer_id;

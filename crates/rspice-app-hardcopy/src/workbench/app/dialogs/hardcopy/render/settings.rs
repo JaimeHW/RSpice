@@ -677,33 +677,43 @@ fn orientation_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
     }
 }
 
-/// The margins a preset names, top, right, bottom and left. Narrow margins
-/// are as near the edge as the chosen printer prints, where it says; a
-/// quarter inch otherwise.
-pub(super) fn preset_margins(draft: &HardcopyDialogState, narrow: bool) -> [Length; 4] {
-    if narrow {
-        let printer = draft
-            .printer_job
-            .as_ref()
-            .filter(|job| {
-                draft.format == OutputFormat::NativePrinter
-                    && draft.printer_capabilities.as_ref().is_some_and(|printer| {
-                        printer.states_printable_area(job.selected_paper_id())
-                    })
-            })
-            .map(|job| {
+/// The margins a choice names, top, right, bottom and left. Narrow margins
+/// are as near the edge as the chosen printer prints, where it says, and a
+/// quarter inch where it does not or no printer is the target. `None` for
+/// Custom, and for Narrow while the printer has no job on the chosen paper:
+/// nothing says then how near its edge it prints, and the dialog refuses to
+/// print and says why.
+pub(super) fn preset_margins(
+    draft: &HardcopyDialogState,
+    choice: MarginsChoice,
+) -> Option<[Length; 4]> {
+    let narrow = Length::from_micrometres(NARROW_MARGIN_UM);
+    match choice {
+        MarginsChoice::Normal => {
+            let margins = rspice_hardcopy_contract::HardcopySetup::default()
+                .physical_page()
+                .margins();
+            Some([margins.top, margins.right, margins.bottom, margins.left])
+        }
+        MarginsChoice::Narrow if draft.format != OutputFormat::NativePrinter => Some([narrow; 4]),
+        MarginsChoice::Narrow => {
+            let job = draft.printer_job.as_ref()?;
+            let stated = draft
+                .printer_capabilities
+                .as_ref()
+                .is_some_and(|printer| printer.states_printable_area(job.selected_paper_id()));
+            let margin = if stated {
                 super::super::unsaved_sheet::widest_unprintable_margin(
                     job.raster_geometry(),
                     job.resolution_dpi(),
                     draft.display_unit,
                 )
-            });
-        [printer.unwrap_or(Length::from_micrometres(NARROW_MARGIN_UM)); 4]
-    } else {
-        let margins = rspice_hardcopy_contract::HardcopySetup::default()
-            .physical_page()
-            .margins();
-        [margins.top, margins.right, margins.bottom, margins.left]
+            } else {
+                narrow
+            };
+            Some([margin; 4])
+        }
+        MarginsChoice::Custom => None,
     }
 }
 
@@ -726,22 +736,49 @@ pub(super) fn set_margins(draft: &mut HardcopyDialogState, margins: [Length; 4])
     draft.margin_left = left;
 }
 
-/// Which of Normal, Narrow and Custom the margins are.
-pub(super) fn margins_choice(draft: &HardcopyDialogState) -> usize {
-    let current = draft_margins(draft);
-    if draft.margins_custom {
-        2
-    } else if current == Some(preset_margins(draft, false)) {
-        0
-    } else if current == Some(preset_margins(draft, true)) {
-        1
-    } else {
-        2
+/// The Margins choice the row lights: the one the operator made, else the
+/// one the margins the dialog opened with read as.
+pub(super) fn margins_choice(draft: &HardcopyDialogState) -> MarginsChoice {
+    draft.margins_choice.unwrap_or_else(|| {
+        let current = draft_margins(draft);
+        [MarginsChoice::Normal, MarginsChoice::Narrow]
+            .into_iter()
+            .find(|choice| current.is_some() && current == preset_margins(draft, *choice))
+            .unwrap_or(MarginsChoice::Custom)
+    })
+}
+
+/// Keep the margins to the operator's choice while the printer or the paper
+/// changes under it: Narrow stays the narrowest the printer prints. The
+/// margins the dialog opened with are read once the printer has said what
+/// it prints, and then stay what they read as.
+pub(super) fn follow_margins_choice(draft: &mut HardcopyDialogState) {
+    let Some(choice) = draft.margins_choice else {
+        if draft.format != OutputFormat::NativePrinter
+            || (draft.printer_job.is_some() && draft.printer_capabilities.is_some())
+        {
+            draft.margins_choice = Some(margins_choice(draft));
+        }
+        return;
+    };
+    if let Some(margins) = preset_margins(draft, choice)
+        && draft_margins(draft) != Some(margins)
+    {
+        set_margins(draft, margins);
     }
 }
 
 fn margins_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
-    let mut index = margins_choice(draft);
+    const CHOICES: [MarginsChoice; 3] = [
+        MarginsChoice::Normal,
+        MarginsChoice::Narrow,
+        MarginsChoice::Custom,
+    ];
+    let lit = margins_choice(draft);
+    let mut index = CHOICES
+        .iter()
+        .position(|choice| *choice == lit)
+        .unwrap_or(2);
     let changed = rows.row("Margins", |ui, width| {
         sized(ui, width, |ui| {
             segmented(
@@ -754,10 +791,8 @@ fn margins_rows(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
         })
     });
     if changed {
-        draft.margins_custom = index == 2;
-        if index < 2 {
-            set_margins(draft, preset_margins(draft, index == 1));
-        }
+        draft.margins_choice = Some(CHOICES[index]);
+        follow_margins_choice(draft);
     }
     let unit = unit_label(draft.display_unit);
     rows.row_when(index == 2, "", |ui, width| {
@@ -1396,7 +1431,8 @@ impl HardcopyDialogState {
             // lies where the printer prints, so a shortfall left then is the
             // preview's coarse pixels, and the print checks its own.
             let advice = match (
-                draft_margins(self) == Some(preset_margins(self, true)),
+                preset_margins(self, MarginsChoice::Narrow)
+                    .is_some_and(|narrow| draft_margins(self) == Some(narrow)),
                 matches!(self.scale, ScaleMode::FitPrintableArea),
             ) {
                 (false, false) => " Choose Narrow margins and Fit to page.",

@@ -180,6 +180,8 @@ impl HardcopyDialogState {
         self.margin_right = format_length(margins.right, unit);
         self.margin_bottom = format_length(margins.bottom, unit);
         self.margin_left = format_length(margins.left, unit);
+        // Laid out here, not chosen: the Margins row reads them afresh.
+        self.margins_choice = None;
         self.bleed = match physical.bleed() {
             Bleed::None => "0".to_owned(),
             Bleed::Uniform(value) => format_length(value, unit),
