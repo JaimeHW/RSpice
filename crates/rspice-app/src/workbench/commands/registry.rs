@@ -154,6 +154,12 @@ impl ShellCommand {
         )
     }
 
+    /// Whether the command moves the plot into a window of its own or back:
+    /// a browser shows one window, so it offers neither.
+    pub(crate) const fn needs_desktop_windows(self) -> bool {
+        matches!(self, Self::PopOutPlot | Self::DockPlot)
+    }
+
     pub(crate) const fn mutates_window_session(self) -> bool {
         matches!(
             self,
@@ -222,6 +228,9 @@ impl ShellCommand {
     }
 
     pub fn availability(self, app: &RSpiceApp) -> CommandAvailability {
+        if cfg!(target_arch = "wasm32") && self.needs_desktop_windows() {
+            return CommandAvailability::Hidden;
+        }
         if let Some(reason) = held_back(self.declared_spec().flags, &app.state.platform) {
             return CommandAvailability::Disabled(reason);
         }
@@ -252,6 +261,13 @@ impl ShellCommand {
             Self::ReattachDocument => "the active document is already in the main window",
             Self::ConsolidateWindows => "there are no detached application windows",
             Self::MonitorRecovery => "there are no secondary application windows to recover",
+            Self::PopOutPlot if app.state.workbench.plot_in_window() => {
+                "the plot is in its own window"
+            }
+            Self::PopOutPlot if !app.state.workbench.plots_in_dock() => {
+                "open Design, Netlist, or Simulate"
+            }
+            Self::PopOutPlot => "no retained result dataset is available",
             Self::DockPlot => "the plot is in the dock",
             Self::ConfigurationSets => "open a project",
             Self::RepeatLastCommand if app.state.workbench.last_repeatable_command.is_none() => {

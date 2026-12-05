@@ -1994,6 +1994,31 @@ fn window_dock_plot_docks_the_plot_from_a_closed_window() {
     assert!(!user.app.command_key_enabled(dock_plot));
 }
 
+/// Window ▸ Pop out plot moves the plot from the dock into a window of its
+/// own, as the band's Pop out does, and the drawing stays in front; with the
+/// plot there it is off and Dock plot is on.
+#[test]
+fn window_pop_out_plot_moves_the_plot_into_its_own_window() {
+    use crate::workbench::commands::vocabulary::ShellCommand;
+
+    let mut user = example_project();
+    user.app.state.workbench.activate(Workspace::Design);
+    run_to_its_end(&mut user);
+    let pop_out = ShellCommand::PopOutPlot.key();
+    assert!(plot_pane_shown(&user));
+    assert!(user.app.command_key_enabled(pop_out));
+
+    user.app.execute_command_key(pop_out);
+    user.settle();
+
+    assert!(plot_window_shown(&user), "the plot draws in its own window");
+    assert!(!plot_pane_shown(&user), "and leaves the dock");
+    assert_eq!(plots_drawn(&user), 1);
+    assert_eq!(user.app.state.workbench.workspace, Workspace::Design);
+    assert!(!user.app.command_key_enabled(pop_out));
+    assert!(user.app.command_key_enabled(ShellCommand::DockPlot.key()));
+}
+
 /// With the plot in its own window, Show plot closes and opens that window
 /// beside a page that has no plot in its dock, as the window stands beside
 /// every page; Results keeps its own dock as it was.

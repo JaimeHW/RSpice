@@ -919,6 +919,7 @@ const WINDOW_MENU: &[MenuEntry] = &[
         &[
             command(ShellCommand::ConsolidateWindows).access('M'),
             command(ShellCommand::MonitorRecovery).access('O'),
+            command(ShellCommand::PopOutPlot).access('U'),
             command(ShellCommand::DockPlot).access('K'),
         ],
     ),

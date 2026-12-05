@@ -69,6 +69,8 @@ pub enum ShellCommand {
     ReattachDocument,
     ConsolidateWindows,
     MonitorRecovery,
+    /// Move the plot from the dock into a window of its own.
+    PopOutPlot,
     /// Put the plot back in the dock from its own window.
     DockPlot,
     PreviousDocument,
@@ -195,6 +197,7 @@ impl ShellCommand {
                 "Recover off-screen windows\u{2026}",
                 "Window",
             ),
+            Self::PopOutPlot => spec("pop-out-plot", "Pop out plot", "Window"),
             Self::DockPlot => spec("dock-plot", "Dock plot", "Window"),
             Self::PreviousDocument => spec("previous-document", "Previous document", "Window"),
             Self::NextDocument => spec("next-document", "Next document", "Window"),
@@ -305,6 +308,7 @@ impl ShellCommand {
         Self::ReattachDocument,
         Self::ConsolidateWindows,
         Self::MonitorRecovery,
+        Self::PopOutPlot,
         Self::DockPlot,
         Self::PreviousDocument,
         Self::NextDocument,
@@ -497,6 +501,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     ShellCommand::ReattachDocument.key(),
     ShellCommand::ConsolidateWindows.key(),
     ShellCommand::MonitorRecovery.key(),
+    ShellCommand::PopOutPlot.key(),
     ShellCommand::DockPlot.key(),
     ShellCommand::PreviousDocument.key(),
     ShellCommand::NextDocument.key(),

@@ -90,6 +90,7 @@ impl ShellCommand {
             | Self::ReattachDocument
             | Self::ConsolidateWindows
             | Self::MonitorRecovery
+            | Self::PopOutPlot
             | Self::DockPlot
             | Self::PreviousDocument
             | Self::NextDocument
@@ -227,6 +228,7 @@ impl ShellCommand {
                 open_window_workflow(app, WindowWorkflow::ConsolidateWindows)
             }
             Self::MonitorRecovery => open_window_workflow(app, WindowWorkflow::MonitorRecovery),
+            Self::PopOutPlot => app.state.workbench.pop_out_plot(),
             Self::DockPlot => app.state.workbench.dock_plot(),
             Self::PreviousDocument => {
                 rspice_app_workbench::workbench::chrome::document_bar::cycle_document(

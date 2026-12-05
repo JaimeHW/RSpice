@@ -12,6 +12,9 @@ impl ShellCommand {
         if held_back(self.declared_spec().flags, &state.platform).is_some() {
             return false;
         }
+        if cfg!(target_arch = "wasm32") && self.needs_desktop_windows() {
+            return false;
+        }
         match self {
             Self::OpenWorkspace(workspace) => {
                 workspace_available(state.platform.project_lifecycle.is_open(), workspace)
@@ -74,6 +77,15 @@ impl ShellCommand {
                 .window_session
                 .secondary_window_ids()
                 .is_empty(),
+            // Where the plot's band offers Pop out: a page that plots in
+            // the dock, holding a result, with the plot docked.
+            Self::PopOutPlot => {
+                !state.workbench.plot_in_window()
+                    && state.workbench.offers_plot(
+                        state.platform.project_lifecycle.is_open(),
+                        state.model.simulation.retained.has_retained_result_dataset(),
+                    )
+            }
             Self::DockPlot => state.workbench.plot_in_window(),
             Self::PreviousDocument | Self::NextDocument => {
                 rspice_app_workbench::workbench::chrome::document_bar::document_descriptors(state)
