@@ -68,7 +68,6 @@ const fn sample(kind: DesignNoteKind) -> &'static str {
         // A Property display note's field is picked in the row above, and
         // the text takes any words around it.
         DesignNoteKind::PlainText | DesignNoteKind::PropertyDisplay => "",
-        DesignNoteKind::RequirementLink => "Requirement ID",
         DesignNoteKind::SpiceDirective => ".param, .model, .ic, .include ...",
     }
 }

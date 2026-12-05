@@ -67,23 +67,16 @@ pub enum DesignNoteKind {
     /// line for line, as KiCad's and ADS's directive text on the sheet does.
     SpiceDirective,
     PropertyDisplay,
-    RequirementLink,
 }
 
 impl DesignNoteKind {
-    pub const ALL: [Self; 4] = [
-        Self::PlainText,
-        Self::SpiceDirective,
-        Self::PropertyDisplay,
-        Self::RequirementLink,
-    ];
+    pub const ALL: [Self; 3] = [Self::PlainText, Self::SpiceDirective, Self::PropertyDisplay];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::PlainText => "Plain text",
             Self::SpiceDirective => "SPICE directive",
             Self::PropertyDisplay => "Property display",
-            Self::RequirementLink => "Requirement link",
         }
     }
 }
@@ -102,15 +95,6 @@ impl DesignNoteLayer {
             Self::DrawingAnnotation => "drawing / annotation",
         }
     }
-}
-
-/// Activation target carried by a requirement-link note. Web links are
-/// deliberately restricted to HTTP(S); every other accepted value is an
-/// internal project specification reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RequirementTarget<'a> {
-    ExternalUri(&'a str),
-    ProjectSpecification(&'a str),
 }
 
 /// The distance from one line of a lettered note to the next at the standard
@@ -365,12 +349,6 @@ impl DesignNote {
         self.pos.x = self.pos.x.saturating_add(delta.x);
         self.pos.y = self.pos.y.saturating_add(delta.y);
     }
-
-    pub fn requirement_target(&self) -> Option<RequirementTarget<'_>> {
-        (self.kind == DesignNoteKind::RequirementLink)
-            .then(|| requirement_target(&self.text))
-            .flatten()
-    }
 }
 
 /// One value a Property display note letters: one of its sheet's, or a count
@@ -470,7 +448,6 @@ impl DesignNote {
     pub fn rendered_text(&self, context: &DesignNoteRenderContext<'_>) -> String {
         match self.kind {
             DesignNoteKind::PlainText | DesignNoteKind::SpiceDirective => self.text.clone(),
-            DesignNoteKind::RequirementLink => format!("REQ · {}", self.text),
             DesignNoteKind::PropertyDisplay => render_property_template(&self.text, context),
         }
     }
@@ -485,7 +462,6 @@ pub enum DesignNoteError {
     NoProperty,
     UnknownProperty(String),
     UnterminatedProperty,
-    InvalidRequirementReference,
     InvalidLayer,
     ReadOnly,
     StaleDocument,
@@ -515,9 +491,6 @@ impl std::fmt::Display for DesignNoteError {
             Self::UnterminatedProperty => {
                 formatter.write_str("A field name is not closed: end it with }.")
             }
-            Self::InvalidRequirementReference => formatter.write_str(
-                "Requirement links must be a stable identifier or URI without whitespace.",
-            ),
             Self::InvalidLayer => {
                 formatter.write_str("Design notes must remain on drawing / annotation.")
             }
@@ -554,13 +527,6 @@ pub fn normalize_design_note_text(source: &str) -> Result<String, DesignNoteErro
 pub fn validate_kind_text(kind: DesignNoteKind, text: &str) -> Result<(), DesignNoteError> {
     match kind {
         DesignNoteKind::PropertyDisplay => validate_property_template(text),
-        DesignNoteKind::RequirementLink => {
-            if requirement_target(text).is_some() {
-                Ok(())
-            } else {
-                Err(DesignNoteError::InvalidRequirementReference)
-            }
-        }
         DesignNoteKind::SpiceDirective => {
             match super::spice_directive::refused_directive_lines(text)
                 .into_iter()
@@ -572,27 +538,6 @@ pub fn validate_kind_text(kind: DesignNoteKind, text: &str) -> Result<(), Design
         }
         DesignNoteKind::PlainText => Ok(()),
     }
-}
-
-fn requirement_target(source: &str) -> Option<RequirementTarget<'_>> {
-    if source.starts_with("https://") || source.starts_with("http://") {
-        let authority_and_path = source.split_once("://")?.1;
-        let authority = authority_and_path
-            .split(['/', '?', '#'])
-            .next()
-            .unwrap_or_default();
-        let valid = !authority.is_empty()
-            && !authority.starts_with('.')
-            && !authority.ends_with('.')
-            && source
-                .chars()
-                .all(|character| !character.is_whitespace() && !character.is_control());
-        return valid.then_some(RequirementTarget::ExternalUri(source));
-    }
-    let valid = source.chars().all(|character| {
-        character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.' | ':' | '/' | '#')
-    });
-    valid.then_some(RequirementTarget::ProjectSpecification(source))
 }
 
 /// A Property display note names at least one field, and only fields.
@@ -680,62 +625,5 @@ mod tests {
         );
         assert_eq!(named_property_field("Rev ${REVISION}"), Some(revision));
         assert_eq!(named_property_field("${NOPE}"), None);
-    }
-
-    #[test]
-    fn requirement_links_reject_ambiguous_whitespace() {
-        assert!(
-            DesignNote::new(
-                1,
-                Point::origin(),
-                DesignNoteKind::RequirementLink,
-                "REQ-19"
-            )
-            .is_ok()
-        );
-        assert!(matches!(
-            DesignNote::new(
-                1,
-                Point::origin(),
-                DesignNoteKind::RequirementLink,
-                "REQ 19"
-            ),
-            Err(DesignNoteError::InvalidRequirementReference)
-        ));
-    }
-
-    #[test]
-    fn requirement_targets_accept_project_ids_and_safe_http_uris() {
-        let project = DesignNote::new(
-            1,
-            Point::origin(),
-            DesignNoteKind::RequirementLink,
-            "REQ-19",
-        )
-        .unwrap();
-        assert_eq!(
-            project.requirement_target(),
-            Some(RequirementTarget::ProjectSpecification("REQ-19"))
-        );
-        let uri = DesignNote::new(
-            2,
-            Point::origin(),
-            DesignNoteKind::RequirementLink,
-            "https://tracker.example/item?id=19&from=schematic%20note",
-        )
-        .unwrap();
-        assert!(matches!(
-            uri.requirement_target(),
-            Some(RequirementTarget::ExternalUri(_))
-        ));
-        assert!(
-            DesignNote::new(
-                3,
-                Point::origin(),
-                DesignNoteKind::RequirementLink,
-                "javascript:alert(1)",
-            )
-            .is_err()
-        );
     }
 }

@@ -2,7 +2,7 @@
 
 use super::{Point, SchematicState};
 pub use rspice_design::schematic::design_note::{
-    DesignNote, DesignNoteError, DesignNoteKind, DesignNoteLayer, RequirementTarget,
+    DesignNote, DesignNoteError, DesignNoteKind, DesignNoteLayer,
 };
 use rspice_design::schematic::design_note::{normalize_design_note_text, validate_kind_text};
 

@@ -154,7 +154,6 @@ fn note_color(kind: DesignNoteKind, palette: &Palette) -> Color32 {
         // dimmed prose of a plain note.
         DesignNoteKind::SpiceDirective => palette.text,
         DesignNoteKind::PropertyDisplay => palette.net_label,
-        DesignNoteKind::RequirementLink => palette.accent,
     }
 }
 
@@ -210,9 +209,6 @@ pub fn draw_design_note(
                 egui::StrokeKind::Inside,
             );
         }
-        DesignNoteKind::RequirementLink => {
-            painter.circle_stroke(layout.anchor, marker_radius, Stroke::new(1.0, color));
-        }
     }
     for (galley, position, upward) in layout.lines {
         if let Some(align) = upward {
@@ -223,12 +219,6 @@ pub fn draw_design_note(
         } else {
             painter.galley(position, galley, color);
         }
-    }
-    if note.kind == DesignNoteKind::RequirementLink {
-        painter.line_segment(
-            [layout.bounds.left_bottom(), layout.bounds.right_bottom()],
-            Stroke::new(1.0, color),
-        );
     }
 }
 
@@ -295,7 +285,6 @@ pub fn conservative_world_bounds(note: &DesignNote) -> (Point, Point) {
             })
             .into_owned()
         }
-        DesignNoteKind::RequirementLink => format!("REQ · {}", note.text),
         DesignNoteKind::PlainText | DesignNoteKind::SpiceDirective => note.text.clone(),
     };
     world_bounds(note, &source)

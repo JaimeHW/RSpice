@@ -764,8 +764,8 @@ mod tests {
             crate::state::DesignNote::new(
                 93,
                 crate::state::Point::new(0, 30),
-                crate::state::DesignNoteKind::RequirementLink,
-                "https://tracker.example/item?id=91&source=schematic",
+                crate::state::DesignNoteKind::SpiceDirective,
+                ".param rload=1k",
             )
             .unwrap(),
         ];

@@ -1,13 +1,10 @@
 //! The canvas's queued input answered through the whole application: a shape gesture
-//! the shell has since replaced edits nothing, and a requirement link opens only the
-//! results' own specifications or a safe external address.
+//! the shell has since replaced edits nothing.
 
 use crate::workbench::app_state::AppState;
 use rspice_app_design::schematic::view::interaction::*;
 use rspice_app_state::state::Point;
-use rspice_app_state::state::{
-    DesignNoteKind, DocumentationShapeKind, PendingDocumentationShapePlacement, Tool,
-};
+use rspice_app_state::state::{DocumentationShapeKind, PendingDocumentationShapePlacement, Tool};
 use rspice_schematic_editor::view::documentation_shape_input::ShapeInputAction;
 use rspice_schematic_editor::view::documentation_shape_input::ShapeInputTransition;
 
@@ -145,73 +142,4 @@ fn queued_shape_input_cannot_edit_a_replaced_gesture_or_changed_context() {
         );
         assert!(!state.model.schematic.can_undo(), "{change}");
     }
-}
-
-#[test]
-fn requirement_link_activation_uses_owned_specifications_or_safe_external_url() {
-    let mut state = AppState::default();
-    state.simulate.verification_page = rspice_app_state::state::VerificationPage::Corners;
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .design_notes
-        .push(
-            rspice_app_state::state::DesignNote::new(
-                32,
-                Point::new(20, 20),
-                DesignNoteKind::RequirementLink,
-                "REQ-19",
-            )
-            .unwrap(),
-        );
-    let ctx = egui::Context::default();
-    assert!(activate_requirement_link(
-        &mut state.canvas_parts(),
-        32,
-        &ctx
-    ));
-    crate::workbench::commands::answer_surface_requests(&mut state);
-    assert_eq!(
-        state.workbench.workspace,
-        rspice_app_state::workbench::workspace::Workspace::Verify
-    );
-    assert_eq!(
-        state.simulate.verification_page,
-        rspice_app_state::state::VerificationPage::Specifications
-    );
-
-    state
-        .model
-        .schematic
-        .document_mut_for_test()
-        .design_notes
-        .push(
-            rspice_app_state::state::DesignNote::new(
-                33,
-                Point::new(30, 20),
-                DesignNoteKind::RequirementLink,
-                "https://tracker.example/item?id=19&from=schematic%20note",
-            )
-            .unwrap(),
-        );
-    let output = ctx.run_ui(egui::RawInput::default(), |ctx| {
-        assert!(activate_requirement_link(
-            &mut state.canvas_parts(),
-            33,
-            ctx
-        ));
-    });
-    assert!(
-        output
-            .platform_output
-            .commands
-            .iter()
-            .any(|command| matches!(
-                command,
-                egui::OutputCommand::OpenUrl(open)
-                    if open.url == "https://tracker.example/item?id=19&from=schematic%20note"
-                        && open.new_tab
-            ))
-    );
 }

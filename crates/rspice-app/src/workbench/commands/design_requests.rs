@@ -15,7 +15,6 @@ use rspice_app_design::schematic::view::{
     DesignSurfaceRequest, DifferencePlot, PlotProbedDifference, PlotProbedTrace, ProbePlot,
 };
 use rspice_app_results::workbench::commands::schematic_cross_probe::ShowSignalOnSchematic;
-use rspice_app_state::state::VerificationPage;
 use rspice_app_state::workbench::workspace::Workspace;
 
 /// Carry out what the design surface asked of another feature's workspace,
@@ -27,10 +26,6 @@ pub(in crate::workbench) fn answer_surface_request(
     match request {
         DesignSurfaceRequest::ShowOperatingPoint { device } => {
             state.results.show_operating_point(device);
-        }
-        DesignSurfaceRequest::OpenSpecifications => {
-            state.simulate.verification_page = VerificationPage::Specifications;
-            state.workbench.activate(Workspace::Verify);
         }
         DesignSurfaceRequest::NewVerilogADevice => {
             open_new_veriloga_device_form_in(&state.model, &mut state.code.new_veriloga_device);

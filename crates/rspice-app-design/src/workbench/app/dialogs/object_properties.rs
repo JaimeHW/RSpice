@@ -1348,8 +1348,8 @@ pub mod tests {
 
         let invalid = DesignNoteObjectPropertiesDraft {
             original: schematic.document().design_notes[0].clone(),
-            kind: DesignNoteKind::RequirementLink,
-            text: "REQ 19".to_owned(),
+            kind: DesignNoteKind::PropertyDisplay,
+            text: "${NO_SUCH_FIELD}".to_owned(),
             text_size_percent: 100,
             align: Default::default(),
         };

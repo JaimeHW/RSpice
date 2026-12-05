@@ -24,9 +24,7 @@ use super::bus_interaction::{BusTapCandidateError, resolve_bus_tap_candidate_on_
 use super::move_interaction::handle_armed_move_selection;
 use super::navigation::primary_pan_gesture_active;
 use super::parts::CanvasParts;
-use super::requests::{
-    DesignSurfaceRequest, DifferencePlot, PlotProbedDifference, PlotProbedTrace, ProbePlot,
-};
+use super::requests::{DifferencePlot, PlotProbedDifference, PlotProbedTrace, ProbePlot};
 use super::selection_drag::handle_select_dragging;
 use super::sheet_visibility::{
     finish_wire_on_active_sheet, off_active_sheet, with_active_wire_topology_in,
@@ -344,27 +342,6 @@ pub fn handle_tool_interactions(
                     .select_only_component(id);
                 let _ = state.open_veriloga_source_for_component(id);
             }
-            SelectDoubleClickAction::ActivateRequirement(id) => {
-                if activate_requirement_link(state, id, ui.ctx()) {
-                    state
-                        .model
-                        .schematic
-                        .session
-                        .editor
-                        .selection
-                        .select_only_design_note(id);
-                } else {
-                    open_object_properties(
-                        state,
-                        hit,
-                        hit_radius,
-                        symbol_context,
-                        ui.ctx(),
-                        viewport,
-                        pos,
-                    );
-                }
-            }
             SelectDoubleClickAction::OpenProperties => {
                 open_object_properties(
                     state,
@@ -445,7 +422,6 @@ fn finish_active_route(ui: &Ui, state: &mut CanvasParts<'_>) -> bool {
 enum SelectDoubleClickAction {
     Descend(u64),
     OpenVerilogA(u64),
-    ActivateRequirement(u64),
     OpenProperties,
     /// Show the net of a wire or junction in the inspector.
     ShowNet(PointerTarget),
@@ -470,7 +446,6 @@ fn select_double_click_action(
         Some(PointerTarget::Component(id)) if state.veriloga_source_for_component(id).is_some() => {
             SelectDoubleClickAction::OpenVerilogA(id)
         }
-        Some(PointerTarget::DesignNote(id)) => SelectDoubleClickAction::ActivateRequirement(id),
         Some(target @ (PointerTarget::Wire(_) | PointerTarget::Junction(_))) => {
             SelectDoubleClickAction::ShowNet(target)
         }
@@ -484,47 +459,6 @@ fn select_double_click_action(
             SelectDoubleClickAction::Ascend
         }
         None => SelectDoubleClickAction::None,
-    }
-}
-
-pub fn activate_requirement_link(
-    state: &mut CanvasParts<'_>,
-    note_id: u64,
-    ctx: &egui::Context,
-) -> bool {
-    let target = state
-        .model
-        .schematic
-        .document()
-        .design_notes
-        .iter()
-        .find(|note| note.id == note_id)
-        .and_then(|note| note.requirement_target());
-    match target {
-        Some(crate::state::RequirementTarget::ExternalUri(uri)) => {
-            let uri = uri.to_owned();
-            ctx.open_url(egui::OpenUrl::new_tab(&uri));
-            state.prompt(format!("Opened requirement link {uri}."));
-            true
-        }
-        Some(crate::state::RequirementTarget::ProjectSpecification(reference)) => {
-            let reference = reference.to_owned();
-            // Verify turns to its Specifications view once the surface has
-            // drawn. The workspace itself opens now, so the rest of the
-            // frame reads the route it will show.
-            state
-                .workbench
-                .outbox
-                .push(DesignSurfaceRequest::OpenSpecifications);
-            state
-                .workbench
-                .activate(crate::workbench::state::Workspace::Verify);
-            state.prompt(format!(
-                "Opened project specifications for requirement {reference}."
-            ));
-            true
-        }
-        None => false,
     }
 }
 
