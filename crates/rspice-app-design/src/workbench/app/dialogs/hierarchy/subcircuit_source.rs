@@ -57,6 +57,19 @@ pub fn selected_instance_subcircuit(model: &Model) -> Option<u64> {
     instance_subcircuit(model, component).map(|_| id)
 }
 
+/// The subcircuit instance `component_id` stands on and the library that
+/// holds it, as a form names its target: `buf · opamps`.
+pub(crate) fn instance_subcircuit_label(model: &Model, component_id: u64) -> Option<String> {
+    let component = model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == component_id)?;
+    let (library, interface) = instance_subcircuit(model, component)?;
+    Some(format!("{} \u{00b7} {}", interface.name, library.name))
+}
+
 /// Open the `.subckt` behind instance `component_id` for reading: the text
 /// the project retained for its file, or the file itself, cut to the
 /// definition. Answers why when there is no text to show.
@@ -171,7 +184,7 @@ pub fn render_subcircuit_source_dialog(dialog: &mut SubcircuitSourceDialogState,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{definition, selected_instance_subcircuit};
     use crate::schematic::view::context_menu::{action_availability, execute_context_action};
     use crate::schematic::view::schematic_symbol_context;
@@ -180,10 +193,9 @@ mod tests {
     use rspice_model_library::{ModelLibrary, ModelSourceContent, ModelSubcircuitInterface};
     use rspice_schematic_editor::view::context_menu::ContextAction;
 
-    /// Descend on an instance of a `.subckt` opens the subcircuit's own text
-    /// to read, where it used to refuse for want of a schematic master.
-    #[test]
-    fn descending_into_a_subcircuit_instance_opens_its_text() {
+    /// A library `opamps` holding subcircuit `buf` in `/lib/opamps.lib`, and
+    /// one selected instance of `buf` on the sheet, by id.
+    pub(crate) fn select_a_subcircuit_instance(host: &mut DesignTestHost) -> u64 {
         const SOURCE: &str =
             "* opamps\n.subckt buf in out\nE1 out 0 in 0 1\n.ends buf\n.subckt other a\n.ends\n";
         let path = std::path::PathBuf::from("/lib/opamps.lib");
@@ -207,7 +219,6 @@ mod tests {
             path,
             bytes: SOURCE.as_bytes().to_vec(),
         });
-        let mut host = DesignTestHost::default();
         host.model.model_library_manager.add_library(library);
         let mut binding = LibraryCellInstance::new("opamps", "buf", "spice");
         binding.module_name = Some("buf".to_owned());
@@ -221,6 +232,15 @@ mod tests {
             .editor
             .selection
             .select_only_component(instance);
+        instance
+    }
+
+    /// Descend on an instance of a `.subckt` opens the subcircuit's own text
+    /// to read, where it used to refuse for want of a schematic master.
+    #[test]
+    fn descending_into_a_subcircuit_instance_opens_its_text() {
+        let mut host = DesignTestHost::default();
+        let instance = select_a_subcircuit_instance(&mut host);
         assert_eq!(selected_instance_subcircuit(&host.model), Some(instance));
         assert!(action_availability(ContextAction::DescendHierarchy, &canvas_facts(&host)).0);
 

@@ -17,6 +17,7 @@ use crate::workbench::app::actions::workspace::{
     selected_instance_veriloga_source,
 };
 use crate::workbench::app::dialogs::design_request::DesignRequest;
+use crate::workbench::app::dialogs::hierarchy::subcircuit_source;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
@@ -32,6 +33,9 @@ pub enum HierarchyDescendEditMode {
     /// Open a Verilog-A instance's module, a view of its cell with no
     /// occurrence below it.
     OpenVerilogA,
+    /// Open the text of the `.subckt` an instance stands on, to read: a
+    /// subcircuit has no drawing to descend into.
+    OpenSubcircuitText,
 }
 
 /// Isolated task draft for Design ▸ Descend into selected instance.
@@ -54,6 +58,9 @@ pub struct DescendHierarchyDialogState {
     /// The instance is a Verilog-A instance: its module opens, or its
     /// symbol is edited in place.
     pub(crate) veriloga: bool,
+    /// The instance, by id, when its master is a `.subckt`: its text opens,
+    /// or, where it has a symbol to edit, that symbol is edited in place.
+    pub(crate) subcircuit: Option<u64>,
 }
 
 impl DescendHierarchyDialogState {
@@ -75,6 +82,7 @@ impl DescendHierarchyDialogState {
             validation_error: None,
             symbol_only: false,
             veriloga: false,
+            subcircuit: None,
         };
     }
 
@@ -97,6 +105,30 @@ impl DescendHierarchyDialogState {
             validation_error: None,
             symbol_only: false,
             veriloga: true,
+            subcircuit: None,
+        };
+    }
+
+    /// Open over instance `id` of a `.subckt`, whose text opens as the
+    /// direct gesture opens it.
+    pub(crate) fn open_subcircuit(
+        &mut self,
+        instance_name: String,
+        id: u64,
+        authority: SchematicEditAuthority,
+        parent_dirty: bool,
+    ) {
+        *self = Self {
+            open: true,
+            instance_name,
+            reference: None,
+            edit_mode: HierarchyDescendEditMode::OpenSubcircuitText,
+            authority: Some(authority),
+            parent_dirty,
+            validation_error: None,
+            symbol_only: false,
+            veriloga: false,
+            subcircuit: Some(id),
         };
     }
 
@@ -118,6 +150,7 @@ impl DescendHierarchyDialogState {
             validation_error: None,
             symbol_only: true,
             veriloga: false,
+            subcircuit: None,
         };
     }
 
@@ -145,6 +178,13 @@ pub fn open_descend_hierarchy_dialog(
             dialog.open_veriloga(instance_name, module, authority, parent_dirty);
             return true;
         }
+        // A subcircuit's text opens to read, as the direct gesture opens it.
+        if let Some(id) = subcircuit_source::selected_instance_subcircuit(model)
+            && let Some(instance_name) = component_name(model, id)
+        {
+            dialog.open_subcircuit(instance_name, id, authority, parent_dirty);
+            return true;
+        }
         // A cell with a symbol and no schematic master has no level below to
         // open, but its symbol can still be edited where it stands.
         if let Some(instance_name) = selected_symbol_only_instance(model) {
@@ -167,6 +207,17 @@ pub fn open_descend_hierarchy_dialog(
         preferred_edit_mode,
     );
     true
+}
+
+/// The name of instance `id` on the sheet.
+fn component_name(model: &Model, id: u64) -> Option<String> {
+    model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == id)
+        .map(|component| component.name.clone())
 }
 
 /// The selected Verilog-A instance's name and the module view it opens.
@@ -234,18 +285,24 @@ pub fn render_descend_hierarchy_dialog(
     }
 
     // The view the chosen mode opens: the master descended into, or, edited
-    // in place, the instance's symbol, or why it cannot be.
-    let target = if dialog.edit_mode == HierarchyDescendEditMode::EditSymbolInPlace {
-        selected_symbol_in_place_target(model)
+    // in place, the instance's symbol, or why it cannot be; for a subcircuit
+    // read as text, the subcircuit and its library.
+    let target = match dialog.edit_mode {
+        HierarchyDescendEditMode::EditSymbolInPlace => selected_symbol_in_place_target(model)
             .map(|(_, symbol)| format!("{} \u{00b7} {}", symbol.cell, symbol.view))
-            .map_err(SymbolInPlaceRefusal::sentence)
-    } else {
-        dialog
+            .map_err(SymbolInPlaceRefusal::sentence),
+        HierarchyDescendEditMode::OpenSubcircuitText => dialog
+            .subcircuit
+            .and_then(|id| subcircuit_source::instance_subcircuit_label(model, id))
+            .ok_or("The selection no longer resolves"),
+        _ => dialog
             .reference
             .as_ref()
             .map(|reference| format!("{} \u{00b7} {}", reference.cell, reference.view))
-            .ok_or("The selection no longer resolves")
+            .ok_or("The selection no longer resolves"),
     };
+    // A subcircuit's symbol is offered where it can be edited in place.
+    let symbol_in_place = selected_symbol_in_place_target(model).is_ok();
     let instance = dialog.instance_name.clone();
     let occurrence_path = descend_target_path(&model.workspace, &instance);
     let error = dialog.validation_error.clone();
@@ -262,6 +319,7 @@ pub fn render_descend_hierarchy_dialog(
                 draft,
                 &occurrence_path,
                 target.as_deref().map_err(|reason| *reason),
+                symbol_in_place,
             )
         });
 
@@ -297,6 +355,8 @@ fn descend_target_path(workspace: &crate::state::ProjectWorkspace, instance: &st
 pub enum DescendHierarchy {
     /// Edit the selected instance's symbol on this sheet.
     EditSymbolInPlace,
+    /// Open the text of the subcircuit instance `instance` stands on.
+    OpenSubcircuitText { instance: u64 },
     /// Open the selected instance's master as the reader chose.
     Open {
         edit_mode: HierarchyDescendEditMode,
@@ -328,6 +388,19 @@ pub fn descend_request(
             ));
         }
         return Ok(DescendHierarchy::EditSymbolInPlace);
+    }
+    if draft.edit_mode == HierarchyDescendEditMode::OpenSubcircuitText {
+        return match draft.subcircuit {
+            Some(instance)
+                if subcircuit_source::selected_instance_subcircuit(model) == Some(instance) =>
+            {
+                Ok(DescendHierarchy::OpenSubcircuitText { instance })
+            }
+            _ => Err(
+                "The selected subcircuit instance changed. Close and reopen Descend into hierarchy."
+                    .to_owned(),
+            ),
+        };
     }
     let reference = draft
         .reference
@@ -371,6 +444,9 @@ pub fn answer_descend_hierarchy(mut navigation: NavigationParts<'_>, request: De
         DescendHierarchy::EditSymbolInPlace => {
             navigation.edit_selected_symbol_in_place();
         }
+        DescendHierarchy::OpenSubcircuitText { instance } => {
+            navigation.open_subcircuit_text(instance);
+        }
         DescendHierarchy::Open {
             edit_mode,
             instance,
@@ -386,7 +462,8 @@ pub fn answer_descend_hierarchy(mut navigation: NavigationParts<'_>, request: De
             // A module has no occurrences below it, so opening it is not a
             // descent and records no step.
             HierarchyDescendEditMode::OpenVerilogA => navigation.open_workspace_view(reference),
-            HierarchyDescendEditMode::EditSymbolInPlace => {}
+            HierarchyDescendEditMode::EditSymbolInPlace
+            | HierarchyDescendEditMode::OpenSubcircuitText => {}
         },
     }
 }
@@ -400,34 +477,50 @@ fn descend_rows(
     draft: &mut DescendHierarchyDialogState,
     occurrence_path: &str,
     target: Result<&str, &str>,
+    symbol_in_place: bool,
 ) -> Option<egui::Id> {
     // An isolated view is reached through no instance, so it carries no
     // occurrence path to show.
     if draft.edit_mode == HierarchyDescendEditMode::OpenIsolated {
         rows.value("Instance", "Opens as its own root");
-    } else if draft.veriloga {
-        // A module is opened, not descended into: there is no occurrence.
+    } else if draft.veriloga || draft.subcircuit.is_some() {
+        // A module or a subcircuit's text is opened, not descended into:
+        // there is no occurrence.
         rows.value_mono("Instance", &draft.instance_name);
     } else {
         rows.value_mono("Instance", occurrence_path);
     }
+    // A subcircuit is text, not a cell view.
+    let target_label = if draft.edit_mode == HierarchyDescendEditMode::OpenSubcircuitText {
+        "Subcircuit"
+    } else {
+        "Cell view"
+    };
     match target {
-        Ok(target) => rows.value_mono("Cell view", target),
-        Err(reason) => rows.value("Cell view", reason),
+        Ok(target) => rows.value_mono(target_label, target),
+        Err(reason) => rows.value(target_label, reason),
     }
-    if draft.symbol_only {
+    // A subcircuit's text opens over the drawing, which stays in front.
+    let keeps_checkpoint =
+        draft.parent_dirty && draft.edit_mode != HierarchyDescendEditMode::OpenSubcircuitText;
+    if draft.symbol_only || (draft.subcircuit.is_some() && !symbol_in_place) {
         // One way in is a fact, not a choice.
         rows.value("Edit mode", edit_mode_label(draft.edit_mode));
-        if draft.parent_dirty {
+        if keeps_checkpoint {
             rows.value("Unsaved parent changes", "Kept as a working checkpoint");
         }
         return None;
     }
     // A Verilog-A instance's choices are its cell's views: the module and
-    // the symbol.
+    // the symbol; a subcircuit instance's its text and its symbol.
     let modes: &[HierarchyDescendEditMode] = if draft.veriloga {
         &[
             HierarchyDescendEditMode::OpenVerilogA,
+            HierarchyDescendEditMode::EditSymbolInPlace,
+        ]
+    } else if draft.subcircuit.is_some() {
+        &[
+            HierarchyDescendEditMode::OpenSubcircuitText,
             HierarchyDescendEditMode::EditSymbolInPlace,
         ]
     } else {
@@ -453,7 +546,7 @@ fn descend_rows(
         draft.validation_error = None;
     }
     // With nothing unsaved there is nothing to say.
-    if draft.parent_dirty {
+    if keeps_checkpoint {
         rows.value("Unsaved parent changes", "Kept as a working checkpoint");
     }
     Some(edit_mode.response.id)
@@ -465,7 +558,9 @@ const fn primary_label(mode: HierarchyDescendEditMode) -> &'static str {
         HierarchyDescendEditMode::EditInPlace | HierarchyDescendEditMode::ReadOnlyReference => {
             "Descend"
         }
-        HierarchyDescendEditMode::OpenIsolated | HierarchyDescendEditMode::OpenVerilogA => "Open",
+        HierarchyDescendEditMode::OpenIsolated
+        | HierarchyDescendEditMode::OpenVerilogA
+        | HierarchyDescendEditMode::OpenSubcircuitText => "Open",
         HierarchyDescendEditMode::EditSymbolInPlace => "Edit symbol",
     }
 }
@@ -477,6 +572,7 @@ const fn edit_mode_label(mode: HierarchyDescendEditMode) -> &'static str {
         HierarchyDescendEditMode::ReadOnlyReference => "Read-only reference",
         HierarchyDescendEditMode::EditSymbolInPlace => "Edit symbol in place",
         HierarchyDescendEditMode::OpenVerilogA => "Open Verilog-A view",
+        HierarchyDescendEditMode::OpenSubcircuitText => "Open subcircuit text",
     }
 }
 
@@ -697,6 +793,43 @@ pub(crate) mod tests {
             "a module has no occurrence below its parent to record"
         );
         assert_ne!(module, parent);
+    }
+
+    /// Descend with options on an instance of a `.subckt` opens the form on
+    /// the subcircuit's text, as plain Descend opens it, where the form was
+    /// refused for want of a hierarchical or Verilog-A instance.
+    #[test]
+    fn a_subcircuit_instance_opens_its_text_from_the_form() {
+        let mut state = DesignTestHost::default();
+        let instance = super::subcircuit_source::tests::select_a_subcircuit_instance(&mut state);
+        assert!(open_descend_hierarchy_dialog(
+            &mut state.design.descend_hierarchy,
+            &state.model,
+            &mut state.workbench,
+        ));
+        let dialog = &state.design.descend_hierarchy;
+        assert_eq!(
+            dialog.edit_mode,
+            HierarchyDescendEditMode::OpenSubcircuitText
+        );
+        assert_eq!(dialog.subcircuit, Some(instance));
+        let parent = state.model.workspace.content.active_view.clone();
+
+        let request = descend_request(&state.design.descend_hierarchy, &state.model)
+            .expect("the subcircuit resolves");
+        state.design.descend_hierarchy.close();
+        answer_descend_hierarchy(state.navigation(), request);
+
+        let text = &state.design.subcircuit_source;
+        assert!(text.open, "the subcircuit's text opens to read");
+        assert_eq!(
+            text.source,
+            ".subckt buf in out\nE1 out 0 in 0 1\n.ends buf"
+        );
+        assert_eq!(
+            state.model.workspace.content.active_view, parent,
+            "the drawing stays in front"
+        );
     }
 
     #[test]

@@ -353,6 +353,7 @@ impl DesignState {
             model,
             wb,
             runs,
+            subcircuit_source: &mut self.subcircuit_source,
         }
     }
 

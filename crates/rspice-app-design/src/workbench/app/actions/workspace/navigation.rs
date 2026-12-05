@@ -14,6 +14,9 @@ use crate::diagnostics::LogAnchor;
 use crate::schematic::view::violations::location_anchor;
 use crate::state::{CellViewRef, LibraryCellInstance, Point, RetainedSimulationState, SheetId};
 use crate::workbench::app::actions::hierarchy_net_highlight::NetCarry;
+use crate::workbench::app::dialogs::hierarchy::subcircuit_source::{
+    self, SubcircuitSourceDialogState,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 use rspice_app_runs::workbench::slots::runs::RunsState;
@@ -42,6 +45,9 @@ pub struct NavigationParts<'a> {
     pub(crate) model: &'a mut Model,
     pub(crate) wb: &'a mut WorkbenchSession,
     pub(crate) runs: &'a RunsState,
+    /// The subcircuit text open for reading, what a subcircuit instance is
+    /// an instance of.
+    pub(crate) subcircuit_source: &'a mut SubcircuitSourceDialogState,
 }
 
 impl NavigationParts<'_> {
@@ -310,6 +316,17 @@ impl NavigationParts<'_> {
             self.descend_into_instance(Some(instance_name), reference);
         } else {
             self.open_isolated(reference);
+        }
+    }
+
+    /// Open the text of the `.subckt` instance `instance` stands on, to read:
+    /// a subcircuit has no drawing to descend into. Why there is no text to
+    /// show goes to the status bar.
+    pub(crate) fn open_subcircuit_text(&mut self, instance: u64) {
+        if let Err(refusal) =
+            subcircuit_source::open_subcircuit_source(self.subcircuit_source, self.model, instance)
+        {
+            self.wb.prompt(refusal);
         }
     }
 

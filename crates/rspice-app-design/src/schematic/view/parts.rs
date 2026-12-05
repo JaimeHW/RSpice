@@ -500,6 +500,12 @@ impl CanvasParts<'_> {
             .open_selected_instance_master();
     }
 
+    pub(crate) fn open_subcircuit_text(&mut self, instance: u64) {
+        self.design
+            .navigation_parts(self.model, self.workbench, self.runs)
+            .open_subcircuit_text(instance);
+    }
+
     pub(crate) fn open_veriloga_source_for_component(&mut self, component_id: u64) -> bool {
         self.design
             .navigation_parts(self.model, self.workbench, self.runs)

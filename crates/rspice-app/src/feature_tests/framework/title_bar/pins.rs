@@ -403,7 +403,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
         ApplicationMenu::Design,
         &[
             "Descend | descend-selected-instance | Shift+E | off: select one hierarchical, Verilog-A or subcircuit instance",
-            "Descend with options… | descend-hierarchy | H | off: select one hierarchical or Verilog-A instance",
+            "Descend with options… | descend-hierarchy | H | off: select one hierarchical, Verilog-A or subcircuit instance",
             "Return to parent | ascend-hierarchy | Shift+H | off: already at top hierarchy",
             "Edit symbol in place | edit-symbol-in-place | Shift+X | off: select one instance",
             "Create hierarchy… | create-hierarchy |  | off: select one or more instances, with no port, probe, bus, tap or piece of a wire",

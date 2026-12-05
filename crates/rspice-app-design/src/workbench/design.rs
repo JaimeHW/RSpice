@@ -353,12 +353,14 @@ impl CommandSet for DesignCommand {
             Self::DescendHierarchy | Self::DescendHierarchyDirect if !schematic => {
                 Some("open a schematic or testbench")
             }
-            // A Verilog-A instance opens the form on its module, and a cell
-            // with only a symbol to edit that symbol in place.
+            // A Verilog-A instance opens the form on its module, a
+            // subcircuit instance on its text, and a cell with only a symbol
+            // to edit that symbol in place.
             Self::DescendHierarchy => (selected_hierarchy_master(reads.model).is_none()
                 && selected_instance_veriloga_source(reads.model).is_none()
+                && subcircuit_source::selected_instance_subcircuit(reads.model).is_none()
                 && descend::selected_symbol_only_instance(reads.model).is_none())
-            .then_some("select one hierarchical or Verilog-A instance"),
+            .then_some("select one hierarchical, Verilog-A or subcircuit instance"),
             // The direct route opens what the instance is an instance of, as
             // its context-menu row does: a Verilog-A instance's module opens
             // as its cell view, and a subcircuit's text opens to read.
@@ -1250,13 +1252,7 @@ fn descend_direct(cx: &mut Cx<'_, DesignFeature>) {
         && selected_instance_veriloga_source(cx.model).is_none()
         && let Some(instance) = subcircuit_source::selected_instance_subcircuit(cx.model)
     {
-        if let Err(refusal) = subcircuit_source::open_subcircuit_source(
-            &mut cx.state.subcircuit_source,
-            cx.model,
-            instance,
-        ) {
-            cx.wb.prompt(refusal);
-        }
+        navigation(cx).open_subcircuit_text(instance);
         return;
     }
     navigation(cx).open_selected_instance_master();

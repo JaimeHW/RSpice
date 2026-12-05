@@ -1914,15 +1914,7 @@ pub fn execute_context_action(
             .then(|| subcircuit_source::selected_instance_subcircuit(state.model))
             .flatten();
             match subcircuit {
-                Some(instance) => {
-                    if let Err(refusal) = subcircuit_source::open_subcircuit_source(
-                        &mut state.design.subcircuit_source,
-                        state.model,
-                        instance,
-                    ) {
-                        state.prompt(refusal);
-                    }
-                }
+                Some(instance) => state.open_subcircuit_text(instance),
                 None => state.open_selected_instance_master(),
             }
         }
