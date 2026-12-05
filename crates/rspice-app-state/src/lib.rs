@@ -50,7 +50,7 @@ pub mod workbench {
         pub mod design_history;
         pub mod design_names;
         pub mod diagnostic_store;
-        mod import_report;
+        pub mod import_report;
         mod lettering;
         pub mod model;
         pub mod rule_deck;

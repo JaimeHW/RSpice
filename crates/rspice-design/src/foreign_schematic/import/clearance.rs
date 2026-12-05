@@ -81,13 +81,14 @@ impl Builder<'_> {
     /// hangs from the top left of the body, its label under the words, so it
     /// stays on the body's own ground rather than across its neighbours.
     /// It marks no point, so it draws no anchor mark: a mark at the corner
-    /// would touch a flag standing on the refused part's pin.
+    /// would touch a flag standing on the refused part's pin. Returns the
+    /// note, where one could be lettered.
     pub(super) fn place_marker(
         &mut self,
         symbol: &ForeignSymbol,
         definition: Option<&ForeignSymbolDefinition>,
         label: &str,
-    ) {
+    ) -> Option<u64> {
         let id = self.id();
         let (low, high) = definition
             .into_iter()
@@ -125,7 +126,9 @@ impl Builder<'_> {
             self.document
                 .design_notes
                 .push(note.with_anchor_mark_hidden(true));
+            return Some(id);
         }
+        None
     }
 
     /// A refused part's marker that would land on a body, a name or value,

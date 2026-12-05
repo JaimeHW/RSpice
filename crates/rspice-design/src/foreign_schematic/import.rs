@@ -140,6 +140,9 @@ pub enum ForeignNoticeSeverity {
 pub struct ForeignImportNotice {
     pub severity: ForeignNoticeSeverity,
     pub message: String,
+    /// The object of the imported drawing the notice is about: the part it
+    /// names, or the note standing where a part was left out.
+    pub object: Option<u64>,
 }
 
 /// A directive block of the drawing, where and how it was lettered.
@@ -452,6 +455,7 @@ impl Builder<'_> {
         self.notices.push(ForeignImportNotice {
             severity: ForeignNoticeSeverity::Notice,
             message: message.into(),
+            object: None,
         });
     }
 
@@ -459,7 +463,16 @@ impl Builder<'_> {
         self.notices.push(ForeignImportNotice {
             severity: ForeignNoticeSeverity::Refusal,
             message: message.into(),
+            object: None,
         });
+    }
+
+    /// Name `object` as what the notices from the `first` on are about,
+    /// where they name nothing yet.
+    fn about(&mut self, first: usize, object: Option<u64>) {
+        for notice in &mut self.notices[first..] {
+            notice.object = notice.object.or(object);
+        }
     }
 
     /// A drawing point on the sheet. A pure function of the coordinate, so
@@ -542,8 +555,10 @@ impl Builder<'_> {
                 qspice_refusal(definition.symbol_type.trim(), &qspice_kind(symbol))
             })
         {
+            let first = self.notices.len();
             self.refuse(format!("{label} {reason}; it was left out."));
-            self.place_marker(symbol, symbol.embedded.as_ref(), &label);
+            let marker = self.place_marker(symbol, symbol.embedded.as_ref(), &label);
+            self.about(first, marker);
             return;
         }
         // LTspice names its frequency-response probes `@n`; only LTspice
@@ -553,19 +568,23 @@ impl Builder<'_> {
                 .attribute("InstName")
                 .is_some_and(|name| name.trim().starts_with('@'))
         {
+            let first = self.notices.len();
             self.refuse(format!(
                 "{label} is an LTspice frequency-response probe, which only LTspice runs; it was left out, so the loop it was inserted in is open."
             ));
-            self.place_marker(symbol, resolved.0.as_ref(), &label);
+            let marker = self.place_marker(symbol, resolved.0.as_ref(), &label);
+            self.about(first, marker);
             return;
         }
         let (definition, location, schematic) = resolved;
         let Some(definition) = definition else {
+            let first = self.notices.len();
             self.refuse(format!(
                 "{label}: no symbol file `{}.asy` was found beside the schematic or in LTspice's symbol library, so its pins are unknown; it is drawn as a box with no pins.",
                 symbol.symbol
             ));
-            self.place_unknown_box(symbol);
+            let part = self.place_unknown_box(symbol);
+            self.about(first, Some(part));
             return;
         };
         let attributes = merged_attributes(&definition, symbol);
@@ -1213,7 +1232,8 @@ impl Builder<'_> {
         location: Option<String>,
         schematic: Option<PathBuf>,
         pins: &[Point],
-    ) {
+    ) -> u64 {
+        let first = self.notices.len();
         let label = self.symbol_label(symbol);
         let prefix = attribute(attributes, "Prefix")
             .map(str::trim)
@@ -1414,6 +1434,8 @@ impl Builder<'_> {
             self.terminals.push((id, port.name.clone(), point));
         }
         self.document.components.push(component);
+        self.about(first, Some(id));
+        id
     }
 
     /// Gives a native part the artwork its own symbol draws, standing where
@@ -1863,7 +1885,7 @@ impl Builder<'_> {
     }
 
     /// A box marking where a symbol with no known pins stood.
-    fn place_unknown_box(&mut self, symbol: &ForeignSymbol) {
+    fn place_unknown_box(&mut self, symbol: &ForeignSymbol) -> u64 {
         let definition = ForeignSymbolDefinition {
             symbol_type: "BLOCK".to_owned(),
             pins: Vec::new(),
@@ -1878,7 +1900,7 @@ impl Builder<'_> {
             windows: Vec::new(),
         };
         let attributes = merged_attributes(&definition, symbol);
-        self.place_cell(symbol, &definition, &attributes, None, None, &[]);
+        self.place_cell(symbol, &definition, &attributes, None, None, &[])
     }
 
     /// A straight or once-bent lead from a placed terminal to the source pin

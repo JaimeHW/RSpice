@@ -2688,6 +2688,17 @@ fn an_ltspice_frequency_response_probe_is_refused_by_name() {
         refusals[0].message
     );
     assert!(imported.document.components.is_empty());
+    let marker = imported
+        .document
+        .design_notes
+        .iter()
+        .find(|note| note.text.starts_with("Not imported"))
+        .expect("a note marks where the probe stood");
+    assert_eq!(
+        refusals[0].object,
+        Some(marker.id),
+        "the refusal is about the note marking the probe"
+    );
 }
 
 /// A QSPICE gate letters the settings its drawing shows, where and as large

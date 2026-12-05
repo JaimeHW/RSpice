@@ -24,16 +24,30 @@ const IMPORT_PRODUCER: &str = "rspice.design.foreign-import";
 /// The rule code of a part of the source file that did not come across.
 const LEFT_OUT: &str = "IMPORT-LEFT-OUT";
 
+/// A part of the source file that did not come across, and where its row
+/// leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRefusal {
+    pub message: String,
+    /// Where it stands in the drawing: the part it names, or the note
+    /// marking where a part was left out; the drawing's centre for a card
+    /// or a file, which stand nowhere.
+    pub at: Point,
+    /// The part selected on arrival, where it names a part that is drawn.
+    pub component: Option<u64>,
+}
+
 impl Model {
     /// Publish what the import of `source` into `drawing` could not bring
     /// across, one row each, replacing what an earlier import into that
-    /// drawing published. Following a row opens the drawing at `centre`.
+    /// drawing published. Following a row opens the drawing where the
+    /// refusal stands, with the part it names selected, as an importer's
+    /// marker in KiCad selects the item it names.
     pub fn publish_import_refusals(
         &mut self,
         drawing: &CellViewRef,
         source: &str,
-        centre: Point,
-        refusals: &[String],
+        refusals: &[ImportRefusal],
         facts: SlotFacts,
     ) {
         let project = self.workspace.content.project.id();
@@ -46,19 +60,11 @@ impl Model {
                     IMPORT_PRODUCER,
                     LEFT_OUT,
                     Arc::clone(&document),
-                    refusal.as_str(),
+                    refusal.message.as_str(),
                 )
             })
             .collect::<Vec<_>>();
         let canonicals = mint_canonical(&keys, revision, "import");
-        let route = DiagnosticRoute::Anchor(LogAnchor::Schematic {
-            cell_view: drawing.clone(),
-            x: centre.x,
-            y: centre.y,
-            component: None,
-            wire: None,
-            sheet: None,
-        });
         let records = refusals
             .iter()
             .zip(keys)
@@ -69,10 +75,17 @@ impl Model {
                     DiagnosticLevel::Warning,
                     DiagnosticSubject::new(project, format!("Import of {source}"))
                         .in_cell_view(drawing.clone()),
-                    refusal.clone(),
+                    refusal.message.clone(),
                 )
                 .keyed(key)
-                .with_route(Some(route.clone()))
+                .with_route(Some(DiagnosticRoute::Anchor(LogAnchor::Schematic {
+                    cell_view: drawing.clone(),
+                    x: refusal.at.x,
+                    y: refusal.at.y,
+                    component: refusal.component,
+                    wire: None,
+                    sheet: None,
+                })))
             })
             .collect();
         let inputs = DiagnosticInputs::Import {

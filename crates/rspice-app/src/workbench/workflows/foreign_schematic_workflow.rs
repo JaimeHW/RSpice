@@ -38,6 +38,7 @@ use rspice_app_services::workbench::slots::platform::foreign_import_refusal_in;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::state::model_library::SimulationPlanModelBinding;
 use rspice_app_state::state::{Cell, CellViewRef, SchematicState, View, ViewType};
+use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
 
 use plan::{ForeignPlan, plan_from_cards};
 use sheet::{OwnSheet, drawing_centre, place_on_sheet};
@@ -115,6 +116,26 @@ pub(crate) fn foreign_import_refusal(state: &AppState) -> Option<&'static str> {
     foreign_import_refusal_in(&state.model, &state.platform)
 }
 
+/// Where the object `id` of `document` stands, with the part to select
+/// there; `None` for an object the drawing does not hold.
+fn object_place(
+    document: &SchematicDocument,
+    id: u64,
+) -> Option<(rspice_design_model::Point, Option<u64>)> {
+    document
+        .components
+        .iter()
+        .find(|component| component.id == id)
+        .map(|component| (component.pos, Some(id)))
+        .or_else(|| {
+            document
+                .design_notes
+                .iter()
+                .find(|note| note.id == id)
+                .map(|note| (note.pos, None))
+        })
+}
+
 /// A drawing and everything under it, imported.
 struct ImportedTree {
     document: SchematicDocument,
@@ -123,6 +144,9 @@ struct ImportedTree {
     cards: Vec<ForeignCard>,
     model_cards: Vec<String>,
     notices: Vec<(ForeignNoticeSeverity, String)>,
+    /// What each of the top drawing's own notices, the first of `notices`,
+    /// is about in `document`.
+    objects: Vec<Option<u64>>,
     /// The top drawing's directive blocks: the note each is drawn as, where
     /// the block stands, and the text of each of its cards.
     directive_blocks: Vec<(u64, rspice_design_model::Point, Vec<String>)>,
@@ -208,6 +232,13 @@ pub(crate) fn import_foreign_schematic_file(
     let top_sheet = place_on_sheet(&app.state.model, &mut tree.document);
     let parts = tree.document.components.len();
     let centre = drawing_centre(&app.state.model, &tree.document);
+    // Where each of the drawing's own notices leads: the part it names, or
+    // the note standing where a part was left out.
+    let places = tree
+        .objects
+        .iter()
+        .map(|object| object.and_then(|id| object_place(&tree.document, id)))
+        .collect::<Vec<_>>();
     let reference = app.state.import_loaded_schematic_as_cell_view(
         SchematicState::from_document(std::mem::take(&mut tree.document)),
         SchematicLoadOrigin::PersistentPath(path),
@@ -243,8 +274,20 @@ pub(crate) fn import_foreign_schematic_file(
 
     let refusals = notices
         .iter()
-        .filter(|(severity, _)| *severity == ForeignNoticeSeverity::Refusal)
-        .map(|(_, message)| message.clone())
+        .enumerate()
+        .filter(|(_, (severity, _))| *severity == ForeignNoticeSeverity::Refusal)
+        .map(|(index, (_, message))| {
+            let (at, component) = places
+                .get(index)
+                .copied()
+                .flatten()
+                .unwrap_or((centre, None));
+            ImportRefusal {
+                message: message.clone(),
+                at,
+                component,
+            }
+        })
         .collect::<Vec<_>>();
     for (severity, message) in &notices {
         let severity = match severity {
@@ -257,7 +300,7 @@ pub(crate) fn import_foreign_schematic_file(
     let facts = app.state.slot_facts();
     app.state
         .model
-        .publish_import_refusals(&reference, &source, centre, &refusals, facts);
+        .publish_import_refusals(&reference, &source, &refusals, facts);
     let summary = import_summary(
         &format!("{} schematic {source}", tool.label()),
         &reference,
@@ -371,6 +414,11 @@ fn import_tree(
         cards,
         directive_blocks,
         model_cards: imported.model_cards,
+        objects: imported
+            .notices
+            .iter()
+            .map(|notice| notice.object)
+            .collect(),
         notices: imported
             .notices
             .into_iter()

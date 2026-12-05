@@ -1213,12 +1213,25 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
                 }
         })
         .expect("the rows are filed under the drawing the import made");
+    // The row leads to the box U1 is drawn as, and selects it.
+    let box_drawn = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "U1")
+        .expect("U1 is drawn as a box")
+        .clone();
     assert!(
         matches!(
             &batch.records[0].route,
             Some(rspice_app_state::workbench::app_state::diagnostic_store::DiagnosticRoute::Anchor(
-                rspice_app_state::diagnostics::LogAnchor::Schematic { cell_view, .. }
+                rspice_app_state::diagnostics::LogAnchor::Schematic { cell_view, x, y, component, .. }
             )) if *cell_view == drawing
+                && (*x, *y) == (box_drawn.pos.x, box_drawn.pos.y)
+                && *component == Some(box_drawn.id)
         ),
         "{:?}",
         batch.records[0].route
