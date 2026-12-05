@@ -1285,7 +1285,7 @@ fn a_wire_or_a_pin_end_starts_a_wire_or_a_label_where_it_was_clicked() {
             "Draw wire from here",
             "Name this net…",
             "No connection",
-            "Probe",
+            "Probe current",
             "Probe voltage"
         ]
     );

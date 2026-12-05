@@ -673,9 +673,19 @@ pub fn menu_entries(state: &CanvasFacts<'_>, target: ContextTarget) -> Vec<Conte
                 _ => true,
             },
         };
-        if shown {
-            entries.push(*entry);
+        if !shown {
+            continue;
         }
+        let mut entry = *entry;
+        // A pin's Probe plots the current into it, so it says so beside
+        // Probe voltage; on a wire or a part, Probe stays the one probe.
+        if let ContextEntry::Command(command) = &mut entry
+            && command.action == ContextAction::Probe
+            && subject == MenuSubject::Pin
+        {
+            command.label = "Probe current";
+        }
+        entries.push(entry);
     }
     if matches!(entries.last(), Some(ContextEntry::Separator)) {
         entries.pop();
