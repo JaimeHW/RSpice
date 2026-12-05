@@ -44,21 +44,16 @@ fn node(netlist: &Netlist, name: &str) -> usize {
 
 #[test]
 fn harmonic_balance_refuses_a_device_it_cannot_stamp() {
-    // Exact HB stamps the Gummel-Poon electrical equations -- a plain NPN
-    // card solves -- so the device it declines is narrower than "a BJT": the
-    // legacy excess-phase extension delays transport current in time, and the
-    // harmonic residual carries no such state. The card is a device HB
-    // understands and declines rather than a bad card. `LEVEL=1` is
-    // load-bearing: `TD` on its own selects VBIC, whose excess phase IS
-    // represented, and the deck would then be accepted.
+    // A switch with hysteresis remembers which side of its threshold it was
+    // last on, and a harmonic residual has no state for that memory. The card
+    // is one HB understands and declines rather than a bad card.
     let netlist = parse(
         "hb capability\n\
-         V1 in 0 SIN(0 0.5 1e6)\n\
-         Vcc vcc 0 5\n\
-         R1 in b 1k\n\
-         Rc vcc c 1k\n\
-         Q1 c b 0 npnmod\n\
-         .model npnmod NPN LEVEL=1 IS=1e-16 BF=100 TD=1n\n\
+         V1 ctrl 0 SIN(0 0.5 1e6)\n\
+         Vdd vdd 0 1\n\
+         R1 vdd out 1k\n\
+         S1 out 0 ctrl 0 smod\n\
+         .model smod SW VT=0 VH=0.1 RON=1 ROFF=1meg\n\
          .end\n",
     );
     let error = Engine::default()
@@ -68,7 +63,7 @@ fn harmonic_balance_refuses_a_device_it_cannot_stamp() {
     // satisfy the namespace and hide the day this stamp arrives.
     assert_eq!(capability_token(&error), "analysis.hb.device");
     assert!(
-        error.to_string().contains("excess-phase"),
+        error.to_string().contains("hysteresis"),
         "the refusal must name the equations HB cannot stamp: {error}"
     );
 }
