@@ -136,30 +136,15 @@ impl ProjectedSchematic {
     /// a check reads, after design management placed its pages — or `None`
     /// where it cannot be digested.
     ///
-    /// Design content as a validated revision states it: the drawing and its
-    /// policy, not the waivers stored beside it, the revision journal or the
-    /// probes. A waiver changes whether a finding counts, not what was found,
-    /// so recording one leaves a check's findings current.
+    /// Design content is the drawing and its policy, not the waivers stored
+    /// beside it or the probes. A waiver changes whether a finding counts,
+    /// not what was found, so recording one leaves a check's findings
+    /// current.
     pub fn content_digest(&self) -> Option<ContentDigest> {
         *self.content_digest.get_or_init(|| {
             #[cfg(any(test, feature = "schematic-test-fixtures"))]
             PROJECTED_DIGESTS.with(|count| count.set(count.get().wrapping_add(1)));
-            let document = &*self.document;
-            crate::schematic::validated_revision::ValidatedRevisionSource {
-                grid_size: document.grid_size,
-                document_policy: document.document_policy,
-                components: &document.components,
-                wires: &document.wires,
-                buses: &document.buses,
-                bus_taps: &document.bus_taps,
-                junctions: &document.junctions,
-                net_labels: &document.net_labels,
-                design_notes: &document.design_notes,
-                documentation_shapes: &document.documentation_shapes,
-                connections: &document.connections,
-            }
-            .design_content_digest()
-            .ok()
+            DesignContent::of(&self.document).digest()
         })
     }
 
@@ -169,6 +154,49 @@ impl ProjectedSchematic {
 
     pub const fn topology_version(&self) -> u64 {
         self.topology_version
+    }
+}
+
+/// What a check reads of a drawing, borrowed from it so that digesting it
+/// copies nothing: the drawing and its policy, in the order the document
+/// holds them.
+#[derive(serde::Serialize)]
+struct DesignContent<'a> {
+    grid_size: i32,
+    document_policy: crate::schematic::document_policy::SchematicDocumentPolicy,
+    components: &'a [crate::schematic::component::Component],
+    wires: &'a [crate::schematic::wire::Wire],
+    buses: &'a [crate::schematic::bus::Bus],
+    bus_taps: &'a [crate::schematic::bus::BusTap],
+    junctions: &'a [crate::schematic::net_label::Junction],
+    net_labels: &'a [crate::schematic::net_label::NetLabel],
+    design_notes: &'a [crate::schematic::design_note::DesignNote],
+    documentation_shapes: &'a [crate::schematic::documentation_shape::DocumentationShape],
+    connections: &'a [crate::schematic::wire::WireConnection],
+}
+
+impl<'a> DesignContent<'a> {
+    fn of(document: &'a SchematicDocument) -> Self {
+        Self {
+            grid_size: document.grid_size,
+            document_policy: document.document_policy,
+            components: &document.components,
+            wires: &document.wires,
+            buses: &document.buses,
+            bus_taps: &document.bus_taps,
+            junctions: &document.junctions,
+            net_labels: &document.net_labels,
+            design_notes: &document.design_notes,
+            documentation_shapes: &document.documentation_shapes,
+            connections: &document.connections,
+        }
+    }
+
+    fn digest(&self) -> Option<ContentDigest> {
+        let bytes = serde_json::to_vec(self).ok()?;
+        Some(ContentDigest::from_bytes(
+            sha2::Sha256::digest(&bytes).into(),
+        ))
     }
 }
 
