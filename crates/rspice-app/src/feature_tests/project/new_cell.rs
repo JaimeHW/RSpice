@@ -64,16 +64,6 @@ fn creating_cell_seeds_every_schematic_like_view_at_creation_time() {
         app.state.model.workspace.content.project.revision().get(),
         project_revision_before + 1
     );
-    assert!(matches!(
-        app.state
-            .model.workspace
-            .content.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::CreateCell { library, cell })
-            if library == "policy_test" && cell == "amp"
-    ));
     assert!(app.state.model.workspace.content.project_metadata_dirty);
     for view in ["schematic", "testbench"] {
         let key = rspice_app_state::state::CellViewRef::new("policy_test", "amp", view).key();
@@ -364,14 +354,7 @@ fn creating(veriloga_only: bool) -> RSpiceApp {
 fn a_created_cell_holds_its_views_and_opens_one() {
     for veriloga_only in [false, true] {
         let mut app = creating(veriloga_only);
-        let receipts = app
-            .state
-            .model
-            .workspace
-            .content
-            .project
-            .library_mutation_audit()
-            .len();
+        let revision_before = app.state.model.workspace.content.project.revision().get();
         assert!(create(&mut app));
 
         let model = &app.state.model;
@@ -408,13 +391,8 @@ fn a_created_cell_holds_its_views_and_opens_one() {
             );
         }
         assert_eq!(
-            model
-                .workspace
-                .content
-                .project
-                .library_mutation_audit()
-                .len(),
-            receipts + 1,
+            model.workspace.content.project.revision().get(),
+            revision_before + 1,
             "one revision is published"
         );
         assert!(
@@ -471,13 +449,12 @@ fn new_cell_view_adds_to_the_cell_just_created_without_views() {
     assert_eq!(cell.value, "sar8");
 }
 
-/// File > Save on a new cell's drawing writes the cell with it and the
-/// receipt that records its creation, so nothing reads unsaved after it,
-/// the project configuration included; another cell created and left
-/// unsaved keeps both back until it is saved too.
+/// File > Save on a new cell's drawing writes the cell with it, so nothing
+/// reads unsaved after it, the project configuration included; another cell
+/// created and left unsaved keeps the catalog back until it is saved too.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn file_save_on_a_new_cells_drawing_writes_the_cell_and_its_receipt() {
+fn file_save_on_a_new_cells_drawing_writes_the_cell() {
     use rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome;
     use rspice_app_services::workbench::lifecycle::project_lifecycle::{
         SaveScope, dirty_documents_fresh,
@@ -496,20 +473,6 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell_and_its_receipt() {
             .save_project_to_path(&folder.join("cells.rspiceproj")),
         "the project saves"
     );
-    let receipts = |app: &RSpiceApp| {
-        app.state
-            .platform
-            .project_lifecycle
-            .authority
-            .accepted()
-            .expect("the project is saved")
-            .baseline()
-            .workspace
-            .project
-            .library_mutation_audit()
-            .len()
-    };
-    let saved = receipts(&app);
     let save = |app: &mut RSpiceApp, cell: &str| {
         let project = &mut app.state.project;
         project.new_cell_library = "behavioral".to_owned();
@@ -534,10 +497,9 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell_and_its_receipt() {
         Vec::new(),
         "nothing reads unsaved"
     );
-    assert_eq!(receipts(&app), saved + 1, "the file holds the receipt");
 
     // A cell left unsaved: the next one's save writes its own drawing, and
-    // the catalog and its receipts wait for the first.
+    // the catalog waits for the first.
     let project = &mut app.state.project;
     project.new_cell_name = "latch".to_owned();
     project.new_cell_library_revision = app.state.model.library_manager.revision();
@@ -548,9 +510,8 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell_and_its_receipt() {
         vec![schematic("latch"), ProjectDocumentId::ProjectConfiguration],
         "the unsaved cell and the catalog that holds it read unsaved"
     );
-    assert_eq!(receipts(&app), saved + 1, "the receipts wait");
 
-    // Saved in its turn, it brings them along.
+    // Saved in its turn, it brings the catalog along.
     assert!(
         activate_document_by_id(
             &mut app.state,
@@ -570,6 +531,5 @@ fn file_save_on_a_new_cells_drawing_writes_the_cell_and_its_receipt() {
         Vec::new(),
         "nothing reads unsaved"
     );
-    assert_eq!(receipts(&app), saved + 3, "the file holds every receipt");
     let _ = std::fs::remove_dir_all(folder);
 }

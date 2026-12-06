@@ -528,92 +528,24 @@ fn attached_technology_detects_exact_catalog_drift() {
 }
 
 #[test]
-fn project_library_mutation_receipts_are_exact_hash_chained_and_tamper_evident() {
-    let mut project = ProjectDescriptor::default();
-    let first = project
-        .prepare_library_mutation(
-            ProjectLibraryMutation::CreateCell {
-                library: "work".to_owned(),
-                cell: "amp".to_owned(),
-            },
-            7,
-        )
-        .expect("prepare cell creation");
-    assert_eq!(first.minimum_library_revision(), 8);
-    let first = project
-        .publish_library_mutation(first, 8)
-        .expect("publish cell creation");
-
-    let second = project
-        .prepare_library_mutation(
-            ProjectLibraryMutation::CreateView {
-                library: "work".to_owned(),
-                cell: "amp".to_owned(),
-                view: "symbol".to_owned(),
-            },
-            8,
-        )
-        .expect("prepare view creation");
-    let second = project
-        .publish_library_mutation(second, 10)
-        .expect("publish view creation");
-
-    assert_eq!(project.revision().get(), 3);
-    assert_eq!(project.library_mutation_audit().len(), 2);
-    assert_eq!(first.sequence(), 1);
-    assert_eq!(second.sequence(), 2);
-    assert_eq!(first.source_project_revision().get(), 1);
-    assert_eq!(first.target_project_revision().get(), 2);
-    assert_eq!(second.source_project_revision().get(), 2);
-    assert_eq!(second.target_project_revision().get(), 3);
-    assert_eq!(first.source_library_revision(), 7);
-    assert_eq!(first.target_library_revision(), 8);
-    assert_eq!(second.source_library_revision(), 8);
-    assert_eq!(second.target_library_revision(), 10);
-    assert_eq!(
-        second.previous_receipt_digest(),
-        Some(first.receipt_digest())
-    );
-    project.validate().expect("valid receipt chain");
-
-    let json = serde_json::to_string(&project).expect("serialize project descriptor");
-    let restored: ProjectDescriptor =
-        serde_json::from_str(&json).expect("restore project descriptor");
-    restored
-        .validate()
-        .expect("restored receipt chain is valid");
-
-    let mut tampered: serde_json::Value =
-        serde_json::from_str(&json).expect("parse project descriptor");
-    tampered["library_mutation_audit"][0]["mutation"]["cell"] =
-        serde_json::Value::String("tampered".to_owned());
-    let tampered: ProjectDescriptor =
-        serde_json::from_value(tampered).expect("receipt schema remains structurally valid");
-    assert!(matches!(
-        tampered.validate(),
-        Err(ProjectDescriptorError::LibraryAuditCorrupted(_))
-    ));
-}
-
-#[test]
 fn library_mutation_preflight_rejects_noops_and_revision_exhaustion_atomically() {
     let project = ProjectDescriptor::default();
     let revision = project.revision();
 
     assert!(matches!(
         project.prepare_library_mutation(
-            ProjectLibraryMutation::RenameCell {
+            &ProjectLibraryMutation::RenameCell {
                 library: "work".to_owned(),
                 from_cell: "amp".to_owned(),
                 to_cell: "AMP".to_owned(),
             },
             4,
         ),
-        Err(ProjectDescriptorError::LibraryAuditCorrupted(_))
+        Err(ProjectDescriptorError::InvalidLibraryMutation(_))
     ));
     assert!(matches!(
         project.prepare_library_mutation(
-            ProjectLibraryMutation::DeleteCell {
+            &ProjectLibraryMutation::DeleteCell {
                 library: "work".to_owned(),
                 cell: "amp".to_owned(),
             },
@@ -622,7 +554,6 @@ fn library_mutation_preflight_rejects_noops_and_revision_exhaustion_atomically()
         Err(ProjectDescriptorError::LibraryRevisionExhausted)
     ));
     assert_eq!(project.revision(), revision);
-    assert!(project.library_mutation_audit().is_empty());
 }
 
 #[test]

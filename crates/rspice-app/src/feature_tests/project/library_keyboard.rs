@@ -210,21 +210,13 @@ fn the_library_operations_run_from_the_command_palette() {
         })
     );
 
-    // Away from the page, what acts on its rows waits for it; the audit
-    // history acts on the project's libraries and opens the page.
+    // Away from the page, what acts on its rows waits for it.
     let mut replay = library_page();
     replay.app.state.project.project_page = ProjectPage::Overview;
     let rename = ProjectCommand::Library(LibraryCommand::Rename).key();
     assert_eq!(
         replay.app.command_availability(rename),
         CommandAvailability::Disabled("open the Library page")
-    );
-    run_from_palette(&mut replay, "Library audit history");
-    assert_eq!(replay.app.state.project.project_page, ProjectPage::Library);
-    let shown = replay.frames(Vec::new());
-    assert!(
-        shown.iter().any(|control| control.label == "Audit history"),
-        "the audit history opens: {shown:?}"
     );
 
     // Copy library acts on the selected library, the properties on the

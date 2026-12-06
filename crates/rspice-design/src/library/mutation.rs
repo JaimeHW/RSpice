@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::project_sources::canonical_cell_view_owner_key;
 
-/// Exact semantic operation retained by the project library audit.
+/// One library membership operation, as Undo takes it back and redoes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProjectLibraryMutation {
@@ -112,7 +112,7 @@ impl ProjectLibraryMutation {
         }
     }
 
-    /// Validate the operation before it enters a project audit.
+    /// Validate the operation before the project takes it.
     pub fn validate(&self) -> Result<(), String> {
         let fields: &[(&str, &str)] = match self {
             Self::Batch { operations } => {
@@ -219,7 +219,7 @@ impl ProjectLibraryMutation {
             ],
         };
         for (field, value) in fields {
-            validate_library_audit_text(field, value)?;
+            validate_operation_text(field, value)?;
         }
 
         match self {
@@ -294,9 +294,9 @@ impl ProjectLibraryMutation {
     }
 }
 
-/// Validate the audit text of a library operation: present, trimmed and on
-/// one line. Its length is the writer's.
-fn validate_library_audit_text(field: &str, value: &str) -> Result<(), String> {
+/// Validate a name a library operation holds: present, trimmed and on one
+/// line. Its length is the writer's.
+fn validate_operation_text(field: &str, value: &str) -> Result<(), String> {
     if value.is_empty() {
         return Err(format!("{field} is required"));
     }
@@ -321,7 +321,7 @@ mod tests {
     }
 
     /// A batch holds plain operations, each valid, and at least one; it
-    /// round-trips through the audit's own encoding.
+    /// round-trips through its own encoding.
     #[test]
     fn a_batch_holds_valid_plain_operations_and_round_trips() {
         let batch = ProjectLibraryMutation::Batch {

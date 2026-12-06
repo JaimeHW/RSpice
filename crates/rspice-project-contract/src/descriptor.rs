@@ -26,8 +26,6 @@ fn default_project_name() -> String {
 
 pub const PROJECT_TECHNOLOGY_CHANGE_RECEIPT_SCHEMA_VERSION: u16 = 1;
 pub const MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS: usize = 4_096;
-pub const PROJECT_LIBRARY_MUTATION_RECEIPT_SCHEMA_VERSION: u16 = 1;
-pub const MAX_PROJECT_LIBRARY_MUTATION_RECEIPTS: usize = 16_384;
 pub const PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION: u16 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,105 +299,20 @@ impl ProjectTechnologyChangeReceipt {
     }
 }
 
-/// Immutable hash-chained record of one project library membership change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectLibraryMutationReceipt {
-    schema_version: u16,
-    sequence: u64,
-    project_id: ProjectId,
-    mutation: ProjectLibraryMutation,
-    from_project_revision: ObjectRevision,
-    to_project_revision: ObjectRevision,
-    from_library_revision: u64,
-    to_library_revision: u64,
-    previous_receipt_digest: Option<ContentDigest>,
-    receipt_digest: ContentDigest,
-}
-
-#[derive(Serialize)]
-struct ProjectLibraryMutationReceiptPayload<'a> {
-    schema_version: u16,
-    sequence: u64,
-    project_id: ProjectId,
-    mutation: &'a ProjectLibraryMutation,
-    from_project_revision: ObjectRevision,
-    to_project_revision: ObjectRevision,
-    from_library_revision: u64,
-    to_library_revision: u64,
-    previous_receipt_digest: Option<ContentDigest>,
-}
-
-impl ProjectLibraryMutationReceipt {
-    fn calculate_digest(&self) -> Result<ContentDigest, ProjectDescriptorError> {
-        let bytes = serde_json::to_vec(&ProjectLibraryMutationReceiptPayload {
-            schema_version: self.schema_version,
-            sequence: self.sequence,
-            project_id: self.project_id,
-            mutation: &self.mutation,
-            from_project_revision: self.from_project_revision,
-            to_project_revision: self.to_project_revision,
-            from_library_revision: self.from_library_revision,
-            to_library_revision: self.to_library_revision,
-            previous_receipt_digest: self.previous_receipt_digest,
-        })
-        .map_err(|error| ProjectDescriptorError::Serialization(error.to_string()))?;
-        Ok(ContentDigest::from_bytes(
-            sha2::Sha256::digest(bytes).into(),
-        ))
-    }
-
-    #[must_use]
-    pub const fn sequence(&self) -> u64 {
-        self.sequence
-    }
-
-    #[must_use]
-    pub fn mutation(&self) -> &ProjectLibraryMutation {
-        &self.mutation
-    }
-
-    #[must_use]
-    pub const fn source_project_revision(&self) -> ObjectRevision {
-        self.from_project_revision
-    }
-
-    #[must_use]
-    pub const fn target_project_revision(&self) -> ObjectRevision {
-        self.to_project_revision
-    }
-
-    #[must_use]
-    pub const fn source_library_revision(&self) -> u64 {
-        self.from_library_revision
-    }
-
-    #[must_use]
-    pub const fn target_library_revision(&self) -> u64 {
-        self.to_library_revision
-    }
-
-    #[must_use]
-    pub const fn previous_receipt_digest(&self) -> Option<ContentDigest> {
-        self.previous_receipt_digest
-    }
-
-    #[must_use]
-    pub const fn receipt_digest(&self) -> ContentDigest {
-        self.receipt_digest
-    }
-}
-
-/// Fully preflighted descriptor-side portion of a library transaction.
+/// A library membership change made ready before any live catalog state
+/// changes: the project revision it publishes and the library revision the
+/// change must reach.
 #[derive(Debug)]
 pub struct PreparedProjectLibraryMutation {
-    receipt: ProjectLibraryMutationReceipt,
+    from_project_revision: ObjectRevision,
+    to_project_revision: ObjectRevision,
+    to_library_revision: u64,
 }
 
 impl PreparedProjectLibraryMutation {
     #[must_use]
     pub const fn minimum_library_revision(&self) -> u64 {
-        self.receipt.to_library_revision
+        self.to_library_revision
     }
 }
 
@@ -541,8 +454,6 @@ pub struct ProjectDescriptor {
     pub(super) technology_binding: Option<ProjectTechnologyBinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) technology_change_audit: Vec<ProjectTechnologyChangeReceipt>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) library_mutation_audit: Vec<ProjectLibraryMutationReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cloud_publication: Option<ProjectCloudPublicationBinding>,
     /// Ordered directories the include resolver searches after the including
@@ -579,8 +490,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             #[serde(default)]
             technology_change_audit: Vec<ProjectTechnologyChangeReceipt>,
             #[serde(default)]
-            library_mutation_audit: Vec<ProjectLibraryMutationReceipt>,
-            #[serde(default)]
             cloud_publication: Option<ProjectCloudPublicationBinding>,
             #[serde(default)]
             include_search_paths: Vec<PathBuf>,
@@ -606,7 +515,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             technology: descriptor.technology,
             technology_binding: descriptor.technology_binding,
             technology_change_audit: descriptor.technology_change_audit,
-            library_mutation_audit: descriptor.library_mutation_audit,
             cloud_publication: descriptor.cloud_publication,
             include_search_paths: descriptor.include_search_paths,
             description: descriptor.description,
@@ -627,7 +535,6 @@ impl Default for ProjectDescriptor {
             technology: None,
             technology_binding: None,
             technology_change_audit: Vec::new(),
-            library_mutation_audit: Vec::new(),
             cloud_publication: None,
             include_search_paths: Vec::new(),
             description: String::new(),
@@ -731,7 +638,6 @@ impl ProjectDescriptor {
         }
         Self::validate_include_search_paths(&self.include_search_paths)?;
         self.validate_technology_change_audit()?;
-        self.validate_library_mutation_audit()?;
         if let Some(binding) = &self.cloud_publication {
             binding.validate()?;
         }
@@ -833,205 +739,44 @@ impl ProjectDescriptor {
         &self.technology_change_audit
     }
 
-    #[must_use]
-    pub fn library_mutation_audit(&self) -> &[ProjectLibraryMutationReceipt] {
-        &self.library_mutation_audit
-    }
-
-    /// Take the library journal `working` keeps, with the project revision
-    /// its last receipt reached, when it continues the one kept here: for a
-    /// project that now holds the library catalog that journal records, so
-    /// each receipt travels with the change it records. A journal that does
-    /// not continue this one is left as it is.
-    pub fn adopt_library_mutation_audit(
-        &mut self,
-        working: &Self,
-    ) -> Result<(), ProjectDescriptorError> {
-        if working.id != self.id
-            || working.library_mutation_audit.len() <= self.library_mutation_audit.len()
-            || !working
-                .library_mutation_audit
-                .starts_with(&self.library_mutation_audit)
-        {
-            return Ok(());
-        }
-        let mut candidate = self.clone();
-        candidate
-            .library_mutation_audit
-            .clone_from(&working.library_mutation_audit);
-        if let Some(last) = candidate.library_mutation_audit.last() {
-            candidate.revision = candidate.revision.max(last.to_project_revision);
-        }
-        candidate.validate()?;
-        *self = candidate;
-        Ok(())
-    }
-
-    /// Preflight an exact library membership mutation, including the complete
-    /// receipt and both next revisions, before any live catalog state changes.
+    /// Preflight an exact library membership mutation, and both next
+    /// revisions, before any live catalog state changes.
     pub fn prepare_library_mutation(
         &self,
-        mutation: ProjectLibraryMutation,
+        mutation: &ProjectLibraryMutation,
         library_revision: u64,
     ) -> Result<PreparedProjectLibraryMutation, ProjectDescriptorError> {
-        self.validate_library_mutation_audit()?;
         mutation
             .validate()
-            .map_err(ProjectDescriptorError::LibraryAuditCorrupted)?;
-        if self.library_mutation_audit.len() >= MAX_PROJECT_LIBRARY_MUTATION_RECEIPTS {
-            return Err(ProjectDescriptorError::LibraryAuditLimit {
-                maximum: MAX_PROJECT_LIBRARY_MUTATION_RECEIPTS,
-            });
-        }
-
-        let to_project_revision = self.revision.next()?;
-        let to_library_revision = library_revision
-            .checked_add(1)
-            .ok_or(ProjectDescriptorError::LibraryRevisionExhausted)?;
-        let sequence = u64::try_from(self.library_mutation_audit.len())
-            .ok()
-            .and_then(|value| value.checked_add(1))
-            .ok_or(ProjectDescriptorError::LibraryAuditSequenceExhausted)?;
-        let mut receipt = ProjectLibraryMutationReceipt {
-            schema_version: PROJECT_LIBRARY_MUTATION_RECEIPT_SCHEMA_VERSION,
-            sequence,
-            project_id: self.id,
-            mutation,
+            .map_err(ProjectDescriptorError::InvalidLibraryMutation)?;
+        Ok(PreparedProjectLibraryMutation {
             from_project_revision: self.revision,
-            to_project_revision,
-            from_library_revision: library_revision,
-            to_library_revision,
-            previous_receipt_digest: self
-                .library_mutation_audit
-                .last()
-                .map(ProjectLibraryMutationReceipt::receipt_digest),
-            receipt_digest: ContentDigest::from_bytes([0; 32]),
-        };
-        receipt.receipt_digest = receipt.calculate_digest()?;
-
-        let mut candidate = self.clone();
-        candidate.revision = to_project_revision;
-        candidate.library_mutation_audit.push(receipt.clone());
-        candidate.validate()?;
-        Ok(PreparedProjectLibraryMutation { receipt })
+            to_project_revision: self.revision.next()?,
+            to_library_revision: library_revision
+                .checked_add(1)
+                .ok_or(ProjectDescriptorError::LibraryRevisionExhausted)?,
+        })
     }
 
-    /// Publish a receipt that was fully constructed and validated before the
-    /// catalog mutation. The caller owns the matching catalog revision check.
+    /// Publish the project revision `prepared` reserved, once the catalog
+    /// mutation it was made for has run. The caller owns the matching
+    /// catalog revision check.
     pub fn publish_library_mutation(
         &mut self,
         prepared: PreparedProjectLibraryMutation,
         observed_library_revision: u64,
-    ) -> Result<ProjectLibraryMutationReceipt, ProjectDescriptorError> {
-        let mut receipt = prepared.receipt;
+    ) -> Result<ObjectRevision, ProjectDescriptorError> {
         assert_eq!(
-            self.id, receipt.project_id,
-            "library mutation receipt belongs to a different project"
-        );
-        assert_eq!(
-            self.revision, receipt.from_project_revision,
+            self.revision, prepared.from_project_revision,
             "project changed after the library mutation was preflighted"
         );
-        assert_eq!(
-            self.library_mutation_audit
-                .last()
-                .map(ProjectLibraryMutationReceipt::receipt_digest),
-            receipt.previous_receipt_digest,
-            "library mutation audit changed after preflight"
-        );
-        if observed_library_revision < receipt.to_library_revision {
-            return Err(ProjectDescriptorError::LibraryAuditCorrupted(
+        if observed_library_revision < prepared.to_library_revision {
+            return Err(ProjectDescriptorError::InvalidLibraryMutation(
                 "library revision did not advance during the prepared mutation".to_owned(),
             ));
         }
-        receipt.to_library_revision = observed_library_revision;
-        receipt.receipt_digest = receipt.calculate_digest()?;
-
-        let mut candidate = self.clone();
-        candidate.revision = receipt.to_project_revision;
-        candidate.library_mutation_audit.push(receipt.clone());
-        candidate.validate()?;
-        *self = candidate;
-        Ok(receipt)
-    }
-
-    fn validate_library_mutation_audit(&self) -> Result<(), ProjectDescriptorError> {
-        if self.library_mutation_audit.len() > MAX_PROJECT_LIBRARY_MUTATION_RECEIPTS {
-            return Err(ProjectDescriptorError::LibraryAuditLimit {
-                maximum: MAX_PROJECT_LIBRARY_MUTATION_RECEIPTS,
-            });
-        }
-
-        let mut previous_receipt_digest = None;
-        let mut previous_project_revision = None;
-        let mut previous_library_revision = None;
-        for (index, receipt) in self.library_mutation_audit.iter().enumerate() {
-            let expected_sequence = u64::try_from(index)
-                .ok()
-                .and_then(|value| value.checked_add(1))
-                .ok_or(ProjectDescriptorError::LibraryAuditSequenceExhausted)?;
-            if receipt.schema_version != PROJECT_LIBRARY_MUTATION_RECEIPT_SCHEMA_VERSION {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] schema {} is unsupported",
-                    receipt.schema_version
-                )));
-            }
-            if receipt.sequence != expected_sequence {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] sequence is {}, expected {expected_sequence}",
-                    receipt.sequence
-                )));
-            }
-            if receipt.project_id != self.id {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] belongs to a different project"
-                )));
-            }
-            if receipt.previous_receipt_digest != previous_receipt_digest
-                || receipt.calculate_digest()? != receipt.receipt_digest
-            {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] has invalid content or chain linkage"
-                )));
-            }
-            receipt
-                .mutation
-                .validate()
-                .map_err(ProjectDescriptorError::LibraryAuditCorrupted)?;
-            if receipt.from_project_revision.next()? != receipt.to_project_revision {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] does not advance exactly one project revision"
-                )));
-            }
-            if receipt.to_project_revision > self.revision {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] claims a future project revision"
-                )));
-            }
-            if receipt.to_library_revision <= receipt.from_library_revision {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] does not advance the library revision"
-                )));
-            }
-            if previous_project_revision
-                .is_some_and(|previous| receipt.from_project_revision < previous)
-            {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] project revision regresses"
-                )));
-            }
-            if previous_library_revision
-                .is_some_and(|previous| receipt.from_library_revision < previous)
-            {
-                return Err(ProjectDescriptorError::LibraryAuditCorrupted(format!(
-                    "receipt[{index}] library revision regresses"
-                )));
-            }
-            previous_receipt_digest = Some(receipt.receipt_digest);
-            previous_project_revision = Some(receipt.to_project_revision);
-            previous_library_revision = Some(receipt.to_library_revision);
-        }
-        Ok(())
+        self.revision = prepared.to_project_revision;
+        Ok(self.revision)
     }
 
     /// Attach an exact, validated technology contract as one atomic project
@@ -1572,7 +1317,6 @@ impl ProjectDescriptor {
         copy.revision = ObjectRevision::INITIAL;
         copy.path = Some(path);
         copy.technology_change_audit.clear();
-        copy.library_mutation_audit.clear();
         copy
     }
 
@@ -1637,14 +1381,10 @@ pub enum ProjectDescriptorError {
     TechnologyAuditSequenceExhausted,
     #[error("technology change audit is corrupted: {0}")]
     TechnologyAuditCorrupted(String),
-    #[error("project library mutation audit is limited to {maximum} receipts")]
-    LibraryAuditLimit { maximum: usize },
-    #[error("project library mutation audit sequence is exhausted")]
-    LibraryAuditSequenceExhausted,
     #[error("project library content revision is exhausted")]
     LibraryRevisionExhausted,
-    #[error("project library mutation audit is corrupted: {0}")]
-    LibraryAuditCorrupted(String),
+    #[error("project library mutation is invalid: {0}")]
+    InvalidLibraryMutation(String),
     #[error("project descriptor serialization failed: {0}")]
     Serialization(String),
     #[error(transparent)]

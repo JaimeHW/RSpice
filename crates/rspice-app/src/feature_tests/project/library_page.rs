@@ -8,7 +8,7 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::features;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_project::workbench::surfaces::project::library::{
-    AUDIT_REPORT_ID, LibraryIntent, apply_library_intent,
+    LibraryIntent, apply_library_intent,
 };
 use rspice_app_state::state::{Cell, CellViewRef, Library, View, ViewType};
 use rspice_app_state::workbench::workspace::Workspace;
@@ -111,9 +111,9 @@ fn the_cells_menu_opens_its_symbol_in_symbol_and_form() {
 }
 
 /// The page bar holds New library… and, under More, Embed library from
-/// folder… and Audit history…, which act on no row.
+/// folder…, which acts on no row.
 #[test]
-fn the_bar_holds_new_library_and_more_holds_embed_and_audit_history() {
+fn the_bar_holds_new_library_and_more_holds_embed_from_folder() {
     let mut app = RSpiceApp::test_instance();
     app.state.project.project_page = ProjectPage::Library;
     app.state.workbench.activate(Workspace::Project);
@@ -125,12 +125,11 @@ fn the_bar_holds_new_library_and_more_holds_embed_and_audit_history() {
         "New library\u{2026} is on the bar"
     );
     let menu = press_named(&mut replay, "More library actions");
-    for entry in ["Embed library from folder\u{2026}", "Audit history\u{2026}"] {
-        assert!(
-            menu.iter().any(|control| control.label == entry),
-            "{entry} is under More"
-        );
-    }
+    assert!(
+        menu.iter()
+            .any(|control| control.label == "Embed library from folder\u{2026}"),
+        "Embed library from folder\u{2026} is under More"
+    );
 }
 
 /// The control named `label`, whatever its role, pressed and released at
@@ -310,19 +309,6 @@ fn stale_cell_action_intents_leave_all_transaction_dialogs_closed() {
     assert!(!app.state.project.rename_library_dialog);
     assert!(!app.state.project.delete_library_dialog);
     assert!(app.state.project.library_deletion_review.target.is_none());
-}
-
-#[test]
-fn audit_history_intent_opens_the_project_library_receipt_view() {
-    let mut app = RSpiceApp::test_instance();
-    let ctx = egui::Context::default();
-
-    apply_and_answer(&ctx, &mut app, LibraryIntent::ShowAuditHistory);
-
-    assert!(ctx.data(|data| {
-        data.get_temp::<bool>(egui::Id::new(AUDIT_REPORT_ID))
-            .unwrap_or(false)
-    }));
 }
 
 /// In the library browser a click on a view selects it, and a double click

@@ -226,17 +226,6 @@ fn creating_a_device_makes_the_cell_its_module_and_its_generated_symbol_at_once(
         revision + 1,
         "one library transaction"
     );
-    assert!(matches!(
-        app.state
-            .model.workspace
-            .content
-            .project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::CreateCell { library, cell })
-            if library == LIBRARY && cell == "opamp"
-    ));
     let source = root_source(&app, &reference);
     assert!(
         source.contains(

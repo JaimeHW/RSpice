@@ -168,7 +168,7 @@ impl Model {
             .workspace
             .content
             .project
-            .prepare_library_mutation(mutation, self.library_manager.revision())
+            .prepare_library_mutation(&mutation, self.library_manager.revision())
             .map_err(|error| format!("Could not reserve {operation}: {error}"))?;
         Ok(PreparedLibraryOperation { revision, start })
     }
@@ -188,7 +188,7 @@ impl Model {
             .content
             .project
             .publish_library_mutation(revision, observed_library_revision)
-            .expect("the library mutation receipt was fully preflighted");
+            .expect("the library mutation was fully preflighted");
         self.workspace.content.project_metadata_dirty = true;
         self.design_execution_epoch = self.design_execution_epoch.wrapping_add(1);
         self.netlist_artifacts.current_generation_input_digest = None;

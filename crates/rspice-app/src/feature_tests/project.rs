@@ -109,30 +109,12 @@ fn shown(app: &crate::workbench::RSpiceApp) -> (Option<String>, Vec<String>, Str
     )
 }
 
-/// What a catalog change published: the project's library receipts, the
-/// catalog's revision and the design's execution epoch.
-fn published(
-    app: &crate::workbench::RSpiceApp,
-) -> (
-    Vec<(rspice_app_state::state::ProjectLibraryMutation, u64)>,
-    u64,
-    u64,
-) {
+/// What a catalog change published: the project's revision, the catalog's
+/// revision and the design's execution epoch.
+fn published(app: &crate::workbench::RSpiceApp) -> (u64, u64, u64) {
     let model = &app.state.model;
     (
-        model
-            .workspace
-            .content
-            .project
-            .library_mutation_audit()
-            .iter()
-            .map(|receipt| {
-                (
-                    receipt.mutation().clone(),
-                    receipt.target_library_revision(),
-                )
-            })
-            .collect(),
+        model.workspace.content.project.revision().get(),
         model.library_manager.revision(),
         model.design_execution_epoch,
     )

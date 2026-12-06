@@ -389,16 +389,6 @@ fn deleting_open_cell_prunes_workspace_references_and_restores_valid_focus() {
         app.state.model.workspace.content.project.revision().get(),
         project_revision_before + 1
     );
-    assert!(matches!(
-        app.state
-            .model.workspace
-            .content.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::DeleteCell { library, cell })
-            if library == "work" && cell == "amp"
-    ));
     assert!(app.state.model.workspace.content.project_metadata_dirty);
     assert!(
         app.state
@@ -476,19 +466,6 @@ fn deleting_active_view_prunes_workspace_references_and_falls_back_to_schematic(
 
     process_pending(&mut app);
 
-    assert!(matches!(
-        app.state
-            .model.workspace
-            .content.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::DeleteView {
-            library,
-            cell,
-            view,
-        }) if library == "work" && cell == "amp" && view == "symbol"
-    ));
     assert!(
         app.state
             .model
@@ -1050,14 +1027,7 @@ fn drawings(app: &RSpiceApp) -> Vec<(String, usize)> {
 fn a_staged_deletion_removes_the_object_and_what_it_owned() {
     let mut app = app_with_state(default_project_with_two_drawings_instancing_amp());
     app.state.open_project_session();
-    let receipts = app
-        .state
-        .model
-        .workspace
-        .content
-        .project
-        .library_mutation_audit()
-        .len();
+    let revision_before = app.state.model.workspace.content.project.revision().get();
     stage_cell_deletion(
         &mut app.state,
         "amp",
@@ -1083,13 +1053,8 @@ fn a_staged_deletion_removes_the_object_and_what_it_owned() {
         "both drawings stay, without the placement"
     );
     assert_eq!(
-        model
-            .workspace
-            .content
-            .project
-            .library_mutation_audit()
-            .len(),
-        receipts + 1,
+        model.workspace.content.project.revision().get(),
+        revision_before + 1,
         "one revision is published"
     );
     assert_ne!(model.workspace.content.active_view.cell, "amp");
@@ -1121,7 +1086,6 @@ fn a_staged_deletion_removes_the_object_and_what_it_owned() {
         content.project_sources.get_bundle(source).is_none(),
         "the view's Verilog-A source goes with it"
     );
-    assert_eq!(content.project.library_mutation_audit().len(), 1);
 }
 
 /// `count` instances of `master` placed in the layout `owner`, through the

@@ -120,21 +120,6 @@ fn copy_and_rename_cell_keep_veriloga_source_ownership_exact() {
         project.project.revision().get(),
         project_revision_before_copy + 1
     );
-    assert!(matches!(
-        project.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::CopyCell {
-            source_library,
-            source_cell,
-            target_library,
-            target_cell,
-        }) if source_library == "work"
-            && source_cell == "amp"
-            && target_library == "work"
-            && target_cell == "amp_copy"
-    ));
     let copied_owner = rspice_app_state::state::ProjectSourceOwner::cell_view(CellViewRef::new(
         "work", "amp_copy", "behavior",
     ));
@@ -167,18 +152,6 @@ fn copy_and_rename_cell_keep_veriloga_source_ownership_exact() {
         project.project.revision().get(),
         project_revision_before_rename + 1
     );
-    assert_eq!(project.project.library_mutation_audit().len(), 2);
-    assert!(matches!(
-        project.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::RenameCell {
-            library,
-            from_cell,
-            to_cell,
-        }) if library == "work" && from_cell == "amp" && to_cell == "amp_renamed"
-    ));
     let renamed_owner = rspice_app_state::state::ProjectSourceOwner::cell_view(CellViewRef::new(
         "work",
         "amp_renamed",
@@ -600,16 +573,6 @@ fn rename_library_propagation_matrix() {
         "configuration roots follow the renamed library"
     );
     assert_eq!(project.project.root_library, "project_lib");
-    assert!(matches!(
-        project.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::RenameLibrary {
-            from_library,
-            to_library,
-        }) if from_library == "user" && to_library == "project_lib"
-    ));
 }
 
 /// A name that differs only in case gets one answer for a library, a cell
@@ -766,13 +729,6 @@ fn delete_library_removes_its_cells_and_restores_valid_focus() {
     );
     assert_eq!(project.active_view, survivor);
     assert!(state.model.workspace.active_context_schematic().is_some());
-    assert!(matches!(
-        project.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::DeleteLibrary { library }) if library == "user"
-    ));
 }
 
 #[test]
@@ -838,19 +794,6 @@ fn rename_view_moves_the_buffer_source_and_view_exact_bindings() {
             .sheet_catalog(&CellViewRef::new("user", "amp", "netlist_view").key())
             .is_some()
     );
-    assert!(matches!(
-        project.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::RenameView {
-            library,
-            cell,
-            from_view,
-            to_view,
-        }) if library == "user" && cell == "amp" && from_view == "schematic"
-            && to_view == "netlist_view"
-    ));
 
     let error = state
         .rename_view("user", "amp", "behavior", "NETLIST_VIEW")

@@ -1030,15 +1030,6 @@ fn create_library_rejects_a_canonical_identity_collision() {
         .create_library("vendor")
         .expect("a fresh library name is accepted");
     assert_eq!(state.model.library_manager.library_count(), before + 1);
-    assert!(matches!(
-        state
-            .model.workspace
-            .content.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(crate::state::ProjectLibraryMutation::CreateLibrary { library }) if library == "vendor"
-    ));
 
     let error = state
         .model

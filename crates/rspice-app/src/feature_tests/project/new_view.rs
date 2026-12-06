@@ -188,19 +188,6 @@ fn creating_schematic_view_freezes_current_defaults_into_its_buffer() {
         app.state.model.workspace.content.project.revision().get(),
         project_revision_before + 1
     );
-    assert!(matches!(
-        app.state
-            .model.workspace
-            .content.project
-            .library_mutation_audit()
-            .last()
-            .map(|receipt| receipt.mutation()),
-        Some(rspice_app_state::state::ProjectLibraryMutation::CreateView {
-            library,
-            cell,
-            view,
-        }) if library == "view_policy_test" && cell == "filter" && view == "schematic"
-    ));
     let key =
         rspice_app_state::state::CellViewRef::new("view_policy_test", "filter", "schematic").key();
     let document = app

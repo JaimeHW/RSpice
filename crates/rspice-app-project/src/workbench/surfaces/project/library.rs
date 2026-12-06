@@ -33,7 +33,6 @@ pub use columns::{BrowserColumn, LibraryBrowserState};
 
 const MIN_BROWSER_WIDTH: f32 = 680.0;
 const USAGE_REPORT_ID: &str = "workbench.project.library.where-used";
-pub const AUDIT_REPORT_ID: &str = "workbench.project.library.audit-history";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LibraryIntent {
@@ -119,7 +118,6 @@ pub enum LibraryIntent {
     DeleteView(CellViewRef),
     /// One review of a multi-selection's cells or views.
     DeleteSeveral(Vec<LibraryDeletionTarget>),
-    ShowAuditHistory,
     /// A command over a library kept in a folder of its own, or over an
     /// embedded one on its way to or from a folder.
     Files(crate::workbench::project::library_dialogs::library_files::LibraryFileIntent),
@@ -288,7 +286,6 @@ pub fn page(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
         apply_library_intent(&ctx, cx, intent);
     }
     show_library_usage_report(&ctx);
-    show_library_audit_history(&ctx, cx.model, &mut cx.state.library_browser.audit);
 }
 
 /// A bar's frame: the bar's padding above and below its one row of controls.
@@ -697,7 +694,9 @@ fn library_bar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> Option<LibraryIn
             vec2(side, side),
         );
         crate::ui::widgets::menu_popup(&more).show(|ui| {
-            if let Some(asked) = more_items(ui, cx.model) {
+            // The page's command taken less often: Embed library from
+            // folder… brings a library in as Attach does.
+            if let Some(asked) = file_item(ui, cx.model, LibraryFileIntent::EmbedFromFolder) {
                 intent = Some(asked);
             }
         });
@@ -725,18 +724,6 @@ fn refresh_refusal(model: &Model) -> Option<String> {
         return Some("No library is kept in a folder of its own.".to_owned());
     }
     library_file_blocker(model, &LibraryFileIntent::Refresh)
-}
-
-/// More: the page's commands taken less often, each disabled with its
-/// reason. Embed library from folder… brings a library in as Attach does;
-/// Audit history… acts on every library the project holds.
-fn more_items(ui: &mut Ui, model: &Model) -> Option<LibraryIntent> {
-    let mut intent = file_item(ui, model, LibraryFileIntent::EmbedFromFolder);
-    ui.separator();
-    if menu_item(ui, "Audit history\u{2026}", None) {
-        intent = Some(LibraryIntent::ShowAuditHistory);
-    }
-    intent
 }
 
 /// What the bar says on its right: how many libraries and cells the page
@@ -1647,11 +1634,6 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 cx.wb.prompt(error);
             }
         }
-        LibraryIntent::ShowAuditHistory => {
-            ctx.data_mut(|data| {
-                data.insert_temp(egui::Id::new(AUDIT_REPORT_ID), true);
-            });
-        }
         LibraryIntent::Files(intent) => {
             crate::workbench::project::library_dialogs::library_files::run_library_file_intent(
                 cx, intent,
@@ -1687,8 +1669,7 @@ fn project_top_refusal(model: &Model, library: &str, cell: &str) -> Option<Strin
 
 /// What a library command asks of the page, or why it cannot run now.
 /// Rename, delete, copy and where used act on the row the page's keyboard
-/// last worked in, so they need the Library page in front; the audit history
-/// acts on the project's libraries from anywhere.
+/// last worked in, so they need the Library page in front.
 pub fn command_intent(
     command: LibraryCommand,
     model: &Model,
@@ -1707,8 +1688,6 @@ pub fn command_intent(
         }
     };
     match command {
-        LibraryCommand::AuditHistory if project_open => Ok(LibraryIntent::ShowAuditHistory),
-        LibraryCommand::AuditHistory => Err("no project is open"),
         // Attach, embed a folder and refresh act on the project's library
         // folders from anywhere; the rest act on the library the page shows.
         LibraryCommand::Attach | LibraryCommand::EmbedFromFolder | LibraryCommand::Refresh
@@ -1931,229 +1910,6 @@ fn show_library_usage_report(ctx: &Context) {
     }
 }
 
-/// One record the Audit history lists: a change made to a library.
-struct AuditRecord {
-    /// The project revision the record left behind, which orders them.
-    revision: u64,
-    sequence: u64,
-    change: String,
-    what: String,
-    /// When it was made, where the record says: a publication does.
-    made_unix_ms: Option<u64>,
-    by: String,
-    approved_by: String,
-    reason: String,
-    project_revision: String,
-    library_revision: String,
-}
-
-impl AuditRecord {
-    /// The project's library changes, newest first.
-    fn of(project: &crate::state::ProjectDescriptor) -> Vec<Self> {
-        let changes = project.library_mutation_audit().iter().map(|receipt| Self {
-            revision: receipt.target_project_revision().get(),
-            sequence: receipt.sequence(),
-            change: {
-                let label = receipt.mutation().operation_label();
-                let mut letters = label.chars();
-                letters.next().map_or_else(String::new, |first| {
-                    first.to_uppercase().chain(letters).collect()
-                })
-            },
-            what: library_mutation_summary(receipt.mutation()),
-            made_unix_ms: None,
-            by: String::new(),
-            approved_by: String::new(),
-            reason: String::new(),
-            project_revision: format!(
-                "{} \u{2192} {}",
-                receipt.source_project_revision().get(),
-                receipt.target_project_revision().get()
-            ),
-            library_revision: format!(
-                "{} \u{2192} {}",
-                receipt.source_library_revision(),
-                receipt.target_library_revision()
-            ),
-        });
-        let mut records = changes.collect::<Vec<_>>();
-        records.sort_by_key(|record| {
-            std::cmp::Reverse((
-                record.revision,
-                record.made_unix_ms.is_some(),
-                record.sequence,
-            ))
-        });
-        records
-    }
-}
-
-/// The project's library changes in one table sized to the
-/// dialog, newest first; where the project and its libraries stand now, and
-/// how many of each it records, said above it.
-fn show_library_audit_history(
-    ctx: &Context,
-    model: &Model,
-    table: &mut crate::ui::widgets::table::TableState,
-) {
-    use crate::ui::widgets::table::{Cell, Column, DataTable};
-    if !ctx.data(|data| {
-        data.get_temp::<bool>(egui::Id::new(AUDIT_REPORT_ID))
-            .unwrap_or(false)
-    }) {
-        return;
-    }
-
-    let project = &model.workspace.content.project;
-    let records = AuditRecord::of(project);
-    let description = format!(
-        "Project revision {} \u{b7} library revision {}. {}.",
-        project.revision().get(),
-        model.library_manager.revision(),
-        counted(
-            project.library_mutation_audit().len(),
-            "recorded library change",
-            "recorded library changes"
-        ),
-    );
-    let columns = [
-        Column::number("Revision", 76.0),
-        Column::name("Change", 120.0),
-        Column::name("What", 160.0),
-        Column::number("When", 128.0),
-        Column::name("By", 90.0),
-        Column::name("Approved by", 90.0),
-        Column::name("Reason", 160.0),
-        Column::number("Library revision", 96.0),
-    ];
-    let choice = Dialog::new("Audit history", "Close")
-        .description(&description)
-        .size(DialogSize::RecordHistory)
-        .flush_body()
-        .overlay_scrollbar()
-        .show(ctx, |ui| {
-            if records.is_empty() {
-                crate::ui::panels::empty_state(
-                    ui,
-                    crate::ui::panels::WorkbenchIcon::History,
-                    "Nothing recorded",
-                    "No library in this project has been changed yet.",
-                );
-                return;
-            }
-            let absent = || Cell::absent();
-            let words = |text: &str| {
-                if text.is_empty() {
-                    absent()
-                } else {
-                    Cell::text(text)
-                }
-            };
-            let _ = DataTable::new(
-                "workbench.project.library.audit-history",
-                &columns,
-                records.len(),
-            )
-            .state(table)
-            .max_height(ui.available_height().max(1.0))
-            .show(ui, |index| {
-                let record = &records[index];
-                vec![
-                    Cell::number(&record.project_revision),
-                    Cell::text(&record.change),
-                    words(&record.what),
-                    record.made_unix_ms.map_or_else(absent, |made| {
-                        Cell::number(crate::time_compat::local_stamp(made))
-                    }),
-                    words(&record.by),
-                    words(&record.approved_by),
-                    words(&record.reason),
-                    Cell::number(&record.library_revision),
-                ]
-            });
-        });
-    if matches!(choice, DialogChoice::Primary | DialogChoice::Cancelled) {
-        ctx.data_mut(|data| {
-            data.remove::<bool>(egui::Id::new(AUDIT_REPORT_ID));
-        });
-    }
-}
-
-fn library_mutation_summary(mutation: &crate::state::ProjectLibraryMutation) -> String {
-    match mutation {
-        crate::state::ProjectLibraryMutation::CreateLibrary { library }
-        | crate::state::ProjectLibraryMutation::DeleteLibrary { library }
-        | crate::state::ProjectLibraryMutation::EditProperties {
-            library,
-            cell: None,
-        } => library.clone(),
-        crate::state::ProjectLibraryMutation::EditProperties {
-            library,
-            cell: Some(cell),
-        } => format!("{library}/{cell}"),
-        crate::state::ProjectLibraryMutation::CopyLibrary {
-            source_library,
-            target_library,
-        } => format!("{source_library} \u{2192} {target_library}"),
-        crate::state::ProjectLibraryMutation::MoveCell {
-            source_library,
-            source_cell,
-            target_library,
-            target_cell,
-        } => format!("{source_library}/{source_cell} \u{2192} {target_library}/{target_cell}"),
-        crate::state::ProjectLibraryMutation::CopyView {
-            source_library,
-            source_cell,
-            source_view,
-            target_library,
-            target_cell,
-            target_view,
-        } => format!(
-            "{source_library}/{source_cell}/{source_view} \u{2192} {target_library}/{target_cell}/{target_view}"
-        ),
-        crate::state::ProjectLibraryMutation::RenameLibrary {
-            from_library,
-            to_library,
-        } => format!("{from_library} \u{2192} {to_library}"),
-        crate::state::ProjectLibraryMutation::CreateCell { library, cell }
-        | crate::state::ProjectLibraryMutation::DeleteCell { library, cell } => {
-            format!("{library}/{cell}")
-        }
-        crate::state::ProjectLibraryMutation::CreateView {
-            library,
-            cell,
-            view,
-        }
-        | crate::state::ProjectLibraryMutation::DeleteView {
-            library,
-            cell,
-            view,
-        } => format!("{library}/{cell}/{view}"),
-        crate::state::ProjectLibraryMutation::CopyCell {
-            source_library,
-            source_cell,
-            target_library,
-            target_cell,
-        } => format!("{source_library}/{source_cell} \u{2192} {target_library}/{target_cell}"),
-        crate::state::ProjectLibraryMutation::RenameCell {
-            library,
-            from_cell,
-            to_cell,
-        } => format!("{library}/{from_cell} \u{2192} {library}/{to_cell}"),
-        crate::state::ProjectLibraryMutation::RenameView {
-            library,
-            cell,
-            from_view,
-            to_view,
-        } => format!("{library}/{cell}/{from_view} \u{2192} {library}/{cell}/{to_view}"),
-        crate::state::ProjectLibraryMutation::Batch { operations } => operations
-            .iter()
-            .map(library_mutation_summary)
-            .collect::<Vec<_>>()
-            .join(", "),
-    }
-}
-
 fn open_view_label(view_type: ViewType) -> &'static str {
     match view_type {
         ViewType::Schematic => "Open schematic",
@@ -2271,27 +2027,6 @@ mod tests {
         assert_eq!(
             unplaced.summary(),
             "No cell of user is placed outside it in this project."
-        );
-    }
-
-    #[test]
-    fn audit_history_formats_exact_source_and_target_identities() {
-        assert_eq!(
-            library_mutation_summary(&crate::state::ProjectLibraryMutation::CopyCell {
-                source_library: "work".to_owned(),
-                source_cell: "amp".to_owned(),
-                target_library: "release".to_owned(),
-                target_cell: "amp_v2".to_owned(),
-            }),
-            "work/amp \u{2192} release/amp_v2"
-        );
-        assert_eq!(
-            library_mutation_summary(&crate::state::ProjectLibraryMutation::DeleteView {
-                library: "work".to_owned(),
-                cell: "amp".to_owned(),
-                view: "symbol".to_owned(),
-            }),
-            "work/amp/symbol"
         );
     }
 }

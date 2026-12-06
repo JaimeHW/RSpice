@@ -8,10 +8,9 @@
 //! project top. Undo makes those what they were and Redo what they became.
 //!
 //! Each crossing is a library transaction of its own, as the operation was:
-//! the project's revision and the catalog's only move forward, the audit
-//! records the crossing as the operation it amounts to, and the catalog is
-//! issued a new stamp, so nothing derived from the catalog the step left is
-//! served again.
+//! the project's revision and the catalog's only move forward, and the
+//! catalog is issued a new stamp, so nothing derived from the catalog the
+//! step left is served again.
 //!
 //! A step stands while what it changed is as it left it. The Edit menu asks
 //! whether it does on every frame, so that answer is what exists; the exact
@@ -101,7 +100,7 @@ struct Tabs {
 /// A crossing made ready: everything that can refuse it has been asked, and
 /// nothing has changed.
 struct Crossing {
-    receipt: PreparedProjectLibraryMutation,
+    revision: PreparedProjectLibraryMutation,
     libraries: LibraryManager,
     configurations: Option<ConfigurationSetCatalog>,
     design_management: Option<DesignManagementCatalog>,
@@ -292,18 +291,18 @@ impl LibraryOperationRecord {
 
 impl Crossing {
     /// Ask everything that can refuse the crossing to `side`, changing
-    /// nothing: the audit's next receipt, the catalog, the configurations,
+    /// nothing: the next project revision, the catalog, the configurations,
     /// Design Management and the layouts as the side has them.
     fn prepare(
         state: &Model,
         side: &Side,
         mutation: ProjectLibraryMutation,
     ) -> Result<Self, String> {
-        let receipt = state
+        let revision = state
             .workspace
             .content
             .project
-            .prepare_library_mutation(mutation, state.library_manager.revision())
+            .prepare_library_mutation(&mutation, state.library_manager.revision())
             .map_err(|error| error.to_string())?;
         let mut libraries = state.library_manager.clone();
         for (key, shell) in &side.libraries {
@@ -374,7 +373,7 @@ impl Crossing {
             )
         };
         Ok(Self {
-            receipt,
+            revision,
             libraries,
             configurations,
             design_management,
@@ -383,7 +382,7 @@ impl Crossing {
     }
 
     /// Make the project `side`, with `tabs_making` taking the place of
-    /// `tabs_leaving`, and publish the crossing's receipt.
+    /// `tabs_leaving`, and publish the crossing's revision.
     fn commit(
         self,
         state: &mut Model,
@@ -410,7 +409,7 @@ impl Crossing {
         state
             .library_manager
             .replace_catalog_from_snapshot(&self.libraries)
-            .expect("the catalog revision was reserved with the receipt");
+            .expect("the catalog revision was reserved with the project revision");
         // A drawing put back is unsaved: the project file may hold the
         // version the step left.
         for (key, drawing) in &side.drawings {
@@ -481,8 +480,8 @@ impl Crossing {
             .workspace
             .content
             .project
-            .publish_library_mutation(self.receipt, state.library_manager.revision())
-            .expect("the crossing's receipt was fully prepared");
+            .publish_library_mutation(self.revision, state.library_manager.revision())
+            .expect("the crossing's revision was fully prepared");
         state.workspace.content.project_metadata_dirty = true;
         state.design_execution_epoch = state.design_execution_epoch.wrapping_add(1);
         state.netlist_artifacts.current_generation_input_digest = None;
@@ -981,7 +980,7 @@ fn cells_match(left: Option<&Cell>, right: Option<&Cell>) -> bool {
     }
 }
 
-/// The operation that takes `operation` back, as the audit records it.
+/// The operation that takes `operation` back.
 fn reversal(operation: &ProjectLibraryMutation) -> ProjectLibraryMutation {
     use ProjectLibraryMutation as Operation;
     match operation.clone() {
@@ -1011,8 +1010,7 @@ fn reversal(operation: &ProjectLibraryMutation) -> ProjectLibraryMutation {
             cell: target_cell,
             view: target_view,
         },
-        // What the properties were is the step's to put back; the audit
-        // records that they changed again.
+        // What the properties were is the step's to put back.
         Operation::EditProperties { library, cell } => Operation::EditProperties { library, cell },
         Operation::RenameLibrary {
             from_library,
