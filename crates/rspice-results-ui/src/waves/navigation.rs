@@ -901,8 +901,8 @@ fn overview_miniature(
 
 /// The range and miniature of a trace whose samples a results store keeps: its
 /// tile across its whole axis on a `scale` axis, each pixel's least and
-/// greatest value at the pixel's middle, broken where a pixel holds no
-/// available value. `Refused` for a trace held in memory or one that cannot
+/// greatest value at the pixel's middle, the one nearer the line first so an
+/// edge never doubles back, broken where a pixel holds no available value. `Refused` for a trace held in memory or one that cannot
 /// tile.
 fn stored_overview(trace: &StripTrace, scale: XScale) -> Fetched<StoredOverview> {
     use rspice_results::waveform::ColumnTile;
@@ -924,13 +924,9 @@ fn stored_overview(trace: &StripTrace, scale: XScale) -> Fetched<StoredOverview>
             points.extend(x.iter().copied().zip(y.iter().copied()));
         }
         ColumnTile::Envelope { min, max, touched } => {
-            for pixel in (0..min.len()).filter(|&pixel| touched[pixel]) {
-                let x = tile.middle(pixel, min.len());
-                points.push((x, min[pixel]));
-                if max[pixel] != min[pixel] {
-                    points.push((x, max[pixel]));
-                }
-            }
+            points = rspice_results::waveform::envelope_points(min, max, touched, |pixel| {
+                tile.middle(pixel, min.len())
+            });
         }
     }
     let range = points

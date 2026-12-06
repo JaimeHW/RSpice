@@ -175,7 +175,7 @@ pub(crate) fn print_read(
 
 /// The points of a tile read on a decade axis: [`tile_points`] for its rows,
 /// and each touched column's least and greatest value at its centre in
-/// decades for an envelope.
+/// decades for an envelope, the one nearer the line first.
 fn log_tile_points(tile: ColumnTile, x0: f64, x1: f64) -> Vec<(f64, f64)> {
     match tile {
         tile @ ColumnTile::Samples { .. } => {
@@ -185,19 +185,9 @@ fn log_tile_points(tile: ColumnTile, x0: f64, x1: f64) -> Vec<(f64, f64)> {
         ColumnTile::Envelope { min, max, touched } => {
             let (l0, l1) = (x0.log10(), x1.log10());
             let width = (l1 - l0) / min.len() as f64;
-            let mut points = Vec::with_capacity(2 * min.len());
-            for column in (0..min.len()).filter(|&column| touched[column]) {
-                let at = 10f64.powf(l0 + (column as f64 + 0.5) * width);
-                if min[column].is_nan() {
-                    points.push((at, f64::NAN));
-                    continue;
-                }
-                points.push((at, min[column]));
-                if max[column] != min[column] {
-                    points.push((at, max[column]));
-                }
-            }
-            points
+            rspice_results::waveform::envelope_points(&min, &max, &touched, |column| {
+                10f64.powf(l0 + (column as f64 + 0.5) * width)
+            })
         }
     }
 }

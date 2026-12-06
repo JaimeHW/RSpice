@@ -266,3 +266,20 @@ fn series_share_a_key_as_ptr_eq_finds_them_the_same() {
     assert_eq!(one.sharing_key(), another_handle.sharing_key());
     assert_ne!(memory.sharing_key(), copy.sharing_key());
 }
+
+/// A pulse's envelope draws each edge as one stroke: a pixel holding both levels is entered
+/// from the level the line arrives at, so neither edge doubles back on itself, and a pixel
+/// with no available value breaks the line once.
+#[test]
+fn an_envelope_draws_a_pulse_edge_without_doubling_back() {
+    let min = [5.0, 0.0, 0.0, 0.0, 5.0, f64::NAN, 5.0];
+    let max = [5.0, 5.0, 0.0, 5.0, 5.0, f64::NAN, 5.0];
+    let touched = [true; 7];
+    let points = envelope_points(&min, &max, &touched, |pixel| pixel as f64);
+    let y: Vec<f64> = points.iter().map(|&(_, y)| y).collect();
+    assert_eq!(&y[..7], &[5.0, 5.0, 0.0, 0.0, 0.0, 5.0, 5.0]);
+    assert!(y[7].is_nan());
+    assert_eq!(&y[8..], &[5.0]);
+    let x: Vec<f64> = points.iter().map(|&(x, _)| x).collect();
+    assert_eq!(x, [0.0, 1.0, 1.0, 2.0, 3.0, 3.0, 4.0, 5.0, 6.0]);
+}

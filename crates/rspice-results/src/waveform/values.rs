@@ -113,6 +113,40 @@ pub enum ColumnTile {
     },
 }
 
+/// The points that draw an envelope: each touched pixel's least and greatest value at
+/// `at(pixel)`, the one nearer the previous pixel's last point first, so an edge draws as one
+/// stroke instead of doubling back on itself. A pixel with no available value gives one NaN
+/// point, which breaks the line.
+pub fn envelope_points(
+    min: &[f64],
+    max: &[f64],
+    touched: &[bool],
+    mut at: impl FnMut(usize) -> f64,
+) -> Vec<(f64, f64)> {
+    let mut points = Vec::with_capacity(2 * min.len());
+    let mut previous = f64::NAN;
+    for pixel in (0..min.len()).filter(|&pixel| touched[pixel]) {
+        let x = at(pixel);
+        let (low, high) = (min[pixel], max[pixel]);
+        if low.is_nan() {
+            points.push((x, f64::NAN));
+            previous = f64::NAN;
+            continue;
+        }
+        let (start, end) = if (previous - high).abs() < (previous - low).abs() {
+            (high, low)
+        } else {
+            (low, high)
+        };
+        points.push((x, start));
+        if end != start {
+            points.push((x, end));
+        }
+        previous = end;
+    }
+    points
+}
+
 impl ColumnTile {
     /// A view of no rows: what a column that cannot be read shows.
     fn empty(pixels: usize) -> Self {

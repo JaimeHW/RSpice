@@ -365,38 +365,17 @@ pub fn tile_points(tile: crate::waveform::ColumnTile, x0: f64, x1: f64) -> (Vec<
             let first = touched.iter().position(|&touched| touched);
             let last = touched.iter().rposition(|&touched| touched);
             let width = (x1 - x0) / columns as f64;
-            let mut xs = Vec::with_capacity(2 * columns);
-            let mut ys = Vec::with_capacity(2 * columns);
-            let mut previous = f64::NAN;
-            for column in (0..columns).filter(|&column| touched[column]) {
-                let at = if Some(column) == first {
+            crate::waveform::envelope_points(&min, &max, &touched, |column| {
+                if Some(column) == first {
                     x0
                 } else if Some(column) == last {
                     x1
                 } else {
                     x0 + (column as f64 + 0.5) * width
-                };
-                let (low, high) = (min[column], max[column]);
-                if low.is_nan() {
-                    xs.push(at);
-                    ys.push(f64::NAN);
-                    previous = f64::NAN;
-                    continue;
                 }
-                let (start, end) = if (previous - high).abs() < (previous - low).abs() {
-                    (high, low)
-                } else {
-                    (low, high)
-                };
-                xs.push(at);
-                ys.push(start);
-                if end != start {
-                    xs.push(at);
-                    ys.push(end);
-                }
-                previous = end;
-            }
-            (xs, ys)
+            })
+            .into_iter()
+            .unzip()
         }
     }
 }
