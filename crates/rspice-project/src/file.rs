@@ -11,7 +11,7 @@ use rspice_design_model::cell_view::{CellViewRef, validate_cell_view_name_segmen
 use rspice_results::provenance::AnalysisResultSourceDomain;
 use rspice_vocabulary::hierarchy_path::{InstancePath, InstancePathPattern, PatternSegment};
 use rspice_vocabulary::product::{
-    AnalysisInstanceId, DerivedAnalysisIdentity, ObjectRevision, SimulationPlanId,
+    AnalysisInstanceId, DerivedAnalysisIdentity, ObjectRevision, RunId, SimulationPlanId,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -554,7 +554,7 @@ impl ProjectFile {
                         )
                     })?;
                     let plans = plans.expect("plan receipt precondition established above");
-                    let plan = plans
+                    let persisted = plans
                         .stable_analysis_plan()
                         .ok()
                         .filter(|plan| plan.id() == plan_id)
@@ -564,101 +564,57 @@ impl ProjectFile {
                                 .iter()
                                 .find(|stored| stored.id() == plan_id)
                                 .map(|stored| stored.analysis_plan())
-                        })
-                        .ok_or_else(|| {
-                            format!(
-                                "runs[{run_idx}].prepared_receipt.simulation_plan_id {plan_id} is absent from the persisted plan catalog"
-                            )
-                        })?;
-                    let current = plan
-                        .instances()
-                        .iter()
-                        .map(|instance| (instance.id(), instance))
-                        .collect::<HashMap<_, _>>();
-                    let retired = plan
-                        .tombstones()
-                        .iter()
-                        .map(|tombstone| (tombstone.id(), tombstone))
-                        .collect::<HashMap<_, _>>();
+                        });
                     let produced_task_ids = run
                         .analyses
                         .iter()
                         .filter_map(|analysis| analysis.provenance.as_ref())
                         .map(|provenance| provenance.source_instance_id)
                         .collect::<HashSet<_>>();
+                    let held = TaskHolder {
+                        run_idx,
+                        run_id: run.run_id,
+                        produced_task_ids: &produced_task_ids,
+                    };
+                    // The plan the run kept as it started, read only for a
+                    // task the persisted plan does not account for.
+                    let mut kept = None;
+                    if persisted.is_none()
+                        && kept
+                            .get_or_insert_with(|| kept_plan(run, plan_id))
+                            .is_none()
+                    {
+                        return Err(format!(
+                            "runs[{run_idx}].prepared_receipt.simulation_plan_id {plan_id} is absent from the persisted plan catalog"
+                        ));
+                    }
                     for (task_idx, task) in receipt.tasks.iter().enumerate() {
                         let prefix = format!("runs[{run_idx}].prepared_receipt.tasks[{task_idx}]");
                         let authored_id = authored_instance_for_task(&prefix, task)?;
-                        let (kind, created_revision, latest_revision, is_retired) = if let Some(
-                            instance,
-                        ) =
-                            current.get(&authored_id)
-                        {
-                            (
-                                instance.kind(),
-                                instance.created_revision(),
-                                plan.revision(),
-                                false,
-                            )
-                        } else if let Some(tombstone) = retired.get(&authored_id) {
-                            if produced_task_ids.contains(&task.source_instance_id) {
-                                let run_id = run.run_id.ok_or_else(|| {
-                                        format!(
-                                            "runs[{run_idx}] has prepared provenance but no stable run id"
-                                        )
-                                    })?;
-                                if !tombstone.prior_run_ids().contains(&run_id) {
-                                    return Err(format!(
-                                        "{prefix}.source_instance_id identifies retired analysis {authored_id}, but run {run_id} is not retained by its tombstone"
-                                    ));
-                                }
-                            }
-                            (
-                                tombstone.kind(),
-                                tombstone.created_revision(),
-                                tombstone.removed_revision(),
-                                true,
-                            )
-                        } else {
-                            return Err(format!(
-                                "{prefix}.source_instance_id {authored_id} is absent from the persisted plan and its tombstones"
-                            ));
-                        };
-                        let outside_lifetime = task.source_revision < created_revision
-                            || if is_retired {
-                                task.source_revision >= latest_revision
-                            } else {
-                                task.source_revision > latest_revision
-                            };
-                        if outside_lifetime {
-                            let interval = if is_retired {
-                                format!("{}..{}", created_revision.get(), latest_revision.get())
-                            } else {
-                                format!("{}..={}", created_revision.get(), latest_revision.get())
-                            };
-                            return Err(format!(
-                                "{prefix}.source_revision {} is outside the retained analysis revision interval {interval}",
-                                task.source_revision.get()
-                            ));
+                        let judged = persisted.map_or_else(
+                            || {
+                                Err(format!(
+                                    "runs[{run_idx}].prepared_receipt.simulation_plan_id {plan_id} is absent from the persisted plan catalog"
+                                ))
+                            },
+                            |plan| held.authored_by(plan, &prefix, task, authored_id),
+                        );
+                        if judged.is_ok() {
+                            continue;
                         }
-                        // A derived task runs an analysis the plan never
-                        // authored — a declared space's points run its base
-                        // analysis, and a PSS's spectrum is a different kind
-                        // entirely — so only an authored task's tag can be
-                        // held to the authored kind. Binding the tag into the
-                        // derivation material instead would authenticate
-                        // nothing: the derivation is public and a forged record
-                        // chooses its own role and tag together. What keeps a
-                        // derived tag honest is the closed canonical protocol
-                        // the receipt layer enforces, and the positional
-                        // result-prefix check that pairs each retained result
-                        // with the task whose family it claims.
-                        if task.derived_from.is_none() && !kind.prepares_tag(task.analysis_kind_tag)
-                        {
-                            return Err(format!(
-                                "{prefix}.analysis_kind_tag does not match persisted {kind} analysis"
-                            ));
+                        // A run of a test or analyses changed since the last
+                        // save is held to the plan it was prepared from,
+                        // which its record keeps whole as the run started:
+                        // its results are kept before the plan is saved, as
+                        // ADE keeps a run's results whether or not its state
+                        // was saved.
+                        let kept = kept.get_or_insert_with(|| kept_plan(run, plan_id));
+                        if kept.as_ref().is_some_and(|plan| {
+                            held.authored_by(plan, &prefix, task, authored_id).is_ok()
+                        }) {
+                            continue;
                         }
+                        return judged;
                     }
                 }
                 AnalysisResultSourceDomain::ManualDeck => {
@@ -1207,6 +1163,110 @@ fn format_lcv_segments(reference: &CellViewRef) -> String {
 
 fn project_view_requires_schematic_buffer(view_type: ViewType) -> bool {
     matches!(view_type, ViewType::Schematic | ViewType::Testbench)
+}
+
+/// The plan the run `run` kept as it started, when it is the plan
+/// `plan_id` its receipt names: the test it was prepared from, written whole
+/// into the run's record.
+fn kept_plan(
+    run: &ProjectSimulationRun,
+    plan_id: SimulationPlanId,
+) -> Option<rspice_simulation_contract::plan_model::SimulationPlan> {
+    let kept = run.setup.as_ref().filter(|kept| kept.test == plan_id)?;
+    let setup = rspice_simulation_contract::run_setup::TestSetup::read(kept).ok()?;
+    let plan = setup.document.analysis_plan;
+    (plan.id() == plan_id).then_some(plan)
+}
+
+/// A run whose receipt's tasks are held to a plan.
+struct TaskHolder<'a> {
+    run_idx: usize,
+    run_id: Option<RunId>,
+    /// The authored identities the run holds results of.
+    produced_task_ids: &'a HashSet<AnalysisInstanceId>,
+}
+
+impl TaskHolder<'_> {
+    /// Whether `plan` authored the analysis `task` ran, `authored_id`, at the
+    /// revision it ran and of the kind its tag names: an analysis the plan
+    /// holds, or one it retired that keeps this run among its results.
+    fn authored_by(
+        &self,
+        plan: &rspice_simulation_contract::plan_model::SimulationPlan,
+        prefix: &str,
+        task: &ProjectPreparedRunTaskReceipt,
+        authored_id: AnalysisInstanceId,
+    ) -> Result<(), String> {
+        let run_idx = self.run_idx;
+        let (kind, created_revision, latest_revision, is_retired) = if let Some(instance) =
+            plan.instance(authored_id)
+        {
+            (
+                instance.kind(),
+                instance.created_revision(),
+                plan.revision(),
+                false,
+            )
+        } else if let Some(tombstone) = plan
+            .tombstones()
+            .iter()
+            .find(|tombstone| tombstone.id() == authored_id)
+        {
+            if self.produced_task_ids.contains(&task.source_instance_id) {
+                let run_id = self.run_id.ok_or_else(|| {
+                    format!("runs[{run_idx}] has prepared provenance but no stable run id")
+                })?;
+                if !tombstone.prior_run_ids().contains(&run_id) {
+                    return Err(format!(
+                        "{prefix}.source_instance_id identifies retired analysis {authored_id}, but run {run_id} is not retained by its tombstone"
+                    ));
+                }
+            }
+            (
+                tombstone.kind(),
+                tombstone.created_revision(),
+                tombstone.removed_revision(),
+                true,
+            )
+        } else {
+            return Err(format!(
+                "{prefix}.source_instance_id {authored_id} is absent from the persisted plan and its tombstones"
+            ));
+        };
+        let outside_lifetime = task.source_revision < created_revision
+            || if is_retired {
+                task.source_revision >= latest_revision
+            } else {
+                task.source_revision > latest_revision
+            };
+        if outside_lifetime {
+            let interval = if is_retired {
+                format!("{}..{}", created_revision.get(), latest_revision.get())
+            } else {
+                format!("{}..={}", created_revision.get(), latest_revision.get())
+            };
+            return Err(format!(
+                "{prefix}.source_revision {} is outside the retained analysis revision interval {interval}",
+                task.source_revision.get()
+            ));
+        }
+        // A derived task runs an analysis the plan never authored — a
+        // declared space's points run its base analysis, and a PSS's
+        // spectrum is a different kind entirely — so only an authored task's
+        // tag can be held to the authored kind. Binding the tag into the
+        // derivation material instead would authenticate nothing: the
+        // derivation is public and a forged record chooses its own role and
+        // tag together. What keeps a derived tag honest is the closed
+        // canonical protocol the receipt layer enforces, and the positional
+        // result-prefix check that pairs each retained result with the task
+        // whose family it claims.
+        if task.derived_from.is_none() && !kind.prepares_tag(task.analysis_kind_tag) {
+            return Err(format!(
+                "{prefix}.analysis_kind_tag does not match persisted {kind} analysis"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The authored plan instance a persisted receipt task must be closed over.

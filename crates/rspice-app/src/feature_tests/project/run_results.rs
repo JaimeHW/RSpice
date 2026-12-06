@@ -262,3 +262,49 @@ fn save_after_a_run_says_nothing_to_save() {
     assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");
     remove(&path);
 }
+
+/// A run of a plan changed since the last save keeps its results all the
+/// same: they are written to the file as the run ends, with nothing said
+/// against them, and the project opened again without that change still
+/// holds the run.
+#[test]
+fn a_run_of_an_unsaved_plan_change_is_written_and_opens_with_the_project() {
+    use rspice_app_state::simulation::plan::AnalysisKind;
+    use rspice_app_state::workbench::app_state::design_history::SetupParts;
+
+    let (mut user, path) = saved_example("run-results-unsaved-plan");
+    // The reader adds an operating point on the Setup tab and saves nothing.
+    let model = &mut user.app.state.model;
+    let step = model.setup_snapshot(SetupParts::ANALYSES);
+    model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a plan")
+        .insert(AnalysisKind::OperatingPoint)
+        .expect("an operating point can be planned");
+    model.record_setup_change("Analyses", step);
+    user.settle();
+    assert!(has_unsaved_changes_fresh(&user.app.state));
+
+    run(&mut user);
+    let refused = |app: &RSpiceApp| {
+        app.state
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message.contains("not written to the project file"))
+    };
+    user.wait_for("the results written", |app| {
+        (!results_unsaved(&app.state) && app.state.platform.results_save.is_none()) || refused(app)
+    });
+    assert!(!refused(&user.app), "nothing is said against the results");
+    assert!(
+        has_unsaved_changes_fresh(&user.app.state),
+        "the plan's change is still the reader's to save"
+    );
+    let ran = run_ids(&user.app);
+    drop(user);
+
+    assert_eq!(run_ids(&reopened(&path)), ran, "the run is in the file");
+    remove(&path);
+}

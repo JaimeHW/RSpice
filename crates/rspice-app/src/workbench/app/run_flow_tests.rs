@@ -1909,6 +1909,20 @@ fn run_chooses_again_from_the_sources_until_the_plan_is_edited() {
             .contains("Run chose Transient, 50 ms: five periods of V1")),
         "the choice is stated"
     );
+    // The results of both runs are written as the plan Run chose stands,
+    // unsaved, with nothing said against them.
+    let refused = |app: &RSpiceApp| {
+        app.state
+            .model
+            .log_buffer
+            .entries()
+            .any(|entry| entry.message.contains("not written to the project file"))
+    };
+    user.wait_for("the results written", |app| {
+        !rspice_app_services::workbench::lifecycle::project_lifecycle::results_unsaved(&app.state)
+            || refused(app)
+    });
+    assert!(!refused(&user.app), "the results are written");
     // Saving the project keeps the plan Run chose, and the operating point
     // it retired keeps the run that solved it.
     let saved = user.app.state.save_project_scope(
