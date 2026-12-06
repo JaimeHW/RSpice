@@ -153,9 +153,10 @@ def run(browser, fault, cancel_startup=False):
     browser.click(run_deck_label(browser), "button")
 
     # A finished run is a done task on the Runs tab. The run ends on the
-    # Netlist, which opens the dock on the run's Plot page, so the Runs tab is
-    # a tab away. Press the tab until the row shows: a press opens the dock on
-    # its page wherever the reader stands and changes nothing on an open one.
+    # Netlist, and an operating point alone opens no Plot page, so the Runs
+    # tab may be closed. Press the tab until the row shows: a press opens the
+    # dock on its page wherever the reader stands and changes nothing on an
+    # open one.
     def completed():
         shown = controls(browser.snapshot())
         if any(control["label"].startswith("Run: 2, ") and "State: Done" in control["label"]

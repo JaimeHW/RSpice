@@ -71,20 +71,20 @@ fn press_run_deck(replay: &mut Replay) {
 }
 
 /// `author_deck` and the native half of `run`: the editor takes the typed
-/// deck, one press of Run checks and runs it, the finished run shows on the
-/// dock's Plot tab under the editor, and a press of the Runs tab shows its
-/// done task there.
+/// deck, one press of Run checks and runs it, the finished operating point
+/// opens no Plot page under the editor, as it has nothing to plot, and a press
+/// of the Runs tab shows its done task there.
 #[test]
 fn the_engine_recovery_script_authors_and_runs_its_deck() {
     let mut replay = Replay::new();
     author_deck(&mut replay);
 
     press_run_deck(&mut replay);
-    // The run ends where Run was pressed: the Netlist stays in front, and the
-    // dock opens on the run's Plot page under the editor. Results opens only
-    // when the reader asks for it. The script reads the done task through a
-    // press of the Runs tab, which opens the dock on that page wherever the
-    // reader stands.
+    // The run ends where Run was pressed: the Netlist stays in front, and an
+    // operating point alone opens no Plot page under the editor. Results
+    // opens only when the reader asks for it. The script reads the done task
+    // through a press of the Runs tab, which opens the dock on that page
+    // wherever the reader stands.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !replay
         .app
@@ -110,8 +110,8 @@ fn the_engine_recovery_script_authors_and_runs_its_deck() {
         "the finished run leaves the reader on the Netlist"
     );
     assert!(
-        replay.app.state.workbench.dock_shows(ConsolePage::Plot),
-        "the finished run shows on the dock's Plot tab"
+        !replay.app.state.workbench.dock_shows(ConsolePage::Plot),
+        "an operating point alone opens no Plot page"
     );
     let runs = replay
         .frames(Vec::new())
