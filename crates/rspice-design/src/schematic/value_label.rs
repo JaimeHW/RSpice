@@ -136,30 +136,56 @@ fn format_ac_source_label(params: &HashMap<String, String>, primary: &str, unit:
     lines.join("\n")
 }
 
-fn format_pulse_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
-    let unit = if is_voltage { "V" } else { "A" };
-    let low_default = "0";
-    let high_default = if is_voltage { "1" } else { "1m" };
+/// The two levels a PULSE or EXP source moves between, as the card names
+/// them: V1 (I1) it starts at, V2 (I2) it goes to. They are named by their
+/// card position, never low and high: either may be the greater.
+struct Levels<'a> {
+    names: [&'static str; 2],
+    values: [&'a str; 2],
+    unit: &'static str,
+}
 
-    let low = get_param_with_aliases(
-        params,
-        if is_voltage { &["v1"] } else { &["i1"] },
-        primary,
-        low_default,
-    );
-    let high = get_param_with_aliases(
-        params,
-        if is_voltage { &["v2"] } else { &["i2"] },
-        "",
-        high_default,
-    );
+fn levels<'a>(
+    params: &'a HashMap<String, String>,
+    primary: &'a str,
+    is_voltage: bool,
+) -> Levels<'a> {
+    let (names, keys, unit, pulsed_default) = if is_voltage {
+        (["V1", "V2"], [["v1"], ["v2"]], "V", "1")
+    } else {
+        (["I1", "I2"], [["i1"], ["i2"]], "A", "1m")
+    };
+    Levels {
+        names,
+        values: [
+            get_param_with_aliases(params, &keys[0], primary, "0"),
+            get_param_with_aliases(params, &keys[1], "", pulsed_default),
+        ],
+        unit,
+    }
+}
+
+impl Levels<'_> {
+    /// One annotation line per level: "V1: 5 V".
+    fn lines(&self) -> [String; 2] {
+        [0, 1].map(|index| {
+            format!(
+                "{}: {} {}",
+                self.names[index], self.values[index], self.unit
+            )
+        })
+    }
+}
+
+fn format_pulse_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
+    let [initial, pulsed] = levels(params, primary, is_voltage).lines();
     let width = get_param_with_aliases(params, &["pw"], "", "1u");
     let period = get_param_with_aliases(params, &["per", "period"], "", "2u");
 
     let mut lines = vec![
         "PULSE".to_string(),
-        format!("Low: {} {}", low, unit),
-        format!("High: {} {}", high, unit),
+        initial,
+        pulsed,
         format!("PW: {}", width),
         format!("PER: {}", period),
     ];
@@ -292,22 +318,7 @@ fn format_pwl_file_label(params: &HashMap<String, String>, primary: &str) -> Str
 }
 
 fn format_exp_label(params: &HashMap<String, String>, primary: &str, is_voltage: bool) -> String {
-    let unit = if is_voltage { "V" } else { "A" };
-    let low_default = "0";
-    let high_default = if is_voltage { "1" } else { "1m" };
-
-    let low = get_param_with_aliases(
-        params,
-        if is_voltage { &["v1"] } else { &["i1"] },
-        primary,
-        low_default,
-    );
-    let high = get_param_with_aliases(
-        params,
-        if is_voltage { &["v2"] } else { &["i2"] },
-        "",
-        high_default,
-    );
+    let [initial, pulsed] = levels(params, primary, is_voltage).lines();
     let td1 = get_param_with_aliases(params, &["td1"], "", "0");
     let tau1 = get_param_with_aliases(params, &["tau1"], "", "1u");
     let td2 = get_param_with_aliases(params, &["td2"], "", "5u");
@@ -315,8 +326,8 @@ fn format_exp_label(params: &HashMap<String, String>, primary: &str, is_voltage:
 
     [
         "EXP".to_string(),
-        format!("Low: {} {}", low, unit),
-        format!("High: {} {}", high, unit),
+        initial,
+        pulsed,
         format!("TD1: {}", td1),
         format!("TAU1: {}", tau1),
         format!("TD2: {}", td2),
