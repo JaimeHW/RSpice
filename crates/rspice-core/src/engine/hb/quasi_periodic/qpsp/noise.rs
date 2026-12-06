@@ -168,6 +168,7 @@ impl Engine {
             point,
             grid.clone(),
             excluded,
+            "qpsp",
             abort,
         )?;
         // The reported sidebands come first, so the reported block of the

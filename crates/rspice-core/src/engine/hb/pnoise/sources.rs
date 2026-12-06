@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// The token a cyclostationary noise analysis, `"pnoise"`, `"qpnoise"` or
+/// `"qpsp"`, refuses the noise it cannot fold by.
+pub(in crate::engine::hb) fn colored_noise_token(analysis: &str) -> &'static str {
+    match analysis {
+        "qpnoise" => "analysis.qpnoise.colored_noise",
+        "qpsp" => "analysis.qpsp.colored_noise",
+        _ => "analysis.pnoise.colored_noise",
+    }
+}
+
 impl Engine {
     pub(in crate::engine::hb) fn validate_periodic_noise_circuit(
         &self,
@@ -16,31 +26,18 @@ impl Engine {
         analysis: &str,
     ) -> Result<(), SimulationError> {
         validate_resistor_noise_metadata(circuit)?;
-        // Quasi-periodic analysis samples generated models' F and Q, but its
-        // noise catalog samples no generated model's noise sources: a noisy
-        // one would be left out of the result.
-        if analysis == "qpnoise"
-            && let Some(summary) =
-                periodic_capability::summarize(&periodic_capability::generated_noise_gaps(circuit))
-        {
-            return Err(SimulationError::unsupported_capability(
-                "analysis.qpnoise.veriloga_noise",
-                format!("driven qpnoise does not sample the noise of {summary}"),
-            ));
-        }
+        // A generated model's noise is refused here by the same gaps on
+        // either orbit: quasi-periodic noise samples it at each point of its
+        // lattice as periodic noise does at each collocation sample.
         let mut gaps = periodic_capability::cyclostationary_noise_gaps(circuit);
-        // Quasi-periodic noise samples the native devices alone; a code
-        // model's port noise would be left out of its catalog.
-        if analysis == "qpnoise" {
+        // Quasi-periodic noise samples no code model's port noise; it would
+        // be left out of its catalog.
+        if analysis != "pnoise" {
             gaps.extend(periodic_capability::code_model_port_noise_gaps(circuit));
         }
         if let Some(summary) = periodic_capability::summarize(&gaps) {
             return Err(SimulationError::unsupported_capability(
-                if analysis == "qpnoise" {
-                    "analysis.qpnoise.colored_noise"
-                } else {
-                    "analysis.pnoise.colored_noise"
-                },
+                colored_noise_token(analysis),
                 format!(
                     "driven {analysis} requires exact cyclostationary colored-noise folding, which is not implemented for {summary}"
                 ),

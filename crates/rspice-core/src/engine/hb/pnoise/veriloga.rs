@@ -29,17 +29,20 @@ use crate::engine::transient::device_noise::processes::{
 use rspice_veriloga_runtime::GeneratedPeriodicFrame;
 use std::collections::BTreeMap;
 
-/// The token every refused Verilog-A noise process carries: the same one
-/// the structural cyclostationary gaps raise.
-const COLORED_NOISE: &str = "analysis.pnoise.colored_noise";
-
-/// `process` refused by instance, module and mechanism.
-fn refused(process: &CollectedNoiseProcess, reason: &str) -> SimulationError {
+/// `process` refused by instance, module and mechanism, for `analysis`
+/// (`"pnoise"`, `"qpnoise"` or `"qpsp"`), under the token its structural
+/// cyclostationary gaps raise.
+fn refused(process: &CollectedNoiseProcess, analysis: &str, reason: &str) -> SimulationError {
+    let folding = match analysis {
+        "qpnoise" => "quasi-periodic noise",
+        "qpsp" => "QPSP noise",
+        _ => "periodic noise",
+    };
     UnsupportedCapabilityError::new(
-        COLORED_NOISE,
+        colored_noise_token(analysis),
         format!(
-            "periodic noise cannot fold Verilog-A noise process '{}' of instance '{}' (module \
-             '{}'): {reason}",
+            "{folding} cannot fold Verilog-A noise process '{}' of instance '{}' (module '{}'): \
+             {reason}",
             process.mechanism, process.instance, process.module
         ),
     )
@@ -89,6 +92,7 @@ fn sampled(
     process: &CollectedNoiseProcess,
     shifted: &CollectedNoiseProcess,
     num_nodes: usize,
+    analysis: &str,
 ) -> Result<Option<(ProcessRows, Option<Value>, ScaledNonnegative)>, SimulationError> {
     if process.injections.len() != shifted.injections.len()
         || process
@@ -99,6 +103,7 @@ fn sampled(
     {
         return Err(refused(
             process,
+            analysis,
             "it reaches the circuit through a gain that varies with frequency",
         ));
     }
@@ -108,6 +113,7 @@ fn sampled(
         NoiseProcessSpectrum::Table { .. } => {
             return Err(refused(
                 process,
+                analysis,
                 "a noise table has no cyclostationary form",
             ));
         }
@@ -273,70 +279,135 @@ impl GeneratedNoiseSamples {
     }
 }
 
+/// Every runtime and generated Verilog-A noise process, sampled over one
+/// orbit sample by sample, each tracked as one waveform. A generated model's
+/// noise is evaluated on the orbit sampler's own copy of the instance, at the
+/// orbit's value of every operator site it carries as an unknown of its own,
+/// at each sample, as the sampler of the model is. Periodic noise feeds it
+/// harmonic balance's or shooting's collocation samples; quasi-periodic
+/// noise the points of its lattice of independent tone phases.
+pub(in crate::engine::hb) struct VerilogANoiseSampler<'a> {
+    circuit: &'a CircuitData,
+    analysis: &'static str,
+    num_nodes: usize,
+    frequency: Value,
+    waveforms: BTreeMap<NoiseProcessKey, NativeNoiseWaveform>,
+    generated: GeneratedNoiseSamples,
+}
+
+impl<'a> VerilogANoiseSampler<'a> {
+    /// A sampler of `circuit`'s processes over `solver`'s orbit for
+    /// `analysis` (`"pnoise"`, `"qpnoise"` or `"qpsp"`), which its refusals
+    /// name, whose gains it checks at `frequency` and at 2.5 times it;
+    /// `None` when the circuit holds no noise process.
+    pub(in crate::engine::hb) fn new(
+        circuit: &'a CircuitData,
+        solver: &HbSolver,
+        frequency: Value,
+        analysis: &'static str,
+    ) -> Result<Option<Self>, SimulationError> {
+        if !has_structural_noise_processes(circuit) {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            circuit,
+            analysis,
+            num_nodes: circuit.num_nodes(),
+            frequency,
+            waveforms: BTreeMap::new(),
+            generated: GeneratedNoiseSamples::new(circuit, solver)?,
+        }))
+    }
+
+    /// Sample `time` of `count`, at `solution` over the orbit's unknowns:
+    /// every node voltage, then every MNA branch current and carried
+    /// operator output.
+    pub(in crate::engine::hb) fn sample(
+        &mut self,
+        time: usize,
+        count: usize,
+        solution: &[Value],
+    ) -> Result<(), SimulationError> {
+        // A gain the same at two unrelated frequencies, and real, has no
+        // reactive or filtered part.
+        let frequency = self.frequency;
+        self.generated.prepare(solution);
+        let orbit = self.generated.orbit();
+        let processes = collect_noise_processes_on_orbit(self.circuit, solution, frequency, orbit)?;
+        let shifted =
+            collect_noise_processes_on_orbit(self.circuit, solution, 2.5 * frequency, orbit)?;
+        for process in &processes {
+            let Some(other) = shifted.iter().find(|other| other.key() == process.key()) else {
+                return Err(refused(
+                    process,
+                    self.analysis,
+                    "it is active at one frequency and not another",
+                ));
+            };
+            let Some((rows, exponent, power)) =
+                sampled(process, other, self.num_nodes, self.analysis)?
+            else {
+                continue;
+            };
+            let waveform =
+                self.waveforms
+                    .entry(process.key())
+                    .or_insert_with(|| NativeNoiseWaveform {
+                        name: process.describe(),
+                        nodes: rows.nodes,
+                        further_rows: rows.further.clone(),
+                        frequency_exponent: exponent,
+                        samples: vec![ScaledNonnegative::ZERO; count],
+                    });
+            if !rows.reach_as(waveform) {
+                return Err(refused(
+                    process,
+                    self.analysis,
+                    "it moves between circuit rows, or changes its proportion across them, over \
+                     the orbit",
+                ));
+            }
+            if waveform.frequency_exponent != exponent {
+                return Err(refused(
+                    process,
+                    self.analysis,
+                    "its spectral law changes over the orbit",
+                ));
+            }
+            waveform.samples[time] = power;
+        }
+        Ok(())
+    }
+
+    /// Every process's waveform over the orbit, in process order, but those
+    /// that reach no row.
+    pub(in crate::engine::hb) fn finish(self) -> Vec<NativeNoiseWaveform> {
+        self.waveforms
+            .into_values()
+            .filter(|waveform| {
+                waveform.nodes[0] != waveform.nodes[1] || !waveform.further_rows.is_empty()
+            })
+            .collect()
+    }
+}
+
 impl Engine {
     /// Every runtime and generated Verilog-A noise process, sampled over the
-    /// retained orbit. A generated model's noise is evaluated on harmonic
-    /// balance's own sampled copy of the instance, at the orbit's value of
-    /// every operator site harmonic balance carries as an unknown of its own,
-    /// at each sample, as harmonic balance's sampler of the model is.
+    /// retained orbit by [`VerilogANoiseSampler`].
     pub(in crate::engine::hb) fn veriloga_periodic_noise_sources(
         circuit: &CircuitData,
         solver: &mut HbSolver,
         state: &HbSolverState,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<PeriodicNoiseSource>, SimulationError> {
-        if !has_structural_noise_processes(circuit) {
+        let Some(mut sampler) =
+            VerilogANoiseSampler::new(circuit, solver, solver.fundamental_freq(), "pnoise")?
+        else {
             return Ok(Vec::new());
-        }
-        let num_nodes = circuit.num_nodes();
-        // A gain the same at two unrelated frequencies, and real, has no
-        // reactive or filtered part.
-        let frequency = solver.fundamental_freq();
-        let mut waveforms: BTreeMap<NoiseProcessKey, NativeNoiseWaveform> = BTreeMap::new();
-        let mut generated = GeneratedNoiseSamples::new(circuit, solver)?;
-        let mut failure = None;
-        let mut sample = |time: usize, count: usize, solution: &[Value]| {
-            generated.prepare(solution);
-            let orbit = generated.orbit();
-            let processes = collect_noise_processes_on_orbit(circuit, solution, frequency, orbit)?;
-            let shifted =
-                collect_noise_processes_on_orbit(circuit, solution, 2.5 * frequency, orbit)?;
-            for process in &processes {
-                let Some(other) = shifted.iter().find(|other| other.key() == process.key()) else {
-                    return Err(refused(
-                        process,
-                        "it is active at one frequency and not another",
-                    ));
-                };
-                let Some((rows, exponent, power)) = sampled(process, other, num_nodes)? else {
-                    continue;
-                };
-                let waveform =
-                    waveforms
-                        .entry(process.key())
-                        .or_insert_with(|| NativeNoiseWaveform {
-                            name: process.describe(),
-                            nodes: rows.nodes,
-                            further_rows: rows.further.clone(),
-                            frequency_exponent: exponent,
-                            samples: vec![ScaledNonnegative::ZERO; count],
-                        });
-                if !rows.reach_as(waveform) {
-                    return Err(refused(
-                        process,
-                        "it moves between circuit rows, or changes its proportion across them, \
-                         over the orbit",
-                    ));
-                }
-                if waveform.frequency_exponent != exponent {
-                    return Err(refused(process, "its spectral law changes over the orbit"));
-                }
-                waveform.samples[time] = power;
-            }
-            Ok(())
         };
+        let mut failure = None;
         let visited = solver.visit_periodic_samples(state, abort, |time, count, solution| {
-            sample(time, count, solution).map_err(|error| {
+            sampler.sample(time, count, solution).map_err(|error| {
                 let message = error.to_string();
                 failure = Some(error);
                 crate::analysis::HbError::InvalidCircuit(message)
@@ -351,15 +422,6 @@ impl Engine {
                 "Verilog-A periodic-noise sampling failed: {error}"
             )),
         })?;
-        sampled_noise_sources(
-            solver,
-            waveforms
-                .into_values()
-                .filter(|waveform| {
-                    waveform.nodes[0] != waveform.nodes[1] || !waveform.further_rows.is_empty()
-                })
-                .collect(),
-            abort,
-        )
+        sampled_noise_sources(solver, sampler.finish(), abort)
     }
 }

@@ -433,17 +433,22 @@ const QPSS_GENERATED_EVIDENCE: &[&str] = &[
     "tests/generated/generated_hb.rs::a_generated_mextram_reaches_xyces_quasi_periodic_orbit",
     "tests/generated/generated_hb.rs::quasi_periodic_analysis_carries_a_generated_models_operators",
     "tests/generated/generated_hb.rs::quasi_periodic_analysis_carries_a_generated_models_integrals",
-    "tests/generated/generated_hb.rs::quasi_periodic_noise_refuses_a_noisy_generated_model",
+    "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_noise",
+    "tests/generated/generated_hb.rs::a_generated_vbic_of_multiplicity_two_is_two_instances_in_quasi_periodic_noise",
+    "tests/generated/generated_hb.rs::a_generated_vbic_gives_the_native_vbics_quasi_periodic_port_noise",
+    "tests/generated/generated_hb.rs::quasi_periodic_noise_samples_a_generated_models_noise_with_its_carried_operators",
 ];
 
 /// Quasi-periodic analysis samples the generated compact models harmonic
-/// balance takes on its lattice of independent tone phases; its noise
-/// samples none of them.
+/// balance takes on its lattice of independent tone phases. Its noise, and
+/// QPSP's noise waves, sample their noise processes at each point of the
+/// lattice as periodic noise samples them over its orbit, and refuse by the
+/// same cyclostationary noise gaps the noise periodic noise refuses.
 const fn qpss_admissible_generated() -> CellSupport {
     CellSupport::Restricted {
         gate: InstanceGate::HbAdmissibleVerilogA,
         token: HB_VERILOGA_OPERATOR,
-        condition: "every generated compact model harmonic balance admits, sampled at each point of the lattice of independent tone phases, each `ddt` and `idt` it carries as unknowns of its own tied at every lattice frequency, and an `idt` whose input has a mean over the orbit refused; quasi-periodic noise refuses a model with noise sources, whose noise it does not sample",
+        condition: "every generated compact model harmonic balance admits, sampled at each point of the lattice of independent tone phases, each `ddt` and `idt` it carries as unknowns of its own tied at every lattice frequency, and an `idt` whose input has a mean over the orbit refused; quasi-periodic noise and QPSP's noise waves sample its white_noise and flicker_noise processes at each point of the lattice at the orbit's value of every operator it carries as an unknown, for a model whose noise periodic noise admits",
         evidence: QPSS_GENERATED_EVIDENCE,
     }
 }

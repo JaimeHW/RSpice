@@ -12,7 +12,7 @@
 
 mod bjt;
 mod bsim4;
-pub(super) use bjt::NativeNoiseWaveforms;
+pub(super) use bjt::{NativeNoiseWaveform, NativeNoiseWaveforms};
 mod code_models;
 mod sampled;
 mod sources;
@@ -21,6 +21,8 @@ pub use sampled::{
     PeriodicNoiseEdge, PeriodicNoiseEdgeDirection, PeriodicNoiseSamplePoint, PeriodicNoiseSampling,
     PeriodicNoiseSamplingEvidence,
 };
+use sources::colored_noise_token;
+pub(super) use veriloga::VerilogANoiseSampler;
 
 use super::*;
 use crate::abort_signal::{AbortSignal, NoAbort};

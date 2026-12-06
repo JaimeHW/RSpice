@@ -108,6 +108,7 @@ impl Engine {
                 point,
                 grid.clone(),
                 &[],
+                "qpnoise",
                 abort,
             )?)?;
         let reference = if let Some(figure) = &request.noise_figure {

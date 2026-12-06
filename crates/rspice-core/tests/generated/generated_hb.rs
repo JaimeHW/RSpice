@@ -2329,19 +2329,13 @@ fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_transfers() {
     }
 }
 
-/// Quasi-periodic noise samples no generated model's noise sources, so it
-/// refuses the generated VBIC 1.3, which declares them, by instance and
-/// model, rather than leave its noise out of the result.
-#[cfg(feature = "veriloga-model-vbic13")]
-#[test]
-fn quasi_periodic_noise_refuses_a_noisy_generated_model() {
+/// The output noise of each of the deck's `.QPNOISE` outputs at each of
+/// its offsets, offset by offset, on `engine`'s QPSS of the deck, and the
+/// names of the noise sources it sampled.
+#[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-ekv-va"))]
+fn qpnoise_spectra(engine: &Engine, netlist: &Netlist) -> (Vec<f64>, Vec<String>) {
+    use rspice_core::NoAbort;
     use rspice_core::netlist::AnalysisCommand;
-    use rspice_core::{NoAbort, SimulationError};
-    let netlist = Netlist::parse(&two_tone_vbic(
-        TWO_TONE_VBIC_CARD,
-        ".QPNOISE LIN 2 10k 100k OUT=V(c) OUTLATTICE=(0,0)\n",
-    ))
-    .expect("parse");
     let card = netlist
         .analyses
         .iter()
@@ -2350,22 +2344,149 @@ fn quasi_periodic_noise_refuses_a_noisy_generated_model() {
             _ => None,
         })
         .expect("a .QPNOISE card");
-    let engine = dialect_engine(true);
-    let point = run_qpss(&engine, &netlist);
-    let error = engine
-        .run_qpnoise_card_from_qpss_with_abort(&netlist, &card, &point, &NoAbort)
-        .expect_err("QPNOISE must refuse the generated VBIC");
-    let SimulationError::UnsupportedCapability(refusal) = &error else {
-        panic!("expected a capability refusal, got {error}");
-    };
-    assert_eq!(
-        refusal.capability, "analysis.qpnoise.veriloga_noise",
-        "{error}"
-    );
+    let point = run_qpss(engine, netlist);
+    let result = engine
+        .run_qpnoise_card_from_qpss_with_abort(netlist, &card, &point, &NoAbort)
+        .unwrap_or_else(|error| panic!("QPNOISE must run: {error}"));
+    let noise = result
+        .total_covariances
+        .iter()
+        .flat_map(|covariance| {
+            (0..covariance.outputs)
+                .map(move |output| covariance.values[output * covariance.outputs + output].re)
+        })
+        .collect::<Vec<_>>();
     assert!(
-        refusal.detail.contains("generated Verilog-A instance 'Q1'")
-            && refusal.detail.contains("vbic13"),
-        "{error}"
+        !noise.is_empty() && noise.iter().all(|value| value.is_finite() && *value > 0.0),
+        "{noise:?}"
+    );
+    let sources = result
+        .sources
+        .iter()
+        .map(|source| source.name.clone())
+        .collect();
+    (noise, sources)
+}
+
+/// The largest gap between `values` and `references`, each relative to its
+/// reference.
+#[cfg(any(feature = "veriloga-model-vbic13", feature = "veriloga-model-ekv-va"))]
+fn largest_relative_gap(values: &[f64], references: &[f64]) -> f64 {
+    assert_eq!(values.len(), references.len());
+    values
+        .iter()
+        .zip(references)
+        .map(|(value, reference)| (value - reference).abs() / reference.abs())
+        .fold(0.0, f64::max)
+}
+
+/// QPNOISE of V(c) at the DC line, the 1 MHz tone and the 0.3 MHz
+/// difference, at four offsets from 10 kHz to 370 kHz. No offset is a
+/// multiple of 100 kHz, so no sideband of a flicker source folds onto zero
+/// frequency, where its density is singular.
+#[cfg(feature = "veriloga-model-vbic13")]
+const VBIC_QPNOISE: &str =
+    ".QPNOISE LIN 4 10k 370k OUTS=((V(c),(0,0)),(V(c),(1,0)),(V(c),(-1,1)))\n";
+
+/// Quasi-periodic noise samples the generated VBIC 1.3's noise processes at
+/// each point of its lattice of independent tone phases, as periodic noise
+/// samples them at each collocation sample. On the two-tone stage's full
+/// card, and on the card with flicker noise added, the noise of V(c) at its
+/// DC line, at the 1 MHz tone and at the 0.3 MHz difference is the native
+/// VBIC's within 1e-3 at every offset (measured 1.1e-5, and 9.8e-6 with
+/// flicker noise).
+#[cfg(feature = "veriloga-model-vbic13")]
+#[test]
+fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_noise() {
+    for card in [
+        TWO_TONE_VBIC_CARD.to_owned(),
+        format!("{TWO_TONE_VBIC_CARD} kfn=1e-12 afn=1"),
+    ] {
+        let netlist = Netlist::parse(&two_tone_vbic(&card, VBIC_QPNOISE)).expect("parse");
+        let (generated, _) = qpnoise_spectra(&dialect_engine(true), &netlist);
+        let (native, _) = qpnoise_spectra(&dialect_engine(false), &netlist);
+        let gap = largest_relative_gap(&generated, &native);
+        eprintln!("QPNOISE generated against native VBIC on '{card}': gap {gap:.3e}");
+        assert!(
+            gap <= 1e-3,
+            "on '{card}': generated {generated:?} against native {native:?}"
+        );
+    }
+}
+
+/// A generated VBIC 1.3 of multiplicity 2 is two instances in parallel: the
+/// model defines `__VAMS_COMPACT_MODELING__`, so its multiplicity scales
+/// each noise power once. On the two-tone stage with half the load, which
+/// keeps each device's bias, QPNOISE of V(c) at multiplicity 2 equals that
+/// of two instances within 1e-6 at every output and offset (measured
+/// 7.6e-10). Native VBIC 1.3 and Xyce scale the power by the square of the
+/// multiplicity, so neither is the reference.
+#[cfg(feature = "veriloga-model-vbic13")]
+#[test]
+fn a_generated_vbic_of_multiplicity_two_is_two_instances_in_quasi_periodic_noise() {
+    let stage =
+        two_tone_vbic(TWO_TONE_VBIC_CARD, VBIC_QPNOISE).replace("RC vcc c 2k", "RC vcc c 1k");
+    let multiple =
+        Netlist::parse(&stage.replace("Q1 c b 0 qn\n", "Q1 c b 0 qn m=2\n")).expect("parse");
+    let pair = Netlist::parse(&stage.replace("Q1 c b 0 qn\n", "Q1 c b 0 qn\nQ2 c b 0 qn\n"))
+        .expect("parse");
+    let (multiple, _) = qpnoise_spectra(&dialect_engine(true), &multiple);
+    let (pair, _) = qpnoise_spectra(&dialect_engine(true), &pair);
+    let gap = largest_relative_gap(&multiple, &pair);
+    eprintln!("QPNOISE of the generated VBIC at m=2 against two instances: gap {gap:.3e}");
+    assert!(
+        gap <= 1e-6,
+        "m=2 {multiple:?} against two instances {pair:?}"
+    );
+}
+
+/// QPSP's noise waves sample the generated VBIC 1.3's noise as QPNOISE
+/// does. On the two-tone stage with a 50 Ohm port at its base and one at
+/// its collector, every noise-wave correlation between the ports at the DC
+/// line and the 1 MHz tone is the native VBIC's within 1e-3 of the largest
+/// (measured 9.1e-6).
+#[cfg(feature = "veriloga-model-vbic13")]
+#[test]
+fn a_generated_vbic_gives_the_native_vbics_quasi_periodic_port_noise() {
+    use rspice_core::NoAbort;
+    use rspice_core::netlist::AnalysisCommand;
+    let netlist = Netlist::parse(&two_tone_vbic(
+        TWO_TONE_VBIC_CARD,
+        "P1 in 0 portnum=1 z0=50\nCIN in b 1n\nP2 out 0 portnum=2 z0=50\nCOUT c out 1n\n\
+         .QPSP LIN 2 10k 100k LATTICES=((0,0),(1,0)) DONOISE=YES\n",
+    ))
+    .expect("parse");
+    let card = netlist
+        .analyses
+        .iter()
+        .find_map(|analysis| match analysis {
+            AnalysisCommand::Qpsp(card) => Some(card.as_ref().clone()),
+            _ => None,
+        })
+        .expect("a .QPSP card");
+    let correlations = |xyce: bool| {
+        let engine = dialect_engine(xyce);
+        let point = run_qpss(&engine, &netlist);
+        engine
+            .run_qpsp_card_from_qpss_with_abort(&netlist, &card, &point, &NoAbort)
+            .unwrap_or_else(|error| panic!("QPSP must run: {error}"))
+            .noise_correlations
+            .expect("the noise waves")
+            .concat()
+    };
+    let (generated, native) = (correlations(true), correlations(false));
+    assert_eq!(generated.len(), native.len());
+    let scale = native.iter().map(|value| value.norm()).fold(0.0, f64::max);
+    assert!(scale > 0.0);
+    let gap = generated
+        .iter()
+        .zip(&native)
+        .map(|(twin, reference)| (twin - reference).norm() / scale)
+        .fold(0.0, f64::max);
+    eprintln!("QPSP noise waves of the generated against the native VBIC: gap {gap:.3e}");
+    assert!(
+        gap <= 1e-3,
+        "generated {generated:?} against native {native:?}"
     );
 }
 
@@ -2431,6 +2552,78 @@ fn quasi_periodic_analysis_carries_a_generated_models_operators() {
             "the stage must mix the tones for the solve to mean anything"
         );
     }
+}
+
+/// Quasi-periodic noise samples the generated EKV 2.6's thermal and flicker
+/// noise at each point of its lattice, with the orbit's value of each
+/// operator site it carries as an unknown of its own; LEVEL=260 routes the
+/// MOSFET card to it. On the two-tone stage with noiseless resistors and the
+/// second tone silent, the noise of V(d) at the DC line is periodic noise's
+/// on harmonic balance's orbit within 1e-6 at each offset (measured
+/// 3.5e-16).
+#[cfg(feature = "veriloga-model-ekv-va")]
+#[test]
+fn quasi_periodic_noise_samples_a_generated_models_noise_with_its_carried_operators() {
+    use rspice_core::NoAbort;
+    let (f1, f2) = (100.0e6, 130.0e6);
+    let analyses = format!(
+        ".QPSS {f1} {f2} HARMS=(8,1)\n\
+         .QPNOISE LIN 4 10k 370k OUTS=((V(d),(0,0)),(V(d),(1,0)),(V(d),(-1,1)))\n"
+    );
+    let deck = two_tone_ekv(f1, f2, 0.0, &analyses)
+        .replace("RG g2 g 10k\n", "RG g2 g 10k noisy=0\n")
+        .replace("RD vdd d 1k\n", "RD vdd d 1k noisy=0\n")
+        .replace(
+            "XM d g 0 0 ekv_va\n",
+            "M1 d g 0 0 nm\n.model nm nmos (level=260 kf=1e-24)\n",
+        );
+    let quiet = Netlist::parse(&deck).expect("parse");
+    let (quasi_periodic, sources) = qpnoise_spectra(&engine(), &quiet);
+    for mechanism in ["thermal", "flicker"] {
+        assert!(
+            sources.iter().any(|name| {
+                let name = name.to_ascii_lowercase();
+                name.starts_with("m1:") && name.contains(mechanism)
+            }),
+            "the EKV's {mechanism} noise among {sources:?}"
+        );
+    }
+    // Periodic noise folding eight sidebands needs sixteen harmonics.
+    let hb = engine()
+        .run_hb(
+            &quiet,
+            HbConfig::new(f1).with_harmonics(16).with_tolerance(1e-9),
+        )
+        .unwrap_or_else(|error| panic!("HB must run: {error}"));
+    let offsets = [10.0e3, 130.0e3, 250.0e3, 370.0e3];
+    let periodic = engine()
+        .run_pnoise_from_hb_request_with_abort(
+            &quiet,
+            &rspice_core::engine::PeriodicNoiseRequest {
+                sampling: None,
+                offsets: &offsets,
+                output_node: "d",
+                output_ref: None,
+                input_source: None,
+                max_sideband: 8,
+                sidebands: rspice_core::engine::PeriodicNoiseSidebands {
+                    input: 0,
+                    output: 0,
+                },
+            },
+            &hb.operating_point,
+            &NoAbort,
+        )
+        .unwrap_or_else(|error| panic!("pnoise must run: {error}"))
+        .output_noise;
+    let at_dc = quasi_periodic
+        .iter()
+        .step_by(3)
+        .copied()
+        .collect::<Vec<_>>();
+    let gap = largest_relative_gap(&at_dc, &periodic);
+    eprintln!("EKV QPNOISE at the DC line against PNOISE: gap {gap:.3e}");
+    assert!(gap <= 1e-6, "QPNOISE {at_dc:?} against PNOISE {periodic:?}");
 }
 
 /// Quasi-periodic analysis carries PSP's non-quasi-static charges, each an

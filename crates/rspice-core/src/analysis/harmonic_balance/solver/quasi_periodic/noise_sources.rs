@@ -192,10 +192,65 @@ impl HbSolver {
         {
             return Ok(());
         }
+        self.visit_quasi_periodic_samples_with_abort(
+            grid,
+            orbit,
+            limits,
+            abort,
+            |solver, phase, count, solution, remaining| {
+                for bjt in &mut solver.native_bjts {
+                    abort_if_requested(abort)?;
+                    bjt.update_mna_static_probe(solution);
+                }
+                for device in &mut solver.native_bsim3 {
+                    abort_if_requested(abort)?;
+                    device
+                        .update_periodic_noise_probe(solution)
+                        .map_err(noise_error)?;
+                }
+                for device in &mut solver.native_bsim4 {
+                    abort_if_requested(abort)?;
+                    device
+                        .update_periodic_noise_probe(solution)
+                        .map_err(noise_error)?;
+                }
+                for device in &mut solver.native_mos {
+                    device.update_periodic_noise_probe(solution);
+                }
+                visit(
+                    phase,
+                    count,
+                    (
+                        &solver.native_bjts,
+                        &solver.native_bsim3,
+                        &solver.native_bsim4,
+                        &solver.native_mos,
+                    ),
+                    solution,
+                    remaining,
+                )
+            },
+        )
+    }
+
+    /// Visit every independent phase of the lattice as one solution over the
+    /// complete MNA basis: every node voltage, then every periodic MNA
+    /// branch current and carried operator output. The callback receives the
+    /// solver, the phase, the phase count, the solution and the remaining
+    /// value budget after the live real-orbit workspace.
+    pub(crate) fn visit_quasi_periodic_samples_with_abort(
+        &mut self,
+        grid: Arc<QuasiPeriodicGrid>,
+        orbit: &[Vec<Complex64>],
+        limits: &ResourceLimits,
+        abort: &dyn AbortSignal,
+        mut visit: impl FnMut(&mut Self, usize, usize, &[Value], &ResourceLimits) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        abort_if_requested(abort)?;
         self.validate_quasi_periodic_response()?;
         if orbit.len() != self.unknowns() {
             return Err(noise_error(
-                "native noise orbit differs from complete MNA basis",
+                "noise orbit differs from the complete MNA basis",
             ));
         }
         ResourceLimitError::ensure(
@@ -229,37 +284,7 @@ impl HbSolver {
                 }
                 *value = wave[phase];
             }
-            for bjt in &mut self.native_bjts {
-                abort_if_requested(abort)?;
-                bjt.update_mna_static_probe(&solution);
-            }
-            for device in &mut self.native_bsim3 {
-                abort_if_requested(abort)?;
-                device
-                    .update_periodic_noise_probe(&solution)
-                    .map_err(noise_error)?;
-            }
-            for device in &mut self.native_bsim4 {
-                abort_if_requested(abort)?;
-                device
-                    .update_periodic_noise_probe(&solution)
-                    .map_err(noise_error)?;
-            }
-            for device in &mut self.native_mos {
-                device.update_periodic_noise_probe(&solution);
-            }
-            visit(
-                phase,
-                grid.sample_count(),
-                (
-                    &self.native_bjts,
-                    &self.native_bsim3,
-                    &self.native_bsim4,
-                    &self.native_mos,
-                ),
-                &solution,
-                &remaining,
-            )?;
+            visit(self, phase, grid.sample_count(), &solution, &remaining)?;
         }
         abort_if_requested(abort)?;
         Ok(())

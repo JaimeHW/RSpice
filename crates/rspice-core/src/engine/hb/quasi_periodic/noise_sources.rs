@@ -7,7 +7,8 @@ use crate::analysis::quasi_periodic::{
     QuasiPeriodicTransform,
 };
 use crate::engine::hb::pnoise::{
-    NativeNoiseWaveforms, checked_scaled_positive_product, pnoise_physical_constants,
+    NativeNoiseWaveform, NativeNoiseWaveforms, VerilogANoiseSampler,
+    checked_scaled_positive_product, pnoise_physical_constants,
 };
 
 fn error(message: impl Into<String>) -> SimulationError {
@@ -122,6 +123,7 @@ impl Engine {
             point,
             grid,
             &[],
+            "qpnoise",
             abort,
         )?;
         if producer != state::Producer::capture(netlist, &engine.config, point.config())? {
@@ -134,6 +136,12 @@ impl Engine {
     /// Every noise mechanism of the circuit but the resistors named in
     /// `excluded_resistors`, which a caller accounts for itself: QPSP's port
     /// terminations, whose noise its channels' terminations already carry.
+    /// `analysis`, `"qpnoise"` or `"qpsp"`, names the analysis a refusal of
+    /// noise the catalog cannot sample names.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the circuit, its orbit, the exclusions and the analysis are independent inputs"
+    )]
     pub(super) fn prepare_quasi_periodic_noise_sources(
         &self,
         circuit: &CircuitData,
@@ -141,9 +149,10 @@ impl Engine {
         point: &QpssOperatingPoint,
         grid: Arc<QuasiPeriodicGrid>,
         excluded_resistors: &[String],
+        analysis: &'static str,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Source>, SimulationError> {
-        self.validate_cyclostationary_noise_circuit(circuit, "qpnoise")?;
+        self.validate_cyclostationary_noise_circuit(circuit, analysis)?;
         let mut catalog = Catalog::default();
         self.quasi_periodic_resistor_noise(
             circuit,
@@ -168,7 +177,16 @@ impl Engine {
             check_abort(abort)?;
             catalog.push(self, source)?;
         }
-        self.quasi_periodic_native_noise(solver, point, grid, &mut catalog, abort)?;
+        self.quasi_periodic_native_noise(solver, point, grid.clone(), &mut catalog, abort)?;
+        self.quasi_periodic_veriloga_noise(
+            circuit,
+            solver,
+            point,
+            grid,
+            analysis,
+            &mut catalog,
+            abort,
+        )?;
         Ok(catalog.sources)
     }
 
@@ -404,37 +422,135 @@ impl Engine {
                 },
             )
             .map_err(numerical_error)?;
-        let Some(frames) = frames else {
+        let Some(mut frames) = frames else {
             return Ok(());
         };
-        let mut frame_values = frames
-            .waveforms
-            .iter()
-            .fold(0usize, |n, w| {
-                n.saturating_add(w.samples.len().saturating_mul(2))
-            })
-            .saturating_add(
-                frames
-                    .correlated
-                    .len()
-                    .saturating_mul(grid.sample_count())
-                    .saturating_mul(10),
-            );
+        // The correlated frames stay resident while the waveforms are pushed.
+        let pending = frames
+            .correlated
+            .len()
+            .saturating_mul(grid.sample_count())
+            .saturating_mul(10);
+        let waveforms = std::mem::take(&mut frames.waveforms);
+        self.push_quasi_periodic_waveforms(waveforms, pending, point, &grid, catalog, abort)?;
+        let mut frame_values = pending;
+        for frame in frames.correlated {
+            check_abort(abort)?;
+            frame_values = frame_values.saturating_sub(grid.sample_count().saturating_mul(10));
+            catalog.check(
+                self,
+                frame_values.saturating_add(grid.sample_count().saturating_mul(12)),
+            )?;
+            let (name, waveform) = frame.finish()?;
+            catalog.push(
+                self,
+                Source {
+                    name,
+                    injections: vec![],
+                    spectrum: Spectrum::Bsim4Correlated { waveform },
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Every generated model's `white_noise` and `flicker_noise` processes,
+    /// sampled at each point of the lattice of independent tone phases as
+    /// periodic noise samples them at each collocation sample: on the
+    /// solver's own sampled copy of the instance, at the orbit's value of
+    /// every operator site it carries as an unknown of its own (see
+    /// [`VerilogANoiseSampler`]).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the circuit, its orbit, the analysis and the catalog are independent inputs"
+    )]
+    fn quasi_periodic_veriloga_noise(
+        &self,
+        circuit: &CircuitData,
+        solver: &mut HbSolver,
+        point: &QpssOperatingPoint,
+        grid: Arc<QuasiPeriodicGrid>,
+        analysis: &'static str,
+        catalog: &mut Catalog,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let Some(mut sampler) =
+            VerilogANoiseSampler::new(circuit, solver, solver.fundamental_freq(), analysis)?
+        else {
+            return Ok(());
+        };
+        let mut failure = None;
+        let visited = solver.visit_quasi_periodic_samples_with_abort(
+            grid.clone(),
+            point.complete_spectra(),
+            &catalog.remaining(self),
+            abort,
+            |_, phase, count, solution, _| {
+                sampler.sample(phase, count, solution).map_err(|error| {
+                    let message = error.to_string();
+                    failure = Some(error);
+                    QuasiPeriodicError::InvalidCircuit(message)
+                })
+            },
+        );
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        visited.map_err(numerical_error)?;
+        self.push_quasi_periodic_waveforms(sampler.finish(), 0, point, &grid, catalog, abort)
+    }
+
+    /// Push each sampled waveform as one source: a white intensity over the
+    /// lattice's phases, or a flicker law's amplitude as its complete
+    /// spectrum. `pending` counts the values the caller holds resident
+    /// beside the waveforms.
+    fn push_quasi_periodic_waveforms(
+        &self,
+        waveforms: Vec<NativeNoiseWaveform>,
+        pending: usize,
+        point: &QpssOperatingPoint,
+        grid: &Arc<QuasiPeriodicGrid>,
+        catalog: &mut Catalog,
+        abort: &dyn AbortSignal,
+    ) -> Result<(), SimulationError> {
+        let unknowns = point.complete_spectra().len();
+        let mut frame_values = waveforms.iter().fold(pending, |n, w| {
+            n.saturating_add(w.samples.len().saturating_mul(2))
+        });
         catalog.check(
             self,
             frame_values.saturating_add(grid.sample_count().saturating_mul(8)),
         )?;
         let mut transform =
             QuasiPeriodicTransform::new_with_abort(grid.clone(), abort).map_err(numerical_error)?;
-        for mut frame in frames.waveforms {
+        for mut frame in waveforms {
             check_abort(abort)?;
             let own = frame.samples.len().saturating_mul(2);
             frame_values = frame_values.saturating_sub(own);
-            let injections = direction(
+            let mut injections = direction(
                 frame.nodes[0].checked_sub(1).unwrap_or(usize::MAX),
                 frame.nodes[1].checked_sub(1).unwrap_or(usize::MAX),
                 point.node_names().len(),
             );
+            // A Verilog-A process may reach branch rows, or several rows in
+            // one proportion, beside or instead of one pair of nodes.
+            for &(row, weight) in &frame.further_rows {
+                let row = row
+                    .checked_sub(1)
+                    .filter(|&row| row < unknowns)
+                    .ok_or_else(|| {
+                        error(format!(
+                            "{} reaches a row outside the retained QPSS basis",
+                            frame.name
+                        ))
+                    })?;
+                let weight = Complex64::new(weight, 0.0);
+                match injections.iter_mut().find(|(existing, _)| *existing == row) {
+                    Some((_, value)) => *value += weight,
+                    None => injections.push((row, weight)),
+                }
+            }
+            injections.retain(|&(_, value)| value != Complex64::ZERO);
             if injections.is_empty() {
                 continue;
             }
@@ -493,23 +609,6 @@ impl Engine {
                     name: frame.name,
                     injections,
                     spectrum,
-                },
-            )?;
-        }
-        for frame in frames.correlated {
-            check_abort(abort)?;
-            frame_values = frame_values.saturating_sub(grid.sample_count().saturating_mul(10));
-            catalog.check(
-                self,
-                frame_values.saturating_add(grid.sample_count().saturating_mul(12)),
-            )?;
-            let (name, waveform) = frame.finish()?;
-            catalog.push(
-                self,
-                Source {
-                    name,
-                    injections: vec![],
-                    spectrum: Spectrum::Bsim4Correlated { waveform },
                 },
             )?;
         }
