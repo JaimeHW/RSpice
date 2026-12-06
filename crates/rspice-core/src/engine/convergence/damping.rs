@@ -545,6 +545,38 @@ impl Engine {
         }
     }
 
+    /// The operating-point Newton step of a circuit whose only devices
+    /// without step control of their own are Verilog-A models that limit
+    /// nothing (`has_veriloga_instance_without_limiting`): the raw step,
+    /// shortened by the backtracking line search when it raises the residual,
+    /// and never clamped.
+    ///
+    /// Raw, the generated EKV 2.6 inverter's first step put its output at
+    /// 17 V on a 1.8 V supply, and its operating point took GMIN stepping and
+    /// 122 iterations. Under the 0.5 V clamp a native compact model takes, it
+    /// took 8, but every model whose raw step was sound paid for the clamp:
+    /// the CMC diode clipper's 10 V supply took 22 iterations where its raw
+    /// step took 3. The line search keeps such a step whole, as it keeps an
+    /// ideal branch constraint's exact step, and takes the EKV inverter in 6.
+    /// `.options damping=none` keeps the raw step.
+    pub(in crate::engine::convergence) fn line_search_veriloga_step<F>(
+        &self,
+        old: &[Value],
+        proposal: &[Value],
+        mut merit: F,
+    ) -> Vec<Value>
+    where
+        F: FnMut(&[Value]) -> Option<Value>,
+    {
+        if matches!(
+            self.config.convergence_config.damping_strategy,
+            DampingStrategy::None
+        ) {
+            return proposal.to_vec();
+        }
+        Self::line_search_step(old, proposal, &mut merit)
+    }
+
     pub(in crate::engine) fn b3soi_limiter_owns_global_damping(
         &self,
         circuit: &CircuitData,

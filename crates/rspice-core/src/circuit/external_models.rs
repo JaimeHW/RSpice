@@ -1229,6 +1229,35 @@ impl CircuitData {
         false
     }
 
+    /// Whether some Verilog-A instance, loaded from its `.va` source or
+    /// generated from it, makes no `$limit` call, so that the operating-point
+    /// Newton line-searches its step (`line_search_veriloga_step`).
+    ///
+    /// A model that limits its own junctions (VBIC's `$limit(..., "pnjlim",
+    /// ...)`) anchors each iterate at the one before, as a SPICE device does,
+    /// and keeps the full step. One that limits nothing has only the solver to
+    /// keep a step inside its domain. Both routes of one model answer alike.
+    /// Mixed-signal hosts are not compact models and keep the full step.
+    pub(crate) fn has_veriloga_instance_without_limiting(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        if self
+            .veriloga_devices
+            .iter()
+            .any(|device| !device.limits_newton_steps())
+        {
+            return true;
+        }
+        #[cfg(feature = "veriloga-builtins-base")]
+        if self
+            .generated_veriloga_devices
+            .iter()
+            .any(|device| !device.limits_newton_steps())
+        {
+            return true;
+        }
+        false
+    }
+
     /// Whether some Verilog-A device's `@(final_step)` body can change its
     /// equations at the stop time, where the event runs
     /// (`VerilogADevice::final_step_feeds_equations`). A build-time generated

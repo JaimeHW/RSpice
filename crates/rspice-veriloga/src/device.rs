@@ -7173,6 +7173,18 @@ impl VerilogADevice {
             && matches!(self.discontinuity_flags(), None | Some(0.0 | 1.0))
     }
 
+    /// Whether the module limits its own Newton iterates through a `$limit`
+    /// call, as a SPICE junction device does with pnjlim. Every equation of a
+    /// module that limits carries a limiter correction, and no equation of
+    /// one that does not.
+    #[inline]
+    pub fn limits_newton_steps(&self) -> bool {
+        self.model
+            .stamp_programs
+            .iter()
+            .any(|stamp| stamp.limiter_correction.is_some())
+    }
+
     #[inline]
     fn begin_evaluation(&mut self, mode: crate::vm::VerilogAEvaluationMode) {
         self.begin_evaluation_with_tasks(mode, true);

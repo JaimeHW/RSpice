@@ -990,11 +990,13 @@ impl CircuitData {
         }
 
         // A Verilog-A model, loaded from its `.va` source or generated from
-        // it, is not damped here: it can model ideal branch constraints whose
-        // exact Newton step global damping would reject, and ngspice applies
-        // no global damping to an OSDI model either; the model's own
-        // `$limit` calls are its limiting. Both routes of one model take the
-        // same Newton step.
+        // it, is not clamped here: it can model ideal branch constraints whose
+        // exact Newton step a clamp would cut, and ngspice applies no global
+        // damping to an OSDI model either; the model's own `$limit` calls are
+        // its limiting. The operating-point Newton line-searches the step of
+        // one that limits nothing (`has_veriloga_instance_without_limiting`),
+        // which keeps a step whole unless it raises the residual. Both routes
+        // of one model take the same Newton step.
 
         self.jfets.iter().any(|jfet| {
             !matches!(

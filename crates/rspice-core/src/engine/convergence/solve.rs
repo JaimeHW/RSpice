@@ -1760,6 +1760,9 @@ impl Engine {
         // transiently rises along the convergent direction).
         let junction_owns_steps = Self::junction_limiting_owns_newton_steps(circuit)
             || self.b3soi_limiter_owns_global_damping(circuit);
+        let line_searches_veriloga_steps = !requires_conservative_nonlinear_limiting
+            && !junction_owns_steps
+            && circuit.has_veriloga_instance_without_limiting();
         let dc_max_iterations = self.dc_direct_newton_budget();
         let mut direct_iterations = 0usize;
         let mut residual_stall_iterations = 0usize;
@@ -1877,6 +1880,7 @@ impl Engine {
             let should_project_damped_constraints =
                 requires_conservative_nonlinear_limiting && !junction_owns_steps;
             let mut damped_solution;
+            let mut blends_step = should_project_damped_constraints;
             let new_solution = if should_project_damped_constraints {
                 damped_solution = self.apply_damping_strategy_for_circuit(
                     circuit.has_b3soi_devices(),
@@ -1890,6 +1894,13 @@ impl Engine {
                     |trial| self.nonlinear_merit(circuit, matrix, trial),
                 );
                 &mut damped_solution
+            } else if line_searches_veriloga_steps {
+                damped_solution =
+                    self.line_search_veriloga_step(&solution, &raw_solution, |trial| {
+                        self.nonlinear_merit(circuit, matrix, trial)
+                    });
+                blends_step = damped_solution != raw_solution;
+                &mut damped_solution
             } else {
                 &mut raw_solution
             };
@@ -1898,7 +1909,7 @@ impl Engine {
             // the solve can sacrifice KCL at an adjacent stiff impedance.
             // Damping, in contrast, deliberately blends node values and must
             // restore the exact voltage constraints before the next iterate.
-            if should_project_damped_constraints {
+            if blends_step {
                 circuit.enforce_dc_ideal_voltage_constraints(new_solution)?;
             }
             // Device limiting and the selected damping strategy govern finite
@@ -3246,6 +3257,9 @@ impl Engine {
         let mut damping_state = NewtonDampingState::default();
         let junction_owns_steps = Self::junction_limiting_owns_newton_steps(circuit)
             || self.b3soi_limiter_owns_global_damping(circuit);
+        let line_searches_veriloga_steps = !requires_conservative_nonlinear_limiting
+            && !junction_owns_steps
+            && circuit.has_veriloga_instance_without_limiting();
         // ngspice finds the DC and the transient operating point with the one
         // CKTop, so this Newton projects its iterates onto the same no-gain
         // box the DC one does, spanning the sources at `time`, unless the
@@ -3376,42 +3390,51 @@ impl Engine {
                     Self::MAX_DELTA_VOLTAGE_LIMIT,
                 );
                 &mut damped_solution
-            } else if requires_conservative_nonlinear_limiting && !junction_owns_steps {
-                damped_solution = self.apply_damping_strategy_for_circuit(
-                    circuit.has_b3soi_devices(),
-                    &circuit.non_electrical_state_mask(),
-                    DampingStep {
-                        old: &solution,
-                        proposal: &raw_solution,
-                        damping_state: &mut damping_state,
-                    },
-                    junction_owns_steps,
-                    |trial| {
-                        self.nonlinear_merit_with_startup_constraints(
-                            circuit,
-                            matrix,
-                            OperatingPointProbe {
-                                solution: trial,
-                                time,
-                                analysis: crate::xspice::AnalysisType::Transient,
-                                junction_gmin,
-                            },
-                            node_constraints,
-                            |circuit, matrix, rhs| {
-                                circuit.refresh_jiles_atherton_inductances(trial);
-                                if use_transient_current_seed {
-                                    Self::stamp_transient_current_seed_linear(
-                                        circuit, matrix, rhs, time, gmin_floor, false,
-                                    );
-                                } else {
-                                    Self::stamp_transient_operating_point_linear(
-                                        circuit, matrix, rhs, time, gmin_floor, false,
-                                    );
-                                }
-                            },
-                        )
-                    },
-                );
+            } else if requires_conservative_nonlinear_limiting && !junction_owns_steps
+                || line_searches_veriloga_steps
+            {
+                let has_b3soi_devices = circuit.has_b3soi_devices();
+                let non_electrical_state_mask = circuit.non_electrical_state_mask();
+                let merit = |trial: &[Value]| {
+                    self.nonlinear_merit_with_startup_constraints(
+                        circuit,
+                        matrix,
+                        OperatingPointProbe {
+                            solution: trial,
+                            time,
+                            analysis: crate::xspice::AnalysisType::Transient,
+                            junction_gmin,
+                        },
+                        node_constraints,
+                        |circuit, matrix, rhs| {
+                            circuit.refresh_jiles_atherton_inductances(trial);
+                            if use_transient_current_seed {
+                                Self::stamp_transient_current_seed_linear(
+                                    circuit, matrix, rhs, time, gmin_floor, false,
+                                );
+                            } else {
+                                Self::stamp_transient_operating_point_linear(
+                                    circuit, matrix, rhs, time, gmin_floor, false,
+                                );
+                            }
+                        },
+                    )
+                };
+                damped_solution = if line_searches_veriloga_steps {
+                    self.line_search_veriloga_step(&solution, &raw_solution, merit)
+                } else {
+                    self.apply_damping_strategy_for_circuit(
+                        has_b3soi_devices,
+                        &non_electrical_state_mask,
+                        DampingStep {
+                            old: &solution,
+                            proposal: &raw_solution,
+                            damping_state: &mut damping_state,
+                        },
+                        junction_owns_steps,
+                        merit,
+                    )
+                };
                 &mut damped_solution
             } else {
                 &mut raw_solution
