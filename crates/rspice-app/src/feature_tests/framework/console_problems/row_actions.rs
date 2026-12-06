@@ -472,8 +472,8 @@ fn twelve_zeners_with_no_model_are_one_finding_without_a_line_for_each() {
     let code = DrcViolationType::MissingModel.rule_code();
     let message = "12 zener diodes have no model, so the design cannot run.";
     let advice = "The standard SPICE diode has no breakdown voltage, so a zener diode needs a \
-                  model of its own. Press Select all, then choose a model in the inspector. It \
-                  goes to every selected part at once.";
+                  model of its own. Right-click this finding, press Select all, then choose a \
+                  model in the inspector. It goes to every selected part at once.";
     let finding = {
         let listed = listing(&state);
         let zeners = (0..listed.len())

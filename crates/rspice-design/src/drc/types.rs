@@ -654,15 +654,16 @@ pub(super) fn missing_model_message(
     }
 }
 
-/// What the detail region tells the reader about `parts` parts of
-/// `requirement`'s kind that have no model: why the kind needs one, and the
-/// action that reaches them, named as the finding's buttons are.
+/// What the finding's tooltip tells the reader about `parts` parts of
+/// `requirement`'s kind that have no model: why the kind needs one, and how
+/// to reach them from the finding — a click selects the first, and its menu's
+/// Select all selects every one.
 fn missing_model_advice(requirement: ModelRequirement, parts: usize) -> String {
     let reach = if parts == 1 {
-        "Press Show first, then choose a model in the inspector."
+        "Click this finding, then choose a model in the inspector."
     } else {
-        "Press Select all, then choose a model in the inspector. It goes to every selected part \
-         at once."
+        "Right-click this finding, press Select all, then choose a model in the inspector. It \
+         goes to every selected part at once."
     };
     format!("{} {reach}", requirement.need())
 }
