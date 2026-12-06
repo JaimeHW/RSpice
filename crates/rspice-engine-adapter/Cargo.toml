@@ -7,6 +7,13 @@ license-file.workspace = true
 publish.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+# Compiles in the generated Verilog-A compact models, as rspice-cli's and
+# rspice-app's feature of the same name does. The component release builds
+# with it, so a cloud run reaches the same compact models a desktop run does.
+generated-veriloga-catalog = ["rspice-core/veriloga-builtins"]
+
 [dependencies]
 rspice-core.workspace = true
 rspice-output.workspace = true

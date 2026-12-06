@@ -103,7 +103,7 @@ jobs:
             --env RSPICE_BUILD_SHA="$GITHUB_SHA" \
             "$BUILDER_IMAGE" \
             bash -euo pipefail -c '
-              cargo build --locked --release -p rspice-engine-adapter
+              cargo build --locked --release -p rspice-engine-adapter --features generated-veriloga-catalog
             '
       - name: Smoke the packaged executor exactly as the worker launches it
         run: |
