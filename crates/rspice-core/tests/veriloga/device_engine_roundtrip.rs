@@ -459,8 +459,16 @@ mod b3soi_derivatives {
 
     const N1_CARD: &str = include_str!("../../../../tests/ngspice/bsim3soidd/nmosdd.mod");
     const P1_CARD: &str = include_str!("../../../../tests/ngspice/bsim3soidd/pmosdd.mod");
-    const FD_N1_CARD: &str = include_str!("../../../../tests/ngspice/bsim3soifd/nmosfd.mod");
-    const FD_P1_CARD: &str = include_str!("../../../../tests/ngspice/bsim3soifd/pmosfd.mod");
+    // ngspice's FD cards, at its LEVEL=55, which the Best dialect runs on
+    // EKV 2.6, so each card carries the ngspice dialect with it.
+    const FD_N1_CARD: &str = concat!(
+        include_str!("../../../../tests/ngspice/bsim3soifd/nmosfd.mod"),
+        "\n.options rspice_dialect=ngspice\n"
+    );
+    const FD_P1_CARD: &str = concat!(
+        include_str!("../../../../tests/ngspice/bsim3soifd/pmosfd.mod"),
+        "\n.options rspice_dialect=ngspice\n"
+    );
     const PD_N1_CARD: &str = include_str!("../../../../tests/ngspice/bsim3soipd/nmospd.mod");
     const PD_P1_CARD: &str = include_str!("../../../../tests/ngspice/bsim3soipd/pmospd.mod");
 
@@ -647,10 +655,17 @@ mod b3soi_derivatives {
     }
 
     /// Build the first SOI instance of `deck`, whose sources hold every node at
-    /// 0 V; the check sets the node voltages itself.
+    /// 0 V; the check sets the node voltages itself. `build_circuit` reads the
+    /// engine's own config, so the deck's `.options` (an FD card's dialect)
+    /// are folded in first, as every analysis does.
     fn build<D: SoiDevice>(deck: &str) -> Instance<D> {
         let netlist = Netlist::parse(deck).expect("derivative-check deck parses");
-        let circuit = Engine::default()
+        let config = rspice_core::engine::resolve_simulation_config(
+            &rspice_core::SimulationConfig::default(),
+            Some(&netlist.options),
+            &Default::default(),
+        );
+        let circuit = Engine::new(config)
             .build_circuit(&netlist)
             .expect("derivative-check circuit builds");
         let n = circuit.num_nodes();
