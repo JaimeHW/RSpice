@@ -639,8 +639,10 @@ fn finding_row(
     {
         waiver_reason(ui, &row, rect, view, intent);
     }
-    // Spelled out only while it is shown, rather than for every row drawn.
-    response.on_hover_ui(|ui| {
+    // Spelled out only while it is shown, rather than for every row drawn,
+    // and shown at the pointer: a row runs the width of the dock, and a
+    // tooltip under its left end covered the columns the reader came from.
+    response.on_hover_ui_at_pointer(|ui| {
         ui.label(row_actions::tooltip(&row, refusal.as_deref()));
     });
     Some((id, rect, press))

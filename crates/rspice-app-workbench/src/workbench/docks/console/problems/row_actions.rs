@@ -18,7 +18,6 @@ use egui::Ui;
 
 use super::super::{CONSOLE_BODY_PADDING_X, CONSOLE_COLUMN_GAP};
 use crate::ui::theme;
-use crate::ui::tokens::Tokens;
 use crate::ui::widgets::{Button, MenuRowReason};
 use crate::workbench::app_state::diagnostic_store::DiagnosticRoute;
 use crate::workbench::app_state::diagnostic_store::listing::{DiagnosticRow, RowStanding};
@@ -365,7 +364,6 @@ pub(super) fn waiver_popup(
     row: egui::Rect,
     draft: &mut WaiverDraft,
 ) -> Option<WaiverStep> {
-    let tokens = Tokens::get(ui.ctx());
     // Under the row's first column of text, where the reader's eye already is.
     let anchor = egui::Rect::from_x_y_ranges(
         (row.left() + CONSOLE_BODY_PADDING_X)..=row.right(),
@@ -384,28 +382,25 @@ pub(super) fn waiver_popup(
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = CONSOLE_COLUMN_GAP;
                 let given = !draft.reason.trim().is_empty();
+                // At the control height, as the field beside them is, so the
+                // three stand on one line.
                 let record = Button::new("Waive")
-                    .compact()
                     .accent()
                     .enabled(given)
                     .accessible_label("Record the waiver for this reason");
-                let cancel = Button::new("Cancel")
-                    .compact()
-                    .accessible_label("Abandon this waiver");
+                let cancel = Button::new("Cancel").accessible_label("Abandon this waiver");
                 // The field takes what the verbs leave, so the reason is read
                 // whole.
                 let verbs = record.measured_width(ui)
                     + cancel.measured_width(ui)
                     + 2.0 * ui.spacing().item_spacing.x;
-                let response = ui.add_sized(
-                    [
-                        (ui.available_width() - verbs).max(0.0),
-                        tokens.metrics.ctl_h,
-                    ],
+                let response = crate::ui::widgets::text_field(
+                    ui,
                     egui::TextEdit::singleline(&mut draft.reason)
                         .id(egui::Id::new("workbench.problems.waiver-reason"))
                         .hint_text("why this finding is accepted")
                         .font(theme::field_mono()),
+                    (ui.available_width() - verbs).max(0.0),
                 );
                 ui.ctx().accesskit_node_builder(response.id, |node| {
                     node.set_label("Reason for waiving this finding");
