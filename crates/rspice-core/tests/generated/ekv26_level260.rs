@@ -827,3 +827,44 @@ fn ekv26_noise_contribution_table_names_m1_once_per_mechanism() {
          rel {relative:.3e}"
     );
 }
+
+/// A LEVEL=260 card's TEMP is the device temperature in Celsius, as Xyce reads
+/// it, and TRISE beside it changes nothing.
+///
+/// Rows are XyceNF 7.10's I(Vdd) on this deck with the fragment added to the
+/// card's LEVEL line. TEMP=50 gives Xyce's `.options device temp=50` answer
+/// and TEMP=323.15 runs the device at 323.15 C, so the value is Celsius and
+/// not kelvin. TRISE=23 on its own heats the 27 C device to the same 50 C.
+#[test]
+fn ekv26_level260_card_temp_is_celsius_as_xyce_reads_it() {
+    for (card, expected) in [
+        ("", -1.959_272_084_991e-4),
+        ("TEMP=50", -1.753_248_902_520e-4),
+        ("TEMP=323.15", -7.468_233_708_967e-5),
+        ("TEMP=50 TRISE=10", -1.753_248_902_520e-4),
+        ("TRISE=23", -1.753_248_902_520e-4),
+    ] {
+        let model = EKV26_NMOS_MODEL.replace("+ LEVEL  = 260", &format!("+ LEVEL  = 260 {card}"));
+        let deck = format!(
+            "* EKV26 card temperature\n\
+             V1 g 0 1\n\
+             Rl vdd d 2k\n\
+             Vdd vdd 0 3\n\
+             Mfoo d g 0 0 N L=.35u W=.8u\n\
+             {model}\n\
+             .op\n\
+             .end\n"
+        );
+        let netlist = Netlist::parse(&deck).expect("EKV26 card temperature deck parses");
+        let result = Engine::new(SimulationConfig::default())
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| panic!("'{card}' solves: {error}"));
+        assert_abs_or_rel_close(
+            &format!("Xyce EKV26 card '{card}' I(Vdd)"),
+            branch_current(&result, "vdd"),
+            expected,
+            1.0e-5,
+            0.0,
+        );
+    }
+}

@@ -968,6 +968,7 @@ fn add_generated_instance(
     let keywords = generated_card_keywords(
         target,
         element,
+        model_def,
         instance_params,
         deferred_params,
         netlist,
@@ -1322,6 +1323,7 @@ fn generated_instance_key_role(target: GeneratedTarget, name: &str) -> Generated
 fn generated_card_keywords(
     target: GeneratedTarget,
     element: &Element,
+    model_def: Option<&ModelDef>,
     instance_params: &[(String, f64)],
     deferred_params: &[(String, String)],
     netlist: &Netlist,
@@ -1388,7 +1390,12 @@ fn generated_card_keywords(
         }
     }
     // An absolute instance temperature wins over an offset, as it does for a
-    // passive (`model_resolution::resolve_passive_eval_context`).
+    // passive (`model_resolution::resolve_passive_eval_context`). An EKV 2.6
+    // card's own TEMP is absolute too, and the instance's wins over it.
+    let absolute_temperature = match absolute_temperature {
+        Some(celsius) => Some(celsius),
+        None => ekv26_card_temperature(target, model_def, &mut context)?,
+    };
     keywords.temperature = match (absolute_temperature, temperature_offset) {
         (Some(celsius), _) => crate::constants::celsius_to_kelvin(celsius),
         (None, Some(offset)) => circuit_temperature_kelvin + offset,
@@ -1396,12 +1403,80 @@ fn generated_card_keywords(
     };
     if !keywords.temperature.is_finite() || keywords.temperature <= 0.0 {
         return Err(unsupported(format!(
-            "the card's instance temperature resolves to {} K, which is not a temperature a \
-             device can run at",
+            "the card's temperature resolves to {} K, which is not a temperature a device can \
+             run at",
             keywords.temperature
         )));
     }
     Ok(keywords)
+}
+
+/// Whether `target` reads a `.model` card's TEMP as its device temperature.
+///
+/// EKV 2.6 means TEMP in Celsius ("Device temp [C]", `T = TEMP + P_CELSIUS0`)
+/// and so does Xyce, whose LEVEL=260 card with TEMP=50 gives the answer
+/// `.options device temp=50` gives and with TEMP=323.15 runs the device at
+/// 323.15 C. The module bounds the parameter `from [P_CELSIUS0:inf]`, though, a
+/// kelvin floor that refuses every temperature below 273.15 C. So the route
+/// takes TEMP off the card and runs the device at it instead, which the module
+/// reads through `$temperature`, the one place it reads the temperature when
+/// TEMP is not given.
+fn reads_card_temp_as_device_temperature(target: GeneratedTarget) -> bool {
+    target.model_name.eq_ignore_ascii_case("ekv_va")
+}
+
+/// The device temperature a `.model` card's TEMP states, in Celsius, for a
+/// target that [reads it](reads_card_temp_as_device_temperature).
+fn ekv26_card_temperature(
+    target: GeneratedTarget,
+    model_def: Option<&ModelDef>,
+    context: &mut super::InstanceParameterContext<'_>,
+) -> Result<Option<f64>, SimulationError> {
+    let Some(model) = model_def.filter(|_| reads_card_temp_as_device_temperature(target)) else {
+        return Ok(None);
+    };
+    // The card's expressions follow its numbers into the module, so an
+    // expression TEMP is the one the module would have read.
+    if let Some((_, expr)) = model
+        .expr_params
+        .iter()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("TEMP"))
+    {
+        return crate::netlist::expr::eval_expression(expr, context.get())
+            .map(Some)
+            .map_err(|error| {
+                SimulationError::Circuit(format!(
+                    "model '{}': cannot resolve TEMP={}: {}",
+                    model.name, expr, error
+                ))
+            });
+    }
+    Ok(model
+        .params
+        .iter()
+        .rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("TEMP"))
+        .map(|(_, value)| *value))
+}
+
+/// Whether the route reads this `.model` card key in the module's place: TEMP
+/// where it is the device temperature, and TRISE beside it, which the module
+/// ignores once TEMP is given (`T = TEMP + P_CELSIUS0`, not `$temperature +
+/// Trise`).
+fn card_temperature_consumes(target: GeneratedTarget, model: &ModelDef, name: &str) -> bool {
+    if !reads_card_temp_as_device_temperature(target) {
+        return false;
+    }
+    let states_temp = || {
+        model
+            .params
+            .iter()
+            .map(|(name, _)| name)
+            .chain(model.expr_params.iter().map(|(name, _)| name))
+            .any(|name| name.eq_ignore_ascii_case("TEMP"))
+    };
+    name.eq_ignore_ascii_case("TEMP") || (name.eq_ignore_ascii_case("TRISE") && states_temp())
 }
 
 const DIODE_CURRENT_ALIASES: &[GeneratedTerminalCurrentAlias] = &[GeneratedTerminalCurrentAlias {
@@ -1474,8 +1549,11 @@ fn generated_params(
         BuiltinParameterAssignment::model_card(name, ParametricValue::Resolved(value))
     }));
     if let Some(model) = model_def {
+        let passes = |name: &str| {
+            should_pass_model_param(target, name) && !card_temperature_consumes(target, model, name)
+        };
         for (name, value) in &model.params {
-            if should_pass_model_param(target, name)
+            if passes(name)
                 && let Some(assignment) = generated_model_card_assignment(
                     target,
                     name,
@@ -1487,7 +1565,7 @@ fn generated_params(
             }
         }
         for (name, expr) in &model.expr_params {
-            if should_pass_model_param(target, name)
+            if passes(name)
                 && let Some(assignment) = generated_model_card_assignment(
                     target,
                     name,
@@ -1499,7 +1577,7 @@ fn generated_params(
             }
         }
         for (name, value) in &model.string_params {
-            if should_pass_model_param(target, name) {
+            if passes(name) {
                 let Some(scope) = generated_model_parameter_scope(target, name, spice_dialect)?
                 else {
                     continue;
@@ -2227,6 +2305,7 @@ mod card_keyword_tests {
         generated_card_keywords(
             EKV,
             &element,
+            find_model_def(&netlist, "n"),
             instance_params,
             deferred_params,
             &netlist,
@@ -2334,6 +2413,7 @@ mod card_keyword_tests {
         generated_card_keywords(
             EKV,
             &element,
+            find_model_def(&netlist, "n"),
             instance_params,
             deferred_params,
             &netlist,
