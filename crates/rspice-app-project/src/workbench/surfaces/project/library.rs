@@ -606,9 +606,9 @@ fn ensure_valid_selection(manager: &mut crate::state::LibraryManager, active_vie
 }
 
 /// The page's one bar: the find and the view type, then New library…,
-/// Attach library…, Refresh… and the page's other actions under More; on
-/// the right, how many libraries and cells there are, or how many cells the
-/// find turns up. What is selected is the inspector's to state; the columns
+/// Attach library…, Embed library from folder… and Refresh…; on the right,
+/// how many libraries and cells there are, or how many cells the find turns
+/// up. What is selected is the inspector's to state; the columns
 /// mark it, and a read-only library carries its lock.
 fn library_bar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> Option<LibraryIntent> {
     let find = columns::Find::of(cx.state);
@@ -655,25 +655,15 @@ fn library_bar(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) -> Option<LibraryIn
         if bar_button(ui, library_file_label(&attach), blocker.as_deref()) {
             intent = Some(LibraryIntent::Files(attach));
         }
+        let embed = LibraryFileIntent::EmbedFromFolder;
+        let blocker = library_file_blocker(cx.model, &embed);
+        if bar_button(ui, library_file_label(&embed), blocker.as_deref()) {
+            intent = Some(LibraryIntent::Files(embed));
+        }
         let refresh = refresh_refusal(cx.model);
         if bar_button(ui, "Refresh\u{2026}", refresh.as_deref()) {
             intent = Some(LibraryIntent::Files(LibraryFileIntent::Refresh));
         }
-        let side = Tokens::get(ui.ctx()).metrics.ctl_h;
-        let more = crate::ui::panels::icon_button(
-            ui,
-            WorkbenchIcon::More,
-            "More library actions",
-            false,
-            vec2(side, side),
-        );
-        crate::ui::widgets::menu_popup(&more).show(|ui| {
-            // The page's command taken less often: Embed library from
-            // folder… brings a library in as Attach does.
-            if let Some(asked) = file_item(ui, cx.model, LibraryFileIntent::EmbedFromFolder) {
-                intent = Some(asked);
-            }
-        });
         asked
     });
     if asked {

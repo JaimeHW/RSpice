@@ -110,25 +110,30 @@ fn the_cells_menu_opens_its_symbol_in_symbol_and_form() {
     );
 }
 
-/// The page bar holds New library… and, under More, Embed library from
-/// folder…, which acts on no row.
+/// The page bar holds New library…, Attach library… and Embed library from
+/// folder…, which act on no row, as buttons of their own: no More menu
+/// hides one of them.
 #[test]
-fn the_bar_holds_new_library_and_more_holds_embed_from_folder() {
+fn the_bar_holds_new_attach_and_embed_library_as_buttons() {
     let mut app = RSpiceApp::test_instance();
     app.state.project.project_page = ProjectPage::Library;
     app.state.workbench.activate(Workspace::Project);
     let mut replay = super::super::replay::Replay::of(app);
     let bar = replay.frames(Vec::new());
+    for label in [
+        "New library\u{2026}",
+        "Attach library\u{2026}",
+        "Embed library from folder\u{2026}",
+    ] {
+        assert!(
+            bar.iter().any(|control| control.label == label),
+            "{label} is on the bar"
+        );
+    }
     assert!(
-        bar.iter()
-            .any(|control| control.label == "New library\u{2026}"),
-        "New library\u{2026} is on the bar"
-    );
-    let menu = press_named(&mut replay, "More library actions");
-    assert!(
-        menu.iter()
-            .any(|control| control.label == "Embed library from folder\u{2026}"),
-        "Embed library from folder\u{2026} is under More"
+        !bar.iter()
+            .any(|control| control.label == "More library actions"),
+        "the bar has no More menu"
     );
 }
 
