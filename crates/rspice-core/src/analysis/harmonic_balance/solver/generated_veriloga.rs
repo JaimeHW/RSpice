@@ -137,6 +137,9 @@ pub(super) struct HbGeneratedDevice {
     rhs: Vec<Value>,
     /// Per row of `rows`: the static probe's residual `F`.
     static_residual: Vec<Value>,
+    /// Per entry of `matrix`'s pattern, in its order: the static probe's
+    /// Jacobian `dF/dx`, held while the charge probe stamps.
+    static_jacobian: Vec<Value>,
     /// Per row of `rows`: the charge probe's residual `F + (Q - Q_ref)/h`.
     charge_residual: Vec<Value>,
     /// Carried operator sites, in the model's site order.
@@ -163,6 +166,7 @@ impl Clone for HbGeneratedDevice {
             rows: self.rows.clone(),
             rhs: self.rhs.clone(),
             static_residual: self.static_residual.clone(),
+            static_jacobian: self.static_jacobian.clone(),
             charge_residual: self.charge_residual.clone(),
             operators: self.operators.clone(),
             stamped_rows: self.stamped_rows.clone(),
@@ -291,6 +295,7 @@ impl HbGeneratedDevice {
             simparams,
             rhs: vec![0.0; unknowns],
             static_residual: vec![0.0; rows.len()],
+            static_jacobian: Vec::with_capacity(rows.len() * rows.len()),
             charge_residual: vec![0.0; rows.len()],
             scratch: HbOperatorScratch {
                 outputs: vec![0.0; operators.len()],
@@ -502,13 +507,14 @@ impl HbGeneratedDevice {
                 f.stamp_rhs(row + 1, self.rhs[row]);
             }
         }
+        self.static_jacobian.clear();
         for (row, col, value) in self.matrix.stored_entries() {
             if companion_terms {
                 f.stamp_rhs(row + 1, -value * solution[col]);
             }
+            self.static_jacobian.push(value);
             if value != 0.0 {
                 f.stamp(row + 1, col + 1, value);
-                q.stamp(row + 1, col + 1, -h * value);
             }
             capture_column(
                 &self.scratch.seed_columns,
@@ -529,9 +535,13 @@ impl HbGeneratedDevice {
             self.num_nodes,
             self.simparams,
         )?;
-        for (row, col, value) in self.matrix.stored_entries() {
-            if value != 0.0 {
-                q.stamp(row + 1, col + 1, h * value);
+        // Both probes stamp one pattern: entry by entry the difference of
+        // their Jacobians is `(dQ/dx)/h`, and a pair that holds no charge
+        // stamps none.
+        for ((row, col, value), &held) in self.matrix.stored_entries().zip(&self.static_jacobian) {
+            let capacitance = h * (value - held);
+            if capacitance != 0.0 {
+                q.stamp(row + 1, col + 1, capacitance);
             }
             capture_column(
                 &self.scratch.seed_columns,
