@@ -12,7 +12,7 @@ use super::derived::derived;
 use super::*;
 use crate::state::pdk_config::{diff_area_label, diff_impact_label};
 use crate::state::workspace::TechnologyBindingError;
-use crate::ui::widgets::{CommandForm, FormRows, TableColumn};
+use crate::ui::widgets::{CommandForm, TableColumn};
 use crate::workbench::app::dialogs::project::{
     TechnologyAttachment, TechnologyChange, TechnologyChangeInFlight,
 };
@@ -22,12 +22,9 @@ use crate::workbench::project::commands::ProjectRequest;
 /// What attaching does, beside the buttons once nothing is left to choose.
 const TECHNOLOGY_CONSEQUENCE: &str = "Attaching a technology changes how this project simulates. A recovery checkpoint is saved first.";
 /// The rows of the attach form, which set its label column.
-const TECHNOLOGY_ATTACH_LABELS: [&str; 12] = [
+const TECHNOLOGY_ATTACH_LABELS: [&str; 9] = [
     "Model library",
     "PDK",
-    "Changed by",
-    "Approved by",
-    "Reason (optional)",
     "Devices",
     "Layers",
     "Corners",
@@ -37,12 +34,7 @@ const TECHNOLOGY_ATTACH_LABELS: [&str; 12] = [
     "Copy",
 ];
 /// The rows of the detach form, which set its label column.
-const TECHNOLOGY_DETACH_LABELS: [&str; 4] = [
-    "Technology",
-    "Changed by",
-    "Approved by",
-    "Reason (optional)",
-];
+const TECHNOLOGY_DETACH_LABELS: [&str; 1] = ["Technology"];
 
 #[derive(Debug, Clone)]
 pub(super) struct TechnologyCandidate {
@@ -332,12 +324,9 @@ pub(super) fn open_technology_attachment_dialog(cx: &mut Cx<'_, ProjectFeature>)
                 .map(pdk_package_key)
         })
         .or_else(|| packages.first().map(pdk_package_key));
-    // The person at this application: the signed-in account, else the
-    // license holder, else the operating system's user.
-    let actor = cx.peers.cloud_session().review_actor(cx.peers.cloud());
     cx.state
         .technology_attachment
-        .open(selected_library, selected_pdk_package, actor);
+        .open(selected_library, selected_pdk_package);
 }
 
 pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
@@ -505,24 +494,20 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
         && (!migration_requires_review || cx.state.technology_attachment.migration_reviewed);
     let validation_error = cx.state.technology_attachment.validation_error.clone();
     let checkpoint_pending = technology_checkpoint_pending(cx.state);
-    let authority_ready = technology_authority_fields_ready(&cx.state.technology_attachment);
     let selected_is_attached = selected_binding.as_ref().is_some_and(|binding| {
         let label = binding.display_label();
         cx.model.workspace.content.project.technology_binding() == Some(binding)
             && cx.model.workspace.content.project.technology.as_deref() == Some(label.as_str())
     });
     let primary = technology_primary_state(
-        selected_binding.is_some() && authority_ready && migration_ready,
+        selected_binding.is_some() && migration_ready,
         checkpoint_pending,
         selected_is_attached,
     );
 
     let mut create_migration_copy = false;
-    let missing = technology_missing_inputs(
-        selected_index.is_some(),
-        selected_package_index.is_some(),
-        authority_ready,
-    );
+    let missing =
+        technology_missing_inputs(selected_index.is_some(), selected_package_index.is_some());
     let still_to_choose =
         (!missing.is_empty()).then(|| format!("Still to choose: {}.", missing.join(", ")));
     let refusal = validation_error.clone().or_else(|| {
@@ -582,7 +567,6 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 cx.state.technology_attachment.migration_reviewed = false;
                 cx.state.technology_attachment.validation_error = None;
             }
-            technology_change_rows(rows, &mut cx.state.technology_attachment);
 
             rows.section("Contents");
             if let Some(candidate) = selected_index.and_then(|index| candidates.get(index)) {
@@ -713,16 +697,11 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
                 .clone()
                 .ok_or_else(|| "Choose a model library that can be attached and a PDK".to_owned())
                 .and_then(|binding| {
-                    technology_change_authority(&cx.state.technology_attachment).and_then(
-                        |authority| {
-                            attach_technology_binding(
-                                ctx,
-                                cx,
-                                binding,
-                                authority,
-                                migration_evidence.clone().ok().flatten(),
-                            )
-                        },
+                    attach_technology_binding(
+                        ctx,
+                        cx,
+                        binding,
+                        migration_evidence.clone().ok().flatten(),
                     )
                 });
             match result {
@@ -748,15 +727,13 @@ pub fn show_technology_attachment_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectF
     }
 }
 
-/// Open the detach dialog on the project's technology, the change made and
-/// approved by the person at this application.
+/// Open the detach dialog on the project's technology.
 pub(super) fn open_technology_detach_dialog(cx: &mut Cx<'_, ProjectFeature>) {
-    let actor = cx.peers.cloud_session().review_actor(cx.peers.cloud());
-    cx.state.technology_attachment.open_detach(actor);
+    cx.state.technology_attachment.open_detach();
 }
 
-/// Detach the project's technology: who does it and why, then the
-/// checkpoint, then the change, as attaching is done.
+/// Detach the project's technology: the checkpoint, then the change, as
+/// attaching is done.
 fn show_technology_detach_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
     let pending = technology_checkpoint_pending(cx.state);
     let label = cx
@@ -774,9 +751,7 @@ fn show_technology_detach_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>)
         .technology_demand()
         .block_reason()
         .map(|demand| format!("{demand} Those runs are refused until another is attached."));
-    let ready = label.is_some()
-        && !pending
-        && technology_authority_fields_ready(&cx.state.technology_attachment);
+    let ready = label.is_some() && !pending;
     let validation_error = cx.state.technology_attachment.validation_error.clone();
     let status = if pending {
         Ok(Some(TECHNOLOGY_CHECKPOINT_PENDING))
@@ -800,15 +775,11 @@ fn show_technology_detach_dialog(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>)
                     .as_deref()
                     .unwrap_or(crate::workbench::project::dependency_status::UNSET),
             );
-            technology_change_rows(rows, &mut cx.state.technology_attachment);
             None
         });
     match choice {
         DialogChoice::Primary => {
-            let started = technology_change_authority(&cx.state.technology_attachment).and_then(
-                |authority| start_technology_change(ctx, cx, TechnologyChange::Detach, authority),
-            );
-            if let Err(error) = started {
+            if let Err(error) = start_technology_change(ctx, cx, TechnologyChange::Detach) {
                 cx.state.technology_attachment.validation_error = Some(error);
             }
         }
@@ -829,7 +800,6 @@ pub(super) fn attach_technology_binding(
     ctx: &Context,
     cx: &mut Cx<'_, ProjectFeature>,
     binding: ProjectTechnologyBinding,
-    authority: crate::state::ProjectTechnologyChangeAuthority,
     migration_evidence: Option<crate::state::pdk_config::PdkTechnologyMigrationEvidence>,
 ) -> Result<Option<String>, String> {
     verify_pinned_technology_contract(&binding, cx.model)?;
@@ -851,7 +821,6 @@ pub(super) fn attach_technology_binding(
             binding,
             migration_evidence,
         })),
-        authority,
     )?;
     Ok(None)
 }
@@ -864,7 +833,6 @@ pub(super) fn start_technology_change(
     ctx: &Context,
     cx: &mut Cx<'_, ProjectFeature>,
     change: TechnologyChange,
-    authority: crate::state::ProjectTechnologyChangeAuthority,
 ) -> Result<(), String> {
     if cx.state.technology_attachment.in_flight.is_some() {
         return Err("A project recovery checkpoint is already being written".to_owned());
@@ -911,7 +879,6 @@ pub(super) fn start_technology_change(
         project_id,
         expected_revision,
         change,
-        authority,
         captured,
         #[cfg(not(target_arch = "wasm32"))]
         job,
@@ -969,13 +936,7 @@ pub(super) fn poll_technology_change(cx: &mut Cx<'_, ProjectFeature>) {
         )
     } else {
         written.and_then(|checkpoint| {
-            commit_technology_change(
-                cx,
-                in_flight.change,
-                in_flight.authority,
-                &checkpoint,
-                &in_flight.captured,
-            )
+            commit_technology_change(cx, in_flight.change, &checkpoint, &in_flight.captured)
         })
     };
     match result {
@@ -988,34 +949,31 @@ pub(super) fn poll_technology_change(cx: &mut Cx<'_, ProjectFeature>) {
     }
 }
 
-/// Commit `change` as one project revision whose technology receipt names
-/// `checkpoint`, which must still hold the project as it is: the project
-/// `captured` stamped when the checkpoint read it.
+/// Commit `change` as one project revision over `checkpoint`, which must
+/// still hold the project as it is: the project `captured` stamped when the
+/// checkpoint read it.
 pub(super) fn commit_technology_change(
     cx: &mut Cx<'_, ProjectFeature>,
     change: TechnologyChange,
-    authority: crate::state::ProjectTechnologyChangeAuthority,
     checkpoint: &crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointSummary,
     captured: &crate::workbench::lifecycle::project_lifecycle::WorkingStamp,
 ) -> Result<String, String> {
-    let context = technology_change_context(cx, authority, checkpoint, captured)?;
+    checkpoint_holds_project(cx, checkpoint, captured)?;
     match change {
         TechnologyChange::Attach(attachment) => commit_technology_after_checkpoint(
             cx,
             attachment.binding,
-            context,
             attachment.migration_evidence,
             checkpoint,
         ),
-        TechnologyChange::Detach => commit_detach_after_checkpoint(cx, context, checkpoint),
+        TechnologyChange::Detach => commit_detach_after_checkpoint(cx, checkpoint),
     }
 }
 
 /// Remove the project's technology over `checkpoint`, as one project
-/// revision whose receipt names who did it and the checkpoint.
+/// revision.
 fn commit_detach_after_checkpoint(
     cx: &mut Cx<'_, ProjectFeature>,
-    context: crate::state::ProjectTechnologyChangeContext,
     checkpoint: &crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointSummary,
 ) -> Result<String, String> {
     let label = cx
@@ -1026,11 +984,11 @@ fn commit_detach_after_checkpoint(
         .technology
         .clone()
         .unwrap_or_default();
-    let (revision, _) = cx
+    let revision = cx
         .model
         .workspace
         .content
-        .detach_technology_audited(context)
+        .detach_technology()
         .map_err(|error| format!("The technology was not detached: {error}"))?;
     Ok(format!(
         "Detached {label} at revision {}; the recovery checkpoint keeps revision {}.",
@@ -1039,17 +997,15 @@ fn commit_detach_after_checkpoint(
     ))
 }
 
-/// The receipt's evidence for a change made over `checkpoint`, which must
-/// still hold the project exactly as it is. The project is compared by the
-/// stamps its owners issue, not by serialising it again: the frame stays
-/// free, and a catalogue whose maps iterate in another order is still the
-/// same project.
-fn technology_change_context(
+/// Whether `checkpoint` still holds the project exactly as it is. The
+/// project is compared by the stamps its owners issue, not by serialising it
+/// again: the frame stays free, and a catalogue whose maps iterate in
+/// another order is still the same project.
+fn checkpoint_holds_project(
     cx: &Cx<'_, ProjectFeature>,
-    authority: crate::state::ProjectTechnologyChangeAuthority,
     checkpoint: &crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointSummary,
     captured: &crate::workbench::lifecycle::project_lifecycle::WorkingStamp,
-) -> Result<crate::state::ProjectTechnologyChangeContext, String> {
+) -> Result<(), String> {
     let current = crate::workbench::lifecycle::project_lifecycle::working_stamp(
         &crate::workbench::project::lifecycle_view(cx.model, cx.platform, cx.wb, &cx.peers),
     );
@@ -1062,39 +1018,23 @@ fn technology_change_context(
                 .to_owned(),
         );
     }
-    let checkpoint_revision = crate::product::ObjectRevision::new(checkpoint.project_revision())
-        .map_err(|error| format!("Recovery checkpoint revision is invalid: {error}"))?;
-    crate::state::ProjectTechnologyChangeContext::new(
-        authority,
-        checkpoint.checkpoint_id(),
-        checkpoint_revision,
-        checkpoint.created_unix_ms(),
-        checkpoint.snapshot_digest(),
-        checkpoint.snapshot_byte_len(),
-    )
-    .map_err(|error| format!("Who changed or approved it is not valid: {error}"))
+    Ok(())
 }
 
 fn commit_technology_after_checkpoint(
     cx: &mut Cx<'_, ProjectFeature>,
     binding: ProjectTechnologyBinding,
-    mut change_context: crate::state::ProjectTechnologyChangeContext,
     migration_evidence: Option<crate::state::pdk_config::PdkTechnologyMigrationEvidence>,
     checkpoint: &crate::workbench::lifecycle::project_checkpoint::ProjectCheckpointSummary,
 ) -> Result<String, String> {
     verify_pinned_technology_contract(&binding, cx.model)?;
     validate_migration_evidence_for_binding(cx.model, &binding, migration_evidence.as_ref())?;
     let previous_revision = cx.model.workspace.content.project.revision();
-    if let Some(evidence) = migration_evidence {
-        change_context = change_context
-            .with_migration_evidence(evidence)
-            .map_err(|error| format!("The reviewed differences are not valid: {error}"))?;
-    }
-    let (revision, _) = cx
+    let revision = cx
         .model
         .workspace
         .content
-        .attach_technology_audited(binding.clone(), change_context)
+        .attach_technology(binding.clone(), migration_evidence.as_ref())
         .map_err(|error| format!("The technology was not attached: {error}"))?;
     if revision == previous_revision {
         return Err("The technology was not attached: the project did not change".to_owned());
@@ -1239,7 +1179,6 @@ fn validate_migration_evidence_for_binding(
 pub(super) fn technology_missing_inputs(
     has_model_candidate: bool,
     has_pdk_package: bool,
-    authority_ready: bool,
 ) -> Vec<&'static str> {
     let mut missing = Vec::new();
     if !has_model_candidate {
@@ -1247,9 +1186,6 @@ pub(super) fn technology_missing_inputs(
     }
     if !has_pdk_package {
         missing.push("a PDK");
-    }
-    if !authority_ready {
-        missing.push("who changes it and who approves it");
     }
     missing
 }
@@ -1264,61 +1200,4 @@ fn breaking_changes(count: usize) -> String {
         "This revision changes {count} thing{} the design uses. Save a copy of the project, update the design there, then attach the new revision.",
         plural_suffix(count)
     )
-}
-
-/// Who makes a technology change, who approves it and why, each a row of
-/// the form: the first two start on the person at this application, and the
-/// reason may be left empty. All three go into the project's technology
-/// history with the checkpoint.
-pub(super) fn technology_change_rows(
-    rows: &mut FormRows<'_>,
-    dialog: &mut crate::workbench::app::TechnologyAttachmentDialogState,
-) {
-    for (label, value) in [
-        ("Changed by", &mut dialog.actor_id),
-        ("Approved by", &mut dialog.authority_id),
-    ] {
-        rows.text_sans(
-            label,
-            egui::Id::new(("technology-change", label)),
-            value,
-            "",
-        );
-        keep_within(value, 240);
-    }
-    rows.text_multiline(
-        "Reason (optional)",
-        egui::Id::new("technology-change-reason"),
-        &mut dialog.reason,
-        "",
-        2,
-    );
-    keep_within(&mut dialog.reason, 1_024);
-    rows.derived(
-        "Both names, the reason and the checkpoint are kept in the project's technology history.",
-    );
-}
-
-/// Cut `value` to its first `limit` characters: what the history keeps.
-fn keep_within(value: &mut String, limit: usize) {
-    if let Some((cut, _)) = value.char_indices().nth(limit) {
-        value.truncate(cut);
-    }
-}
-
-fn technology_authority_fields_ready(
-    dialog: &crate::workbench::app::TechnologyAttachmentDialogState,
-) -> bool {
-    !dialog.actor_id.trim().is_empty() && !dialog.authority_id.trim().is_empty()
-}
-
-fn technology_change_authority(
-    dialog: &crate::workbench::app::TechnologyAttachmentDialogState,
-) -> Result<crate::state::ProjectTechnologyChangeAuthority, String> {
-    crate::state::ProjectTechnologyChangeAuthority::new(
-        dialog.actor_id.trim(),
-        dialog.authority_id.trim(),
-        dialog.reason.trim(),
-    )
-    .map_err(|error| format!("Who changed or approved it is not valid: {error}"))
 }

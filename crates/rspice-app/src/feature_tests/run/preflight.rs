@@ -694,63 +694,6 @@ fn the_run_sets_non_typical_sections_demand_a_technology() {
 }
 
 #[test]
-fn an_unaudited_technology_binding_blocks_on_reattachment_without_faking_drift() {
-    let mut state = AppState::default();
-    state.provision_test_project_technology_contract();
-    // A project copy retains the exact binding and starts a fresh audit
-    // history, which is precisely the binding-without-receipts state.
-    state.model.workspace.content.project = state
-        .model
-        .workspace
-        .content
-        .project
-        .fork_copy_at(std::path::PathBuf::from("preflight_copy.rspiceproj"));
-    assert!(
-        state
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .is_some()
-    );
-    assert!(
-        state
-            .model
-            .workspace
-            .content
-            .project
-            .technology_change_audit()
-            .is_empty()
-    );
-
-    let report = collect_report(&state);
-
-    let technology = report
-        .blockers
-        .iter()
-        .find(|issue| issue.check == "Technology")
-        .expect("a binding without receipts blocks preflight");
-    assert_eq!(
-        technology.observed,
-        "The technology was attached before its changes were recorded"
-    );
-    assert_eq!(technology.required, "Attach the technology again");
-    assert_eq!(
-        technology.remediation,
-        PreflightRemediation::ProjectTechnology
-    );
-    assert!(
-        !report
-            .blockers
-            .iter()
-            .any(|issue| { issue.check == "Technology models" || issue.check == "PDK" }),
-        "the retained binding still resolves exactly: {:?}",
-        report.blockers
-    );
-}
-
-#[test]
 fn a_valid_attached_technology_reports_no_technology_row_at_all() {
     let mut state = AppState::default();
     state.provision_test_project_technology_contract();

@@ -1,4 +1,5 @@
 use super::*;
+use sha2::Digest as _;
 
 fn technology_binding_fixture() -> ProjectTechnologyBinding {
     let root = PathBuf::from(r"C:\qualified-pdk\models.lib");
@@ -189,7 +190,7 @@ fn technology_attachment_is_atomic_revisioned_and_idempotent() {
     let binding = technology_binding_fixture();
 
     let committed = project
-        .attach_technology(binding.clone())
+        .attach_technology(binding.clone(), None)
         .expect("valid binding commits");
     assert_eq!(committed.get(), initial_revision.get() + 1);
     assert_eq!(project.technology_binding(), Some(&binding));
@@ -199,7 +200,7 @@ fn technology_attachment_is_atomic_revisioned_and_idempotent() {
     );
     assert_eq!(
         project
-            .attach_technology(binding)
+            .attach_technology(binding, None)
             .expect("identical binding is a no-op"),
         committed
     );
@@ -210,7 +211,7 @@ fn technology_attachment_is_atomic_revisioned_and_idempotent() {
     let rejected = serde_json::from_value(rejected).expect("invalid binding shape deserializes");
     let before = project.clone();
     assert!(matches!(
-        project.attach_technology(rejected),
+        project.attach_technology(rejected, None),
         Err(ProjectDescriptorError::Technology(
             TechnologyBindingError::NoModels
         ))
@@ -270,139 +271,6 @@ fn cloud_publication_binding_is_revisioned_idempotent_and_validated() {
     ));
 }
 
-#[test]
-fn technology_change_receipts_are_checkpoint_bound_atomic_and_tamper_evident() {
-    let mut project = ProjectDescriptor::default();
-    let initial_revision = project.revision();
-    let authority = ProjectTechnologyChangeAuthority::new(
-        "engineer.james",
-        "project-technology-admin",
-        "Attach the qualified tapeout technology",
-    )
-    .expect("authority validates");
-    let context = ProjectTechnologyChangeContext::new(
-        authority,
-        Uuid::new_v4(),
-        initial_revision,
-        1_785_430_000_000,
-        rspice_vocabulary::product::ContentDigest::from_bytes([0x71; 32]),
-        4_096,
-    )
-    .expect("checkpoint context validates");
-    let binding = technology_binding_fixture();
-    let (attached_revision, first_receipt) = project
-        .attach_technology_audited(binding.clone(), context)
-        .expect("audited attachment commits");
-    assert_eq!(first_receipt.sequence(), 1);
-    assert_eq!(
-        first_receipt.action(),
-        ProjectTechnologyChangeAction::Attach
-    );
-    assert_eq!(attached_revision.get(), initial_revision.get() + 1);
-    assert_eq!(project.technology_change_audit().len(), 1);
-    project.validate().expect("audited project validates");
-
-    let mut bypass = serde_json::to_value(&binding).expect("binding serializes");
-    bypass["package_version"] = serde_json::json!("2026.08");
-    let bypass: ProjectTechnologyBinding =
-        serde_json::from_value(bypass).expect("changed binding shape deserializes");
-    assert_eq!(
-        project.attach_technology(bypass.clone()),
-        Err(ProjectDescriptorError::TechnologyAuditRequired)
-    );
-    assert_eq!(project.technology_binding(), Some(&binding));
-
-    project
-        .rename("Audited technology project")
-        .expect("unrelated project revision advances");
-    let replacement_from = project.revision();
-    let replacement_context = ProjectTechnologyChangeContext::new(
-        ProjectTechnologyChangeAuthority::new(
-            "engineer.james",
-            "project-technology-admin",
-            "Adopt qualified model update",
-        )
-        .expect("replacement authority validates"),
-        Uuid::new_v4(),
-        replacement_from,
-        1_785_430_100_000,
-        rspice_vocabulary::product::ContentDigest::from_bytes([0x72; 32]),
-        8_192,
-    )
-    .expect("replacement checkpoint context validates");
-    let (_, replacement_receipt) = project
-        .attach_technology_audited(bypass.clone(), replacement_context)
-        .expect("audited replacement commits");
-    assert_eq!(replacement_receipt.sequence(), 2);
-    assert_eq!(
-        replacement_receipt.action(),
-        ProjectTechnologyChangeAction::Replace
-    );
-    assert_eq!(
-        replacement_receipt.source_project_revision(),
-        replacement_from
-    );
-    assert_eq!(project.technology_binding(), Some(&bypass));
-    project.validate().expect("replacement chain validates");
-
-    let encoded = serde_json::to_vec(&project).expect("descriptor serializes");
-    let restored: ProjectDescriptor =
-        serde_json::from_slice(&encoded).expect("descriptor round trips");
-    restored.validate().expect("restored audit validates");
-    assert_eq!(
-        serde_json::to_value(&restored).expect("restored descriptor serializes"),
-        serde_json::to_value(&project).expect("source descriptor serializes")
-    );
-
-    let mut tampered = serde_json::to_value(&project).expect("descriptor serializes to value");
-    tampered["technology_change_audit"][0]["reason"] =
-        serde_json::Value::String("tampered reason".to_owned());
-    let tampered: ProjectDescriptor =
-        serde_json::from_value(tampered).expect("tampered shape deserializes");
-    assert!(matches!(
-        tampered.validate(),
-        Err(ProjectDescriptorError::TechnologyAuditCorrupted(_))
-    ));
-
-    let copied = project.fork_copy_at(PathBuf::from(r"C:\projects\fork.rspice"));
-    assert!(copied.technology_change_audit().is_empty());
-    copied
-        .validate()
-        .expect("independent copy starts fresh history");
-}
-
-/// The reason for a technology change may be left out, and the receipt that
-/// records none still validates after a round trip; a reason given keeps the
-/// rules every audited text keeps.
-#[test]
-fn a_technology_change_needs_no_reason() {
-    let mut project = ProjectDescriptor::default();
-    let context = ProjectTechnologyChangeContext::new(
-        ProjectTechnologyChangeAuthority::new("engineer.james", "engineer.james", "")
-            .expect("an authority with no reason validates"),
-        Uuid::new_v4(),
-        project.revision(),
-        1_785_430_000_000,
-        rspice_vocabulary::product::ContentDigest::from_bytes([0x73; 32]),
-        4_096,
-    )
-    .expect("checkpoint context validates");
-    project
-        .attach_technology_audited(technology_binding_fixture(), context)
-        .expect("the attachment commits");
-    let restored: ProjectDescriptor =
-        serde_json::from_slice(&serde_json::to_vec(&project).expect("descriptor serializes"))
-            .expect("descriptor round trips");
-    restored
-        .validate()
-        .expect("a receipt with no reason validates");
-
-    assert!(
-        ProjectTechnologyChangeAuthority::new("engineer.james", "engineer.james", " ").is_err()
-    );
-    assert!(ProjectTechnologyChangeAuthority::new("", "engineer.james", "").is_err());
-}
-
 /// A technology's name, version and library are recorded at whatever length
 /// the PDK gives them: only an empty name, one spaced at either end or one
 /// holding a control character is refused.
@@ -418,7 +286,7 @@ fn a_technology_named_at_any_length_attaches() {
     binding.validate().expect("a long name validates");
     let mut project = ProjectDescriptor::default();
     project
-        .attach_technology_audited(binding, checkpoint_context(&project, 0x51))
+        .attach_technology(binding, None)
         .expect("the attachment commits");
     assert_eq!(project.technology_binding().unwrap().package_name(), long);
 
@@ -433,65 +301,28 @@ fn a_technology_named_at_any_length_attaches() {
     ));
 }
 
-/// A context over a checkpoint of `project` as it is now.
-fn checkpoint_context(project: &ProjectDescriptor, seed: u8) -> ProjectTechnologyChangeContext {
-    ProjectTechnologyChangeContext::new(
-        ProjectTechnologyChangeAuthority::new("engineer.james", "engineer.james", "")
-            .expect("authority validates"),
-        Uuid::new_v4(),
-        project.revision(),
-        1_785_430_000_000,
-        rspice_vocabulary::product::ContentDigest::from_bytes([seed; 32]),
-        4_096,
-    )
-    .expect("checkpoint context validates")
-}
-
-/// Detaching the technology is one audited revision like attaching it: the
-/// receipt names the binding before and none after, the chain validates
-/// after a round trip, and a project can attach again after it. A project
-/// with nothing attached has nothing to detach, and a detach receipt that
-/// claims a binding after is refused as corrupt.
+/// Detaching the technology is one revision like attaching it, and a
+/// project can attach again after it. A project with nothing attached has
+/// nothing to detach.
 #[test]
-fn a_technology_detaches_as_one_audited_revision() {
+fn a_technology_detaches_as_one_revision() {
     let mut project = ProjectDescriptor::default();
     let binding = technology_binding_fixture();
     assert_eq!(
-        project.detach_technology_audited(checkpoint_context(&project, 0x74)),
+        project.detach_technology(),
         Err(ProjectDescriptorError::NoOpTechnologyChange)
     );
     project
-        .attach_technology_audited(binding.clone(), checkpoint_context(&project, 0x75))
+        .attach_technology(binding.clone(), None)
         .expect("the attachment commits");
     let attached = project.revision();
-    let (detached, receipt) = project
-        .detach_technology_audited(checkpoint_context(&project, 0x76))
-        .expect("the detach commits");
+    let detached = project.detach_technology().expect("the detach commits");
     assert_eq!(detached.get(), attached.get() + 1);
-    assert_eq!(receipt.action(), ProjectTechnologyChangeAction::Detach);
-    assert_eq!(receipt.sequence(), 2);
-    assert_eq!(receipt.after_binding_label(), None);
     assert_eq!(project.technology_binding(), None);
     assert_eq!(project.technology, None);
-    let restored: ProjectDescriptor =
-        serde_json::from_slice(&serde_json::to_vec(&project).expect("descriptor serializes"))
-            .expect("descriptor round trips");
-    restored.validate().expect("the detach chain validates");
-
-    let mut forged = serde_json::to_value(&project).expect("descriptor serializes to value");
-    forged["technology_change_audit"][1]["after_binding_label"] =
-        serde_json::Value::String("forged".to_owned());
-    let forged: ProjectDescriptor =
-        serde_json::from_value(forged).expect("forged shape deserializes");
-    assert!(matches!(
-        forged.validate(),
-        Err(ProjectDescriptorError::TechnologyAuditCorrupted(_))
-    ));
-
-    let (_, again) = project
-        .attach_technology_audited(binding, checkpoint_context(&project, 0x77))
+    project
+        .attach_technology(binding, None)
         .expect("a detached project attaches again");
-    assert_eq!(again.action(), ProjectTechnologyChangeAction::Attach);
     project.validate().expect("attach after detach validates");
 }
 

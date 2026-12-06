@@ -358,10 +358,9 @@ pub fn make_project_folder(file: &Path) -> Result<bool, String> {
 }
 
 /// Attach the technology New project chose to the project it just created,
-/// before anything is saved, so the project's first revision has it. A new
-/// project has no technology history to audit; changing it later on
-/// Dependencies is what records receipts. The binding is made again from
-/// this session's catalog, so what is attached is what is there now.
+/// before anything is saved, so the project's first revision has it. The
+/// binding is made again from this session's catalog, so what is attached is
+/// what is there now.
 pub fn attach_new_project_technology(
     model: &mut Model,
     technology: &crate::workbench::surfaces::project::AttachableTechnology,
@@ -370,7 +369,7 @@ pub fn attach_new_project_technology(
     model
         .workspace
         .content
-        .attach_technology(binding)
+        .attach_technology(binding, None)
         .map(drop)
         .map_err(|error| error.to_string())
 }

@@ -1528,7 +1528,7 @@ fn saving_while_symbol_active_does_not_create_symbol_schematic_buffer() {
 }
 
 #[test]
-fn pdk_revision_replacement_requires_exact_diff_evidence_and_retains_it() {
+fn pdk_revision_replacement_requires_exact_diff_evidence() {
     let (baseline_bytes, candidate_bytes, authority) =
         crate::state::pdk_config::pdk_technology_diff_test_fixture();
     let mut registry = crate::state::pdk_config::PdkTechnologyRegistry::default();
@@ -1561,34 +1561,13 @@ fn pdk_revision_replacement_requires_exact_diff_evidence_and_retains_it() {
     let candidate_binding = technology_binding_fixture()
         .with_pdk_package_metadata(candidate.metadata())
         .expect("candidate binding");
-    let context = |revision, digest_byte| {
-        ProjectTechnologyChangeContext::new(
-            ProjectTechnologyChangeAuthority::new(
-                "engineer.james",
-                "project-technology-admin",
-                "Review exact PDK revision transition",
-            )
-            .unwrap(),
-            Uuid::new_v4(),
-            revision,
-            1_785_430_000_000,
-            crate::product::ContentDigest::from_bytes([digest_byte; 32]),
-            4_096,
-        )
-        .unwrap()
-    };
-
     let mut project = ProjectDescriptor::default();
-    let initial = project.revision();
     project
-        .attach_technology_audited(baseline_binding, context(initial, 0x81))
+        .attach_technology(baseline_binding, None)
         .expect("initial attachment");
     let before_replacement = project.clone();
     assert_eq!(
-        project.attach_technology_audited(
-            candidate_binding.clone(),
-            context(project.revision(), 0x82),
-        ),
+        project.attach_technology(candidate_binding.clone(), None),
         Err(ProjectDescriptorError::MissingTechnologyMigrationEvidence)
     );
     assert_eq!(
@@ -1596,14 +1575,13 @@ fn pdk_revision_replacement_requires_exact_diff_evidence_and_retains_it() {
         serde_json::to_value(&before_replacement).expect("baseline serializes")
     );
 
-    let replacement_context = context(project.revision(), 0x83)
-        .with_migration_evidence(evidence.clone())
-        .expect("evidence context");
-    let (_, receipt) = project
-        .attach_technology_audited(candidate_binding, replacement_context)
+    project
+        .attach_technology(candidate_binding.clone(), Some(&evidence))
         .expect("reviewed replacement commits");
-    assert_eq!(receipt.migration_evidence(), Some(&evidence));
-    project.validate().expect("evidenced chain validates");
+    assert_eq!(project.technology_binding(), Some(&candidate_binding));
+    project
+        .validate()
+        .expect("the replaced technology validates");
 }
 
 #[test]
@@ -1612,7 +1590,7 @@ fn technology_binding_persists_while_runtime_dirty_state_resets() {
     let binding = technology_binding_fixture();
     workspace
         .content
-        .attach_technology(binding.clone())
+        .attach_technology(binding.clone(), None)
         .expect("valid binding commits");
     assert!(workspace.any_dirty());
 
@@ -1775,7 +1753,7 @@ fn hardcopy_source_set_catalog_rejects_case_folded_duplicate_names() {
 fn corrupted_persisted_technology_contract_fails_project_validation() {
     let mut project = ProjectDescriptor::default();
     project
-        .attach_technology(technology_binding_fixture())
+        .attach_technology(technology_binding_fixture(), None)
         .expect("fixture binding commits");
     let mut encoded = serde_json::to_value(&project).expect("descriptor serializes");
     encoded["technology_binding"]["root_source"] =

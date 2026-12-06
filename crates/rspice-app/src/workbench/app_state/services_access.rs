@@ -320,8 +320,8 @@ pub(crate) fn open_comparison(
 /// Put a checkpoint's project back in the open project as unsaved changes:
 /// its libraries, documents, simulation plan, models and results, its top
 /// cell, its description and its technology. The project keeps who it is:
-/// its file, its revision history and every audit and publication record. A
-/// checkpoint taken under another technology is refused.
+/// its file and its revision. A checkpoint taken under another technology is
+/// refused.
 pub(crate) fn restore_checkpoint_in_place(
     state: &mut AppState,
     mut checkpoint: ProjectSnapshot,

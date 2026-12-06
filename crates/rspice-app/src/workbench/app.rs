@@ -1945,29 +1945,6 @@ mod tests {
     }
 
     #[test]
-    fn run_readiness_rejects_a_technology_binding_without_checkpoint_receipts() {
-        let mut state = runnable_state();
-        state.provision_test_project_technology_contract();
-        // A project copy retains the exact binding and starts a fresh audit
-        // history, which is precisely the binding-without-receipts state.
-        state.model.workspace.content.project = state
-            .model
-            .workspace
-            .content
-            .project
-            .fork_copy_at(std::path::PathBuf::from("run_readiness_fixture.rspice"));
-
-        let reason = state
-            .simulation_run_preflight_block_reason()
-            .expect("an unaudited binding must block");
-        assert!(
-            reason.contains("predates checkpoint-backed authority receipts"),
-            "{reason}"
-        );
-        assert!(state.simulation_run_block_reason().is_some());
-    }
-
-    #[test]
     fn run_readiness_still_enforces_an_attached_technology_contract() {
         let mut state = runnable_state();
         state.provision_test_project_technology_contract();

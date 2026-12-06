@@ -19,7 +19,6 @@ rspice-design-model.workspace = true
 rspice-model-library.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
 unicode-segmentation = "1.12"
 uuid = { workspace = true, features = ["v5"] }
@@ -30,3 +29,4 @@ uuid = { workspace = true, features = ["js"] }
 [dev-dependencies]
 ron = { version = "0.12.2", features = ["integer128"] }
 rspice-model-library = { workspace = true, features = ["test-support"] }
+sha2.workspace = true

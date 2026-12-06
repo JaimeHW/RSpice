@@ -9,7 +9,6 @@ use crate::workbench::RSpiceApp;
 use rspice_app_project::workbench::app::dialogs::project::CheckpointJobHold;
 use rspice_app_project::workbench::project::workspace_state::ProjectPage;
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::framework::feature::CloudSessionPort;
 
 use super::recovery_frames::{IDLE_FRAMES, app_frame, click_on, offscreen, painted, saved_project};
 
@@ -113,25 +112,11 @@ fn enabled(output: &egui::FullOutput, label: &str) -> Option<bool> {
         .find_map(|(_, node)| (node.label()? == label).then(|| !node.is_disabled()))
 }
 
-/// The value the frame announced for the control labelled `label`.
-fn announced_value(output: &egui::FullOutput, label: &str) -> Option<String> {
-    output
-        .platform_output
-        .accesskit_update
-        .as_ref()
-        .expect("the frame publishes its tree")
-        .nodes
-        .iter()
-        .find_map(|(_, node)| (node.label()? == label).then(|| node.value().map(str::to_owned)))
-        .flatten()
-}
-
-/// The attach dialog names who changes the technology and who approves it in
-/// labelled fields that start on the person at this application, and asks
-/// for no reason: Attach commits with the reason left empty, and the
-/// project's technology history records those names.
+/// The attach dialog opens ready on the library and PDK it chose, says in
+/// the words of the model files why a library cannot be attached, and Attach
+/// attaches the technology with nothing more to fill in.
 #[test]
-fn the_attach_dialog_starts_on_the_user_and_needs_no_reason() {
+fn the_attach_dialog_attaches_with_nothing_more_to_fill_in() {
     let (mut app, root) = attachable_project("technology-attach-fields");
     // A library compiled into the build rather than read from a file.
     let mut compiled = rspice_app_state::state::model_library::ModelLibrary::new("Discretes");
@@ -140,15 +125,9 @@ fn the_attach_dialog_starts_on_the_user_and_needs_no_reason() {
         rspice_app_state::state::model_library::ModelType::Diode,
     ));
     app.state.model.model_library_manager.add_library(compiled);
-    let user = app.cloud.review_actor(&*app.state.cloud);
     let ctx = offscreen();
     let dialog = open_attach_dialog(&ctx, &mut app);
     let text = painted(&dialog);
-    for label in ["Changed by", "Approved by", "Reason (optional)"] {
-        assert!(text.contains(label), "the dialog labels {label}: {text}");
-    }
-    assert_eq!(announced_value(&dialog, "Changed by"), Some(user.clone()));
-    assert_eq!(announced_value(&dialog, "Approved by"), Some(user.clone()));
     assert!(!text.contains("Still to choose"), "{text}");
     // A library that cannot be attached says why and what to do, in the
     // words of the model files it was read from.
@@ -165,14 +144,16 @@ fn the_attach_dialog_starts_on_the_user_and_needs_no_reason() {
 
     app_frame(&ctx, &mut app, click_on(&dialog, "Attach"));
     paint_until_attached(&ctx, &mut app);
-    let project = &app.state.model.workspace.content.project;
-    let receipt = project
-        .technology_change_audit()
-        .last()
-        .expect("the change is in the technology history");
-    assert_eq!(receipt.actor_id(), user);
-    assert_eq!(receipt.authority_id(), user);
-    assert_eq!(receipt.reason(), "");
+    assert!(
+        app.state
+            .model
+            .workspace
+            .content
+            .project
+            .technology_binding()
+            .is_some(),
+        "the technology is attached"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -265,14 +246,11 @@ fn a_retained_model_library_attaches_without_its_original_files() {
 }
 
 /// Remove… on the Technology row detaches it through the same checkpointed
-/// change as Attach: who detaches it starts on the person at this
-/// application, the checkpoint is written first, and the project is left
-/// with no technology, no Technology row and a receipt that says it was
-/// detached.
+/// change as Attach: the checkpoint is written first, and the project is
+/// left with no technology and no Technology row.
 #[test]
 fn the_technology_detaches_from_the_page_through_a_checkpoint() {
     let (mut app, root) = attachable_project("technology-detach");
-    let user = app.cloud.review_actor(&*app.state.cloud);
     let ctx = offscreen();
     let dialog = open_attach_dialog(&ctx, &mut app);
     app_frame(&ctx, &mut app, click_on(&dialog, "Attach"));
@@ -287,7 +265,6 @@ fn the_technology_detaches_from_the_page_through_a_checkpoint() {
     let detach = app_frame(&ctx, &mut app, Vec::new());
     let text = painted(&detach);
     assert!(text.contains("Detach technology"), "{text}");
-    assert_eq!(announced_value(&detach, "Changed by"), Some(user.clone()));
     app_frame(&ctx, &mut app, click_on(&detach, "Detach"));
     let mut last = String::new();
     for _ in 0..500 {
@@ -307,15 +284,6 @@ fn the_technology_detaches_from_the_page_through_a_checkpoint() {
     }
     let project = &app.state.model.workspace.content.project;
     assert!(project.technology_binding().is_none(), "{last}");
-    let receipt = project
-        .technology_change_audit()
-        .last()
-        .expect("the detach is in the technology history");
-    assert_eq!(
-        receipt.action(),
-        rspice_project::ProjectTechnologyChangeAction::Detach
-    );
-    assert_eq!(receipt.actor_id(), user);
     assert!(
         app.state
             .model

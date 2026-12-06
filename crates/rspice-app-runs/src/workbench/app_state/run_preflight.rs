@@ -84,7 +84,7 @@ pub fn run_preflight_block_reason(
     }
     // The technology demand row owns this failure when nothing is attached and
     // the plan demands a technology; reporting both would name two remedies.
-    let technology_attached = workspace.content.project.has_audited_technology_binding();
+    let technology_attached = workspace.content.project.has_technology_binding();
     // A run seals the libraries its plan binds, and only those. With a
     // technology attached the signed package holds the process sections, which
     // the full preflight seals; here only the plan's own libraries are read.

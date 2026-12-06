@@ -235,13 +235,13 @@ pub use workspace::{
     MonteCarloSpecificationGate, NominalFailurePolicy, OpenCellView, OutputSelectionMode,
     PROJECT_DESCRIPTOR_SCHEMA_VERSION, PROJECT_TECHNOLOGY_BINDING_SCHEMA_VERSION,
     ProjectCloudPublicationBinding, ProjectDeck, ProjectDescriptor, ProjectLibraryMutation,
-    ProjectTechnologyBinding, ProjectTechnologyChangeAuthority, ProjectTechnologyChangeContext,
-    ProjectWorkspace, RegressionComparisonMethod, RegressionComparisonWindow,
-    RegressionSpecificationPolicy, RegressionTargetKind, RegressionTargetSelector,
-    RegressionToleranceRule, ResolvedHierarchyBinding, SavedOutput, SavedOutputCompatibility,
-    SavedOutputKind, SavedOutputOrigin, SimulationPlanPayload, SimulationPlanPayloadRecord,
-    SpecEntry, SpecPointScope, SpecificationDefinition, SpecificationPolicy, SpecificationRole,
-    StoredDeck, StoredDeckFile, TextEncoding, default_view_search_order, new_stored_deck_name,
+    ProjectTechnologyBinding, ProjectWorkspace, RegressionComparisonMethod,
+    RegressionComparisonWindow, RegressionSpecificationPolicy, RegressionTargetKind,
+    RegressionTargetSelector, RegressionToleranceRule, ResolvedHierarchyBinding, SavedOutput,
+    SavedOutputCompatibility, SavedOutputKind, SavedOutputOrigin, SimulationPlanPayload,
+    SimulationPlanPayloadRecord, SpecEntry, SpecPointScope, SpecificationDefinition,
+    SpecificationPolicy, SpecificationRole, StoredDeck, StoredDeckFile, TextEncoding,
+    default_view_search_order, new_stored_deck_name,
 };
 
 #[cfg(any(test, feature = "test-support"))]

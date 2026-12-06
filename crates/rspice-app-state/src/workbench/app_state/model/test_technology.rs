@@ -82,26 +82,11 @@ impl Model {
         let binding = crate::state::ProjectTechnologyBinding::from_model_library(library)
             .and_then(|binding| binding.with_pdk_package_metadata(package.metadata()))
             .expect("model and PDK package form one exact test binding");
-        let authority = crate::state::ProjectTechnologyChangeAuthority::new(
-            "simulation-test@rspice.invalid",
-            "test:governed-simulation",
-            "Provision deterministic PDK simulation authority",
-        )
-        .expect("test authority is valid");
-        let context = crate::state::ProjectTechnologyChangeContext::new(
-            authority,
-            uuid::Uuid::new_v4(),
-            self.workspace.content.project.revision(),
-            1,
-            crate::product::ContentDigest::from_bytes([0x7a; 32]),
-            1,
-        )
-        .expect("test checkpoint evidence is valid");
         self.workspace
             .content
             .project
-            .attach_technology_audited(binding, context)
-            .expect("test technology attachment commits with an audit receipt");
+            .attach_technology(binding, None)
+            .expect("test technology attachment commits");
         self.technology_inputs()
             .validate_project_technology_contract()
             .expect("provisioned test technology resolves exactly");

@@ -19,14 +19,9 @@ eframe, winit, wgpu and rfd in its closure.
   revision, name, root library and top cell, include search paths, the RSpice
   Cloud publication binding and the technology binding
   (`ProjectTechnologyBinding` and `ProjectPdkPackagePin`, re-exported
-  from `rspice-model-library`). Its hash-chained audit trail is
-  `ProjectTechnologyChangeReceipt`, the record of an audited technology
-  attach or replace, committed only with checkpoint evidence for the exact
-  pre-change revision. Versioned by
-  `PROJECT_DESCRIPTOR_SCHEMA_VERSION`,
-  `PROJECT_TECHNOLOGY_CHANGE_RECEIPT_SCHEMA_VERSION` and
-  `PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION`; bounded by
-  `MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS`.
+  from `rspice-model-library`). Versioned by
+  `PROJECT_DESCRIPTOR_SCHEMA_VERSION` and
+  `PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION`.
 - **`libraries`**: `ProjectLibraries`, the governed `LibraryCatalog` plus
   the persisted selection and filter fields, serialized in the project file's
   existing `libraries` layout; the initial user library.
@@ -42,9 +37,9 @@ eframe, winit, wgpu and rfd in its closure.
 ## Entry points
 
 - `ProjectDescriptor::new(name, root_library, top_cell)`, then `validate`.
-- `ProjectDescriptor::attach_technology_audited(binding, context)` with a
-  `ProjectTechnologyChangeContext` carrying the actor, authority and checkpoint
-  evidence.
+- `ProjectDescriptor::attach_technology(binding, migration_evidence)`, with
+  the reviewed migration when the PDK revision changes, and
+  `detach_technology`.
 - `ProjectDescriptor::prepare_library_mutation`, then
   `publish_library_mutation` once the catalog change has been applied, for
   the project revision the change takes.

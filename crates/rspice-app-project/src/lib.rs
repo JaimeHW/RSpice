@@ -60,7 +60,6 @@ pub mod workbench {
             pub mod project;
         }
 
-        pub(crate) use dialogs::project::TechnologyAttachmentDialogState;
     }
     mod app_state {
         pub(crate) use rspice_app_state::workbench::app_state::{

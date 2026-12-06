@@ -29,7 +29,6 @@ struct ProvenContract {
     project_id: crate::product::ProjectId,
     project_revision: ObjectRevision,
     binding: Option<ProjectTechnologyBinding>,
-    authority_receipts: usize,
     model_library_stamp: [u64; 3],
     packages: Vec<(ContentDigest, ContentDigest)>,
     layout_stamp: u64,
@@ -43,7 +42,6 @@ impl ProvenContract {
             project_id: project.id(),
             project_revision: project.revision(),
             binding: project.technology_binding().cloned(),
-            authority_receipts: project.technology_change_audit().len(),
             model_library_stamp: model.model_library_manager.content_stamp(),
             packages: package_identities(model).collect(),
             layout_stamp: model.workspace.content.physical_layout_stamp(),
@@ -56,7 +54,6 @@ impl ProvenContract {
         let project = &model.workspace.content.project;
         self.project_id == project.id()
             && self.project_revision == project.revision()
-            && self.authority_receipts == project.technology_change_audit().len()
             && self.model_library_stamp == model.model_library_manager.content_stamp()
             && self.layout_stamp == model.workspace.content.physical_layout_stamp()
             && self.binding.as_ref() == project.technology_binding()

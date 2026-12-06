@@ -275,39 +275,29 @@ impl ProjectWorkspace {
         removed
     }
 
+    /// Attach `binding` as the project's technology, with the reviewed
+    /// migration when it moves the project to another PDK revision.
     pub fn attach_technology(
         &mut self,
         binding: ProjectTechnologyBinding,
+        migration_evidence: Option<
+            &rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence,
+        >,
     ) -> Result<ObjectRevision, ProjectDescriptorError> {
         self.validate_physical_layout_technology_change(&binding)?;
         let before = self.project.revision();
-        let revision = self.project.attach_technology(binding)?;
+        let revision = self
+            .project
+            .attach_technology(binding, migration_evidence)?;
         if revision != before {
             self.project_metadata_dirty = true;
         }
         Ok(revision)
     }
 
-    pub fn attach_technology_audited(
-        &mut self,
-        binding: ProjectTechnologyBinding,
-        context: ProjectTechnologyChangeContext,
-    ) -> Result<(ObjectRevision, ProjectTechnologyChangeReceipt), ProjectDescriptorError> {
-        self.validate_physical_layout_technology_change(&binding)?;
-        let before = self.project.revision();
-        let (revision, receipt) = self.project.attach_technology_audited(binding, context)?;
-        if revision != before {
-            self.project_metadata_dirty = true;
-        }
-        Ok((revision, receipt))
-    }
-
     /// Detach the project's technology. A physical layout is drawn in its
     /// technology's layers, so a project with one keeps its technology.
-    pub fn detach_technology_audited(
-        &mut self,
-        context: ProjectTechnologyChangeContext,
-    ) -> Result<(ObjectRevision, ProjectTechnologyChangeReceipt), ProjectDescriptorError> {
+    pub fn detach_technology(&mut self) -> Result<ObjectRevision, ProjectDescriptorError> {
         if let Some(document) = self.physical_layout_documents().values().next() {
             return Err(
                 ProjectDescriptorError::TechnologyConflictsWithPhysicalLayout {
@@ -316,11 +306,11 @@ impl ProjectWorkspace {
             );
         }
         let before = self.project.revision();
-        let (revision, receipt) = self.project.detach_technology_audited(context)?;
+        let revision = self.project.detach_technology()?;
         if revision != before {
             self.project_metadata_dirty = true;
         }
-        Ok((revision, receipt))
+        Ok(revision)
     }
 
     /// Record the cloud circuit this project publishes to.

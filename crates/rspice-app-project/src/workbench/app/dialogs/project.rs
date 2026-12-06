@@ -23,9 +23,6 @@ pub struct TechnologyAttachmentDialogState {
     pub(crate) detach: bool,
     pub(crate) selected_library: Option<String>,
     pub(crate) selected_pdk_package: Option<String>,
-    pub(crate) actor_id: String,
-    pub(crate) authority_id: String,
-    pub(crate) reason: String,
     pub(crate) migration_reviewed: bool,
     pub(crate) validation_error: Option<String>,
     /// The change waiting on its checkpoint, while that is written.
@@ -52,13 +49,12 @@ pub(crate) struct TechnologyAttachment {
 
 /// A technology change waiting on the whole-project checkpoint written
 /// before it, off the frame: the project it was asked of, at the revision
-/// the checkpoint captures, and the change with who made it.
+/// the checkpoint captures, and the change.
 #[derive(Debug, Clone)]
 pub(crate) struct TechnologyChangeInFlight {
     pub(crate) project_id: String,
     pub(crate) expected_revision: u64,
     pub(crate) change: TechnologyChange,
-    pub(crate) authority: crate::state::ProjectTechnologyChangeAuthority,
     /// The working project as the checkpoint captured it: the change
     /// commits only onto that project.
     pub(crate) captured: crate::workbench::lifecycle::project_lifecycle::WorkingStamp,
@@ -188,37 +184,28 @@ impl CheckpointJobHold {
 }
 
 impl TechnologyAttachmentDialogState {
-    /// Open on `selected_library` and `selected_pdk_package`, the change
-    /// made and approved by `actor`, the person at this application, and no
-    /// reason given yet.
+    /// Open on `selected_library` and `selected_pdk_package`.
     pub(crate) fn open(
         &mut self,
         selected_library: Option<String>,
         selected_pdk_package: Option<String>,
-        actor: String,
     ) {
         *self = Self {
             open: true,
             detach: false,
             selected_library,
             selected_pdk_package,
-            authority_id: actor.clone(),
-            actor_id: actor,
-            reason: String::new(),
             migration_reviewed: false,
             validation_error: None,
             in_flight: None,
         };
     }
 
-    /// Open on detaching the project's technology, the change made and
-    /// approved by `actor`, the person at this application.
-    pub(crate) fn open_detach(&mut self, actor: String) {
+    /// Open on detaching the project's technology.
+    pub(crate) fn open_detach(&mut self) {
         *self = Self {
             open: true,
             detach: true,
-            authority_id: actor.clone(),
-            actor_id: actor,
             ..Self::default()
         };
     }

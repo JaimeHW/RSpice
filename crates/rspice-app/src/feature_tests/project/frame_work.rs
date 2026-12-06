@@ -24,12 +24,10 @@ use rspice_app_services::workbench::lifecycle::project_checkpoint::{
 };
 use rspice_app_services::workbench::lifecycle::project_lifecycle::without_audit;
 use rspice_app_services::workbench::lifecycle::recovery::{take_disk_reads, unique_temp_dir};
-use rspice_app_state::product::ContentDigest;
 use rspice_app_state::state::{
     Cell, CellViewRef, ComponentType, ConfigurationBlackBoxPolicy, ConfigurationModelProfile,
     ConfigurationPlatform, ConfigurationSetDefinition, ConfigurationSetOverride, InstancePath,
-    Library, Point, ProjectTechnologyBinding, ProjectTechnologyChangeAuthority,
-    ProjectTechnologyChangeContext, UnresolvedBindingPolicy, View, ViewType,
+    Library, Point, ProjectTechnologyBinding, UnresolvedBindingPolicy, View, ViewType,
 };
 use rspice_app_state::workbench::app_state::cell_usage::CELL_USAGE_SCANS;
 use rspice_app_state::workbench::workspace::Workspace;
@@ -380,25 +378,11 @@ fn attach_technology_from(app: &mut RSpiceApp, path: &Path) {
     let binding = ProjectTechnologyBinding::from_model_library(library)
         .and_then(|binding| binding.with_pdk_package_metadata(package.metadata()))
         .expect("the library and the package form one binding");
-    let context = ProjectTechnologyChangeContext::new(
-        ProjectTechnologyChangeAuthority::new(
-            "frames@rspice.invalid",
-            "test:frame-work",
-            "Attach a technology read from disk",
-        )
-        .expect("the authority is well formed"),
-        uuid::Uuid::new_v4(),
-        model.workspace.content.project.revision(),
-        1,
-        ContentDigest::from_bytes([0x7a; 32]),
-        1,
-    )
-    .expect("the evidence is well formed");
     model
         .workspace
         .content
         .project
-        .attach_technology_audited(binding, context)
+        .attach_technology(binding, None)
         .expect("the technology attaches");
     model
         .validate_project_technology_contract()

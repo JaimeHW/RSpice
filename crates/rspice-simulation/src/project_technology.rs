@@ -24,7 +24,7 @@ impl ProjectTechnologyInputs<'_> {
     }
 
     pub fn project_technology_in_effect(&self) -> bool {
-        self.project.has_audited_technology_binding()
+        self.project.has_technology_binding()
     }
 
     pub fn technology_demand(&self) -> crate::preparation::TechnologyDemand {

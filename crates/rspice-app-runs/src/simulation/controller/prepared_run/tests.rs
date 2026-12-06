@@ -1577,41 +1577,6 @@ fn a_run_set_naming_non_typical_sections_without_a_technology_blocks_preparation
 }
 
 #[test]
-fn a_technology_binding_without_an_audit_receipt_blocks_preparation() {
-    let mut state = runnable_state();
-    // A copy keeps the binding and starts a fresh audit history, which is
-    // exactly the shape the reattach contract refuses.
-    state.model.workspace.content.project = state
-        .model
-        .workspace
-        .content
-        .project
-        .fork_copy_at(PathBuf::from("forked").join("copy.rsproj"));
-    assert!(
-        state
-            .model
-            .workspace
-            .content
-            .project
-            .technology_binding()
-            .is_some()
-    );
-    assert!(!state.project_technology_in_effect());
-
-    let mut controller = SimulationController::new();
-    let error = controller
-        .preflight_run_set(&state)
-        .expect_err("a binding without receipts is an invalid technology, not an absent one");
-    assert_eq!(error.stage(), PreparationStage::ModelBindings);
-    assert!(
-        error
-            .message()
-            .contains("predates checkpoint-backed authority receipts"),
-        "{error}"
-    );
-}
-
-#[test]
 fn an_unresolved_device_model_is_named_at_prepare_rather_than_at_dispatch() {
     let state = manual_deck_state(
         "manual model check\nV1 d 0 1\nM1 d g 0 0 nch_missing\nR1 g 0 1k\n.op\n.end\n",

@@ -1091,22 +1091,6 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
             remediation: PreflightRemediation::ProjectTechnology,
         })),
         Some(binding) => {
-            if model
-                .workspace
-                .content
-                .project
-                .technology_change_audit()
-                .is_empty()
-            {
-                blockers.push(PreflightIssue {
-                    check: "Technology".to_owned(),
-                    headline: None,
-                    observed: "The technology was attached before its changes were recorded"
-                        .to_owned(),
-                    required: "Attach the technology again".to_owned(),
-                    remediation: PreflightRemediation::ProjectTechnology,
-                });
-            }
             if let Err(error) = model
                 .model_library_manager
                 .catalog()

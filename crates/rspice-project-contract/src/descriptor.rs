@@ -12,10 +12,8 @@ pub use rspice_model_library::{
 };
 use rspice_vocabulary::product::{ContentDigest, ObjectRevision, ProjectId, RevisionError};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
-use sha2::Digest as _;
 use std::path::{Path, PathBuf};
 use unicode_segmentation::UnicodeSegmentation;
-use uuid::Uuid;
 
 /// Persisted schema for project identity metadata.
 pub const PROJECT_DESCRIPTOR_SCHEMA_VERSION: u16 = 1;
@@ -24,280 +22,7 @@ fn default_project_name() -> String {
     "Untitled Project".to_owned()
 }
 
-pub const PROJECT_TECHNOLOGY_CHANGE_RECEIPT_SCHEMA_VERSION: u16 = 1;
-pub const MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS: usize = 4_096;
 pub const PROJECT_CLOUD_PUBLICATION_BINDING_SCHEMA_VERSION: u16 = 1;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ProjectTechnologyChangeAction {
-    Attach,
-    Replace,
-    /// The project's technology removed: the receipt names no binding after.
-    Detach,
-}
-
-/// Human and authorization context captured before a project technology
-/// transaction starts. This is intentionally separate from the recovery
-/// checkpoint evidence, which is produced only after the exact pre-change
-/// project snapshot has been durably written and read-back verified.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectTechnologyChangeAuthority {
-    actor_id: String,
-    authority_id: String,
-    reason: String,
-}
-
-impl ProjectTechnologyChangeAuthority {
-    pub fn new(
-        actor_id: impl Into<String>,
-        authority_id: impl Into<String>,
-        reason: impl Into<String>,
-    ) -> Result<Self, ProjectDescriptorError> {
-        let authority = Self {
-            actor_id: actor_id.into(),
-            authority_id: authority_id.into(),
-            reason: reason.into(),
-        };
-        authority.validate()?;
-        Ok(authority)
-    }
-
-    fn validate(&self) -> Result<(), ProjectDescriptorError> {
-        validate_project_audit_text("technology_change.actor_id", &self.actor_id)?;
-        validate_project_audit_text("technology_change.authority_id", &self.authority_id)?;
-        validate_technology_change_reason(&self.reason)
-    }
-}
-
-/// A technology change's reason is the reader's to give or leave out; one
-/// that is given is held to the rules every audited text keeps.
-fn validate_technology_change_reason(reason: &str) -> Result<(), ProjectDescriptorError> {
-    if reason.is_empty() {
-        return Ok(());
-    }
-    validate_project_audit_text("technology_change.reason", reason)
-}
-
-/// Exact checkpoint proof required to authorize one project technology
-/// mutation. Callers cannot claim a checkpoint for a different project
-/// revision because the descriptor validates this evidence at commit time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProjectTechnologyChangeContext {
-    authority: ProjectTechnologyChangeAuthority,
-    checkpoint_id: Uuid,
-    checkpoint_project_revision: ObjectRevision,
-    checkpoint_created_unix_ms: u64,
-    checkpoint_snapshot_digest: ContentDigest,
-    checkpoint_snapshot_byte_len: u64,
-    migration_evidence: Option<rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence>,
-}
-
-impl ProjectTechnologyChangeContext {
-    pub fn new(
-        authority: ProjectTechnologyChangeAuthority,
-        checkpoint_id: Uuid,
-        checkpoint_project_revision: ObjectRevision,
-        checkpoint_created_unix_ms: u64,
-        checkpoint_snapshot_digest: ContentDigest,
-        checkpoint_snapshot_byte_len: u64,
-    ) -> Result<Self, ProjectDescriptorError> {
-        let context = Self {
-            authority,
-            checkpoint_id,
-            checkpoint_project_revision,
-            checkpoint_created_unix_ms,
-            checkpoint_snapshot_digest,
-            checkpoint_snapshot_byte_len,
-            migration_evidence: None,
-        };
-        context.validate()?;
-        Ok(context)
-    }
-
-    pub fn with_migration_evidence(
-        mut self,
-        evidence: rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence,
-    ) -> Result<Self, ProjectDescriptorError> {
-        evidence.validate().map_err(|error| {
-            ProjectDescriptorError::InvalidTechnologyMigrationEvidence(error.to_string())
-        })?;
-        self.migration_evidence = Some(evidence);
-        self.validate()?;
-        Ok(self)
-    }
-
-    fn validate(&self) -> Result<(), ProjectDescriptorError> {
-        self.authority.validate()?;
-        if self.checkpoint_id.is_nil() {
-            return Err(ProjectDescriptorError::InvalidTechnologyCheckpoint(
-                "checkpoint identity must not be nil".to_owned(),
-            ));
-        }
-        if self.checkpoint_created_unix_ms == 0 {
-            return Err(ProjectDescriptorError::InvalidTechnologyCheckpoint(
-                "checkpoint creation time must be greater than zero".to_owned(),
-            ));
-        }
-        if self.checkpoint_snapshot_byte_len == 0 {
-            return Err(ProjectDescriptorError::InvalidTechnologyCheckpoint(
-                "checkpoint snapshot must not be empty".to_owned(),
-            ));
-        }
-        if self.checkpoint_snapshot_digest == ContentDigest::from_bytes([0; 32]) {
-            return Err(ProjectDescriptorError::InvalidTechnologyCheckpoint(
-                "checkpoint snapshot digest must not be the zero sentinel".to_owned(),
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectTechnologyChangeReceipt {
-    schema_version: u16,
-    sequence: u64,
-    project_id: ProjectId,
-    action: ProjectTechnologyChangeAction,
-    actor_id: String,
-    authority_id: String,
-    reason: String,
-    from_project_revision: ObjectRevision,
-    to_project_revision: ObjectRevision,
-    before_binding_digest: Option<ContentDigest>,
-    after_binding_digest: Option<ContentDigest>,
-    before_binding_label: Option<String>,
-    after_binding_label: Option<String>,
-    checkpoint_id: Uuid,
-    checkpoint_project_revision: ObjectRevision,
-    checkpoint_created_unix_ms: u64,
-    checkpoint_snapshot_digest: ContentDigest,
-    checkpoint_snapshot_byte_len: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    migration_evidence: Option<rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence>,
-    previous_receipt_digest: Option<ContentDigest>,
-    receipt_digest: ContentDigest,
-}
-
-#[derive(Serialize)]
-struct ProjectTechnologyChangeReceiptPayload<'a> {
-    schema_version: u16,
-    sequence: u64,
-    project_id: ProjectId,
-    action: ProjectTechnologyChangeAction,
-    actor_id: &'a str,
-    authority_id: &'a str,
-    reason: &'a str,
-    from_project_revision: ObjectRevision,
-    to_project_revision: ObjectRevision,
-    before_binding_digest: Option<ContentDigest>,
-    after_binding_digest: Option<ContentDigest>,
-    before_binding_label: &'a Option<String>,
-    after_binding_label: &'a Option<String>,
-    checkpoint_id: Uuid,
-    checkpoint_project_revision: ObjectRevision,
-    checkpoint_created_unix_ms: u64,
-    checkpoint_snapshot_digest: ContentDigest,
-    checkpoint_snapshot_byte_len: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    migration_evidence: &'a Option<rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence>,
-    previous_receipt_digest: Option<ContentDigest>,
-}
-
-impl ProjectTechnologyChangeReceipt {
-    fn calculate_digest(&self) -> Result<ContentDigest, ProjectDescriptorError> {
-        let payload = ProjectTechnologyChangeReceiptPayload {
-            schema_version: self.schema_version,
-            sequence: self.sequence,
-            project_id: self.project_id,
-            action: self.action,
-            actor_id: &self.actor_id,
-            authority_id: &self.authority_id,
-            reason: &self.reason,
-            from_project_revision: self.from_project_revision,
-            to_project_revision: self.to_project_revision,
-            before_binding_digest: self.before_binding_digest,
-            after_binding_digest: self.after_binding_digest,
-            before_binding_label: &self.before_binding_label,
-            after_binding_label: &self.after_binding_label,
-            checkpoint_id: self.checkpoint_id,
-            checkpoint_project_revision: self.checkpoint_project_revision,
-            checkpoint_created_unix_ms: self.checkpoint_created_unix_ms,
-            checkpoint_snapshot_digest: self.checkpoint_snapshot_digest,
-            checkpoint_snapshot_byte_len: self.checkpoint_snapshot_byte_len,
-            migration_evidence: &self.migration_evidence,
-            previous_receipt_digest: self.previous_receipt_digest,
-        };
-        let bytes = serde_json::to_vec(&payload)
-            .map_err(|error| ProjectDescriptorError::Serialization(error.to_string()))?;
-        Ok(ContentDigest::from_bytes(
-            sha2::Sha256::digest(bytes).into(),
-        ))
-    }
-
-    #[must_use]
-    pub const fn sequence(&self) -> u64 {
-        self.sequence
-    }
-
-    #[must_use]
-    pub const fn action(&self) -> ProjectTechnologyChangeAction {
-        self.action
-    }
-
-    #[must_use]
-    pub fn actor_id(&self) -> &str {
-        &self.actor_id
-    }
-
-    #[must_use]
-    pub fn authority_id(&self) -> &str {
-        &self.authority_id
-    }
-
-    #[must_use]
-    pub fn reason(&self) -> &str {
-        &self.reason
-    }
-
-    #[must_use]
-    pub const fn source_project_revision(&self) -> ObjectRevision {
-        self.from_project_revision
-    }
-
-    #[must_use]
-    pub const fn target_project_revision(&self) -> ObjectRevision {
-        self.to_project_revision
-    }
-
-    #[must_use]
-    pub fn after_binding_label(&self) -> Option<&str> {
-        self.after_binding_label.as_deref()
-    }
-
-    #[must_use]
-    pub const fn checkpoint_id(&self) -> Uuid {
-        self.checkpoint_id
-    }
-
-    #[must_use]
-    pub const fn checkpoint_snapshot_digest(&self) -> ContentDigest {
-        self.checkpoint_snapshot_digest
-    }
-
-    #[must_use]
-    pub const fn migration_evidence(
-        &self,
-    ) -> Option<&rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence> {
-        self.migration_evidence.as_ref()
-    }
-
-    #[must_use]
-    pub const fn receipt_digest(&self) -> ContentDigest {
-        self.receipt_digest
-    }
-}
 
 /// A library membership change made ready before any live catalog state
 /// changes: the project revision it publishes and the library revision the
@@ -316,18 +41,6 @@ impl PreparedProjectLibraryMutation {
     }
 }
 
-fn technology_binding_digest(
-    binding: Option<&ProjectTechnologyBinding>,
-) -> Result<Option<ContentDigest>, ProjectDescriptorError> {
-    binding
-        .map(|binding| {
-            serde_json::to_vec(binding)
-                .map(|bytes| ContentDigest::from_bytes(sha2::Sha256::digest(bytes).into()))
-                .map_err(|error| ProjectDescriptorError::Serialization(error.to_string()))
-        })
-        .transpose()
-}
-
 fn migration_endpoint_matches_project_pin(
     endpoint: &rspice_model_library::pdk::contracts::PdkTechnologyBinding,
     archive_digest: ContentDigest,
@@ -337,28 +50,6 @@ fn migration_endpoint_matches_project_pin(
         && endpoint.revision == pin.revision()
         && endpoint.manifest_digest == pin.manifest_digest()
         && archive_digest == pin.archive_digest()
-}
-
-/// Audit text is present, trimmed and on one line; its length is the
-/// writer's.
-fn validate_project_audit_text(
-    field: &'static str,
-    value: &str,
-) -> Result<(), ProjectDescriptorError> {
-    if value.is_empty() {
-        return Err(ProjectDescriptorError::RequiredField(field));
-    }
-    if value != value.trim() {
-        return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-            "{field} must not begin or end with whitespace"
-        )));
-    }
-    if value.chars().any(char::is_control) {
-        return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-            "{field} contains a control character"
-        )));
-    }
-    Ok(())
 }
 
 /// Exact attachment of this project to its RSpice Cloud publication lineage:
@@ -452,8 +143,6 @@ pub struct ProjectDescriptor {
     pub technology: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) technology_binding: Option<ProjectTechnologyBinding>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(super) technology_change_audit: Vec<ProjectTechnologyChangeReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cloud_publication: Option<ProjectCloudPublicationBinding>,
     /// Ordered directories the include resolver searches after the including
@@ -488,8 +177,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             #[serde(default)]
             technology_binding: Option<ProjectTechnologyBinding>,
             #[serde(default)]
-            technology_change_audit: Vec<ProjectTechnologyChangeReceipt>,
-            #[serde(default)]
             cloud_publication: Option<ProjectCloudPublicationBinding>,
             #[serde(default)]
             include_search_paths: Vec<PathBuf>,
@@ -514,7 +201,6 @@ impl<'de> Deserialize<'de> for ProjectDescriptor {
             top_cell: descriptor.top_cell,
             technology: descriptor.technology,
             technology_binding: descriptor.technology_binding,
-            technology_change_audit: descriptor.technology_change_audit,
             cloud_publication: descriptor.cloud_publication,
             include_search_paths: descriptor.include_search_paths,
             description: descriptor.description,
@@ -534,7 +220,6 @@ impl Default for ProjectDescriptor {
             top_cell: DEFAULT_TOP_CELL.to_string(),
             technology: None,
             technology_binding: None,
-            technology_change_audit: Vec::new(),
             cloud_publication: None,
             include_search_paths: Vec::new(),
             description: String::new(),
@@ -637,7 +322,6 @@ impl ProjectDescriptor {
             }
         }
         Self::validate_include_search_paths(&self.include_search_paths)?;
-        self.validate_technology_change_audit()?;
         if let Some(binding) = &self.cloud_publication {
             binding.validate()?;
         }
@@ -691,19 +375,13 @@ impl ProjectDescriptor {
         let binding = self.technology_binding().ok_or_else(|| {
             "Project has no exact authenticated model-source and PDK binding".to_owned()
         })?;
-        if self.technology_change_audit().is_empty() {
-            return Err(
-                "Project technology binding predates checkpoint-backed authority receipts; reattach it before governed saving or simulation"
-                    .to_owned(),
-            );
-        }
         Ok(binding)
     }
 
-    /// Whether a technology binding and audit are present; validation is a separate operation.
+    /// Whether a technology binding is present; validation is a separate operation.
     #[must_use]
-    pub fn has_audited_technology_binding(&self) -> bool {
-        self.technology_binding().is_some() && !self.technology_change_audit().is_empty()
+    pub fn has_technology_binding(&self) -> bool {
+        self.technology_binding().is_some()
     }
 
     #[must_use]
@@ -732,11 +410,6 @@ impl ProjectDescriptor {
         self.cloud_publication = Some(binding);
         self.revision = next_revision;
         Ok(next_revision)
-    }
-
-    #[must_use]
-    pub fn technology_change_audit(&self) -> &[ProjectTechnologyChangeReceipt] {
-        &self.technology_change_audit
     }
 
     /// Preflight an exact library membership mutation, and both next
@@ -780,10 +453,15 @@ impl ProjectDescriptor {
     }
 
     /// Attach an exact, validated technology contract as one atomic project
-    /// metadata revision. Reattaching the identical binding is a no-op.
+    /// metadata revision. Reattaching the identical binding is a no-op. A
+    /// binding that moves the project to another revision of its PDK needs
+    /// the evidence of the migration the reader reviewed.
     pub fn attach_technology(
         &mut self,
         binding: ProjectTechnologyBinding,
+        migration_evidence: Option<
+            &rspice_model_library::pdk::diff::PdkTechnologyMigrationEvidence,
+        >,
     ) -> Result<ObjectRevision, ProjectDescriptorError> {
         binding.validate()?;
         let label = binding.display_label();
@@ -792,44 +470,6 @@ impl ProjectDescriptor {
         {
             return Ok(self.revision);
         }
-        if !self.technology_change_audit.is_empty() {
-            return Err(ProjectDescriptorError::TechnologyAuditRequired);
-        }
-        let next_revision = self.revision.next()?;
-        self.technology = Some(label);
-        self.technology_binding = Some(binding);
-        self.revision = next_revision;
-        Ok(next_revision)
-    }
-
-    /// Commit an exact technology change and its checkpoint-backed authority
-    /// receipt as one atomic project descriptor revision.
-    pub fn attach_technology_audited(
-        &mut self,
-        binding: ProjectTechnologyBinding,
-        context: ProjectTechnologyChangeContext,
-    ) -> Result<(ObjectRevision, ProjectTechnologyChangeReceipt), ProjectDescriptorError> {
-        binding.validate()?;
-        context.validate()?;
-        self.validate_technology_change_audit()?;
-        let label = binding.display_label();
-        if self.technology_binding.as_ref() == Some(&binding)
-            && self.technology.as_deref() == Some(label.as_str())
-        {
-            return Err(ProjectDescriptorError::NoOpTechnologyChange);
-        }
-        if context.checkpoint_project_revision != self.revision {
-            return Err(ProjectDescriptorError::TechnologyCheckpointRevision {
-                checkpoint: context.checkpoint_project_revision.get(),
-                current: self.revision.get(),
-            });
-        }
-        if self.technology_change_audit.len() >= MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS {
-            return Err(ProjectDescriptorError::TechnologyAuditLimit {
-                maximum: MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS,
-            });
-        }
-
         let before_pin = self
             .technology_binding
             .as_ref()
@@ -840,7 +480,7 @@ impl ProjectDescriptor {
             before_pin,
             after_pin,
             pin_revision_changed,
-            context.migration_evidence.as_ref(),
+            migration_evidence,
         ) {
             (Some(before), Some(after), true, Some(evidence)) => {
                 evidence.validate().map_err(|error| {
@@ -874,297 +514,22 @@ impl ProjectDescriptor {
         }
 
         let next_revision = self.revision.next()?;
-        let before_binding_digest = technology_binding_digest(self.technology_binding.as_ref())?;
-        let after_binding_digest = technology_binding_digest(Some(&binding))?.ok_or_else(|| {
-            ProjectDescriptorError::Serialization(
-                "technology binding digest was not produced".to_owned(),
-            )
-        })?;
-        let action = if before_binding_digest.is_some() {
-            ProjectTechnologyChangeAction::Replace
-        } else {
-            ProjectTechnologyChangeAction::Attach
-        };
-        let mut receipt = ProjectTechnologyChangeReceipt {
-            schema_version: PROJECT_TECHNOLOGY_CHANGE_RECEIPT_SCHEMA_VERSION,
-            sequence: u64::try_from(self.technology_change_audit.len())
-                .ok()
-                .and_then(|value| value.checked_add(1))
-                .ok_or(ProjectDescriptorError::TechnologyAuditSequenceExhausted)?,
-            project_id: self.id,
-            action,
-            actor_id: context.authority.actor_id,
-            authority_id: context.authority.authority_id,
-            reason: context.authority.reason,
-            from_project_revision: self.revision,
-            to_project_revision: next_revision,
-            before_binding_digest,
-            after_binding_digest: Some(after_binding_digest),
-            before_binding_label: self.technology.clone(),
-            after_binding_label: Some(label.clone()),
-            checkpoint_id: context.checkpoint_id,
-            checkpoint_project_revision: context.checkpoint_project_revision,
-            checkpoint_created_unix_ms: context.checkpoint_created_unix_ms,
-            checkpoint_snapshot_digest: context.checkpoint_snapshot_digest,
-            checkpoint_snapshot_byte_len: context.checkpoint_snapshot_byte_len,
-            migration_evidence: context.migration_evidence,
-            previous_receipt_digest: self
-                .technology_change_audit
-                .last()
-                .map(ProjectTechnologyChangeReceipt::receipt_digest),
-            receipt_digest: ContentDigest::from_bytes([0; 32]),
-        };
-        receipt.receipt_digest = receipt.calculate_digest()?;
-
-        let mut candidate = self.clone();
-        candidate.technology = Some(label);
-        candidate.technology_binding = Some(binding);
-        candidate.revision = next_revision;
-        candidate.technology_change_audit.push(receipt.clone());
-        candidate.validate()?;
-        *self = candidate;
-        Ok((next_revision, receipt))
+        self.technology = Some(label);
+        self.technology_binding = Some(binding);
+        self.revision = next_revision;
+        Ok(next_revision)
     }
 
-    /// Remove the project's technology and record the checkpoint-backed
-    /// authority receipt that says so, as one atomic project descriptor
-    /// revision. A project with no technology attached has nothing to
-    /// detach.
-    pub fn detach_technology_audited(
-        &mut self,
-        context: ProjectTechnologyChangeContext,
-    ) -> Result<(ObjectRevision, ProjectTechnologyChangeReceipt), ProjectDescriptorError> {
-        context.validate()?;
-        self.validate_technology_change_audit()?;
+    /// Remove the project's technology as one project revision.
+    pub fn detach_technology(&mut self) -> Result<ObjectRevision, ProjectDescriptorError> {
         if self.technology_binding.is_none() {
             return Err(ProjectDescriptorError::NoOpTechnologyChange);
         }
-        if context.migration_evidence.is_some() {
-            return Err(ProjectDescriptorError::InvalidTechnologyMigrationEvidence(
-                "detaching a technology migrates nothing".to_owned(),
-            ));
-        }
-        if context.checkpoint_project_revision != self.revision {
-            return Err(ProjectDescriptorError::TechnologyCheckpointRevision {
-                checkpoint: context.checkpoint_project_revision.get(),
-                current: self.revision.get(),
-            });
-        }
-        if self.technology_change_audit.len() >= MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS {
-            return Err(ProjectDescriptorError::TechnologyAuditLimit {
-                maximum: MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS,
-            });
-        }
         let next_revision = self.revision.next()?;
-        let mut receipt = ProjectTechnologyChangeReceipt {
-            schema_version: PROJECT_TECHNOLOGY_CHANGE_RECEIPT_SCHEMA_VERSION,
-            sequence: u64::try_from(self.technology_change_audit.len())
-                .ok()
-                .and_then(|value| value.checked_add(1))
-                .ok_or(ProjectDescriptorError::TechnologyAuditSequenceExhausted)?,
-            project_id: self.id,
-            action: ProjectTechnologyChangeAction::Detach,
-            actor_id: context.authority.actor_id,
-            authority_id: context.authority.authority_id,
-            reason: context.authority.reason,
-            from_project_revision: self.revision,
-            to_project_revision: next_revision,
-            before_binding_digest: technology_binding_digest(self.technology_binding.as_ref())?,
-            after_binding_digest: None,
-            before_binding_label: self.technology.clone(),
-            after_binding_label: None,
-            checkpoint_id: context.checkpoint_id,
-            checkpoint_project_revision: context.checkpoint_project_revision,
-            checkpoint_created_unix_ms: context.checkpoint_created_unix_ms,
-            checkpoint_snapshot_digest: context.checkpoint_snapshot_digest,
-            checkpoint_snapshot_byte_len: context.checkpoint_snapshot_byte_len,
-            migration_evidence: None,
-            previous_receipt_digest: self
-                .technology_change_audit
-                .last()
-                .map(ProjectTechnologyChangeReceipt::receipt_digest),
-            receipt_digest: ContentDigest::from_bytes([0; 32]),
-        };
-        receipt.receipt_digest = receipt.calculate_digest()?;
-
-        let mut candidate = self.clone();
-        candidate.technology = None;
-        candidate.technology_binding = None;
-        candidate.revision = next_revision;
-        candidate.technology_change_audit.push(receipt.clone());
-        candidate.validate()?;
-        *self = candidate;
-        Ok((next_revision, receipt))
-    }
-
-    fn validate_technology_change_audit(&self) -> Result<(), ProjectDescriptorError> {
-        if self.technology_change_audit.len() > MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS {
-            return Err(ProjectDescriptorError::TechnologyAuditLimit {
-                maximum: MAX_PROJECT_TECHNOLOGY_CHANGE_RECEIPTS,
-            });
-        }
-        if self.technology_change_audit.is_empty() {
-            return Ok(());
-        }
-
-        let mut previous_receipt_digest = None;
-        let mut previous_to_revision = None;
-        let mut previous_after_binding_digest = None;
-        let mut previous_after_binding_label: Option<&str> = None;
-        for (index, receipt) in self.technology_change_audit.iter().enumerate() {
-            let expected_sequence = u64::try_from(index)
-                .ok()
-                .and_then(|value| value.checked_add(1))
-                .ok_or(ProjectDescriptorError::TechnologyAuditSequenceExhausted)?;
-            if receipt.schema_version != PROJECT_TECHNOLOGY_CHANGE_RECEIPT_SCHEMA_VERSION {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] schema {} is unsupported",
-                    receipt.schema_version
-                )));
-            }
-            if receipt.sequence != expected_sequence {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] sequence is {}, expected {expected_sequence}",
-                    receipt.sequence
-                )));
-            }
-            if receipt.project_id != self.id {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] belongs to a different project"
-                )));
-            }
-            if receipt.previous_receipt_digest != previous_receipt_digest
-                || receipt.calculate_digest()? != receipt.receipt_digest
-            {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] has invalid content or chain linkage"
-                )));
-            }
-            validate_project_audit_text("technology_change.actor_id", &receipt.actor_id)?;
-            validate_project_audit_text("technology_change.authority_id", &receipt.authority_id)?;
-            validate_technology_change_reason(&receipt.reason)?;
-            if let Some(label) = receipt.after_binding_label.as_deref() {
-                validate_project_audit_text("technology_change.after_binding_label", label)?;
-            }
-            if receipt.after_binding_digest.is_some() != receipt.after_binding_label.is_some() {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] names a binding after without its label, or a label without its binding"
-                )));
-            }
-            if receipt
-                .before_binding_label
-                .as_deref()
-                .is_some_and(|label| {
-                    validate_project_audit_text("technology_change.before_binding_label", label)
-                        .is_err()
-                })
-            {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] has an invalid preceding binding label"
-                )));
-            }
-            if receipt.checkpoint_id.is_nil()
-                || receipt.checkpoint_created_unix_ms == 0
-                || receipt.checkpoint_snapshot_byte_len == 0
-                || receipt.checkpoint_snapshot_digest == ContentDigest::from_bytes([0; 32])
-            {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] has invalid checkpoint evidence"
-                )));
-            }
-            if receipt.checkpoint_project_revision != receipt.from_project_revision {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] checkpoint does not capture its pre-change project revision"
-                )));
-            }
-            if let Some(evidence) = &receipt.migration_evidence {
-                evidence.validate().map_err(|error| {
-                    ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                        "receipt[{index}] has invalid migration evidence: {error}"
-                    ))
-                })?;
-                if receipt.action != ProjectTechnologyChangeAction::Replace {
-                    return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                        "receipt[{index}] attaches an initial technology but claims migration evidence"
-                    )));
-                }
-            }
-            if receipt.from_project_revision.next()? != receipt.to_project_revision {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] does not advance exactly one project revision"
-                )));
-            }
-            if receipt.to_project_revision > self.revision {
-                return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                    "receipt[{index}] claims a future project revision"
-                )));
-            }
-            if let Some(previous) = previous_to_revision {
-                if receipt.from_project_revision < previous {
-                    return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                        "receipt[{index}] project revision regresses"
-                    )));
-                }
-                if receipt.before_binding_digest != previous_after_binding_digest
-                    || receipt.before_binding_label.as_deref() != previous_after_binding_label
-                {
-                    return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                        "receipt[{index}] does not continue the preceding technology state"
-                    )));
-                }
-            }
-            match receipt.action {
-                ProjectTechnologyChangeAction::Attach => {
-                    if receipt.before_binding_digest.is_some()
-                        || receipt.before_binding_label.is_some()
-                        || receipt.after_binding_digest.is_none()
-                    {
-                        return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                            "receipt[{index}] attach transition has a preceding binding"
-                        )));
-                    }
-                }
-                ProjectTechnologyChangeAction::Replace => {
-                    if receipt.before_binding_digest.is_none()
-                        || receipt.before_binding_label.is_none()
-                        || receipt.after_binding_digest.is_none()
-                        || receipt.before_binding_digest == receipt.after_binding_digest
-                    {
-                        return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                            "receipt[{index}] replacement transition is invalid or a no-op"
-                        )));
-                    }
-                }
-                ProjectTechnologyChangeAction::Detach => {
-                    if receipt.before_binding_digest.is_none()
-                        || receipt.after_binding_digest.is_some()
-                    {
-                        return Err(ProjectDescriptorError::TechnologyAuditCorrupted(format!(
-                            "receipt[{index}] detaches no technology, or leaves one attached"
-                        )));
-                    }
-                }
-            }
-            previous_receipt_digest = Some(receipt.receipt_digest);
-            previous_to_revision = Some(receipt.to_project_revision);
-            previous_after_binding_digest = receipt.after_binding_digest;
-            previous_after_binding_label = receipt.after_binding_label.as_deref();
-        }
-
-        let final_receipt = self.technology_change_audit.last().ok_or_else(|| {
-            ProjectDescriptorError::TechnologyAuditCorrupted(
-                "technology audit unexpectedly has no final receipt".to_owned(),
-            )
-        })?;
-        let current_digest = technology_binding_digest(self.technology_binding.as_ref())?;
-        if current_digest != final_receipt.after_binding_digest
-            || self.technology.as_deref() != final_receipt.after_binding_label.as_deref()
-        {
-            return Err(ProjectDescriptorError::TechnologyAuditCorrupted(
-                "current project technology does not match the final receipt".to_owned(),
-            ));
-        }
-        Ok(())
+        self.technology = None;
+        self.technology_binding = None;
+        self.revision = next_revision;
+        Ok(next_revision)
     }
 
     /// Validate the local portion of `project.name` from the frozen field
@@ -1316,7 +681,6 @@ impl ProjectDescriptor {
         copy.id = ProjectId::new();
         copy.revision = ObjectRevision::INITIAL;
         copy.path = Some(path);
-        copy.technology_change_audit.clear();
         copy
     }
 
@@ -1355,8 +719,6 @@ pub enum ProjectDescriptorError {
     UnsupportedCloudPublicationSchema { found: u16, supported: u16 },
     #[error("cloud publication binding field {0} is not a valid service identifier")]
     InvalidCloudPublicationBinding(&'static str),
-    #[error("technology changes require an audited checkpoint-backed transaction")]
-    TechnologyAuditRequired,
     #[error(
         "technology change conflicts with physical layout {owner}; migrate or remove that layout before changing its exact PDK pin"
     )]
@@ -1365,22 +727,10 @@ pub enum ProjectDescriptorError {
     NoOpTechnologyChange,
     #[error("project properties are identical to the current ones")]
     NoOpPropertiesChange,
-    #[error(
-        "technology checkpoint captured project revision {checkpoint}, but the current revision is {current}"
-    )]
-    TechnologyCheckpointRevision { checkpoint: u64, current: u64 },
-    #[error("technology checkpoint evidence is invalid: {0}")]
-    InvalidTechnologyCheckpoint(String),
     #[error("replacing a PDK revision requires exact reviewed migration evidence")]
     MissingTechnologyMigrationEvidence,
     #[error("technology migration evidence is invalid: {0}")]
     InvalidTechnologyMigrationEvidence(String),
-    #[error("technology change audit is limited to {maximum} receipts")]
-    TechnologyAuditLimit { maximum: usize },
-    #[error("technology change audit sequence is exhausted")]
-    TechnologyAuditSequenceExhausted,
-    #[error("technology change audit is corrupted: {0}")]
-    TechnologyAuditCorrupted(String),
     #[error("project library content revision is exhausted")]
     LibraryRevisionExhausted,
     #[error("project library mutation is invalid: {0}")]

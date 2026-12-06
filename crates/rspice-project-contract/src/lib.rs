@@ -1,4 +1,4 @@
-//! Project identity, metadata and authenticated audit contracts shared by project and execution.
+//! Project identity and metadata contracts shared by project and execution.
 
 mod descriptor;
 
