@@ -201,6 +201,13 @@ fn replace_acts_on_the_ticked_hits() {
 
     assert_eq!(replace_all(&mut state), Ok((1, 1)));
     assert_eq!(values(&state), ["12k", "10k"]);
+    // The hit left is the one unticked, and it stays unticked: a second
+    // Replace has nothing to change.
+    assert_eq!(
+        replace_all(&mut state),
+        Err("Tick the hits to replace.".to_owned())
+    );
+    assert_eq!(values(&state), ["12k", "10k"]);
 }
 
 /// The Navigator keeps the hits it found while nothing they are read from

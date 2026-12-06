@@ -548,7 +548,9 @@ pub fn replace_ticked(
         // cell views change as one project step.
         _ => model.replace_text_across_cell_views(&edits)?,
     };
-    form.forget_hits();
+    // The hits left are the ones the reader unticked, and they stay
+    // unticked: a second Replace must not change what the first was told
+    // to leave alone.
     sync_active_schematic(model, workbench);
     Ok((changed, edits.len()))
 }
