@@ -308,20 +308,18 @@ pub fn design_toolbar_command_selected(tool: Tool, key: CommandKey) -> bool {
             DesignCommand::PlaceRectangle
             | DesignCommand::PlaceLine
             | DesignCommand::PlacePolygon
-            | DesignCommand::PlaceArc
-            | DesignCommand::PlaceCallout,
+            | DesignCommand::PlaceArc,
         ) => tool == Tool::DocumentationShape,
         _ => false,
     }
 }
 
 /// The shapes the Shape flyout lists, in the order Place, Shape lists them.
-const SHAPES: [(DesignCommand, WorkbenchIcon); 5] = [
+const SHAPES: [(DesignCommand, WorkbenchIcon); 4] = [
     (DesignCommand::PlaceRectangle, WorkbenchIcon::Rectangle),
     (DesignCommand::PlaceLine, WorkbenchIcon::Line),
     (DesignCommand::PlacePolygon, WorkbenchIcon::Polygon),
     (DesignCommand::PlaceArc, WorkbenchIcon::Arc),
-    (DesignCommand::PlaceCallout, WorkbenchIcon::Callout),
 ];
 
 /// What the flyout's button is called, on hover and to a screen reader.
@@ -332,7 +330,7 @@ fn shape_armed(reads: &Reads<'_, DesignFeature>) -> bool {
 }
 
 /// The Shape flyout: one button, wearing the armed shape or else the
-/// rectangle, that opens the five shapes; a pick arms its shape at once
+/// rectangle, that opens the four shapes; a pick arms its shape at once
 /// through its Place, Shape command, as KiCad's and Altium's drawing tools
 /// arm.
 fn shape_flyout(cx: &mut Cx<'_, DesignFeature>, ui: &mut egui::Ui, layout: LayoutSpec) {

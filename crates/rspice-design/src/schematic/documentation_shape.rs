@@ -19,17 +19,10 @@ pub enum DocumentationShapeKind {
     Line,
     Polygon,
     Arc,
-    Callout,
 }
 
 impl DocumentationShapeKind {
-    pub const ALL: [Self; 5] = [
-        Self::Rectangle,
-        Self::Line,
-        Self::Polygon,
-        Self::Arc,
-        Self::Callout,
-    ];
+    pub const ALL: [Self; 4] = [Self::Rectangle, Self::Line, Self::Polygon, Self::Arc];
 
     pub const fn label(self) -> &'static str {
         match self {
@@ -37,14 +30,13 @@ impl DocumentationShapeKind {
             Self::Line => "Line",
             Self::Polygon => "Polygon",
             Self::Arc => "Arc",
-            Self::Callout => "Callout",
         }
     }
 
     pub const fn minimum_points(self) -> usize {
         match self {
             Self::Rectangle | Self::Line => 2,
-            Self::Polygon | Self::Arc | Self::Callout => 3,
+            Self::Polygon | Self::Arc => 3,
         }
     }
 
@@ -54,7 +46,7 @@ impl DocumentationShapeKind {
 
     /// Whether the shape encloses an inside a fill can paint.
     pub const fn is_closed(self) -> bool {
-        matches!(self, Self::Rectangle | Self::Polygon | Self::Callout)
+        matches!(self, Self::Rectangle | Self::Polygon)
     }
 }
 
@@ -94,13 +86,6 @@ pub enum DocumentationShapeGeometry {
         through: Point,
         end: Point,
     },
-    /// Leader tip, elbow, and opposite box corner. The elbow is also the
-    /// nearest corner of the rounded callout box.
-    Callout {
-        tip: Point,
-        elbow: Point,
-        box_corner: Point,
-    },
 }
 
 impl DocumentationShapeGeometry {
@@ -110,7 +95,6 @@ impl DocumentationShapeGeometry {
             Self::Line { .. } => DocumentationShapeKind::Line,
             Self::Polygon { .. } => DocumentationShapeKind::Polygon,
             Self::Arc { .. } => DocumentationShapeKind::Arc,
-            Self::Callout { .. } => DocumentationShapeKind::Callout,
         }
     }
 
@@ -147,15 +131,6 @@ impl DocumentationShapeGeometry {
                 end,
             } => {
                 if arc_parameters(*start, *through, *end).is_none() {
-                    return Err(DocumentationShapeError::DegenerateGeometry);
-                }
-            }
-            Self::Callout {
-                tip,
-                elbow,
-                box_corner,
-            } => {
-                if tip == elbow || elbow.x == box_corner.x || elbow.y == box_corner.y {
                     return Err(DocumentationShapeError::DegenerateGeometry);
                 }
             }
@@ -202,15 +177,6 @@ impl DocumentationShapeGeometry {
                 translate(through);
                 translate(end);
             }
-            Self::Callout {
-                tip,
-                elbow,
-                box_corner,
-            } => {
-                translate(tip);
-                translate(elbow);
-                translate(box_corner);
-            }
         }
     }
 
@@ -224,11 +190,6 @@ impl DocumentationShapeGeometry {
                 through,
                 end,
             } => vec![*start, *through, *end],
-            Self::Callout {
-                tip,
-                elbow,
-                box_corner,
-            } => vec![*tip, *elbow, *box_corner],
         }
     }
 }
@@ -435,13 +396,6 @@ pub fn geometry_from_points(
             through: points[1],
             end: points[2],
         },
-        DocumentationShapeKind::Callout if points.len() == 3 => {
-            DocumentationShapeGeometry::Callout {
-                tip: points[0],
-                elbow: points[1],
-                box_corner: points[2],
-            }
-        }
         _ => return Err(DocumentationShapeError::InsufficientPoints),
     };
     geometry.validate()?;
@@ -588,10 +542,6 @@ mod tests {
             (
                 DocumentationShapeKind::Arc,
                 vec![Point::new(0, 0), Point::new(10, 0), Point::new(0, 10)],
-            ),
-            (
-                DocumentationShapeKind::Callout,
-                vec![Point::new(0, 0), Point::new(10, 10), Point::new(30, 20)],
             ),
         ];
         for (kind, points) in cases {

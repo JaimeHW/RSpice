@@ -100,8 +100,6 @@ pub enum DesignCommand {
     PlacePolygon,
     /// Arm the arc shape tool.
     PlaceArc,
-    /// Arm the callout shape tool.
-    PlaceCallout,
     /// Arm the resistor placement.
     PlaceResistor,
     /// Arm the capacitor placement.
@@ -467,7 +465,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 121] = [
+    pub const ALL: [Self; 120] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -504,7 +502,6 @@ impl DesignCommand {
         Self::PlaceLine,
         Self::PlacePolygon,
         Self::PlaceArc,
-        Self::PlaceCallout,
         Self::PlaceResistor,
         Self::PlaceCapacitor,
         Self::PlaceInductor,
@@ -630,7 +627,6 @@ impl DesignCommand {
             Self::PlaceLine => CommandKey::new("place-line"),
             Self::PlacePolygon => CommandKey::new("place-polygon"),
             Self::PlaceArc => CommandKey::new("place-arc"),
-            Self::PlaceCallout => CommandKey::new("place-callout"),
             Self::PlaceResistor => CommandKey::new("place-resistor"),
             Self::PlaceCapacitor => CommandKey::new("place-capacitor"),
             Self::PlaceInductor => CommandKey::new("place-inductor"),
@@ -740,7 +736,6 @@ impl DesignCommand {
             Self::PlaceLine => Some(Kind::Line),
             Self::PlacePolygon => Some(Kind::Polygon),
             Self::PlaceArc => Some(Kind::Arc),
-            Self::PlaceCallout => Some(Kind::Callout),
             _ => None,
         }
     }
@@ -764,7 +759,6 @@ impl DesignCommand {
                 | Self::PlaceLine
                 | Self::PlacePolygon
                 | Self::PlaceArc
-                | Self::PlaceCallout
                 | Self::PlaceResistor
                 | Self::PlaceCapacitor
                 | Self::PlaceInductor
@@ -948,7 +942,6 @@ impl DesignCommand {
             Self::PlaceLine => ("Draw line", "Design", place, canvas, NONE),
             Self::PlacePolygon => ("Draw polygon", "Design", place, canvas, NONE),
             Self::PlaceArc => ("Draw arc", "Design", place, canvas, NONE),
-            Self::PlaceCallout => ("Draw callout", "Design", place, canvas, NONE),
             Self::PlaceResistor => ("Place resistor", "Design", place, canvas, PLACE_RESISTOR),
             Self::PlaceCapacitor => ("Place capacitor", "Design", place, canvas, PLACE_CAPACITOR),
             Self::PlaceInductor => ("Place inductor", "Design", place, canvas, PLACE_INDUCTOR),

@@ -56,9 +56,6 @@ pub fn draw_documentation_shape_fill(
     };
     match &shape.geometry {
         DocumentationShapeGeometry::Rectangle { first, opposite } => boxed(*first, *opposite),
-        DocumentationShapeGeometry::Callout {
-            elbow, box_corner, ..
-        } => boxed(*elbow, *box_corner),
         DocumentationShapeGeometry::Polygon { points } => {
             let screen = points
                 .iter()
@@ -139,17 +136,6 @@ fn draw_styled_geometry(
             through,
             end,
         } => vec![(arc_screen_points(viewport, *start, *through, *end), false)],
-        DocumentationShapeGeometry::Callout {
-            tip,
-            elbow,
-            box_corner,
-        } => vec![
-            (vec![screen(tip), screen(elbow)], false),
-            (
-                rect_path(Rect::from_two_pos(screen(elbow), screen(box_corner))),
-                true,
-            ),
-        ],
     };
     for (path, closed) in paths {
         if let Some(pieces) = broken_outline(&path, closed, stroke, style, viewport.zoom) {
@@ -212,24 +198,6 @@ pub fn draw_geometry(
                 arc_screen_points(viewport, *start, *through, *end),
                 stroke,
             ));
-        }
-        DocumentationShapeGeometry::Callout {
-            tip,
-            elbow,
-            box_corner,
-        } => {
-            painter.line_segment(
-                [
-                    viewport.schematic_to_screen(*tip),
-                    viewport.schematic_to_screen(*elbow),
-                ],
-                stroke,
-            );
-            let rect = Rect::from_two_pos(
-                viewport.schematic_to_screen(*elbow),
-                viewport.schematic_to_screen(*box_corner),
-            );
-            painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Middle);
         }
     }
 }
@@ -331,29 +299,6 @@ fn hit_geometry(
         } => arc_screen_points(viewport, *start, *through, *end)
             .windows(2)
             .any(|points| segment_hit(points[0], points[1])),
-        DocumentationShapeGeometry::Callout {
-            tip,
-            elbow,
-            box_corner,
-        } => {
-            let rect = Rect::from_two_pos(
-                viewport.schematic_to_screen(*elbow),
-                viewport.schematic_to_screen(*box_corner),
-            );
-            let [a, b, c, d] = [
-                rect.left_top(),
-                rect.right_top(),
-                rect.right_bottom(),
-                rect.left_bottom(),
-            ];
-            segment_hit(
-                viewport.schematic_to_screen(*tip),
-                viewport.schematic_to_screen(*elbow),
-            ) || segment_hit(a, b)
-                || segment_hit(b, c)
-                || segment_hit(c, d)
-                || segment_hit(d, a)
-        }
     }
 }
 
@@ -413,17 +358,6 @@ fn shape_segments(geometry: &DocumentationShapeGeometry) -> Vec<(Point, Point)> 
             .windows(2)
             .map(|pair| (pair[0], pair[1]))
             .collect(),
-        DocumentationShapeGeometry::Callout {
-            tip,
-            elbow,
-            box_corner,
-        } => {
-            let a = *elbow;
-            let c = *box_corner;
-            let b = Point::new(c.x, a.y);
-            let d = Point::new(a.x, c.y);
-            vec![(*tip, *elbow), (a, b), (b, c), (c, d), (d, a)]
-        }
     }
 }
 
@@ -543,9 +477,8 @@ mod tests {
     }
 
     #[test]
-    fn a_rectangle_and_a_callout_box_draw_square_corners_as_print_does() {
+    fn a_rectangle_draws_square_corners_as_print_does() {
         let (min, max) = (Pos2::new(20.0, 20.0), Pos2::new(180.0, 100.0));
-        let leader = (Pos2::new(10.0, 160.0), min);
         let dashed = SymbolStyle {
             dash: SymbolDash::Dashed,
             fill: SymbolFill::Background,
@@ -556,38 +489,28 @@ mod tests {
             ..SymbolStyle::default()
         };
         for style in [SymbolStyle::default(), dashed, dotted] {
-            for geometry in [
-                DocumentationShapeGeometry::Rectangle {
-                    first: Point::new(10, 10),
-                    opposite: Point::new(90, 50),
-                },
-                DocumentationShapeGeometry::Callout {
-                    tip: Point::new(5, 80),
-                    elbow: Point::new(10, 10),
-                    box_corner: Point::new(90, 50),
-                },
-            ] {
-                let shape = DocumentationShape::new(1, geometry.clone())
-                    .unwrap()
-                    .with_style(style);
-                let points = painted_points(&shape);
-                for point in &points {
-                    let on_leader = matches!(geometry, DocumentationShapeGeometry::Callout { .. })
-                        && distance_to_segment(*point, leader.0, leader.1) < 0.01;
-                    assert!(
-                        on_leader || on_square_outline(*point, min, max),
-                        "{point:?} of {geometry:?} in {style:?} is off the square outline"
-                    );
-                }
-                let reach = |pick: fn(&Pos2) -> f32| {
-                    points
-                        .iter()
-                        .map(pick)
-                        .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
-                };
-                assert_eq!(reach(|p| p.x).1, max.x, "{style:?} reaches the right side");
-                assert_eq!(reach(|p| p.y).0, min.y, "{style:?} reaches the top");
+            let geometry = DocumentationShapeGeometry::Rectangle {
+                first: Point::new(10, 10),
+                opposite: Point::new(90, 50),
+            };
+            let shape = DocumentationShape::new(1, geometry.clone())
+                .unwrap()
+                .with_style(style);
+            let points = painted_points(&shape);
+            for point in &points {
+                assert!(
+                    on_square_outline(*point, min, max),
+                    "{point:?} of {geometry:?} in {style:?} is off the square outline"
+                );
             }
+            let reach = |pick: fn(&Pos2) -> f32| {
+                points
+                    .iter()
+                    .map(pick)
+                    .fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)))
+            };
+            assert_eq!(reach(|p| p.x).1, max.x, "{style:?} reaches the right side");
+            assert_eq!(reach(|p| p.y).0, min.y, "{style:?} reaches the top");
         }
     }
 }

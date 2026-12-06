@@ -365,9 +365,6 @@ fn shape_hint(editor: &EditorSession) -> &'static str {
         (DocumentationShapeKind::Arc, 0) => "Arc: click where it starts, Esc to cancel",
         (DocumentationShapeKind::Arc, 1) => "Arc: click a point it passes through",
         (DocumentationShapeKind::Arc, _) => "Arc: click where it ends",
-        (DocumentationShapeKind::Callout, 0) => "Callout: click the leader's tip, Esc to cancel",
-        (DocumentationShapeKind::Callout, 1) => "Callout: click the leader's elbow",
-        (DocumentationShapeKind::Callout, _) => "Callout: click the box's far corner",
     }
 }
 

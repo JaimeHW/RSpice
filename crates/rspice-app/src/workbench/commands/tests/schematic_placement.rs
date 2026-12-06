@@ -203,12 +203,11 @@ fn shape_commands_arm_their_shape_without_mutating_the_document() {
     }
 }
 
-const SHAPE_COMMANDS: [DesignCommand; 5] = [
+const SHAPE_COMMANDS: [DesignCommand; 4] = [
     DesignCommand::PlaceRectangle,
     DesignCommand::PlaceLine,
     DesignCommand::PlacePolygon,
     DesignCommand::PlaceArc,
-    DesignCommand::PlaceCallout,
 ];
 
 #[test]

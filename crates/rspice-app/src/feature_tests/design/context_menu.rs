@@ -584,10 +584,9 @@ fn documentation_shape_context_exposes_the_complete_non_electrical_lifecycle() {
     let mut app = design_app();
     let shape = DocumentationShape::new(
         75,
-        DocumentationShapeGeometry::Callout {
-            tip: Point::new(10, 10),
-            elbow: Point::new(30, 20),
-            box_corner: Point::new(80, 50),
+        DocumentationShapeGeometry::Rectangle {
+            first: Point::new(30, 20),
+            opposite: Point::new(80, 50),
         },
     )
     .unwrap();
@@ -612,7 +611,7 @@ fn documentation_shape_context_exposes_the_complete_non_electrical_lifecycle() {
     // A shape turns and flips with the rest of the drawing (audit E-2).
     assert!(action_availability(ContextAction::Rotate, &app.state).0);
     assert!(action_availability(ContextAction::Mirror, &app.state).0);
-    assert!(selection_summary(&app.state, ContextTarget::Canvas).contains("Callout"));
+    assert!(selection_summary(&app.state, ContextTarget::Canvas).contains("Rectangle"));
 
     let symbol_context = schematic_symbol_context(&app.state);
     run_context_action(

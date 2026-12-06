@@ -35,7 +35,7 @@ pub struct SchematicDocument {
     #[serde(default)]
     pub design_notes: Vec<DesignNote>,
 
-    /// Durable non-electrical lines, boundaries, arcs, polygons, and callouts.
+    /// Durable non-electrical lines, boundaries, arcs, and polygons.
     #[serde(default)]
     pub documentation_shapes: Vec<DocumentationShape>,
 

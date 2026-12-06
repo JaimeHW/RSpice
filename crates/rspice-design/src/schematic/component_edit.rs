@@ -517,11 +517,6 @@ fn map_shape_points(geometry: &mut DocumentationShapeGeometry, map: impl Fn(Poin
             through,
             end,
         } => vec![start, through, end],
-        DocumentationShapeGeometry::Callout {
-            tip,
-            elbow,
-            box_corner,
-        } => vec![tip, elbow, box_corner],
     };
     for point in points {
         *point = map(*point);

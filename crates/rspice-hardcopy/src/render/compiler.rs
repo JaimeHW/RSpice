@@ -1200,13 +1200,6 @@ impl<'a> SemanticSceneCompiler<'a> {
                 stroke: None,
                 fill: Some(fill),
             },
-            DocumentationShapeGeometry::Callout {
-                elbow, box_corner, ..
-            } => ScenePrimitive::Rect {
-                rect: rect(self, *elbow, *box_corner)?,
-                stroke: None,
-                fill: Some(fill),
-            },
             DocumentationShapeGeometry::Polygon { points } => ScenePrimitive::Polyline {
                 points: self.schematic_polyline(points)?,
                 closed: true,
@@ -1269,34 +1262,6 @@ impl<'a> SemanticSceneCompiler<'a> {
                     points: self.schematic_polyline(&points)?,
                     closed: false,
                     stroke,
-                    fill: None,
-                });
-            }
-            DocumentationShapeGeometry::Callout {
-                tip,
-                elbow,
-                box_corner,
-            } => {
-                self.primitives.push(ScenePrimitive::Polyline {
-                    points: self.schematic_polyline(&[*tip, *elbow])?,
-                    closed: false,
-                    stroke,
-                    fill: None,
-                });
-                let first = self.schematic_point(*elbow)?;
-                let opposite = self.schematic_point(*box_corner)?;
-                self.primitives.push(ScenePrimitive::Rect {
-                    rect: SceneRect::try_new(
-                        first.x.min(opposite.x),
-                        first.y.min(opposite.y),
-                        Length::from_micrometres(
-                            first.x.micrometres().abs_diff(opposite.x.micrometres()),
-                        ),
-                        Length::from_micrometres(
-                            first.y.micrometres().abs_diff(opposite.y.micrometres()),
-                        ),
-                    )?,
-                    stroke: Some(stroke),
                     fill: None,
                 });
             }

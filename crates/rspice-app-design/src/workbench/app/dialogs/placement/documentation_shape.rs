@@ -9,7 +9,7 @@ use crate::workbench::app_state::Model;
 /// Arm the documentation-shape tool for `kind` on the active schematic.
 ///
 /// Each shape is its own command (Place ▸ Shape ▸ Rectangle, Line, Polygon,
-/// Arc, Callout), so nothing is asked first: the document authority is
+/// Arc), so nothing is asked first: the document authority is
 /// captured here, and the tool is armed at once. A read-only schematic arms
 /// nothing; the refusal is the caller's to state.
 pub(crate) fn arm_documentation_shape(

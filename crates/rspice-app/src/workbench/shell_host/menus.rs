@@ -537,7 +537,6 @@ const SHAPE_MENU: &[MenuEntry] = &[
     MenuEntry::command_as(DesignCommand::PlaceLine.key(), "Line").access('L'),
     MenuEntry::command_as(DesignCommand::PlacePolygon.key(), "Polygon").access('P'),
     MenuEntry::command_as(DesignCommand::PlaceArc.key(), "Arc").access('A'),
-    MenuEntry::command_as(DesignCommand::PlaceCallout.key(), "Callout").access('C'),
 ];
 
 /// What a symbol view places: its drawing tools, then its pins from the
@@ -1064,7 +1063,6 @@ pub(in crate::workbench) fn feature_command_icon(key: CommandKey) -> Option<Work
             DesignCommand::PlaceLine => Some(WorkbenchIcon::Line),
             DesignCommand::PlacePolygon => Some(WorkbenchIcon::Polygon),
             DesignCommand::PlaceArc => Some(WorkbenchIcon::Arc),
-            DesignCommand::PlaceCallout => Some(WorkbenchIcon::Callout),
             DesignCommand::PlacePin => Some(WorkbenchIcon::Pin),
             DesignCommand::DescendHierarchyDirect => Some(WorkbenchIcon::Layers),
             DesignCommand::AscendHierarchy => Some(WorkbenchIcon::ArrowUp),

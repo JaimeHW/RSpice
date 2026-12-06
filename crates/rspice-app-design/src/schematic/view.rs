@@ -175,7 +175,6 @@ pub fn schematic_accessibility_shortcuts(
             DesignCommand::PlaceLine.key(),
             DesignCommand::PlacePolygon.key(),
             DesignCommand::PlaceArc.key(),
-            DesignCommand::PlaceCallout.key(),
             DesignCommand::MoveSelection.key(),
             DesignCommand::StretchSelection.key(),
             DesignCommand::ArraySelection.key(),

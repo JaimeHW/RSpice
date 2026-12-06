@@ -789,11 +789,6 @@ fn every_documentation_shape_gesture_commits_once_and_remains_non_electrical() {
             vec![Point::new(0, 10), Point::new(10, 0), Point::new(20, 10)],
             false,
         ),
-        (
-            DocumentationShapeKind::Callout,
-            vec![Point::new(0, 0), Point::new(10, 10), Point::new(30, 20)],
-            false,
-        ),
     ];
 
     for (kind, points, finish_on_last_click) in cases {

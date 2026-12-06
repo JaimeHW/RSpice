@@ -57,8 +57,7 @@ pub(super) fn feature_palette_icon(key: CommandKey) -> Option<Icon> {
             | DesignCommand::PlaceRectangle
             | DesignCommand::PlaceLine
             | DesignCommand::PlacePolygon
-            | DesignCommand::PlaceArc
-            | DesignCommand::PlaceCallout => Some(Icon::Grid),
+            | DesignCommand::PlaceArc => Some(Icon::Grid),
             DesignCommand::PlaceLabel | DesignCommand::PlaceText => Some(Icon::NetLabel),
             DesignCommand::PlaceProbe => Some(Icon::Probe),
             DesignCommand::PlacePin => Some(Icon::Pin),

@@ -913,25 +913,24 @@ fn rotate_point_quarter_turn(
 }
 
 /// Transform one durable documentation primitive without silently changing
-/// its represented geometry. Rectangles and callouts encode axis-aligned
-/// boxes, so only exact quarter-turn rotations are representable. Other
+/// its represented geometry. A rectangle encodes an axis-aligned box, so
+/// only exact quarter-turn rotations are representable. Other
 /// angles fail closed instead of rebuilding a different axis-aligned object.
 fn transform_documentation_geometry(
     geometry: &DocumentationShapeGeometry,
     transform: MemberTransform,
     object_id: u64,
 ) -> Result<DocumentationShapeGeometry, SchematicArrayError> {
-    if matches!(
-        geometry,
-        DocumentationShapeGeometry::Rectangle { .. } | DocumentationShapeGeometry::Callout { .. }
-    ) && matches!(
-        transform,
-        MemberTransform::Rotate {
-            member_index,
-            member_count,
-            ..
-        } if exact_quarter_turn(member_index, member_count).is_none()
-    ) {
+    if matches!(geometry, DocumentationShapeGeometry::Rectangle { .. })
+        && matches!(
+            transform,
+            MemberTransform::Rotate {
+                member_index,
+                member_count,
+                ..
+            } if exact_quarter_turn(member_index, member_count).is_none()
+        )
+    {
         return Err(SchematicArrayError::InvalidGeometry { object_id });
     }
 
@@ -996,18 +995,6 @@ fn documentation_geometries_equivalent(
                     && left_through == right_through
                     && left_end == right_start)
         }
-        (
-            DocumentationShapeGeometry::Callout {
-                tip: left_tip,
-                elbow: left_elbow,
-                box_corner: left_corner,
-            },
-            DocumentationShapeGeometry::Callout {
-                tip: right_tip,
-                elbow: right_elbow,
-                box_corner: right_corner,
-            },
-        ) => left_tip == right_tip && left_elbow == right_elbow && left_corner == right_corner,
         _ => false,
     }
 }
@@ -1481,7 +1468,6 @@ fn validate_generation_budget(
             DocumentationShapeGeometry::Line { .. } => 1,
             DocumentationShapeGeometry::Polygon { points } => points.len(),
             DocumentationShapeGeometry::Arc { .. } => 3,
-            DocumentationShapeGeometry::Callout { .. } => 3,
         })
         .try_fold(0usize, usize::checked_add)
         .ok_or(SchematicArrayError::CountOverflow)?;

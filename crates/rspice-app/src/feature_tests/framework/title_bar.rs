@@ -427,7 +427,7 @@ fn the_view_menu_lists_each_viewport_row_exactly_once() {
     }
 }
 
-const DESIGN_PLACEMENT_COMMANDS: [CommandKey; 14] = [
+const DESIGN_PLACEMENT_COMMANDS: [CommandKey; 13] = [
     DesignCommand::PlaceInstance.key(),
     DesignCommand::PlaceWire.key(),
     DesignCommand::PlaceBus.key(),
@@ -441,7 +441,6 @@ const DESIGN_PLACEMENT_COMMANDS: [CommandKey; 14] = [
     DesignCommand::PlaceLine.key(),
     DesignCommand::PlacePolygon.key(),
     DesignCommand::PlaceArc.key(),
-    DesignCommand::PlaceCallout.key(),
 ];
 const SELECTION_EDIT_COMMANDS: [CommandKey; 6] = [
     DesignCommand::MoveSelection.key(),

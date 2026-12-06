@@ -82,9 +82,9 @@ pub struct DesignNoteObjectPropertiesDraft {
     pub align: SymbolTextAlign,
 }
 
-/// A shape's fields as typed. A rectangle, and a callout's box, are told as
-/// where their top-left corner stands and how wide and tall they are; a line,
-/// an arc and a polygon by the points that define them.
+/// A shape's fields as typed. A rectangle is told as where its top-left
+/// corner stands and how wide and tall it is; a line, an arc and a polygon by
+/// the points that define them.
 #[derive(Debug, Clone)]
 pub struct DocumentationShapeObjectPropertiesDraft {
     pub original: DocumentationShape,
@@ -106,18 +106,6 @@ impl DocumentationShapeObjectPropertiesDraft {
             DocumentationShapeGeometry::Rectangle { first, opposite } => {
                 let (corner, width, height) = rect_fields(*first, *opposite);
                 vec![pair(corner.x, corner.y), pair(width, height)]
-            }
-            DocumentationShapeGeometry::Callout {
-                tip,
-                elbow,
-                box_corner,
-            } => {
-                let (corner, width, height) = rect_fields(*elbow, *box_corner);
-                vec![
-                    pair(tip.x, tip.y),
-                    pair(corner.x, corner.y),
-                    pair(width, height),
-                ]
             }
             geometry => geometry
                 .points()
@@ -173,25 +161,6 @@ impl DocumentationShapeObjectPropertiesDraft {
                     opposite: opposite(*corner, *size),
                 }
             }
-            (DocumentationShapeKind::Callout, [tip, corner, size]) => {
-                // The leader meets the box at the corner nearest its tip.
-                let far = opposite(*corner, *size);
-                let x = if tip.x.abs_diff(corner.x) <= tip.x.abs_diff(far.x) {
-                    (corner.x, far.x)
-                } else {
-                    (far.x, corner.x)
-                };
-                let y = if tip.y.abs_diff(corner.y) <= tip.y.abs_diff(far.y) {
-                    (corner.y, far.y)
-                } else {
-                    (far.y, corner.y)
-                };
-                DocumentationShapeGeometry::Callout {
-                    tip: *tip,
-                    elbow: Point::new(x.0, y.0),
-                    box_corner: Point::new(x.1, y.1),
-                }
-            }
             (kind, points) => {
                 geometry_from_points(kind, points).map_err(|error| error.to_string())?
             }
@@ -226,9 +195,6 @@ fn shape_fields(kind: DocumentationShapeKind, count: usize) -> Vec<ShapeFields> 
     let point = |name: &str| ShapeFields::Point(name.to_owned());
     match kind {
         DocumentationShapeKind::Rectangle => vec![point("Position"), ShapeFields::Size],
-        DocumentationShapeKind::Callout => {
-            vec![point("Target"), point("Box position"), ShapeFields::Size]
-        }
         DocumentationShapeKind::Line => vec![point("Start"), point("End")],
         DocumentationShapeKind::Arc => vec![point("Start"), point("Through"), point("End")],
         DocumentationShapeKind::Polygon => (1..=count)

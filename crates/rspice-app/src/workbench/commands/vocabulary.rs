@@ -516,7 +516,6 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::PlaceLine.key(),
     DesignCommand::PlacePolygon.key(),
     DesignCommand::PlaceArc.key(),
-    DesignCommand::PlaceCallout.key(),
     DesignCommand::MoveSelection.key(),
     DesignCommand::StretchSelection.key(),
     DesignCommand::ArraySelection.key(),

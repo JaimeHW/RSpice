@@ -68,11 +68,6 @@ fn all_documentation_shapes_leave_spice_and_connectivity_byte_for_byte_unchanged
             through: Point::new(-50, 110),
             end: Point::new(0, 160),
         },
-        DocumentationShapeGeometry::Callout {
-            tip: Point::new(90, 150),
-            elbow: Point::new(130, 125),
-            box_corner: Point::new(230, 190),
-        },
     ]
     .into_iter()
     .enumerate()

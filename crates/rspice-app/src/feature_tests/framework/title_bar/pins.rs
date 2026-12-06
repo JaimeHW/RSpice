@@ -424,7 +424,6 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "    Line | place-line |  | on",
             "    Polygon | place-polygon |  | on",
             "    Arc | place-arc |  | on",
-            "    Callout | place-callout |  | on",
             "  ---",
             "  Resistor | place-resistor | R | on",
             "  Capacitor | place-capacitor | C | on",

@@ -1446,7 +1446,7 @@ pub fn documentation_shape_point_count(geometry: &DocumentationShapeGeometry) ->
     match geometry {
         DocumentationShapeGeometry::Rectangle { .. } | DocumentationShapeGeometry::Line { .. } => 2,
         DocumentationShapeGeometry::Polygon { points } => points.len(),
-        DocumentationShapeGeometry::Arc { .. } | DocumentationShapeGeometry::Callout { .. } => 3,
+        DocumentationShapeGeometry::Arc { .. } => 3,
     }
 }
 
@@ -1474,16 +1474,6 @@ fn documentation_shape_point_mut(
             0 => Some(start),
             1 => Some(through),
             2 => Some(end),
-            _ => None,
-        },
-        DocumentationShapeGeometry::Callout {
-            tip,
-            elbow,
-            box_corner,
-        } => match point_index {
-            0 => Some(tip),
-            1 => Some(elbow),
-            2 => Some(box_corner),
             _ => None,
         },
     }

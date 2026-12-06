@@ -315,10 +315,9 @@ mod tests {
         .unwrap();
         let removed = DocumentationShape::new(
             44,
-            DocumentationShapeGeometry::Callout {
-                tip: Point::new(20, 20),
-                elbow: Point::new(30, 20),
-                box_corner: Point::new(40, 30),
+            DocumentationShapeGeometry::Rectangle {
+                first: Point::new(30, 20),
+                opposite: Point::new(40, 30),
             },
         )
         .unwrap();

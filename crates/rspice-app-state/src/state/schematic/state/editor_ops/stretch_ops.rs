@@ -748,15 +748,6 @@ mod tests {
                 0,
                 Point::new(9, 0),
             ),
-            (
-                DocumentationShapeGeometry::Callout {
-                    tip: Point::new(0, 0),
-                    elbow: Point::new(10, 10),
-                    box_corner: Point::new(20, 20),
-                },
-                0,
-                Point::new(-1, 0),
-            ),
         ]
     }
 

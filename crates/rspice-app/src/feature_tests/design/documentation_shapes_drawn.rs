@@ -119,12 +119,12 @@ fn one_drag_draws_a_rectangle_or_a_line_where_it_was_dragged() {
 /// A shape of three points takes its first two from a drag and the last
 /// from a click.
 #[test]
-fn a_drag_lays_down_a_callouts_leader_and_a_click_its_box() {
+fn a_drag_lays_down_an_arcs_start_and_through_point_and_a_click_its_end() {
     let mut fixture = Fixture::new(false);
-    arm(&mut fixture, DocumentationShapeKind::Callout);
-    let tip = grid_point_under(&mut fixture, 200.0, 250.0);
-    let elbow = grid_point_under(&mut fixture, 280.0, 180.0);
-    let corner = grid_point_under(&mut fixture, 420.0, 130.0);
+    arm(&mut fixture, DocumentationShapeKind::Arc);
+    let start = grid_point_under(&mut fixture, 200.0, 250.0);
+    let through = grid_point_under(&mut fixture, 280.0, 180.0);
+    let end = grid_point_under(&mut fixture, 420.0, 130.0);
     drag(&mut fixture, (200.0, 250.0), (280.0, 180.0));
     assert!(
         fixture
@@ -135,7 +135,7 @@ fn a_drag_lays_down_a_callouts_leader_and_a_click_its_box() {
             .document()
             .documentation_shapes
             .is_empty(),
-        "a callout waits for its box"
+        "an arc waits for its end"
     );
     fixture.frame(
         vec![
@@ -156,10 +156,10 @@ fn a_drag_lays_down_a_callouts_leader_and_a_click_its_box() {
     assert_eq!(shapes.len(), 1);
     assert_eq!(
         shapes[0].geometry,
-        DocumentationShapeGeometry::Callout {
-            tip,
-            elbow,
-            box_corner: corner,
+        DocumentationShapeGeometry::Arc {
+            start,
+            through,
+            end,
         }
     );
 }

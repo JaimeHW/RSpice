@@ -344,7 +344,6 @@ fn each_shape_command_arms_its_shape_with_no_dialog() {
         DesignCommand::PlaceLine,
         DesignCommand::PlacePolygon,
         DesignCommand::PlaceArc,
-        DesignCommand::PlaceCallout,
     ] {
         let mut app = design_app();
         app.execute_command_key(command.key());

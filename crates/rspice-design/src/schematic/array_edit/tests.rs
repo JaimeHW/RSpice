@@ -39,7 +39,7 @@ fn arbitrary_radial_angles_preserve_line_polygon_and_arc_control_geometry() {
 }
 
 #[test]
-fn rectangle_and_callout_use_exact_integer_quarter_turns() {
+fn a_rectangle_uses_exact_integer_quarter_turns() {
     let transform = MemberTransform::Rotate {
         center: Point::origin(),
         member_index: 1,
@@ -49,25 +49,12 @@ fn rectangle_and_callout_use_exact_integer_quarter_turns() {
         first: Point::new(10, 0),
         opposite: Point::new(30, 20),
     };
-    let callout = DocumentationShapeGeometry::Callout {
-        tip: Point::new(20, 0),
-        elbow: Point::new(10, 10),
-        box_corner: Point::new(30, 30),
-    };
 
     assert_eq!(
         transform_documentation_geometry(&rectangle, transform, 1).unwrap(),
         DocumentationShapeGeometry::Rectangle {
             first: Point::new(0, 10),
             opposite: Point::new(-20, 30),
-        }
-    );
-    assert_eq!(
-        transform_documentation_geometry(&callout, transform, 2).unwrap(),
-        DocumentationShapeGeometry::Callout {
-            tip: Point::new(0, 20),
-            elbow: Point::new(-10, 10),
-            box_corner: Point::new(-30, 30),
         }
     );
 }
@@ -83,19 +70,10 @@ fn axis_aligned_documentation_fails_closed_at_arbitrary_angles() {
         first: Point::new(10, 0),
         opposite: Point::new(30, 20),
     };
-    let callout = DocumentationShapeGeometry::Callout {
-        tip: Point::new(20, 0),
-        elbow: Point::new(10, 10),
-        box_corner: Point::new(30, 30),
-    };
 
     assert_eq!(
         transform_documentation_geometry(&rectangle, transform, 70),
         Err(SchematicArrayError::InvalidGeometry { object_id: 70 })
-    );
-    assert_eq!(
-        transform_documentation_geometry(&callout, transform, 71),
-        Err(SchematicArrayError::InvalidGeometry { object_id: 71 })
     );
 }
 

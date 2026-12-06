@@ -654,7 +654,6 @@ impl CommandSet for DesignCommand {
             | Self::PlaceLine
             | Self::PlacePolygon
             | Self::PlaceArc
-            | Self::PlaceCallout
             | Self::PlacePin
             | Self::PlaceResistor
             | Self::PlaceCapacitor
@@ -864,11 +863,7 @@ impl CommandSet for DesignCommand {
                 let source = schematic_editor_request_source(&*cx.model);
                 cx.state.design_note.open(source);
             }
-            Self::PlaceRectangle
-            | Self::PlaceLine
-            | Self::PlacePolygon
-            | Self::PlaceArc
-            | Self::PlaceCallout => {
+            Self::PlaceRectangle | Self::PlaceLine | Self::PlacePolygon | Self::PlaceArc => {
                 let kind = self
                     .documentation_shape()
                     .expect("every shape command names its shape");
